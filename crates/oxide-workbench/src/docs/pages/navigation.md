@@ -1,0 +1,134 @@
+---
+id: navigation
+title: Navigating code
+group: Navigation
+order: 31
+summary: Going to declarations, implementations and usages, the Find tool window, Back and Forward, File Structure and the Structure tool window, breadcrumbs, bookmarks, and moving between tabs.
+---
+OxIDE's code navigation follows IntelliJ's: the same commands, keys and popups. Most of it is in the **Navigate** menu. Going to declarations and usages asks the file's language server, so it works in any language whose server is running; File Structure, the Structure tool window and breadcrumbs come from the file's syntax and work as soon as the file opens.
+
+For finding things by name, see [Search Everywhere](doc:search-everywhere).
+
+## Go to declaration
+
+Put the caret on a name and press {{action:editor.gotoDeclaration}}, or hold ⌘ and click the name.
+
+- With **one** target, OxIDE jumps straight to it.
+- With **several**, a list opens under the caret, one row per target with its line of code and its `file:line`. Use the arrow keys and Enter, or click one.
+- With **none**, the status bar says "Cannot find declaration to go to".
+
+When the caret is already on a declaration (the name being defined), the same command shows its **usages** instead, as IntelliJ's "Declaration or Usages" does.
+
+### ⌘-click and links
+
+Hold ⌘ and move the mouse over code: a name the language server can resolve is underlined like a link, and clicking it goes to its declaration. Words in comments and strings are never underlined.
+
+### Implementations and type declarations
+
+| Command | What it does |
+|---|---|
+| {{action:editor.gotoImplementation}} | Goes to the implementations of the interface, trait, abstract method or type at the caret |
+| {{action:editor.gotoTypeDeclaration}} | Goes to the declaration of the type of the variable or expression at the caret |
+
+Both behave as Go to Declaration does: one target jumps, several open a list.
+
+These commands are also in the editor's right-click menu under **Go To**.
+
+### Library files
+
+A declaration outside your project (in a library's sources, for example) opens **read-only**: the status bar says so, and nothing can change or save it. The project's language server serves it, so you can keep navigating from there.
+
+## Show Usages
+
+{{action:editor.showUsages}} (**Edit ▸ Show Usages**) lists the places where the symbol at the caret is used, in a popup under the caret: usages in the current file first, then the others by path and line. Choose one to go there. If there's only one usage, OxIDE goes straight to it.
+
+## Find Usages and the Find tool window
+
+{{action:editor.findUsages}} (**Edit ▸ Find Usages**, or **Find Usages** in the editor's right-click menu) finds every usage of the symbol at the caret and shows them in the **Find** tool window at the bottom ({{action:toolwindow.find}}).
+
+The results are a tree:
+
+- **Targets**: what was searched for, such as "Usages of 'router' in Project".
+- **Usages in Project**, with the count, grouped by module, then folder, then (where a folder has usages in several files) file.
+- Each usage shows its line number and its line of code, coloured, with the usage itself in bold.
+
+All groups start open with the first usage selected. Press Enter or double-click a usage to go there; the jump is remembered for Back.
+
+### The Find window's toolbar
+
+Down the left side of the window:
+
+| Button | What it does |
+|---|---|
+| Rerun | Searches again from the same place and replaces the results |
+| Previous Occurrence / Next Occurrence | Selects and opens the previous or next usage |
+| Expand All / Collapse All | Opens or closes every group |
+| Preview Source | Shows the selected usage's file on the right, read-only, with the usage selected (on by default) |
+
+### Tabs in the Find window
+
+Each search's results are a tab in the window's header. A new Find Usages replaces the current tab; close a tab with its ×. [Find in Files](doc:find-replace) can also send its results here, in the current tab or a new one.
+
+Without any results, the Find window isn't available: its stripe button is hidden and its shortcut does nothing until you search.
+
+## Going back and forward
+
+| Command | What it does |
+|---|---|
+| {{action:ide.back}} | Returns to where you were before the last jump |
+| {{action:ide.forward}} | Goes forward again after going back |
+
+Every jump is remembered: Go to Declaration, a usage, a Search Everywhere result, a bookmark, a line from Go to Line. OxIDE keeps up to 100 places. Making a new jump after going back clears the Forward history, as in IntelliJ. Both commands are in the **Navigate** menu.
+
+## File Structure popup
+
+{{action:ide.fileStructure}} (**Navigate ▸ File Structure**) opens a popup near the top of the window with the current file's structure as a tree: its types with their fields, functions, methods, constants, modules and so on, nested as they are in the file. The symbol around the caret is selected.
+
+- Type to search the tree (speed search).
+- Press Enter or double-click to go to a symbol.
+- Press Escape or click outside to close it.
+
+Each symbol has its kind's icon and, where the language has visibility, a padlock after it: green and open for public, amber for restricted, red for private.
+
+## The Structure tool window
+
+The Structure tool window ({{action:toolwindow.structure}}) shows the same tree as the File Structure popup, docked in the lower half of the left side. It follows the active editor: it rebuilds as you type and selects the symbol around the caret as you move. Press Enter or double-click a symbol to go to it.
+
+A tab without structure (a diff, an agent chat, or no tab at all) shows "Nothing to show".
+
+## Breadcrumbs
+
+The left side of the status bar shows where you are: the project, the folders and the file, then the symbols around the caret, separated by chevrons, for example `my-service › src › routes › todos.c › router()`.
+
+- **Click a crumb** to see what's inside it in a popup: a folder's folders and files, a file's top-level symbols, or a symbol's members. Choose a folder to list it in turn, a file to open it, or a symbol to go to it. A symbol with nothing inside goes straight to its line.
+- When the path is wider than the bar, crumbs collapse from the left behind `…`; the last one always shows.
+- A status message (after a save, for example) shows in their place for a moment.
+
+To hide breadcrumbs, turn off **Settings ▸ Appearance & Behavior ▸ Appearance ▸ Show breadcrumbs in the status bar**.
+
+## Select the opened file in the Project view
+
+To find the file you're editing in the project tree, click **Select Opened File** (the target icon) in the Project tool window's header, or run {{action:project.selectOpenedFile}} from [Find Action](doc:search-everywhere#find-action). The tree opens the file's folders and selects it. See [The Project view](doc:project-view).
+
+## Bookmarks
+
+Bookmarks mark lines you want to come back to.
+
+| Command | What it does |
+|---|---|
+| {{action:editor.toggleBookmark}} | Adds a bookmark on the caret's line, or removes the one there |
+| {{action:ide.showBookmarks}} | Lists every bookmark in a popup |
+
+Both are in **Navigate ▸ Bookmarks**. A bookmark shows as a ribbon in the gutter and moves with its line as you edit, including when you move lines up or down. The list shows each bookmark's file and line and its line of code; type to search it, and press Enter or double-click to go there. Bookmarks are remembered per project and follow files you move or rename.
+
+## Moving between editor tabs
+
+| Command | What it does |
+|---|---|
+| {{action:editor.nextTab}} | Selects the tab to the right |
+| {{action:editor.previousTab}} | Selects the tab to the left |
+| {{action:ide.recentFiles}} | Lists recently viewed files, so you can flip back to the previous one |
+| {{action:editor.nextSplitter}} | Moves to the next editor group when the editor area is split |
+| {{action:editor.closeTab}} | Closes the current tab (saving it first) |
+
+Opening a file that's already open selects its tab. See [Recent Files](doc:search-everywhere#recent-files).

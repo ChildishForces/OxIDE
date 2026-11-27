@@ -1,0 +1,115 @@
+---
+id: settings
+title: Settings
+group: Customizing
+order: 80
+summary: How to open the Settings window, find a setting, choose whether it applies everywhere or to one project, and edit settings.toml by hand.
+---
+OxIDE's settings live in one window, laid out as IntelliJ's: a searchable tree of pages on the left and the chosen page on the right. Every setting can also be written by hand in a plain `settings.toml` file. For a list of every setting with its key and default, see the [settings reference](doc:reference-settings).
+
+## Opening the Settings window
+
+- Choose **OxIDE ▸ Settings…** or press {{action:ide.settings}}.
+- Or click the gear at the right of the title bar ("IDE and Project Settings") and choose **Settings…**. Its **Theme ▸ Appearance…** and **Keymap ▸ Configure Keymap…** rows open the window at the Appearance and Keymap pages.
+
+The Settings window is a window of its own, not a modal dialog: the IDE stays usable behind it, and pressing {{keys:ide.settings}} again brings it to the front. It remembers its size, its position and the width of its sidebar.
+
+## Finding a page
+
+The sidebar holds the tree of pages, grouped as in IntelliJ: **Appearance & Behavior**, **Keymap**, **Editor**, **Plugins**, **Version Control**, **Languages & Frameworks** and **Tools**.
+
+- Click a page, or move through the tree with the arrow keys: ↑ and ↓ select, ← collapses a group or goes up to it, → expands a group or goes into it. Home, End, Page Up and Page Down work too.
+- A group with no settings of its own shows a short description and links to the pages under it.
+- A page whose settings you've changed but not applied is shown in blue in the tree.
+- **Back** and **Forward** in the page's header step through the pages you've visited.
+
+Pages for a language or a language's profile appear under **Languages & Frameworks**. A profile's pages are only there while that profile is active (see [Languages and profiles](doc:languages-and-profiles)).
+
+## Searching settings
+
+Type in the search field at the top of the sidebar. The tree keeps only the pages whose text contains every word you typed (their titles, settings, help text and sections), with their groups open and the matching words highlighted. On the page, the settings the search found are tinted.
+
+- The window picks a page for you: one titled exactly as your search, else one whose title starts with it, else the page you were on if it matched, else the first match.
+- ↑ and ↓ in the search field move through the tree, so you can search and pick without the mouse.
+- Escape clears the search; pressing it again closes the window.
+
+## Changing a setting
+
+Each setting is a checkbox, a number field, a text field or a pop-up menu, with a line of help under it where it needs one. A number outside its allowed range is marked with the range it must be in, and isn't used until you correct it.
+
+Some choices are found on your computer when the page opens (installed toolchains, for example). A value that's no longer found is kept and shown as "⚠ Not found: …" so you can see what it was.
+
+Some settings take effect as soon as you apply them everywhere at once: themes, compact mode, fonts, the minimap. Changes to a language server's settings restart that server.
+
+## Apply, OK, Cancel and Reset
+
+Your edits in the window are a draft until you apply them:
+
+| Button | What it does |
+|---|---|
+| **Apply** | Saves and applies your edits, and keeps the window open. Only enabled while there's something to apply. |
+| **OK** | Saves and applies your edits, and closes the window. |
+| **Cancel** | Closes the window and throws your edits away. Escape (with no search), closing the window, or {{keys:editor.closeTab}} do the same. |
+| **Reset** | Shown in the page's header while the page has edits: puts that page back to what was last applied. |
+
+On macOS the buttons are in the order Cancel, Apply, OK.
+
+## Global and project settings
+
+Settings normally apply to every project. Some can be set differently for one project: the indent, whether Git fetches when the project opens, a language's build checks, the active profile, and other settings that depend on the project.
+
+On a page with such settings, while a project is open, the header has a **Global | This project** switch:
+
+- **Global** edits the values every project uses unless it has its own.
+- **This project** shows only the settings a project can override, and edits this project's values. A value you set here wins over the global one for this project.
+
+A note under the header says where your edits will be saved. The switch starts on **This project** if the project already has its own values on that page.
+
+Project values are kept with OxIDE's remembered state for the project, in its data folder, not in the project's own files, so they aren't committed with your code.
+
+## Editing settings.toml
+
+Every global setting is stored in `settings.toml` in OxIDE's data folder:
+
+| System | Folder |
+|---|---|
+| macOS | `~/Library/Application Support/OxIDE` |
+| Linux | `$XDG_DATA_HOME/oxide`, or `~/.local/share/oxide` |
+| Windows | `%APPDATA%\OxIDE` |
+
+Click **Edit settings.toml** at the bottom left of the Settings window to apply your edits, close the window and open the file in an editor.
+
+The file holds only the settings you've changed from their defaults, as TOML tables named by the first parts of each setting's key. For example, `editor.font.size` and `editor.minimap` are written as:
+
+```toml
+[editor]
+minimap = false
+
+[editor.font]
+size = 14
+```
+
+- OxIDE watches the file: save it and the change applies straight away, as if you had changed it in the window.
+- If the file can't be read (a TOML syntax error, say), OxIDE keeps the values it had and says what's wrong in the status bar.
+- Keys OxIDE doesn't recognise are kept, so a setting from a plugin or language that isn't installed right now isn't lost.
+- Keyboard shortcuts you've changed are kept here too, under `[keymap]` (see [Keymap](doc:keymap)).
+
+The keys and defaults of every setting are in the [settings reference](doc:reference-settings).
+
+## Settings that are also commands
+
+A few settings have a menu command or action as well, which changes the same setting:
+
+| Setting | Also changed by |
+|---|---|
+| **Editor ▸ General ▸ Show the minimap** | **View ▸ Minimap** ({{action:editor.toggleMinimap}}) |
+| **Appearance & Behavior ▸ Appearance ▸ Compact mode** | **View ▸ Appearance ▸ Compact Mode** ({{action:ide.toggleCompactMode}}) |
+| **Appearance & Behavior ▸ Appearance ▸ Theme** | the gear's **Theme ▸** menu |
+| **Languages & Frameworks ▸ Profile** (per project) | the profile picker in the title bar |
+
+## Other pages in Settings
+
+- **Appearance & Behavior ▸ System Settings ▸ Reopen last project on startup** (on by default): opened with no folder, OxIDE reopens the last project. Turn it off to see the welcome screen with your recent projects instead.
+- **Keymap**: your keyboard shortcuts. See [Keymap](doc:keymap).
+- **Plugins**: the installed plugins. See [Plugins](doc:plugins).
+- **Appearance & Behavior ▸ Appearance** and **Sounds**: see [Appearance](doc:appearance).

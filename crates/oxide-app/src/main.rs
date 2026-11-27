@@ -10,6 +10,7 @@
 
 use std::path::PathBuf;
 
+mod docs;
 mod shell_path;
 
 use oxide_ui::kit::{KitWindow, WidgetTree};
@@ -304,6 +305,18 @@ fn main() {
         }
         return;
     }
+    // The documentation as an MCP server for agents outside the IDE
+    // (D-426): `oxide mcp`, over stdin and stdout; no window.
+    if all.get(1).is_some_and(|a| a == "mcp") {
+        let langs = languages();
+        let mut types: Vec<_> = langs
+            .iter()
+            .flat_map(|l| l.contributions().config_types)
+            .collect();
+        types.push(oxide_workbench::run_configs::program_type());
+        docs::serve_mcp(langs, profiles(), types);
+        return;
+    }
     // Opened from the Dock or the Finder: the shell's `PATH`, not the
     // Dock's (D-375).
     if oxide_ui::app_bundle().is_some()
@@ -397,6 +410,10 @@ fn main() {
         .filter(|p| auto.contains(&p.id))
         .flat_map(|p| p.contributions.folder_kinds.iter().copied())
         .collect();
+    // The documentation's pages beside the platform's (D-426), and the
+    // profiles' actions they may name.
+    let doc_pages = docs::pages(&crate::languages(), &profiles(), &config_types);
+    let doc_actions = docs::profile_actions(&parts, &profile_windows);
     let mut tool_windows = vec![project_tool_window(
         root.clone(),
         excluded.clone(),
@@ -436,6 +453,7 @@ fn main() {
     wb.set_previews(std::mem::take(&mut languages.previews));
     wb.set_tables(std::mem::take(&mut languages.tables));
     wb.set_symbol_icons(languages.symbol_icons);
+    wb.set_doc_pages(doc_pages, doc_actions);
     {
         let shared = shared.clone();
         let base_icons = base_icons.clone();

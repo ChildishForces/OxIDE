@@ -1,0 +1,196 @@
+---
+id: git
+title: Git
+group: Version control
+order: 50
+summary: Working with Git in OxIDE: committing from the Commit tool window, pushing, pulling and fetching, branches, the Git log, diffs, resolving merge conflicts, blame, change markers in the gutter, and creating or cloning a repository.
+---
+OxIDE has Git built in, laid out as IntelliJ's: a Commit tool window, a Git tool window with the log, a branch widget in the title bar, a diff viewer and a merge tool. It reads your repository directly and runs your own `git` for anything that changes it, so your Git configuration, hooks and credential helper all apply. Changes you make with `git` in a terminal show up in OxIDE straight away.
+
+Most commands are in the **Git** menu:
+
+| Command | What it does |
+|---|---|
+| {{action:git.commit}} | Shows the Commit tool window with the message field focused |
+| {{action:git.showDiff}} | Compares the active file with its last committed version |
+| {{action:git.annotate}} | Shows or hides who last changed each line |
+| {{action:git.resolveConflicts}} | Opens the merge tool for a file with conflicts |
+| {{action:git.branches}} | Opens the Branches popup |
+| {{action:git.fetch}} | Fetches from every remote |
+| {{action:git.pull}} | Updates the current branch from its upstream |
+| {{action:git.push}} | Pushes the current branch |
+| {{action:git.init}} | Makes the project folder a Git repository |
+
+## Without a repository
+
+If your project isn't in a Git repository, the Commit and Git tool windows say so and offer **Create Git Repository…**, which runs `git init` in the project folder (also {{action:git.init}} in the Git menu). As soon as a repository exists, however it was made, everything switches on: file colours, change markers, the windows and the branch widget.
+
+## Cloning a repository
+
+Choose **File ▸ Clone Repository…** (or **Clone Repository** on the welcome screen). Enter the repository's URL; the directory follows the URL until you change it. Click Clone to start: git's progress shows in the dialog, Cancel stops it and removes the partly cloned folder, and if cloning fails, git's error shows in red. The cloned project opens in a new window. Git uses its own credential helper for passwords and tokens.
+
+**File ▸ New Project…** has a **Create Git repository** option (on by default) that runs `git init` in the new project.
+
+## The Commit tool window
+
+The Commit tool window ({{action:toolwindow.commit}}) sits on the left with the Project view. It lists your changed files in two groups:
+
+- **Changes**: modified, added and deleted files Git already tracks, ticked by default;
+- **Unversioned Files**: new files Git doesn't track yet, not ticked.
+
+Each file has its icon, its name in its status colour and its folder. Tick or untick files to choose what goes into the commit; a group's own box ticks or unticks all of it. Press Enter or double-click a file to see its diff.
+
+The toolbar above the list has **Refresh**, **Rollback** and **Show Diff**.
+
+### Committing
+
+1. Tick the files to commit.
+2. Write the message in the **Commit Message** field below the list. {{action:git.commit}} takes you straight there.
+3. Click **Commit**, or **Commit and Push…** to push straight after.
+
+OxIDE saves every open editor first, then commits exactly the ticked files, whatever else is staged. New files you've ticked are added for you.
+
+To sign off every commit (a `Signed-off-by` line), turn on **Settings ▸ Version Control ▸ Commit ▸ Sign off commits** (a per-project setting).
+
+### Amending the last commit
+
+Tick **Amend** to change the last commit instead of making a new one. If the message is empty when you tick it, the last commit's message is filled in for you to edit.
+
+### Rolling back changes
+
+Select a file and click **Rollback** to undo its changes and put it back as it was in the last commit. With no file selected, Rollback undoes the ticked files.
+
+## Change markers in the gutter
+
+Lines you've changed since the last commit are marked at the right edge of the editor's gutter: green for added lines, blue for modified ones, and a small grey mark where lines were deleted. They update as you type.
+
+Click a marker to see the lines as they were, with two actions:
+
+- **Rollback** puts those lines back as they were in the last commit (one undo step);
+- **Show Diff** opens the diff viewer for the file.
+
+Turn markers off with **Settings ▸ Version Control ▸ Git ▸ Mark changed lines in the gutter**.
+
+## File status colours
+
+File names in the Project view and on editor tabs take their Git status colour: blue for modified, green for added, red for untracked, and a different red for files with conflicts. Turn this off with **Settings ▸ Version Control ▸ Git ▸ Colour file names by their status**.
+
+## Pushing, pulling and fetching
+
+- {{action:git.push}} pushes the current branch. The first time a branch is pushed, OxIDE sets its upstream on `origin`.
+- {{action:git.pull}} updates the current branch from its upstream, merging or rebasing as your Git configuration says.
+- {{action:git.fetch}} fetches from every remote and prunes branches deleted there.
+
+While an operation runs, it shows among the background tasks at the right of the status bar; its result (or git's error) shows in the status bar when it ends. To fetch every time the project opens, turn on **Settings ▸ Version Control ▸ Git ▸ Fetch when the project opens**.
+
+If `git` isn't on your path, set **Settings ▸ Version Control ▸ Git ▸ Path to Git executable**.
+
+## The branch widget
+
+The title bar's left side shows the current branch with a branch icon (or a commit's icon and its short hash when `HEAD` is detached). During a rebase, merge or similar operation that stopped part way, it says so ("Rebasing main"). Arrows show when the branch is behind its upstream (incoming commits) or ahead of it (outgoing commits). Hover over it to see the branch, what it tracks and the counts.
+
+- Click the widget to open the Branches popup.
+- Click the incoming or outgoing arrows to see those commits.
+
+The status bar also shows the branch as `Git: main`; clicking it opens the Branches popup too.
+
+## The Branches popup
+
+{{action:git.branches}}, or a click on the branch widget, opens the Branches popup. Type to search branches and actions: the list narrows to matches, with the matched letters highlighted.
+
+At the top are actions: **Update Project…**, **Commit…**, **Push…**, **Incoming and Outgoing Commits…**, **New Branch…** and **Checkout Tag or Revision…**. While a rebase, merge, cherry-pick or revert is stopped part way, its own actions come first: **Resolve Conflicts…**, and continue, skip or abort.
+
+Below them, the branches in groups: **Recent**, **Local**, **Remote** and **Tags**. The current branch comes first, then your favourites. Click the star beside a branch to make it a favourite. Branch names with `/` are grouped into folders.
+
+Next to the search field are **Fetch** and an options menu with **Group by Prefix**, **Show Recent Branches** and **Show Tags**.
+
+### Working with the popup's keys
+
+Keys stay in the search field: Up and Down move (wrapping round), Enter runs the selected row, Right at the end of the text opens a branch's menu or a group, Left at the start closes a group, and Escape closes the popup.
+
+### A branch's menu
+
+Choose a branch (or press Right on it) to open its menu. Depending on the branch, it offers:
+
+- **Checkout**: switches to it. A remote branch is checked out as a new local branch that tracks it. If your changes would be overwritten, OxIDE asks whether to stash them around the checkout (Smart Checkout), discard them (Force Checkout) or not check out.
+- **New Branch from '…'…**: makes a branch starting there.
+- **Checkout and Rebase onto '…'**, **Rebase '…' onto '…'**, **Merge '…' into '…'**, and for remote branches **Pull into '…' Using Rebase** or **Using Merge**. Local changes are stashed around these and put back after.
+- **Update**: fetches and fast-forwards a branch you're not on.
+- **Compare with '…'**: the commits on one branch and not the other.
+- **Show Diff with Working Tree**: the files that differ between the branch and your working copy; choose one to see its diff.
+- **Show History**: the Git log, filtered to that branch.
+- **Push…**, **Rename…**, **Delete**, and **Add to Favorites** or **Remove from Favorites**.
+
+### Creating a branch
+
+Choose **New Branch…** and type a name. Spaces become `-` and characters Git doesn't allow are dropped as you type; a name that's invalid or taken is explained in red, and Create is only enabled for a good name. Options let you check out the new branch straight away and overwrite a branch with the same name.
+
+## The Git log
+
+The Git tool window ({{action:toolwindow.git}}) at the bottom shows the **Log**: every branch's history, newest first, with the commit graph on the left. Each commit shows its subject, with branch and tag labels at the end (the current branch in bold), its author and its date ("Today 14:02", "Yesterday 09:30", or the date).
+
+Select a commit to see its full message, author, hash and changed files on the right. Press Enter or double-click a file to see what that commit changed in it.
+
+### Filtering the log
+
+Above the log:
+
+- **Text or hash**: commits whose message contains the text (any case), or whose hash starts with it;
+- **Branch**: commits reachable from a local or remote branch;
+- **User**: commits by an author;
+- **Date**: the last 24 hours, 7 days or 30 days;
+- **Paths**: commits touching these paths (comma-separated, relative to the repository).
+
+Filters combine, and they search the whole history, not just the commits loaded.
+
+The log reloads by itself after commits, branch switches and fetches.
+
+## Comparing with the diff viewer
+
+{{action:git.showDiff}} compares the active file with its last committed version. You also get the diff viewer from the Commit window (double-click a file), from a change marker's **Show Diff**, from a commit's files in the log, and from the Branches popup.
+
+The diff opens in a tab, the old version on the left (read-only) and yours on the right. When the right side is your working copy, it's editable: your edits go into the file, and the diff updates as you type. Changed lines are tinted (green added, blue modified, red removed) and the words that changed within a line are brighter. Both sides scroll together so each change stays level, and the scrollbar marks where the changes are. The diff opens at the first change.
+
+### Moving between differences
+
+| Command | What it does |
+|---|---|
+| {{action:diff.next}} | Goes to the next change |
+| {{action:diff.previous}} | Goes to the previous change |
+
+The toolbar shows where you are ("2 of 4 differences") and has these options:
+
+- **Side-by-side viewer** or **Unified viewer** (one pane, each change's old lines then its new ones);
+- whitespace: **Do not ignore**, **Trim whitespaces** or **Ignore whitespaces**;
+- highlighting: **Highlight words**, **Highlight characters** or **Highlight lines**;
+- **Collapse unchanged**: long unchanged stretches fold to one row ("⋯ 23 unchanged lines"), with four lines of context round each change. Click a row to open it.
+
+On an editable right side, click » in the divider beside a change to put it back as it was (one undo step).
+
+## Resolving merge conflicts
+
+When a merge, rebase, pull or similar leaves conflicts, the conflicted files are coloured in the Project view and listed in the Commit window. Open the merge tool with {{action:git.resolveConflicts}} (it opens the active file if it has conflicts, else the first one), or double-click a conflicted file in the Commit window.
+
+The merge tool has three panes:
+
+- **left**: your version (read-only);
+- **right**: their version (read-only);
+- **middle**: the result, which starts as the common base and which you can edit freely.
+
+Each change is tinted and joined to the result: blue for changed, green for added, grey for deleted, red for a conflict. For each change:
+
+- click » on the left to take your side, or « on the right to take theirs;
+- click × to ignore that side;
+- for a conflict, take both sides (one after the other) or just one.
+
+The toolbar has **Previous** and **Next** change ({{keys:diff.previous}} and {{keys:diff.next}}), a count such as "2 changes · 1 conflict" ("All changes have been processed" when you're done), **Apply Non-Conflicting Changes**, **Accept Left** and **Accept Right** (the whole file), and **Apply**. Apply saves the result into the file, marks it as resolved in Git and closes the tab.
+
+A conflict with no lines to merge asks instead: for a file one side deleted and the other changed, **Keep Modified** or **Delete**; for a binary file, **Accept Yours** or **Accept Theirs**.
+
+After resolving, finish the operation from the Branches popup (continue the rebase, for example) or commit from the Commit window.
+
+## Annotate with Git Blame
+
+{{action:git.annotate}} (in the Git menu and the editor's right-click menu under **Git**) adds a column before the line numbers showing, for each line, the date and author of the commit that last changed it. Lines you've changed since the last commit show nothing. The column follows your edits; choose the command again to hide it.
+
+Click an annotation to select its commit in the Git log.

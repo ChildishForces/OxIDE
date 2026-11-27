@@ -1,0 +1,235 @@
+use super::*;
+
+fn table() -> ActionTable {
+    let mut t = ActionTable::default();
+    t.actions.insert(
+        "ide.gotoClass".into(),
+        ("Go to Class…".into(), vec!["⌘O".into()]),
+    );
+    t.actions
+        .insert("ide.pause".into(), ("Pause Program".into(), Vec::new()));
+    t
+}
+
+fn cx(t: &ActionTable) -> Context<'_> {
+    Context {
+        actions: t,
+        exe: "/Apps/OxIDE.app/Contents/MacOS/oxide".into(),
+    }
+}
+
+const PAGE: &str = "---
+id: nav
+title: Navigation
+group: Navigation
+order: 31
+summary: Moving around the code.
+---
+Get anywhere fast.
+
+## Go to class
+
+Press {{action:ide.gotoClass}} and type a name. The keys: {{keys:ide.gotoClass}}.
+
+```text
+## not a heading
+```
+
+## Pausing
+
+{{action:ide.pause}} stops the program ({{keys:ide.pause}}). {{action:ide.nope}}.
+";
+
+#[test]
+fn a_page_reads_its_front_matter() {
+    let p = DocPage::parse(PAGE).unwrap();
+    assert_eq!(
+        (p.id.as_str(), p.title.as_str(), p.group.as_str(), p.order),
+        ("nav", "Navigation", "Navigation", 31)
+    );
+    assert_eq!(p.summary, "Moving around the code.");
+    assert!(p.body.starts_with("Get anywhere fast."));
+    assert!(DocPage::parse("no front matter").is_err());
+    assert!(DocPage::parse("---\nid: x\n---\nbody").is_err(), "no title");
+}
+
+#[test]
+fn placeholders_take_the_keys_in_effect() {
+    let t = table();
+    let mut unknown = Vec::new();
+    let out = resolve(PAGE, &cx(&t), &mut unknown);
+    assert!(out.contains("Press **Go to Class…** (`⌘O`) and type"));
+    assert!(out.contains("The keys: `⌘O`."));
+    assert!(out.contains("**Pause Program** stops the program (no shortcut)."));
+    assert!(out.contains("`ide.nope`."), "an unknown id stays as code");
+    assert_eq!(unknown, ["action:ide.nope"]);
+    let mut none = Vec::new();
+    assert_eq!(
+        resolve("run {{oxide}} mcp", &cx(&t), &mut none),
+        "run /Apps/OxIDE.app/Contents/MacOS/oxide mcp"
+    );
+}
+
+#[test]
+fn sections_are_cut_at_headings_outside_code() {
+    let p = DocPage::parse(PAGE).unwrap();
+    let s = sections_of(&p);
+    let heads: Vec<&str> = s.iter().map(|s| s.heading.as_str()).collect();
+    assert_eq!(heads, ["Navigation", "Go to class", "Pausing"]);
+    assert_eq!(s[1].anchor, "go-to-class");
+    assert!(s[1].text.contains("## not a heading"));
+    assert_eq!(slug("  Multiple carets & more!"), "multiple-carets-more");
+}
+
+fn set() -> Docs {
+    let t = table();
+    let pages = vec![
+        DocPage::parse(PAGE).unwrap(),
+        DocPage::new(
+            "git",
+            "Version control",
+            50,
+            "Git",
+            "Commits and branches.",
+            "Intro.\n\n## Branches\n\nSwitch branches from the branch widget. Compare two branches with Compare.\n\n## Commit\n\nCommit your changes.",
+        ),
+        DocPage::new("welcome", "Start", 1, "Welcome", "Start here.", "Hello."),
+    ];
+    Docs::build(pages, &cx(&t))
+}
+
+#[test]
+fn pages_are_ordered_by_group() {
+    let d = set();
+    let ids: Vec<&str> = d.pages.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["welcome", "nav", "git"]);
+    let groups: Vec<&str> = d.groups().iter().map(|g| g.0).collect();
+    assert_eq!(groups, ["Start", "Navigation", "Version control"]);
+    assert_eq!(
+        d.unknown,
+        [("nav".to_string(), "action:ide.nope".to_string())]
+    );
+}
+
+#[test]
+fn a_later_page_replaces_one_with_its_id() {
+    let t = table();
+    let d = Docs::build(
+        vec![
+            DocPage::new("a", "Start", 1, "Old", "", ""),
+            DocPage::new("a", "Start", 1, "New", "", ""),
+        ],
+        &cx(&t),
+    );
+    assert_eq!(d.pages.len(), 1);
+    assert_eq!(d.pages[0].title, "New");
+}
+
+#[test]
+fn search_finds_sections_with_every_word() {
+    let d = set();
+    let hits = d.search("compare branches", 5);
+    assert_eq!(hits.len(), 1);
+    let h = &hits[0];
+    assert_eq!(d.pages[h.page].id, "git");
+    assert_eq!(
+        d.sections(h.page).nth(h.section).unwrap().heading,
+        "Branches"
+    );
+    assert!(h.snippet.contains("Compare two branches"), "{}", h.snippet);
+    // A word's start and plural find it too; a word nowhere finds nothing.
+    assert!(!d.search("branch", 5).is_empty());
+    assert!(!d.search("commits", 5).is_empty());
+    assert!(d.search("branches zebra", 5).is_empty());
+    assert!(d.search("the", 5).is_empty(), "only stop words");
+    // A heading beats a mention.
+    let hits = d.search("commit", 5);
+    assert_eq!(
+        d.sections(hits[0].page)
+            .nth(hits[0].section)
+            .unwrap()
+            .heading,
+        "Commit"
+    );
+    assert_eq!(d.matching_pages("go to class"), [1]);
+}
+
+#[test]
+fn agents_read_pages_sections_and_lists() {
+    let d = set();
+    let page = d.read_markdown("git", None).unwrap();
+    assert!(page.starts_with("# Git\n"));
+    assert!(page.contains("Commits and branches."));
+    let s = d.read_markdown("git#branches", None).unwrap();
+    assert!(s.starts_with("# Git ▸ Branches"));
+    assert!(!s.contains("Commit your changes"));
+    assert_eq!(
+        d.read_markdown("doc:git", Some("Commit")).unwrap(),
+        "# Git ▸ Commit\n\nCommit your changes.\n"
+    );
+    let e = d.read_markdown("git", Some("nope")).unwrap_err();
+    assert!(e.contains("`branches`"), "{e}");
+    assert!(d.read_markdown("nope", None).is_err());
+    let list = d.index_markdown();
+    assert!(list.contains("## Version control"));
+    assert!(list.contains("- `git`: **Git**. Commits and branches."));
+    let found = d.search_markdown("compare branches", 8);
+    assert!(found.contains("(`git#branches`)"), "{found}");
+    assert!(d.search_markdown("zebra", 8).starts_with("Nothing"));
+}
+
+#[test]
+fn the_export_reads_back() {
+    let d = set();
+    let dir = std::env::temp_dir().join(format!("oxide-docs-{}", std::process::id()));
+    let path = dir.join("docs.json");
+    export(&d.to_json(), &path).unwrap();
+    let back = import(&path).unwrap();
+    assert_eq!(back.pages, d.pages);
+    assert_eq!(back.search("compare branches", 5).len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every platform page parses, has a group the sidebar knows, a unique
+/// id, and links only to pages there are (that none names a language or
+/// tool is `tests/profile_boundary.rs`'s).
+#[test]
+fn the_platform_pages_hold_together() {
+    let pages = platform_pages();
+    let mut ids: Vec<&str> = pages.iter().map(|p| p.id.as_str()).collect();
+    ids.sort();
+    let n = ids.len();
+    ids.dedup();
+    assert_eq!(ids.len(), n, "page ids are unique");
+    // Pages others contribute or the references make.
+    let elsewhere = [
+        "reference-actions",
+        "reference-settings",
+        "reference-languages",
+        "reference-run-types",
+        "plugins",
+        "plugin-interface",
+    ];
+    for p in &pages {
+        assert!(
+            GROUPS.contains(&p.group.as_str()),
+            "{}: group {}",
+            p.id,
+            p.group
+        );
+        assert!(!p.summary.is_empty(), "{}: a summary", p.id);
+        let mut rest = p.body.as_str();
+        while let Some(at) = rest.find("](doc:") {
+            let tail = &rest[at + 6..];
+            let end = tail.find(')').unwrap();
+            let target = &tail[..end];
+            let id = target.split('#').next().unwrap();
+            assert!(
+                ids.contains(&id) || elsewhere.contains(&id),
+                "{}: a link to no page: {target}",
+                p.id
+            );
+            rest = &tail[end..];
+        }
+    }
+}

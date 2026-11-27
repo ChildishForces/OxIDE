@@ -1,0 +1,82 @@
+---
+id: completion
+title: Completion and documentation
+group: Editing
+order: 21
+summary: Code completion, Parameter Info, hover and Quick Documentation, doc comments rendered in place, and semantic highlighting.
+---
+OxIDE asks the file's language server for completions, signatures and documentation. These features work in any language whose server is running; the `{}` button in the status bar shows each server's state. While a server is still starting, they have nothing to show yet.
+
+## Code completion
+
+Completion suggests what you might type next: names in scope, members, keywords and snippets.
+
+- **As you type:** the list opens by itself when you type part of a name, or a `.` or `::` after one.
+- **On demand:** {{action:editor.completeCode}} (**Code** menu) opens it at the caret.
+
+In the list:
+
+| Key | What it does |
+|---|---|
+| ↑ / ↓ | move through the suggestions |
+| Enter or Tab | insert the selected suggestion |
+| Escape | close the list |
+
+Keep typing to narrow the list. Matching is fuzzy and understands camel humps, so `wcap` finds `with_capacity` and `HM` finds `HashMap`. An exact match of what you typed comes first, then names that start with it, then the rest, each group in the server's order. An exact match is selected; otherwise the server's preferred suggestion is.
+
+Each row shows a badge for its kind (function, field, type and so on), the name with the typed letters highlighted, extra detail in grey (such as the parameters, or the import it would add), and its type at the right.
+
+## What completion inserts
+
+- **The suggestion's text** replaces the word you were typing.
+- **Snippets** insert text with placeholders, such as a function's arguments. Each placeholder is outlined: type to fill it in, then Tab moves to the next and ⇧Tab to the previous. Escape, or moving out of the placeholders, ends the snippet.
+- **Imports:** if the suggestion needs an import, the server adds it after you accept, as long as you haven't changed the text since (or the import goes above where you're typing).
+- **One undo step:** everything a suggestion changed undoes together.
+- **Multiple carets:** with several carets, the suggestion goes in at every caret where you typed the same thing.
+
+## Documentation beside the completion list
+
+The selected suggestion's documentation shows beside the list: its type or signature, coloured as code, then its documentation. It follows the selection as you move through the list and never takes your keys. It sits to the right of the list, or to the left when there's no room, and never covers the line you're typing.
+
+## Parameter Info
+
+Parameter Info shows the signature of the call you're in, with the parameter the caret is on in bold and the rest faded.
+
+- **It opens** when you type `(` or `,` in a call, when you accept a completion that inserts a call, or when you press {{action:editor.parameterInfo}} (**View** menu).
+- **It follows the caret:** as you type each argument, the bold moves to the next parameter. The popup stays where it opened.
+- **It closes** when the caret leaves the call, on Escape, on a click elsewhere, or when you switch tabs.
+
+If there's no call at the caret, the status bar says "No parameters to show".
+
+## Hover and Quick Documentation
+
+- **Hover:** rest the mouse on a name for half a second to see its documentation in a popup under it. Moving to the popup is safe: it stays open while the mouse is over it, and closes a moment after the mouse leaves both the name and the popup.
+- **Quick Documentation:** {{action:editor.quickDocumentation}} (**View** menu) shows the documentation for the name at the caret, without the mouse. If there's none, the status bar says "No documentation found".
+
+In the popup:
+
+- **Code** in the documentation is coloured by its language.
+- **Web links** open in your browser; links to files open them in the editor.
+- **⌘-click** a name in the popup's code to go to its declaration.
+
+The popup closes when you type, move the caret or scroll, on Escape, and on a click elsewhere. Resting the mouse on a problem shows the problem's message instead, and while the debugger is stopped, resting on an expression shows its value (see [The debugger](doc:debugger)).
+
+## Rendered doc comments
+
+Documentation comments can be shown formatted, in place of their source lines, as IntelliJ's rendered view does: prose in the interface font, with bold, italics, inline code, lists and links, and code blocks coloured by their language.
+
+- {{action:editor.toggleRenderedDoc}} (**View** menu) switches the doc comment at the caret (or the one for the item on the caret's line) between rendered and source.
+- {{action:editor.toggleRenderedDocs}} (**View** menu) renders every doc comment in the file, or, again, shows them all as source.
+- **In the gutter:** a rendered comment has a pencil on its first row; click it to show the source. With the mouse over the gutter, a source doc comment shows a book; click it to render it.
+
+The caret doesn't go inside a rendered comment: ↑ and ↓ move over it, ← and → across it. A caret that lands inside one some other way (a search, a go-to) shows it as source. Clicking a link in a rendered comment follows it; web links open in your browser.
+
+Which comments count as documentation depends on the language.
+
+## Semantic highlighting
+
+Files are coloured in two layers. As soon as a file opens, its language's grammar colours it, and keeps up with every keystroke. Once the language server has analysed the file, it adds what only analysis knows: whether a name is a function or a macro, a type or a trait, a constant, a local variable, or something that doesn't resolve at all.
+
+Some styles follow IntelliJ's conventions, where the server reports them: statics in italics, mutable variables underlined, and deprecated items struck through.
+
+Where you edit, the grammar's colours show until the server's arrive, usually a few milliseconds later. The colours themselves come from the theme; see [Appearance](doc:appearance).

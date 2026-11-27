@@ -4734,6 +4734,7 @@ dependencies = [
  "oxide-profile-typescript",
  "oxide-ui",
  "oxide-workbench",
+ "serde_json",
 ]
 
 [[package]]

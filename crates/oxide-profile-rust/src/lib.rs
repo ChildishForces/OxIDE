@@ -41,6 +41,13 @@ pub const SYNC_STOP: Action = Action::new("cargo.syncStop");
 pub struct RustProfile;
 
 impl LanguageProfile for RustProfile {
+    fn docs(&self) -> Vec<oxide_workbench::docs::DocPage> {
+        vec![oxide_workbench::docs::page(
+            "profile-rust",
+            include_str!("../docs/profile-rust.md"),
+        )]
+    }
+
     fn id(&self) -> &'static str {
         "rust"
     }

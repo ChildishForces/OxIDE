@@ -1045,6 +1045,20 @@ pub struct DocPopup {
     hover_bar: Option<usize>,
 }
 
+/// A heading's anchor, as links name it: lower case, words joined by `-`,
+/// other marks dropped (`Multiple carets` → `multiple-carets`).
+pub fn anchor_of(heading: &str) -> String {
+    let mut out = String::new();
+    for c in heading.trim().chars() {
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+        } else if (c.is_whitespace() || c == '-' || c == '_') && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
 /// Show `markdown` as a popup next to `anchor` (below it, or above if
 /// there's no room). Escape or a click elsewhere closes it.
 pub fn show(
@@ -1151,6 +1165,32 @@ impl DocPopup {
         self.embedded = true;
         self.document = true;
         self
+    }
+
+    /// Called with a link's target when one is clicked (in place; a popup
+    /// takes it from [`show`]).
+    pub fn on_link(mut self, f: impl Fn(&str) + 'static) -> Self {
+        self.on_link = Some(Rc::new(f));
+        self
+    }
+
+    /// Where the heading with anchor `anchor` is (its top, logical px from
+    /// the widget's), once laid out: a page's `#section` links scroll there
+    /// (D-426). Anchors are the heading's words in lower case joined by
+    /// `-` ([`anchor`]).
+    pub fn heading_top(&self, anchor: &str) -> Option<f32> {
+        let mut seen = std::collections::HashSet::new();
+        self.laid.iter().find_map(|l| match l {
+            Laid::Text { y, block, .. } if seen.insert(*block) => match self.blocks.get(*block) {
+                Some(Block::Text { heading, text, .. })
+                    if *heading > 0 && anchor_of(text) == anchor =>
+                {
+                    Some(*y + self.pad())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
     }
 
     /// [`embedded`](Self::embedded), as wide as its widest line rather

@@ -32,6 +32,7 @@ mod console;
 pub mod debug;
 mod debug_breakpoints;
 mod diff;
+pub mod docs;
 mod editors;
 pub mod extensions;
 mod find;
@@ -139,6 +140,8 @@ pub mod workbench_actions {
     pub const GIT_RESOLVE: Action = Action::new("git.resolveConflicts");
     /// OxIDE ▸ Settings… (⌘,; ADR 0008).
     pub const SETTINGS: Action = Action::new("ide.settings");
+    /// The Documentation window (D-426).
+    pub const DOCUMENTATION: Action = Action::new("ide.documentation");
     /// Git ▸ Create Git Repository… (D-158).
     pub const GIT_INIT: Action = Action::new("git.init");
     /// Git ▸ Branches…: the branches popup (D-156).
@@ -1145,6 +1148,18 @@ pub struct Workbench {
     theme_name: String,
     themes_changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     settings_dialog: settings_dialog::SettingsDialog,
+    /// The Documentation window (D-426), the docs it and agents read, and
+    /// what they're made from.
+    docs_window: docs::DocsWindow,
+    docs: Rc<docs::Docs>,
+    doc_pages: Vec<docs::DocPage>,
+    doc_actions: Vec<(Action, String, Option<String>)>,
+    /// What the docs were last built for (the actions' count and the
+    /// keymap's overrides), to build them again when it changes.
+    docs_built: Option<(usize, usize, serde_json::Value)>,
+    doc_pages_version: usize,
+    /// Built again while the window was open: it shows them next frame.
+    docs_fresh: bool,
     /// Alert sounds for events (D-377).
     sounds: sounds::Sounds,
     /// Plugins' inspections and actions (D-380), and their runner.
@@ -1278,6 +1293,99 @@ fn stripe_style(right: bool, top: f32) -> Style {
             height: Dimension::auto(),
         },
         ..Default::default()
+    }
+}
+
+/// The workbench's own actions, keys and titles: those that need no
+/// workbench (its tool windows', plugins' and profiles' come with it), for
+/// [`Workbench::install`] and for the documentation's keys without a window
+/// (`oxide mcp`, D-426).
+pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
+    for (keys, action, title) in [
+        ("cmd+w", CLOSE_TAB, "Close Tab"),
+        ("cmd+t", terminal::NEW_SESSION, "New Terminal Session"),
+        ("ctrl+r", run::RUN, "Run"),
+        (
+            "ctrl+shift+r",
+            run::RUN_CONTEXT,
+            "Run Context Configuration",
+        ),
+        ("cmd+f2", run::STOP, "Stop"),
+        ("ctrl+alt+r", run::CHOOSE_RUN, "Run…"),
+        ("ctrl+alt+d", run::CHOOSE_DEBUG, "Debug…"),
+        (
+            "shift+escape",
+            HIDE_ACTIVE_TOOL_WINDOW,
+            "Hide Active Tool Window",
+        ),
+        ("ctrl+d", debug::DEBUG, "Debug"),
+        (
+            "ctrl+shift+d",
+            debug::DEBUG_CONTEXT,
+            "Debug Context Configuration",
+        ),
+        ("alt+cmd+r", debug::RESUME, "Resume Program"),
+        // A diff's own first (D-297): F7 steps into code elsewhere.
+        ("f7", DIFF_NEXT, "Next Difference"),
+        ("shift+f7", DIFF_PREV, "Previous Difference"),
+        ("f8", debug::STEP_OVER, "Step Over"),
+        ("f7", debug::STEP_INTO, "Step Into"),
+        ("shift+f8", debug::STEP_OUT, "Step Out"),
+        ("cmd+f8", debug::TOGGLE_BREAKPOINT, "Toggle Line Breakpoint"),
+        ("alt+f8", debug::EVALUATE, "Evaluate Expression…"),
+        ("alt+f9", debug::RUN_TO_CURSOR, "Run to Cursor"),
+        ("cmd+shift+f8", debug::VIEW_BREAKPOINTS, "View Breakpoints…"),
+        ("cmd+l", GOTO_LINE, "Line/Column…"),
+        (
+            "cmd+enter",
+            find_in_files::OPEN_IN_FIND_WINDOW,
+            "Open in Find Window",
+        ),
+        ("cmd+,", SETTINGS, "Settings…"),
+        ("cmd+shift+k", GIT_PUSH, "Push…"),
+        ("cmd+k", GIT_COMMIT, "Commit…"),
+        ("ctrl+right", NEXT_TAB, "Select Next Tab"),
+        ("cmd+shift+]", NEXT_TAB, "Select Next Tab"),
+        ("ctrl+left", PREVIOUS_TAB, "Select Previous Tab"),
+        ("cmd+shift+[", PREVIOUS_TAB, "Select Previous Tab"),
+        (
+            "cmd+shift+f12",
+            HIDE_ALL_TOOL_WINDOWS,
+            "Hide All Tool Windows",
+        ),
+    ] {
+        keymap.bind(keys, action.clone());
+        if registry.title(&action).is_none() {
+            registry.register_owned(action, title.to_string());
+        }
+    }
+    for (action, title) in [
+        (TOGGLE_MINIMAP, "Minimap"),
+        (TOGGLE_COMPACT, "Compact Mode"),
+        (debug::PAUSE, "Pause Program"),
+        (run::EDIT_CONFIGS, "Edit Configurations…"),
+        (GIT_SHOW_DIFF, "Show Diff"),
+        (GIT_FETCH, "Fetch"),
+        (GIT_PULL, "Pull"),
+        (GIT_ANNOTATE, "Annotate with Git Blame"),
+        (GIT_RESOLVE, "Resolve Conflicts…"),
+        (GIT_BRANCHES, "Branches…"),
+        (GIT_INIT, "Create Git Repository…"),
+        (LOCAL_HISTORY, "Show History"),
+        (SELECT_OPENED_FILE, "Select Opened File"),
+        (PROJECT_NEW, "New…"),
+        (LOCAL_HISTORY_REVERT, "Revert to Revision…"),
+        (OPEN_PROJECT, "Open…"),
+        (NEW_PROJECT, "New Project…"),
+        (CLONE_REPOSITORY, "Clone Repository…"),
+        (CLOSE_PROJECT, "Close Project"),
+        (agents::NEW_SESSION, "New Agent Session"),
+        (agents::ADD_TO_CHAT, "Add to Agent Chat"),
+        (DOCUMENTATION, "OxIDE Documentation"),
+    ] {
+        if registry.title(&action).is_none() {
+            registry.register_owned(action, title.to_string());
+        }
     }
 }
 
@@ -2001,6 +2109,13 @@ impl Workbench {
             theme_name: String::new(),
             themes_changed: Default::default(),
             settings_dialog: Default::default(),
+            docs_window: Default::default(),
+            docs: Rc::default(),
+            doc_pages: Vec::new(),
+            doc_actions: Vec::new(),
+            docs_built: None,
+            doc_pages_version: 0,
+            docs_fresh: false,
             sounds: Default::default(),
             extensions: Default::default(),
             runner: Default::default(),
@@ -6518,6 +6633,9 @@ impl Workbench {
         use agent_tools::text;
         let args = call.arguments.clone();
         let fail = |me: &Self, why: String| me.agents.answer_tool(&call, text(why, true));
+        if let Some(result) = agent_tools::docs_call(&self.docs, &call.name, &args) {
+            return self.agents.answer_tool(&call, result);
+        }
         match call.name.as_str() {
             "preview_list" | "preview_show" => {
                 let Some(file) = args["file"].as_str().filter(|f| !f.is_empty()) else {
@@ -8002,6 +8120,9 @@ impl Workbench {
         if let Some(w) = self.settings_dialog.sidebar {
             windows.insert("settings_sidebar".into(), serde_json::json!(w));
         }
+        if let Some(f) = self.docs_window.frame {
+            windows.insert("docs".into(), serde_json::json!([f.x, f.y, f.w, f.h]));
+        }
         ws.windows = serde_json::Value::Object(windows);
         ws
     }
@@ -8041,6 +8162,7 @@ impl Workbench {
         };
         self.find_in_files.set_frame(frame("find_in_files"));
         self.settings_dialog.frame = frame("settings");
+        self.docs_window.frame = frame("docs");
         self.settings_dialog.sidebar = ws.windows["settings_sidebar"].as_f64().map(|v| v as f32);
         self.fold_memory = ws.folds.clone().into_iter().collect();
         self.recent_files = ws.recent.clone();
@@ -8487,64 +8609,7 @@ impl Workbench {
         registry: &mut ActionRegistry,
         menu: &mut Option<MenuBar>,
     ) {
-        for (keys, action, title) in [
-            ("cmd+w", CLOSE_TAB, "Close Tab"),
-            ("cmd+t", terminal::NEW_SESSION, "New Terminal Session"),
-            ("ctrl+r", run::RUN, "Run"),
-            (
-                "ctrl+shift+r",
-                run::RUN_CONTEXT,
-                "Run Context Configuration",
-            ),
-            ("cmd+f2", run::STOP, "Stop"),
-            ("ctrl+alt+r", run::CHOOSE_RUN, "Run…"),
-            ("ctrl+alt+d", run::CHOOSE_DEBUG, "Debug…"),
-            (
-                "shift+escape",
-                HIDE_ACTIVE_TOOL_WINDOW,
-                "Hide Active Tool Window",
-            ),
-            ("ctrl+d", debug::DEBUG, "Debug"),
-            (
-                "ctrl+shift+d",
-                debug::DEBUG_CONTEXT,
-                "Debug Context Configuration",
-            ),
-            ("alt+cmd+r", debug::RESUME, "Resume Program"),
-            // A diff's own first (D-297): F7 steps into code elsewhere.
-            ("f7", DIFF_NEXT, "Next Difference"),
-            ("shift+f7", DIFF_PREV, "Previous Difference"),
-            ("f8", debug::STEP_OVER, "Step Over"),
-            ("f7", debug::STEP_INTO, "Step Into"),
-            ("shift+f8", debug::STEP_OUT, "Step Out"),
-            ("cmd+f8", debug::TOGGLE_BREAKPOINT, "Toggle Line Breakpoint"),
-            ("alt+f8", debug::EVALUATE, "Evaluate Expression…"),
-            ("alt+f9", debug::RUN_TO_CURSOR, "Run to Cursor"),
-            ("cmd+shift+f8", debug::VIEW_BREAKPOINTS, "View Breakpoints…"),
-            ("cmd+l", GOTO_LINE, "Line/Column…"),
-            (
-                "cmd+enter",
-                find_in_files::OPEN_IN_FIND_WINDOW,
-                "Open in Find Window",
-            ),
-            ("cmd+,", SETTINGS, "Settings…"),
-            ("cmd+shift+k", GIT_PUSH, "Push…"),
-            ("cmd+k", GIT_COMMIT, "Commit…"),
-            ("ctrl+right", NEXT_TAB, "Select Next Tab"),
-            ("cmd+shift+]", NEXT_TAB, "Select Next Tab"),
-            ("ctrl+left", PREVIOUS_TAB, "Select Previous Tab"),
-            ("cmd+shift+[", PREVIOUS_TAB, "Select Previous Tab"),
-            (
-                "cmd+shift+f12",
-                HIDE_ALL_TOOL_WINDOWS,
-                "Hide All Tool Windows",
-            ),
-        ] {
-            keymap.bind(keys, action.clone());
-            if registry.title(&action).is_none() {
-                registry.register_owned(action, title.to_string());
-            }
-        }
+        install_builtin(keymap, registry);
         // Plugins' actions (D-380): titles, and keys if they ask for any
         // (never a plain key).
         for a in &self.extensions.actions {
@@ -8555,33 +8620,6 @@ impl Workbench {
                 && k.contains('+')
             {
                 keymap.bind(k, a.action.clone());
-            }
-        }
-        for (action, title) in [
-            (TOGGLE_MINIMAP, "Minimap"),
-            (TOGGLE_COMPACT, "Compact Mode"),
-            (debug::PAUSE, "Pause Program"),
-            (run::EDIT_CONFIGS, "Edit Configurations…"),
-            (GIT_SHOW_DIFF, "Show Diff"),
-            (GIT_FETCH, "Fetch"),
-            (GIT_PULL, "Pull"),
-            (GIT_ANNOTATE, "Annotate with Git Blame"),
-            (GIT_RESOLVE, "Resolve Conflicts…"),
-            (GIT_BRANCHES, "Branches…"),
-            (GIT_INIT, "Create Git Repository…"),
-            (LOCAL_HISTORY, "Show History"),
-            (SELECT_OPENED_FILE, "Select Opened File"),
-            (PROJECT_NEW, "New…"),
-            (LOCAL_HISTORY_REVERT, "Revert to Revision…"),
-            (OPEN_PROJECT, "Open…"),
-            (NEW_PROJECT, "New Project…"),
-            (CLONE_REPOSITORY, "Clone Repository…"),
-            (CLOSE_PROJECT, "Close Project"),
-            (agents::NEW_SESSION, "New Agent Session"),
-            (agents::ADD_TO_CHAT, "Add to Agent Chat"),
-        ] {
-            if registry.title(&action).is_none() {
-                registry.register_owned(action, title.to_string());
             }
         }
         for (action, title, keys) in self.registered.iter().chain(&self.profile_actions) {
@@ -8644,6 +8682,15 @@ impl Workbench {
                 let at = app.items.len().min(1);
                 app.items.insert(at, MenuItem::Separator);
                 app.items.insert(at + 1, MenuItem::Action(SETTINGS));
+            }
+            // Help ▸ OxIDE Documentation, first (D-426).
+            if let Some(help) = bar.menus.iter_mut().find(|m| m.title == "Help")
+                && !help
+                    .items
+                    .iter()
+                    .any(|i| matches!(i, MenuItem::Action(a) if *a == DOCUMENTATION))
+            {
+                help.items.insert(0, MenuItem::Action(DOCUMENTATION));
             }
             // A Git menu, after Run (D-152).
             // File › Open… first (D-375).
@@ -11554,6 +11601,8 @@ impl Workbench {
             }
         } else if *action == SETTINGS {
             self.settings_dialog.show(tree, &self.settings, true);
+        } else if *action == DOCUMENTATION {
+            self.show_docs(tree, None);
         } else if *action == GIT_INIT {
             self.git.init();
         } else if *action == GIT_ANNOTATE {
@@ -11794,37 +11843,18 @@ impl WindowDelegate for Workbench {
     /// Keymap overrides from settings (D-162): the defaults with them
     /// applied, whenever they change; the actions for the Keymap page.
     fn keymap(&mut self, keymap: &mut Keymap, registry: &ActionRegistry) -> bool {
-        let defaults = &mut self.keymap_data;
-        if defaults
-            .as_ref()
-            .is_none_or(|d| d.actions.len() != registry.entries.len())
-        {
-            let mut actions: Vec<(Action, String)> = registry
-                .entries
-                .iter()
-                .map(|e| (e.action.clone(), e.title.to_string()))
-                .collect();
-            actions.sort_by_key(|a| a.1.to_lowercase());
-            actions.dedup_by(|a, b| a.0 == b.0);
-            let km = defaults
-                .as_ref()
-                .map_or_else(|| keymap.clone(), |d| d.defaults.clone());
-            *defaults = Some(keymap_page::KeymapData {
-                defaults: km,
-                actions,
-            });
+        let changed = self.apply_keymap(keymap, registry);
+        // The docs' keys are the ones in effect (D-426): built again when
+        // the actions, the overrides or the pages change.
+        let key = (
+            registry.entries.len(),
+            self.doc_pages_version,
+            serde_json::to_value(self.settings.keymap()).unwrap_or_default(),
+        );
+        if self.docs_built.as_ref() != Some(&key) {
+            self.docs_built = Some(key);
+            self.build_docs(keymap, registry);
         }
-        let overrides = self.settings.keymap();
-        if self.keymap_applied.as_ref() == Some(&overrides) {
-            return false;
-        }
-        let Some(d) = &self.keymap_data else {
-            return false;
-        };
-        *keymap = d.defaults.clone();
-        keymap_page::apply(keymap, &overrides);
-        let changed = self.keymap_applied.is_some() || !overrides.is_empty();
-        self.keymap_applied = Some(overrides);
         changed
     }
 
@@ -11872,6 +11902,7 @@ impl WindowDelegate for Workbench {
             || *action == TOGGLE_MINIMAP
             || *action == TOGGLE_COMPACT
             || *action == SETTINGS
+            || *action == DOCUMENTATION
             || (*action == GIT_INIT && self.git.repo.is_none())
             || (self.git.repo.is_some()
                 && [GIT_FETCH, GIT_PULL, GIT_PUSH, GIT_COMMIT, GIT_BRANCHES].contains(action))
@@ -12110,6 +12141,13 @@ impl WindowDelegate for Workbench {
             self.apply_density(tree);
         }
         self.run_settings_dialog(tree);
+        if std::mem::take(&mut self.docs_fresh) && self.docs_window.is_open() {
+            let docs = self.docs.clone();
+            self.docs_window.set_docs(tree, &docs);
+        }
+        for a in self.docs_window.poll(tree) {
+            self.perform_action_without_cx(tree, &a);
+        }
         self.run_settings(tree);
         self.run_tasks(tree, Some(cx.waker()));
         let gotos: Vec<Goto> = self.handle.goto_queue.borrow_mut().drain(..).collect();
@@ -12604,6 +12642,97 @@ impl Step {
             }
             self.0 = Some(std::time::Instant::now());
         }
+    }
+}
+
+impl Workbench {
+    /// Keymap overrides from settings (D-162): the defaults with them
+    /// applied, whenever they change; the actions for the Keymap page.
+    fn apply_keymap(&mut self, keymap: &mut Keymap, registry: &ActionRegistry) -> bool {
+        let defaults = &mut self.keymap_data;
+        if defaults
+            .as_ref()
+            .is_none_or(|d| d.actions.len() != registry.entries.len())
+        {
+            let mut actions: Vec<(Action, String)> = registry
+                .entries
+                .iter()
+                .map(|e| (e.action.clone(), e.title.to_string()))
+                .collect();
+            actions.sort_by_key(|a| a.1.to_lowercase());
+            actions.dedup_by(|a, b| a.0 == b.0);
+            let km = defaults
+                .as_ref()
+                .map_or_else(|| keymap.clone(), |d| d.defaults.clone());
+            *defaults = Some(keymap_page::KeymapData {
+                defaults: km,
+                actions,
+            });
+        }
+        let overrides = self.settings.keymap();
+        if self.keymap_applied.as_ref() == Some(&overrides) {
+            return false;
+        }
+        let Some(d) = &self.keymap_data else {
+            return false;
+        };
+        *keymap = d.defaults.clone();
+        keymap_page::apply(keymap, &overrides);
+        let changed = self.keymap_applied.is_some() || !overrides.is_empty();
+        self.keymap_applied = Some(overrides);
+        changed
+    }
+
+    /// Pages contributed beside the platform's (languages', profiles',
+    /// agents', plugins' and the generated references the app makes):
+    /// the docs are built again with them.
+    /// `actions`: those only some projects register (profiles'), so pages
+    /// can name them whichever profile is active.
+    pub fn set_doc_pages(
+        &mut self,
+        pages: Vec<docs::DocPage>,
+        actions: Vec<(Action, String, Option<String>)>,
+    ) {
+        self.doc_pages = pages;
+        self.doc_actions = actions;
+        self.doc_pages_version += 1;
+    }
+
+    /// The documentation as shown and read by agents now.
+    pub fn docs(&self) -> &Rc<docs::Docs> {
+        &self.docs
+    }
+
+    /// The docs from the keymap in effect (D-426), shown again if the
+    /// window's open, and exported for `oxide mcp` off this thread.
+    fn build_docs(&mut self, keymap: &Keymap, registry: &ActionRegistry) {
+        let mut table = docs::ActionTable::new(keymap, registry);
+        table.add_missing(&self.doc_actions);
+        let built = docs::assemble(self.doc_pages.clone(), &table, self.settings.defs());
+        for (page, what) in &built.unknown {
+            eprintln!("docs: {page}: no action for {{{{{what}}}}}");
+        }
+        self.docs = Rc::new(built);
+        self.docs_fresh = true;
+        if self.persist
+            && let Some(path) = docs::export_path()
+        {
+            let json = self.docs.to_json();
+            std::thread::spawn(move || {
+                if let Err(e) = docs::export(&json, &path) {
+                    eprintln!("docs: can't write {}: {e}", path.display());
+                }
+            });
+        }
+    }
+
+    /// Open the Documentation window (on `page`: `id` or `id#section`).
+    pub fn show_docs(&mut self, tree: &mut WidgetTree, page: Option<&str>) {
+        if self.docs_window.styler.is_none() {
+            self.docs_window.styler = Some(self.syntax.code_styler());
+        }
+        let docs = self.docs.clone();
+        self.docs_window.show(tree, &docs, page);
     }
 }
 
@@ -13771,6 +13900,83 @@ mod tests {
         wb.settings.set_keymap(Default::default());
         assert!(wb.keymap(&mut km, &reg));
         assert_eq!(km.lookup(&Keystroke::parse("cmd+l").unwrap()), [GOTO_LINE]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The documentation (D-426): built from the keymap in effect (an
+    /// override shows), opened by its action; links open pages and their
+    /// sections, Back and Forward retrace them, the search lists sections
+    /// and Enter opens the first; `action:` links come back to perform.
+    #[test]
+    fn the_documentation_window() {
+        let (mut tree, mut wb, dir) = bench();
+        let mut km = Keymap::default_macos();
+        let mut reg = ActionRegistry::standard();
+        install_builtin(&mut km, &mut reg);
+        wb.keymap(&mut km, &reg);
+        let keys = |wb: &Workbench| {
+            wb.docs()
+                .read_markdown("welcome", Some("opening-this-window"))
+                .unwrap()
+        };
+        assert!(
+            keys(&wb).contains("**Find Action…** (`⇧⌘A`)"),
+            "{}",
+            keys(&wb)
+        );
+        let mut o = std::collections::BTreeMap::new();
+        o.insert("ide.findAction".to_string(), vec!["ctrl+alt+a".to_string()]);
+        wb.settings.set_keymap(o);
+        wb.keymap(&mut km, &reg);
+        assert!(keys(&wb).contains("(`⌃⌥A`)"), "the user's own keys");
+        assert!(wb.docs().find("reference-actions").is_some());
+
+        perform(&mut wb, &mut tree, &DOCUMENTATION);
+        assert_eq!(wb.docs_window.shown_page(), Some("welcome"));
+        wb.docs_window.follow("doc:git#branches");
+        assert!(wb.docs_window.poll(&mut tree).is_empty());
+        assert_eq!(wb.docs_window.shown_page(), Some("git"));
+        // A link to a section of the same page stays on it.
+        wb.docs_window.follow("#commit");
+        wb.docs_window.poll(&mut tree);
+        assert_eq!(wb.docs_window.shown_page(), Some("git"));
+        wb.docs_window.follow("doc:keymap");
+        wb.docs_window.poll(&mut tree);
+        assert_eq!(wb.docs_window.shown_page(), Some("keymap"));
+        wb.docs_window
+            .tree(&mut tree)
+            .unwrap()
+            .perform_action(&oxide_ui::kit::actions::NAVIGATE_BACK);
+        wb.docs_window.poll(&mut tree);
+        assert_eq!(wb.docs_window.shown_page(), Some("git"));
+        wb.docs_window
+            .tree(&mut tree)
+            .unwrap()
+            .perform_action(&oxide_ui::kit::actions::NAVIGATE_FORWARD);
+        wb.docs_window.poll(&mut tree);
+        assert_eq!(wb.docs_window.shown_page(), Some("keymap"));
+        // Searching: the results, then Enter opens the best.
+        wb.docs_window.set_search(&mut tree, "merge conflicts");
+        wb.docs_window.poll(&mut tree);
+        assert_eq!(wb.docs_window.shown_page(), None, "the results");
+        wb.docs_window
+            .tree(&mut tree)
+            .unwrap()
+            .perform_action(&oxide_ui::kit::actions::INSERT_NEWLINE);
+        wb.docs_window.poll(&mut tree);
+        assert_eq!(wb.docs_window.shown_page(), Some("git"));
+        // A link to an action asks the IDE to perform it.
+        wb.docs_window.follow("action:ide.settings");
+        assert_eq!(wb.docs_window.poll(&mut tree), [SETTINGS]);
+        // ⌘W closes it; it opens where it was.
+        wb.docs_window
+            .tree(&mut tree)
+            .unwrap()
+            .perform_action(&Action::new("editor.closeTab"));
+        wb.docs_window.poll(&mut tree);
+        assert!(!wb.docs_window.is_open());
+        perform(&mut wb, &mut tree, &DOCUMENTATION);
+        assert!(wb.docs_window.is_open());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

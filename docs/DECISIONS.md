@@ -5471,6 +5471,40 @@ Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"
 - **Decided:** the wavy bar loses Material's stop dot too, as the flat one did (D-414): on both it read as a stray dot. Nothing marks the track's end now.
 - **Verified:** the progress tests; snapshots of the kitchen sink's Progress bar page, wavy and determinate, in Dark and Light.
 
+### D-426 · A Documentation window, and the docs for agents (user)
+
+- **What (Chris):** "a documentation window that will provide comprehensive documentation of the IDE … available to agents so we can have people ask their Claude Code … questions about the IDE … pursue [the UI Kitchen Sink's] style of window." Chris chose: agents reach the docs both inside the IDE and through a stdio server (`oxide mcp`); the docs are for users and plugin authors; the window is a secondary window in the IDE.
+- **One source** (`oxide_workbench::docs`): pages are Markdown with front matter (`id`, `title`, `group`, `order`, `summary`).
+  - **Platform pages** (25, `oxide-workbench/src/docs/pages/`) name no language or tool. A test checks this, plus their groups, unique ids and links.
+  - **Contributed pages:** languages through `LanguageContributions::docs` (none yet); profiles through `LanguageProfile::docs()` (Rust, TypeScript, Swift, Go: whether or not the project chose them); agents through their crate (`oxide_agent_claude::docs()`: Claude Code in the chat, and `claude mcp add … oxide mcp`).
+  - **Added by the app:** the plugin guide (`docs/plugins.md`, its links into the repository made plain text) and the WIT interface.
+  - **Generated** from the registries (`docs::reference`), so they can't go stale: every action with its keys and id, every setting by Settings page, every language (files, server, debugging, run types, previews), every run configuration type.
+  - A later page with the same id replaces an earlier one.
+- **Keys are never typed:** pages write `{{action:id}}` (title and shortcut) or `{{keys:id}}`. These are filled from the keymap in effect, so a user's override shows. The docs are built again when the actions, the overrides or the pages change (in `keymap`, the delegate hook that sees the final keymap). Profiles' actions and tool windows are added to the table whichever profile is active. A test of the app's assembled set fails on any id that names no action; it caught three, which were fixed.
+- **Search** is by section (`##`/`###`): every word asked must appear; a heading counts 5, the page's title and summary 3, and mentions up to 4. Prefixes of 3 or more letters and plurals count half. The snippet is the line with the most of the rarest words. The window's filter and `docs_search` share it.
+- **The window** (`docs::window`, Help ▸ OxIDE Documentation, `ide.documentation`, no default keys) is a titled secondary window, zoomable, remembered (`ws.windows["docs"]`), laid out as the kitchen sink:
+  - the sidebar holds the brand, a search field and the pages by group; the bar holds the page's path, Back/Forward (⌘[ ⌘]) and Copy as Markdown;
+  - the page shows its group, title and summary, then the body as a `DocPopup` document (code coloured by the syntax layer), then Previous/Next cards; the start page adds a card per group;
+  - typing in the search narrows the sidebar and lists matching sections with their lines, and Enter opens the first; ⌘F focuses the search and ⌘W closes the window;
+  - links: `doc:id#section` opens the page and scrolls to the heading (`DocPopup::heading_top`, once laid out; a 1 px timed main repaint polls up to 30 times), `action:id` performs the action, and other links open in the browser.
+- **Agents:**
+  - **Inside the IDE:** the `oxide` MCP-over-ACP server (D-368) gains `docs_search`, `docs_read` (a page, or `page#section`) and `docs_list`, and its instructions say to use them for questions about OxIDE.
+  - **Outside the IDE:** `oxide mcp` serves the same three tools over stdio (newline-delimited JSON-RPC). It answers in the client's MCP revision if it knows it (2024-11-05 to 2025-11-25), else the newest; only tools are offered. It serves what the IDE last wrote to `<data>/docs.json` (written off the UI thread when the docs are built, only when changed, never by snapshots or tests), read again when that file changes. Before the IDE has run, it builds the docs itself with the default keys (`install_builtin`, split out of `Workbench::install`; without tool windows' keys).
+  - `{{oxide}}` in pages is the running binary's path, so the setup command shown is the one for that copy.
+- **Library:** the kitchen sink's `Prose` and `NavItem` moved into `oxide-ui` (D-399 said `Prose` was the start of a library widget), each with a kitchen sink page. `DocPopup::on_link` and `heading_top`, `doc_popup::anchor_of`, and `ScrollView::set_offset_y` were added.
+- **Content:** four agents wrote the pages from `workbench.md`, the decision log and the code, under one brief (checked against the code, placeholders only, no internals). I wrote the start page and the agents page and reviewed theirs. The writers flagged what they couldn't verify (e.g. `oxide <folder>` from the app bundle, a profile's TypeScript runtime setting, Swift previews' typing); those claims were left out or kept general.
+- **Measured** (M4 Max, release): 36 pages, 247 KB of Markdown. Making the contributed pages takes 1.8 ms at startup; building the set (placeholders, sections, search words) takes 3.4 ms once on the first frame and again only when its inputs change; a search takes 0.3 ms.
+- **Verified:**
+  - tests: front matter, placeholders, sections, ordering, search, agents' Markdown, export; the platform pages' links and neutrality; every placeholder and link in the assembled set against the real actions; the MCP server's answers; the window opened by its action, with links, anchors, Back/Forward, search and Enter, an `action:` link and ⌘W, plus a keymap override reaching the docs;
+  - headless snapshots of the window (start page, search results, Enter to a section scrolled to its heading, the actions reference) and of the two new kitchen sink pages in Dark and Light with `OXIDE_VERIFY_LAYOUT=1`;
+  - `oxide mcp` driven over stdio (initialize, tools/list, a search, a section read).
+- **Not verified:**
+  - a live window: dragging by the sidebar's top and bar, and resizing;
+  - Claude Code itself running `claude mcp add` with this server (only the protocol exchange was driven by hand);
+  - the window in the Light theme in the IDE (its widgets use theme tokens, and the kitchen sink's Light pages were checked);
+  - one early snapshot didn't include the window; three runs since did, so I couldn't reproduce it.
+- **Revisit:** plugins contributing pages (a `docs/` folder in the manifest); docs for agents other than Claude Code; a "?" link from features to their page (`show_docs(tree, Some("git#branches"))` exists for it); search with stemming if questions miss.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

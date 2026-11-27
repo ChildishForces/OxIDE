@@ -1,0 +1,114 @@
+---
+id: coding-agents
+title: Coding agents
+group: Agents
+order: 70
+summary: Working with a coding agent inside OxIDE: sessions and the chat, attaching files and selections, permissions, questions and plans, reviewing and undoing changes, worktrees, and the IDE's tools for agents.
+---
+OxIDE runs **coding agents** (AI assistants that read and change your code) inside the IDE. Each conversation is a **session** that opens as a chat tab in the editor area. The agent works in your project: it reads files, edits them, runs commands and asks you when it needs permission or a decision. You see every step in the chat, and you can review or undo its changes.
+
+OxIDE talks to agents over the Agent Client Protocol (ACP), so any agent that speaks ACP can work here: those that come with OxIDE, and one of your own.
+
+## Turn an agent on
+
+Open **Settings ▸ Tools ▸ AI Agents** ({{action:ide.settings}}, or **Settings** at the bottom of the Agent Sessions window):
+
+| Setting | What it does |
+|---|---|
+| **Enable …** | One switch per agent. Only agents that are on are offered. |
+| **Encourage agents to ask questions** | Asks agents to put decisions that are yours to make (unclear requests, real trade-offs) to you as questions you answer in a card. On by default; applies to sessions started afterwards. |
+| **Custom agent's name** and **Custom agent's command** | Your own agent: any program that speaks ACP, with its arguments (quotes group words). Turn it on with **Enable Custom agent**. |
+
+OxIDE looks for an agent's program on your PATH and in the usual places programs are installed. Some agents that aren't installed can be fetched and run on demand through a package runner instead. If an agent can't start, its entry in the agent menu says why, for example that a program it needs isn't installed.
+
+The Agent Sessions window is shown only while at least one agent is on.
+
+## Start a session
+
+- {{action:agents.newSession}} starts a session with the first agent that can start, and opens the Agent Sessions window.
+- In the **Agent Sessions** tool window (at the right; {{action:toolwindow.agents}}), click **New Session**. Its ▾ opens a menu to choose the agent, plus **Configure Agents…**, which opens the AI Agents settings.
+
+A new session opens as a chat tab in the editor area. The tab is titled after the session, with the agent's icon, and spins while the agent works.
+
+## The Agent Sessions window
+
+The window lists the project's sessions, newest first, each with its agent's icon and how long ago it was used (such as "2m" or "4w"). Double-click a session to open it again: its conversation is loaded back from the agent, with a placeholder showing while it loads. Right-click a session for **Rename…** and **Delete…** (deleting asks first).
+
+Sessions are remembered for the project in OxIDE's own state, never in the project folder.
+
+## Chatting with an agent
+
+Type in the box at the bottom of the chat (the **composer**) and press Enter to send; Shift-Enter starts a new line. The box grows with your text.
+
+- **While the agent works**, Enter queues your message instead: queued messages wait above the composer and are sent one at a time when the agent is done. Each has buttons to **Edit** it (back into the box), **Interrupt** (stop the agent and send this one now) and **Remove** it.
+- **Stop** (■ beside the send button) stops the agent's current turn.
+- **Slash commands:** type `/` to see the agent's commands, with hints. Use the arrow keys to choose, Enter or Tab to insert one, and Escape to close the list.
+- **Mode and model:** the dropdowns inside the box choose the agent's model and its permission mode. A padlock shows modes that ask before acting.
+- **Meters** under the box show how much of the context is used, any account limits the agent reports (with when they reset), cost and time worked. Click the context meter for **Show Context Usage** and **Compact Session**.
+
+The chat shows your messages at the right and the agent's replies, thoughts and work as they stream in. Steps in a row fold into one line, such as "Edited 2 files · Ran 3 commands · Read 4 files +12 −3"; click it to see each step. A command shows its exit code and opens to its output. A finished turn folds its work away unless something failed or is waiting for you. Work done by an agent's helper agents (subagents) appears under the step that launched them.
+
+The latest reply has **Copy**, **Quote Reply** and **Fork**. Right-click any message for **Copy** and, for your own, **Edit** and **Run Again**, or for the agent's, **Quote Reply**; **Fork Session** opens a new tab with a copy of the conversation so far. While you're scrolled up, **Jump to Latest** takes you back to the end.
+
+Links the agent mentions, such as issues, pull requests, commits, websites and documents, appear as pills above the composer; each is a menu to open, copy or add it to your message.
+
+## Adding files and selections to the chat
+
+- **From the editor:** select some code, right-click and choose **Add to Agent Chat** ({{action:agents.addToChat}}). It attaches the selection, or the whole file if nothing is selected, to the last chat you used, starting a session if none is open.
+- **`@` in the composer:** type `@` to look up a file (open files first, then the project's) and attach it.
+- **The + button:** **Reference a File** (the same as typing `@`) and **Attach Image…**, which opens a file picker for images and videos.
+- **Drag and drop** files from the Finder onto a chat, or paste files or an image.
+
+Attachments show as chips above your text; click a chip's ✕ to remove it.
+
+## Permission requests
+
+When the agent wants to do something its mode doesn't allow on its own, such as running a command or editing a file, the chat shows a card, "Allow …?", with the agent's options (for example allowing it once, always, or rejecting it). Click one to answer; the chat keeps a line saying what you chose. If you stop the turn, unanswered requests are cancelled.
+
+Choose a mode that asks less often, or more, from the mode dropdown in the composer.
+
+## Questions from the agent
+
+An agent can ask you questions as a form. The oldest waiting question appears as a card above the composer: its options as cards (one may be marked **Recommended**), each with a number key that picks it, and **Other** to type your own answer. Several questions show as tabs. **Submit** sends your answers once every question has one (Enter submits), and **Skip** (or Escape) lets the agent carry on without an answer. The chat keeps a line with what you answered.
+
+## Reviewing a plan
+
+In a planning mode, the agent ends by showing you its plan in a card, as a document, with its question. You can:
+
+- **Accept** it (or accept and switch to a mode that asks less, when the agent offers that), and the agent starts work;
+- **Request changes**: type what you'd like changed and press Enter (**Send changes**). The agent keeps planning with your notes.
+
+The agent's to-do list for its work, when it reports one, shows in the chat as a **Plan** card with each step's status.
+
+## Reviewing and undoing changes
+
+Every edit the agent makes is shown in the chat as a compact diff, with **Review** (open it in a diff tab) and **Undo**. OxIDE writes the agent's edits through your open editors, and Local History keeps what each file was before.
+
+Once there are changes, the chat's header shows **Review Code** with the lines added and removed. Click it to open the **Changes** sidebar at the chat's right; its ▾ has **Review Code** (a diff tab per file) and **Undo All Changes**.
+
+The Changes sidebar lists each changed file, coloured by what happened to it, with its lines added and removed:
+
+- **Whole Session** or **Last Turn** chooses which changes to list.
+- Double-click a file to see its diff; right-click it for **Show Diff**, **Open File** and **Rollback…**.
+- **Refresh**, **Rollback All Changes…** and **Hide Changes** are in the sidebar's title row.
+
+Undo only reverses an edit where it can find the agent's text unchanged; if the file has changed since, it says so and leaves it alone.
+
+## Sessions in a worktree
+
+In a git repository, a new session can work in a **worktree** of its own instead of your checkout. Above the prompt of a new session (before its first message), choose **New Worktree** instead of **Local**. OxIDE makes a git worktree on a new branch (`oxide/agent-…`) from your current commit, kept in OxIDE's state folder, not in your project. The agent works there, so it can't touch your working copy, and several sessions can work at once. The chat's header shows the worktree's branch.
+
+For a worktree session, the Changes sidebar comes from git: **Uncommitted** and **Committed** changes (each commit with its files), compared with where the worktree started, including changes made by commands. Rollback returns a file (or everything) to the start. **Accept** (✓) copies every changed file into your checkout, through Local History; files you've changed in your checkout since the worktree started are left as they are, and OxIDE tells you which.
+
+Deleting the session removes its worktree and branch.
+
+## Alert sounds
+
+OxIDE can play a sound when an agent finishes its queue or needs your input: choose sounds for **AI agent finished its queue** and **AI agent needs input** in **Settings ▸ Appearance & Behavior ▸ Sounds**, and turn on **Only while OxIDE is in the background** if you only want them when you're elsewhere.
+
+## The IDE's own tools for agents
+
+OxIDE gives agents that support MCP servers its own server, named `oxide`, with tools for the IDE. Nothing needs setting up: it's offered to each session automatically.
+
+- **Preview tools** drive the [Preview tool window](doc:live-preview): list a file's previews, show one and wait for its build (with the build's errors if it fails), choose the device and light or dark appearance, rebuild it, and say what's showing. You see the preview update as the agent works.
+- **Documentation tools** let agents running inside OxIDE read this documentation, so you can ask an agent how to do something in OxIDE. See [Ask your agent about OxIDE](doc:agents-and-docs).

@@ -52,6 +52,13 @@ const PAGE: &str = "Languages & Frameworks/Swift/Swift Package Manager";
 pub struct SwiftProfile;
 
 impl LanguageProfile for SwiftProfile {
+    fn docs(&self) -> Vec<oxide_workbench::docs::DocPage> {
+        vec![oxide_workbench::docs::page(
+            "profile-swift",
+            include_str!("../docs/profile-swift.md"),
+        )]
+    }
+
     fn id(&self) -> &'static str {
         "swift"
     }

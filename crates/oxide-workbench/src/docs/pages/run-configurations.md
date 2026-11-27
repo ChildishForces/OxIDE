@@ -1,0 +1,156 @@
+---
+id: run-configurations
+title: Run configurations
+group: Run and debug
+order: 60
+summary: Running your programs: the run widget in the title bar, the gutter's ▶ markers, run configurations and where they're stored, and the Run tool window.
+---
+A **run configuration** says what to run and how: a name, a type, the type's settings (such as a command and its arguments, or a program and its working directory) and environment variables. OxIDE works the way IntelliJ does: you pick a configuration in the title bar and run or debug it, or you click a ▶ in the editor's gutter and OxIDE makes a configuration for you.
+
+## Run something quickly
+
+- **From the gutter:** click the ▶ beside a program's entry point or a test, and choose **Run '…'** (or **Debug '…'**) from the menu that opens below it.
+- **From the caret:** {{action:run.runContext}} runs the ▶ at or above the caret. The editor's context menu offers the same, as **Run '…'** and **Debug '…'**.
+- **The selected configuration:** {{action:run.run}} runs the configuration selected in the title bar. If none is selected, it runs the ▶ at or above the caret.
+- **Any configuration:** {{action:run.chooseRun}} opens a list of every configuration in the middle of the window; pick one to run it. {{action:run.chooseDebug}} does the same for debugging, and lists only configurations that can be debugged.
+
+If there's nothing to run where the caret is, OxIDE says "Nothing to run here".
+
+All of these are also in the **Run** menu, next to **Edit Configurations…** and **Stop**.
+
+## The run widget in the title bar
+
+The right of the title bar holds the run widget:
+
+- **The configuration chooser** shows the selected configuration's icon and name. Click it for a list of every configuration; choosing one selects it. When the selected configuration is temporary, the list also offers **Save '…' Configuration**. The last row is **Edit Configurations…**.
+- **Where it runs:** some configuration types run in more than one place, for example on this computer or on a simulator. For those, a second chooser beside the name picks the destination.
+- **Run** and **Debug** run or debug the selected configuration. Hover over a button to see what it does.
+- **Stop** appears while something runs.
+
+While the selected configuration is running or being debugged, **Run** turns into **Rerun** on a green button and **Stop** is a red button, as in JetBrains IDEs.
+
+## The ▶ markers in the gutter
+
+Languages find what can be run in a file: programs' entry points, tests, and groups of tests. Each gets a ▶ in the gutter, on its line. Clicking a ▶ opens a menu with **Run '…'** and, if the configuration type can be debugged, **Debug '…'**.
+
+Running from a ▶ makes a **temporary configuration** with the ▶'s name and selects it in the title bar. If a configuration with the same settings already exists, that one is selected instead. OxIDE keeps the five most recent temporary configurations; save one to keep it for good (from the chooser's **Save '…' Configuration**, or with **Save** in Edit Configurations).
+
+After a test run, a test's ▶ shows its latest result: a green mark if it passed, red if it failed. A ▶ for a group of tests shows red if any of them failed. See [Tests](doc:tests).
+
+Files that define live previews also have a ▶ beside each preview; it shows the preview instead of running anything. See [Live previews](doc:live-preview).
+
+## Edit Configurations
+
+{{action:run.editConfigurations}}, in the **Run** menu, opens the **Run/Debug Configurations** dialog. It's also the last row of the title bar's chooser and of the **Run…** and **Debug…** lists, and the gear in the Run tool window's toolbar opens it at that run's configuration.
+
+On the left, a toolbar and a tree of configurations, grouped by type (click a group's chevron to open or close it; temporary configurations are dimmed):
+
+| Button | What it does |
+|---|---|
+| **Add New Configuration** | Choose a type, then fill in a new configuration of that type. |
+| **Remove Configuration** | Removes the selected configuration. |
+| **Copy Configuration** | Makes a copy of the selected configuration. |
+| **Move Up** / **Move Down** | Changes the order. |
+
+On the right, the selected configuration's form:
+
+- **Name**, with **Store as project file** to share it (see below).
+- The type's own fields, with hints in empty fields (such as "Project root") and help under them.
+- **Environment variables**, separated by semicolons: `VAR=value; VAR1=value1`.
+- **Debug adapter**, for types that can be debugged: the adapters your languages provide. **Default** uses the first one; "None installed" means no adapter was found.
+- **Command line**: the exact command the configuration runs, or why it can't run yet (for example, a missing program).
+
+A temporary configuration says it was made from a ▶ and offers **Save**.
+
+At the bottom, **Run** and **Debug** apply your changes, close the dialog and run or debug the selected configuration. **Cancel** (or Escape) throws your changes away, **Apply** keeps them and leaves the dialog open, and **OK** keeps them and closes it. When changes are applied, an empty name becomes "Unnamed" and a repeated name gets a number, such as "(2)".
+
+## Configurations the project suggests
+
+Some configuration types look at your project and suggest configurations, for example one for each program and test suite your build tool knows about. These **detected configurations** appear first in the list as soon as the project opens (and again whenever you open Edit Configurations), and the first one is selected if you haven't chosen anything.
+
+Detected configurations aren't saved: they're worked out each time. If you edit one, your version is saved as your own configuration and takes its place, as the note in the dialog says. You can't remove a detected configuration (it would come back), but you can copy it.
+
+## Configuration types
+
+Each type has its own fields and makes its own command line. Types come from languages: a language's profile or language support typically adds a type for the project's build tool, which also makes the configurations behind its ▶ markers. Some types can be debugged and some read test results. See [Run configuration types](doc:reference-run-types) for the full list in your installation.
+
+OxIDE itself always provides the **Program** type: any executable, with:
+
+| Field | What it holds |
+|---|---|
+| **Program** | A name on your PATH, or a path. |
+| **Arguments** | Separated by spaces; quote an argument that has spaces in it. |
+| **Working directory** | Relative to the project; leave it empty for the project root. |
+
+The Program type can't be debugged.
+
+## Shared configurations: .oxide/run.toml
+
+A configuration with **Store as project file** turned on is saved in the project, in `.oxide/run.toml`, so you can commit it and share it with everyone working on the project. Other configurations are kept in OxIDE's own state for the project, outside the project folder.
+
+The file holds one `[[configuration]]` table per configuration: its `name`, its `type` (the type's id, such as `program`), its fields by key, and `env` for environment variables. Paths inside the project are written as `$PROJECT_DIR$`, so the file works wherever the project is checked out. For example:
+
+```toml
+# OxIDE run configurations shared with the project (Edit Configurations…).
+[[configuration]]
+name = "Serve"
+type = "program"
+program = "$PROJECT_DIR$/bin/serve"
+args = "--port 8080 --verbose"
+cwd = "web"
+env = "LOG=debug;PORT=8080"
+```
+
+OxIDE rewrites the file when you apply changes in Edit Configurations, and removes it when no configuration is shared. If the file can't be read or written, OxIDE tells you in the status bar.
+
+## The Run tool window
+
+Running a configuration opens the **Run** tool window at the bottom ({{action:toolwindow.run}}). Each configuration gets a tab in the window's title row, with a ▶ before its name; the tab spins while its program runs.
+
+The toolbar, from the left:
+
+| Button | What it does |
+|---|---|
+| **Rerun** | Runs the configuration again in the same tab. With focus in the Run window, {{keys:editor.replace}} does the same, as in IntelliJ. |
+| **Rerun Failed Tests** | For a test run with failures: runs just the failed tests again (see [Tests](doc:tests)). |
+| **Debug** | Debugs the same configuration. |
+| **Stop** | Stops the program (enabled while it runs). |
+| **Find** | Opens a find field in the toolbar's row. |
+| **Scroll to the End** | Jumps to the newest output. |
+| **Clear All** | Clears the output. |
+| **Edit Configuration…** | Opens Edit Configurations at this run's configuration. |
+
+When nothing has run yet, the window says "Nothing to show".
+
+### Reading the output
+
+The output scrolls like the editor. The command line comes first, in grey italics. Then the program's standard output appears as it arrives, keeping its colours, with standard error in red. A `file:line` reference in the output is underlined: click it to open that place in the editor. Web addresses open in your browser.
+
+While the view is at the end it follows new output; scroll up and it stays where you are. The console keeps the last 50,000 lines.
+
+To find text in the output, click **Find** and type: it finds the newest match, ignoring case. Enter goes to the match above, and Escape closes the field.
+
+### Typing into a running program
+
+With focus in the Run window, what you type goes to the program's input. It's echoed in green at the end of the output: Backspace edits it, Return sends the line, Control-C interrupts the program and Control-D ends its input.
+
+### When a program ends
+
+When the program ends, the console prints "Process finished with exit code N" (if the program was killed by a signal, the code is 128 plus the signal, so Control-C gives 130). The tab stays, so you can read the output. Running the same configuration again reuses its tab and stops the old program if it's still running. Quitting OxIDE stops every program it started.
+
+You can have OxIDE play a sound when a run finishes or fails: see **Settings ▸ Appearance & Behavior ▸ Sounds** (**Run finished**, **Run failed**).
+
+## Stop and Rerun
+
+- {{action:run.stop}} stops the debug session if there is one, otherwise the run shown in the Run tool window. It's also the red **Stop** button in the title bar.
+- To run again, use **Rerun** in the title bar (while the selected configuration runs), **Rerun** in the Run tool window, or {{action:run.run}}.
+
+## The Build tool window
+
+Some profiles report work such as syncing the project with its build tool in the **Build** tool window, at the bottom. It has a tab for each kind of work, each showing its last run as a tree of steps (each with a status icon and how long it took) beside the tools' output.
+
+## Background tasks
+
+Long-running work, such as indexing the project, a language server starting up or a profile syncing the project, shows at the right of the status bar: the first task's title, "+N" for any others, and a progress bar. Click it, or choose {{action:ide.showBackgroundTasks}} (**Window** menu), for a popup listing every task with its progress and what it's working on. The popup closes when you click it again, click elsewhere, or the last task ends.
+
+Beside it, the `{}` button shows how your language servers are doing (green when ready, amber while starting or working, red when one is missing or stopped). Click it, or choose {{action:ide.showLanguageServices}}, to see each server's state with a **Restart** button; {{action:ide.restartLanguageServers}} restarts them all.

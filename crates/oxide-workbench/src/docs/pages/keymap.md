@@ -1,0 +1,73 @@
+---
+id: keymap
+title: Keymap
+group: Customizing
+order: 82
+summary: OxIDE's IntelliJ macOS keymap, and how to find an action's shortcut, add or remove shortcuts and reset them on the Keymap page in Settings.
+---
+OxIDE's keyboard shortcuts are IntelliJ's default macOS keymap, so if you've used IntelliJ IDEA or another JetBrains IDE on a Mac, your shortcuts already work. You can change any of them on the **Keymap** page in Settings. For every action and its current shortcut, see the [actions reference](doc:reference-actions).
+
+## The default keymap
+
+Every command in OxIDE is an action with a title, and most have IntelliJ's macOS shortcut. A few to start with:
+
+| Action | |
+|---|---|
+| Find any action by name | {{action:ide.findAction}} |
+| Search for anything | {{action:ide.searchEverywhere}} |
+| Open a file by name | {{action:ide.gotoFile}} |
+| Open Settings | {{action:ide.settings}} |
+
+The keymap is called **macOS**; it's the only one so far. You can see it checked in the gear's **Keymap ▸** menu at the right of the title bar.
+
+Shortcuts shown anywhere in OxIDE are the ones in effect: menus, Find Action, tooltips and these documentation pages all show your shortcuts once you've changed them.
+
+## Finding an action's shortcut
+
+- Press {{keys:ide.findAction}} and type part of the action's name: each match shows its shortcut.
+- Or open the **Keymap** page and search for it.
+
+## Opening the Keymap page
+
+Open **Settings ▸ Keymap** ({{action:ide.settings}}), or click the gear at the right of the title bar and choose **Keymap ▸ Configure Keymap…**.
+
+The page lists every action that has a title, sorted by name, with its shortcuts beside it in macOS notation (⌘, ⌥, ⌃, ⇧). Shortcuts you've changed are shown in blue.
+
+Type in **Search actions or shortcuts** to narrow the list. The search matches an action's name, its id, or its shortcuts: type `⇧⌘F` (or `shift+cmd+f`) to find what that key does. Modifiers go in macOS's order: ⌃ ⌥ ⇧ ⌘.
+
+Click an action to select it, or move the selection with ↑ and ↓.
+
+## Adding a shortcut
+
+1. Select the action.
+2. Click **Add Shortcut…**. The row says "Press a shortcut…".
+3. Press the keys. Press Escape to stop without adding anything.
+
+A shortcut needs ⌘, ⌃ or ⌥ (or a function key): a plain letter or digit can't be a shortcut, because typing it inserts text. An action can have several shortcuts; adding one keeps the ones it already has.
+
+If another action already had that shortcut, it's taken from that action, and the page says so: "Added", the shortcut, then "removed from" and that action's name.
+
+## Removing and resetting shortcuts
+
+- **Remove Shortcuts** takes every shortcut away from the selected action. It stays available from menus and Find Action.
+- **Reset** gives the selected action its default shortcuts back.
+
+## Applying keymap changes
+
+Keymap changes are part of the Settings window's draft, like any other setting: click **Apply** or **OK** to use them, or **Cancel** to throw them away (see [Settings](doc:settings#apply-ok-cancel-and-reset)). Once applied, the new shortcuts work at once, and the menu bar shows them.
+
+## Where shortcut changes are kept
+
+Your changes are stored in `settings.toml`, in OxIDE's data folder, under `[keymap]` (see [Settings](doc:settings#editing-settingstoml) for where that is). Only actions you've changed are listed, each with its whole list of shortcuts; an empty list means the action has none. Action ids have dots in them, so they're written as nested tables:
+
+```toml
+[keymap.editor]
+gotoLine = ["cmd+g"]
+
+[keymap.git]
+push = []
+```
+
+Shortcuts are written as modifiers then the key, joined by `+`: any of `ctrl`, `alt`, `shift` and `cmd` (OxIDE writes them in that order), then the key, for example `shift+cmd+f` or `alt+f12`. You can edit this by hand; OxIDE reloads the file when you save it.
+
+Keymap changes apply to every project; a project can't have its own shortcuts.

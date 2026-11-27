@@ -54,6 +54,13 @@ fn icon(svg: &[u8]) -> oxide_render::Icon {
 pub struct GoProfile;
 
 impl LanguageProfile for GoProfile {
+    fn docs(&self) -> Vec<oxide_workbench::docs::DocPage> {
+        vec![oxide_workbench::docs::page(
+            "profile-go",
+            include_str!("../docs/profile-go.md"),
+        )]
+    }
+
     fn id(&self) -> &'static str {
         "go"
     }

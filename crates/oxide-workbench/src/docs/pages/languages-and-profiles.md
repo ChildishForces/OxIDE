@@ -1,0 +1,108 @@
+---
+id: languages-and-profiles
+title: Languages and profiles
+group: Languages
+order: 90
+summary: How OxIDE supports a language (its language, always on, and its profile, on when it fits the project), switching profiles, language servers and syntax highlighting.
+---
+Everything OxIDE knows about a particular language comes in two parts: the **language** itself, which is always on, and a **profile** for its build tool, which turns on when it recognises your project. This page explains the difference, how to choose which profiles are active, and how language servers and syntax highlighting work. For the languages installed in your OxIDE, see the [languages reference](doc:reference-languages).
+
+## Languages
+
+A language is what OxIDE knows about a kind of file. Every installed language is active in every project, so a file of any language you have installed is highlighted and understood wherever you open it. A language can bring:
+
+- **Syntax highlighting**, code folding, sticky lines, and the symbols shown in the Structure tool window and the breadcrumbs.
+- **Comments**: what {{action:editor.commentWithLineComment}} and {{action:editor.commentWithBlockComment}} insert.
+- **File icons** for its source files in the Project view and on editor tabs.
+- **Its language server**, which gives completion, errors and warnings, navigation, hover documentation, rename, formatting and more.
+- **Its debug adapter**, for the [debugger](doc:debugger).
+- **Runnables**: the ▶ in the gutter beside a program's entry point or a test, and the [run configuration types](doc:reference-run-types) that run and debug them.
+- **New project templates** offered by **File ▸ New Project…**.
+- **Previews** or table views for files it can show rendered.
+- **Settings** of its own, under **Settings ▸ Languages & Frameworks**.
+
+A language recognises its files by their extension, and some by their name or, for a file with no extension, by the program named on its first `#!` line.
+
+## Profiles
+
+A profile is OxIDE's support for a build tool or project system. It's active when it detects your project, usually by a file at the project's root such as a build manifest. A profile can bring:
+
+- **Tool windows**, for example a tree of your project's packages and their dependencies.
+- **Project sync**: reading the project's structure from its build tool when the project opens and when its build files change, with the steps shown in the Build window's Sync tab.
+- **Actions**, which you can find with {{action:ide.findAction}}.
+- **Excluded folders**, such as build output, which search, Find in Files and the file watcher leave out. The Project view still lists them, and reads their contents only when you expand them.
+- **Folder kinds**, such as test resources, marked in the Project view.
+- **Icons** for the build tool's own files.
+- **Language server settings** that suit the tool, merged over the language's own.
+- **Other views** of the project in the Project tool window, and **live previews** in the Preview tool window.
+
+Several profiles can be active at once: a project with two build tools gets both. Each profile has a page of its own in the **Languages** section of this documentation, describing what it detects, its tool windows, its actions and its language server.
+
+## Choosing the active profiles
+
+The title bar has a profile picker after the branch. It offers:
+
+- **Automatic**, the default, which uses every profile that fits the project. Its label lists them, for example "Automatic (A + B)", or "Automatic (none)" when none fits.
+- Each installed profile on its own, whether or not it detected the project.
+
+The same choice is the per-project setting **Settings ▸ Languages & Frameworks ▸ Profile**. It's remembered with the project.
+
+A change applies at once, without reopening the project:
+
+- the profiles that are no longer active take their tool windows, actions, settings pages, excluded folders, file icons and previews away, and the new ones add theirs;
+- the Project view is read again, and search and the index start again with the new excluded folders;
+- language servers whose settings changed restart with the new ones.
+
+Settings you made for a profile are kept while it's inactive and come back with it.
+
+## Which folder is the project
+
+When you open a folder, that folder is the project. When you open a single file, OxIDE uses the project a profile says the file belongs to (its build tool's project or workspace), else the nearest folder above it that holds a Git repository, else the file's own folder.
+
+## Language servers
+
+Most code insight comes from each language's language server, a separate program OxIDE talks to in the background. OxIDE never waits on a server while you type: results show up when they're ready, and only if they still apply to the text on screen.
+
+### How a server starts
+
+A server starts when you open the first file it handles, and each project root it works in gets its own. OxIDE looks for the server's program:
+
+1. where the language says to look (a language may pick a program for your project, such as one installed in the project itself);
+2. on your `PATH`, and in the usual places programs are installed (your package managers' folders and the like), so it's found even when OxIDE was started from the Dock or the Finder;
+3. for a server distributed as a package, OxIDE can fetch and run it with your package manager when it isn't installed.
+
+A server that can't be found or fetched shows as not found, and where the language knows how to install it, a notification says how. Language-specific details, such as which setting holds the server's path, are on each profile's page.
+
+A language server that comes from a [plugin](doc:plugins) asks first: OxIDE shows "Allow … to run a program?" with the command it would run, and remembers your answer until the plugin's version or the command changes.
+
+### Language Services
+
+The `{}` button at the right of the status bar shows how the language servers are doing: a green dot when they're ready, amber while one is starting or working, red when one wasn't found or has stopped. Click it, or choose **Window ▸ Show Language Services** ({{action:ide.showLanguageServices}}), for a list of every server with:
+
+- its name and version;
+- what it's doing ("Starting…", indexing progress, "Ready (loaded in 2.7 s)"), or why it isn't running;
+- the project folder it works in;
+- a **Restart** button.
+
+**Window ▸ Restart Language Servers** ({{action:ide.restartLanguageServers}}) restarts all of them. A restarted server is sent your open files again, and errors, colours and hints come back once it's ready.
+
+While a server is starting or indexing, its progress also shows in the background tasks indicator at the right of the status bar (**Window ▸ Show Background Tasks**, {{action:ide.showBackgroundTasks}}).
+
+### Server settings
+
+A language's server settings (the program's path, which hints it shows and the like) are on its page under **Settings ▸ Languages & Frameworks**. Changing one restarts the server. **Settings ▸ Editor ▸ Inlay Hints ▸ Show inlay hints** turns inlay hints off for every language.
+
+What the servers give you is described on the editing pages: [completion](doc:completion), [code actions](doc:code-actions), [navigation](doc:navigation) and [problems](doc:problems).
+
+## Syntax highlighting
+
+Highlighting comes from the language's grammar, so it works without a language server and before one is ready.
+
+- **Colours on the first frame**: a file of ordinary size is coloured as it opens. A very large file opens at once and is coloured a moment later; typing is never held up.
+- **Code inside code**: code blocks in documentation comments, code embedded in another language and the like are highlighted in their own language.
+- **Semantic colours**: once the language server is ready, its knowledge of each name is painted over the grammar's colours, so, for example, a type and a variable with similar-looking names get their own colours. As in IntelliJ, static items are shown in italics, mutable variables underlined and deprecated items struck through, where the server reports them. Lines you've just edited keep the grammar's colours until the server catches up.
+- **The theme decides the colours**: highlighting follows the theme, and a theme of your own can change any of it (see [Appearance](doc:appearance#making-your-own-theme)).
+
+## Languages from plugins
+
+Plugins can add languages too: grammars and highlighting, file types, comments and a language server, used exactly as a built-in language's are. See [Plugins](doc:plugins).

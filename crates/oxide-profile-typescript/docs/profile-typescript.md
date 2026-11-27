@@ -1,0 +1,203 @@
+---
+id: profile-typescript
+title: JavaScript and TypeScript
+group: Languages
+order: 92
+summary: How OxIDE works with JavaScript and TypeScript projects: detection, the JavaScript engine (Node, Bun or Deno), the package manager, the TypeScript language server, run configurations, tests and new projects.
+---
+OxIDE edits JavaScript, JSX, TypeScript and TSX files in every project, with highlighting, structure, folding and the TypeScript language server. When you open a JavaScript or TypeScript project, the **JavaScript and TypeScript profile** also becomes active: it picks the engine your scripts and tests run on, hides `node_modules`, and adds the project's package scripts as run configurations. See [Languages and profiles](doc:languages-and-profiles) for how languages and profiles fit together.
+
+## Files OxIDE recognises
+
+| Files | Opened as |
+|---|---|
+| `.js`, `.mjs`, `.cjs`, `.jsx` | JavaScript (JSX included) |
+| `.ts`, `.mts`, `.cts` | TypeScript |
+| `.tsx` | TSX |
+
+All of them get:
+
+- **Highlighting** by role: keywords, types, functions and methods, parameters, constants, strings, and JSX tags, components and attributes.
+- **Structure and breadcrumbs:** classes, interfaces, enums, type aliases, namespaces, functions, methods, fields and top-level variables are symbols, with IntelliJ's icons. A variable declared inside a function body is not listed.
+- **Folding and sticky headers** for classes, functions, methods, arrow functions and control blocks; objects, arrays, JSX elements, template strings, block comments and runs of imports fold too.
+- **Documentation comments:** `/** … */` comments are rendered as documentation.
+- **Comments:** line comments use `//`, block comments `/* */`.
+
+In the Project view these files show the generic script icon.
+
+## When the profile is active
+
+The profile is active when the project folder contains any of these files:
+
+- `package.json`
+- `deno.json` or `deno.jsonc`
+- `tsconfig.json` or `jsconfig.json`
+- `bun.lock`, `bun.lockb` or `bunfig.toml`
+
+A file's project is the **outermost** folder above it that has one of those files. In a monorepo with a `package.json` at the root and one in each package, the project is the workspace root, not the package.
+
+While the profile is active:
+
+- **`node_modules` is excluded** from the Project view and from search.
+- **Package folders are marked:** beside a `package.json`, `src` is shown as a sources folder, and `test`, `tests` and `__tests__` as test sources folders.
+- The **Runtime** setting appears (see below), and its choice applies to the language's run configurations.
+
+The profile adds no tool windows or actions of its own.
+
+## Choosing the JavaScript engine
+
+Open {{action:ide.settings}} and go to **Settings ▸ Languages & Frameworks ▸ JavaScript Runtime**. Under **Engine**, the **Runtime** setting chooses what scripts, package scripts and tests run on:
+
+| Choice | Engine used |
+|---|---|
+| **Automatic** (the default) | Deno if there's a `deno.json`, `deno.jsonc` or `deno.lock`; Bun if there's a `bun.lock`, `bun.lockb` or `bunfig.toml`; otherwise Node |
+| **Node** | Node |
+| **Bun** | Bun |
+| **Deno** | Deno |
+
+Automatic looks in the configuration's working folder and the folders above it, and the nearest folder with one of those files (or a `package.json`, which means Node) decides.
+
+The setting is **per project**, so each project keeps its own engine. Each run configuration also has its own **Runtime** field; it's **Project default** unless you pick an engine for that configuration alone.
+
+### Where OxIDE finds Node, Bun and Deno
+
+OxIDE looks for the engine (and the package manager a script runs with) first in the project's `node_modules/.bin`, in that folder or any folder above it (Bun and Deno can be installed as npm packages too), then in the usual program folders and in `~/.bun/bin`, `~/.deno/bin` and `~/.volta/bin`. If it isn't found in any of them, the bare program name is run.
+
+## Choosing the package manager
+
+The same page, **Settings ▸ Languages & Frameworks ▸ JavaScript Runtime**, has a **Package manager** setting under **Engine**. It decides how OxIDE fetches and runs a language server or coding agent that isn't installed, the way `npx` does. It doesn't affect the language server for JavaScript and TypeScript themselves, which OxIDE never fetches (see below).
+
+| Choice | Behaviour |
+|---|---|
+| **Automatic** (the default) | Uses the package manager the project's lockfile names: `pnpm-lock.yaml` for pnpm, `bun.lock` or `bun.lockb` for Bun, `yarn.lock` for Yarn, `package-lock.json` for npm. With no lockfile, npm |
+| **npm** | `npx -y --package=<package> <program>` |
+| **pnpm** | `pnpm --package=<package> dlx <program>` |
+| **Yarn** | `yarn dlx -p <package> <program>` (Yarn 2 and later; Yarn 1 has no `dlx`) |
+| **Bun** | `bunx --package <package> <program>` |
+
+If the package manager you chose isn't installed, OxIDE uses the first one that is, trying npm, pnpm, Bun and Yarn in that order, so a server can still start. If none is installed, it reports that it needs a JavaScript package manager (npm, pnpm, Bun or Yarn) to fetch the program.
+
+This setting belongs to the language rather than the profile, so it's there in every project, including ones that aren't JavaScript projects (another language's server may be fetched the same way). It's per project.
+
+## The TypeScript language server
+
+The language server gives you completion, diagnostics, navigation and the other code insight features for all four file types. OxIDE **uses the TypeScript your project uses** and never installs a language server for you.
+
+OxIDE chooses the server like this:
+
+1. **The project's own TypeScript decides.** OxIDE looks for `node_modules/typescript` (or `node_modules/@typescript/native-preview`) in the project folder and each folder above it, and uses the nearest one.
+2. **Without one in the project, a global install decides.** OxIDE looks for `tsc` (or `tsgo`, the preview's program) where programs are installed, including `~/.volta/bin`, `~/.bun/bin` and `~/.npm-global/bin`, and follows it back to the TypeScript package it belongs to. Installs from npm, nvm, Homebrew and Volta are recognised.
+3. **TypeScript 7 or later serves itself.** TypeScript 7 (the native version, npm's `typescript` 7 or `@typescript/native-preview`) is a language server on its own. OxIDE runs its native binary directly, from its platform package, so it works even when OxIDE was started from the Dock or Finder and `node` isn't on the path. If the platform package is missing, it runs TypeScript's own `bin` script instead, which needs `node`.
+4. **TypeScript 6 and earlier go through `typescript-language-server`.** If the TypeScript found is older than 7, or there's none at all, OxIDE runs `typescript-language-server --stdio`, which uses the project's TypeScript itself. OxIDE looks for it in the project's `node_modules/.bin` (or one above it), then on the path and in the usual folders.
+
+Because the project's TypeScript comes first, a project pinned to TypeScript 5 uses `typescript-language-server` even if TypeScript 7 is installed globally.
+
+If no server can be found, editing still works (highlighting, structure and folding), just without code insight. To get it, add TypeScript to your project's dependencies, or install TypeScript 7 globally, which needs nothing else. `typescript-language-server` is only needed for projects on TypeScript 6 or earlier. After installing, use {{action:ide.restartLanguageServers}}.
+
+Yarn Plug'n'Play projects (with no `node_modules`) aren't supported: OxIDE finds TypeScript through `node_modules`.
+
+## Run configuration types
+
+The language adds three run configuration types. Create and edit them in {{action:run.editConfigurations}}; see [Run configurations](doc:run-configurations) for the dialog. Every type has a **Runtime** field (Project default, Automatic, Node, Bun or Deno) and a **Working directory** (the project root when empty).
+
+### JavaScript File
+
+Runs one script on the engine.
+
+| Field | What it's for |
+|---|---|
+| **File** | The script to run, relative to the working directory, for example `src/main.ts` |
+| **Arguments** | The script's own arguments |
+
+| Engine | Command |
+|---|---|
+| Node | `node <file> <arguments>` |
+| Bun | `bun run <file> <arguments>` |
+| Deno | `deno run -A <file> <arguments>` |
+
+TypeScript files run as they are on Bun and Deno, and on Node 23.6 or later.
+
+### Package Script
+
+Runs a script from `package.json` or a task from `deno.json`.
+
+| Field | What it's for |
+|---|---|
+| **Script** | The script or task's name, for example `dev` |
+| **Arguments** | Passed on to the script |
+
+| Engine | Command |
+|---|---|
+| Node | `pnpm run <script>` if there's a `pnpm-lock.yaml`, `yarn run <script>` if there's a `yarn.lock`, otherwise `npm run <script> -- <arguments>` |
+| Bun | `bun run <script>` |
+| Deno | `deno task <script>` |
+
+On Node the package manager comes from the lockfile, not from the Package manager setting.
+
+### JavaScript Tests
+
+Runs tests: a whole file or folder, a `describe` block, one test, or all of them.
+
+| Field | What it's for |
+|---|---|
+| **Test runner** | Automatic, Jest, Vitest, node:test or bun:test |
+| **Tests** | A test file or folder, for example `src/math.test.ts`; empty runs all of them |
+| **Test** | One test or `describe` as `describe > test`, one per line; a `describe` alone runs all its tests. Empty runs every test in **Tests** |
+| **Arguments** | Passed on to the test runner |
+
+**Automatic** chooses the runner in this order:
+
+1. **The test file's imports:** `bun:test`, `node:test`, `vitest` or `@jest/globals`.
+2. **The package's dependencies:** Vitest if `package.json` lists `vitest` in `dependencies` or `devDependencies`, else Jest if it lists `jest`.
+3. **The engine's own runner:** bun:test on Bun, node:test otherwise.
+
+How each runner runs:
+
+| Runner | How it runs |
+|---|---|
+| **Jest** | The project's Jest (`node_modules/jest`) on the chosen engine. If it isn't installed, the run stops and says so (`npm i -D jest`) |
+| **Vitest** | `vitest run` from the project's `node_modules/vitest` on the chosen engine. If it isn't installed, the run says so (`npm i -D vitest`) |
+| **node:test** | `node --test` on Node; `bun test` on Bun; `deno test -A` on Deno |
+| **bun:test** | Always `bun test` |
+
+Results appear in the test tree as each test starts and finishes with Jest, Vitest and node:test on Node. With Bun's and Deno's test commands, results arrive when the run ends. See [Tests](doc:tests) for the test tree and rerunning failed tests.
+
+## Detected package scripts
+
+In a JavaScript project, OxIDE offers each script in the project's `package.json` and each task in its `deno.json` or `deno.jsonc` as a ready-made Package Script configuration. They're named after the command they run on the project's engine, for example `npm run dev`, `pnpm run build`, `bun run test` or `deno task start`. They appear in the run configuration list: pick one with {{action:run.chooseRun}}. If you edit one in {{action:run.editConfigurations}}, your edited copy is kept as your own configuration.
+
+## Running tests from the gutter
+
+In a test file, a ▶ appears in the gutter beside each test and each group of tests. Click it to run that test or group from its menu, or put the caret inside one and use {{action:run.runContext}}. Afterwards the gutter shows each test's result.
+
+A file counts as a test file when:
+
+- its name contains `.test.` or `.spec.` (for example `math.test.ts`, `app.spec.jsx`), or
+- it's inside a folder named `__tests__`, `test`, `tests` or `spec`, or
+- it imports `bun:test`, `node:test`, `vitest` or `@jest/globals`.
+
+Groups are calls to `describe`, `suite` or `context`, and tests are calls to `it`, `test` or `specify`, nested as they are in the file. Modifiers such as `.only`, `.skip`, `.todo`, `.concurrent`, `.each(…)` and `.skipIf(…)` are understood. A test needs a literal name (a string or template literal with no substitutions) to get a ▶. The same calls work for Jest, Vitest, node:test and bun:test; running one creates a JavaScript Tests configuration with the runner set to Automatic.
+
+Deno's own `Deno.test` calls don't get a ▶, though a JavaScript Tests configuration on Deno runs them with the rest of the file.
+
+## Debugging JavaScript and TypeScript
+
+The JavaScript and TypeScript run configurations can run but not debug: OxIDE doesn't yet support Node's, Bun's or Deno's debuggers. See [Debugger](doc:debugger) for the languages that can be debugged.
+
+## New JavaScript and TypeScript projects
+
+{{action:ide.newProject}} offers two templates:
+
+| Template | What it creates |
+|---|---|
+| **TypeScript ▸ Application** | `package.json` (an ES module with `start`, `build` and `test` scripts, and TypeScript and `@types/node` as dev dependencies), a `tsconfig.json`, `src/index.ts` and a `.gitignore`. Node 23.6 or later runs `src/index.ts` as it is |
+| **JavaScript ▸ Application** | `package.json` (an ES module with `start` and `test` scripts), `src/index.js` and a `.gitignore` |
+
+The package name comes from the folder's name. The templates only write files: nothing is installed, so run your package manager's install to fetch the dependencies.
+
+## Not supported yet
+
+- Debugging (see above).
+- Code coverage and watch mode for tests.
+- Yarn Plug'n'Play projects.
+- A tool window for `package.json` scripts: use the detected Package Script configurations instead.

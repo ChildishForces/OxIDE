@@ -94,6 +94,34 @@ fn sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// The platform's documentation pages (D-426) name no language or tool
+/// either: those go in a profile's (or agent's) own pages.
+#[test]
+fn platform_docs_name_no_language() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/docs/pages");
+    let mut found = Vec::new();
+    for e in std::fs::read_dir(&dir).unwrap().flatten() {
+        let p = e.path();
+        if p.extension().is_none_or(|x| x != "md") {
+            continue;
+        }
+        let name = p.file_name().unwrap().to_string_lossy().into_owned();
+        for (n, line) in std::fs::read_to_string(&p).unwrap().lines().enumerate() {
+            let lower = line.to_lowercase();
+            for word in FORBIDDEN.iter().chain(&["xcode", "npm", "rust-"]) {
+                if lower.contains(&word.to_lowercase()) {
+                    found.push(format!("{name}:{}: `{word}`", n + 1));
+                }
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "platform docs naming a language or tool:\n{}",
+        found.join("\n")
+    );
+}
+
 #[test]
 fn platform_crates_name_no_language() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");

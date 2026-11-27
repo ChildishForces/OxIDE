@@ -38,6 +38,12 @@ pub trait LanguageProfile {
         let _ = path;
         None
     }
+
+    /// Its pages in the documentation (D-426): what it adds and how to use
+    /// it. Whether or not the project chose it.
+    fn docs(&self) -> Vec<crate::docs::DocPage> {
+        Vec::new()
+    }
 }
 
 /// What opening a tool's project file opens (see

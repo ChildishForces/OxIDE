@@ -1,0 +1,78 @@
+---
+id: code-actions
+title: Code actions and refactoring
+group: Editing
+order: 22
+summary: Context actions and quick fixes, renaming in place, reformatting code, and how problems show in the editor.
+---
+The language server knows what can be fixed, rewritten or generated at any place in your code. OxIDE offers it through IntelliJ's commands: context actions for what applies at the caret, Rename for names, and Reformat Code for layout. They work wherever the file's language server is running.
+
+## Context actions and quick fixes
+
+Press {{action:editor.showIntentionActions}} (**Code** menu, or **Show Context Actions** at the top of the editor's right-click menu) to see what you can do at the caret, or with the selection.
+
+A list opens under the caret:
+
+- **Quick fixes** come first: fixes for a problem on those lines, the server's preferred fix leading.
+- **Then everything else**, in the server's order: refactorings (extract, inline, rewrite), source actions (such as organising imports) and generators (code the server can write for you).
+
+Each row has a badge for its kind:
+
+| Badge | Kind |
+|---|---|
+| `!` (red) | a quick fix |
+| `R` (amber) | a refactoring |
+| `S` (blue) | a source action |
+| `+` (green) | anything else |
+
+Choose one with the arrow keys and press Enter. Its change is applied as one undo step in each file it touches. If nothing applies at the caret, the status bar says "No context actions here".
+
+## How context actions change files
+
+A context action can change more than the file you're in:
+
+- **Open files** change in their editors, so you can undo the change there.
+- **Other files** in the project change on disk.
+- **When an action changes one other file** (generating a function in another module, say), that file opens in a tab first, so the change is undoable and the caret lands on what was added.
+
+An action is applied whole or not at all. OxIDE refuses it if a file it would change is outside the project or read-only, or if you've typed since the server worked it out; ask again and you'll get a fresh one. Actions that would rename or delete files aren't supported yet.
+
+## Renaming a symbol
+
+Press {{action:refactoring.rename}} (**Refactor ▸ Rename…**, also in the editor's right-click menu) on a name to rename it everywhere the language server finds it.
+
+1. The name becomes editable where it stands, selected, so typing replaces it.
+2. Type the new name.
+3. Press Enter to rename. Escape, or a click elsewhere, cancels.
+
+Every file the rename changes is changed as one undo step in that file, and the status bar says how many files changed. Occurrences elsewhere in the file don't update while you type; they change when you press Enter.
+
+If there's nothing to rename at the caret, the status bar gives the language server's reason.
+
+To rename a file or folder, use the [Project view](doc:project-view): renaming or moving a file there also lets the language server update the code that refers to it.
+
+## Reformatting code
+
+{{action:editor.reformatCode}} (**Code ▸ Reformat Code**) asks the language server to lay out the file in its formatter's style.
+
+- **With a selection**, only the selection is reformatted, if the server can format part of a file; otherwise it reformats the whole file, as IntelliJ does.
+- The changes are one undo step, and the caret stays with the code it was on.
+- If the file is formatted already, the status bar says "Already formatted".
+
+Saving never reformats a file.
+
+## Problems in the editor
+
+The language server's errors and warnings show in the editor as you work:
+
+- **A wavy underline** marks the code with the problem. Rest the mouse on it to read the message.
+- **Marks on the scrollbar** show where the file's problems are, so you can see them in a long file at a glance. They stay even when the scrollbar's thumb is hidden.
+- **The status bar** shows how many problems the current file has.
+
+OxIDE shows the problems reported for the text on screen, and asks the server again after you edit, so they follow your changes within moments. Some checks run only when a file is saved, so a problem they find can take a moment to appear or go.
+
+For every problem in the file or the whole project in one list, open the Problems tool window ({{action:toolwindow.problems}}). See [Problems](doc:problems). Press {{action:editor.showIntentionActions}} on a problem to see its quick fixes.
+
+## Actions from plugins
+
+Plugins can add their own commands to the **Edit** and **Code** menus, and their own checks, whose problems show in the editor like the language server's. See [Plugins](doc:plugins).

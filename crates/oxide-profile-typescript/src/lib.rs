@@ -42,6 +42,13 @@ fn configure(s: &Settings, _: &mut LanguageServer) {
 }
 
 impl LanguageProfile for TypeScriptProfile {
+    fn docs(&self) -> Vec<oxide_workbench::docs::DocPage> {
+        vec![oxide_workbench::docs::page(
+            "profile-typescript",
+            include_str!("../docs/profile-typescript.md"),
+        )]
+    }
+
     fn id(&self) -> &'static str {
         "typescript"
     }

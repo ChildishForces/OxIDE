@@ -1,0 +1,363 @@
+//! The documentation's pages the app puts together (D-426): what languages,
+//! profiles and agents contribute, the plugin guide and its interface, and
+//! the references to languages and run configuration types; and
+//! `oxide mcp`, the documentation as an MCP server over stdio for agents
+//! outside the IDE.
+
+use std::io::{BufRead, Write};
+
+use oxide_ui::kit::{Action, ActionRegistry, Keymap};
+use oxide_workbench::docs::{self, DocPage, reference};
+use oxide_workbench::language::Language;
+use oxide_workbench::profile::LanguageProfile;
+use oxide_workbench::run_configs::ConfigType;
+use serde_json::{Value, json};
+
+/// Every page beside the platform's: languages', profiles' and agents'
+/// own, the plugin guide, and the references made from the languages.
+pub fn pages(
+    languages: &[Box<dyn Language>],
+    profiles: &[Box<dyn LanguageProfile>],
+    config_types: &[ConfigType],
+) -> Vec<DocPage> {
+    let mut pages = Vec::new();
+    for l in languages {
+        pages.extend(l.contributions().docs);
+    }
+    for p in profiles {
+        pages.extend(p.docs());
+    }
+    pages.extend(oxide_agent_claude::docs());
+    pages.extend(plugin_pages());
+    let langs: Vec<&dyn Language> = languages.iter().map(|l| l.as_ref()).collect();
+    pages.push(reference::languages(&langs));
+    pages.push(reference::run_types(config_types));
+    pages
+}
+
+/// The plugin guide (`docs/plugins.md`) and the interface plugins'
+/// components implement (`wit/`).
+fn plugin_pages() -> Vec<DocPage> {
+    let guide = include_str!("../../../docs/plugins.md");
+    // Its title is the page's; links into the repository mean nothing here.
+    let body =
+        guide.split_once('\n').map_or(
+            guide,
+            |(first, rest)| {
+                if first.starts_with("# ") { rest } else { guide }
+            },
+        );
+    let wit = include_str!("../../../wit/oxide-plugin.wit");
+    vec![
+        DocPage::new(
+            "plugins",
+            "Plugins",
+            100,
+            "Writing a plugin",
+            "What a plugin can add (a language, inspections, actions), its manifest, grammars and queries, its WebAssembly component, and installing it.",
+            local_links(body.trim()),
+        ),
+        DocPage::new(
+            "plugin-interface",
+            "Plugins",
+            101,
+            "The plugin interface (WIT)",
+            "The WIT world a plugin's component implements: the calls OxIDE makes and the types they take.",
+            format!(
+                "A plugin's code is a WebAssembly component that implements this world (`wit/oxide-plugin.wit`). \
+                 See [Writing a plugin](doc:plugins) for how to build one.\n\n## oxide-plugin.wit\n\n```wit\n{}\n```\n",
+                wit.trim_end()
+            ),
+        ),
+    ]
+}
+
+/// `[text](target)` with a target in the repository (no scheme, not an
+/// anchor) becomes `text`.
+fn local_links(md: &str) -> String {
+    let mut out = String::with_capacity(md.len());
+    let mut rest = md;
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open..];
+        let (Some(mid), true) = (after.find("]("), true) else {
+            break;
+        };
+        let Some(close) = after[mid..].find(')') else {
+            break;
+        };
+        let text = &after[1..mid];
+        let target = &after[mid + 2..mid + close];
+        out.push_str(&rest[..open]);
+        if target.contains(':') || target.starts_with('#') || text.contains('[') {
+            out.push_str(&after[..mid + close + 1]);
+        } else {
+            out.push_str(text);
+        }
+        rest = &after[mid + close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Actions only some projects register (profiles' actions and tool
+/// windows): the docs name them whichever profile is active.
+pub fn profile_actions(
+    parts: &[oxide_workbench::profile::ProfileParts],
+    windows: &[oxide_workbench::ToolWindow],
+) -> Vec<(Action, String, Option<String>)> {
+    let mut out: Vec<_> = parts
+        .iter()
+        .flat_map(|p| p.contributions.actions.iter().cloned())
+        .collect();
+    out.extend(
+        windows
+            .iter()
+            .map(|tw| (tw.action(), tw.title.clone(), tw.keys.clone())),
+    );
+    out
+}
+
+// ── oxide mcp ──────────────────────────────────────────────────────────
+
+/// MCP revisions it answers in; it answers the client's own when it's one
+/// of them (its tools are the same in all), else the newest.
+const VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
+
+/// The docs to serve: those the IDE last exported (with the user's keys
+/// and plugins), else built here with the default keys.
+fn served(
+    languages: &[Box<dyn Language>],
+    profiles: &[Box<dyn LanguageProfile>],
+    config_types: &[ConfigType],
+) -> docs::Docs {
+    if let Some(d) = docs::export_path().and_then(|p| docs::import(&p)) {
+        return d;
+    }
+    let mut keymap = Keymap::default_macos();
+    let mut registry = ActionRegistry::standard();
+    oxide_workbench::install_builtin(&mut keymap, &mut registry);
+    let table = docs::ActionTable::new(&keymap, &registry);
+    let mut settings = oxide_workbench::settings::platform();
+    for l in languages {
+        settings.extend(l.contributions().settings);
+    }
+    docs::assemble(pages(languages, profiles, config_types), &table, &settings)
+}
+
+/// Serve the docs over stdin and stdout (newline-delimited JSON-RPC) until
+/// stdin closes. The docs are read again when the IDE exports new ones.
+pub fn serve_mcp(
+    languages: Vec<Box<dyn Language>>,
+    profiles: Vec<Box<dyn LanguageProfile>>,
+    config_types: Vec<ConfigType>,
+) {
+    let stamp = || {
+        docs::export_path()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok())
+    };
+    let mut seen = stamp();
+    let mut current = served(&languages, &profiles, &config_types);
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout().lock();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let now = stamp();
+        if now != seen {
+            seen = now;
+            current = served(&languages, &profiles, &config_types);
+        }
+        let reply = match serde_json::from_str::<Value>(&line) {
+            Ok(msg) => answer(&current, &msg),
+            Err(e) => Some(json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32700, "message": format!("Parse error: {e}") },
+            })),
+        };
+        if let Some(r) = reply
+            && (writeln!(out, "{r}").is_err() || out.flush().is_err())
+        {
+            break;
+        }
+    }
+}
+
+/// The answer to one message (`None` for a notification).
+pub fn answer(d: &docs::Docs, msg: &Value) -> Option<Value> {
+    let id = msg.get("id")?.clone();
+    let method = msg["method"].as_str().unwrap_or("");
+    let ok = |result: Value| Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+    match method {
+        "initialize" => {
+            let asked = msg["params"]["protocolVersion"].as_str().unwrap_or("");
+            let version = if VERSIONS.contains(&asked) {
+                asked
+            } else {
+                VERSIONS[VERSIONS.len() - 1]
+            };
+            ok(json!({
+                "protocolVersion": version,
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "oxide-docs", "version": env!("CARGO_PKG_VERSION") },
+                "instructions": oxide_workbench::agent_tools::DOCS_INSTRUCTIONS,
+            }))
+        }
+        "ping" => ok(json!({})),
+        "tools/list" => ok(json!({ "tools": oxide_workbench::agent_tools::docs_tools() })),
+        "tools/call" => {
+            let (name, args) = oxide_workbench::agent_tools::call_of(&msg["params"]);
+            match oxide_workbench::agent_tools::docs_call(d, &name, &args) {
+                Some(r) => ok(r),
+                None => Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32602, "message": format!("Unknown tool: {name}") },
+                })),
+            }
+        }
+        _ => Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32601, "message": format!("Method not found: {method}") },
+        })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repository_links_become_text() {
+        assert_eq!(
+            local_links("See [ADR 0018](adr/0018.md), [web](https://x.y) and [here](#a)."),
+            "See ADR 0018, [web](https://x.y) and [here](#a)."
+        );
+    }
+
+    #[test]
+    fn the_server_answers_mcp() {
+        let d = docs::Docs::build(
+            vec![DocPage::new(
+                "git",
+                "Version control",
+                50,
+                "Git",
+                "Commits.",
+                "## Branches\n\nCompare branches.",
+            )],
+            &docs::Context {
+                actions: &docs::ActionTable::default(),
+                exe: "oxide".into(),
+            },
+        );
+        let init = answer(
+            &d,
+            &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+        )
+        .unwrap();
+        assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+        assert!(
+            answer(
+                &d,
+                &json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+            )
+            .is_none()
+        );
+        let list = answer(&d, &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 3);
+        let found = answer(
+            &d,
+            &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"docs_search","arguments":{"query":"compare branches"}}}),
+        )
+        .unwrap();
+        let text = found["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("`git#branches`"), "{text}");
+        let bad = answer(&d, &json!({"jsonrpc":"2.0","id":4,"method":"nope"})).unwrap();
+        assert_eq!(bad["error"]["code"], -32601);
+    }
+
+    /// Every page the app makes, with the platform's and the IDE's real
+    /// actions: each parses, and every placeholder names an action.
+    #[test]
+    fn every_page_names_real_actions() {
+        let mut keymap = Keymap::default_macos();
+        let mut registry = ActionRegistry::standard();
+        oxide_workbench::install_builtin(&mut keymap, &mut registry);
+        // Tool windows the workbench and the app make, and every profile's
+        // actions.
+        let root = std::env::temp_dir();
+        let (parts, windows, _) =
+            oxide_workbench::profile::activate_each(&crate::profiles(), &root);
+        for (a, t, k) in profile_actions(&parts, &windows) {
+            if let Some(k) = k {
+                keymap.bind(&k, a.clone());
+            }
+            registry.register_owned(a, t);
+        }
+        for id in [
+            "project",
+            "commit",
+            "terminal",
+            "problems",
+            "find",
+            "structure",
+            "run",
+            "debug",
+            "build",
+            "notifications",
+            "agents",
+            "preview",
+            "git",
+        ] {
+            registry.register_owned(Action(format!("toolwindow.{id}").into()), id.into());
+        }
+        let table = docs::ActionTable::new(&keymap, &registry);
+        let langs = crate::languages();
+        let profiles = crate::profiles();
+        let t = std::time::Instant::now();
+        let contributed = pages(
+            &langs,
+            &profiles,
+            &[oxide_workbench::run_configs::program_type()],
+        );
+        let made = t.elapsed();
+        let t = std::time::Instant::now();
+        let d = docs::assemble(contributed, &table, &oxide_workbench::settings::platform());
+        let built = t.elapsed();
+        let t = std::time::Instant::now();
+        let hits = d.search("compare branches", 8).len();
+        eprintln!(
+            "docs: {} pages, {} KB; contributed pages {made:?}, built {built:?}, a search {:?} ({hits} hits)",
+            d.pages.len(),
+            d.pages.iter().map(|p| p.body.len()).sum::<usize>() / 1024,
+            t.elapsed()
+        );
+        assert!(d.unknown.is_empty(), "unknown actions: {:?}", d.unknown);
+        let ids: Vec<&str> = d.pages.iter().map(|p| p.id.as_str()).collect();
+        for want in [
+            "welcome",
+            "plugins",
+            "plugin-interface",
+            "reference-actions",
+            "profile-rust",
+        ] {
+            assert!(ids.contains(&want), "no page {want}");
+        }
+        // Every link goes to a page there is.
+        for p in &d.pages {
+            let mut rest = p.body.as_str();
+            while let Some(at) = rest.find("](doc:") {
+                let tail = &rest[at + 6..];
+                let end = tail.find(')').unwrap();
+                let id = tail[..end].split('#').next().unwrap();
+                assert!(ids.contains(&id), "{}: a link to no page: {id}", p.id);
+                rest = &tail[end..];
+            }
+        }
+    }
+}

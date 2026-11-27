@@ -1,0 +1,207 @@
+---
+id: profile-rust
+title: Rust and Cargo
+group: Languages
+order: 91
+summary: How OxIDE works with Rust and Cargo projects, covering rust-analyzer, the Cargo tool window, Cargo sync, Clippy on save, running, testing and debugging.
+---
+OxIDE's Rust support comes in two parts. The **Rust language** is always on. It provides highlighting, rust-analyzer, the ▶ markers in the gutter, the Cargo run configuration type and debugging with lldb-dap. The **Rust profile** turns on when the project is a Cargo project. It adds the Cargo tool window, Cargo sync, Clippy on save, Cargo's file icons and the excluded `target` folder. For how languages and profiles fit together, see [Languages and profiles](doc:languages-and-profiles).
+
+## When the Rust profile is active
+
+The profile is active when the project's folder has a `Cargo.toml`. When you open a single Rust file, OxIDE opens the Cargo workspace the file belongs to, the same one rust-analyzer would load. To find it, OxIDE walks up from the file's folder looking for `Cargo.toml` files. It stops at the first manifest that declares `[workspace]`. If no manifest declares one, it takes the outermost folder with a `Cargo.toml`.
+
+While the profile is active:
+
+- the **Cargo** tool window is on the right-hand side;
+- Cargo sync runs when the project opens, and again whenever a `Cargo.toml` changes;
+- rust-analyzer runs Clippy after every save;
+- the `target` folder is excluded from the project;
+- `Cargo.toml` and `Cargo.lock` get Cargo's icons in the Project view and on editor tabs;
+- in each package (a folder with a `Cargo.toml`), `src` and `examples` are marked as source folders, and `tests` and `benches` as test source folders, in the [Project view](doc:project-view).
+
+## rust-analyzer
+
+rust-analyzer is the language server for `.rs` files. It provides completion, diagnostics, hover, navigation, inlay hints, semantic highlighting and refactorings. OxIDE does not bundle rust-analyzer. It runs the `rust-analyzer` program it finds on your `PATH`, which normally means the one rustup installs. Install it with `rustup component add rust-analyzer` if you don't have it. OxIDE uses your login shell's `PATH` and also looks in the usual install folders, including `~/.cargo/bin`, even when you start OxIDE from the Dock or the Finder.
+
+Each Rust file is served by the rust-analyzer instance for its Cargo workspace, found in the same way as the project root described above.
+
+To use a different rust-analyzer, open {{action:ide.settings}} and go to **Languages & Frameworks ▸ Rust**. Under **Language Server**, set **rust-analyzer executable** to a program name on the `PATH` or to a full path. The server restarts when you change this setting.
+
+### Inlay hints
+
+rust-analyzer's inlay hints follow RustRover's defaults: type hints, parameter name hints and method chain hints are on, and closing-brace hints (a `// fn name` label after a long block) are off. You can turn each one off in **Settings ▸ Languages & Frameworks ▸ Rust**, under **Inlay Hints**:
+
+| Setting | What it shows |
+|---|---|
+| **Type hints** | the inferred types of `let` bindings and similar |
+| **Parameter name hints** | parameter names at call sites |
+| **Method chain hints** | the type of each step in a method chain |
+
+### Other server settings OxIDE applies
+
+OxIDE also configures rust-analyzer in these ways:
+
+- it primes the cache when the project opens;
+- its experimental diagnostics are off;
+- workspace symbol search covers every symbol, functions as well as types, so the Symbols tab of [Search Everywhere](doc:search-everywhere) finds functions too.
+
+## Clippy on save
+
+After every save, autosaves included, rust-analyzer runs `cargo clippy` over the workspace. Its warnings and errors appear in the editor and in the [Problems](doc:problems) tool window, and they stay attached to the right code while you keep editing. The check's progress shows among the background tasks.
+
+To change this behaviour, open **Settings ▸ Languages & Frameworks ▸ Rust ▸ Cargo**:
+
+| Setting | Default | What it does |
+|---|---|---|
+| **Check on save** | on | Runs the check command after every save, autosaves included |
+| **Check command** | cargo clippy | Choose **cargo clippy** or **cargo check** |
+
+Both settings apply per project.
+
+## The Cargo tool window
+
+The Cargo tool window is on the right-hand side of the window. Open it from its button on the right-hand stripe, from **View ▸ Tool Windows ▸ Cargo**, or with {{action:toolwindow.cargo}}. It works like RustRover's Cargo window and shows your workspace as a tree:
+
+- each **package** in the workspace, sorted by name, with its version on the right;
+- under each package, its **targets**, each with an icon and a label for its kind: binary, library, test, bench, example, proc macro or build script;
+- then a **Dependencies** folder, with the number of dependencies on the right. Normal dependencies come first, then build dependencies, then dev dependencies, each group sorted by name. Each dependency shows the version `Cargo.lock` resolved it to, or its version requirement if the lock file doesn't say. A path dependency shows `path`. A build, dev or optional dependency is labelled as such, for example `^1 · dev` or `2.0.1 · build, optional`.
+
+The window shows "Syncing…" until the first sync finishes. If the sync fails, the window shows why.
+
+### Opening files from the Cargo tree
+
+| Do this | To open |
+|---|---|
+| Double-click a target, or select it and press Enter | the target's source file (for example `src/main.rs`) |
+| Select a package and press Enter | the package's `Cargo.toml` (double-clicking a package expands or collapses it) |
+| Select a path dependency and press Enter | that dependency's `Cargo.toml` |
+
+### Filtering packages and targets
+
+Type in the **Filter packages and targets** field at the top to narrow the tree. Matching ignores case and finds the text anywhere in a name:
+
+- a package whose name matches is shown with all its targets and dependencies;
+- otherwise, a package stays only if some of its targets or dependencies match, and only the matching ones are shown;
+- matching characters are highlighted.
+
+The whole tree expands while you filter. When you clear the filter, the packages that were open before you started filtering open again. "Nothing matches" means no names match the filter.
+
+### Header buttons
+
+| Button | What it does |
+|---|---|
+| **Sync Cargo Project** | Runs Cargo sync again |
+| **Expand All** ({{keys:tree.expandAll}}) | Expands every node |
+| **Collapse All** ({{keys:tree.collapseAll}}) | Collapses every node |
+
+The header also has the usual Options and Hide buttons; see [Tool windows](doc:tool-windows).
+
+## Cargo sync
+
+Cargo sync reads your workspace's structure with Cargo and fills the Cargo tool window. Like RustRover's **Refresh Cargo Project**, it runs:
+
+- when the project opens;
+- when any `Cargo.toml` changes. Changes to `Cargo.lock` alone don't trigger it, because syncing itself writes that file;
+- when you choose {{action:cargo.sync}}, either from the Cargo window's header or with [Find Action](doc:search-everywhere).
+
+A sync has two steps: **Getting toolchain version** (`cargo --version`) and **Updating workspace info** (`cargo metadata`). Both run in the background and never hold up typing. Their commands, output and timings appear in the **Sync** tab of the **Build** tool window ({{action:toolwindow.build}}), not in the status bar. When a sync ends, the Build window reports how many packages the workspace has, or why the sync failed. That tab's Rerun button syncs again, and its Stop button stops a sync that is still running. Starting a new sync stops any sync already running.
+
+If Cargo can't be run at all, for example because it isn't on your `PATH`, the sync fails with "can't run cargo" and the Cargo window shows the error.
+
+To stop syncing automatically when manifests change, turn off **Sync when Cargo.toml changes** in **Settings ▸ Languages & Frameworks ▸ Rust ▸ Cargo**. Syncs at startup and on demand still run.
+
+## Running from the gutter
+
+Rust files show a green ▶ in the gutter next to things you can run:
+
+- a top-level `fn main` in a binary (`src/main.rs`, `src/bin/…`) or an example (`examples/…`);
+- each test function: any function with an attribute containing `test`, such as `#[test]` or `#[tokio::test]`;
+- each inline `mod` that holds tests, which runs every test in it.
+
+Click a ▶ to open a menu with **Run '…'** and **Debug '…'**. Choosing one creates a temporary **Cargo** run configuration and runs it. OxIDE works out the Cargo command from where the file sits in its package (its library, a binary, an integration test in `tests/`, or an example) and from its module path:
+
+| ▶ on | Configuration name | Cargo arguments |
+|---|---|---|
+| `fn main` in a binary | Run *bin* | `run --package P --bin B` |
+| `fn main` in an example | Run *example* | `run --package P --example E` |
+| a test | Test *name* | `test --package P --lib` (or `--bin B`, `--test T`) `-- path::to::name --exact` |
+| a test module | Tests in *path* | `test --package P --lib` (or `--bin B`, `--test T`) `-- path::to::module` |
+
+{{action:run.runContext}} and {{action:debug.debugContext}} run or debug the ▶ at or above the caret. See [Run configurations](doc:run-configurations).
+
+## The Cargo run configuration
+
+**Cargo** is the Rust language's run configuration type. Create or edit Cargo configurations in {{action:run.editConfigurations}}. A Cargo configuration has these fields:
+
+| Field | Default | What it is |
+|---|---|---|
+| **Command** | `cargo` | The program to run |
+| **Arguments** | `run` | Cargo's arguments, for example `run --bin app` or `test -p core` |
+| **Working directory** | the project root | A folder relative to the project; leave it empty for the project root |
+
+Like every run configuration, a Cargo configuration can also set environment variables and can be stored as a project file. See [Run configurations](doc:run-configurations) and the [run configuration types reference](doc:reference-run-types).
+
+### Detected Cargo configurations
+
+When a project opens, and each time you open the Run/Debug Configurations dialog, OxIDE suggests configurations from your workspace:
+
+- **cargo run *bin*** for each binary of each workspace member (`run -p P --bin B`);
+- **cargo test *package*** for each member (`test -p P`), sorted by package name.
+
+Detected configurations are listed first and aren't saved. If you edit one, it becomes your own saved configuration.
+
+## Tests and the test runner
+
+When a Cargo configuration's arguments start with `test` (or `t`), its results go to the [test runner](doc:tests) in the Run tool window. You get a tree of modules and tests that shows each test passing, failing or being ignored, along with its time and its own output. To make this work, OxIDE asks libtest for its JSON output, the way RustRover does, and sets `RUSTC_BOOTSTRAP=1` so that stable toolchains accept the option. If your arguments already choose a `--format`, OxIDE leaves them as they are and reads the plain `test name ... ok` lines instead.
+
+When you run or debug some of a configuration's tests from the test runner, OxIDE runs exactly those tests, by their full module paths.
+
+## Debugging Rust with lldb-dap
+
+Rust programs are debugged with LLVM's **lldb-dap**. Choose **Debug** from a ▶, or debug a Cargo configuration with {{action:debug.debug}}. OxIDE first builds what the configuration's command would run:
+
+- `run` becomes `cargo build` with the same options;
+- `test` becomes `cargo test --no-run`, and the test is started with `--nocapture`.
+
+OxIDE then launches the built executable under the debugger. Any arguments after `--` in the configuration go to the program. Cargo's build output appears in the Debug console. Configurations whose command isn't `run` or `test` can't be debugged, because they don't produce a program.
+
+So that values display as Rust (`vec![1, 2]` rather than raw pointers), OxIDE loads the Rust pretty-printers from the toolchain that `rustc` resolves to in the working directory. A `rust-toolchain.toml` is respected, the same way `rust-lldb` does it.
+
+To use a different lldb-dap, set **Debugger (lldb-dap)** in **Settings ▸ Languages & Frameworks ▸ Rust**, under **Debugger**. It accepts a program name or a full path. On macOS, Xcode's lldb-dap is found first. For breakpoints, stepping and the Debug window, see [The debugger](doc:debugger).
+
+## New Rust projects
+
+{{action:ide.newProject}} offers two Rust templates. Each one writes the files `cargo new` would create, without running Cargo:
+
+| Template | Files |
+|---|---|
+| **Binary (application)** | `Cargo.toml`, `src/main.rs` (a "Hello, world!" `main`) and `.gitignore` |
+| **Library** | `Cargo.toml`, `src/lib.rs` (an `add` function and a test) and `.gitignore` |
+
+The package name comes from the folder name: lower case, with other characters turned into `-`. For example, "My App" becomes `my-app`. The manifest uses edition 2024, and `.gitignore` ignores `/target`.
+
+## Highlighting and doc comments
+
+Rust files are highlighted with a tree-sitter grammar whose colours follow IntelliJ's. rust-analyzer's semantic highlighting is layered on top of the grammar's colours, so lifetimes, mutable variables, macros, attributes and similar items get their own colours. Code inside macro calls and `macro_rules!` is highlighted as Rust.
+
+Doc comments (`///`, `//!`, `/** */` and `/*! */`) are highlighted as Markdown, so bold, inline code, links and code blocks stand out. To show a doc comment formatted in place, use {{action:editor.toggleRenderedDoc}}. To render every doc comment in the file, use {{action:editor.toggleRenderedDocs}}. See [The editor](doc:editor).
+
+The Rust language also provides sticky headers for items, control flow and closures; breadcrumbs and the Structure view with RustRover's symbol icons and visibility marks; folding for block comments, `use` groups and runs of line comments; and `//` and `/* */` for commenting lines out.
+
+## Coding agents and the target folder
+
+Coding agents you start in a Cargo project get `CARGO_TARGET_DIR` set to the project's own `target` folder. An agent working in a worktree of its own therefore reuses your existing build instead of building from scratch. Cargo locks the folder, so if you and an agent build at the same time, the builds take turns. See [Coding agents](doc:coding-agents).
+
+## Rust and Cargo settings
+
+| Settings page | Setting | Default |
+|---|---|---|
+| Languages & Frameworks ▸ Rust | **rust-analyzer executable** | `rust-analyzer` |
+| Languages & Frameworks ▸ Rust | **Type hints**, **Parameter name hints**, **Method chain hints** | on |
+| Languages & Frameworks ▸ Rust | **Debugger (lldb-dap)** | `lldb-dap` |
+| Languages & Frameworks ▸ Rust ▸ Cargo | **Check on save** (per project) | on |
+| Languages & Frameworks ▸ Rust ▸ Cargo | **Check command** (per project) | cargo clippy |
+| Languages & Frameworks ▸ Rust ▸ Cargo | **Sync when Cargo.toml changes** | on |
+
+The Cargo page appears only while the Rust profile is active. For every setting, see the [settings reference](doc:reference-settings) and [Settings](doc:settings).

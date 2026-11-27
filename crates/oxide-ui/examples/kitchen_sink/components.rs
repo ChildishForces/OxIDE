@@ -9,9 +9,9 @@ use oxide_ui::icons;
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Size, Style};
 use oxide_ui::kit::widgets::{
     Button, ButtonSize, ContextMenu, DocPopup, FadeIn, Hairline, IconBar, Label, Link, ListView,
-    MemoryTable, MenuEntry, MenuRow, Panel, PopUpButton, PopupItem, PopupList, ProgressBar,
-    RadioGroup, SearchField, SegmentedControl, Shimmer, Spinner, TabBar, TabItem, TableView,
-    TextField, Toggle, Tooltip, scroll_view, split_view,
+    MemoryTable, MenuEntry, MenuRow, NavItem, Panel, PopUpButton, PopupItem, PopupList,
+    ProgressBar, Prose, RadioGroup, SearchField, SegmentedControl, Shimmer, Spinner, TabBar,
+    TabItem, TableView, TextField, Toggle, Tooltip, scroll_view, split_view,
 };
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
@@ -123,6 +123,55 @@ pub fn stories() -> Vec<Story> {
             donts: &[
                 "Use a link for the main action of a dialog: use a button.",
                 "Write \"click here\".",
+            ],
+        },
+        Story {
+            group: "Content",
+            name: "Prose",
+            icon: icons::text,
+            lead: "A paragraph that wraps to the room it's given, up to a readable width, with `code` in backticks set in the monospace font. Leads, notes and guidelines.",
+            api: "kit::widgets::Prose",
+            refs: &["D-399", "D-426"],
+            knobs: &[
+                Knob::Text(
+                    "Text",
+                    "Settings live in `settings.toml`; a project's own values override them.",
+                ),
+                Knob::Choice("Size", &["Body", "Lead"], 0),
+            ],
+            play: Some(play_prose),
+            code: code_prose,
+            gallery: Some(proses),
+            dos: &[
+                "Give long text a readable measure with `max_width` (about 720 px for a lead).",
+                "Mark names, keys and paths as `code`.",
+            ],
+            donts: &[
+                "Use it for Markdown with lists, links or headings: use a `DocPopup` document.",
+                "Use it for a one-line title: use a label.",
+            ],
+        },
+        Story {
+            group: "Navigation",
+            name: "Sidebar item",
+            icon: icons::doc_read,
+            lead: "A page in a sidebar: an icon and a title, filled when hovered and more strongly when it's the page shown. The style guide's and the Documentation window's page lists.",
+            api: "kit::widgets::NavItem",
+            refs: &["D-399", "D-426"],
+            knobs: &[
+                Knob::Text("Title", "Getting started"),
+                Knob::Toggle("Selected", true),
+            ],
+            play: Some(play_nav_item),
+            code: code_nav_item,
+            gallery: Some(nav_items),
+            dos: &[
+                "Group items under small captions, in the order people read them.",
+                "Select the page shown, and only that one (`set_selected`).",
+            ],
+            donts: &[
+                "Use it for a tree of files or settings: use a tree view.",
+                "Put actions in a sidebar list; an item opens a page.",
             ],
         },
         Story {
@@ -800,6 +849,98 @@ fn links(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
         Label::new("No run configurations.").color(theme::UI_TEXT_MUTED),
     );
     tree.add_child(b, Link::new("Add one"));
+}
+
+// ── Sidebar item ───────────────────────────────────────────────────────
+
+fn play_nav_item(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let holder = tree.add_child(at, Panel::new(sized(232.0, 28.0)));
+    let r = cx.requests.clone();
+    let title = k.text("Title").to_string();
+    let t = title.clone();
+    let mut item = NavItem::new(&title, icons::general_right(), move |_| {
+        log(&r, format!("Sidebar item: {t}"))
+    });
+    item.set_selected(k.on("Selected"));
+    tree.add_child(holder, item);
+}
+
+fn code_nav_item(k: &Knobs) -> String {
+    let mut s = format!(
+        "let item = tree.add_child(\n    list,\n    NavItem::new({}, icons::general_right(), |cx| {{ /* show it */ }}),\n);",
+        lit(k.text("Title"))
+    );
+    if k.on("Selected") {
+        s += "\n// The page shown:\ntree.get_mut::<NavItem>(item).unwrap().set_selected(true);";
+    }
+    s
+}
+
+fn nav_items(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
+    let b = section(tree, doc, "A list, one page shown");
+    let mut list = column(1.0);
+    list.size.width = Dimension::length(232.0);
+    let list = tree.add_child(b, Panel::new(list));
+    for (i, (title, icon)) in [
+        ("OxIDE documentation", icons::help()),
+        ("Getting started", icons::general_right()),
+        ("The editor", icons::doc_edit()),
+        ("Find and replace", icons::tool_window_find()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = cx.requests.clone();
+        let mut item = NavItem::new(title, icon, move |_| {
+            log(&r, format!("Sidebar item: {title}"))
+        });
+        item.set_selected(i == 2);
+        tree.add_child(list, item);
+    }
+}
+
+// ── Prose ──────────────────────────────────────────────────────────────
+
+fn play_prose(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, _cx: &Ctx) {
+    let size = if k.choice("Size") == "Lead" {
+        15.0
+    } else {
+        13.0
+    };
+    let mut holder = column(0.0);
+    holder.size.width = Dimension::length(420.0);
+    let holder = tree.add_child(at, Panel::new(holder));
+    let mut p = Prose::new(k.text("Text")).size(size);
+    if size > 13.0 {
+        p = p.color(theme::UI_TEXT_SECONDARY);
+    }
+    tree.add_child(holder, p);
+}
+
+fn code_prose(k: &Knobs) -> String {
+    let mut s = format!("Prose::new({})", lit(k.text("Text")));
+    if k.choice("Size") == "Lead" {
+        s += "\n    .size(15.0)\n    .color(theme::UI_TEXT_SECONDARY)\n    .max_width(720.0)";
+    }
+    s
+}
+
+fn proses(tree: &mut WidgetTree, doc: WidgetId, _cx: &Ctx) {
+    let b = section(tree, doc, "A lead and a note");
+    let mut col = column(10.0);
+    col.size.width = Dimension::length(460.0);
+    let col = tree.add_child(b, Panel::new(col));
+    tree.add_child(
+        col,
+        Prose::new("What OxIDE is, how this documentation is organised, and how to search it.")
+            .size(15.0)
+            .color(theme::UI_TEXT_SECONDARY),
+    );
+    tree.add_child(
+        col,
+        Prose::new("Settings live in `settings.toml`; a project's own values override them.")
+            .color(theme::UI_TEXT_LABEL),
+    );
 }
 
 // ── Icon bar ───────────────────────────────────────────────────────────

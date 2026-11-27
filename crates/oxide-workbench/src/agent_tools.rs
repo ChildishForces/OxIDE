@@ -33,12 +33,21 @@ and waits for its build (answering with the build's errors if it fails), \
 showing. The user sees the preview update as you work. Paths may be absolute \
 or relative to the project.";
 
+/// How to use the documentation tools (D-426): here and in `oxide mcp`.
+pub const DOCS_INSTRUCTIONS: &str = "The Docs tools read OxIDE's own documentation, \
+with the user's own shortcuts. When the user asks how to do something in OxIDE, or about \
+its shortcuts, settings, tool windows, languages, agents or plugins, call `docs_search` \
+with the words of the question, then `docs_read` with the best result's id \
+(`page` or `page#section`), and answer from what it says rather than from memory: \
+OxIDE is not IntelliJ, though it follows it. `docs_list` lists every page. \
+Links in pages written `doc:id` are other pages' ids.";
+
 /// The answer to `server/discover`.
 pub fn discover() -> Value {
     json!({
         "supportedVersions": [PROTOCOL],
         "capabilities": { "tools": {} },
-        "instructions": INSTRUCTIONS,
+        "instructions": format!("{INSTRUCTIONS} {DOCS_INSTRUCTIONS}"),
         "_meta": {
             "io.modelcontextprotocol/serverInfo": {
                 "name": crate::agents::CLIENT.0,
@@ -54,7 +63,7 @@ pub fn list() -> Value {
         "type": "string",
         "description": "The source file: absolute, or relative to the project.",
     });
-    json!({ "tools": [
+    let mut tools = json!([
         {
             "name": "preview_list",
             "description": "List a file's previews (its preview blocks): each one's index, name and line.",
@@ -105,7 +114,91 @@ pub fn list() -> Value {
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": { "readOnlyHint": true },
         },
-    ]})
+    ]);
+    if let Some(t) = tools.as_array_mut() {
+        t.extend(docs_tools());
+    }
+    json!({ "tools": tools })
+}
+
+/// The documentation tools (D-426), here and in `oxide mcp`.
+pub fn docs_tools() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "docs_search",
+            "description": "Search OxIDE's documentation (features, shortcuts, settings, languages, plugins). Answers with the sections that match best, each with its id and the line that matched.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Words to find, e.g. \"compare branches\" or \"rename shortcut\". Every word must match.",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "At most this many sections (default 8).",
+                    },
+                },
+                "required": ["query"],
+            },
+            "annotations": { "readOnlyHint": true },
+        }),
+        json!({
+            "name": "docs_read",
+            "description": "Read a page of OxIDE's documentation as Markdown, or one of its sections.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "page": {
+                        "type": "string",
+                        "description": "The page's id, or `id#section`, as docs_search and docs_list give them.",
+                    },
+                    "section": {
+                        "type": "string",
+                        "description": "A section's id or heading (optional).",
+                    },
+                },
+                "required": ["page"],
+            },
+            "annotations": { "readOnlyHint": true },
+        }),
+        json!({
+            "name": "docs_list",
+            "description": "List every page of OxIDE's documentation by group: its id, title and what it covers.",
+            "inputSchema": { "type": "object", "properties": {} },
+            "annotations": { "readOnlyHint": true },
+        }),
+    ]
+}
+
+/// Run a documentation tool on `docs`: its result, or `None` if `name`
+/// isn't one.
+pub fn docs_call(docs: &crate::docs::Docs, name: &str, args: &Value) -> Option<Value> {
+    Some(match name {
+        "docs_search" => {
+            let q = args["query"].as_str().unwrap_or("").trim();
+            if q.is_empty() {
+                return Some(text("Say what to find (`query`).", true));
+            }
+            let limit = args["limit"].as_u64().unwrap_or(8).clamp(1, 30) as usize;
+            text(docs.search_markdown(q, limit), false)
+        }
+        "docs_read" => {
+            let page = args["page"].as_str().unwrap_or("").trim();
+            if page.is_empty() {
+                return Some(text(
+                    "Say which page (`page`); `docs_list` gives their ids.",
+                    true,
+                ));
+            }
+            match docs.read_markdown(page, args["section"].as_str()) {
+                Ok(md) => text(md, false),
+                Err(e) => text(e, true),
+            }
+        }
+        "docs_list" => text(docs.index_markdown(), false),
+        _ => return None,
+    })
 }
 
 /// A tool's result: text, and whether it's an error.
@@ -161,7 +254,10 @@ mod tests {
                 "preview_show",
                 "preview_configure",
                 "preview_refresh",
-                "preview_status"
+                "preview_status",
+                "docs_search",
+                "docs_read",
+                "docs_list"
             ]
         );
         for t in tools["tools"].as_array().unwrap() {

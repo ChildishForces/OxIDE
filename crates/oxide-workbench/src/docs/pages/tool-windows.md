@@ -1,0 +1,154 @@
+---
+id: tool-windows
+title: Tool windows
+group: Tool windows
+order: 40
+summary: What tool windows are, the stripes, showing and hiding them, moving them between the six places by dragging or Move To, their headers and controls, and how OxIDE remembers the layout.
+---
+Tool windows are the panels around the editor: the Project view, the terminal, Problems, Git, the Run and Debug consoles and so on. They work as IntelliJ's do in its New UI, with the same keys.
+
+```text
+┌──┬───────────┬──────────────────────────┬───────────┬──┐
+│  │           │ editor tabs              │           │  │
+│s │  left     │ editor                   │  right    │s │
+│t │  tool     │                          │  tool     │t │
+│r │  windows  │                          │  windows  │r │
+│i ├───────────┴──────────────────────────┴───────────┤i │
+│p │ bottom tool windows                              │p │
+├──┴──────────────────────────────────────────────────┴──┤
+│ status bar                                              │
+└─────────────────────────────────────────────────────────┘
+```
+
+## The tool windows
+
+These come with OxIDE. A language's profile can add more of its own (a build tool's window, for example), which work in just the same way.
+
+| Tool window | Where it starts | Toggle |
+|---|---|---|
+| [Project](doc:project-view) | Left | {{action:toolwindow.project}} |
+| [Commit](doc:git#the-commit-tool-window) | Left | {{action:toolwindow.commit}} |
+| [Structure](doc:navigation#the-structure-tool-window) | Left, lower half | {{action:toolwindow.structure}} |
+| [Find](doc:navigation#find-usages-and-the-find-tool-window) | Bottom | {{action:toolwindow.find}} |
+| [Run](doc:run-configurations) | Bottom | {{action:toolwindow.run}} |
+| [Debug](doc:debugger) | Bottom | {{action:toolwindow.debug}} |
+| [Problems](doc:problems) | Bottom | {{action:toolwindow.problems}} |
+| [Git](doc:git#the-git-log) | Bottom | {{action:toolwindow.git}} |
+| [Terminal](doc:terminal) | Bottom | {{action:toolwindow.terminal}} |
+| Build | Bottom | {{action:toolwindow.build}} |
+| Notifications | Right | {{action:toolwindow.notifications}} |
+| [Preview](doc:live-preview) | Right | {{action:toolwindow.preview}} |
+| [Agent Sessions](doc:coding-agents) | Right | Its stripe button |
+
+Every tool window is listed in **View ▸ Tool Windows**, and [Find Action](doc:search-everywhere#find-action) finds each by name.
+
+Some tool windows only appear when they have something to show: Find once you've searched, Agent Sessions while a coding agent is turned on, Preview while a profile offers live previews.
+
+## The stripes
+
+The narrow bars down the left and right edges of the window are the **stripes**. Each tool window has a button on a stripe with its icon; hover over it to see the window's name and shortcut.
+
+Each stripe has three groups of buttons:
+
+- the **top** group, for the windows in that side's upper place;
+- a **second** group after a short divider, for the side's lower place (on the left, Structure is here);
+- the **foot**, for the bottom windows: Bottom Left windows at the foot of the left stripe, Bottom Right windows at the foot of the right stripe.
+
+A stripe with no buttons is hidden. While OxIDE's window is in the background, the stripes' icons are dimmed.
+
+## Showing and hiding tool windows
+
+- **Click a stripe button** to show its tool window; click it again to hide it.
+- **Press a tool window's shortcut** (see the table above). If the window is hidden, or shown but not focused, the shortcut shows it and puts the keyboard focus in it. If it's already shown and focused, the shortcut hides it and returns focus to the editor. This is IntelliJ's behaviour, so the same key takes you in and out.
+- **Hide the focused tool window** with {{action:toolwindow.hideActive}}, or with the header's Hide button (—).
+- **Hide every tool window** at once with {{action:toolwindow.hideAll}}, to give the editor the whole window.
+
+Each place shows one tool window at a time: showing another window in the same place replaces the one there. Tool windows slide in and out as they open and close.
+
+## The six places
+
+There are six places a tool window can sit, with IntelliJ's names:
+
+| Place | Where |
+|---|---|
+| Left Top | The left column (or all of it, when Left Bottom is empty) |
+| Left Bottom | The lower half of the left column |
+| Bottom Left | The bottom row (or its left half, when Bottom Right shows too) |
+| Bottom Right | The right half of the bottom row |
+| Right Top | The right column (or its upper half) |
+| Right Bottom | The lower half of the right column |
+
+The places come in pairs: a side's top and bottom, and the bottom row's left and right. When only one of a pair shows, it fills the space; when both show, they share it. Drag the divider between them to change the share; OxIDE keeps that share when the window is resized.
+
+The bottom tool windows span the full width under the editor and the side columns. Drag the edge between a tool window and the editor to make it bigger or smaller.
+
+## Moving a tool window
+
+You can move any tool window to any of the six places.
+
+### By dragging its stripe button
+
+Drag a stripe button (move it a few pixels; a plain click still shows or hides the window). While you drag, a gap opens where the button would land, and the area the window would dock to is tinted. Drop it:
+
+- on either stripe, before the divider, to put it in that side's top place;
+- between the divider and the middle of the stripe, for the side's bottom place;
+- lower down, for the stripe's foot (Bottom Left on the left stripe, Bottom Right on the right).
+
+Dragging within a group reorders the buttons.
+
+### By dragging its header
+
+Drag a tool window by its header (its title row). Drop it on a stripe as you would a button, or over the window itself:
+
+- in the outer quarter of the left or right side: the upper half is that side's top place, the lower half its bottom place;
+- in the bottom quarter: the left half is Bottom Left, the right half Bottom Right.
+
+Dropping over the middle (the editor) does nothing. The tool window keeps showing in its new place if it was showing before.
+
+### With Move To
+
+Click the header's Options button (⋮) and choose **Move To ▸** Left Top, Left Bottom, Bottom Left, Bottom Right, Right Top or Right Bottom.
+
+OxIDE can't float a tool window in a window of its own yet.
+
+## Tool window headers and their controls
+
+Each tool window has a header with its title in bold. Some headers hold more: the Terminal's, Run's and Find's hold tabs, and a title can be a menu (the Project window's switches between views of the project when a profile adds any).
+
+While the mouse is over a tool window, or it has the focus, its controls show at the header's right:
+
+- the window's own buttons, such as the Project view's New…, Select Opened File, Expand All and Collapse All;
+- **Options** (⋮): **Move To ▸** and **Hide**;
+- **Hide** (—).
+
+When a tool window is too narrow for all its controls, the least important ones drop out first; Options stays longest, and its menu still has Hide.
+
+In tool windows with tabs in the header (Run, Terminal, Build and Find), drag a tab along the bar to reorder it.
+
+## Trees in tool windows
+
+Trees such as the Project view, Structure and the Find window work the same way everywhere:
+
+- Type to search the tree (speed search); the Up and Down arrows jump between matches.
+- Use the arrows to move, Right and Left to open and close a folder or group, and Enter to open the selected item.
+- {{action:tree.expandAll}} and {{action:tree.collapseAll}} open and close everything.
+- In the Project and Find windows, hovering over a row too long for the window shows it in full.
+
+Two settings change how they look, in **Settings ▸ Appearance & Behavior ▸ Appearance**:
+
+- **Show indent guides in trees** draws a faint vertical line down each level.
+- **Blur the edges of tool windows' content (experimental)** makes content scroll under a blurred header and blur at the bottom while there's more below. Off (the default), a hairline appears under the header once you've scrolled.
+
+## The look: islands
+
+OxIDE's window is a darker shell with the editor and each tool window area on it as rounded **islands**, as in IntelliJ's Islands theme. The stripes and the status bar sit on the shell. To make everything smaller (toolbars, stripe buttons, icons, gaps and tree rows), turn on **View ▸ Appearance ▸ Compact Mode**, also **Settings ▸ Appearance & Behavior ▸ Appearance ▸ Compact mode**. See [Appearance](doc:appearance).
+
+## Remembered layout
+
+OxIDE remembers each project's layout and restores it when you open the project again:
+
+- which tool window each place shows, and how big it is;
+- where you've moved tool windows, and the order of the stripe buttons;
+- the share between the two places of a pair.
+
+The layout is saved when you quit and when you switch to another app. It's stored in OxIDE's own data folder, never in your project.

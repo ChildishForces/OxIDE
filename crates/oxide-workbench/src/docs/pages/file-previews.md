@@ -1,0 +1,83 @@
+---
+id: file-previews
+title: File previews and tables
+group: Editing
+order: 25
+summary: Rendered previews beside the editor for files whose language offers one, comma- and tab-separated files as editable tables, and diagrams drawn in previews.
+---
+Some files read better rendered than as source. When a file's language offers a preview, its tab shows the text and the rendered result side by side, and the preview follows every change you make. Data files with values separated by commas or tabs open beside an editable table in the same way.
+
+Which files have previews depends on the languages installed; see [Languages](doc:reference-languages). For live previews of user interfaces, built and run as you type, see [Live previews](doc:live-preview).
+
+## Previews beside the editor
+
+A file whose language offers a preview opens split in two: the editor on the left and the rendered document on the right, half each. Drag the divider between them to give either more room.
+
+The preview renders headings at sizes by level, lists, emphasis, inline code and tables, and colours code blocks by their own language. It's drawn again as you type, so it always shows the text in the editor, saved or not. Only the parts you changed are redrawn, so typing stays fast in long documents.
+
+## Choosing what the tab shows
+
+A menu at the top right of the tab chooses the view:
+
+| View | What it shows |
+|---|---|
+| **Editor** | the source alone |
+| **Editor and Preview** | both, side by side (the default) |
+| **Preview** | the rendered document alone, filling the tab |
+
+With the editor alone, the menu moves left so it stays clear of the minimap and scrollbar. The preview isn't drawn while it's hidden.
+
+## Diagrams in documents
+
+In a preview, a code block written in a diagram language is drawn as the diagram itself: flowcharts, sequence diagrams, class and state diagrams, charts and more, depending on the languages installed. Diagrams are drawn in the theme's colours, and drawn again when you switch theme.
+
+- **A diagram that can't be drawn** shows its source, with the reason in red under it, so you can fix the mistake.
+- **Copying** from the preview keeps the diagram's source text.
+- **Diagram files** of their own open with a preview of the diagram too.
+- In the editor, [rendered doc comments](doc:completion#rendered-doc-comments) show a diagram's source as code.
+
+A wide diagram is scaled down to fit the preview's width.
+
+## Tables for comma- and tab-separated files
+
+A file of values separated by commas or tabs opens with its text on the left and the same data as a table on the right. The view menu at the top right reads **Text**, **Text and Table** and **Table**.
+
+Both sides are the same file: a change in the table is written into the text at once, and a change in the text shows in the table. The file keeps its own style when the table writes it: its separator, its line endings and its quoting (values are quoted only where they need it). A table you haven't changed writes back exactly the same text.
+
+- **The separator** is worked out from the file: tab-separated files by their extension, and comma-separated files from their first lines (commas, semicolons, tabs or `|`, whichever splits them evenly).
+- **The header row** is guessed: a first row with no numbers, over columns that hold numbers or distinct values, is taken as the header. Without one, columns are called "Column 1", "Column 2" and so on.
+
+## Editing in a table
+
+| To | Do this |
+|---|---|
+| Select a cell | click it |
+| Select a range | ⇧-click, or drag |
+| Select whole rows | click or drag the row numbers |
+| Move | the arrow keys (with ⇧ to extend the selection); Tab and ⇧Tab move across |
+| Edit a cell | double-click it, or press Enter; typing replaces the cell's value |
+| Finish editing | Enter, which also moves down; Escape cancels |
+| Clear the selected cells | Backspace |
+| Copy and paste | {{action:copy}} and {{action:paste}}, as tab-separated text, so cells go to and from spreadsheets |
+| Undo and redo | {{action:undo}} and {{action:redo}}: the table shares the text's history, and each table change undoes in one step |
+
+## Rows, columns and the header
+
+Right-click in the table for:
+
+- **Copy** and **Paste**;
+- **Insert Row Above**, **Insert Row Below** and **Delete Rows**;
+- **Insert Column Left**, **Insert Column Right**, **Rename Column…** and **Delete Column** (right-click a column's header to act on that column);
+- **Use First Row as Header**, or **First Row Isn't a Header**, when the guess was wrong. Your choice is kept as you edit.
+
+## Sorting, filtering and resizing a table
+
+- **Sort:** click a column's header to sort by it, ascending; click again for descending, and a third time to go back to the file's order.
+- **Filter:** type in the field above the table to show only the rows that contain the text.
+- **Resize:** drag the right edge of a column's header.
+
+Sorting and filtering change only what the table shows, never the order of rows in the file.
+
+## Limits of tables
+
+The table reads the whole file again after each change to the text, which is quick for the files people edit by hand (thousands of rows) but slow for very large exports. Lines starting with `#` are read as rows, not comments.

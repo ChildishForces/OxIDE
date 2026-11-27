@@ -1,0 +1,111 @@
+---
+id: appearance
+title: Appearance
+group: Customizing
+order: 81
+summary: Themes (built-in and your own), compact mode, the editor's font size and line height, the minimap and other display options, and alert sounds.
+---
+This page covers how OxIDE looks and sounds: its theme, its density, the editor's font, and the small display options that go with them. Everything here applies at once, in every window, without a restart.
+
+## Switching theme
+
+OxIDE has two built-in themes:
+
+- **Dark** (the default): IntelliJ's Islands Dark, with Darcula's editor colours.
+- **Light**: IntelliJ's Islands Light, with IntelliJ Light's editor colours.
+
+To switch, either:
+
+- click the gear at the right of the title bar and choose a theme under **Theme ▸** (the one in use is checked), or
+- open **Settings ▸ Appearance & Behavior ▸ Appearance** and choose a **Theme** ({{action:ide.settings}}).
+
+The whole IDE changes live: every window, syntax colours, the terminal and the run console.
+
+## Making your own theme
+
+Your own themes are TOML files in a `themes` folder beside `settings.toml`, in OxIDE's data folder (on macOS, `~/Library/Application Support/OxIDE/themes`; see [Settings](doc:settings#editing-settingstoml) for the other systems). Each file's `name` is what the theme is listed as; your themes are listed after the built-in ones, in the gear's **Theme ▸** menu and in Settings (there with "(custom)" after their name).
+
+The easiest start is a theme that extends a built-in one and changes only what you want:
+
+```toml
+name = "My Dark"
+extends = "Dark"
+
+[ui]
+background = "#1e1f22"
+
+[syntax]
+keyword = "#cf8e6d"
+"comment.documentation" = { color = "#5f826b", italic = true }
+```
+
+- **`extends`** names the theme to start from (a built-in one or another of yours). Without it, start from a full copy of a built-in theme, which lists every key a theme can set.
+- **`dark`** (`true` or `false`) says whether it's a dark theme; a theme that extends another takes its value.
+- **Colours** can be `"#rrggbb"`, `"#rrggbbaa"`, `"rgba(r, g, b, a)"`, the name of a colour in the file's `[palette]` table, another key's colour (`"ui.background"`), or `{ color = "…", alpha = 0.5 }`.
+- **`[syntax]`** sets the code's colours by highlight name (`keyword`, `string`, `comment`, `function`, `type`, …), each a colour or a style such as `{ color = "#9876aa", italic = true }` or `{ bold = true }`.
+- **`[icons]`** swaps colours in the bundled icons (`"#ced0d6" = "#6c707e"`).
+- A theme with the same name as a built-in one (for example `name = "Dark"`) replaces it.
+
+OxIDE watches the folder: save a theme file and, if it's the theme in use, the change shows at once. Problems in a file (an unknown key, a colour it can't read) are reported in a notification, and the rest of the theme still loads.
+
+## Compact mode
+
+Compact mode is IntelliJ's compact density: a lower title bar, smaller tool window buttons and icons, smaller toolbar buttons and run widget, narrower gaps and corners between panels, and shorter tree rows.
+
+Turn it on or off with **View ▸ Appearance ▸ Compact Mode** ({{action:ide.toggleCompactMode}}) or **Settings ▸ Appearance & Behavior ▸ Appearance ▸ Compact mode**. It's off by default and switches live.
+
+## Editor font size and line height
+
+In **Settings ▸ Editor ▸ Font**:
+
+| Setting | Default | Range |
+|---|---|---|
+| **Font size** | 13 | 8 to 32 |
+| **Line height (px)** | 20 | 12 to 48 |
+
+They apply to every editor, diff views included. Keep the line height at least a little more than the font size. OxIDE doesn't offer a choice of font family.
+
+## The minimap
+
+Editors show a minimap between the text and the scrollbar: each line drawn small, in its syntax colours, with a lighter slider over the lines in view. Drag the slider to scroll, or click elsewhere in the minimap to jump there.
+
+Hide or show it in every editor with **View ▸ Minimap** ({{action:editor.toggleMinimap}}) or **Settings ▸ Editor ▸ General ▸ Show the minimap** (on by default).
+
+## Other display options
+
+In **Settings ▸ Appearance & Behavior ▸ Appearance**:
+
+| Setting | Default | What it does |
+|---|---|---|
+| **Show breadcrumbs in the status bar** | on | The path to the code at the caret, at the left of the status bar. |
+| **Show scrollbars** | on | Scrollbars where content is taller or wider than its view. Off hides them; the editor's error stripe stays. |
+| **Show indent guides in trees** | off | A faint vertical line down each level of the Project, Structure and other tool windows' trees. |
+| **Blur the edges of tool windows' content (experimental)** | off | Content scrolls under a blurred title and blurs at the bottom while there's more below. Off: a hairline under the title once you've scrolled. |
+
+In **Settings ▸ Editor ▸ General**:
+
+| Setting | Default | What it does |
+|---|---|---|
+| **Caret blinks** | on | Whether the editor's caret blinks. |
+| **Show sticky lines** | on | The first lines of the blocks you're inside stay at the top of the editor as you scroll. |
+| **Sticky lines at most** | 5 | How many sticky lines can stack up (1 to 10). |
+| **Soft-wrap these files** | `*.md; *.txt; *.rst; *.adoc` | Files that open with long lines wrapped, as name patterns separated by `;`. **View ▸ Soft-Wrap** turns wrapping on or off in one editor. |
+
+**Settings ▸ Editor ▸ Inlay Hints ▸ Show inlay hints** (on) shows types and parameter names from the language server in the code.
+
+## Alert sounds
+
+OxIDE can play a sound when something you may be waiting for happens. In **Settings ▸ Appearance & Behavior ▸ Sounds**, under **Play a sound when**, choose a sound (or **None**, the default) for each of these:
+
+- **AI agent finished its queue**: a coding agent finished its turn with nothing left to do.
+- **AI agent needs input**: a coding agent asks for permission or an answer.
+- **Run finished** and **Run failed**: a run ended with exit code 0, or with another code.
+- **Tests passed** and **Tests failed**: a test run ended with every test passing, or with failures.
+- **Debugger stopped at a breakpoint or exception** (not after a step).
+
+The choices are your system's sounds; choosing one plays it so you can hear it. On macOS, sounds you put in `~/Library/Sounds` are offered too.
+
+Under **Options**:
+
+- **Volume (%)**: 70 by default.
+- **Only while OxIDE is in the background**: no sounds while you're working in OxIDE's window (off by default).

@@ -93,6 +93,8 @@ pub struct LanguageContributions {
     /// server, an agent) from its package registry, with the user's
     /// package manager (D-408); the default is npx.
     pub fetcher: Option<crate::agents::Fetcher>,
+    /// Its pages in the documentation (D-426).
+    pub docs: Vec<crate::docs::DocPage>,
 }
 
 /// A file's rows as a table (D-387): its header (if its first row is
@@ -745,6 +747,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.config_types.extend(c.config_types);
         all.comments.extend(c.comments);
         all.previews.extend(c.previews);
+        all.docs.extend(c.docs);
     }
     register_file_types(all.file_types.clone());
     if let Some(f) = all.fetcher {

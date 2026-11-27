@@ -1,0 +1,186 @@
+---
+id: editor
+title: The editor
+group: Editing
+order: 20
+summary: Typing, selecting and multiple carets, line operations, comments, folding, soft wrap, sticky lines, the minimap, inlay hints, bookmarks, the file's format, editor tabs and splits, and files changing on disk.
+---
+The editor is where you read and change files. Its keys and behaviour follow IntelliJ's on macOS. This page covers editing itself; [Code completion](doc:completion), [Code actions and refactoring](doc:code-actions) and [Find and replace](doc:find-replace) have pages of their own.
+
+## Typing and moving the caret
+
+- **Moving:** the arrow keys move the caret; with ⌥ they move by word, and with ⌘ to the start or end of the line ({{keys:moveToBeginningOfLine}}, {{keys:moveToEndOfLine}}) or of the file ({{keys:moveToBeginningOfDocument}}, {{keys:moveToEndOfDocument}}). Home goes to the line's first non-blank character, then to the start of the line.
+- **Indenting:** Tab, Enter and Backspace follow the file's indent: Enter after an opening brace indents the new line, and Backspace in a line's leading spaces removes one indent step. The indent the file uses shows in the status bar (see [File format in the status bar](doc:editor#file-format-in-the-status-bar)).
+- **Deleting:** {{action:deleteWordBackward}} deletes back to the start of the word.
+- **Undo and redo:** {{action:undo}} and {{action:redo}}. Commands that change several places at once (a rename, Replace All, a reformat) undo in one step.
+- **Clipboard:** {{action:cut}}, {{action:copy}} and {{action:paste}}.
+- **Going to a line:** {{action:editor.gotoLine}} (**Navigate ▸ Line/Column…**) asks for `line` or `line:column`. {{action:ide.back}} takes you back afterwards.
+
+## Selecting text
+
+- **With the mouse:** drag to select. Double-click selects a word, triple-click a line. ⇧-click extends the selection to where you click.
+- **With keys:** add ⇧ to any caret movement to select as you move. {{action:selectAll}} selects the whole file.
+- Selections have rounded corners, and turn grey while the editor or its window doesn't have the focus.
+
+## Extend and shrink selection
+
+{{action:editor.extendSelection}} selects the word at the caret, then the expression, statement or block around it, growing a step each time you press it. {{action:editor.shrinkSelection}} goes back a step. Both follow the structure of the code, from the language's grammar. They're in the **Edit** menu.
+
+## Multiple carets
+
+You can edit in several places at once. The commands are in **Edit ▸ Multiple Carets**:
+
+| To | Do this |
+|---|---|
+| Add a caret, or remove one | ⌥⇧-click |
+| Select a column | ⌥-drag |
+| Select the word at the caret, then each next occurrence | {{action:editor.selectNextOccurrence}} |
+| Unselect the newest occurrence | {{action:editor.unselectPreviousOccurrence}} |
+| Select every occurrence | {{action:editor.selectAllOccurrences}} |
+| Put a caret at the end of each selected line | {{action:editor.addCaretsToLineEnds}} |
+| Add a caret above or below | {{action:editor.cloneCaretAbove}}, {{action:editor.cloneCaretBelow}}, or tap ⌥, then hold it and press ↑ or ↓ |
+| Turn column selection on or off | {{action:editor.toggleColumnMode}} |
+
+- **What works at every caret:** typing, deleting, new lines, Tab, caret movement, Duplicate and Delete Line, completion and the input method. Each command undoes in one step that restores every caret.
+- **Copy and paste:** copying takes every selection, a line each. Pasting as many lines as there are carets puts one line at each caret.
+- **Occurrences** match whole words when the selection is a word, and wrap round the end of the file.
+- **Column selection** past the end of short lines puts their carets at the column; typing there pads those lines with spaces. In Column Selection Mode, ⇧ with the arrow keys grows a block, and a plain drag selects columns (⌥-drag then selects normally).
+- Carets that meet merge into one. Escape goes back to a single caret.
+
+## Line operations
+
+| Command | What it does |
+|---|---|
+| {{action:editor.duplicateLine}} | copies the selection, or the caret's line, just after it |
+| {{action:editor.deleteLine}} | deletes the lines the selection or caret is on |
+| {{action:editor.moveLineUp}} / {{action:editor.moveLineDown}} | moves the lines up or down past the next line |
+| {{action:editor.moveStatementUp}} / {{action:editor.moveStatementDown}} | moves the whole statement, function or item at the caret past its neighbour; where the language has no grammar, it moves the line |
+| {{action:editor.joinLines}} | joins the selected lines, or the caret's line with the next: the line break and indent become one space, and a comment marker on the joined line goes when the line before is a comment too |
+| {{action:editor.toggleCase}} | makes the selection (or the word at the caret) upper case, or lower case if it has no lower-case letters |
+
+Duplicate, Delete, Join and Toggle Case are in the **Edit** menu; Move Line and Move Statement in the **Code** menu.
+
+## Commenting code
+
+- {{action:editor.commentWithLineComment}} comments the selected lines (or the caret's line) with the language's line comment, at their common indent, and moves the caret down a line when nothing is selected. Pressing it on lines that are all commented uncomments them. For a language without line comments, it wraps each line in block comments.
+- {{action:editor.commentWithBlockComment}} wraps the selection in a block comment, or unwraps it if it's one comment already. With no selection it inserts an empty block comment with the caret inside.
+
+Each language supplies its own comment syntax. Both commands are in the **Code** menu.
+
+## Code folding
+
+Folding hides a block so you see the code around it. The commands are in **Code ▸ Folding**:
+
+| Command | What it does |
+|---|---|
+| {{action:editor.collapseRegion}} | folds the innermost block at the caret; again, the block around it |
+| {{action:editor.expandRegion}} | unfolds the fold on the caret's line |
+| {{action:editor.collapseAllRegions}} | folds every block in the file |
+| {{action:editor.expandAllRegions}} | unfolds everything |
+
+- **The gutter:** with the mouse over the gutter, ▾ marks every block you can fold; click it to fold. A folded block shows ▸; click it to unfold.
+- **What folds:** blocks that span lines, runs of comments and imports, and anything else the language or its language server marks as foldable. A multi-line signature stays in view: a block folds from its opening line.
+- **A folded block** shows as a chip on its first line, such as `{...}`. Click the chip to unfold it.
+- **Moving past folds:** ↑, ↓ and the page keys skip over folded lines; ← and → jump across a fold. A caret that lands inside a fold some other way (a search, a go-to) opens it.
+- **Remembered:** folds are kept per file, and reopening a file folds the same blocks again.
+
+## Soft wrap
+
+**View ▸ Soft-Wrap** ({{action:editor.toggleSoftWrap}}) wraps long lines at the editor's width in the current editor, instead of scrolling sideways. Lines break at the last space that fits, and the wrapped rows are indented to the line's own indent. ↑ and ↓ move by rows on screen. Line numbers show on each line's first row only.
+
+Some files open wrapped: those matching **Settings ▸ Editor ▸ General ▸ Soft-wrap these files**, a list of name patterns separated by `;` (documentation and plain-text files by default).
+
+## Sticky lines
+
+As you scroll into a block, its first line sticks to the top of the editor, one line for each level you're inside, so you can see where you are. When the block ends, its header scrolls away with it. Click a sticky line to go to it.
+
+Which blocks get headers depends on the language (functions, types, loops and the like). Turn sticky lines off, or change how many can stack (up to 10; 5 by default), in **Settings ▸ Editor ▸ General ▸ Sticky Lines**.
+
+## The minimap
+
+The minimap, between the text and the scrollbar, draws the whole file in miniature, in its syntax colours. A lighter slider covers the part on screen: drag it to scroll, or click elsewhere in the minimap to jump there.
+
+**View ▸ Minimap** ({{action:editor.toggleMinimap}}) shows or hides it in every editor. The setting is **Settings ▸ Editor ▸ General ▸ Show the minimap**.
+
+## Inlay hints
+
+Inlay hints are small grey labels the language server adds to the code: the types of variables and expressions, and the names of parameters before arguments. They aren't part of the text: the caret steps around them, and they move with the text as you type until the server sends fresh ones.
+
+Turn them off in **Settings ▸ Editor ▸ Inlay Hints ▸ Show inlay hints**. A language may have settings of its own for which kinds of hints show.
+
+## Breadcrumbs
+
+The left of the status bar shows where you are: the project, the folders and the file, then the code around the caret (the function inside the type inside the module, for example). Click a crumb to list what's inside it and jump there. See [Breadcrumbs](doc:navigation).
+
+To hide them, turn off **Settings ▸ Appearance & Behavior ▸ Appearance ▸ Show breadcrumbs in the status bar**.
+
+## Bookmarks
+
+A bookmark marks a line so you can come back to it.
+
+- {{action:editor.toggleBookmark}} adds a bookmark on the caret's line, or removes it. A bookmark icon shows in the gutter.
+- {{action:ide.showBookmarks}} lists every bookmark in the project. Type to filter the list, and press Enter to go to one.
+
+Bookmarks move with the lines as you edit, follow files you move or rename, and are remembered with the project. Both commands are in **Navigate ▸ Bookmarks**.
+
+## Recent files
+
+{{action:ide.recentFiles}} (**View ▸ Recent Files**) lists the files you've had open recently. Type to filter, and press Enter to open one.
+
+## File format in the status bar
+
+The right of the status bar shows the current file's format. Each part is a button:
+
+- **Position** (`13:19`): the caret's line and column. Click it to go to a line (the same as {{action:editor.gotoLine}}).
+- **Line separator** (`LF`): LF, CRLF or CR. OxIDE keeps the file's own separator when it saves. Choose another to convert the file; the change saves like any edit.
+- **Encoding** (`UTF-8`): UTF-8 with or without a byte-order mark, or UTF-16 (little- or big-endian). OxIDE keeps the encoding when it saves; choose another to convert the file. Files in other encodings don't open yet.
+- **Indent** (`4 spaces`): detected when the file opens: tabs if most indented lines start with a tab, otherwise the most common step of 2, 4 or 8 spaces. Choose another to change how Tab, Enter and Backspace indent in this file; this doesn't change the file's text.
+
+New files, and files whose indent can't be detected, use **Settings ▸ Editor ▸ Code Style ▸ Indents** (**Indent with**, **Indent size**, and **Detect and use existing file indents**). These settings can differ per project.
+
+## Editor tabs
+
+Each open file is a tab. A dot marks a tab with unsaved changes, and when two open files share a name, their tabs show their folders too. Hover over a tab to see the file's full path.
+
+- **Switching:** click a tab, or use {{action:editor.nextTab}} and {{action:editor.previousTab}}.
+- **Closing:** {{action:editor.closeTab}}, a tab's ×, or a middle-click on the tab. Closing saves the file and selects a neighbouring tab.
+- **Reordering:** drag a tab along the tab bar. Drag it onto another editor group to move it there.
+- **The tab menu:** right-click a tab for **Close**, **Close Other Tabs**, **Close All Tabs**, **Close Unmodified Tabs**, **Close Tabs to the Left** and **Close Tabs to the Right**; **Copy Path/Reference… ▸** (**Absolute Path**, **Path From Project Root**, **File Name**); the split commands; **Open In ▸ Finder**; and **Local History ▸**.
+
+## Splitting the editor
+
+Split the editor to see two files side by side, or two parts of the same file:
+
+- **Window ▸ Split Right** ({{action:editor.splitRight}}) and **Window ▸ Split Down** ({{action:editor.splitDown}}) show the current tab again in a new editor group beside or below. The tab menu also has **Split and Move Right** and **Split and Move Down**, which move the tab instead of copying it.
+- **The same file in two groups** is one document: the text and undo history are shared, while each view has its own caret and scroll position.
+- **Moving between groups:** {{action:editor.nextSplitter}}, or click into the group you want. Files open in the group you used last.
+- **Closing a group:** **Window ▸ Unsplit** ({{action:editor.unsplit}}), or close its last tab. With more than one group, each tab bar has a button at its right that closes all of its tabs.
+- **Resizing:** drag the gap between groups. Splits can nest: split a group again to divide it further.
+- Diff, merge and agent chat tabs can't show twice, so splitting one moves it to the new group.
+
+The tabs in each group are remembered with the project; the arrangement of splits isn't yet.
+
+## The mouse in the editor
+
+- The pointer is an I-beam over the text, an arrow over the gutter, the scrollbar and sticky lines, and a pointing hand over a gutter icon (such as a run marker) or a link.
+- **⌘-click** a name to go to its declaration. Holding ⌘ over a name underlines it as a link once OxIDE knows it leads somewhere. See [Navigation](doc:navigation).
+- **Resting the mouse** on a name shows its documentation, and on a problem shows its message. See [Hover and Quick Documentation](doc:completion#hover-and-quick-documentation).
+- **Right-click** moves the caret (unless you click inside the selection) and opens the editor's menu: Show Context Actions, the clipboard, Find Usages, **Refactor ▸**, **Folding ▸**, **Go To ▸**, the run markers' Run and Debug, Reformat Code, Copy Path/Reference, **Open In ▸**, **Local History ▸** and **Git ▸**.
+- **The scrollbar:** drag its thumb, or click the track to jump there. When lines are wider than the editor, a horizontal scrollbar shows at the bottom while you scroll sideways or move the mouse near it. The thumb doesn't show while the whole file fits. **Settings ▸ Appearance & Behavior ▸ Appearance ▸ Show scrollbars** hides the scrollbars' thumbs; the marks for problems stay.
+
+## Fonts and the caret
+
+Set the editor's font size and line height in **Settings ▸ Editor ▸ Font**. They apply to every editor, diffs included. **Settings ▸ Editor ▸ General ▸ Caret blinks** turns blinking off.
+
+## Files changed on disk
+
+OxIDE watches the project folder, so changes made by other programs (Git, a formatter, another editor) show up at once:
+
+- **A file you haven't changed** reloads in place, changing only what changed on disk, so your caret, bookmarks and undo history are kept.
+- **A file with unsaved changes** asks what to do, in the **File Cache Conflict** dialog: **Load File System Changes** replaces your text with the file's (one undo step brings yours back); **Keep Memory Changes** (the default, and Escape) keeps your text, which is then saved over the file.
+- **A deleted file's tab closes**, unless it has unsaved changes. Then the tab stays, and saving it creates the file again.
+- **New, removed and renamed files** appear in the Project view and in search straight away.
+
+## Read-only files
+
+Files outside the project, such as library sources you reach with Go to Declaration, open read-only: the status bar says so, and they're never saved. Diffs' old sides and consoles are read-only too.

@@ -1,0 +1,133 @@
+---
+id: getting-started
+title: Getting started
+group: Start
+order: 2
+summary: Opening, creating and cloning projects, the parts of the window, how saving works, and how to find any command.
+---
+This page takes you from opening a project to finding your way around the window. In OxIDE a project is a folder: open the folder and everything in it is the project.
+
+## Opening a project
+
+Choose **File ▸ Open…** ({{action:ide.openProject}}) and pick a folder. The project opens in a window of its own, so you can have several projects open at once, each in its own window.
+
+When you start OxIDE from the Dock or the Finder without naming a folder, it reopens the most recent project that's still on disk. If there isn't one, or you've turned that off, you see the [welcome screen](doc:getting-started#the-welcome-screen) instead.
+
+To start on the welcome screen every time, turn off **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Reopen last project on startup**.
+
+When a project opens again, OxIDE puts back what you had: the open tabs with each caret and scroll position, the selected tab, and which tool windows were showing and how big they were. Files that no longer exist are skipped.
+
+## Opening a project from the command line
+
+From a terminal, run `oxide` with a folder:
+
+```sh
+oxide ~/code/my-service
+```
+
+- **A folder** opens as the project.
+- **A file** opens in its project: the project its language's profile says it belongs to, otherwise the nearest folder above it that holds a Git repository, otherwise the file's own folder.
+- **More files** after the first open in tabs, on top of the tabs the project remembers.
+- **Nothing:** `oxide` on its own opens the current folder.
+
+## The welcome screen
+
+The welcome screen is the window OxIDE shows when no project is open. It lists your recent projects, newest first, each with an icon made of its initials, its name and its folder.
+
+- **Open a recent project:** double-click it, or select it and press Enter.
+- **Find one:** type in **Search projects** to filter the list by name or folder.
+- **More options:** right-click a project for **Open**, **Show in Finder**, **Copy Path** and **Remove from Recent Projects**.
+- A project whose folder has gone is marked **Not found** and can't be opened; remove it from the list.
+
+The buttons at the top are **New Project**, **Open** and **Clone Repository**. Opening or creating a project closes the welcome screen and opens the project's window.
+
+To go back to the welcome screen from a project, choose **File ▸ Close Project** ({{action:ide.closeProject}}). OxIDE saves your files and the project's state first.
+
+## Creating a new project
+
+Choose **File ▸ New Project…** ({{action:ide.newProject}}), or **New Project** on the welcome screen. The dialog asks for:
+
+- **Template:** **Empty project** (an empty folder) or one of the templates your languages offer, with a description of what it makes.
+- **Name:** the project's folder name.
+- **Location:** the folder it goes in. **Choose…** picks one. It starts beside your most recent project, or in your home folder.
+- **Create Git repository:** on by default.
+
+Under the fields the dialog says which folder it will create, or what's wrong (a folder that already exists must be empty). Click **Create**. From a project window, the new project opens in a new window.
+
+## Cloning a repository
+
+Choose **File ▸ Clone Repository…** ({{action:ide.cloneRepository}}), or **Clone Repository** on the welcome screen.
+
+1. Paste the repository's address into **URL**.
+2. Check **Directory**: OxIDE suggests a folder named after the repository, and **Choose…** picks another.
+3. Click **Clone**. The dialog shows the clone's progress, or why it failed, and the project opens when it's done.
+
+Cloning uses your own `git`, so your usual credentials and SSH keys work.
+
+## The window at a glance
+
+A project window has these parts:
+
+| Part | Where | What it's for |
+|---|---|---|
+| **Title bar** | top | the Git branch, the project's name, the profile picker, the run widget and the gear menu |
+| **Tool window stripes** | left and right edges | a button for each tool window: Project, Commit, Structure, Terminal and the rest |
+| **Editor area** | centre | your open files as tabs; split it to see several at once |
+| **Tool windows** | left, right and bottom, around the editor | panels such as the Project tree, Problems, Terminal and Run |
+| **Status bar** | bottom | breadcrumbs on the left; background work, problems, the caret's position and the file's format on the right |
+
+### The title bar
+
+- **The Git branch**, at the left: click it for the Branches popup. See [Git](doc:git).
+- **The project's name**, centred. Double-click an empty part of the title bar to zoom the window (or whatever macOS's settings say a double-click does).
+- **The profile picker**, after the branch: **Automatic** uses every [profile](doc:languages-and-profiles) that fits the project; choose one profile to use only that one. The choice is remembered with the project and applies at once.
+- **The run widget**, at the right: the selected run configuration, with Run, Debug and Stop. See [Run configurations](doc:run-configurations).
+- **The gear**, at the far right: **Settings…**, **Theme ▸**, **Keymap ▸** and **View Mode ▸ Full Screen**.
+
+### Tool window stripes
+
+Click a stripe button to show its tool window, and click it again to hide it. Each tool window also has a shortcut: {{action:toolwindow.project}} shows the Project tree, for example. Press the shortcut once to show and focus the tool window, and again to hide it and go back to the editor. {{action:toolwindow.hideAll}} hides every tool window at once. Drag a stripe button to move its tool window somewhere else. See [Tool windows](doc:tool-windows).
+
+### The editor area
+
+Each open file is a tab. Opening a file that's already open selects its tab. See [The editor](doc:editor) for tabs, splits and everything you can do in a file.
+
+### The status bar
+
+- **Breadcrumbs**, on the left: the path to the file and the code around the caret. Click one to see what's inside it. See [Navigation](doc:navigation).
+- **Background work**: a progress bar while OxIDE indexes files or a language server starts up. Click it for the list of tasks.
+- **Language services**: the `{}` button, with a dot that's green when the language servers are ready, amber while they're working and red when one failed. Click it to see each server's state and restart it.
+- **Problems**: how many problems the current file has. See [Problems](doc:problems).
+- **The file's position and format**: the caret's line and column, then its line separator, encoding and indent. Click any of them to change it. See [File format in the status bar](doc:editor#file-format-in-the-status-bar).
+
+## Saving
+
+You don't need to save. As in IntelliJ, OxIDE saves modified files for you:
+
+- when you close a file's tab;
+- when you switch to another app (the window loses focus);
+- when you quit.
+
+To save everything now, choose **File ▸ Save All** ({{action:file.saveAll}}). Nothing asks to be saved and nothing is lost when you quit. Files outside the project that open read-only (library sources, for example) are never saved.
+
+If you want to go back to an earlier version of a file, see [Local History](doc:local-history).
+
+## Finding any command
+
+You don't have to remember where a command lives:
+
+- **Find Action** ({{action:ide.findAction}}, also **Help ▸ Find Action…**) finds any command by name. Type part of its title and press Enter to run it. The list shows each command's shortcut, so it's also a good way to learn them.
+- **Search Everywhere**: press Shift twice to open {{action:ide.searchEverywhere}}. It searches classes, files, symbols and actions together, with a tab for each. See [Search Everywhere](doc:search-everywhere).
+
+## Where to go next
+
+- [The editor](doc:editor): typing, selections, multiple carets, folding, tabs and splits.
+- [Navigation](doc:navigation): going to declarations, usages, files and symbols.
+- [Find and replace](doc:find-replace): in a file and across the project.
+- [Tool windows](doc:tool-windows) and the [Project view](doc:project-view).
+- [Run configurations](doc:run-configurations) and the [debugger](doc:debugger).
+- [Git](doc:git): committing, branches, diffs and history.
+- [Coding agents](doc:coding-agents): working with an agent inside the IDE.
+- [Languages and profiles](doc:languages-and-profiles): what each language brings.
+- [Settings](doc:settings), [Appearance](doc:appearance) and the [keymap](doc:keymap).
+- [All actions and shortcuts](doc:reference-actions).

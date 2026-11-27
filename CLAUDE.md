@@ -77,6 +77,8 @@ These rules apply to anyone (human or agent) working in this repo.
 - [`workbench.md`](docs/workbench.md): the IDE frame, tool windows, editor tabs and the app.
 - [`plugins.md`](docs/plugins.md): writing a plugin (the manifest, grammars, queries, components).
 
+**Keep the user documentation current too** (D-426): a change users can see updates its page. The platform's pages are in `crates/oxide-workbench/src/docs/pages/` and name no language or tool; a profile's are in its crate's `docs/`. Write keys as `{{action:id}}` or `{{keys:id}}`, never typed, and link pages as `doc:id#section`. The Help ▸ OxIDE Documentation window and agents (`docs_search`, `oxide mcp`) read them. Reference pages (actions, settings, languages, run types) are generated.
+
 ## Architecture rules
 
 ### Rendering (`oxide-render`)
