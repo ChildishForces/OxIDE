@@ -5012,6 +5012,36 @@ Chris agreed the file-type hit list and asked to work through it. He added two r
   - a snapshot of a temp folder: `Cargo.lock` with the TOML icon; `tsconfig.json` with `//` and `/* */` comments highlighted as comments and no error marks; `.clang-format` with the YAML icon;
   - the workspace tests and clippy.
 
+### D-398 · File types, group 2: configuration files, Dockerfiles, Makefiles, patches
+
+PLAN.md §2.16, group 2. Four language crates, each with curated queries (first-match order, OxIDE's capture names, upstream credited and licences kept), comments, IntelliJ's expui file-type icons (Apache-2.0, as before), and folds and symbols where the format has them.
+
+- **`oxide-lang-config`:**
+  - **INI** (tree-sitter-ini, Apache-2.0): `.ini`, `.cfg`, systemd units and desktop entries; by name `.npmrc`, `.pypirc`, `.pylintrc`, `.coveragerc`, `.flake8`, `.hgrc`. Sections are symbols (breadcrumbs, Structure) and fold. Comments `;`.
+  - **Git config** (`.gitconfig`, `.gitmodules`, `.git-credentials`): the same grammar with `#` comments.
+  - **Properties** (tree-sitter-properties, MIT): `.properties`, and `.env` files (`.env`, `.env.*`, `*.env`).
+  - **EditorConfig** (tree-sitter-editorconfig, MIT): section globs in the type colour, as TOML's tables.
+  - **Ignore files** (tree-sitter-gitignore, MIT): `.gitignore`, `.dockerignore`, `.npmignore`, `.prettierignore`, `.eslintignore` and eight more. Patterns plain, negation and wildcards as keywords.
+- **`oxide-lang-docker`** (tree-sitter-containerfile, MIT, which reads Dockerfiles too):
+  - **Files:** `Dockerfile`, `Containerfile`, `Dockerfile.*`, `.dockerfile`.
+  - **Injections:** `RUN` bodies and heredocs as Bash; `COPY` heredocs by their file's type.
+  - **Structure:** `FROM` stages as symbols.
+  - **Server:** `docker-langserver --stdio` (`dockerfile-language-server-nodejs`, else through npx).
+- **`oxide-lang-make`** (tree-sitter-make, MIT):
+  - **Files:** `Makefile`, `makefile`, `GNUmakefile`, `Makefile.*`, `.mk`, and scripts whose `#!` runs make.
+  - **Highlighting:** targets as functions (IntelliJ's), special targets as keywords, variables and automatic variables as constants, recipes as Bash (our own injection on `shell_text`).
+  - **Structure:** rules fold and are symbols.
+- **`oxide-lang-diff`** (tree-sitter-diff, MIT): `.diff`, `.patch`, and Markdown code blocks marked `diff`. Additions and deletions use two new theme keys, `diff.plus` and `diff.minus` (the string and error colours, both themes); hunk headers are labels. Each file's changes fold and are symbols.
+- **Platform:** file-type names take one `*` (`name_matches`), for `Dockerfile.*`, `.env.*`, `tsconfig.*.json`.
+- **Left from group 2:**
+  - `.gitattributes` and `justfile`: their grammar crates (tree-sitter-gitattributes 0.1.6, tree-sitter-just 0.2.0, and just's repository now) depend on tree-sitter 0.20 or 0.25 itself. `tree-sitter` declares `links`, so a second version can't join our 0.27. The way through is vendoring their generated parsers into our language crates (a C build like the grammar crates', D-072), which needs its own decision.
+  - `.conf` stays plain text: those files have no one format (nginx's isn't INI).
+- **Verified:**
+  - tests: every grammar and query loads; files by name (`.dockerignore`, `.env.local`, `.gitmodules`, `setup.cfg`); the name patterns;
+  - snapshots of a temp folder: a two-stage Dockerfile (instructions, the `RUN` line as Bash, its server starting); a Makefile (targets, `.PHONY`, variables, `$(wildcard)`, recipes as Bash); a patch (red and green lines, the hunk header); `.gitconfig` with its sections in the breadcrumbs; `.gitignore`, `.env.local` and `.editorconfig`; every icon in the Project tree;
+  - clippy and the workspace's libraries, binaries and tests.
+- **Not verified:** the examples. Someone is moving `oxide-ui`'s kitchen sink into a `kitchen_sink/` folder as I write (files minutes old, `components.rs` not there yet), so `cargo fmt --all` and the examples don't build. I left those files alone and checked everything else.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

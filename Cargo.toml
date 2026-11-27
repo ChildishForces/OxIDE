@@ -38,6 +38,10 @@ oxide-lang-mermaid = { path = "crates/oxide-lang-mermaid" }
 oxide-lang-csv = { path = "crates/oxide-lang-csv" }
 oxide-lang-bash = { path = "crates/oxide-lang-bash" }
 oxide-lang-wit = { path = "crates/oxide-lang-wit" }
+oxide-lang-config = { path = "crates/oxide-lang-config" }
+oxide-lang-docker = { path = "crates/oxide-lang-docker" }
+oxide-lang-make = { path = "crates/oxide-lang-make" }
+oxide-lang-diff = { path = "crates/oxide-lang-diff" }
 oxide-lang-typescript = { path = "crates/oxide-lang-typescript" }
 oxide-profile-typescript = { path = "crates/oxide-profile-typescript" }
 oxide-lang-swift = { path = "crates/oxide-lang-swift" }

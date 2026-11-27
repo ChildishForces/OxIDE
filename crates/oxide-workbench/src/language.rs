@@ -319,11 +319,28 @@ pub struct CommentContribution {
 #[derive(Clone, Debug, Default)]
 pub struct FileTypeContribution {
     pub extension: &'static str,
-    /// Exact file names (`.bashrc`, `PKGBUILD`).
+    /// File names (`.bashrc`, `PKGBUILD`); one `*` matches any run of
+    /// characters (`Dockerfile.*`, `.env.*`, `tsconfig.*.json`).
     pub names: Vec<&'static str>,
     /// For a file with no extension: the program its `#!` line runs
     /// (`#!/bin/bash`, `#!/usr/bin/env zsh`: `bash`, `zsh`).
     pub interpreters: Vec<&'static str>,
+}
+
+/// Whether file name `name` matches `pattern` (one `*` at most).
+pub fn name_matches(pattern: &str, name: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == name,
+        Some((pre, post)) => {
+            name.len() >= pre.len() + post.len() && name.starts_with(pre) && name.ends_with(post)
+        }
+    }
+}
+
+impl FileTypeContribution {
+    fn owns(&self, name: &str) -> bool {
+        self.names.iter().any(|p| name_matches(p, name))
+    }
 }
 
 /// The file types contributed, and what files' first lines said.
@@ -361,7 +378,7 @@ pub fn file_ext(path: &Path) -> Option<String> {
     let g = FILE_TYPES.read().unwrap_or_else(|e| e.into_inner());
     let t = g.as_ref();
     if let (Some(t), Some(name)) = (t, name)
-        && let Some(f) = t.types.iter().find(|f| f.names.contains(&name))
+        && let Some(f) = t.types.iter().find(|f| f.owns(name))
     {
         return Some(f.extension.to_string());
     }
@@ -412,7 +429,7 @@ pub fn typed_name(name: &str) -> std::borrow::Cow<'_, str> {
     let g = FILE_TYPES.read().unwrap_or_else(|e| e.into_inner());
     match g
         .as_ref()
-        .and_then(|t| t.types.iter().find(|f| f.names.contains(&name)))
+        .and_then(|t| t.types.iter().find(|f| f.owns(name)))
     {
         Some(f) => format!("{name}.{}", f.extension).into(),
         None => name.into(),
@@ -816,6 +833,11 @@ mod tests {
             Some("toml")
         );
         assert_eq!(file_ext(Path::new("/p/yarn.lock")).as_deref(), Some("lock"));
+        // Patterns.
+        assert!(name_matches("Build.*", "Build.dev"));
+        assert!(name_matches("tsc.*.json", "tsc.app.json"));
+        assert!(!name_matches("tsc.*.json", "tsc.json"));
+        assert!(name_matches(".env*", ".env"));
         assert_eq!(typed_name("main.rs"), "main.rs");
     }
 

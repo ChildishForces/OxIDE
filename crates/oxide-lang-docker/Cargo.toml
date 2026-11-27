@@ -1,0 +1,16 @@
+[package]
+name = "oxide-lang-docker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Dockerfiles and Containerfiles, and their language server (ADR 0006, D-398). No profile.
+[dependencies]
+oxide-render.workspace = true
+oxide-syntax.workspace = true
+oxide-workbench.workspace = true
+serde_json = "1"
+# Its tree-sitter grammar; C, MIT (D-072). It reads Dockerfiles too.
+tree-sitter-containerfile = "0.9"

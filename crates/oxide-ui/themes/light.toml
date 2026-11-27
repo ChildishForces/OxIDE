@@ -351,6 +351,9 @@ error = "#f50000"
 "text.uri" = "#006dcc"
 "text.reference" = { underline = true }
 "string.escape" = "#0037a6"
+# Patches and diffs (D-398): what's added and what's taken out.
+"diff.plus" = "syntax.string"
+"diff.minus" = "syntax.error"
 "punctuation.special" = "syntax.keyword"
 punctuation = {}
 operator = {}

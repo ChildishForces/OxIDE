@@ -63,6 +63,10 @@ fn builtin_languages() -> Vec<Box<dyn Language>> {
         Box::new(oxide_lang_csv::Csv),
         Box::new(oxide_lang_bash::Bash),
         Box::new(oxide_lang_wit::Wit),
+        Box::new(oxide_lang_config::Config),
+        Box::new(oxide_lang_docker::Docker),
+        Box::new(oxide_lang_make::Make),
+        Box::new(oxide_lang_diff::Diff),
     ]
 }
 

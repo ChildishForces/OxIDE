@@ -1,0 +1,18 @@
+[package]
+name = "oxide-lang-config"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Configuration files: INI and git config, properties and .env, EditorConfig, ignore files (ADR 0006, D-398). No profile.
+[dependencies]
+oxide-render.workspace = true
+oxide-syntax.workspace = true
+oxide-workbench.workspace = true
+# Their tree-sitter grammars; C (D-072): Apache-2.0, then MIT.
+tree-sitter-ini = "1"
+tree-sitter-properties = "0.3"
+konomanoasa-tree-sitter-gitignore = "0.7"
+konomanoasa-tree-sitter-editorconfig = "0.9"
