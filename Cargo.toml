@@ -56,6 +56,9 @@ oxide-lang-lua = { path = "crates/oxide-lang-lua" }
 oxide-lang-hcl = { path = "crates/oxide-lang-hcl" }
 oxide-lang-nix = { path = "crates/oxide-lang-nix" }
 oxide-lang-csharp = { path = "crates/oxide-lang-csharp" }
+oxide-lang-java = { path = "crates/oxide-lang-java" }
+oxide-lang-kotlin = { path = "crates/oxide-lang-kotlin" }
+oxide-lang-groovy = { path = "crates/oxide-lang-groovy" }
 oxide-profile-dotnet = { path = "crates/oxide-profile-dotnet" }
 oxide-lang-typescript = { path = "crates/oxide-lang-typescript" }
 oxide-profile-typescript = { path = "crates/oxide-profile-typescript" }

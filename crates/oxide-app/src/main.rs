@@ -82,6 +82,9 @@ fn builtin_languages() -> Vec<Box<dyn Language>> {
         Box::new(oxide_lang_hcl::Hcl),
         Box::new(oxide_lang_nix::Nix),
         Box::new(oxide_lang_csharp::CSharp),
+        Box::new(oxide_lang_java::Java),
+        Box::new(oxide_lang_kotlin::Kotlin),
+        Box::new(oxide_lang_groovy::Groovy),
     ]
 }
 

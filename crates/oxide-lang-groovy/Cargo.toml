@@ -1,0 +1,16 @@
+[package]
+name = "oxide-lang-groovy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Groovy (ADR 0006, D-462): grammar, highlighting and structure for Groovy,
+# Gradle's Groovy build scripts and Jenkinsfiles.
+[dependencies]
+oxide-render.workspace = true
+oxide-syntax.workspace = true
+oxide-workbench.workspace = true
+# Its tree-sitter grammar; C, MIT (D-072).
+tree-sitter-groovy = "0.1"

@@ -5944,6 +5944,52 @@ The last of D-456's milestones. `oxide-profile-dotnet` is active for a `.sln`, `
 
 **What was installed** (with Chris's OK), all under `~/.cache/oxide-spike`, outside the repository: IntelliJ Community's build and JDT LS.
 
+### D-462 · JVM, milestone 1: Java, Kotlin and Groovy; the machine's JDKs
+
+The second of ADR 0019's milestones (D-461 was the spike).
+
+**`oxide-lang-java`** (tree-sitter-java 0.23, MIT)
+- **Highlighting:** upstream's query, curated (its leading `(identifier) @variable` would win everywhere), in IntelliJ's Darcula colours for Java:
+  - keywords, including primitive types, `this`, `true`, `null` and `var`;
+  - method and constructor declarations;
+  - annotations, fields (declared, or read through `this.`), and constants and enum constants in italic purple;
+  - type parameters, and Javadoc (rendered in place).
+
+  As in IntelliJ, class names and method calls stay plain.
+- **Structure:** types, methods, constructors, fields and enum constants, but not locals; IntelliJ Community's icons (`expui`, Apache-2.0, taken from the 2026.3 build's icon jar). Imports fold.
+- **Runnables:**
+  - `main`, by Java 25's rules (JEP 512): `void`, not private, no parameters or a `String[]`, static or instance, in a class or a compact source file;
+  - JUnit 4 and 5 and TestNG tests (`@Test`, `@ParameterizedTest`, `@RepeatedTest`, `@TestFactory`, `@TestTemplate`) and their classes, named by binary name (`shop.CartTest$Empty`, as JUnit and Gradle report them).
+
+  They run once the build tools' run configurations exist (milestones 3 and 4).
+- **JDKs** (`jdks.rs`, files only):
+  - **Where it looks:** macOS's `JavaVirtualMachines` (the system's, and the user's where IntelliJ downloads), `~/.jdks`, Homebrew's `openjdk*`, SDKMAN's, Gradle's `~/.gradle/jdks`, mise's and asdf's, `/usr/lib/jvm`, Windows' usual folders, and `JAVA_HOME`.
+  - **Reading:** each JDK is read from its `release` file, kept once, newest first.
+  - **The setting:** **Settings ▸ Languages & Frameworks ▸ Java ▸ JDK**, per project. Automatic takes the version the project asks for (`.java-version`, `.sdkmanrc` or `.tool-versions`; `temurin64-17.0.2` is 17), else the newest JDK found. `oxide_lang_java::jdk(settings, root)` is for the server and the run types.
+  - **On this Mac** it finds Homebrew's OpenJDK 27 and `openjdk@27`, and Zulu 17.
+
+**`oxide-lang-kotlin`** (tree-sitter-kotlin-ng 1.1, MIT; fwcd's tree-sitter-kotlin links its own tree-sitter)
+- **Coverage:** `.kt`, `.kts`, and Gradle's Kotlin build scripts by name, with IntelliJ's Kotlin, Kotlin script and Gradle Kotlin script icons.
+- **Highlighting:** our own query, since the crate ships none:
+  - **Keywords:** the grammar reads `true`, `false` and `null` as identifiers, so they're matched by text.
+  - **Declarations:** function declarations, annotations and type parameters.
+  - **Properties:** declared ones, `val`/`var` constructor parameters, and ones read through `.`, but not calls through `.`.
+  - **Constants** in italic purple, and KDoc.
+  - **Templates:** `${…}` in the keyword colour. A simple `$x` is the string's own text to this grammar, so it stays green, unlike IntelliJ.
+- **Structure:** classes, objects, companions, functions and properties, not locals.
+- **Runnables:** a top-level `main`, an object's or companion's `@JvmStatic main`, and `@Test` functions and their classes.
+
+**`oxide-lang-groovy`** (tree-sitter-groovy 0.1, MIT: Java's grammar with closures, `def`, command calls and Groovy's strings)
+- **Coverage:** `.groovy`, `.gradle` (with the Gradle icon), `.gvy`/`.gy`, and Jenkinsfiles by name and `#!` line.
+- **Highlighting:** our own query after Java's, with single-quoted strings as strings and map keys as properties.
+- **Structure:** classes, methods and fields, and a script's top-level blocks (`plugins`, `dependencies`; a `tasks.register('hello')` is labelled by its name, `register`); blocks nested in them aren't symbols.
+
+**Verified:**
+- tests: queries load; highlights on samples; structure (members, not locals); runnables (nested classes, a private `main` that isn't one, a Java 25 compact file, a companion's `main`); JDK discovery on fake JDK folders (a macOS bundle, Homebrew's layout, one listed twice) with `.java-version`, `.sdkmanrc` and `.tool-versions`;
+- headless snapshots of a Java file, a Kotlin file and a `build.gradle.kts` in a temp copy of the Gradle sample.
+
+**Not done:** servers (milestone 2), so no semantic colours yet; run configurations (milestones 3 to 5).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
