@@ -368,6 +368,7 @@ pub fn stories() -> Vec<Story> {
                 Knob::Choice("Size", &["Editor", "Tool window"], 0),
                 Knob::Choice("Tabs", &["3", "6"], 1),
                 Knob::Toggle("States", true),
+                Knob::Toggle("Always show close", false),
             ],
             play: Some(play_tabs),
             code: code_tabs,
@@ -1465,6 +1466,7 @@ fn tab_bar(
     parent: WidgetId,
     r: &Requests,
     small: bool,
+    always_close: bool,
     items: Vec<TabItem>,
 ) -> WidgetId {
     let holder = tree.add_child(parent, Panel::new(sized(560.0, 40.0)));
@@ -1482,6 +1484,9 @@ fn tab_bar(
     if small {
         bar = bar.small();
     }
+    if always_close {
+        bar = bar.always_show_close();
+    }
     bar.set_tabs(items, Some(0));
     let id = tree.add_child(holder, bar);
     reorder.set(Some(id));
@@ -1495,6 +1500,7 @@ fn play_tabs(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
         at,
         &cx.requests,
         k.pick("Size") == 1,
+        k.on("Always show close"),
         tab_items(count, k.on("States")),
     );
 }
@@ -1504,6 +1510,10 @@ fn code_tabs(k: &Knobs) -> String {
     if k.pick("Size") == 1 {
         s += "\n    .small()";
     }
+    if k.on("Always show close") {
+        // Every tab's ✕, not only the selected and hovered one's (D-437).
+        s += "\n    .always_show_close()";
+    }
     s += "\n    .on_select(|cx, i| { /* show tab i */ })\n    .on_close(|cx, i| { /* close it */ })\n    .on_reorder(|cx, from, to| { /* move it */ });\nbar.set_tabs(\n    vec![\n        TabItem { title: \"package.json\".into(), ..Default::default() },";
     if k.on("States") {
         s += "\n        TabItem { title: \"settings.toml\".into(), modified: true, ..Default::default() },\n        TabItem { title: \"config.yaml\".into(), working: true, ..Default::default() },";
@@ -1512,10 +1522,16 @@ fn code_tabs(k: &Knobs) -> String {
 }
 
 fn tabs(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
-    let b = section(tree, doc, "Editor tabs (drag one to reorder)");
-    tab_bar(tree, b, &cx.requests, false, tab_items(6, true));
+    let b = section(
+        tree,
+        doc,
+        "Editor tabs (drag one to reorder; hover one to reveal its close button)",
+    );
+    tab_bar(tree, b, &cx.requests, false, false, tab_items(6, true));
     let b = section(tree, doc, "Small (a tool window's)");
-    tab_bar(tree, b, &cx.requests, true, tab_items(6, true));
+    tab_bar(tree, b, &cx.requests, true, false, tab_items(6, true));
+    let b = section(tree, doc, "Every close button shown (always_show_close)");
+    tab_bar(tree, b, &cx.requests, false, true, tab_items(6, true));
 }
 
 // ── List ───────────────────────────────────────────────────────────────

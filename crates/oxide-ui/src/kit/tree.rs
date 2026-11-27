@@ -2588,9 +2588,11 @@ impl WidgetTree {
             timers,
             rect_timers,
             child_frames,
+            remeasure: false,
         };
         let started = crate::host::trace_stalls().then(std::time::Instant::now);
         widget.draw(&mut cx);
+        let remeasure = cx.remeasure;
         if let Some(t) = started {
             let ms = t.elapsed().as_secs_f32() * 1000.0;
             if ms > SLOW_DRAW_MS {
@@ -2607,6 +2609,9 @@ impl WidgetTree {
             node.widget = Some(widget);
             node.children.clone()
         };
+        if remeasure {
+            self.measure_again(id);
+        }
         for c in children {
             self.draw_node(c, regions, scene, text, timers, rect_timers);
         }
@@ -2625,6 +2630,7 @@ impl WidgetTree {
                 timers,
                 rect_timers,
                 child_frames,
+                remeasure: false,
             };
             widget.draw_over(&mut cx);
             self.node_mut(id).unwrap().widget = Some(widget);

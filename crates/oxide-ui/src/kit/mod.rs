@@ -401,11 +401,21 @@ pub struct DrawCx<'a> {
     pub(crate) timers: &'a mut Vec<(Instant, WidgetId)>,
     pub(crate) rect_timers: &'a mut Vec<(Instant, Rect)>,
     pub(crate) child_frames: Vec<Rect>,
+    /// Asked to be measured again (`set_needs_measure`).
+    pub(crate) remeasure: bool,
 }
 
 impl DrawCx<'_> {
     pub fn bounds(&self) -> Rect {
         self.bounds
+    }
+
+    /// Its size changed as it drew (an animation a widget steps in `draw`,
+    /// e.g. a tab revealing its close button, D-437): measured again at
+    /// the next layout, which the next frame runs. Ask for that frame too
+    /// (`set_needs_display_in_at`).
+    pub fn set_needs_measure(&mut self) {
+        self.remeasure = true;
     }
 
     /// This widget is the first responder.

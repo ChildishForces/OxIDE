@@ -140,7 +140,7 @@ New files, and files whose indent can't be detected, use **Settings ▸ Editor �
 
 ## Editor tabs
 
-Each open file is a tab. A dot marks a tab with unsaved changes, and when two open files share a name, their tabs show their folders too. Hover over a tab to see the file's full path.
+Each open file is a tab. The selected tab shows its close button; on any other, hover over it and it widens to show one. A dot marks a tab with unsaved changes, and when two open files share a name, their tabs show their folders too. Hover over a tab to see the file's full path.
 
 - **Switching:** click a tab, or use {{action:editor.nextTab}} and {{action:editor.previousTab}}.
 - **Closing:** {{action:editor.closeTab}}, a tab's ×, or a middle-click on the tab. Closing saves the file and selects a neighbouring tab.

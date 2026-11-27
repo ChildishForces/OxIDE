@@ -380,11 +380,12 @@ pub fn sync_view(pane: &Pane, view: &mut TreeView) -> bool {
                         }
                         .clone(),
                     );
-                    // ↙ behind, ↗ ahead, as IntelliJ's.
+                    // ↙ behind, ↗ ahead, as IntelliJ's: the arrow 2 px
+                    // before the count (a detail's lead, D-437).
                     if *ahead > 0 || *behind > 0 {
                         let count = |n: u32, arrow: &str| {
                             if n > 0 {
-                                format!("{arrow}{n}")
+                                format!("{arrow}\t{n}")
                             } else {
                                 String::new()
                             }
@@ -587,7 +588,7 @@ mod tests {
         let phase = t.find(std::path::Path::new("Local/phase-1")).unwrap();
         assert_eq!(
             view.node_details()[phase as usize],
-            Some(vec![String::new(), "↗88".to_string()])
+            Some(vec![String::new(), "↗\t88".to_string()])
         );
         // Local and Remote open; the folder closed.
         let shown: Vec<&str> = (0..view.row_count())

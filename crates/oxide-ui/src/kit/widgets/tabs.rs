@@ -1,7 +1,10 @@
 //! A tab bar (editor and tool window tabs), in IntelliJ's New UI design
 //! (D-131): each tab an icon and a title, then a spinner while it's
 //! working, then a close button (on the selected and hovered tab) or a
-//! modified dot. The selected tab is an outlined pill: grey, or blue while
+//! modified dot. A tab makes room for its close button only while it
+//! shows it (selected, hovered, or keeping room for its dot or spinner),
+//! growing to reveal it on hover and shrinking back after (D-437);
+//! `always_show_close()` shows every tab's, its room always kept. The selected tab is an outlined pill: grey, or blue while
 //! the bar's group has the keyboard focus if the owner says so
 //! (`set_focused`: editor tabs; tool window tabs stay grey, as RustRover's
 //! terminal, D-146). A plain border runs below the
@@ -215,6 +218,14 @@ pub struct TabBar {
     small: bool,
     /// When spinners started (their phase).
     epoch: std::time::Instant,
+    /// Every closable tab shows its close button, hovered or not (D-437).
+    always_close: bool,
+    /// Per tab: its width without the close button's room, and the room
+    /// it adds; how much of that room shows (0 to 1, eased towards
+    /// `reveal_target`), and when it last moved (D-437).
+    natural: Vec<(f32, f32)>,
+    reveal: Vec<f32>,
+    reveal_tick: Option<std::time::Instant>,
 }
 
 impl Default for TabBar {
@@ -253,6 +264,89 @@ impl TabBar {
             focused: false,
             small: false,
             epoch: std::time::Instant::now(),
+            always_close: false,
+            natural: Vec::new(),
+            reveal: Vec::new(),
+            reveal_tick: None,
+        }
+    }
+
+    /// Show every closable tab's close button, not only the selected and
+    /// hovered one's (D-437): each tab always keeps its room. Without it,
+    /// a tab that isn't selected has no room for the button until it's
+    /// hovered, then grows to reveal it.
+    pub fn always_show_close(mut self) -> Self {
+        self.always_close = true;
+        self
+    }
+
+    /// How much of tab `i`'s close room should show: all while it shows
+    /// the button (always, selected or hovered) or something in its place
+    /// (the modified dot, the spinner before it), else none (D-437).
+    fn reveal_target(&self, i: usize) -> f32 {
+        let Some(t) = self.tabs.get(i) else {
+            return 0.0;
+        };
+        let shown = self.always_close
+            || self.selected == Some(i)
+            || self.hover == Some(i)
+            || t.modified
+            || t.working;
+        if self.closes(i) && shown { 1.0 } else { 0.0 }
+    }
+
+    /// Ease each tab's close room towards its target: whether any
+    /// changed, and whether any is still on its way. New tabs (or a bar
+    /// not drawn yet) start where they should be.
+    fn step_reveal(&mut self) -> (bool, bool) {
+        let n = self.tabs.len();
+        if self.reveal.len() != n {
+            self.reveal = (0..n).map(|i| self.reveal_target(i)).collect();
+            self.reveal_tick = None;
+            return (true, false);
+        }
+        let now = std::time::Instant::now();
+        let dt = self.reveal_tick.map_or(1.0 / 120.0, |t| {
+            now.duration_since(t).as_secs_f32().min(0.1)
+        });
+        let k = if crate::kit::focus::instant() {
+            1.0
+        } else {
+            1.0 - (-dt / EASE).exp()
+        };
+        let (mut changed, mut moving) = (false, false);
+        for i in 0..n {
+            let t = self.reveal_target(i);
+            let v = &mut self.reveal[i];
+            if *v == t {
+                continue;
+            }
+            changed = true;
+            *v += (t - *v) * k;
+            if (t - *v).abs() < 0.01 {
+                *v = t;
+            } else {
+                moving = true;
+            }
+        }
+        self.reveal_tick = moving.then_some(now);
+        (changed, moving)
+    }
+
+    /// The tabs placed from their natural widths and how much of their
+    /// close room shows.
+    fn place(&mut self) {
+        let mut x = LEFT;
+        self.layout.clear();
+        for (i, &(w, room)) in self.natural.iter().enumerate() {
+            let r = self.reveal.get(i).copied().unwrap_or(1.0);
+            let w = (w + room * r).round();
+            self.layout.push((x, w));
+            x += w + SPACING;
+        }
+        // Drawn where laid out, unless tabs are moving aside for a drop.
+        if self.tick.is_none() && self.drop_slot.is_none() {
+            self.shown_x.clear();
         }
     }
 
@@ -577,6 +671,7 @@ impl TabBar {
         self.drop_slot = None;
         self.shown_gap = (0.0, 0.0);
         self.tick = None;
+        self.reveal.clear();
         self.bounds
     }
 
@@ -599,6 +694,9 @@ impl TabBar {
         if width_changes {
             self.layout.clear();
             self.bounds // later tabs move
+        } else if self.reveal_changes() {
+            // Room made for the modified dot, or given back (D-437).
+            self.bounds
         } else {
             self.tab_rect(i)
         }
@@ -617,6 +715,11 @@ impl TabBar {
             .flatten()
             .map(|t| self.tab_rect(t))
             .collect();
+        // Their close buttons' room changes, moving the tabs after them
+        // (D-437).
+        if self.reveal_changes() {
+            rects = vec![self.bounds];
+        }
         // Keep the selected tab in view.
         if let Some(i) = i
             && let Some(&(x, w)) = self.layout.get(i)
@@ -639,6 +742,17 @@ impl TabBar {
     /// first (D-358), so a scrolled bar ends clear of its edge.
     fn total_width(&self) -> f32 {
         self.layout.last().map_or(0.0, |&(x, w)| x + w + LEFT)
+    }
+
+    /// Some tab's close room isn't where it should be (D-437).
+    fn reveal_changes(&self) -> bool {
+        (0..self.reveal.len()).any(|i| self.reveal[i] != self.reveal_target(i))
+    }
+
+    /// The tabs' places aren't those their reveal gives (a selection set
+    /// by the owner: drawn next, placed then).
+    fn layout_stale(&self) -> bool {
+        self.layout.len() != self.natural.len()
     }
 
     /// The tab's pill: its rect inset from the bar's edges.
@@ -707,7 +821,7 @@ impl TabBar {
     /// Tabs that can't close (no `on_close`: views, not documents) have
     /// no close button and no room for one.
     fn shows_close(&self, i: usize) -> bool {
-        self.closes(i) && (self.selected == Some(i) || self.hover == Some(i))
+        self.closes(i) && (self.always_close || self.selected == Some(i) || self.hover == Some(i))
     }
 
     /// Tab `i` has a close button: the bar's tabs close, and it isn't fixed.
@@ -722,6 +836,7 @@ impl TabBar {
             self.layout.clear();
         }
         if self.layout.len() == self.tabs.len()
+            && self.natural.len() == self.tabs.len()
             && self
                 .shaped
                 .iter()
@@ -731,8 +846,7 @@ impl TabBar {
         }
         let style = ui_style(theme::UI_FONT_SIZE);
         let pad = self.pad();
-        let mut x = LEFT;
-        self.layout.clear();
+        self.natural.clear();
         for (i, tab) in self.tabs.iter().enumerate() {
             let line = match &self.shaped[i] {
                 Some((s, l)) if *s == scale => l.clone(),
@@ -745,19 +859,20 @@ impl TabBar {
             };
             let icon = if tab.icon.is_some() { ICON + GAP } else { 0.0 };
             let spinner = if tab.working { SPINNER + 4.0 } else { 0.0 };
-            let close = if self.on_close.is_some() && !tab.fixed {
-                GAP + CLOSE + PAD_RIGHT
+            // The close button's room, beyond the pad a tab without one
+            // ends with (shown as much as `reveal` says, D-437).
+            let room = if self.on_close.is_some() && !tab.fixed {
+                GAP + CLOSE + PAD_RIGHT - pad
             } else {
-                pad
+                0.0
             };
-            let w = pad + icon + line.width / scale + spinner + close;
-            self.layout.push((x, w.round()));
-            x += w.round() + SPACING;
+            self.natural
+                .push((pad + icon + line.width / scale + spinner + pad, room));
         }
-        // Drawn where laid out, unless tabs are moving aside for a drop.
-        if self.tick.is_none() && self.drop_slot.is_none() {
-            self.shown_x.clear();
+        if self.reveal.len() != self.tabs.len() {
+            self.step_reveal();
         }
+        self.place();
     }
 }
 
@@ -887,6 +1002,20 @@ impl Widget for TabBar {
         self.bounds = b;
         let scale = cx.scale;
         self.ensure_layout(cx.text, scale);
+        // Close buttons' room growing or shrinking (D-437): the tabs
+        // placed again, the bar repainted next frame (and an inline one,
+        // as wide as its tabs, measured again).
+        let before = self.total_width();
+        let (changed, revealing) = self.step_reveal();
+        if changed || self.layout_stale() {
+            self.place();
+            if self.inline && self.total_width() != before {
+                cx.set_needs_measure();
+            }
+        }
+        if revealing {
+            cx.set_needs_display_in_at(b, std::time::Instant::now() + ANIM_FRAME);
+        }
         // Tabs moving aside for a dragged one, and its drop target
         // (D-344): a frame at a time until they're there.
         if self.step() {
@@ -958,16 +1087,30 @@ impl Widget for TabBar {
             let c = self.close_rect(i);
             if dragged {
                 // Neither while it's carried.
-            } else if self.shows_close(i) {
+            } else if self.shows_close(i) && self.reveal.get(i).is_none_or(|&r| r > 0.0) {
                 // IntelliJ's `closeSmall` icon; hovered, its circled
-                // variant.
+                // variant. Revealed (D-437): out from behind the title,
+                // fading in with the room it gets.
                 let icon = if self.hover_close == Some(i) {
                     crate::icons::close_small_hovered()
                 } else {
                     crate::icons::close_small()
                 };
+                let r = self.reveal.get(i).copied().unwrap_or(1.0);
                 let at = ((c.x * scale).round() / scale, (c.y * scale).round() / scale);
-                cx.text.paint_icon(cx.scene, icon, at, CLOSE, 1.0);
+                let left = self
+                    .shaped
+                    .get(i)
+                    .and_then(|s| s.as_ref())
+                    .map_or(c.x, |(_, l)| x + l.width / scale + GAP / 2.0);
+                cx.scene.push_clip(Rect::new(
+                    left.max(pill.x),
+                    pill.y,
+                    (pill.x + pill.w - left).max(0.0),
+                    pill.h,
+                ));
+                cx.text.paint_icon(cx.scene, icon, at, CLOSE, r);
+                cx.scene.pop_clip();
             } else if self.tabs[i].modified {
                 let d = 6.0;
                 cx.scene.quad(
@@ -1019,14 +1162,23 @@ impl Widget for TabBar {
                     for i in [self.hover, hover].into_iter().flatten() {
                         cx.set_needs_display_in(self.tab_rect(i));
                     }
+                    let grows = hover != self.hover && !self.always_close;
                     self.hover = hover;
                     self.hover_close = hover_close;
+                    // A tab revealing its close button (or hiding it)
+                    // moves the ones after it (D-437).
+                    if grows && self.reveal_changes() {
+                        cx.set_needs_display();
+                    }
                 }
                 true
             }
             Event::MouseExited => {
                 if let Some(i) = self.hover.take() {
                     cx.set_needs_display_in(self.tab_rect(i));
+                    if self.reveal_changes() {
+                        cx.set_needs_display();
+                    }
                 }
                 if std::mem::take(&mut self.hover_close_all) {
                     cx.set_needs_display_in(self.close_all_rect());
@@ -1213,7 +1365,10 @@ mod tests {
         let (a, b) = (log.clone(), log);
         let id = tree.add_child(
             root,
+            // Every close button shown, its room kept (these tests are
+            // of the rest; the reveal has its own, D-437).
             TabBar::new()
+                .always_show_close()
                 .on_select(move |_, i| a.borrow_mut().push(format!("select {i}")))
                 .on_close(move |_, i| b.borrow_mut().push(format!("close {i}"))),
         );
@@ -1230,6 +1385,88 @@ mod tests {
         let mut scene = oxide_render::Scene::new(1.0);
         tree.paint(&mut scene, &mut text);
         (tree, id, text)
+    }
+
+    /// Without `always_show_close` (D-437): a tab that isn't selected has
+    /// no room for its close button until it's hovered, then grows to
+    /// reveal it (eased, a frame at a time) and shrinks back after; a
+    /// modified tab keeps room for its dot; selecting repaints the bar,
+    /// whose tabs move.
+    #[test]
+    fn close_buttons_are_revealed_on_hover() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style {
+            flex_direction: taffy::FlexDirection::Column,
+            ..Default::default()
+        }));
+        tree.set_root(root);
+        let id = tree.add_child(root, TabBar::new().on_close(|_, _| {}));
+        let tabs = ["main.rs", "lib.rs", "state.rs"]
+            .iter()
+            .map(|t| TabItem {
+                title: t.to_string(),
+                modified: *t == "state.rs",
+                ..Default::default()
+            })
+            .collect();
+        tree.get_mut::<TabBar>(id).unwrap().set_tabs(tabs, Some(0));
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((600.0, 400.0), 1.0, &mut text);
+        // A frame: the bar repainted, as its timer asks.
+        let mut paint = |tree: &mut WidgetTree| {
+            let mut scene = oxide_render::Scene::new(1.0);
+            tree.layout((600.0, 400.0), 1.0, &mut text);
+            let f = tree.frame(id);
+            tree.invalidate(f);
+            tree.paint(&mut scene, &mut text);
+        };
+        paint(&mut tree);
+        let room = GAP + CLOSE + PAD_RIGHT - PAD;
+        let w = |tree: &mut WidgetTree, i| tree.get_mut_quiet::<TabBar>(id).unwrap().tab_rect(i).w;
+        let natural = |tree: &mut WidgetTree, i: usize| {
+            tree.get_mut_quiet::<TabBar>(id).unwrap().natural[i]
+                .0
+                .round()
+        };
+        assert_eq!(
+            w(&mut tree, 0),
+            (natural(&mut tree, 0) + room).round(),
+            "selected"
+        );
+        assert_eq!(w(&mut tree, 1), natural(&mut tree, 1), "no room at rest");
+        assert_eq!(
+            w(&mut tree, 2),
+            (natural(&mut tree, 2) + room).round(),
+            "the dot's"
+        );
+        // Hovered: it grows, a frame at a time, to its full room.
+        let r = tree.get_mut_quiet::<TabBar>(id).unwrap().tab_rect(1);
+        tree.mouse_moved((r.x + 10.0, r.y + r.h / 2.0));
+        let x2 = tree.get_mut_quiet::<TabBar>(id).unwrap().tab_rect(2).x;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        paint(&mut tree);
+        let mid = w(&mut tree, 1);
+        assert!(
+            mid > natural(&mut tree, 1) && mid < natural(&mut tree, 1) + room,
+            "{mid}"
+        );
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            paint(&mut tree);
+        }
+        assert_eq!(w(&mut tree, 1), (natural(&mut tree, 1) + room).round());
+        let moved = tree.get_mut_quiet::<TabBar>(id).unwrap().tab_rect(2).x;
+        assert!(moved > x2, "the tab after it moves aside");
+        // Left: back to no room.
+        tree.mouse_moved((590.0, 390.0));
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            paint(&mut tree);
+        }
+        assert_eq!(w(&mut tree, 1), natural(&mut tree, 1));
+        // Selecting moves tabs: the bar repaints.
+        let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+        assert_eq!(b.set_selected(Some(1)), vec![b.bounds]);
     }
 
     #[test]

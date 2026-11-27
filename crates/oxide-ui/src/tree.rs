@@ -60,6 +60,9 @@ const DROP_FILL: crate::theme::Token = theme::DROP_FILL;
 /// Between detail columns, and from the last one to the view's right
 /// edge (clear of the scrollbar) (D-253).
 const DETAIL_GAP: f32 = 16.0;
+/// Between a detail's lead and the rest (`"↗\t13"`: the arrow, then the
+/// count; D-437).
+const DETAIL_LEAD_GAP: f32 = 2.0;
 const DETAIL_RIGHT: f32 = 14.0;
 /// How far the mouse moves with the button down before a row drags.
 const DRAG_START: f32 = 4.0;
@@ -599,6 +602,15 @@ struct Foot {
 
 /// A node's label's own styles (D-232).
 pub type NodeSpans = Vec<(std::ops::Range<usize>, oxide_render::SpanStyle)>;
+
+/// A detail's parts: a lead before a tab (an arrow) and the rest, or the
+/// whole text (D-437).
+fn detail_parts(text: &str) -> Vec<&str> {
+    match text.split_once('\t') {
+        Some((lead, rest)) => vec![lead, rest],
+        None => vec![text],
+    }
+}
 
 /// `path` for display: the home folder as `~`.
 fn shown_path(path: &Path) -> String {
@@ -1855,11 +1867,20 @@ impl Widget for TreeView {
             let mut widths: Vec<f32> = Vec::new();
             for cols in self.node_details.iter().flatten() {
                 for (k, text) in cols.iter().enumerate() {
-                    let w = cx
-                        .text
-                        .shape_line(text, &[], theme::TEXT_MUTED.get(), &self.style, s)
-                        .width
-                        / s;
+                    let w = detail_parts(text)
+                        .iter()
+                        .map(|t| {
+                            cx.text
+                                .shape_line(t, &[], theme::TEXT_MUTED.get(), &self.style, s)
+                                .width
+                                / s
+                        })
+                        .sum::<f32>()
+                        + if text.contains('\t') {
+                            DETAIL_LEAD_GAP
+                        } else {
+                            0.0
+                        };
                     if widths.len() <= k {
                         widths.resize(k + 1, 0.0);
                     }
@@ -2089,10 +2110,19 @@ impl Widget for TreeView {
                         .copied()
                         .flatten()
                         .map_or(theme::TEXT_MUTED.get(), |p| p.get());
-                    let shaped = cx.text.shape_line(text, &[], color, &self.style, s);
-                    let tx = ((col_x + w - shaped.width / s) * s).round() / s;
-                    let ty = y + (row_height() - shaped.height / s) / 2.0;
-                    cx.text.paint_line(cx.scene, &shaped, (tx, ty));
+                    // Right-aligned: the rest, then its lead 2 px before
+                    // it (D-437).
+                    let mut right = col_x + w;
+                    for (j, part) in detail_parts(text).iter().rev().enumerate() {
+                        if j > 0 {
+                            right -= DETAIL_LEAD_GAP;
+                        }
+                        let shaped = cx.text.shape_line(part, &[], color, &self.style, s);
+                        let tx = ((right - shaped.width / s) * s).round() / s;
+                        let ty = y + (row_height() - shaped.height / s) / 2.0;
+                        cx.text.paint_line(cx.scene, &shaped, (tx, ty));
+                        right = tx;
+                    }
                     col_x += w + DETAIL_GAP;
                 }
             }
