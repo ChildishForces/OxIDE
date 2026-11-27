@@ -206,3 +206,66 @@ fn detects_projects() {
     assert_eq!(found[0].1[CWD], "App");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn the_test_host_says_its_process() {
+    assert_eq!(
+        host_process("Process Id: 32795, Name: dotnet"),
+        Some("32795".to_string())
+    );
+    assert_eq!(host_process("Host debugging is enabled."), None);
+}
+
+/// Debugging `run` builds what it would run (asking where it went) and
+/// launches the assembly with the program's arguments; `test` runs
+/// `dotnet test` with VSTest's host waiting, and attaches to it.
+#[test]
+fn debug_plans() {
+    let root = Path::new("/s");
+    let plan = debug(
+        root,
+        &values("run --project src/App -c Release -- --verbose x"),
+    )
+    .unwrap();
+    let build = plan.build.as_ref().unwrap();
+    assert_eq!(
+        build.args,
+        [
+            "build",
+            "src/App",
+            "-c",
+            "Release",
+            "-getProperty:TargetPath"
+        ]
+    );
+    assert!(plan.waits.is_none());
+    let launch = (plan.launch)("\n/s/src/App/bin/Release/net11.0/App.dll\n").unwrap();
+    assert_eq!(launch["program"], "/s/src/App/bin/Release/net11.0/App.dll");
+    assert_eq!(launch["args"], serde_json::json!(["--verbose", "x"]));
+    let plan = debug(root, &values("run")).unwrap();
+    assert!((plan.launch)("").is_err(), "no program said");
+    let plan = debug(root, &values("run tool.cs")).unwrap();
+    assert_eq!(
+        plan.build.as_ref().unwrap().args,
+        ["build", "tool.cs", "-getProperty:TargetPath"]
+    );
+
+    let plan = debug(root, &values("test --filter FullyQualifiedName=A.B.M")).unwrap();
+    let host = plan.build.as_ref().unwrap();
+    assert_eq!(
+        host.env,
+        [("VSTEST_HOST_DEBUG".to_string(), "1".to_string())]
+    );
+    assert!(host.args.contains(&"console;verbosity=normal".to_string()));
+    let ready = plan.waits.unwrap();
+    assert_eq!(
+        ready("Process Id: 4242, Name: dotnet").as_deref(),
+        Some("4242")
+    );
+    let attach = (plan.launch)("4242").unwrap();
+    assert_eq!(
+        attach,
+        serde_json::json!({ "request": "attach", "processId": 4242 })
+    );
+    assert!(debug(root, &values("build")).is_err());
+}

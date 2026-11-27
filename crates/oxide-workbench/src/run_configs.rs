@@ -348,8 +348,10 @@ impl RunConfigs {
         let mut plan = debug(root, &c.values)?;
         plan.name = c.name.clone();
         let env = parse_env(&c.env);
+        // The configuration's variables after the plan's own (D-458: a
+        // test host's `VSTEST_HOST_DEBUG`), not in their place.
         if let Some(b) = &mut plan.build {
-            b.env = env.clone();
+            b.env.extend(env.iter().cloned());
         }
         if !env.is_empty() {
             let launch = plan.launch;

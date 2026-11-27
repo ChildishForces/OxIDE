@@ -392,6 +392,7 @@ fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
         name: String::new(),
         language: "go",
         build: None,
+        waits: None,
         launch: Box::new(move |_| Ok(launch)),
     })
 }

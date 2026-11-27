@@ -170,7 +170,16 @@ pub struct DebugPlan {
     /// such as `initCommands`) from the build's output. Runs on a worker
     /// thread (it may run tools); an `Err` is shown and nothing launches.
     pub launch: DebugLaunch,
+    /// The build is a program that waits for a debugger (D-458: a test
+    /// host waiting to be attached to): it isn't waited for; each line of
+    /// its standard output goes here until one gives the text `launch` is
+    /// called with. It runs on, its output in the Debug console, until the
+    /// session ends; stopping the session ends it.
+    pub waits: Option<WaitsFor>,
 }
+
+/// See [`DebugPlan::waits`].
+pub type WaitsFor = fn(line: &str) -> Option<String>;
 
 /// A debug plan's `launch` arguments from its build's standard output.
 pub type DebugLaunch = Box<dyn FnOnce(&str) -> Result<serde_json::Value, String> + Send>;

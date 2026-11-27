@@ -36,7 +36,7 @@ use oxide_ui::kit::{
 use oxide_ui::theme;
 use serde_json::{Value, json};
 
-use crate::profile::DebugPlan;
+use crate::profile::{DebugPlan, RunConfig};
 use crate::{Anchor, ToolWindow};
 
 /// Run ▸ Debug: the last configuration again under the debugger (⌃D).
@@ -264,6 +264,70 @@ enum BuildMsg {
     Done(Result<Value, String>),
 }
 
+/// Start a plan's program that waits for the debugger (D-458): its
+/// standard error and output go to the console as they come; the first
+/// output line `ready` takes gives `launch` its text. The program runs on.
+fn start_host(
+    b: &RunConfig,
+    ready: crate::profile::WaitsFor,
+    launch: crate::profile::DebugLaunch,
+    tx: &std::sync::mpsc::Sender<BuildMsg>,
+    waker: &Waker,
+) -> Result<std::sync::Arc<std::sync::Mutex<std::process::Child>>, String> {
+    use std::io::BufRead;
+    let mut cmd = std::process::Command::new(&b.program);
+    cmd.args(&b.args)
+        .envs(b.env.iter().cloned())
+        .current_dir(&b.cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    // Its own process group, so ending it reaches what it started (a test
+    // runner's host, which is what's debugged).
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Can't run {}: {e}", b.program))?;
+    if let Some(err) = child.stderr.take() {
+        let (tx, w) = (tx.clone(), waker.clone());
+        let _ = std::thread::Builder::new()
+            .name("debug-host-err".into())
+            .spawn(move || {
+                for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+                    let _ = tx.send(BuildMsg::Line(line));
+                    w.wake();
+                }
+            });
+    }
+    let out = child.stdout.take().expect("piped");
+    let (tx, w) = (tx.clone(), waker.clone());
+    std::thread::Builder::new()
+        .name("debug-host".into())
+        .spawn(move || {
+            let mut launch = Some(launch);
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                let found = launch.is_some().then(|| ready(&line)).flatten();
+                let _ = tx.send(BuildMsg::Line(line));
+                // Only a ready line takes `launch`.
+                if let Some(text) = found
+                    && let Some(l) = launch.take()
+                {
+                    let _ = tx.send(BuildMsg::Done(l(&text)));
+                }
+                w.wake();
+            }
+            if launch.is_some() {
+                let _ = tx.send(BuildMsg::Done(Err(
+                    "It ended before it was ready to be debugged".into(),
+                )));
+                w.wake();
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(std::sync::Arc::new(std::sync::Mutex::new(child)))
+}
+
 /// What a request was for, to handle its reply.
 enum Pending {
     Initialize,
@@ -330,6 +394,9 @@ pub struct Session {
     /// Text for the Console tab, and how much of it is shown.
     pub console: String,
     build: Option<Receiver<BuildMsg>>,
+    /// A plan's program that waits for the debugger (`DebugPlan::waits`),
+    /// ended with the session.
+    host: Option<std::sync::Arc<std::sync::Mutex<std::process::Child>>>,
     adapter: AdapterSpec,
     client: Option<DapClient>,
     pending: HashMap<u64, Pending>,
@@ -373,13 +440,40 @@ pub enum Effect {
     Ended,
 }
 
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.end_host();
+    }
+}
+
 impl Session {
+    /// End a plan's waiting program, if it's still running.
+    fn end_host(&mut self) {
+        if let Some(h) = self.host.take()
+            && let Ok(mut child) = h.lock()
+        {
+            // The whole group: what it started too.
+            #[cfg(unix)]
+            // SAFETY: kill only sends a signal to the group we started.
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGKILL);
+            }
+            #[cfg(windows)]
+            let _ = std::process::Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &child.id().to_string()])
+                .output();
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
     fn new(name: String, adapter: AdapterSpec) -> Self {
         Self {
             name,
             phase: Phase::Building,
             console: String::new(),
             build: None,
+            host: None,
             adapter,
             client: None,
             pending: HashMap::new(),
@@ -1401,6 +1495,17 @@ impl Debug {
             Some(b) => format!("{} {}", b.program, b.args.join(" ")),
             None => "Starting…".into(),
         });
+        if let (Some(b), Some(ready)) = (&build, plan.waits) {
+            match start_host(b, ready, launch, &tx, waker) {
+                Ok(child) => s.host = Some(child),
+                Err(e) => {
+                    let _ = tx.send(BuildMsg::Done(Err(e)));
+                }
+            }
+            s.build = Some(rx);
+            self.session = Some(s);
+            return;
+        }
         std::thread::Builder::new()
             .name("debug-build".into())
             .spawn(move || {
@@ -1473,6 +1578,7 @@ impl Debug {
             s.say("Stopped");
             s.client = None;
             s.build = None;
+            s.end_host();
         }
     }
 
@@ -1650,12 +1756,16 @@ impl Debug {
                 BuildMsg::Done(Err(e)) => {
                     s.say(&e);
                     s.phase = Phase::Ended;
+                    s.end_host();
                     s.build = None;
                     out.push(Effect::Notice(e));
                     out.push(Effect::Ended);
                 }
                 BuildMsg::Done(Ok(mut launch)) => {
-                    s.build = None;
+                    // A waiting host's output keeps coming.
+                    if s.host.is_none() {
+                        s.build = None;
+                    }
                     // The language's part under the profile's.
                     let mut merged = s.adapter.launch.clone();
                     crate::language::merge(&mut merged, &launch);
@@ -1766,6 +1876,7 @@ impl Debug {
                         }
                         if matches!(what, Pending::Launch) {
                             s.phase = Phase::Ended;
+                            s.end_host();
                             out.push(Effect::Notice(format!(
                                 "The debugger couldn't launch it: {why}"
                             )));
@@ -1775,8 +1886,15 @@ impl Debug {
                     }
                     match what {
                         Pending::Initialize => {
-                            let args = s.launch_args.take().unwrap_or(json!({}));
-                            s.send("launch", args, Pending::Launch);
+                            let mut args = s.launch_args.take().unwrap_or(json!({}));
+                            // `"request": "attach"`: to a running program
+                            // (D-458), as DAP's launch configurations say.
+                            let request =
+                                match args.as_object_mut().and_then(|o| o.remove("request")) {
+                                    Some(r) if r == "attach" => "attach",
+                                    _ => "launch",
+                                };
+                            s.send(request, args, Pending::Launch);
                         }
                         Pending::SetBreakpoints(ids) => {
                             for (id, b) in ids.iter().zip(protocol::breakpoints(&body)) {
@@ -2465,8 +2583,11 @@ fn inline_values<'a>(
             !before.is_some_and(is_word) && !after.is_some_and(is_word)
         })
     };
+    // Its last segment: `app::tests::adds`, `main.greet`,
+    // `Shop.Program.Main()` (D-458: dotted names, and parameters, too).
     let short = function.rsplit("::").next().unwrap_or(function);
-    let short = short.split(['<', '{']).next().unwrap_or(short);
+    let short = short.split(['<', '{', '(']).next().unwrap_or(short);
+    let short = short.rsplit('.').next().unwrap_or(short);
     let start = (!short.is_empty())
         .then(|| {
             (0..=line)
@@ -2518,6 +2639,14 @@ mod tests {
             values,
             [(5, "tags: size=1".to_string()), (6, "count: 1".to_string())],
             "from the function's own line, not the other one's `count`; `counted` isn't `count`"
+        );
+        // A dotted name with its parameters (C#'s, D-458): not from a
+        // comment above that mentions a local.
+        let cs = "/// An order.\nclass Program\n{\n    static void Main()\n    {\n        var order = new Order();\n        order.Add();\n    }\n}\n";
+        let order = [var("order", "{Shop.Order}")];
+        assert_eq!(
+            inline_values(cs, 6, "Shop.Program.Main()", order.iter()),
+            [(5, "order: {Shop.Order}".to_string())]
         );
         let long = [var("tags", &"x".repeat(80))];
         let v = inline_values(text, 8, "adds", long.iter());

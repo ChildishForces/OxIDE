@@ -5834,6 +5834,37 @@ The second of D-456's milestones.
     - `dotnet run tool.cs` ran a file-based app.
 - **Not verified:** NUnit's and MSTest's output (VSTest's console logger is the same for every adapter, but not run here); Microsoft.Testing.Platform's `dotnet test` (opted into by `global.json`), whose output differs.
 
+### D-458 · C#, milestone 3: debugging with netcoredbg; attaching to a waiting program
+
+The third of D-456's milestones.
+
+- **The adapter:** netcoredbg (Samsung, MIT; Microsoft's vsdbg may only be used in Microsoft's products), `--interpreter=vscode` over standard input and output, `adapterID` `coreclr`, `justMyCode`.
+  - **Where it's found:** on PATH, else where its release is unpacked (`~/.local/share/netcoredbg`, `~/.netcoredbg`).
+  - **Installed here:** 3.2.0 (June 2026), the first release with an official `osx-arm64` build.
+- **Debugging a program** (`dotnet run …`):
+  - **Build:** `dotnet build` with the run's project, configuration, framework and runtime (or a file-based app's `.cs`), plus `-getProperty:TargetPath`, which builds and prints only where the assembly went.
+  - **Launch:** netcoredbg launches that `.dll` with the arguments after `--`. A multi-targeted project gives no single path; it's asked to choose one with `-f`.
+- **Debugging tests** (`dotnet test …`): the tests run in VSTest's host, a child of `dotnet test`, so there's nothing to launch.
+  - **The host waits:** `VSTEST_HOST_DEBUG=1` makes it print `Process Id: N, Name: dotnet` and wait for a debugger.
+  - **netcoredbg attaches:** OxIDE attaches to that process. xUnit notes "an attached debugger", and the breakpoints bind as the test assembly loads.
+- **Platform (no language named):**
+  - **`DebugPlan::waits`** (`WaitsFor`): the build is a program that waits for a debugger.
+    - It isn't waited for; each line of its output is offered to `waits`, and the first it takes gives `launch` its text.
+    - It runs on, its output in the Debug console.
+    - It's started in its own process group, and the group is killed when the session stops, fails to launch, or is dropped. Killing `dotnet test` alone left VSTest's runner and the frozen host behind; I saw both still running after a session ended before the fix.
+  - **`"request": "attach"`** in a plan's `launch` arguments is sent as DAP's `attach` (VS Code's launch configurations say it the same way).
+  - **A configuration's environment variables are now added to a plan's build's own.** `debug_plan` used to replace them, which dropped `VSTEST_HOST_DEBUG`. No plan had its own before.
+- **Inline values found the wrong line:** a frame named `Shop.Program.Main()` was shortened only at `::`, so the function's line wasn't found and the search started 200 lines up: `order`'s value showed after a `/// An order.` comment. Now the name is also cut at `(` and at its last `.` (Go's `main.greet` too), with a test.
+- **Bug of my own, found live:** the first version of the waiting reader took `launch` on the first line of output (a tuple pattern evaluated `take()` whether or not the line was ready), so attaching never happened. Fixed with `let` chains, and found by tracing.
+- **Verified:**
+  - tests: the plans (build options, the assembly from the build's output, the host's environment, the process line, the attach arguments, a command that can't be debugged), inline values for a dotted name;
+  - headless snapshots on a temp solution:
+    - **`Main`:** a breakpoint in `Main` stopped, with the frames, `order = {Shop.Order}`, and the inline value on the right line;
+    - **a test:** debugging `Adds` from its line stopped at its breakpoint inside xUnit's invoker, with `this` and `o`;
+    - **cleanup:** after the snapshot ended mid-session, no `testhost`, `vstest.console` or netcoredbg was left;
+  - a hand-driven DAP script against netcoredbg's attach, before wiring it.
+- **Not verified:** NUnit's and MSTest's hosts (same VSTest host); Microsoft.Testing.Platform test projects (they're executables: those would debug as programs); Windows' `taskkill` path.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

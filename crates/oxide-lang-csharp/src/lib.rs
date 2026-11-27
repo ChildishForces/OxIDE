@@ -21,6 +21,10 @@
 //!   statements, xUnit/NUnit/MSTest tests and their classes; the .NET
 //!   configuration type (`run.rs`), test results from `dotnet test`'s
 //!   console logger.
+//! - **Debugging** (D-458): netcoredbg. A program is built
+//!   (`dotnet build -getProperty:TargetPath`) and its assembly launched;
+//!   tests run under `dotnet test` with VSTest's host waiting for a
+//!   debugger, which is attached to it.
 
 pub mod run;
 mod runnables;
@@ -29,9 +33,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oxide_workbench::language::{
-    CommentContribution, FileIcon, FileTypeContribution, GrammarContribution, Language,
-    LanguageContributions, LanguageServer, RunnablesContribution, repository_root,
-    standard_semantic_capture,
+    CommentContribution, DebugAdapter, DebugTransport, FileIcon, FileTypeContribution,
+    GrammarContribution, Language, LanguageContributions, LanguageServer, RunnablesContribution,
+    repository_root, standard_semantic_capture,
 };
 
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
@@ -195,6 +199,25 @@ pub fn dotnet() -> PathBuf {
         .unwrap_or_else(|| "dotnet".into())
 }
 
+/// netcoredbg: on PATH, else where its release is unpacked
+/// (`~/.local/share/netcoredbg`, `~/.netcoredbg`); its name otherwise, for
+/// the "can't find the debugger" notice.
+fn netcoredbg() -> String {
+    if let Some(p) = oxide_workbench::agents::find_program("netcoredbg") {
+        return p.to_string_lossy().into_owned();
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    home.into_iter()
+        .flat_map(|h| {
+            [
+                h.join(".local/share/netcoredbg/netcoredbg"),
+                h.join(".netcoredbg/netcoredbg"),
+            ]
+        })
+        .find(|p| p.is_file())
+        .map_or_else(|| "netcoredbg".into(), |p| p.to_string_lossy().into_owned())
+}
+
 /// Roslyn's server through `dotnet`, with its logs in the temporary
 /// folder; `None` when it isn't installed (the install hint is said).
 fn launch(_root: &Path) -> Option<(String, Vec<String>)> {
@@ -274,6 +297,17 @@ impl Language for CSharp {
                 find: Arc::new(runnables::find),
             }],
             config_types: vec![run::config_type(Some(icon()))],
+            // netcoredbg (D-458), Samsung's MIT debugger, over standard
+            // input and output in VS Code's protocol.
+            debug_adapters: vec![DebugAdapter {
+                language: "csharp",
+                extensions: EXTENSIONS.to_vec(),
+                adapter_id: "coreclr",
+                command: |_| netcoredbg(),
+                args: vec!["--interpreter=vscode"],
+                transport: DebugTransport::Stdio,
+                launch: |_| serde_json::json!({ "justMyCode": true }),
+            }],
             ..Default::default()
         }
     }

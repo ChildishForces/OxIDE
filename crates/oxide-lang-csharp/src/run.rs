@@ -20,7 +20,7 @@
 use std::path::{Path, PathBuf};
 
 use oxide_workbench::language::{Runnable, RunnableKind};
-use oxide_workbench::profile::RunConfig;
+use oxide_workbench::profile::{DebugPlan, RunConfig};
 use oxide_workbench::run_configs::{
     CWD, ConfigField, ConfigType, FieldKind, Values, folder, join_args, split_args,
 };
@@ -337,7 +337,7 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 env: Vec::new(),
             })
         }),
-        debug: None,
+        debug: Some(Box::new(debug)),
         runnables: Some((
             "csharp",
             Box::new(|file, r| {
@@ -356,6 +356,121 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         test_id: Some(test_id),
         upgrade: None,
         destination: None,
+    }
+}
+
+/// `dotnet run`'s and `dotnet test`'s options that choose what's built, as
+/// `dotnet build` takes them, and what follows `--` (the program's
+/// arguments). A positional `.cs` (a file-based app) or project is kept.
+fn build_options(rest: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut build = Vec::new();
+    let mut i = 0;
+    while i < rest.len() {
+        let a = &rest[i];
+        if a == "--" {
+            return (build, rest[i + 1..].to_vec());
+        }
+        let takes = |names: &[&str]| names.contains(&a.as_str()) && i + 1 < rest.len();
+        if takes(&["--project", "-p"]) {
+            build.push(rest[i + 1].clone());
+            i += 2;
+        } else if takes(&[
+            "-c",
+            "--configuration",
+            "-f",
+            "--framework",
+            "-r",
+            "--runtime",
+        ]) {
+            build.push(a.clone());
+            build.push(rest[i + 1].clone());
+            i += 2;
+        } else if !a.starts_with('-') && (a.ends_with(".cs") || a.ends_with("proj")) {
+            build.push(a.clone());
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    (build, Vec::new())
+}
+
+/// The process VSTest's host gives for a debugger to attach to
+/// (`VSTEST_HOST_DEBUG=1`): `Process Id: 30964, Name: dotnet`.
+fn host_process(line: &str) -> Option<String> {
+    let rest = line.trim().strip_prefix("Process Id:")?;
+    let id = rest.split(',').next()?.trim();
+    id.parse::<u32>().ok().map(|_| id.to_string())
+}
+
+/// How to debug a .NET configuration (D-458): `run` builds the program
+/// (asking MSBuild where it put it) and netcoredbg launches it; `test`
+/// runs `dotnet test` with VSTest's host waiting for a debugger, and
+/// netcoredbg attaches to it.
+fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
+    let (program, args) = dotnet_command(values);
+    let cwd = folder(root, values.get(CWD));
+    let (sub, rest) = args.split_first().ok_or("No dotnet command")?;
+    match sub.as_str() {
+        "run" => {
+            let (mut build, program_args) = build_options(rest);
+            build.insert(0, "build".into());
+            build.push("-getProperty:TargetPath".into());
+            let at = cwd.clone();
+            Ok(DebugPlan {
+                name: String::new(),
+                language: "csharp",
+                build: Some(RunConfig {
+                    name: "Build".into(),
+                    program,
+                    args: build,
+                    cwd,
+                    env: Vec::new(),
+                }),
+                waits: None,
+                launch: Box::new(move |stdout: &str| {
+                    let target = stdout
+                        .lines()
+                        .map(str::trim)
+                        .rfind(|l| !l.is_empty())
+                        .ok_or("The build didn't say where the program is")?;
+                    if !target.ends_with(".dll") {
+                        return Err(format!(
+                            "The build gave no single program (`{target}`): choose a framework with -f"
+                        ));
+                    }
+                    Ok(serde_json::json!({
+                        "program": target,
+                        "args": program_args,
+                        "cwd": at,
+                        "stopAtEntry": false,
+                    }))
+                }),
+            })
+        }
+        "test" => {
+            let mut test = args.clone();
+            with_logger(&mut test);
+            Ok(DebugPlan {
+                name: String::new(),
+                language: "csharp",
+                build: Some(RunConfig {
+                    name: "Test host".into(),
+                    program,
+                    args: test,
+                    cwd,
+                    env: vec![("VSTEST_HOST_DEBUG".into(), "1".into())],
+                }),
+                waits: Some(host_process),
+                launch: Box::new(|pid: &str| {
+                    let pid: u32 = pid.parse().map_err(|_| "No test host to attach to")?;
+                    Ok(serde_json::json!({ "request": "attach", "processId": pid }))
+                }),
+            })
+        }
+        other => Err(format!(
+            "Debugging needs a program: `dotnet {other}` runs none (use run or test)"
+        )),
     }
 }
 
