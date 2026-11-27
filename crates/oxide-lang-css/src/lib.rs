@@ -40,6 +40,7 @@ fn configure(s: &Settings, server: &mut LanguageServer) {
 
 const CSS_HIGHLIGHTS: &str = include_str!("../queries/css-highlights.scm");
 const SCSS_HIGHLIGHTS: &str = include_str!("../queries/scss-highlights.scm");
+const LESS_HIGHLIGHTS: &str = include_str!("../queries/less-highlights.scm");
 
 /// Blocks that fold and give sticky headers.
 const CSS_SCOPES: &[&str] = &[
@@ -103,11 +104,17 @@ impl Language for Css {
                     extensions: vec!["scss"],
                     make: std::sync::Arc::new(scss_grammar),
                 },
+                // LESS (D-402): its own patterns, then CSS's.
+                GrammarContribution {
+                    names: vec!["less"],
+                    extensions: vec!["less"],
+                    make: std::sync::Arc::new(less_grammar),
+                },
             ],
             language_servers: vec![LanguageServer {
                 language_id: "css",
-                extensions: vec!["css", "scss"],
-                document_languages: vec![("scss", "scss")],
+                extensions: vec!["css", "scss", "less"],
+                document_languages: vec![("scss", "scss"), ("less", "less")],
                 home_dirs: Vec::new(),
                 program_for: None,
                 launch_for: None,
@@ -136,7 +143,7 @@ impl Language for Css {
                     block: Some(("/*", "*/")),
                 },
                 CommentContribution {
-                    extensions: vec!["scss"],
+                    extensions: vec!["scss", "less"],
                     line: Some("//"),
                     block: Some(("/*", "*/")),
                 },
@@ -161,6 +168,16 @@ fn scss_grammar() -> Result<oxide_syntax::Grammar, String> {
             .with_scopes(SCSS_SCOPES)
             .with_folds(&["comment"], &["js_comment"])
             .with_symbols(SCSS_SYMBOLS),
+    )
+}
+
+fn less_grammar() -> Result<oxide_syntax::Grammar, String> {
+    let query = format!("{LESS_HIGHLIGHTS}\n{CSS_HIGHLIGHTS}");
+    Ok(
+        oxide_syntax::Grammar::new("LESS", tree_sitter_less::language(), &query)?
+            .with_scopes(CSS_SCOPES)
+            .with_folds(&["comment"], &["js_comment"])
+            .with_symbols(CSS_SYMBOLS),
     )
 }
 

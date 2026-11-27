@@ -74,6 +74,7 @@ fn builtin_languages() -> Vec<Box<dyn Language>> {
         Box::new(oxide_lang_graphql::GraphQl),
         Box::new(oxide_lang_sql::Sql),
         Box::new(oxide_lang_python::Python),
+        Box::new(oxide_lang_web::Web),
     ]
 }
 

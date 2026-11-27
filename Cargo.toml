@@ -49,6 +49,7 @@ oxide-lang-proto = { path = "crates/oxide-lang-proto" }
 oxide-lang-graphql = { path = "crates/oxide-lang-graphql" }
 oxide-lang-sql = { path = "crates/oxide-lang-sql" }
 oxide-lang-python = { path = "crates/oxide-lang-python" }
+oxide-lang-web = { path = "crates/oxide-lang-web" }
 oxide-lang-typescript = { path = "crates/oxide-lang-typescript" }
 oxide-profile-typescript = { path = "crates/oxide-profile-typescript" }
 oxide-lang-swift = { path = "crates/oxide-lang-swift" }

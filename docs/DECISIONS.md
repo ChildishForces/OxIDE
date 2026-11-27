@@ -5117,6 +5117,35 @@ PLAN.md §2.16 group 3, its first batch: six language crates, each with curated 
   - `cargo fmt --all`, clippy, and the workspace tests.
 - **Next in group 3:** LESS, Svelte, Vue and Astro (Vue's and Astro's parsers vendored, D-400), then the shaders (WGSL, GLSL, Metal on the C++ grammar).
 
+### D-402 · A radio group; the style guide's sidebar hairline, fainter dots, dialogs that close
+
+- **What (Chris):** a hairline under the kitchen sink's sidebar when scrolled; fainter dots in the playground; "create and use a radio control for markdown Content in playground" (its four titles were cut off in a segmented control); and a way out of the dialog that Popups and menus shows.
+- **`kit::widgets::RadioGroup`** (new, reusable): one of a few options, each a 14 px round mark (`CHECKBOX` and its border at rest; `CHECKED` with a 6 px `TEXT_ON_ACCENT` dot when chosen) and a title; stacked, or `horizontal()`. Decided: **the group is one focus stop**, as macOS and IntelliJ's button groups, rather than a focus stop per option. The arrows move the choice (Up and Left back, Down and Right on, stopping at the ends) through `perform`/`validate`, and the chosen mark shows the D-276 focus border. A change repaints only the two marks involved. To accessibility it's a `RadioGroup` with its label and the chosen option as its value (no per-option virtual children yet).
+- **Kitchen sink:** a `Knob::Radio` option (Markdown's Content now uses it, with fuller titles), and a Radio group page under Inputs. The sidebar has a 1 px row under its filter that takes `SEPARATOR` while the list's offset is past 0 (one read per frame in `will_draw`, repainting only that row when it changes; always its row, so nothing moves). The stage's dots are `LINE` at 45% alpha. The dialog's choice is now read in `will_draw`, which closes it (`close_overlay`) and logs the button. The Don't mark is "×": Inter has no "✕" and it drew as a bar.
+- **Verified:** two unit tests (the arrows move the choice and stop at the ends; stacked and side-by-side sizes); snapshots of the Markdown and Radio group pages, the sidebar scrolled (the hairline shows), the dialog open, then closed by Cancel and by Escape (`cancelOperation`) with the console saying so; clippy and the workspace's tests.
+- **Not verified:** the radio group with VoiceOver; a live window.
+
+### D-402 · File types, group 3 (second batch): LESS, Svelte, Vue, Astro
+
+PLAN.md §2.16 group 3, its second batch.
+
+- **LESS** (in `oxide-lang-css`, tree-sitter-less, MIT):
+  - **Query:** LESS's own patterns (its `@variables` as constants, as SCSS's `$variables`; `@import`; functions), then CSS's query, as LESS's grammar extends CSS's and its upstream query only adds to CSS's.
+  - **Server:** the CSS server, with LESS as `languageId` `less`.
+  - `//` and `/* */` comments.
+- **`oxide-lang-web`, web components:** each format is HTML plus its own blocks and expressions. Each query is its own patterns, then a shared markup query with HTML's colours. Upstream's Neovim queries `inherit` that part, which our engine doesn't do.
+  - **Injections:** scripts and expressions are TypeScript (a superset of JavaScript), styles SCSS (a superset of CSS). They aren't read from `lang`: upstream does that with overlapping patterns, which would make two layers for one element.
+  - Elements fold; `<!-- -->` comments.
+  - **Svelte** (tree-sitter-svelte-ng, MIT): block tags (`{#if}`, `{:else}`, `{/if}`, `{#each}`…) as keywords with their marks; `{…}` expressions as TypeScript. Its server: `svelteserver --stdio` (`svelte-language-server`, else npx). IntelliJ has no Svelte icon, so it gets HTML's.
+  - **Vue** (tree-sitter-grammars/tree-sitter-vue at `ce8011a`, MIT): **parser vendored** (D-400; its crates build against tree-sitter 0.20 or not at all). Directives (`v-if`, `:prop`, `@click.prevent`) as keywords, their arguments as properties. `{{ }}` and directive values are TypeScript; a directive's value has no string colour of its own, so TypeScript's show on plain text (found in a snapshot, fixed with `@none` as upstream does).
+  - **Astro** (virchau13/tree-sitter-astro at `213f6e6`, MIT): **parser vendored** (D-400). The frontmatter, `{…}` expressions and scripts as TypeScript.
+  - **Not yet:** Vue's and Astro's servers. Both need TypeScript's SDK path in their setup, a follow-up.
+- **Verified:**
+  - tests: every grammar and query loads; the vendored Vue and Astro parsers and Svelte's read real components without errors;
+  - snapshots of a `.vue` (directives, `{{ }}`, a `<script setup lang="ts">` and a scoped style, each coloured as its language), a `.svelte` (block tags, expressions, TypeScript, CSS), an `.astro` (frontmatter, expressions, a component tag, a style) and a `.less` file (variables, a mixin with a parameter, functions);
+  - the directive fix measured by pixel: `count++`, `ready` and `label` are `#a9b7c6`, plain text;
+  - `cargo fmt --all`, clippy, the workspace tests, and one tree-sitter in the build.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
