@@ -261,6 +261,7 @@ impl PluginLanguage {
             args: leak_all(&srv.args),
             npx_package: None,
             init_options: json(&srv.init_options),
+            on_start: None,
             reports_status: false,
             settings: json(&srv.settings).unwrap_or(serde_json::Value::Null),
             root_for: oxide_workbench::language::repository_root,

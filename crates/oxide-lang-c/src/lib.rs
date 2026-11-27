@@ -107,6 +107,7 @@ impl Language for CFamily {
                 install_hint: None,
                 init_options: None,
                 settings: serde_json::json!({}),
+                on_start: None,
                 reports_status: false,
                 root_for: repository_root,
                 semantic_capture: standard_semantic_capture,

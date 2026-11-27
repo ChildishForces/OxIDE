@@ -1,0 +1,301 @@
+//! C# (D-456): the language, as Rider shows it.
+//!
+//! - **Grammar:** tree-sitter-c-sharp for `.cs` and C# scripts (`.csx`).
+//! - **Highlighting:** a curated query in Rider's Darcula colours
+//!   (`queries/`): declarations, calls, types, properties, fields, enum
+//!   members, attributes, `///` doc comments, contextual keywords,
+//!   interpolated strings, preprocessor lines and .NET 10's file-based app
+//!   directives (`#:package`).
+//! - **Structure:** namespaces, types and their members fold, are sticky
+//!   headers and are symbols; `//`, `///` and `/* */` comments; `using`s
+//!   fold together.
+//! - **Language server:** Roslyn's (`roslyn-language-server`, the server
+//!   VS Code's C# extension runs; MIT), installed as a .NET tool from
+//!   Microsoft's `vs-impl` feed, or VS Code's copy. It's started through
+//!   `dotnet` (its app host can't find a .NET that isn't in the default
+//!   place, as Homebrew's isn't) and loads nothing until it's told what to:
+//!   the root's solution (`.sln`, `.slnx`) or else its projects are sent it
+//!   once it's initialized (`on_start`). Rooted at the nearest solution,
+//!   else project, else the repository.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use oxide_workbench::language::{
+    CommentContribution, FileIcon, GrammarContribution, Language, LanguageContributions,
+    LanguageServer, repository_root, standard_semantic_capture,
+};
+
+const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
+const EXTENSIONS: &[&str] = &["cs", "csx"];
+/// How to install Roslyn's server, said when it isn't found.
+const INSTALL: &str = "dotnet tool install -g roslyn-language-server --prerelease --add-source https://pkgs.dev.azure.com/azure-public/vside/_packaging/vs-impl/nuget/v3/index.json";
+
+fn icon() -> oxide_render::Icon {
+    oxide_render::Icon::from_svg(include_bytes!("../icons/csharp.svg"))
+        .expect("bundled icon is valid SVG")
+}
+
+fn has_ext(path: &Path, exts: &[&str]) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| exts.contains(&e))
+}
+
+/// The files in `dir` (not below) with one of `exts`, sorted.
+fn files_with(dir: &Path, exts: &[&str]) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && has_ext(p, exts))
+        .collect();
+    found.sort();
+    found
+}
+
+/// A C# file's root: the nearest folder above it with a solution, else
+/// with a project, else the repository's.
+pub fn dotnet_root(file: &Path) -> Option<PathBuf> {
+    let up = |exts: &[&str]| {
+        file.ancestors()
+            .skip(1)
+            .find(|d| !files_with(d, exts).is_empty())
+            .map(Path::to_path_buf)
+    };
+    up(&["sln", "slnx"])
+        .or_else(|| up(&["csproj"]))
+        .or_else(|| repository_root(file))
+}
+
+/// The projects under `root`, a few folders deep, skipping build output
+/// and dependencies.
+fn projects_under(root: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+        out.extend(files_with(dir, &["csproj"]));
+        if depth == 0 {
+            return;
+        }
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .filter(|p| {
+                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    !n.starts_with('.') && !matches!(n, "bin" | "obj" | "node_modules")
+                })
+            })
+            .collect();
+        dirs.sort();
+        for d in dirs {
+            walk(&d, depth - 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, 4, &mut out);
+    out
+}
+
+/// What Roslyn's server is told to load at `root`: its solution (the first
+/// by name, `.slnx` or `.sln`), else its projects.
+pub(crate) fn open_at(root: &Path) -> Vec<(&'static str, serde_json::Value)> {
+    let uri = |p: &Path| oxide_lsp::path_to_uri(p);
+    if let Some(sln) = files_with(root, &["slnx", "sln"]).first() {
+        return vec![("solution/open", serde_json::json!({ "solution": uri(sln) }))];
+    }
+    let projects: Vec<String> = projects_under(root).iter().map(|p| uri(p)).collect();
+    if projects.is_empty() {
+        return Vec::new();
+    }
+    vec![("project/open", serde_json::json!({ "projects": projects }))]
+}
+
+/// The newest folder in `dir` by version-ish name (`5.15.0-1.26577.1`).
+fn newest(dir: &Path) -> Option<PathBuf> {
+    let key = |p: &PathBuf| {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        name.split(['.', '-'])
+            .map(|part| part.parse::<u64>().unwrap_or(0))
+            .collect::<Vec<_>>()
+    };
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .max_by_key(key)
+}
+
+/// Roslyn's server's assembly: the .NET tool's (its newest version), else
+/// VS Code's C# extension's.
+fn server_dll(home: &Path) -> Option<PathBuf> {
+    let store = home.join(".dotnet/tools/.store/roslyn-language-server");
+    let tool = newest(&store).and_then(|v| {
+        // `<version>/roslyn-language-server.<rid>/<version>/tools/<tfm>/<rid>/`
+        let inner = std::fs::read_dir(&v)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("roslyn-language-server"))
+            })?;
+        let tools = newest(&inner)?.join("tools");
+        let tfm = newest(&tools)?;
+        let rid = newest(&tfm)?;
+        Some(rid.join("roslyn-language-server.dll")).filter(|p| p.is_file())
+    });
+    tool.or_else(|| {
+        let exts = home.join(".vscode/extensions");
+        let mut csharp: Vec<PathBuf> = std::fs::read_dir(exts)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("ms-dotnettools.csharp-"))
+            })
+            .collect();
+        csharp.sort();
+        csharp
+            .into_iter()
+            .rev()
+            .map(|e| e.join(".roslyn/Microsoft.CodeAnalysis.LanguageServer.dll"))
+            .find(|p| p.is_file())
+    })
+}
+
+/// `dotnet`: on PATH (or Homebrew's), else where Microsoft's installers
+/// and `dotnet-install` put it.
+pub fn dotnet() -> PathBuf {
+    oxide_workbench::agents::find_program("dotnet")
+        .or_else(|| {
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            [
+                Some(PathBuf::from("/usr/local/share/dotnet/dotnet")),
+                home.map(|h| h.join(".dotnet/dotnet")),
+            ]
+            .into_iter()
+            .flatten()
+            .find(|p| p.is_file())
+        })
+        .unwrap_or_else(|| "dotnet".into())
+}
+
+/// Roslyn's server through `dotnet`, with its logs in the temporary
+/// folder; `None` when it isn't installed (the install hint is said).
+fn launch(_root: &Path) -> Option<(String, Vec<String>)> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let dll = server_dll(&home)?;
+    let logs = std::env::temp_dir().join("oxide-roslyn-logs");
+    Some((
+        dotnet().to_string_lossy().into_owned(),
+        vec![
+            dll.to_string_lossy().into_owned(),
+            "--stdio".into(),
+            "--logLevel".into(),
+            "Warning".into(),
+            "--extensionLogDirectory".into(),
+            logs.to_string_lossy().into_owned(),
+        ],
+    ))
+}
+
+pub struct CSharp;
+
+impl Language for CSharp {
+    fn id(&self) -> &'static str {
+        "csharp"
+    }
+
+    fn name(&self) -> &'static str {
+        "C#"
+    }
+
+    fn contributions(&self) -> LanguageContributions {
+        LanguageContributions {
+            grammars: vec![GrammarContribution {
+                names: vec!["csharp", "c#", "cs"],
+                extensions: EXTENSIONS.to_vec(),
+                make: Arc::new(grammar),
+            }],
+            language_servers: vec![LanguageServer {
+                language_id: "csharp",
+                extensions: EXTENSIONS.to_vec(),
+                command: "roslyn-language-server".into(),
+                args: vec!["--stdio"],
+                npx_package: None,
+                document_languages: Vec::new(),
+                home_dirs: Vec::new(),
+                program_for: None,
+                launch_for: Some(launch),
+                init_for: None,
+                install_hint: Some(INSTALL),
+                on_start: Some(open_at),
+                init_options: None,
+                settings: serde_json::Value::Null,
+                reports_status: false,
+                root_for: dotnet_root,
+                semantic_capture: standard_semantic_capture,
+                consent: None,
+            }],
+            comments: vec![CommentContribution {
+                extensions: EXTENSIONS.to_vec(),
+                line: Some("//"),
+                block: Some(("/*", "*/")),
+            }],
+            file_icons: vec![FileIcon {
+                names: vec![],
+                extensions: EXTENSIONS.to_vec(),
+                icon: icon(),
+            }],
+            ..Default::default()
+        }
+    }
+}
+
+fn grammar() -> Result<oxide_syntax::Grammar, String> {
+    Ok(
+        oxide_syntax::Grammar::new("C#", tree_sitter_c_sharp::LANGUAGE.into(), HIGHLIGHTS)?
+            .with_scopes(&[
+                "namespace_declaration",
+                "class_declaration",
+                "struct_declaration",
+                "interface_declaration",
+                "record_declaration",
+                "enum_declaration",
+                "method_declaration",
+                "constructor_declaration",
+                "property_declaration",
+                "local_function_statement",
+            ])
+            .with_folds(
+                &["switch_body", "initializer_expression", "accessor_list"],
+                &["comment", "using_directive"],
+            )
+            // A file-scoped namespace isn't one: its types are its siblings in the
+            // tree (and Rider's structure starts at the types).
+            .with_symbols(&[
+                ("namespace_declaration", ""),
+                ("class_declaration", ""),
+                ("struct_declaration", ""),
+                ("interface_declaration", ""),
+                ("record_declaration", ""),
+                ("enum_declaration", ""),
+                ("delegate_declaration", ""),
+                ("method_declaration", "()"),
+                ("constructor_declaration", "()"),
+                ("property_declaration", ""),
+                ("event_declaration", ""),
+                ("enum_member_declaration", ""),
+            ]),
+    )
+}
+
+#[cfg(test)]
+mod tests;

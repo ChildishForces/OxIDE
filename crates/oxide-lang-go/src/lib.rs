@@ -175,6 +175,7 @@ impl Language for Go {
                         "compositeLiteralFields": true,
                     },
                 } }),
+                on_start: None,
                 reports_status: false,
                 root_for: module_root,
                 semantic_capture: standard_semantic_capture,

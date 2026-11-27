@@ -570,6 +570,10 @@ pub struct LanguageServer {
     /// How to install it, for one that can't be fetched (not on npm):
     /// said in a notification when it isn't found (D-408).
     pub install_hint: Option<&'static str>,
+    /// Notifications sent once it's initialized, for its root: a server
+    /// that loads nothing until it's told what to (D-456: Roslyn's, which
+    /// is sent the solution or projects to open).
+    pub on_start: Option<OnStart>,
     /// It tells when it's done loading (rust-analyzer's `serverStatus`);
     /// else it's ready once initialized (D-329).
     pub reports_status: bool,
@@ -632,8 +636,18 @@ pub fn repository_root(file: &Path) -> Option<PathBuf> {
 /// How to start `s` (D-329): its command and arguments; a program with an
 /// npm package, from where it's installed, else fetched with the user's
 /// package manager (D-408; npx by default).
+/// See [`LanguageServer::on_start`].
+pub type OnStart = fn(root: &Path) -> Vec<(&'static str, serde_json::Value)>;
+
 /// See [`LanguageServer::init_for`].
 pub type InitFor = fn(root: &Path) -> Result<Option<serde_json::Value>, String>;
+
+/// Send a just-started server its start notifications (`on_start`).
+pub fn send_on_start(s: &LanguageServer, client: &oxide_lsp::LspClient, root: &Path) {
+    for (method, params) in s.on_start.map(|f| f(root)).unwrap_or_default() {
+        client.send_notification(method, params);
+    }
+}
 
 /// A server's `initializationOptions` at `root`: its own, with
 /// `init_for`'s merged over them; or why it can't start there.
@@ -923,6 +937,7 @@ mod tests {
             init_for: None,
             install_hint: None,
             init_options: None,
+            on_start: None,
             reports_status: false,
             settings: json!({ "a": 1, "check": { "on": false, "keep": true } }),
             root_for: |_| None,

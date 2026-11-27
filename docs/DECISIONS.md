@@ -5777,6 +5777,35 @@ Chris: "Why don't we merge phase-1 onto main - we've used this branch far too lo
 - CLAUDE.md's Git rule now names `phase-4`.
 - **Revisit:** at the next phase change, or if Phase 2/3 platform work needs a branch of its own.
 
+### D-456 · C#, milestone 1: the language, and Roslyn's language server (user)
+
+The first of four milestones, after Go's (D-410): the language; then running and tests; debugging (netcoredbg); a .NET profile (solution, projects, NuGet). Chris chose Roslyn's server over csharp-ls, and allowed installing it and netcoredbg to verify.
+
+- **`oxide-lang-csharp`:** tree-sitter-c-sharp 0.24 (MIT, depends only on `tree-sitter-language`), for `.cs` and `.csx`.
+- **Highlighting:** upstream's query, curated. Upstream starts with `(identifier) @variable`, which would win everywhere under OxIDE's first-match rule, so the order was rebuilt in Rider's Darcula colours:
+  - declarations and calls of methods as functions;
+  - types where a type goes, type parameters, properties (and PascalCase member accesses), fields, enum members as constants;
+  - attributes as annotations, `///` as doc comments;
+  - built-in types, `var`, `nameof` and `value` as keywords;
+  - `{ }` in interpolated strings in the keyword colour;
+  - preprocessor lines, and .NET 10's file-based app directives (`#:package`).
+
+  Roslyn's semantic tokens layer over it.
+- **Structure:** types and members are symbols and sticky headers. A file-scoped namespace isn't a symbol: its types are its siblings in the tree, and Rider's structure starts at the types. `using`s fold together.
+- **Roslyn's server** (`roslyn-language-server`, Microsoft, MIT; the server VS Code's C# extension runs):
+  - **Installed** as a .NET tool from Microsoft's public `vs-impl` feed (it isn't on nuget.org), the install command given as the hint. VS Code's copy (`ms-dotnettools.csharp-*/.roslyn`) is used if the tool isn't there.
+  - **Started through `dotnet`** with its assembly, `--stdio` and a log folder in the temporary folder (`launch_for`). Its app host looks for .NET only in the default places, so it fails with Homebrew's ("You must install .NET", unless `DOTNET_ROOT` is set); `dotnet` finds its own runtime. It targets .NET 10 with `rollForward: Major`, so it runs on the 11 SDK here.
+  - **Told what to load:** it loads nothing until it's told, so it's sent `solution/open` with the root's solution (`.slnx` or `.sln`), else `project/open` with the projects up to four folders down (skipping `bin`, `obj` and dot-folders).
+  - **Rooted** at the nearest solution's folder, else project's, else the repository.
+- **Platform: `LanguageServer::on_start`:** notifications a server is sent once it's initialized, for its root (`OnStart`, `language::send_on_start`), sent after `initialized` and the settings by `LspClient::send_notification`, on start and on restart. Every constructor names it; plugins' servers have none.
+- **Verified:**
+  - tests: query and grammar, symbols, highlights on a sample, roots and what the server is sent;
+  - headless snapshots of a temp solution (`dotnet new sln` + `console`, an `.slnx`): Roslyn's diagnostics (a string assigned to an `int`, an incomplete member access: "3 problems"), its semantic colours, completion after `order.` (`Add`, `Count`, `Name`, `Equals`…), and breadcrumbs `Program › Main()`.
+- **Not done yet:**
+  - restoring when Roslyn asks (`workspace/_roslyn_projectNeedsRestore` is answered with nothing; the sample was restored by `dotnet new`);
+  - Razor (`.razor`, `.cshtml`);
+  - `.csproj`/`.sln` icons and their model (the profile, milestone 4).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

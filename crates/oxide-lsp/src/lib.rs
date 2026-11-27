@@ -1055,6 +1055,13 @@ impl LspClient {
         self.send(msg);
     }
 
+    /// A server's own notification (not one of LSP's), e.g. which
+    /// projects to load; queued after `initialized` when sent right after
+    /// [`spawn_with`](Self::spawn_with) (D-456).
+    pub fn send_notification(&self, method: &str, params: Value) {
+        self.notify(method, params);
+    }
+
     pub fn did_open(&self, uri: &str, language: &str, version: i64, text: &str) {
         self.notify(
             "textDocument/didOpen",

@@ -87,6 +87,7 @@ impl Language for Nix {
                 ),
                 init_options: None,
                 settings: serde_json::Value::Null,
+                on_start: None,
                 reports_status: false,
                 root_for: nix_root,
                 semantic_capture: standard_semantic_capture,

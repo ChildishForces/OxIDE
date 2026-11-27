@@ -172,6 +172,7 @@ impl Language for TypeScript {
                 npx_package: None,
                 init_options: Some(serde_json::json!({})),
                 settings: serde_json::json!({}),
+                on_start: None,
                 reports_status: false,
                 root_for: repository_root,
                 semantic_capture: standard_semantic_capture,

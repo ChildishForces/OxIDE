@@ -88,6 +88,7 @@ impl Language for Swift {
                 init_for: None,
                 install_hint: None,
                 init_options: None,
+                on_start: None,
                 reports_status: false,
                 settings: json!({}),
                 root_for: project_root,

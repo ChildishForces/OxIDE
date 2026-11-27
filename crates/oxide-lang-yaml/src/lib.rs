@@ -83,6 +83,7 @@ impl Language for Yaml {
                     "http": { "proxyStrictSSL": true },
                     "editor": { "tabSize": 2 },
                 }),
+                on_start: None,
                 reports_status: false,
                 root_for: repository_root,
                 semantic_capture: standard_semantic_capture,

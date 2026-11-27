@@ -84,6 +84,7 @@ impl Language for Rust {
                 install_hint: None,
                 init_options: None,
                 // Its `experimental/serverStatus` says when it's loaded.
+                on_start: None,
                 reports_status: true,
                 settings: json!({
                     "cachePriming": { "enable": true },

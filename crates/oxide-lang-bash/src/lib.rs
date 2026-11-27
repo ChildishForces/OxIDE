@@ -83,6 +83,7 @@ impl Language for Bash {
                 install_hint: None,
                 init_options: None,
                 settings: json!({ "bashIde": {} }),
+                on_start: None,
                 reports_status: false,
                 root_for: repository_root,
                 semantic_capture: standard_semantic_capture,

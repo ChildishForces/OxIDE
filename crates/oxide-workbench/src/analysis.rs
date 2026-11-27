@@ -608,6 +608,7 @@ impl Analysis {
                     w.wake()
                 })
                 .ok()
+                .inspect(|c| crate::language::send_on_start(s, c, &root))
             }
             _ => None,
         };
@@ -2126,7 +2127,8 @@ impl Analysis {
                 init.clone(),
                 move || w.wake(),
             )
-            .ok(),
+            .ok()
+            .inspect(|c| crate::language::send_on_start(spec, c, &server.root)),
             Err(_) => None,
         };
         server.name = program_name(&spec.command);

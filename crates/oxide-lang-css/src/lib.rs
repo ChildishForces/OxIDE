@@ -132,6 +132,7 @@ impl Language for Css {
                 npx_package: Some("vscode-langservers-extracted"),
                 init_options: Some(json!({ "provideFormatter": true })),
                 settings: json!({ "css": dialect(true), "scss": dialect(true), "less": dialect(true) }),
+                on_start: None,
                 reports_status: false,
                 root_for: repository_root,
                 semantic_capture: standard_semantic_capture,
