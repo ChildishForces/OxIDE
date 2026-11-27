@@ -5117,7 +5117,7 @@ PLAN.md §2.16 group 3, its first batch: six language crates, each with curated 
   - `cargo fmt --all`, clippy, and the workspace tests.
 - **Next in group 3:** LESS, Svelte, Vue and Astro (Vue's and Astro's parsers vendored, D-400), then the shaders (WGSL, GLSL, Metal on the C++ grammar).
 
-### D-402 · A radio group; the style guide's sidebar hairline, fainter dots, dialogs that close
+### D-403 · A radio group; the style guide's sidebar hairline, fainter dots, dialogs that close
 
 - **What (Chris):** a hairline under the kitchen sink's sidebar when scrolled; fainter dots in the playground; "create and use a radio control for markdown Content in playground" (its four titles were cut off in a segmented control); and a way out of the dialog that Popups and menus shows.
 - **`kit::widgets::RadioGroup`** (new, reusable): one of a few options, each a 14 px round mark (`CHECKBOX` and its border at rest; `CHECKED` with a 6 px `TEXT_ON_ACCENT` dot when chosen) and a title; stacked, or `horizontal()`. Decided: **the group is one focus stop**, as macOS and IntelliJ's button groups, rather than a focus stop per option. The arrows move the choice (Up and Left back, Down and Right on, stopping at the ends) through `perform`/`validate`, and the chosen mark shows the D-276 focus border. A change repaints only the two marks involved. To accessibility it's a `RadioGroup` with its label and the chosen option as its value (no per-option virtual children yet).

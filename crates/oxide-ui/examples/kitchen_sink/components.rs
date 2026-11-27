@@ -171,7 +171,7 @@ pub fn stories() -> Vec<Story> {
             icon: icons::actions_checked,
             lead: "One of a few options whose titles are too long for a segmented control, each with a round mark. The group is one Tab stop; the arrows move the choice.",
             api: "kit::widgets::RadioGroup",
-            refs: &["D-276", "D-402"],
+            refs: &["D-276", "D-403"],
             knobs: &[
                 Knob::Choice("Layout", &["Stacked", "Side by side"], 0),
                 Knob::Choice("Options", &["Two", "Three", "Four"], 1),
