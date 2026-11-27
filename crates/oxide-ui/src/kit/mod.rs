@@ -661,6 +661,13 @@ pub trait Widget: Any {
         self.backdrop().then_some(frame)
     }
 
+    /// A row or column that drops its lowest-weight children when they
+    /// don't fit (`TreeView::set_drop_weight`, D-421). Its children are
+    /// shown whole (they don't shrink) or not at all.
+    fn drops_by_weight(&self) -> bool {
+        false
+    }
+
     /// Px this widget draws *outside* its frame (a focus ring, a popup's
     /// shadow): it's clipped and culled to that area, and moving it
     /// repaints that area too.

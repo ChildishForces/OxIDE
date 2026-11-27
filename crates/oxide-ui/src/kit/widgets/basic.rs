@@ -51,6 +51,8 @@ pub struct Panel {
     on_drag: Option<PanelDragCallback>,
     /// Where the mouse went down, and whether it's dragging yet.
     pressed: Option<((f32, f32), bool)>,
+    /// Drops its lowest-weight children when they don't fit (D-421).
+    drops: bool,
 }
 
 /// A panel's drag (window px).
@@ -81,7 +83,59 @@ impl Panel {
             focus: None,
             on_drag: None,
             pressed: None,
+            drops: false,
         }
+    }
+
+    /// A row that drops its lowest-weight children when they don't fit
+    /// (D-421), `gap` px apart, centred across; it takes its width from
+    /// its parent (stretched, or `flex_grow`), never from its children.
+    /// Weigh each child with `tree.set_drop_weight(child, Some(w))`; one
+    /// with none always stays.
+    pub fn weighted_row(gap: f32) -> Self {
+        Self::weighted(taffy::FlexDirection::Row, gap)
+    }
+
+    /// A column that drops its lowest-weight children when they don't
+    /// fit (D-421); see `weighted_row`.
+    pub fn weighted_column(gap: f32) -> Self {
+        Self::weighted(taffy::FlexDirection::Column, gap)
+    }
+
+    fn weighted(direction: taffy::FlexDirection, gap: f32) -> Self {
+        let row = direction == taffy::FlexDirection::Row;
+        let zero = taffy::LengthPercentageAuto::length(0.0);
+        let auto = taffy::LengthPercentageAuto::auto();
+        Self::new(Style {
+            flex_direction: direction,
+            align_items: taffy::AlignItems::CENTER,
+            gap: taffy::Size {
+                width: taffy::LengthPercentage::length(gap),
+                height: taffy::LengthPercentage::length(gap),
+            },
+            flex_grow: 1.0,
+            // Its children's lengths mustn't widen it, or nothing would
+            // ever need dropping.
+            min_size: taffy::Size {
+                width: if row { zero } else { auto },
+                height: if row { auto } else { zero },
+            },
+            overflow: taffy::Point {
+                x: taffy::Overflow::Hidden,
+                y: taffy::Overflow::Hidden,
+            },
+            ..Default::default()
+        })
+        .drops_by_weight()
+    }
+
+    /// Drop the lowest-weight children when they don't fit along its
+    /// direction (D-421): `tree.set_drop_weight`. They're shown whole or
+    /// not at all (they don't shrink). Give it a size that doesn't come
+    /// from its children (`weighted_row` does).
+    pub fn drops_by_weight(mut self) -> Self {
+        self.drops = true;
+        self
     }
 
     /// Dragged as a handle (D-395): `f` hears each move once the mouse
@@ -180,6 +234,10 @@ impl Panel {
 impl Widget for Panel {
     fn style(&self) -> Style {
         self.style.clone()
+    }
+
+    fn drops_by_weight(&self) -> bool {
+        self.drops
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
@@ -556,10 +614,117 @@ impl Widget for Spinner {
 mod tests {
     use super::*;
     use crate::kit::WidgetTree;
+    use crate::kit::widgets::Button;
 
     /// An eliding label (D-295) in a row with a fixed sibling takes what
     /// the sibling leaves and draws its text cut with "…" to fit; with
     /// room enough it draws it whole.
+    /// A weighted row of fixed-size boxes in a window `width` wide: which
+    /// were dropped. Each box is 100 px; the row's gap 10.
+    fn dropped_in(width: f32, weights: &[Option<u32>], column: bool) -> Vec<bool> {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style {
+            flex_direction: taffy::FlexDirection::Column,
+            ..Default::default()
+        }));
+        tree.set_root(root);
+        let row = tree.add_child(
+            root,
+            if column {
+                Panel::weighted_column(10.0)
+            } else {
+                Panel::weighted_row(10.0)
+            },
+        );
+        let kids: Vec<_> = weights
+            .iter()
+            .map(|w| {
+                let k = tree.add_child(
+                    row,
+                    Panel::new(Style {
+                        size: taffy::Size {
+                            width: Dimension::length(100.0),
+                            height: Dimension::length(100.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                tree.set_drop_weight(k, *w);
+                k
+            })
+            .collect();
+        let mut ts = oxide_render::TextSystem::new();
+        let size = if column {
+            (100.0, width)
+        } else {
+            (width, 100.0)
+        };
+        tree.layout(size, 1.0, &mut ts);
+        // Shown ones sit side by side, gap apart, inside the row.
+        let shown: Vec<_> = kids.iter().filter(|&&k| !tree.is_dropped(k)).collect();
+        for pair in shown.windows(2) {
+            let (a, b) = (tree.frame(*pair[0]), tree.frame(*pair[1]));
+            let (end, start) = if column {
+                (a.y + a.h, b.y)
+            } else {
+                (a.x + a.w, b.x)
+            };
+            assert_eq!(start - end, 10.0, "gap apart");
+        }
+        kids.iter().map(|&k| tree.is_dropped(k)).collect()
+    }
+
+    /// Lowest weight first, the last first among equals, until the rest
+    /// fit; unweighted children always stay; a column drops the same way.
+    #[test]
+    fn a_weighted_row_drops_its_lowest_weights_until_the_rest_fit() {
+        let w = [Some(3), Some(1), None, Some(2)];
+        assert_eq!(dropped_in(430.0, &w, false), [false; 4], "430: all fit");
+        assert_eq!(dropped_in(429.0, &w, false), [false, true, false, false]);
+        assert_eq!(dropped_in(320.0, &w, false), [false, true, false, false]);
+        assert_eq!(dropped_in(319.0, &w, false), [false, true, false, true]);
+        assert_eq!(
+            dropped_in(50.0, &w, false),
+            [true, true, false, true],
+            "unweighted stays"
+        );
+        let ties = [Some(1), Some(1), Some(1)];
+        assert_eq!(
+            dropped_in(250.0, &ties, false),
+            [false, false, true],
+            "the last first"
+        );
+        assert_eq!(dropped_in(209.0, &ties, false), [false, true, true]);
+        assert_eq!(
+            dropped_in(319.0, &w, true),
+            [false, true, false, true],
+            "a column too"
+        );
+    }
+
+    /// Narrowed, it drops; widened again, the dropped come back; a focused
+    /// child that's dropped gives up focus.
+    #[test]
+    fn dropped_children_come_back_when_there_is_room() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let row = tree.add_child(root, Panel::weighted_row(0.0));
+        let keep = tree.add_child(row, Button::new("Keep"));
+        let drop = tree.add_child(row, Button::new("Drop"));
+        tree.set_drop_weight(drop, Some(1));
+        let mut ts = oxide_render::TextSystem::new();
+        tree.layout((400.0, 40.0), 1.0, &mut ts);
+        tree.set_focus(Some(drop));
+        let both = tree.frame(keep).w + tree.frame(drop).w;
+        tree.layout((both - 1.0, 40.0), 1.0, &mut ts);
+        assert!(tree.is_dropped(drop) && !tree.is_dropped(keep));
+        assert_eq!(tree.focused(), None, "focus left the dropped button");
+        tree.layout((both, 40.0), 1.0, &mut ts);
+        assert!(!tree.is_dropped(drop), "back with room for it");
+        assert!(tree.frame(drop).w > 0.0);
+    }
+
     #[test]
     fn an_eliding_label_cuts_only_when_short_of_room() {
         let text = "Then add a health check endpoint that reports the store's size and uptime";

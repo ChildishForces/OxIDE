@@ -445,6 +445,30 @@ pub fn stories() -> Vec<Story> {
             ],
             donts: &["Split a narrow area that can't hold both panes."],
         },
+        Story {
+            group: "Layout",
+            name: "Weighted row",
+            icon: icons::general_filter,
+            lead: "A row or column whose children each have a weight: when they don't all fit, the lowest weights are dropped until the rest do, and come back when there's room. A toolbar keeps Run and Debug as it narrows and lets Profile go. A child without a weight always stays.",
+            api: "kit::widgets::Panel::weighted_row",
+            refs: &["D-421"],
+            knobs: &[
+                Knob::Choice("Room", &["560", "420", "320", "220"], 0),
+                Knob::Choice("Gap", &["4", "8", "16"], 1),
+            ],
+            play: Some(play_weighted),
+            code: code_weighted,
+            gallery: None,
+            dos: &[
+                "Weigh by how often people need each item: the everyday ones highest.",
+                "Leave the item that says where you are (a title, a breadcrumb) unweighted, so it always stays.",
+                "Put the dropped items somewhere else too (a menu or the Find Action list), so narrowing never takes a command away.",
+            ],
+            donts: &[
+                "Drop something whose absence changes what the rest mean.",
+                "Use it for content people read (prose, lists); that wraps or scrolls instead.",
+            ],
+        },
         // ── Content
         Story {
             group: "Content",
@@ -1666,6 +1690,52 @@ fn code_split_view(k: &Knobs) -> String {
         k.choice("Least width"),
         k.choice("Leading width"),
         k.choice("Least width")
+    )
+}
+
+// ── Weighted row ───────────────────────────────────────────────────────
+
+/// A toolbar's items and their weights (`None`: always there).
+const WEIGHTED: [(&str, Option<u32>); 6] = [
+    ("Run", Some(6)),
+    ("Debug", Some(5)),
+    ("Build", Some(4)),
+    ("Test", Some(3)),
+    ("Coverage", Some(2)),
+    ("Profile", Some(1)),
+];
+
+fn play_weighted(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, _: &Ctx) {
+    let room: f32 = k.choice("Room").parse().unwrap_or(560.0);
+    let gap: f32 = k.choice("Gap").parse().unwrap_or(8.0);
+    let mut st = sized(room, 48.0);
+    st.padding = pad(0.0, 10.0, 0.0, 10.0);
+    let holder = tree.add_child(
+        at,
+        Panel::new(st)
+            .background(theme::BG)
+            .border(1.0, theme::BORDER)
+            .rounded(6.0)
+            .clipping(),
+    );
+    let row = tree.add_child(holder, Panel::weighted_row(gap));
+    tree.add_child(row, Label::new("axum-service").size(13.0));
+    for (title, weight) in WEIGHTED {
+        let b = tree.add_child(
+            row,
+            Button::new(format!("{title} · {}", weight.unwrap_or(0)))
+                .outlined()
+                .size(ButtonSize::Compact),
+        );
+        tree.set_drop_weight(b, weight);
+    }
+}
+
+fn code_weighted(k: &Knobs) -> String {
+    format!(
+        "let row = tree.add_child(holder, Panel::weighted_row({}.0));\n// No weight: always there.\ntree.add_child(row, Label::new(\"axum-service\"));\nfor (title, weight) in [(\"Run\", 6), (\"Debug\", 5), /* … */ (\"Profile\", 1)] {{\n    let b = tree.add_child(row, Button::new(title));\n    // The lowest go first when they don't fit.\n    tree.set_drop_weight(b, Some(weight));\n}}\n// In a holder {} px wide.",
+        k.choice("Gap"),
+        k.choice("Room")
     )
 }
 

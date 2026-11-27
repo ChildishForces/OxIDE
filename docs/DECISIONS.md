@@ -5407,6 +5407,15 @@ The last of D-410's milestones. `oxide-profile-go` is active for a `go.mod` or `
 - **Migrated:** the Agents panel's New Session (`Button` outlined, Compact, split, not focusable). The kitchen sink's Button page gets Size and Split options and a gallery row per variant (each with an icon, disabled and split); the Split button page uses the same playground with split, outlined and Compact on.
 - **Verified:** tests (every variant split: the ▾ press opens the menu and doesn't click, the action clicks on release, ↓ opens the menu, outlined repaints nothing on hover; Regular's 72 px least width, Compact's 6 px less a side, the ▾'s 24 px); snapshots of the gallery and the Split button page in Dark and Light; the IDE's Agents panel (New Session as before; a click on its ▾ opens the agent menu under it).
 
+### D-421 · Rows and columns that drop their lowest-weight children
+
+- **What (Chris):** "a sort of row/column component that allows us to weight the children such that in a scenario where there's not enough room, it removes the lower weight items."
+- **Decided:** in the tree's layout, not a widget of its own: any `Panel` can `.drops_by_weight()` (`Panel::weighted_row(gap)` and `weighted_column(gap)` are ready-made: centred across, growing to their parent's size, `min_size` 0 and `overflow: hidden` along their direction so their children can't widen them). A child's weight is the tree's (`tree.set_drop_weight(id, Some(w))`), so any widget can be weighed without wrapping it. When the shown children's lengths, margins and gaps exceed the room inside the padding, the lowest weights go first, the last first among equals, until the rest fit. No weight: never dropped. Children of such a row don't shrink: they're shown whole or not at all.
+- **How:** a node's `dropped` flag sits beside `hidden` (owner-set) and works like it for drawing, hit testing, focus order, accessibility and native layers (`Node::gone`); a dropped child that had focus gives it up. After the normal layout, if any container drops by weight: its dropped children are shown again and laid out (to measure them), the lowest are dropped, and it's laid out once more if any went. Without such a container that's a scan of the slots and nothing else; with one, up to two more taffy passes, over what changed.
+- **Not done:** dropped items go nowhere (no "»" overflow menu). That's for the owner for now; it can read `tree.is_dropped`. A shrinkable child (an eliding title) that gives up room before anything is dropped isn't supported either.
+- **Kitchen sink:** a Weighted row page (Layout): a toolbar of outlined Compact buttons titled with their weights beside an unweighted project name, in 560, 420, 320 or 220 px, with a gap option.
+- **Verified:** tests (drop order by weight and position, ties, unweighted children staying, a column, the gap between those left; narrowing drops and widening restores, and focus leaves a dropped button), with `OXIDE_VERIFY_LAYOUT=panic`; snapshots at each room in Dark and Light.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

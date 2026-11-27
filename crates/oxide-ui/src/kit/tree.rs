@@ -26,6 +26,19 @@ struct Node {
     frame: Rect,
     /// `NSView.isHidden`: takes no space, isn't drawn, hit or focusable.
     hidden: bool,
+    /// Dropped by its parent for lack of room (D-421): as hidden, but the
+    /// layout's to set and clear, never the owner's.
+    dropped: bool,
+    /// How much it matters in a parent that drops by weight (D-421): the
+    /// lowest go first when the children don't fit. `None`: never dropped.
+    drop_weight: Option<u32>,
+}
+
+impl Node {
+    /// Hidden by its owner or dropped by the layout.
+    fn gone(&self) -> bool {
+        self.hidden || self.dropped
+    }
 }
 
 struct Overlay {
@@ -298,6 +311,8 @@ impl WidgetTree {
             layout,
             frame: Rect::default(),
             hidden: false,
+            dropped: false,
+            drop_weight: None,
         });
         self.needs_layout = true;
         self.a11y_dirty = true;
@@ -536,7 +551,7 @@ impl WidgetTree {
 
     fn collect_native(&self, id: WidgetId, clip: Rect, out: &mut Vec<(super::NativeLayer, Rect)>) {
         let Some(n) = self.node(id) else { return };
-        if n.hidden {
+        if n.gone() {
             return;
         }
         let w = n.widget.as_ref();
@@ -875,7 +890,7 @@ impl WidgetTree {
     fn is_shown(&self, mut id: WidgetId) -> bool {
         loop {
             let Some(n) = self.node(id) else { return false };
-            if n.hidden {
+            if n.gone() {
                 return false;
             }
             match n.parent {
@@ -1315,6 +1330,200 @@ impl WidgetTree {
         }
     }
 
+    /// Slot `index`'s style as laid out: the widget's, `display: none`
+    /// when hidden or dropped, never shrinking in a parent that drops by
+    /// weight (its children are shown whole or not at all, D-421), and
+    /// the root filling the window.
+    fn effective_style(
+        &self,
+        index: usize,
+        root: WidgetId,
+    ) -> Option<(taffy::NodeId, taffy::Style)> {
+        let node = self.slots.get(index)?.node.as_ref()?;
+        let mut style = node.widget.as_ref()?.style();
+        if node.gone() {
+            style.display = taffy::Display::None;
+        }
+        if node
+            .parent
+            .and_then(|p| self.node(p))
+            .and_then(|p| p.widget.as_ref())
+            .is_some_and(|w| w.drops_by_weight())
+        {
+            style.flex_shrink = 0.0;
+        }
+        // The root fills the window node, whatever its own size says.
+        if index == root.index as usize {
+            style.size = taffy::Size {
+                width: taffy::Dimension::percent(1.0),
+                height: taffy::Dimension::percent(1.0),
+            };
+        }
+        Some((node.layout, style))
+    }
+
+    /// Set `ids`' styles as they now are (hidden or dropped changed).
+    fn restyle(&mut self, ids: &[WidgetId]) {
+        let Some(root) = self.root else { return };
+        for &id in ids {
+            if let Some((layout, style)) = self.effective_style(id.index as usize, root) {
+                let _ = self.taffy.set_style(layout, style);
+            }
+        }
+    }
+
+    /// Rows and columns that drop by weight (D-421): with every child
+    /// shown at its natural size, drop the lowest-weight ones (the last
+    /// first among equals) until the rest fit, then lay out again. A
+    /// child with no weight is never dropped. Costs nothing without such
+    /// a container; with one, a pass to see them all and, if any must
+    /// go, one more.
+    fn drop_by_weight(&mut self, size: (f32, f32), scale: f32, text: &mut TextSystem) {
+        let containers: Vec<WidgetId> = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                let n = s.node.as_ref()?;
+                n.widget.as_ref()?.drops_by_weight().then_some(WidgetId {
+                    index: i as u32,
+                    generation: s.generation,
+                })
+            })
+            .collect();
+        if containers.is_empty() {
+            return;
+        }
+        // Everything back, to measure it all.
+        let mut was: Vec<WidgetId> = Vec::new();
+        for &c in &containers {
+            for child in self.children(c).to_vec() {
+                if let Some(n) = self.node_mut(child)
+                    && n.dropped
+                {
+                    n.dropped = false;
+                    was.push(child);
+                }
+            }
+        }
+        if !was.is_empty() {
+            self.restyle(&was);
+            self.compute_layout(size, scale, text);
+        }
+        let mut now: Vec<WidgetId> = Vec::new();
+        for &c in &containers {
+            if !self.is_shown(c) {
+                continue;
+            }
+            let Some(node) = self.node(c) else { continue };
+            let Ok(l) = self.taffy.layout(node.layout) else {
+                continue;
+            };
+            let Ok(style) = self.taffy.style(node.layout) else {
+                continue;
+            };
+            let across = matches!(
+                style.flex_direction,
+                taffy::FlexDirection::Row | taffy::FlexDirection::RowReverse
+            );
+            let (room, gap) = if across {
+                (
+                    l.size.width
+                        - l.padding.left
+                        - l.padding.right
+                        - l.border.left
+                        - l.border.right,
+                    style.gap.width,
+                )
+            } else {
+                (
+                    l.size.height
+                        - l.padding.top
+                        - l.padding.bottom
+                        - l.border.top
+                        - l.border.bottom,
+                    style.gap.height,
+                )
+            };
+            let gap = match gap.expand() {
+                taffy::style::ExpandedLengthPercentage::Length(g) => g,
+                taffy::style::ExpandedLengthPercentage::Percent(p) => p * room,
+                #[allow(unreachable_patterns)]
+                _ => 0.0,
+            };
+            // Each shown child: its index, weight and length with margins.
+            let mut kids: Vec<(usize, WidgetId, Option<u32>, f32)> = Vec::new();
+            for (i, &child) in node.children.iter().enumerate() {
+                let Some(n) = self.node(child) else { continue };
+                if n.gone() {
+                    continue;
+                }
+                let Ok(cl) = self.taffy.layout(n.layout) else {
+                    continue;
+                };
+                let len = if across {
+                    cl.size.width + cl.margin.left + cl.margin.right
+                } else {
+                    cl.size.height + cl.margin.top + cl.margin.bottom
+                };
+                kids.push((i, child, n.drop_weight, len));
+            }
+            let mut need: f32 =
+                kids.iter().map(|k| k.3).sum::<f32>() + gap * kids.len().saturating_sub(1) as f32;
+            if need <= room + 0.01 {
+                continue;
+            }
+            let mut order: Vec<_> = kids.iter().filter(|k| k.2.is_some()).collect();
+            order.sort_by(|a, b| a.2.cmp(&b.2).then(b.0.cmp(&a.0)));
+            for k in order {
+                if need <= room + 0.01 {
+                    break;
+                }
+                need -= k.3 + gap;
+                now.push(k.1);
+            }
+        }
+        for &id in &now {
+            if let Some(n) = self.node_mut(id) {
+                n.dropped = true;
+            }
+        }
+        // Back as they were: nothing to do again.
+        let mut a = was.clone();
+        let mut b = now.clone();
+        a.sort_by_key(|i| (i.index, i.generation));
+        b.sort_by_key(|i| (i.index, i.generation));
+        if a != b {
+            self.a11y_dirty = true;
+            if let Some(f) = self.focus
+                && now.iter().any(|&d| self.is_descendant_or_self(f, d))
+            {
+                self.set_focus(None);
+            }
+        }
+        if !now.is_empty() {
+            self.restyle(&now);
+            self.compute_layout(size, scale, text);
+        }
+    }
+
+    /// Whether the layout dropped `id` for lack of room (D-421).
+    pub fn is_dropped(&self, id: WidgetId) -> bool {
+        self.node(id).is_some_and(|n| n.dropped)
+    }
+
+    /// How much `id` matters in a parent that drops by weight (D-421):
+    /// when the children don't fit, the lowest weights go first (the last
+    /// among equals). `None` (the default): never dropped.
+    pub fn set_drop_weight(&mut self, id: WidgetId, weight: Option<u32>) {
+        if let Some(n) = self.node_mut(id)
+            && n.drop_weight != weight
+        {
+            n.drop_weight = weight;
+            self.needs_layout = true;
+        }
+    }
+
     /// Lay out the tree for a window of `size` logical px, if needed.
     pub fn layout(&mut self, size: (f32, f32), scale: f32, text: &mut TextSystem) {
         if size != self.size || scale != self.scale {
@@ -1338,25 +1547,11 @@ impl WidgetTree {
         // pass set every style, so every pass laid out everything.
         let all = std::mem::replace(&mut self.layout_all, false);
         let dirty = std::mem::take(&mut self.layout_dirty);
-        for (index, slot) in self.slots.iter_mut().enumerate() {
-            if let Some(node) = &mut slot.node
-                && let Some(w) = &node.widget
+        for index in 0..self.slots.len() {
+            if let Some((layout, style)) = self.effective_style(index, root)
+                && (all || self.taffy.style(layout).ok() != Some(&style))
             {
-                let mut style = w.style();
-                if node.hidden {
-                    style.display = taffy::Display::None;
-                }
-                // The root fills the window node, whatever its own size
-                // says.
-                if index == root.index as usize {
-                    style.size = taffy::Size {
-                        width: taffy::Dimension::percent(1.0),
-                        height: taffy::Dimension::percent(1.0),
-                    };
-                }
-                if all || self.taffy.style(node.layout).ok() != Some(&style) {
-                    let _ = self.taffy.set_style(node.layout, style);
-                }
+                let _ = self.taffy.set_style(layout, style);
             }
         }
         for id in dirty {
@@ -1376,6 +1571,7 @@ impl WidgetTree {
         }
 
         self.compute_layout(size, scale, text);
+        self.drop_by_weight(size, scale, text);
         if verify_layout() {
             self.check_layout(size, scale, text);
         }
@@ -1459,7 +1655,7 @@ impl WidgetTree {
 
     fn hit_node(&mut self, id: WidgetId, pos: (f32, f32)) -> Option<WidgetId> {
         let node = self.node(id)?;
-        if node.hidden {
+        if node.gone() {
             return None;
         }
         let frame = node.frame;
@@ -1990,7 +2186,7 @@ impl WidgetTree {
             let mut stack = vec![root];
             while let Some(id) = stack.pop() {
                 let node = self.node(id).unwrap();
-                if node.hidden {
+                if node.gone() {
                     continue;
                 }
                 if node.widget.as_ref().is_some_and(|w| w.accepts_focus()) {
@@ -2217,7 +2413,7 @@ impl WidgetTree {
         let Some(node) = self.node_mut(id) else {
             return;
         };
-        if node.hidden {
+        if node.gone() {
             return;
         }
         let frame = node.frame;
