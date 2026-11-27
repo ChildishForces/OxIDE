@@ -1,0 +1,17 @@
+[package]
+name = "oxide-lang-nix"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Nix: grammar, highlighting, shell in derivations' strings, nil or nixd
+# (ADR 0006, D-424). No profile.
+[dependencies]
+oxide-render.workspace = true
+oxide-syntax.workspace = true
+oxide-workbench.workspace = true
+serde_json = "1"
+# Its tree-sitter grammar; C, MIT (D-072).
+tree-sitter-nix = "0.3"

@@ -5425,6 +5425,46 @@ The last of D-410's milestones. `oxide-profile-go` is active for a `go.mod` or `
 - **Verified:** a workbench test (a Project-like window narrowed 2 px at a time drops Select Opened File, Expand All, Collapse All, New, Hide, Options in that order, keeps the title, and widened brings them all back; the title widget stands in for the label); the existing controls and accessory tests; `OXIDE_VERIFY_LAYOUT=panic`; a snapshot of the IDE's Project header hovered at its usual width.
 - **Not verified:** narrowed on screen (a snapshot doesn't take an edited panel width from the saved state, so only the test narrows it); the title dropdown with a second view on screen (needs an Xcode project).
 
+### D-424 · Lua, Terraform/HCL and Nix
+
+Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"). There are no profiles yet. Each uses a crates.io grammar that depends only on `tree-sitter-language` (D-072), so nothing is vendored.
+
+**Lua (`oxide-lang-lua`, tree-sitter-lua 0.5, MIT)**
+- **Query:** upstream's, reordered for first-match. LuaLS's `---` annotations count as doc comments. `nil`, `true`, `false`, `and`/`or`/`not` and `self` take the keyword colour. `<const>`/`<close>` are annotations. Definitions cover `M.f`, `obj:f`, `local function` and `x = function`. Built-ins, method calls and fields are coloured.
+- **Injection:** `ffi.cdef [[ … ]]` strings are highlighted as C.
+- **Structure:** functions are symbols (`M.greet()`). Blocks and tables fold. Comments are `--` and `--[[ ]]`.
+- **Files:** scripts are recognised by `#!` `lua`/`luajit`, plus `.rockspec` and `.luacheckrc`.
+- **Server:** LuaLS (`lua-language-server`), rooted at the nearest `.luarc.json(c)`, else the repository. It isn't on npm, so a missing one gets an install hint.
+
+**HCL, Terraform and OpenTofu (`oxide-lang-hcl`, tree-sitter-hcl 1.1, Apache-2.0)**
+- **Grammar:** the crate exports only the plain HCL grammar, not upstream's Terraform dialect. HCL parses `.tf` files fine.
+- **Query:** our own, since upstream ships none:
+  - a block's type is a keyword and its labels are strings;
+  - attributes and object keys are properties;
+  - functions are coloured;
+  - Terraform's named values (`var`, `local`, `module`, `data`, `each`, `count`, `path`, `self`, `terraform`) are keywords;
+  - only a string's text is string-coloured, so what's interpolated keeps its own colours, with `${ }`/`%{ }` in the keyword colour.
+- **Structure:** blocks are symbols and sticky headers, labelled by their header (`resource "aws_instance" "web"`).
+- **Files:** `.tf`, `.tfvars`, `.tofu`, `.hcl`, `.nomad`, plus `.terraformrc`/`terraform.rc` by name.
+- **Icons:** our own (Terraform's and plain HCL's).
+- **Server:** terraform-ls (`serve`) for `.tf` and `.tfvars` (`terraform-vars`), with an install hint. OpenTofu's `tofu-ls` isn't wired in.
+
+**Nix (`oxide-lang-nix`, tree-sitter-nix 0.3, MIT)**
+- **Query:** upstream's, reordered, and without its generic identifier captures:
+  - attribute names (bindings, `inherit`, selections) are properties;
+  - applied functions and built-ins are coloured;
+  - `true`/`false`/`null` and `...` take the keyword colour;
+  - paths and URIs are strings;
+  - `${ }` takes the keyword colour.
+- **Injections (upstream's, kept):** Bash in phases and hooks, `writeShellScript(Bin)`, `runCommand*` and `writeShellApplication`'s `text`. Upstream's comment-named injection (`/* lang */ '' … ''`) was dropped: its capture is the comment's whole text, not a language name.
+- **Structure:** sets, `let`s, lists and formals fold, and bindings are sticky headers. Bindings aren't symbols: with no name field, their label would be the whole first line.
+- **Server:** nil, else nixd, found on PATH or in Nix's profiles (`~/.nix-profile/bin`, `/etc/profiles/per-user/$USER/bin`, `/run/current-system/sw/bin`, the default profile). The install hint is `nix profile install`.
+
+**Verified**
+- Unit tests: grammars and queries load, highlights on samples, Lua's and HCL's symbols.
+- Headless snapshots of a sample of each in a temp folder: colours as intended, `ffi.cdef` as C, a Nix `buildPhase` as Bash, and each missing server's hint shown.
+- None of the three servers is installed here (LuaLS, terraform-ls, nil and nixd are all absent), so **they weren't run**.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
