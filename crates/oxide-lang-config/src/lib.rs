@@ -11,6 +11,9 @@
 //! - **EditorConfig** (tree-sitter-editorconfig): `.editorconfig`.
 //! - **Ignore files** (tree-sitter-gitignore): `.gitignore` and the
 //!   others written the same way (`.dockerignore`, `.npmignore`…).
+//! - **`.gitattributes`** (tree-sitter-gitattributes, vendored in
+//!   `grammar/` and built by `build.rs`, D-400): patterns and their
+//!   attributes, git's own (text, eol, diff…) as keywords.
 
 use std::sync::Arc;
 
@@ -23,6 +26,17 @@ const INI: &str = include_str!("../queries/ini.scm");
 const PROPERTIES: &str = include_str!("../queries/properties.scm");
 const EDITORCONFIG: &str = include_str!("../queries/editorconfig.scm");
 const IGNORE: &str = include_str!("../queries/ignore.scm");
+const GITATTRIBUTES: &str = include_str!("../queries/gitattributes.scm");
+
+unsafe extern "C" {
+    fn tree_sitter_gitattributes() -> *const ();
+}
+
+/// The vendored `.gitattributes` parser (D-400).
+const GITATTRIBUTES_LANGUAGE: tree_sitter_language::LanguageFn =
+    // SAFETY: the generated parser's entry point, returning its static
+    // `TSLanguage`, as every grammar crate wraps it.
+    unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_gitattributes) };
 
 /// INI files by extension (`;` comments).
 const INI_EXTENSIONS: &[&str] = &[
@@ -107,6 +121,11 @@ impl Language for Config {
                     extensions: vec!["gitignore"],
                     make: Arc::new(ignore),
                 },
+                GrammarContribution {
+                    names: vec!["gitattributes"],
+                    extensions: vec!["gitattributes"],
+                    make: Arc::new(gitattributes),
+                },
             ],
             file_types: vec![
                 ft("gitconfig", GIT_CONFIG),
@@ -114,6 +133,7 @@ impl Language for Config {
                 ft("env", ENV_FILES),
                 ft("gitignore", IGNORE_FILES),
                 ft("editorconfig", &[".editorconfig"]),
+                ft("gitattributes", &[".gitattributes"]),
             ],
             comments: vec![
                 CommentContribution {
@@ -128,6 +148,7 @@ impl Language for Config {
                         "env",
                         "editorconfig",
                         "gitignore",
+                        "gitattributes",
                     ],
                     line: Some("#"),
                     block: None,
@@ -138,7 +159,7 @@ impl Language for Config {
                     names: vec![],
                     extensions: {
                         let mut v = INI_EXTENSIONS.to_vec();
-                        v.extend(["gitconfig", "editorconfig"]);
+                        v.extend(["gitconfig", "editorconfig", "gitattributes"]);
                         v
                     },
                     icon: icon(include_bytes!("../icons/config.svg")),
@@ -195,6 +216,14 @@ fn ignore() -> Result<oxide_syntax::Grammar, String> {
     )
 }
 
+fn gitattributes() -> Result<oxide_syntax::Grammar, String> {
+    oxide_syntax::Grammar::new(
+        "Git Attributes",
+        GITATTRIBUTES_LANGUAGE.into(),
+        GITATTRIBUTES,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -217,5 +246,16 @@ mod tests {
         assert_eq!(ext("/p/.env.local").as_deref(), Some("env"));
         assert_eq!(ext("/p/.gitmodules").as_deref(), Some("gitconfig"));
         assert_eq!(ext("/p/setup.cfg").as_deref(), Some("cfg"));
+        assert_eq!(ext("/p/.gitattributes").as_deref(), Some("gitattributes"));
+    }
+
+    /// The vendored `.gitattributes` parser reads git's own file.
+    #[test]
+    fn gitattributes_parse() {
+        let text = "# Line endings\n* text=auto eol=lf\n*.png binary\n*.rs diff=rust -merge\n[attr]lfs filter=lfs diff=lfs\n";
+        let mut p = oxide_syntax::tree_sitter::Parser::new();
+        p.set_language(&GITATTRIBUTES_LANGUAGE.into()).unwrap();
+        let t = p.parse(text, None).unwrap();
+        assert!(!t.root_node().has_error(), "{}", t.root_node().to_sexp());
     }
 }

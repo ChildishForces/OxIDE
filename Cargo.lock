@@ -4704,6 +4704,7 @@ dependencies = [
  "oxide-lang-diff",
  "oxide-lang-docker",
  "oxide-lang-json",
+ "oxide-lang-just",
  "oxide-lang-make",
  "oxide-lang-markdown",
  "oxide-lang-mermaid",
@@ -4776,12 +4777,14 @@ dependencies = [
 name = "oxide-lang-config"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "konomanoasa-tree-sitter-editorconfig",
  "konomanoasa-tree-sitter-gitignore",
  "oxide-render",
  "oxide-syntax",
  "oxide-workbench",
  "tree-sitter-ini",
+ "tree-sitter-language",
  "tree-sitter-properties",
 ]
 
@@ -4833,6 +4836,17 @@ dependencies = [
  "oxide-workbench",
  "serde_json",
  "tree-sitter-json",
+]
+
+[[package]]
+name = "oxide-lang-just"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "oxide-render",
+ "oxide-syntax",
+ "oxide-workbench",
+ "tree-sitter-language",
 ]
 
 [[package]]

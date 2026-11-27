@@ -67,6 +67,7 @@ fn builtin_languages() -> Vec<Box<dyn Language>> {
         Box::new(oxide_lang_docker::Docker),
         Box::new(oxide_lang_make::Make),
         Box::new(oxide_lang_diff::Diff),
+        Box::new(oxide_lang_just::Just),
     ]
 }
 

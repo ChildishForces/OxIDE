@@ -1,0 +1,20 @@
+[package]
+name = "oxide-lang-just"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# justfiles (ADR 0006, D-400): grammar, highlighting, recipes as Bash,
+# folding and symbols, comments. No profile.
+[dependencies]
+oxide-render.workspace = true
+oxide-syntax.workspace = true
+oxide-workbench.workspace = true
+# The vendored parser's language function (grammar/, D-400).
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+# Builds the vendored C parser (D-400), as grammar crates do (D-072).
+cc = "1"

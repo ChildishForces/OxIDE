@@ -5056,6 +5056,32 @@ PLAN.md §2.16, group 2. Four language crates, each with curated queries (first-
 - **Not verified:** a live window (only headless snapshots; no screen recording); the guidelines' wording is mine, from the decision log and IntelliJ's conventions: Chris may want to edit it.
 - **Revisit:** when `kit::view` gets used for forms, the options column could be built with it; when a widget changes its options, its page's knobs and `code`.
 
+### D-400 · Vendored parsers: `.gitattributes` and justfiles (user)
+
+The end of PLAN.md §2.16's group 2. D-398 left these two out: their grammar crates (tree-sitter-gitattributes 0.1.6 on tree-sitter 0.20; tree-sitter-just 0.2.0, and its repository today, on 0.25) depend on tree-sitter itself. `tree-sitter` declares `links`, so another version can't join our 0.27. Chris said to keep going with them.
+
+- **The rule (CLAUDE.md, approved C dependencies):** where a grammar's crate links another tree-sitter, its generated parser is vendored into the language crate's `grammar/` and built by its `build.rs` with `cc`, as the grammar crates build theirs. The C is the same; only where it lives changes.
+  - The language crate exposes it through `tree-sitter-language`'s `LanguageFn`, as grammar crates do.
+  - The parsers are unmodified, with their licence and a README saying where they came from.
+  - It's still one tree-sitter in the build.
+- **`.gitattributes`** (in `oxide-lang-config`; `grammar/gitattributes`, MIT, about 116 KB):
+  - patterns plain and wildcards as keywords, as ignore files;
+  - git's own attributes (text, eol, diff, merge, filter…) as keywords, others as properties;
+  - `-`/`!` markers as operators, values as strings, macros (`[attr]`) as keywords;
+  - mistakes (a negated pattern, a trailing slash) as errors;
+  - `#` comments.
+- **justfiles** (`oxide-lang-just`, `grammar/` with its scanner, about 312 KB):
+  - **Highlighting:** recipes and dependencies as functions, variables and aliases as constants, settings as keywords, attributes as attributes, `{{ }}` and backticks as special punctuation.
+  - **Injections:** recipe bodies and backtick commands as Bash. A recipe with its own `#!` line is left as text, and `set shell` to another shell isn't followed.
+  - **Structure:** recipes fold and are symbols.
+  - **Files:** `justfile`, `Justfile`, `.justfile`, `.just`.
+  - **Icon:** IntelliJ's shell icon, since it has none for `just`.
+  - **Licence:** the repository's LICENSE is Apache-2.0 (kept); its crate metadata says MIT.
+- **Verified:**
+  - tests: both grammars and queries load; git's own `.gitattributes` forms parse without errors; a justfile parses without errors with two recipes as symbols;
+  - snapshots of both files;
+  - `cargo fmt --all`, clippy and the workspace tests, the examples included again now the kitchen sink's move (D-399) is in.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

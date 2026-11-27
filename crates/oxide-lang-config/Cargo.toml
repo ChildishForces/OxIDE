@@ -16,3 +16,9 @@ tree-sitter-ini = "1"
 tree-sitter-properties = "0.3"
 konomanoasa-tree-sitter-gitignore = "0.7"
 konomanoasa-tree-sitter-editorconfig = "0.9"
+# The vendored .gitattributes parser's language function (grammar/, D-400).
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+# Builds the vendored C parser (D-400), as grammar crates do (D-072).
+cc = "1"
