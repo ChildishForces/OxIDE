@@ -39,6 +39,9 @@ mod find_in_files;
 pub mod folders;
 mod gear;
 mod git;
+mod git_branches;
+mod git_console;
+mod git_worktrees;
 mod history;
 mod hover;
 mod intentions;
@@ -128,6 +131,10 @@ pub mod workbench_actions {
     /// The Project header's New (+): a file or folder in the selected
     /// folder (D-244).
     pub const PROJECT_NEW: Action = Action::new("project.new");
+    /// The Git window's Console and Worktrees tabs, shown (opened again if
+    /// closed, D-428).
+    pub const GIT_SHOW_CONSOLE: Action = Action::new("git.showConsole");
+    pub const GIT_SHOW_WORKTREES: Action = Action::new("git.showWorktrees");
     /// View ▸ Minimap: show or hide the editors' minimap (D-147).
     pub const TOGGLE_MINIMAP: Action = Action::new("editor.toggleMinimap");
     /// View › Appearance › Compact Mode (D-188).
@@ -549,6 +556,8 @@ enum FilePrompt {
     RenameSession(String),
     /// A table column's new title (D-387): the table view, the column.
     RenameColumn(WidgetId, usize),
+    /// A new worktree's branch (D-428): made beside the repository.
+    NewWorktree,
 }
 
 /// A move under way (D-248): files or folders (from, to), waiting for the
@@ -4110,6 +4119,22 @@ impl Workbench {
             }
             // Made a `NewFile` above.
             FilePrompt::NewTyped(..) => {}
+            // Beside the repository, `<repo>-<branch>` (slashes as dashes).
+            FilePrompt::NewWorktree => {
+                let branch = name.trim().to_string();
+                let repo = self.root_dir.clone();
+                let folder = format!(
+                    "{}-{}",
+                    repo.file_name()
+                        .map_or("repo".into(), |n| n.to_string_lossy()),
+                    branch.replace('/', "-")
+                );
+                let path = repo.parent().unwrap_or(&repo).join(folder);
+                self.git.run("Create Worktree", move |root| {
+                    let p = path.to_string_lossy().into_owned();
+                    oxide_git::cli::git(root, &["worktree", "add", "-b", &branch, &p])
+                });
+            }
             FilePrompt::NewDir(dir) => {
                 if let Err(e) = std::fs::create_dir_all(dir.join(name)) {
                     self.notice = Some(format!("Can't create {name}: {e}"));
@@ -8706,6 +8731,8 @@ impl Workbench {
             (LOCAL_HISTORY, "Show History"),
             (SELECT_OPENED_FILE, "Select Opened File"),
             (PROJECT_NEW, "New…"),
+            (GIT_SHOW_CONSOLE, "Show Git Console"),
+            (GIT_SHOW_WORKTREES, "Show Git Worktrees"),
             (LOCAL_HISTORY_REVERT, "Revert to Revision…"),
             (OPEN_PROJECT, "Open…"),
             (NEW_PROJECT, "New Project…"),
@@ -9491,6 +9518,9 @@ impl Workbench {
                     }
                     self.apply_git_colors(tree);
                     self.commit.set_status(tree, &files);
+                    // The Git window's branches (D-428).
+                    self.git_log
+                        .set_branches(tree, &self.git.branches, &self.branch_memory);
                     // Commits and branch switches change the log too.
                     if self.git_log.built() {
                         self.git.log();
@@ -9506,6 +9536,7 @@ impl Workbench {
                     Err(e) => self.notice = Some(format!("Git log: {e}")),
                 },
                 git::Done::CommitFiles(id, files) => self.git_log.set_details(tree, &id, files),
+                git::Done::Worktrees(l) => self.git_log.set_worktrees(tree, l),
                 git::Done::Blame { path, result } => match result {
                     Ok(b) => {
                         self.blames.insert(path.clone(), b);
@@ -9599,6 +9630,10 @@ impl Workbench {
                     if title.starts_with("Commit") && result.is_ok() {
                         self.commit.committed(tree);
                     }
+                    // The Worktrees page's list after its own operations.
+                    if title.ends_with("Worktree") {
+                        self.git.worktrees();
+                    }
                     self.notice = Some(match result {
                         Ok(out) => {
                             let last = out.lines().last().unwrap_or("").trim().to_string();
@@ -9635,6 +9670,13 @@ impl Workbench {
                 log::Request::Select(id) => self.git.commit_files(&id),
                 log::Request::Init => self.git.init(),
                 log::Request::Query(q) => self.git.log_query(q),
+                log::Request::Refresh => self.git.log(),
+                log::Request::Branch(o) => {
+                    self.branch_outcome(tree, o);
+                    self.git_log
+                        .set_branches(tree, &self.git.branches, &self.branch_memory);
+                }
+                log::Request::Worktree(w) => self.run_worktree_request(tree, w),
                 log::Request::Diff {
                     commit,
                     parent,
@@ -10323,6 +10365,33 @@ impl Workbench {
         let outcomes = p.sync(tree, &branches, &mut self.branch_memory, conflicts);
         for o in outcomes {
             self.branch_outcome(tree, o);
+        }
+    }
+
+    /// The Git window's Worktrees (D-428): refresh the list, make one (a
+    /// branch's name asked first), remove one, open one in a window.
+    fn run_worktree_request(&mut self, tree: &mut WidgetTree, r: git_worktrees::Request) {
+        use git_worktrees::Request as W;
+        match r {
+            W::Refresh => self.git.worktrees(),
+            W::New => {
+                let f = tree.frame(self.editors.container);
+                let at = oxide_render::Rect::new(f.x + f.w / 2.0 - 130.0, f.y + 8.0, 1.0, 1.0);
+                self.file_prompt
+                    .show_titled(tree, at, "New Worktree", "Branch name");
+                self.file_prompt_for = Some(FilePrompt::NewWorktree);
+            }
+            W::Remove(path) => {
+                let p = path.to_string_lossy().into_owned();
+                self.git.run("Remove Worktree", move |root| {
+                    oxide_git::cli::git(root, &["worktree", "remove", &p])
+                });
+            }
+            W::Open(path) => {
+                if let Err(e) = oxide_ui::open_instance(&path) {
+                    self.notice = Some(format!("Can't open {}: {e}", path.display()));
+                }
+            }
         }
     }
 
@@ -11786,6 +11855,15 @@ impl Workbench {
             return self.hide_active_tool_window(tree);
         } else if *action == SELECT_OPENED_FILE {
             return self.select_opened_file(tree);
+        } else if *action == GIT_SHOW_CONSOLE || *action == GIT_SHOW_WORKTREES {
+            let page = if *action == GIT_SHOW_CONSOLE {
+                log::Page::Console
+            } else {
+                log::Page::Worktrees
+            };
+            self.git_log.show_page(page);
+            self.show_tool_window(tree, &Action::new("toolwindow.git"), false);
+            return true;
         } else if *action == PROJECT_NEW {
             return self.show_project_new(tree);
         } else if *action == HIDE_ALL_TOOL_WINDOWS {
@@ -12048,6 +12126,8 @@ impl WindowDelegate for Workbench {
             || (*action == actions::FILE_STRUCTURE && self.editors.active().is_some())
             || (*action == SELECT_OPENED_FILE && self.editors.active().is_some())
             || *action == PROJECT_NEW
+            || ((*action == GIT_SHOW_CONSOLE || *action == GIT_SHOW_WORKTREES)
+                && self.git.repo.is_some())
             || *action == HIDE_ACTIVE_TOOL_WINDOW
             || ((*action == LOCAL_HISTORY || *action == LOCAL_HISTORY_REVERT)
                 && self.editors.active().is_some())

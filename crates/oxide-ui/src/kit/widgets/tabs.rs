@@ -74,6 +74,9 @@ pub struct TabItem {
     pub color: Option<crate::theme::Paint>,
     /// Shown when the mouse rests on it (a file's full path, D-230).
     pub tooltip: Option<String>,
+    /// Can't be closed in a bar whose tabs can (the Git window's Log,
+    /// D-428): no close button, nor room for one.
+    pub fixed: bool,
 }
 
 /// Called with the tab index.
@@ -694,6 +697,9 @@ impl TabBar {
     }
 
     fn in_close(&self, i: usize, pos: (f32, f32)) -> bool {
+        if !self.closes(i) {
+            return false;
+        }
         let r = self.close_rect(i);
         pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h
     }
@@ -701,7 +707,12 @@ impl TabBar {
     /// Tabs that can't close (no `on_close`: views, not documents) have
     /// no close button and no room for one.
     fn shows_close(&self, i: usize) -> bool {
-        self.on_close.is_some() && (self.selected == Some(i) || self.hover == Some(i))
+        self.closes(i) && (self.selected == Some(i) || self.hover == Some(i))
+    }
+
+    /// Tab `i` has a close button: the bar's tabs close, and it isn't fixed.
+    fn closes(&self, i: usize) -> bool {
+        self.on_close.is_some() && !self.tabs.get(i).is_some_and(|t| t.fixed)
     }
 
     /// Shape titles and lay tabs out (draw time, when a text system exists).
@@ -734,7 +745,7 @@ impl TabBar {
             };
             let icon = if tab.icon.is_some() { ICON + GAP } else { 0.0 };
             let spinner = if tab.working { SPINNER + 4.0 } else { 0.0 };
-            let close = if self.on_close.is_some() {
+            let close = if self.on_close.is_some() && !tab.fixed {
                 GAP + CLOSE + PAD_RIGHT
             } else {
                 pad

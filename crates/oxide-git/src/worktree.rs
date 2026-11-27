@@ -43,6 +43,56 @@ pub struct Changes {
     pub commits: Vec<CommitChange>,
 }
 
+/// A worktree of the repository (D-428), as `git worktree list` tells it:
+/// where, its branch (`None`: detached), its commit, and whether it's the
+/// main one, locked or prunable (its folder gone).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Listed {
+    pub path: PathBuf,
+    pub branch: Option<String>,
+    pub head: String,
+    pub main: bool,
+    pub locked: bool,
+    pub prunable: bool,
+    pub bare: bool,
+}
+
+/// Every worktree of the repository at `repo`, the main one first.
+pub fn list(repo: &Path) -> Result<Vec<Listed>, String> {
+    git(repo, &["worktree", "list", "--porcelain"]).map(|out| parse_list(&out))
+}
+
+/// `git worktree list --porcelain`'s stanzas.
+pub fn parse_list(out: &str) -> Vec<Listed> {
+    let mut all: Vec<Listed> = Vec::new();
+    for stanza in out.split("\n\n") {
+        let mut w = Listed::default();
+        let mut any = false;
+        for line in stanza.lines() {
+            let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+            match key {
+                "worktree" => {
+                    w.path = PathBuf::from(value);
+                    any = true;
+                }
+                "HEAD" => w.head = value.to_string(),
+                "branch" => {
+                    w.branch = Some(value.trim_start_matches("refs/heads/").to_string());
+                }
+                "locked" => w.locked = true,
+                "prunable" => w.prunable = true,
+                "bare" => w.bare = true,
+                _ => {}
+            }
+        }
+        if any {
+            w.main = all.is_empty();
+            all.push(w);
+        }
+    }
+    all
+}
+
 /// The repository's top folder for a folder in it.
 pub fn toplevel(dir: &Path) -> Result<PathBuf, String> {
     git(dir, &["rev-parse", "--show-toplevel"]).map(PathBuf::from)
@@ -198,6 +248,25 @@ pub fn rollback_all(w: &Worktree) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+
+    /// The main worktree first; branches without `refs/heads/`; detached,
+    /// locked and prunable ones told.
+    #[test]
+    fn worktree_lists_are_read() {
+        let out = "worktree /repo\nHEAD 1111\nbranch refs/heads/main\n\n\
+                   worktree /w/a\nHEAD 2222\nbranch refs/heads/feat/x\nlocked reason\n\n\
+                   worktree /w/b\nHEAD 3333\ndetached\nprunable gitdir file points to non-existent location\n";
+        let l = parse_list(out);
+        assert_eq!(l.len(), 3);
+        assert!(l[0].main && !l[1].main);
+        assert_eq!(l[0].branch.as_deref(), Some("main"));
+        assert_eq!(l[1].branch.as_deref(), Some("feat/x"));
+        assert!(l[1].locked);
+        assert_eq!(l[2].branch, None);
+        assert!(l[2].prunable);
+        assert_eq!(l[2].head, "3333");
+    }
+
     use super::*;
 
     /// A repository with one commit, a worktree from it; changes in the

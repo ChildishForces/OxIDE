@@ -924,6 +924,7 @@ impl EditorArea {
                     working: d.working,
                     color: self.colors.borrow().get(&d.path).copied(),
                     tooltip: Some(shown_path(&d.path)),
+                    fixed: false,
                 }
             })
             .collect()

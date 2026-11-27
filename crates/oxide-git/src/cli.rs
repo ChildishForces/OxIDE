@@ -25,6 +25,7 @@ pub fn git(root: &Path, args: &[&str]) -> Result<String, String> {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    crate::console::record(root, args, &text, out.status.success());
     if out.status.success() {
         Ok(text.trim().to_string())
     } else {
@@ -35,6 +36,20 @@ pub fn git(root: &Path, args: &[&str]) -> Result<String, String> {
 /// `git args…`' standard output exactly as written (a file's text, its
 /// last newline kept), or its error output.
 pub(crate) fn git_raw(root: &Path, args: &[&str]) -> Result<String, String> {
+    let r = git_unlogged(root, args);
+    // A file's text isn't worth showing: just whether it worked.
+    crate::console::record(
+        root,
+        args,
+        r.as_ref().err().map_or("", String::as_str),
+        r.is_ok(),
+    );
+    r
+}
+
+/// As `git_raw`, left out of the Git console (D-428): the branch list
+/// read after every status, which would bury what was asked for.
+pub(crate) fn git_unlogged(root: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new(git_path())
         .args(["-c", "color.ui=false", "--no-pager"])
         .args(args)
@@ -234,6 +249,22 @@ pub struct LogQuery {
     pub since: Option<String>,
     /// Commits touching any of these (relative to the repository).
     pub paths: Vec<String>,
+    /// `text` is a regular expression (git's extended ones), and matches
+    /// case as typed (else any case) (D-428).
+    pub regex: bool,
+    pub match_case: bool,
+}
+
+/// `s` as a regular expression matching it exactly (git's `-E`).
+fn regex_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if "\\.^$|?*+()[]{}".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 const FIELD: char = '\u{1f}';
@@ -313,18 +344,29 @@ pub fn log_query(root: &Path, q: &LogQuery, limit: usize) -> Result<Vec<crate::C
         Some(b) => args.push(b.clone()),
         None => args.push("--all".into()),
     }
-    // Patterns as fixed strings (`-F`: names and text with brackets);
-    // an author is "Name <email>".
-    args.push("-F".into());
-    if let Some(u) = &q.user {
-        args.push(format!("--author={u} <"));
+    // Patterns as fixed strings (`-F`: names and text with brackets),
+    // or the text as a regular expression (`-E`, the author escaped); an
+    // author is "Name <email>".
+    if q.regex {
+        args.push("-E".into());
+        if let Some(u) = &q.user {
+            args.push(format!("--author={} <", regex_escape(u)));
+        }
+    } else {
+        args.push("-F".into());
+        if let Some(u) = &q.user {
+            args.push(format!("--author={u} <"));
+        }
     }
     if let Some(s) = &q.since {
         args.push(format!("--since={s}"));
     }
     let text = q.text.trim();
     if !text.is_empty() {
-        args.extend(["-i".into(), format!("--grep={text}")]);
+        if !q.match_case {
+            args.push("-i".into());
+        }
+        args.push(format!("--grep={text}"));
     }
     args.push("--".into());
     args.extend(q.paths.iter().cloned());
@@ -419,6 +461,33 @@ mod tests {
             .len()
                 == 3
         );
+        // A regular expression (D-428); case as typed; an author with
+        // brackets still found with one.
+        assert_eq!(
+            find(LogQuery {
+                text: "^(Start|Fix) ".into(),
+                regex: true,
+                ..Default::default()
+            }),
+            ["Fix the lexer", "Start the parser"]
+        );
+        assert_eq!(
+            find(LogQuery {
+                text: "Parser".into(),
+                match_case: true,
+                ..Default::default()
+            }),
+            ["Finish the Parser"]
+        );
+        assert_eq!(
+            find(LogQuery {
+                text: "l.xer".into(),
+                regex: true,
+                user: Some("Bob (dev)".into()),
+                ..Default::default()
+            }),
+            ["Fix the lexer"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -503,6 +572,13 @@ pub fn clone(
     };
     let _ = reader.join();
     last.extend(rx.try_iter());
+    let dest_s = dest.to_string_lossy();
+    crate::console::record(
+        parent,
+        &["clone", "--progress", "--", url, &dest_s],
+        &last.join("\n"),
+        status.success(),
+    );
     if status.success() {
         Ok(())
     } else {

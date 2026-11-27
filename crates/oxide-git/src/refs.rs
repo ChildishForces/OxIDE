@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use crate::cli::git_raw;
+use crate::cli::git_unlogged;
 
 /// A branch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -87,7 +87,8 @@ pub fn read(root: &Path) -> Result<(Vec<BranchRef>, Vec<String>), String> {
     let format = format!(
         "--format=%(refname){SEP}%(upstream:short){SEP}%(upstream:track,nobracket){SEP}%(objectname){SEP}%(committerdate:unix)"
     );
-    let out = git_raw(
+    // Read after every status: kept out of the Git console (D-428).
+    let out = git_unlogged(
         root,
         &[
             "for-each-ref",

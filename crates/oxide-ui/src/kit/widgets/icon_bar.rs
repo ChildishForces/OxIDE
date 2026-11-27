@@ -113,6 +113,15 @@ impl IconBar {
         self
     }
 
+    /// Button `i`'s icon and name (a toggle's two states, D-428); returns
+    /// its rect (repaint it).
+    pub fn set_icon(&mut self, i: usize, icon: Icon, name: &str) -> Option<Rect> {
+        let b = self.buttons.get_mut(i)?;
+        b.0 = icon;
+        b.1 = name.to_string();
+        Some(self.rect(self.bounds, i))
+    }
+
     /// Enable or disable button `i`; returns its rect if that changed
     /// (repaint it).
     pub fn set_enabled(&mut self, i: usize, enabled: bool) -> Option<Rect> {

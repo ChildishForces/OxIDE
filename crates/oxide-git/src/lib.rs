@@ -13,6 +13,7 @@
 
 pub mod branch_ops;
 pub mod cli;
+pub mod console;
 pub mod diff;
 pub mod forge;
 pub mod graph;
