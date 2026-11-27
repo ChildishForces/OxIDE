@@ -1600,7 +1600,6 @@ impl SettingsDialog {
         let search = tree.add_child(
             field_box,
             SearchField::new("")
-                .leading(oxide_ui::icons::general_search().clone(), |_, _| {})
                 // ↑↓ move the tree's selection, the focus staying here.
                 .pass_through(|a, _| *a == actions::MOVE_UP || *a == actions::MOVE_DOWN),
         );

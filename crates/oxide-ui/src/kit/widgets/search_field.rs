@@ -1,8 +1,9 @@
 //! A search field (IntelliJ's find popups' and find bar's, D-191): the
-//! query in a bordered box with, inside it, a leading icon (search history,
-//! clickable), a clear button while there's text, and icon toggles on the
-//! right (Match Case, Words, Regex; Preserve Case for a replacement). A
-//! toggle that's on sits on a blue square.
+//! query in a bordered box with, inside it, a magnifying glass at the start
+//! (D-417; or a leading button in its place, search history), a clear
+//! button while there's text, and icon toggles on the right (Match Case,
+//! Words, Regex; Preserve Case for a replacement). A toggle that's on sits
+//! on a blue square.
 
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,10 @@ const BLINK: Duration = Duration::from_millis(500);
 pub const HEIGHT: f32 = 30.0;
 /// A button inside the field: its square and its icon.
 const BTN: f32 = 22.0;
+/// The magnifying glass's inset from the field's start, and the room from
+/// it to the text (D-417).
+const GLASS_X: f32 = 8.0;
+const GLASS_GAP: f32 = 6.0;
 const ICON: f32 = 16.0;
 const GAP: f32 = 2.0;
 /// A toggle that's on (IntelliJ's selected inline button).
@@ -115,7 +120,9 @@ impl SearchField {
         self
     }
 
-    /// The icon at the start (e.g. search history), pressed with `f`.
+    /// A button at the start instead of the magnifying glass (e.g. search
+    /// history), pressed with `f`. Without one the field shows a plain
+    /// magnifying glass there, which takes no clicks (D-417).
     pub fn leading(mut self, icon: Icon, f: impl FnMut(&mut EventCx, Rect) + 'static) -> Self {
         self.leading = Some(icon);
         self.on_leading = Some(Box::new(f));
@@ -185,10 +192,11 @@ impl SearchField {
     /// Where the text goes: between the leading icon and the buttons.
     fn text_rect(&self, b: Rect) -> Rect {
         let parts = self.parts(b);
+        // After the leading button, or else the magnifying glass.
         let left = parts
             .iter()
             .find(|(p, _)| *p == Part::Leading)
-            .map_or(b.x + 8.0, |(_, r)| r.x + r.w + 4.0);
+            .map_or(b.x + GLASS_X + ICON + GLASS_GAP, |(_, r)| r.x + r.w + 4.0);
         let right = parts
             .iter()
             .filter(|(p, _)| *p != Part::Leading)
@@ -270,6 +278,13 @@ impl Widget for SearchField {
             self.focus.draw(cx, b, 4.0, theme::CONTROL_BORDER.get());
         }
         let snap = |v: f32| (v * s).round() / s;
+        // The magnifying glass, where there's no leading button: a sign of
+        // what the field is for, not a control (D-417).
+        if self.leading.is_none() {
+            let at = (snap(b.x + GLASS_X), snap(b.y + (b.h - ICON) / 2.0));
+            cx.text
+                .paint_icon(cx.scene, crate::icons::general_search(), at, ICON, 1.0);
+        }
         for (part, r) in self.parts(b) {
             let on = matches!(part, Part::Toggle(i) if self.toggle_on(i));
             let hovered = self.hover == Some(part);
@@ -533,5 +548,26 @@ mod tests {
         );
         assert!(t.x >= 4.0 + BTN + 6.0, "and starts after the leading icon");
         assert!(f.toggle_on(1) && !f.toggle_on(0));
+    }
+
+    /// Without a leading button the field shows a magnifying glass, and
+    /// the text starts after it; the glass isn't a part (no hover, no
+    /// tooltip, no click), unlike a leading button (D-417).
+    #[test]
+    fn a_plain_field_has_a_magnifying_glass_that_takes_no_clicks() {
+        let b = Rect::new(0.0, 0.0, 300.0, HEIGHT);
+        let mut f = SearchField::new("Filter");
+        f.bounds = b;
+        assert!(f.parts(b).is_empty(), "nothing to click while empty");
+        let t = f.text_rect(b);
+        assert_eq!(t.x, GLASS_X + ICON + GLASS_GAP, "the text after the glass");
+        let glass = (GLASS_X + ICON / 2.0, HEIGHT / 2.0);
+        assert_eq!(f.part_at(glass), None);
+        assert_eq!(f.tooltip(glass), None, "no tooltip on the glass");
+
+        let mut h = SearchField::new("Find")
+            .leading(crate::icons::inline_search_history().clone(), |_, _| {});
+        h.bounds = b;
+        assert_eq!(h.part_at(glass), Some(Part::Leading), "a leading button is one");
     }
 }

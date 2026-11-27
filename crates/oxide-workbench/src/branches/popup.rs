@@ -699,7 +699,6 @@ impl BranchesPopup {
             field_box,
             SearchField::new("Search branches and actions")
                 .bare()
-                .leading(oxide_ui::icons::general_search().clone(), |_, _| {})
                 .on_change(move |_, text| {
                     let mut s = s.borrow_mut();
                     s.query = text.to_string();

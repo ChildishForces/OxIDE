@@ -257,12 +257,10 @@ fn content(tree: &mut WidgetTree, view: Rc<View>, wb: crate::WorkbenchHandle) ->
     let v = view.clone();
     tree.add_child(
         field,
-        SearchField::new("Filter problems")
-            .leading(oxide_ui::icons::general_search().clone(), |_, _| {})
-            .on_change(move |_, text| {
-                *v.query.borrow_mut() = text.trim().to_string();
-                v.dirty.set(true);
-            }),
+        SearchField::new("Filter problems").on_change(move |_, text| {
+            *v.query.borrow_mut() = text.trim().to_string();
+            v.dirty.set(true);
+        }),
     );
     // Which severities, and grouping by them (D-310).
     let v = view.clone();

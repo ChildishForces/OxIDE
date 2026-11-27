@@ -74,12 +74,10 @@ pub(crate) fn content(tree: &mut WidgetTree, view: Rc<View>) -> WidgetId {
     let v = view.clone();
     tree.add_child(
         row,
-        SearchField::new("Filter packages and targets")
-            .leading(oxide_ui::icons::general_search().clone(), |_, _| {})
-            .on_change(move |_, text| {
-                *v.query.borrow_mut() = text.trim().to_string();
-                v.dirty.set(true);
-            }),
+        SearchField::new("Filter packages and targets").on_change(move |_, text| {
+            *v.query.borrow_mut() = text.trim().to_string();
+            v.dirty.set(true);
+        }),
     );
     let note = tree.add_child(
         host,

@@ -272,7 +272,7 @@ pub fn stories() -> Vec<Story> {
             group: "Inputs",
             name: "Search field",
             icon: icons::general_search,
-            lead: "A search box with option toggles (match case, words, regex). Framed in a panel; bare at the top of a popup.",
+            lead: "A search box: a magnifying glass, the query, a clear button, and option toggles (match case, words, regex). Framed in a panel; bare at the top of a popup. A leading button (search history) can take the glass's place.",
             api: "kit::widgets::SearchField",
             refs: &[],
             knobs: &[

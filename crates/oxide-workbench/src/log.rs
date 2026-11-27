@@ -877,12 +877,10 @@ impl Log {
                 let (f, d) = (filter.clone(), dirty.clone());
                 tree.add_child(
                     field,
-                    SearchField::new("Text or hash")
-                        .leading(oxide_ui::icons::general_search().clone(), |_, _| {})
-                        .on_change(move |_, text| {
-                            f.borrow_mut().text = text.trim().to_string();
-                            d.set(true);
-                        }),
+                    SearchField::new("Text or hash").on_change(move |_, text| {
+                        f.borrow_mut().text = text.trim().to_string();
+                        d.set(true);
+                    }),
                 );
                 let (f, d, c) = (filter.clone(), dirty.clone(), choices.clone());
                 let branch = tree.add_child(

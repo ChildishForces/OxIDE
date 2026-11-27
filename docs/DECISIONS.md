@@ -5353,6 +5353,15 @@ The third of D-410's milestones.
   - `cargo fmt`, clippy, the workspace tests.
 - **Next:** milestone 4, the Go profile.
 
+### D-417 · Search fields show a magnifying glass
+
+- **What (Chris):** "Might be worth adding a preceding magnifying glass to the search field."
+- **Decided:** a `SearchField` without a leading button draws `icons::general_search` 8 px from its start, the text 6 px after it. It's a sign of what the field is, not a control: no hover, no tooltip, no click (a press there goes to the text). `leading(icon, f)` still puts a button in its place (Find in Files' search history). No way to turn the glass off: nothing needed one.
+- **Six fields were faking it:** the Problems and Git log filters, Settings' search, the branches popup, and the Rust and Swift profiles' tool windows passed the magnifier as a leading *button* with a do-nothing callback, so it lit up on hover and said "Recent Searches". They now just get the glass; their text starts 6 px further left than before.
+- **Kitchen sink:** the Search field page's lead says so; every search field in it (the sidebar's filter too) has the glass.
+- **Verified:** a test (a plain field: no parts, the text after the glass, no part and no tooltip under it; a leading button is a part there); snapshots of the kitchen sink's search field and sidebar filter in Dark and Light; clippy and the workspace's tests (except `oxide-profile-rust`'s doctest, which another session's uncommitted move of `run_cancellable` breaks).
+- **Not verified:** the six workbench fields on screen.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
