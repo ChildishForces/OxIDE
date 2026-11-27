@@ -5251,6 +5251,31 @@ Before group 4, Chris asked for the language servers groups 2 and 3 left out. He
 - **Decided:** the highlight follows the mouse, rather than a separate hover fill beside the keyboard's selection. One highlight for mouse and keys is how macOS menus and IntelliJ's combo boxes behave: move the mouse to a row and it's the one Enter would pick. `PopupList::hover_selects()` turns it on, and `PopUpButton` uses it. It's off by default, because completion and the search popups keep their selection with the keyboard while the mouse rests over them (IntelliJ's lookup doesn't follow the mouse either). Only the two rows involved repaint.
 - **Verified:** a test (opening a pop-up button: the chosen option to start, the hovered row selected and repainted, a click chooses it; it fails without the change); a snapshot of the kitchen sink's pop-up open with the mouse on its last option; clippy and tests.
 
+### D-410 · Go, milestone 1: the language (user)
+
+Chris asked for Go next, the first of group 4, with all of it: the language, running, testing and debugging, and a profile. He approved installing gopls (0.24.0) and Delve (1.27.2) on this Mac to verify them. In four milestones; this is the first, `oxide-lang-go`.
+
+- **Grammars:**
+  - tree-sitter-go (MIT) for `.go`;
+  - go.mod, go.sum (and `go.work.sum`) and go.work by their names. Their parsers are vendored (D-400): tree-sitter-go-mod (`2e88687`), tree-sitter-go-sum (`27816eb`) and tree-sitter-go-work (`949a8a4`, ABI 13, which our tree-sitter still loads). Their crates depend on tree-sitter 0.20, or there is none.
+- **Highlighting** in GoLand's colours, curated for the first-match rule. Upstream's query starts with a generic `(identifier) @variable`, which would beat everything after it.
+  - Declarations: functions, methods, types, type parameters, constants, struct fields.
+  - Calls: built-ins (`len`, `make`, `min`…), methods.
+  - Package names as modules; `true`, `false`, `nil` and `iota` as keywords.
+  - go.mod and go.work: directives as keywords, module paths as modules, versions as numbers.
+- **Structure:** functions, methods and types fold and are symbols (`Greeter`, `Greet()`, `main()`); imports, const and var blocks, and `require`/`replace` blocks fold.
+- **gopls:**
+  - **Found:** on PATH, in `$GOBIN`, `$GOPATH/bin` or `~/go/bin`, where `go install` puts it and which an app started from the Finder doesn't have on its PATH. Without it, a notification gives `go install golang.org/x/tools/gopls@latest` (D-408).
+  - **Root:** the nearest `go.work`, else `go.mod`.
+  - **Languages:** go.mod and go.work are sent as `go.mod` and `go.work`.
+  - **Settings:** semantic tokens, placeholders, and inlay hints for parameter names, assigned types and composite literal fields.
+- **Icon:** OxIDE's own: Go's blue with the speed lines of its logo (IntelliJ Community has no Go icon; GoLand's is GoLand's).
+- **Verified:**
+  - tests: the grammars and queries load; the vendored parsers read real go.mod, go.sum and go.work files; the Go query's captures (package, type, type parameter, constant, method, built-in, field); the symbols;
+  - a snapshot of a temp module with gopls running: `unused declared and not used` underlined and counted in the status bar; inlay hints for types and a parameter name; semantic colours;
+  - `cargo fmt --all`, clippy, the workspace tests.
+- **Next:** milestone 2, running and tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

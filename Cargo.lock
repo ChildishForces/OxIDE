@@ -4704,6 +4704,7 @@ dependencies = [
  "oxide-lang-csv",
  "oxide-lang-diff",
  "oxide-lang-docker",
+ "oxide-lang-go",
  "oxide-lang-graphql",
  "oxide-lang-html",
  "oxide-lang-json",
@@ -4847,6 +4848,19 @@ dependencies = [
  "oxide-workbench",
  "serde_json",
  "tree-sitter-containerfile",
+]
+
+[[package]]
+name = "oxide-lang-go"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "oxide-render",
+ "oxide-syntax",
+ "oxide-workbench",
+ "serde_json",
+ "tree-sitter-go",
+ "tree-sitter-language",
 ]
 
 [[package]]
@@ -7811,6 +7825,16 @@ name = "tree-sitter-glsl"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df0ee57cbf4c2b35d3a7f17a01bf33c0ef2e85987cb85e516ac8c6904c4e62ac"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-go"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c8560a4d2f835cc0d4d2c2e03cbd0dde2f6114b43bc491164238d333e28b16ea"
 dependencies = [
  "cc",
  "tree-sitter-language",

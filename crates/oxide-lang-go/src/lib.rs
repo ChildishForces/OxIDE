@@ -1,0 +1,294 @@
+//! Go (D-410): the language, as GoLand shows it.
+//!
+//! - **Grammars:** tree-sitter-go for `.go`; go.mod, go.sum and go.work
+//!   (their parsers vendored, `grammar/`, built by `build.rs`, D-400) by
+//!   their file names.
+//! - **Highlighting:** curated queries in GoLand's colours (`queries/`):
+//!   declarations, calls and built-ins, types, type parameters, package
+//!   names, constants and fields; module paths and versions in go.mod.
+//! - **Structure:** functions, methods and types fold and are symbols;
+//!   `//` and `/* */` comments; imports fold.
+//! - **Language server:** gopls, from PATH, `$GOBIN`, `$GOPATH/bin` or
+//!   `~/go/bin` (where `go install` puts it; an app started from the
+//!   Finder has a short PATH); without it, a notification says how to
+//!   install it. Rooted at the nearest `go.work`, else `go.mod`.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use oxide_workbench::language::{
+    CommentContribution, FileIcon, FileTypeContribution, GrammarContribution, Language,
+    LanguageContributions, LanguageServer, repository_root, standard_semantic_capture,
+};
+
+const GO: &str = include_str!("../queries/go.scm");
+const GOMOD: &str = include_str!("../queries/gomod.scm");
+const GOSUM: &str = include_str!("../queries/gosum.scm");
+const GOWORK: &str = include_str!("../queries/gowork.scm");
+
+unsafe extern "C" {
+    fn tree_sitter_gomod() -> *const ();
+    fn tree_sitter_gosum() -> *const ();
+    fn tree_sitter_gowork() -> *const ();
+}
+
+// SAFETY: the generated parsers' entry points, returning their static
+// `TSLanguage`s, as every grammar crate wraps them.
+const GOMOD_LANGUAGE: tree_sitter_language::LanguageFn =
+    unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_gomod) };
+const GOSUM_LANGUAGE: tree_sitter_language::LanguageFn =
+    unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_gosum) };
+const GOWORK_LANGUAGE: tree_sitter_language::LanguageFn =
+    unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_gowork) };
+
+/// The extensions Go's files are treated as: `.go`, and go.mod's, go.sum's
+/// and go.work's by their names (D-396).
+const ALL: &[&str] = &["go", "gomod", "gosum", "gowork"];
+
+/// A Go file's module root: the nearest `go.work`, else `go.mod`, else the
+/// repository's.
+pub fn module_root(file: &Path) -> Option<PathBuf> {
+    let up = |name: &str| {
+        file.ancestors()
+            .skip(1)
+            .find(|d| d.join(name).is_file())
+            .map(Path::to_path_buf)
+    };
+    up("go.work")
+        .or_else(|| up("go.mod"))
+        .or_else(|| repository_root(file))
+}
+
+/// Where `go install` put a program, when it isn't on PATH: `$GOBIN`, then
+/// `$GOPATH`'s `bin` folders (searched here; `~/go/bin` is the server's
+/// home folder).
+fn go_bin(command: &str, _root: &Path) -> Option<String> {
+    if oxide_workbench::agents::find_program(command).is_some() {
+        return None;
+    }
+    let mut dirs: Vec<PathBuf> = std::env::var_os("GOBIN")
+        .map(PathBuf::from)
+        .into_iter()
+        .collect();
+    if let Some(gopath) = std::env::var_os("GOPATH") {
+        dirs.extend(std::env::split_paths(&gopath).map(|p| p.join("bin")));
+    }
+    dirs.into_iter()
+        .map(|d| d.join(command))
+        .find(|p| p.is_file())
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+pub struct Go;
+
+impl Language for Go {
+    fn id(&self) -> &'static str {
+        "go"
+    }
+
+    fn name(&self) -> &'static str {
+        "Go"
+    }
+
+    fn contributions(&self) -> LanguageContributions {
+        let ft = |extension, names: Vec<&'static str>| FileTypeContribution {
+            extension,
+            names,
+            interpreters: Vec::new(),
+        };
+        LanguageContributions {
+            grammars: vec![
+                GrammarContribution {
+                    names: vec!["go", "golang"],
+                    extensions: vec!["go"],
+                    make: Arc::new(go),
+                },
+                GrammarContribution {
+                    names: vec!["gomod", "go.mod"],
+                    extensions: vec!["gomod"],
+                    make: Arc::new(gomod),
+                },
+                GrammarContribution {
+                    names: vec!["gosum", "go.sum"],
+                    extensions: vec!["gosum"],
+                    make: Arc::new(gosum),
+                },
+                GrammarContribution {
+                    names: vec!["gowork", "go.work"],
+                    extensions: vec!["gowork"],
+                    make: Arc::new(gowork),
+                },
+            ],
+            file_types: vec![
+                ft("gomod", vec!["go.mod"]),
+                ft("gosum", vec!["go.sum", "go.work.sum"]),
+                ft("gowork", vec!["go.work"]),
+            ],
+            language_servers: vec![LanguageServer {
+                language_id: "go",
+                extensions: vec!["go", "gomod", "gowork"],
+                // go.mod and go.work are their own languages to gopls.
+                document_languages: vec![("gomod", "go.mod"), ("gowork", "go.work")],
+                command: "gopls".into(),
+                args: Vec::new(),
+                npx_package: None,
+                home_dirs: vec!["go/bin"],
+                program_for: Some(go_bin),
+                launch_for: None,
+                init_for: None,
+                install_hint: Some("go install golang.org/x/tools/gopls@latest"),
+                init_options: None,
+                settings: serde_json::json!({ "gopls": {
+                    "semanticTokens": true,
+                    "usePlaceholders": true,
+                    "hints": {
+                        "parameterNames": true,
+                        "assignVariableTypes": true,
+                        "compositeLiteralFields": true,
+                    },
+                } }),
+                reports_status: false,
+                root_for: module_root,
+                semantic_capture: standard_semantic_capture,
+                consent: None,
+            }],
+            comments: vec![CommentContribution {
+                extensions: ALL.to_vec(),
+                line: Some("//"),
+                block: Some(("/*", "*/")),
+            }],
+            file_icons: vec![FileIcon {
+                names: vec![],
+                extensions: ALL.to_vec(),
+                icon: oxide_render::Icon::from_svg(include_bytes!("../icons/go.svg"))
+                    .expect("bundled icon is valid SVG"),
+            }],
+            ..Default::default()
+        }
+    }
+}
+
+fn go() -> Result<oxide_syntax::Grammar, String> {
+    Ok(
+        oxide_syntax::Grammar::new("Go", tree_sitter_go::LANGUAGE.into(), GO)?
+            .with_scopes(&[
+                "function_declaration",
+                "method_declaration",
+                "type_declaration",
+                "func_literal",
+            ])
+            .with_folds(
+                &["import_declaration", "const_declaration", "var_declaration"],
+                &["comment"],
+            )
+            .with_symbols(&[
+                ("function_declaration", "()"),
+                ("method_declaration", "()"),
+                ("type_spec", ""),
+            ]),
+    )
+}
+
+fn gomod() -> Result<oxide_syntax::Grammar, String> {
+    Ok(
+        oxide_syntax::Grammar::new("go.mod", GOMOD_LANGUAGE.into(), GOMOD)?
+            .with_folds(&["require_directive", "replace_directive"], &["comment"]),
+    )
+}
+
+fn gosum() -> Result<oxide_syntax::Grammar, String> {
+    oxide_syntax::Grammar::new("go.sum", GOSUM_LANGUAGE.into(), GOSUM)
+}
+
+fn gowork() -> Result<oxide_syntax::Grammar, String> {
+    Ok(
+        oxide_syntax::Grammar::new("go.work", GOWORK_LANGUAGE.into(), GOWORK)?
+            .with_folds(&["use_directive"], &["comment"]),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use oxide_syntax::tree_sitter::Parser;
+    use oxide_syntax::{Languages, Rope, SyntaxDoc};
+
+    use super::*;
+
+    #[test]
+    fn grammars_and_queries_load() {
+        for g in Go.contributions().grammars {
+            (g.make)().expect("grammar and queries load");
+        }
+    }
+
+    fn parses(language: oxide_syntax::tree_sitter::Language, text: &str) {
+        let mut p = Parser::new();
+        p.set_language(&language).unwrap();
+        let t = p.parse(text, None).unwrap();
+        assert!(!t.root_node().has_error(), "{}", t.root_node().to_sexp());
+    }
+
+    /// The vendored parsers read real files (go.work's is ABI 13).
+    #[test]
+    fn module_files_parse() {
+        parses(
+            GOMOD_LANGUAGE.into(),
+            "module example.com/app\n\ngo 1.23\n\ntoolchain go1.23.5\n\nrequire (\n\tgolang.org/x/text v0.14.0\n\tgithub.com/google/uuid v1.6.0 // indirect\n)\n\nreplace example.com/lib => ../lib\n",
+        );
+        parses(
+            GOSUM_LANGUAGE.into(),
+            "github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=\ngithub.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=\n",
+        );
+        parses(
+            GOWORK_LANGUAGE.into(),
+            "go 1.23\n\nuse (\n\t./app\n\t./lib\n)\n",
+        );
+    }
+
+    fn captures(src: &str) -> Vec<(String, String)> {
+        let rope = Rope::from_str(src);
+        let doc = SyntaxDoc::new(Arc::new(go().unwrap()), &Languages::none(), &rope);
+        let rows = doc.highlight_lines(&rope, 0..rope.len_lines());
+        let names = doc.grammar().capture_names();
+        rows.iter()
+            .enumerate()
+            .flat_map(|(r, spans)| {
+                let line = rope.line(r).to_string();
+                spans
+                    .iter()
+                    .map(|s| {
+                        (
+                            line[s.bytes.clone()].to_string(),
+                            names[s.capture as usize].to_string(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// What the curated query colours, and the symbols.
+    #[test]
+    fn highlights_and_symbols() {
+        let src = "package main\n\nimport \"fmt\"\n\nconst Max = 10\n\ntype Greeter[T any] struct {\n\tName string\n}\n\nfunc (g Greeter[T]) Greet() string {\n\treturn fmt.Sprintf(\"hi %s\", g.Name)\n}\n\nfunc main() {\n\tn := len([]int{1})\n\tGreeter[int]{Name: \"x\"}.Greet()\n\t_ = n\n}\n";
+        let all = captures(src);
+        let cap = |t: &str| all.iter().find(|(x, _)| x == t).map(|(_, c)| c.as_str());
+        assert_eq!(cap("main"), Some("module"), "the package: {all:?}");
+        assert_eq!(cap("Greeter"), Some("type"), "{all:?}");
+        assert_eq!(cap("T"), Some("type.parameter"), "{all:?}");
+        assert_eq!(cap("Max"), Some("constant"), "{all:?}");
+        assert_eq!(cap("Greet"), Some("function.method"), "{all:?}");
+        assert_eq!(cap("len"), Some("function.builtin"), "{all:?}");
+        assert_eq!(cap("Name"), Some("property"), "{all:?}");
+        let rope = Rope::from_str(src);
+        let doc = SyntaxDoc::new(Arc::new(go().unwrap()), &Languages::none(), &rope);
+        let top: Vec<String> = doc
+            .symbol_children(&rope, None)
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(top, ["Greeter", "Greet()", "main()"]);
+    }
+}
