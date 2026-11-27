@@ -495,7 +495,8 @@ impl Widget for Stage {
         );
         // The dots: whole device pixels, kept clear of the corners.
         let s = cx.scale;
-        let dot = theme::LINE.get();
+        // Faint: texture, not a pattern to read.
+        let dot = theme::LINE.with_alpha(0.45);
         let size = (1.5 * s).round().max(1.0) / s;
         let mut y = b.y + DOT_STEP;
         while y < b.y + b.h - 8.0 {

@@ -9,9 +9,9 @@ use oxide_ui::icons;
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Size, Style};
 use oxide_ui::kit::widgets::{
     Button, ContextMenu, DocPopup, FadeIn, Hairline, IconBar, Label, Link, ListView, MemoryTable,
-    MenuEntry, MenuRow, Panel, PopUpButton, PopupItem, PopupList, SearchField, SegmentedControl,
-    Shimmer, Spinner, SplitButton, SplitPart, TabBar, TabItem, TableView, TextField, Toggle,
-    Tooltip, scroll_view, split_view,
+    MenuEntry, MenuRow, Panel, PopUpButton, PopupItem, PopupList, RadioGroup, SearchField,
+    SegmentedControl, Shimmer, Spinner, SplitButton, SplitPart, TabBar, TabItem, TableView,
+    TextField, Toggle, Tooltip, scroll_view, split_view,
 };
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
@@ -163,6 +163,31 @@ pub fn stories() -> Vec<Story> {
             donts: &[
                 "Use a negative title (\"Don't show…\"): on should mean more.",
                 "Start an action from a toggle: use a button.",
+            ],
+        },
+        Story {
+            group: "Inputs",
+            name: "Radio group",
+            icon: icons::actions_checked,
+            lead: "One of a few options whose titles are too long for a segmented control, each with a round mark. The group is one Tab stop; the arrows move the choice.",
+            api: "kit::widgets::RadioGroup",
+            refs: &["D-276", "D-402"],
+            knobs: &[
+                Knob::Choice("Layout", &["Stacked", "Side by side"], 0),
+                Knob::Choice("Options", &["Two", "Three", "Four"], 1),
+            ],
+            play: Some(play_radio),
+            code: code_radio,
+            gallery: Some(radios),
+            dos: &[
+                "Use it for two to five options that need a few words each, all worth seeing at once.",
+                "Stack the options; put them side by side only when they're short.",
+                "Choose a sensible default: a radio group always has one option chosen.",
+            ],
+            donts: &[
+                "Use it for on or off: that's a toggle.",
+                "Use it for many options: use a pop-up button.",
+                "Start an action when an option is chosen; options are a state.",
             ],
         },
         Story {
@@ -441,7 +466,11 @@ pub fn stories() -> Vec<Story> {
             refs: &["D-259", "D-316", "D-384", "D-385"],
             knobs: &[
                 Knob::Choice("Mode", &["Document", "Chat"], 0),
-                Knob::Choice("Content", &["Prose", "Code", "Diagram", "All"], 0),
+                Knob::Radio(
+                    "Content",
+                    &["Prose", "Code in three languages", "Diagrams", "All of it"],
+                    0,
+                ),
             ],
             play: Some(play_markdown),
             code: code_markdown,
@@ -793,6 +822,71 @@ fn toggles(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
     ] {
         tree.add_child(col, Toggle::new(title, on));
     }
+}
+
+// ── Radio group ────────────────────────────────────────────────────────
+
+const RADIO_OPTIONS: [&str; 4] = [
+    "Whole file",
+    "Changed lines only",
+    "Selection",
+    "Nothing; ask each time",
+];
+
+fn play_radio(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let n = k.pick("Options") + 2;
+    let options: Vec<String> = RADIO_OPTIONS[..n].iter().map(|s| s.to_string()).collect();
+    let r = cx.requests.clone();
+    let mut g = RadioGroup::new(options, 0)
+        .labeled("Reformat")
+        .on_change(move |_, i| log(&r, format!("Radio: {}", RADIO_OPTIONS[i])));
+    if k.pick("Layout") == 1 {
+        g = g.horizontal();
+    }
+    tree.add_child(at, g);
+}
+
+fn code_radio(k: &Knobs) -> String {
+    let n = k.pick("Options") + 2;
+    let options = RADIO_OPTIONS[..n]
+        .iter()
+        .map(|s| format!("    {}.into(),", lit(s)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut s = format!(
+        "RadioGroup::new(\n    vec![\n    {}\n    ],\n    0,\n)\n.labeled(\"Reformat\")",
+        options.replace("\n", "\n    ")
+    );
+    if k.pick("Layout") == 1 {
+        s += "\n.horizontal()";
+    }
+    s + "\n.on_change(|cx, i| { /* option i */ })"
+}
+
+fn radios(tree: &mut WidgetTree, doc: WidgetId, _: &Ctx) {
+    let b = section(tree, doc, "Stacked, with a label above");
+    let f = tree.add_child(b, Panel::new(column(8.0)));
+    tree.add_child(
+        f,
+        Label::new("Reformat on save")
+            .size(12.0)
+            .color(theme::UI_TEXT_SECONDARY),
+    );
+    tree.add_child(
+        f,
+        RadioGroup::new(
+            RADIO_OPTIONS[..3].iter().map(|s| s.to_string()).collect(),
+            1,
+        )
+        .labeled("Reformat on save"),
+    );
+    let b = section(tree, doc, "Side by side (short titles)");
+    tree.add_child(
+        b,
+        RadioGroup::new(vec!["Spaces".into(), "Tabs".into()], 0)
+            .labeled("Indent with")
+            .horizontal(),
+    );
 }
 
 // ── Segmented control ──────────────────────────────────────────────────

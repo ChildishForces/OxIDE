@@ -34,8 +34,8 @@ use oxide_render::Icon;
 use oxide_ui::kit::taffy::{AlignItems, Dimension, FlexDirection, FlexWrap, Size, Style};
 use oxide_ui::kit::widgets::{
     CodeStyler, ContextMenu, DiagramRenderer, Dialog, DocPopup, Label, MenuEntry, MenuRow, Panel,
-    PopUpButton, SearchField, SegmentedControl, TabBar, TableSpot, TableView, TextField, Toggle,
-    scroll_view,
+    PopUpButton, RadioGroup, ScrollView, SearchField, SegmentedControl, TabBar, TableSpot,
+    TableView, TextField, Toggle, scroll_view,
 };
 use oxide_ui::kit::{KitWindow, WidgetId, WidgetTree, WindowDelegate};
 use oxide_ui::{Cx, HostOptions, theme};
@@ -109,6 +109,9 @@ pub enum Knob {
     Toggle(&'static str, bool),
     /// One of a few (a segmented control, or a pop-up past four).
     Choice(&'static str, &'static [&'static str], usize),
+    /// One of a few, stacked as radio buttons (titles too long for a
+    /// segmented control).
+    Radio(&'static str, &'static [&'static str], usize),
     /// Free text.
     Text(&'static str, &'static str),
 }
@@ -116,14 +119,17 @@ pub enum Knob {
 impl Knob {
     fn name(&self) -> &'static str {
         match self {
-            Knob::Toggle(n, _) | Knob::Choice(n, _, _) | Knob::Text(n, _) => n,
+            Knob::Toggle(n, _)
+            | Knob::Choice(n, _, _)
+            | Knob::Radio(n, _, _)
+            | Knob::Text(n, _) => n,
         }
     }
 
     fn default(&self) -> Value {
         match self {
             Knob::Toggle(_, on) => Value::On(*on),
-            Knob::Choice(_, _, i) => Value::Pick(*i),
+            Knob::Choice(_, _, i) | Knob::Radio(_, _, i) => Value::Pick(*i),
             Knob::Text(_, t) => Value::Text(t.to_string()),
         }
     }
@@ -175,7 +181,9 @@ impl Knobs {
     /// A choice's option.
     pub fn choice(&self, name: &str) -> &'static str {
         match self.at(name) {
-            (Knob::Choice(_, options, _), Value::Pick(i)) => options[*i],
+            (Knob::Choice(_, options, _) | Knob::Radio(_, options, _), Value::Pick(i)) => {
+                options[*i]
+            }
             _ => "",
         }
     }
@@ -262,6 +270,13 @@ struct Sink {
     menu_chosen: Rc<Cell<Option<usize>>>,
     /// A table's open menu: the table and the choice.
     table_menu: Option<(WidgetId, Rc<Cell<Option<usize>>>)>,
+    /// The dialog shown, and the cell its choice lands in.
+    dialog: Option<(WidgetId, Rc<Cell<Option<usize>>>)>,
+    /// The sidebar's list, and the hairline under the filter that shows
+    /// while it's scrolled (and whether it does).
+    nav_scroll: WidgetId,
+    nav_line: WidgetId,
+    nav_scrolled: bool,
 }
 
 impl Sink {
@@ -447,6 +462,15 @@ impl Sink {
                     );
                 }
             }
+            (Knob::Radio(name, options, _), Value::Pick(at)) => {
+                let names: Vec<String> = options.iter().map(|o| o.to_string()).collect();
+                tree.add_child(
+                    field,
+                    RadioGroup::new(names, at)
+                        .labeled(*name)
+                        .on_change(move |_, i| send(Value::Pick(i))),
+                );
+            }
             (Knob::Text(name, _), Value::Text(t)) => {
                 let mut f = TextField::new(*name).width(212.0);
                 f.set_text(t);
@@ -525,7 +549,7 @@ fn guidelines(tree: &mut WidgetTree, doc: WidgetId, story: &Story) {
     let both = tree.add_child(s, Panel::new(both));
     for (title, items, mark, color) in [
         ("Do", story.dos, "✓", theme::SUCCESS),
-        ("Don't", story.donts, "✕", theme::ERROR_TEXT),
+        ("Don't", story.donts, "×", theme::ERROR_TEXT),
     ] {
         if items.is_empty() {
             continue;
@@ -572,6 +596,34 @@ impl WindowDelegate for Sink {
             }
             self.note(tree, format!("Table: menu item {i}"));
         }
+        // A button or Escape answered the dialog: close it.
+        if let Some((id, choice)) = &self.dialog
+            && let Some(i) = choice.take()
+        {
+            let id = *id;
+            self.dialog = None;
+            tree.close_overlay(id);
+            let button = if i == 1 { "Delete" } else { "Cancel" };
+            self.note(tree, format!("Dialog: {button}"));
+        }
+        // The hairline under the sidebar's filter, while its list is
+        // scrolled (one read of the offset a frame).
+        let scrolled = tree
+            .get_mut_quiet::<ScrollView>(self.nav_scroll)
+            .is_some_and(|s| s.offset().1 > 0.0);
+        if scrolled != self.nav_scrolled {
+            self.nav_scrolled = scrolled;
+            let paint: oxide_ui::theme::Paint = if scrolled {
+                theme::SEPARATOR.into()
+            } else {
+                theme::PANEL.into()
+            };
+            if let Some(p) = tree.get_mut_quiet::<Panel>(self.nav_line) {
+                p.background = Some(paint);
+            }
+            let f = tree.frame(self.nav_line);
+            tree.invalidate(f);
+        }
         if let Some(i) = self.menu_chosen.take() {
             self.note(tree, format!("Context menu: item {i}"));
         }
@@ -598,14 +650,14 @@ impl WindowDelegate for Sink {
                     }
                 }
                 Request::Dialog => {
-                    let _ = Dialog::show(
+                    self.dialog = Some(Dialog::show(
                         tree,
                         "Delete the file?",
                         &["It goes to the Trash; Local History keeps its text."],
                         &["Cancel", "Delete"],
                         1,
                         0,
-                    );
+                    ));
                 }
                 Request::Menu(at) => {
                     ContextMenu::show(
@@ -750,7 +802,7 @@ fn main() {
     );
     let mut find = sized(216.0, 30.0);
     find.margin.left = oxide_ui::kit::taffy::LengthPercentageAuto::length(16.0);
-    find.margin.bottom = oxide_ui::kit::taffy::LengthPercentageAuto::length(8.0);
+    find.margin.bottom = oxide_ui::kit::taffy::LengthPercentageAuto::length(10.0);
     let find = tree.add_child(sidebar, Panel::new(find));
     let r = requests.clone();
     tree.add_child(
@@ -764,10 +816,24 @@ fn main() {
         ..column(0.0)
     };
     list.flex_direction = FlexDirection::Column;
+    // A hairline under the filter while the pages are scrolled under it
+    // (always its row, so showing it moves nothing).
+    let nav_line = tree.add_child(
+        sidebar,
+        Panel::new(Style {
+            flex_shrink: 0.0,
+            size: Size {
+                width: Dimension::auto(),
+                height: Dimension::length(1.0),
+            },
+            ..Default::default()
+        })
+        .background(theme::PANEL),
+    );
     let list = tree.add_child(sidebar, Panel::new(list));
     let mut items = column(1.0);
     items.padding = pad(4.0, 10.0, 16.0, 10.0);
-    let (_, items) = scroll_view(&mut tree, list, items);
+    let (nav_scroll, items) = scroll_view(&mut tree, list, items);
     let mut nav = Vec::new();
     let mut captions = Vec::new();
     let mut group = "";
@@ -861,6 +927,10 @@ fn main() {
         lines: Vec::new(),
         menu_chosen: Rc::default(),
         table_menu: None,
+        dialog: None,
+        nav_scroll,
+        nav_line,
+        nav_scrolled: false,
     };
     sink.show(&mut tree, start, false);
     oxide_ui::run(
