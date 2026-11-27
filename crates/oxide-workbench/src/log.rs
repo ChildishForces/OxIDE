@@ -19,11 +19,14 @@ use oxide_git::{Commit, Ref, RefKind};
 use oxide_render::{Color, Icon, Quad, Rect, ShapedLine, SpanStyle};
 use oxide_ui::kit::taffy::{AlignItems, LengthPercentage};
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Style};
-use oxide_ui::kit::widgets::{IconBar, Panel, PopUpButton, SearchField, scroll_view, ui_style};
+use oxide_ui::kit::widgets::{
+    IconBar, Panel, PopUpButton, ScrollView, SearchField, scroll_view, ui_style,
+};
 use oxide_ui::kit::{
     AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetId, WidgetTree, actions,
 };
 use oxide_ui::theme;
+use oxide_ui::tree::FileTree;
 
 use crate::{Anchor, ToolWindow};
 
@@ -377,14 +380,17 @@ impl Widget for LogView {
         });
         for i in first..last {
             let y = b.y + i as f32 * ROW;
+            // The selection as a tree's (D-433): rounded, inset.
             if Some(i) == self.selected {
                 let c = if focused {
-                    theme::SELECTION
+                    theme::TREE_SELECTION
                 } else {
-                    oxide_ui::theme::FILL
+                    theme::TREE_SELECTION_INACTIVE
                 };
-                cx.scene
-                    .quad(Quad::fill(Rect::new(b.x, y, b.w, ROW), c.get()));
+                cx.scene.quad(
+                    Quad::fill(Rect::new(b.x + 4.0, y + 1.0, b.w - 8.0, ROW - 2.0), c.get())
+                        .rounded(4.0),
+                );
             }
             // The graph.
             let g = &self.graph[i];
@@ -556,46 +562,102 @@ pub enum Part {
     Message,
 }
 
-/// The selected commit: its message, author, id and files.
+/// The selected commit's message and author (`Part::Message`), or a
+/// pane's placeholder while none is selected (the changes, whose files
+/// are a tree beside it, D-433).
 pub struct Details {
     part: Part,
     commit: Option<Commit>,
-    files: Vec<(char, PathBuf)>,
-    root: PathBuf,
-    lines: Vec<(f32, ShapedLine)>,
-    /// Where the file rows start (window y), as drawn.
-    files_top: f32,
-    selected: Option<usize>,
-    icon_for: Rc<dyn Fn(&str) -> Icon>,
-    requests: Requests,
+    /// The message wrapped (mono) and the author's line, for a width and
+    /// scale (D-433).
+    message: Option<(f32, f32, ShapedLine, ShapedLine)>,
 }
 
-const FILE_ROW: f32 = 22.0;
+/// The message's margin, and the gap above the author's line.
+const MESSAGE_PAD: f32 = 12.0;
 
 impl Details {
-    fn set(&mut self, commit: Option<Commit>, files: Vec<(char, PathBuf)>) {
-        self.commit = commit;
-        self.files = files;
-        self.lines.clear();
-        self.selected = None;
+    fn new(part: Part) -> Self {
+        Self {
+            part,
+            commit: None,
+            message: None,
+        }
     }
 
-    fn open(&self, i: usize) {
-        let (Some(c), Some((_, path))) = (&self.commit, self.files.get(i)) else {
-            return;
-        };
-        self.requests.borrow_mut().push(Request::Diff {
-            commit: c.id.clone(),
-            parent: c.parents.first().cloned(),
-            path: path.clone(),
-        });
+    fn set(&mut self, commit: Option<Commit>) {
+        self.commit = commit;
+        self.message = None;
+    }
+
+    /// The message, in the editor's font wrapped to `width` (its subject
+    /// bold), and the author's line under it (D-433).
+    fn shape_message(
+        &mut self,
+        text: &mut oxide_render::TextSystem,
+        width: f32,
+        scale: f32,
+    ) -> Option<&(f32, f32, ShapedLine, ShapedLine)> {
+        let c = self.commit.as_ref()?;
+        let width = (width - 2.0 * MESSAGE_PAD).max(40.0);
+        if self
+            .message
+            .as_ref()
+            .is_none_or(|m| m.0 != width || m.1 != scale)
+        {
+            let body = c.message.trim_end();
+            let subject = body.find('\n').unwrap_or(body.len());
+            let mono = oxide_render::TextStyle {
+                family: theme::MONO_FONT.into(),
+                size: 12.0,
+                line_height: 1.5,
+                cell_grid: false,
+                weight: 400.0,
+            };
+            let fg = theme::UI_TEXT.get();
+            let block = text.shape_block(
+                body,
+                &[
+                    (
+                        0..subject,
+                        SpanStyle {
+                            color: fg,
+                            bold: true,
+                            ..Default::default()
+                        },
+                    ),
+                    (subject..body.len(), fg.into()),
+                ],
+                fg,
+                &mono,
+                scale,
+                width,
+            );
+            let meta = format!(
+                "{} <{}>  ·  {}",
+                c.author,
+                c.email,
+                &c.id[..c.id.len().min(10)]
+            );
+            let secondary = theme::UI_TEXT_SECONDARY.get();
+            let meta = text.shape_block(
+                &meta,
+                &[(0..meta.len(), secondary.into())],
+                secondary,
+                &ui_style(12.0),
+                scale,
+                width,
+            );
+            self.message = Some((width, scale, block, meta));
+        }
+        self.message.as_ref()
     }
 }
 
 impl Widget for Details {
     /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
-        self.lines.clear();
+        self.message = None;
     }
 
     fn style(&self) -> Style {
@@ -604,31 +666,31 @@ impl Widget for Details {
                 width: Dimension::percent(1.0),
                 height: Dimension::auto(),
             },
+            flex_grow: 1.0,
             ..Default::default()
         }
     }
 
-    fn measure(&mut self, _cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
+    fn measure(&mut self, cx: &mut MeasureCx, width: Option<f32>) -> (f32, f32) {
         match self.part {
-            Part::Changes => (0.0, self.files.len() as f32 * FILE_ROW + 12.0),
+            Part::Changes => (0.0, 40.0),
+            // As tall as the message wrapped to the pane (D-433).
             Part::Message => {
-                let n = self
-                    .commit
-                    .as_ref()
-                    .map_or(1, |c| c.message.lines().count() + 3);
-                (0.0, n as f32 * 18.0 + 20.0)
+                let s = cx.scale;
+                let h = self
+                    .shape_message(cx.text, width.unwrap_or(320.0), s)
+                    .map_or(18.0, |(_, _, block, meta)| {
+                        (block.height + meta.height) / s + MESSAGE_PAD
+                    });
+                (0.0, (h + 2.0 * MESSAGE_PAD).ceil())
             }
         }
-    }
-
-    fn accepts_focus(&self) -> bool {
-        self.part == Part::Changes
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
         let s = cx.scale;
-        let Some(c) = self.commit.clone() else {
+        if self.commit.is_none() {
             // RustRover's placeholders, centred in the pane.
             let what = match self.part {
                 Part::Changes => "Select commit to view changes",
@@ -656,177 +718,22 @@ impl Widget for Details {
                 ),
             );
             return;
-        };
-        if self.lines.is_empty() || self.lines[0].0 != s {
-            let mut out = Vec::new();
-            for (n, l) in c.message.lines().enumerate() {
-                let (color, bold) = if n == 0 {
-                    (theme::UI_TEXT, true)
-                } else {
-                    (theme::UI_TEXT, false)
-                };
-                out.push((
-                    s,
-                    cx.text.shape_line_styled(
-                        l,
-                        &[(
-                            0..l.len(),
-                            SpanStyle {
-                                color: color.get(),
-                                bold,
-                                ..Default::default()
-                            },
-                        )],
-                        color.get(),
-                        &ui_style(13.0),
-                        s,
-                    ),
-                ));
-            }
-            let meta = format!(
-                "{} <{}>  ·  {}",
-                c.author,
-                c.email,
-                &c.id[..c.id.len().min(10)]
-            );
-            out.push((
-                s,
-                cx.text
-                    .shape_line("", &[], theme::UI_TEXT.get(), &ui_style(12.0), s),
-            ));
-            out.push((
-                s,
-                cx.text.shape_line(
-                    &meta,
-                    &[],
-                    theme::UI_TEXT_SECONDARY.get(),
-                    &ui_style(12.0),
-                    s,
-                ),
-            ));
-            self.lines = out;
         }
-        if self.part == Part::Message {
-            let mut y = b.y + 10.0;
-            for (_, l) in &self.lines {
-                cx.text.paint_line(cx.scene, l, (b.x + 12.0, y));
-                y += 18.0;
-            }
+        if self.part != Part::Message {
             return;
         }
-        let y = b.y + 6.0;
-        self.files_top = y;
-        let focused = cx.is_focused();
-        for (i, (k, path)) in self.files.iter().enumerate() {
-            let ry = y + i as f32 * FILE_ROW;
-            if Some(i) == self.selected {
-                let col = if focused {
-                    theme::SELECTION
-                } else {
-                    oxide_ui::theme::FILL
-                };
-                cx.scene.quad(
-                    Quad::fill(Rect::new(b.x + 4.0, ry, b.w - 8.0, FILE_ROW), col.get())
-                        .rounded(4.0),
-                );
-            }
-            let name = path
-                .file_name()
-                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            let icon = (self.icon_for)(&name);
-            cx.text
-                .paint_icon(cx.scene, &icon, (b.x + 12.0, ry + 3.0), 16.0, 1.0);
-            let dir = path
-                .parent()
-                .and_then(|p| p.strip_prefix(&self.root).ok())
-                .map_or_else(String::new, |p| p.display().to_string());
-            let kind = match k {
-                'A' => oxide_git::StatusKind::Added,
-                'D' => oxide_git::StatusKind::Deleted,
-                _ => oxide_git::StatusKind::Modified,
-            };
-            let text = format!("{name}  {dir}");
-            let l = cx.text.shape_line_styled(
-                &text,
-                &[
-                    (
-                        0..name.len(),
-                        SpanStyle {
-                            color: crate::git::status_color(kind).get(),
-                            ..Default::default()
-                        },
-                    ),
-                    (
-                        name.len()..text.len(),
-                        SpanStyle {
-                            color: theme::UI_TEXT_SECONDARY.get(),
-                            ..Default::default()
-                        },
-                    ),
-                ],
-                theme::UI_TEXT.get(),
-                &ui_style(12.0),
-                s,
-            );
-            cx.text.paint_line(
-                cx.scene,
-                &l,
-                (b.x + 34.0, ry + (FILE_ROW - l.height / s) / 2.0),
-            );
+        // As measured for the width laid out (shaped now if it wasn't).
+        let shaped = match &self.message {
+            Some(m) if m.1 == s => Some(m.clone()),
+            _ => self.shape_message(cx.text, b.w, s).cloned(),
+        };
+        if let Some((_, _, block, meta)) = shaped {
+            let x = b.x + MESSAGE_PAD;
+            let y = ((b.y + MESSAGE_PAD) * s).round() / s;
+            cx.text.paint_line(cx.scene, &block, (x, y));
+            let y = ((y + block.height / s + MESSAGE_PAD) * s).round() / s;
+            cx.text.paint_line(cx.scene, &meta, (x, y));
         }
-    }
-
-    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
-        match event {
-            Event::MouseDown { .. } if self.part == Part::Message => true,
-            Event::MouseDown {
-                pos, click_count, ..
-            } => {
-                let i = ((pos.1 - self.files_top) / FILE_ROW).floor();
-                if i >= 0.0 && (i as usize) < self.files.len() {
-                    let me = cx.id();
-                    cx.focus(me);
-                    self.selected = Some(i as usize);
-                    if *click_count == 2 {
-                        self.open(i as usize);
-                    }
-                    cx.set_needs_display();
-                }
-                true
-            }
-            Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
-            _ => false,
-        }
-    }
-
-    fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
-        let n = self.files.len();
-        if n == 0 || self.part == Part::Message {
-            return false;
-        }
-        if *action == actions::INSERT_NEWLINE {
-            if let Some(i) = self.selected {
-                self.open(i);
-            }
-            return true;
-        }
-        self.selected = Some(match self.selected {
-            None => 0,
-            Some(i) if *action == actions::MOVE_DOWN => (i + 1).min(n - 1),
-            Some(i) if *action == actions::MOVE_UP => i.saturating_sub(1),
-            _ => return false,
-        });
-        cx.set_needs_display();
-        true
-    }
-
-    fn validate(&self, action: &Action) -> bool {
-        [
-            actions::MOVE_DOWN,
-            actions::MOVE_UP,
-            actions::INSERT_NEWLINE,
-        ]
-        .contains(action)
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
@@ -839,6 +746,115 @@ impl Widget for Details {
     }
 
     oxide_ui::impl_as_any!();
+}
+
+/// A commit's changed files as a tree by folder (D-433), as RustRover's:
+/// a folder holding only one folder joined with it (`crates/oxide-git/src`),
+/// folders before files, each file in its status's colour with its icon.
+/// The tree's root is `root`; each file's node path maps back to its file.
+pub struct ChangesTree {
+    pub tree: FileTree,
+    pub icons: Vec<Option<Icon>>,
+    pub spans: Vec<Option<oxide_ui::tree::NodeSpans>>,
+    /// Each file's path as the tree gives it (`root` joined with its
+    /// node's path) → the file.
+    pub files: HashMap<PathBuf, PathBuf>,
+}
+
+pub fn changes_tree(
+    root: &std::path::Path,
+    files: &[(char, PathBuf)],
+    icon_for: &dyn Fn(&str) -> Icon,
+) -> ChangesTree {
+    #[derive(Default)]
+    struct Dir {
+        dirs: std::collections::BTreeMap<String, Dir>,
+        files: Vec<(char, String, PathBuf)>,
+    }
+    let mut top = Dir::default();
+    for (k, path) in files {
+        // Outside the root (another repository's project): by its folder.
+        let rel = path.strip_prefix(root).unwrap_or(path);
+        let mut parts: Vec<String> = rel
+            .components()
+            .filter(|c| !matches!(c, std::path::Component::RootDir))
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        let Some(name) = parts.pop() else { continue };
+        let mut d = &mut top;
+        for p in parts {
+            d = d.dirs.entry(p).or_default();
+        }
+        d.files.push((*k, name, path.clone()));
+    }
+    let mut out = ChangesTree {
+        tree: FileTree {
+            root: root.to_path_buf(),
+            nodes: vec![oxide_ui::tree::Node {
+                name: "".into(),
+                parent: 0,
+                children: Vec::new(),
+                is_dir: true,
+                depth: 0,
+                kind: None,
+                unloaded: false,
+            }],
+        },
+        icons: vec![None],
+        spans: vec![None],
+        files: HashMap::new(),
+    };
+    fn add(out: &mut ChangesTree, parent: u32, name: String, is_dir: bool) -> u32 {
+        let id = out.tree.nodes.len() as u32;
+        let depth = out.tree.nodes[parent as usize].depth + 1;
+        out.tree.nodes.push(oxide_ui::tree::Node {
+            name: name.into(),
+            parent,
+            children: Vec::new(),
+            is_dir,
+            depth,
+            kind: None,
+            unloaded: false,
+        });
+        out.tree.nodes[parent as usize].children.push(id);
+        out.icons.push(None);
+        out.spans.push(None);
+        id
+    }
+    fn emit(out: &mut ChangesTree, parent: u32, dir: Dir, icon_for: &dyn Fn(&str) -> Icon) {
+        for (mut name, mut d) in dir.dirs {
+            // One folder in a folder with no files: one row.
+            while d.files.is_empty() && d.dirs.len() == 1 {
+                let (child, inner) = d.dirs.into_iter().next().unwrap();
+                name = format!("{name}/{child}");
+                d = inner;
+            }
+            let id = add(out, parent, name, true);
+            emit(out, id, d, icon_for);
+        }
+        let mut files = dir.files;
+        files.sort_by_key(|f| f.1.to_lowercase());
+        for (k, name, path) in files {
+            let id = add(out, parent, name.clone(), false);
+            let kind = match k {
+                'A' => oxide_git::StatusKind::Added,
+                'D' => oxide_git::StatusKind::Deleted,
+                _ => oxide_git::StatusKind::Modified,
+            };
+            out.icons[id as usize] = Some(icon_for(&name));
+            out.spans[id as usize] = Some(vec![(
+                0..name.len(),
+                SpanStyle {
+                    color: crate::git::status_color(kind).get(),
+                    ..Default::default()
+                },
+            )]);
+            let shown = out.tree.root.join(out.tree.path(id));
+            out.files.insert(shown, path);
+        }
+    }
+    emit(&mut out, 0, top, icon_for);
+    out
 }
 
 /// The Git window's pages, its header's tabs (D-428), as RustRover's: the
@@ -880,8 +896,11 @@ struct Ids {
     /// The Branch, User and Paths filters (their choices follow the log).
     branch: WidgetId,
     user: WidgetId,
-    /// The selected commit's files, and its message.
+    /// The changes' placeholder, their tree and the hairline over it, and
+    /// the selected commit's message.
     changes: WidgetId,
+    changes_tree: WidgetId,
+    changes_line: WidgetId,
     message: WidgetId,
     /// What holds the pages, and each page (by `Page::index`).
     deck: WidgetId,
@@ -898,6 +917,33 @@ struct Ids {
     worktrees: WidgetId,
 }
 
+/// A file's icon by its name.
+type IconFor = Rc<dyn Fn(&str) -> Icon>;
+
+/// The commit the changes' tree shows, its files by their paths in the
+/// tree, and how to draw them (D-433).
+#[derive(Default)]
+struct Changes {
+    commit: Option<Commit>,
+    files: HashMap<PathBuf, PathBuf>,
+    root: PathBuf,
+    icon_for: Option<IconFor>,
+}
+
+impl Changes {
+    /// What opening the tree's file `shown` asks: its diff in the commit
+    /// (none for a folder).
+    fn diff(&self, shown: &std::path::Path) -> Option<Request> {
+        let c = self.commit.as_ref()?;
+        let path = self.files.get(shown)?;
+        Some(Request::Diff {
+            commit: c.id.clone(),
+            parent: c.parents.first().cloned(),
+            path: path.clone(),
+        })
+    }
+}
+
 /// The Git tool window and its state.
 pub struct Log {
     requests: Requests,
@@ -909,6 +955,12 @@ pub struct Log {
     choices: Rc<RefCell<(Vec<String>, Vec<String>)>>,
     /// The branches pane's asks (D-428).
     pane_events: crate::git_branches::PaneEvents,
+    /// The branches pane's model (its tree view shows it, D-433).
+    pane: crate::git_branches::Pane,
+    /// The selected commit's files, for the changes' tree (D-433).
+    changes: Rc<RefCell<Changes>>,
+    /// The changes' hairline shown (they're scrolled).
+    changes_scrolled: std::cell::Cell<bool>,
     /// What the branch field was typed to, not yet applied.
     branch_query: Rc<RefCell<Option<String>>>,
     pane_hidden: std::cell::Cell<bool>,
@@ -950,6 +1002,9 @@ impl Log {
             filter_dirty: Rc::default(),
             choices: Rc::default(),
             pane_events: Rc::default(),
+            pane: Rc::default(),
+            changes: Rc::default(),
+            changes_scrolled: Default::default(),
             branch_query: Rc::default(),
             pane_hidden: Default::default(),
             tab_events: Rc::default(),
@@ -972,6 +1027,8 @@ impl Log {
             self.choices.clone(),
         );
         let (pane_events, branch_query) = (self.pane_events.clone(), self.branch_query.clone());
+        let pane = self.pane.clone();
+        let changes = self.changes.clone();
         let (tab_events, tab_bar) = (self.tab_events.clone(), self.tab_bar.clone());
         let (worktree_requests, console_cleared) =
             (self.worktree_requests.clone(), self.console_cleared.clone());
@@ -1036,38 +1093,34 @@ impl Log {
                 let empty = crate::commit::no_repository(tree, column, move |_| {
                     r.borrow_mut().push(Request::Init)
                 });
+                // A hairline under the header (D-433), as the Run window's.
+                crate::build::hairline(tree, column, false);
                 let deck = tree.add_child(column, Panel::new(fill(1.0)));
 
                 // ── The Log page (D-428): the branches' toolbar and pane,
                 // the log, and the selected commit's changes and details.
                 let log_page = tree.add_child(deck, Panel::new(row_style.clone()));
-                let tree_cell: Rc<std::cell::Cell<Option<WidgetId>>> = Rc::default();
-                let (pe, tc) = (pane_events.clone(), tree_cell.clone());
+                let (pe, pn) = (pane_events.clone(), pane.clone());
                 let toolbar = tree.add_child(
                     log_page,
                     IconBar::new(crate::git_branches::toolbar_buttons())
                         .vertical()
                         .groups(&[1, 4, 1, 2, 2])
-                        .on_click(move |cx, i| {
-                            let sel = tc
-                                .get()
-                                .and_then(|t| cx.widget_mut::<crate::git_branches::BranchTree>(t))
-                                .and_then(|t| t.selected_branch());
+                        .on_click(move |_, i| {
+                            let sel = pn.borrow().selected_branch();
                             if let Some(e) = crate::git_branches::toolbar_event(i, sel) {
                                 pe.borrow_mut().push(e);
                             } else if i == crate::git_branches::EXPAND
                                 || i == crate::git_branches::COLLAPSE
                             {
-                                let open = i == crate::git_branches::EXPAND;
-                                if let Some(t) = tc.get()
-                                    && let Some(w) =
-                                        cx.widget_mut::<crate::git_branches::BranchTree>(t)
-                                {
-                                    w.expand_all(open);
-                                }
+                                pe.borrow_mut().push(crate::git_branches::PaneEvent::Expand(
+                                    i == crate::git_branches::EXPAND,
+                                ));
                             }
                         }),
                 );
+                // A hairline between the toolbar and the panes (D-433).
+                crate::build::hairline(tree, log_page, true);
                 let rest = tree.add_child(log_page, Panel::new(row_style.clone()));
                 // The branches: "Branch or tag", then the tree.
                 let branches_col = tree.add(Panel::new(fill(1.0)));
@@ -1091,12 +1144,10 @@ impl Log {
                         *bq.borrow_mut() = Some(t.to_string());
                     }),
                 );
-                let (_, doc) = scroll_view(tree, branches_col, Style::default());
-                let branch_tree = tree.add_child(
-                    doc,
-                    crate::git_branches::BranchTree::new(pane_events.clone()),
-                );
-                tree_cell.set(Some(branch_tree));
+                // The tree (D-433): a `TreeView`, as every tool window's.
+                let tree_box = tree.add_child(branches_col, Panel::new(fill(1.0)));
+                let branch_tree =
+                    tree.add_child(tree_box, crate::git_branches::view(&pane, &pane_events));
                 // The log: its filters, then its rows.
                 let center = tree.add(Panel::new(fill(1.0)));
                 let bar = tree.add_child(
@@ -1258,7 +1309,12 @@ impl Log {
                         }
                     }),
                 );
-                let (_, doc) = scroll_view(tree, center, Style::default());
+                let (scroll, doc) = scroll_view(tree, center, Style::default());
+                // A hairline under the filters once the log is scrolled
+                // (D-433).
+                if let Some(s) = tree.get_mut_quiet::<ScrollView>(scroll) {
+                    s.set_top_hairline(true);
+                }
                 let view = tree.add_child(
                     doc,
                     LogView {
@@ -1279,8 +1335,8 @@ impl Log {
                 // The details: the commit's changes, its message below.
                 let right = tree.add(Panel::new(fill(1.0)));
                 let changes_col = tree.add(Panel::new(fill(1.0)));
-                let changes_cell: Rc<std::cell::Cell<Option<WidgetId>>> = Rc::default();
-                let cc = changes_cell.clone();
+                let tree_cell: Rc<std::cell::Cell<Option<WidgetId>>> = Rc::default();
+                let (tc, st, rq) = (tree_cell.clone(), changes.clone(), requests.clone());
                 tree.add_child(
                     changes_col,
                     IconBar::new(vec![(
@@ -1288,31 +1344,54 @@ impl Log {
                         "Show Diff".into(),
                     )])
                     .on_click(move |cx, _| {
-                        if let Some(c) = cc.get()
-                            && let Some(d) = cx.widget_mut::<Details>(c)
-                            && let Some(i) = d.selected
-                        {
-                            d.open(i);
+                        let paths = tc
+                            .get()
+                            .and_then(|t| cx.widget_mut::<oxide_ui::tree::TreeView>(t))
+                            .map(|v| v.selected_paths())
+                            .unwrap_or_default();
+                        for p in paths {
+                            if let Some(r) = st.borrow().diff(&p) {
+                                rq.borrow_mut().push(r);
+                            }
                         }
                     }),
                 );
-                let (_, doc) = scroll_view(tree, changes_col, Style::default());
-                let details = |part| Details {
-                    part,
-                    commit: None,
-                    files: Vec::new(),
-                    root: root.clone(),
-                    lines: Vec::new(),
-                    files_top: 0.0,
-                    selected: None,
-                    icon_for: icon_for.clone(),
-                    requests: requests.clone(),
-                };
-                let changes = tree.add_child(doc, details(Part::Changes));
-                changes_cell.set(Some(changes));
+                // A hairline under Show Diff once the files are scrolled
+                // (D-433; the tree scrolls itself).
+                let changes_line = tree.add_child(
+                    changes_col,
+                    Panel::new(Style {
+                        flex_shrink: 0.0,
+                        size: oxide_ui::kit::taffy::Size {
+                            width: Dimension::percent(1.0),
+                            height: Dimension::length(1.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                // The files as a tree by folder (D-433), or the placeholder.
+                let changes_empty = tree.add_child(changes_col, Details::new(Part::Changes));
+                let (st, rq) = (changes.clone(), requests.clone());
+                let mut files = oxide_ui::tree::TreeView::new(
+                    changes_tree(&root, &[], &|_| oxide_ui::icons::folder().clone()).tree,
+                )
+                .expanding()
+                .on_open(move |_, p| {
+                    if let Some(r) = st.borrow().diff(&p) {
+                        rq.borrow_mut().push(r);
+                    }
+                });
+                files.set_hide_root(true);
+                files.set_inset_top(3.0);
+                files.set_inset_bottom(3.0);
+                let changes_tree_id = tree.add_child(changes_col, files);
+                tree.set_hidden(changes_tree_id, true);
+                tree_cell.set(Some(changes_tree_id));
+                changes.borrow_mut().icon_for = Some(icon_for.clone());
+                changes.borrow_mut().root = root.clone();
                 let message_col = tree.add(Panel::new(fill(1.0)));
                 let (_, doc) = scroll_view(tree, message_col, Style::default());
-                let message = tree.add_child(doc, details(Part::Message));
+                let message = tree.add_child(doc, Details::new(Part::Message));
                 oxide_ui::kit::widgets::split(
                     tree,
                     right,
@@ -1371,7 +1450,9 @@ impl Log {
                     view,
                     branch,
                     user,
-                    changes,
+                    changes: changes_empty,
+                    changes_tree: changes_tree_id,
+                    changes_line,
                     message,
                     deck,
                     pages: [log_page, console_page, worktrees_page],
@@ -1479,9 +1560,35 @@ impl Log {
         }
         for part in [ids.changes, ids.message] {
             if let Some(d) = tree.get_mut::<Details>(part) {
-                d.set(commit.clone(), files.clone());
+                d.set(commit.clone());
             }
         }
+        // The files as a tree (D-433), every folder open.
+        let built = {
+            let mut c = self.changes.borrow_mut();
+            let icon_for = c.icon_for.clone();
+            let built = changes_tree(&c.root, &files, &|n: &str| {
+                icon_for
+                    .as_ref()
+                    .map_or_else(|| oxide_ui::icons::folder().clone(), |f| f(n))
+            });
+            c.commit = commit;
+            c.files = built.files.clone();
+            built
+        };
+        if let Some(v) = tree.get_mut::<oxide_ui::tree::TreeView>(ids.changes_tree) {
+            v.set_tree(built.tree);
+            v.set_node_icons(built.icons);
+            v.set_node_spans(built.spans);
+            v.expand_all();
+            v.select(0);
+            // Another commit's files: from the top.
+            v.scroll = 0.0;
+        }
+        tree.set_hidden(ids.changes, true);
+        tree.set_hidden(ids.changes_tree, false);
+        let f = tree.frame(ids.changes_tree);
+        tree.invalidate(f);
         tree.set_needs_layout();
     }
 
@@ -1556,9 +1663,8 @@ impl Log {
         let Some(ids) = *self.ids.borrow() else {
             return;
         };
-        if let Some(t) = tree.get_mut::<crate::git_branches::BranchTree>(ids.branch_tree) {
-            t.set(b, memory);
-        }
+        self.pane.borrow_mut().set(b, memory);
+        self.sync_branch_view(tree, &ids);
     }
 
     /// The worktrees git listed (D-428).
@@ -1645,15 +1751,12 @@ impl Log {
     /// The branches pane's asks: the log filtered or moved to a branch,
     /// the pane hidden, operations for the workbench.
     fn sync_pane(&self, tree: &mut WidgetTree, ids: &Ids) {
-        if let Some(q) = self.branch_query.borrow_mut().take()
-            && let Some(t) = tree.get_mut::<crate::git_branches::BranchTree>(ids.branch_tree)
-        {
-            t.set_query(&q);
+        if let Some(q) = self.branch_query.borrow_mut().take() {
+            self.pane.borrow_mut().set_query(&q);
+            self.sync_branch_view(tree, ids);
         }
         // A choice in a branch's menu: its operation for the workbench.
-        let menu = tree
-            .get_mut_quiet::<crate::git_branches::BranchTree>(ids.branch_tree)
-            .and_then(|t| t.take_menu());
+        let menu = self.pane.borrow_mut().take_menu();
         if let Some((overlay, chosen, ops)) = menu {
             match chosen.get() {
                 Some(i) => {
@@ -1665,11 +1768,7 @@ impl Log {
                     }
                 }
                 None if tree.is_overlay(overlay) => {
-                    if let Some(t) =
-                        tree.get_mut_quiet::<crate::git_branches::BranchTree>(ids.branch_tree)
-                    {
-                        t.put_menu((overlay, chosen, ops));
-                    }
+                    self.pane.borrow_mut().put_menu((overlay, chosen, ops));
                 }
                 None => {}
             }
@@ -1693,6 +1792,18 @@ impl Log {
                     }
                 }
                 PaneEvent::Outcome(o) => self.requests.borrow_mut().push(Request::Branch(o)),
+                PaneEvent::Expand(open) => {
+                    if let Some(v) = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(ids.branch_tree)
+                    {
+                        if open {
+                            v.expand_all();
+                        } else {
+                            v.collapse_all();
+                        }
+                        let f = tree.frame(ids.branch_tree);
+                        tree.invalidate(f);
+                    }
+                }
                 PaneEvent::Toggle => {
                     let hide = !self.pane_hidden.get();
                     self.pane_hidden.set(hide);
@@ -1718,6 +1829,31 @@ impl Log {
         if self.details_toggle.replace(false) {
             let shown = oxide_ui::kit::widgets::is_pane_visible(tree, ids.details_split);
             oxide_ui::kit::widgets::set_pane_visible(tree, ids.details_split, !shown, true);
+        }
+    }
+
+    /// The hairline over the changes while they're scrolled (D-433).
+    fn sync_changes_line(&self, tree: &mut WidgetTree, ids: &Ids) {
+        let scrolled = tree
+            .get_mut_quiet::<oxide_ui::tree::TreeView>(ids.changes_tree)
+            .is_some_and(|v| v.scroll > 0.0);
+        if scrolled != self.changes_scrolled.get() {
+            self.changes_scrolled.set(scrolled);
+            if let Some(p) = tree.get_mut_quiet::<Panel>(ids.changes_line) {
+                p.background = scrolled.then(|| theme::SHELL.into());
+            }
+            let f = tree.frame(ids.changes_line);
+            tree.invalidate(f);
+        }
+    }
+
+    /// The branches' tree caught up with the pane, if it changed.
+    fn sync_branch_view(&self, tree: &mut WidgetTree, ids: &Ids) {
+        if let Some(v) = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(ids.branch_tree)
+            && crate::git_branches::sync_view(&self.pane, v)
+        {
+            let f = tree.frame(ids.branch_tree);
+            tree.invalidate(f);
         }
     }
 
@@ -1774,6 +1910,7 @@ impl Log {
             self.sync_tabs(tree, &ids);
             self.sync_pane(tree, &ids);
             self.sync_console(tree, &ids);
+            self.sync_changes_line(tree, &ids);
         }
         if !self.filter_dirty.replace(false) {
             return;
@@ -1823,6 +1960,97 @@ mod tests {
 
     /// Text (message, author, or the start of a hash), a branch (what it
     /// reaches), a user, and all of them together (D-309).
+    /// A commit's files as a tree (D-433): a folder holding one folder
+    /// joined with it, folders before files, sorted; each file found again
+    /// by the path the tree gives it.
+    #[test]
+    fn changes_are_a_tree_by_folder() {
+        let root = PathBuf::from("/repo");
+        let files = vec![
+            ('M', root.join("crates/oxide-git/src/cli.rs")),
+            ('A', root.join("crates/oxide-git/src/console.rs")),
+            ('M', root.join("crates/oxide-ui/src/tree.rs")),
+            ('D', root.join("README.md")),
+        ];
+        let t = changes_tree(&root, &files, &|_| oxide_ui::icons::folder().clone());
+        let name = |i: u32| t.tree.nodes[i as usize].name.to_string();
+        let top: Vec<String> = t.tree.nodes[0].children.iter().map(|&c| name(c)).collect();
+        assert_eq!(top, ["crates", "README.md"]);
+        let crates = t.tree.nodes[0].children[0];
+        let inner: Vec<String> = t.tree.nodes[crates as usize]
+            .children
+            .iter()
+            .map(|&c| name(c))
+            .collect();
+        assert_eq!(inner, ["oxide-git/src", "oxide-ui/src"]);
+        for (_, f) in &files {
+            assert!(t.files.values().any(|v| v == f), "{f:?}");
+        }
+        let shown = root.join("crates/oxide-git/src/console.rs");
+        assert_eq!(t.files[&shown], shown);
+        let spans = (1..t.tree.nodes.len())
+            .filter(|&i| t.spans[i].is_some())
+            .count();
+        assert_eq!(spans, 4, "files coloured, folders not");
+    }
+
+    /// The changes pane (D-433): the placeholder until a commit's files
+    /// come, then their tree; opening a file asks for its diff in that
+    /// commit; scrolled, the hairline over it shows.
+    #[test]
+    fn a_commits_changes_show_as_a_tree() {
+        let root = PathBuf::from("/repo");
+        let log = Log::new();
+        let w = log.tool_window(
+            root.clone(),
+            Rc::new(|_: &str| oxide_ui::icons::folder().clone()),
+        );
+        let mut tree = WidgetTree::new();
+        let content = (w.content)(&mut tree, &crate::WorkbenchHandle::default());
+        tree.set_root(content);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1200.0, 600.0), 1.0, &mut text);
+        let ids = (*log.ids.borrow()).unwrap();
+        assert!(tree.is_hidden(ids.changes_tree) && !tree.is_hidden(ids.changes));
+        let c = commit("c1", &["p1"], "Ann", "One\n\nMore.");
+        log.set_log(&mut tree, vec![c.clone()], Vec::new(), None);
+        log.select(&mut tree, "c1");
+        let files: Vec<(char, PathBuf)> = (0..40)
+            .map(|i| ('M', root.join(format!("src/f{i:02}.rs"))))
+            .collect();
+        log.set_details(&mut tree, "c1", files);
+        tree.layout((1200.0, 600.0), 1.0, &mut text);
+        assert!(!tree.is_hidden(ids.changes_tree) && tree.is_hidden(ids.changes));
+        let v = tree
+            .get_mut_quiet::<oxide_ui::tree::TreeView>(ids.changes_tree)
+            .unwrap();
+        assert_eq!(v.row_count(), 41, "src and its files, open");
+        let want = root.join("src/f00.rs");
+        assert_eq!(
+            log.changes.borrow().diff(&want),
+            Some(Request::Diff {
+                commit: "c1".into(),
+                parent: Some("p1".into()),
+                path: want.clone(),
+            })
+        );
+        assert_eq!(log.changes.borrow().diff(&root.join("src")), None);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        let line = |tree: &mut WidgetTree| {
+            tree.get_mut_quiet::<Panel>(ids.changes_line)
+                .unwrap()
+                .background
+                .is_some()
+        };
+        log.sync(&mut tree);
+        assert!(!line(&mut tree), "not scrolled");
+        let f = tree.frame(ids.changes_tree);
+        tree.scroll((f.x + 20.0, f.y + 40.0), 0.0, 60.0, true);
+        log.sync(&mut tree);
+        assert!(line(&mut tree), "scrolled");
+    }
+
     #[test]
     fn the_filters_keep_what_they_say() {
         // main: m2 → m1 → base; other: o1 → base.

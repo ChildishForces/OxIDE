@@ -488,6 +488,9 @@ pub struct TreeView {
     on_open_node: Option<OpenNodeCallback>,
     /// A right-click on a row: its menu (D-244).
     on_menu: Option<MenuCallback>,
+    /// The selected node changed by input (D-433): a click, keys, or
+    /// assistive technology.
+    on_select: Option<OpenNodeCallback>,
     /// A row dropped on a folder (D-248): the row's file, the folder.
     on_drop: Option<DropCallback>,
     /// A row pressed, maybe being dragged.
@@ -643,6 +646,7 @@ impl TreeView {
             pending_open: None,
             on_open_node: None,
             on_menu: None,
+            on_select: None,
             on_drop: None,
             drag: None,
             multi: false,
@@ -738,6 +742,24 @@ impl TreeView {
     pub fn on_menu(mut self, f: impl FnMut(&mut EventCx, PathBuf, (f32, f32)) + 'static) -> Self {
         self.on_menu = Some(Box::new(f));
         self
+    }
+
+    /// Called with the node selected when input (a click, keys, assistive
+    /// technology) selects another (D-433); not for selections made
+    /// through code (`select`, `set_tree`).
+    pub fn on_select(mut self, f: impl FnMut(&mut EventCx, u32) + 'static) -> Self {
+        self.on_select = Some(Box::new(f));
+        self
+    }
+
+    /// Tell `on_select` if input moved the selection off `before`.
+    fn notify_select(&mut self, cx: &mut EventCx, before: u32) {
+        let now = self.selected_node();
+        if now != before
+            && let Some(f) = &mut self.on_select
+        {
+            f(cx, now);
+        }
     }
 
     /// Rows can be dragged onto folders (D-248): `f` gets the rows' files
@@ -2023,6 +2045,7 @@ impl Widget for TreeView {
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         self.bounds = cx.bounds();
         let before = self.state(None);
+        let before_node = self.selected_node();
         let mut changed_from = None;
         let handled = match event {
             Event::Scroll { dx, dy, precise } => {
@@ -2228,6 +2251,7 @@ impl Widget for TreeView {
         if self.state(changed_from) != before {
             cx.accessibility_changed();
         }
+        self.notify_select(cx, before_node);
         self.flush_open(cx);
         handled
     }
@@ -2235,12 +2259,14 @@ impl Widget for TreeView {
     fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
         self.bounds = cx.bounds();
         let before = self.state(None);
+        let before_node = self.selected_node();
         let (handled, changed_from) = self.command(action);
         if handled {
             self.invalidate_changes(cx, &before, changed_from);
             if self.state(changed_from) != before {
                 cx.accessibility_changed();
             }
+            self.notify_select(cx, before_node);
         }
         self.flush_open(cx);
         handled
@@ -2463,6 +2489,7 @@ impl Widget for TreeView {
             return false;
         };
         let before = self.state(None);
+        let before_node = self.selected_node();
         let mut changed_from = None;
         match action {
             AkAction::Focus | AkAction::Click | AkAction::ScrollIntoView => {
@@ -2480,6 +2507,7 @@ impl Widget for TreeView {
             _ => return false,
         }
         self.invalidate_changes(cx, &before, changed_from);
+        self.notify_select(cx, before_node);
         true
     }
 
@@ -2933,6 +2961,45 @@ mod tests {
         tree.mouse_down(p, winit::event::MouseButton::Right, 1);
         assert_eq!(*asked.borrow(), [(want, p)]);
         assert_eq!(tree.get_mut_quiet::<TreeView>(id).unwrap().selected, 2);
+    }
+
+    /// `on_select` hears selections made by input, a click or keys, with
+    /// the node; not ones made through code (D-433).
+    #[test]
+    fn input_that_selects_a_row_says_so() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let h = heard.clone();
+        let mut view = sample().on_select(move |_, node| h.borrow_mut().push(node));
+        view.select(1);
+        let second = view.rows[2];
+        let mut tree = crate::kit::WidgetTree::new();
+        let id = tree.add(view);
+        tree.set_root(id);
+        tree.set_focus(Some(id));
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((300.0, 300.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        assert!(heard.borrow().is_empty(), "not for `select`");
+        tree.mouse_down(
+            (40.0, 2.5 * row_height()),
+            winit::event::MouseButton::Left,
+            1,
+        );
+        tree.mouse_up((40.0, 2.5 * row_height()), winit::event::MouseButton::Left);
+        tree.perform_action(&crate::kit::actions::MOVE_DOWN);
+        let now = tree.get_mut_quiet::<TreeView>(id).unwrap().selected_node();
+        assert_ne!(now, second);
+        assert_eq!(*heard.borrow(), [second, now]);
+        // A click on the selected row changes nothing.
+        tree.mouse_down(
+            (40.0, 3.5 * row_height()),
+            winit::event::MouseButton::Left,
+            1,
+        );
+        assert_eq!(heard.borrow().len(), 2);
     }
 
     /// Dragging a row onto a folder (D-248): nothing until the mouse has

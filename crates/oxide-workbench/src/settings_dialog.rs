@@ -1647,7 +1647,7 @@ impl SettingsDialog {
             SplitOptions {
                 min: 160.0,
                 max_fraction: 0.4,
-                line: BORDER.get(),
+                line: BORDER.into(),
                 ..SplitOptions::new(Axis::Horizontal, Side::Leading, width)
             },
         );

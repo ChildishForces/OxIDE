@@ -190,7 +190,7 @@ pub(super) fn changes_pane(
         conv,
         pane,
         SplitOptions {
-            line: theme::SHELL.get(),
+            line: theme::SHELL.into(),
             grab: 6.0,
             min: 200.0,
             ..SplitOptions::new(

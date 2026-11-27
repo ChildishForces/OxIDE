@@ -35,6 +35,10 @@ pub struct ScrollView {
     /// Keep this far from the end through the next layout (D-265: older
     /// history put above what's shown, which stays where it was).
     keep_from_end: Option<f32>,
+    /// A `theme::SHELL` hairline along its top while it's scrolled down
+    /// (D-433): what's above it (a header, a toolbar) set off from the
+    /// content scrolled under it.
+    top_hairline: bool,
 }
 
 impl Default for ScrollView {
@@ -56,6 +60,7 @@ impl ScrollView {
             follows_end: false,
             at_end: true,
             keep_from_end: None,
+            top_hairline: false,
             style: Style {
                 // Column: the document's height is the main axis, where it
                 // keeps its natural size (a row would stretch it to fit).
@@ -130,6 +135,20 @@ impl ScrollView {
         self.keep_from_end = None;
     }
 
+    /// A hairline along its top while it's scrolled down (D-433), as a
+    /// tool window's header has over its tree (D-227). Its device pixel's
+    /// row isn't blitted (the line would ride along) but repainted with
+    /// each scroll.
+    pub fn set_top_hairline(&mut self, on: bool) {
+        self.top_hairline = on;
+    }
+
+    /// The hairline's row: the top device pixel.
+    fn hairline_rect(&self) -> Rect {
+        let b = self.bounds;
+        Rect::new(b.x, b.y, b.w, 1.0 / self.scale.max(1.0))
+    }
+
     /// Without one or other scrollbar (`ScrollView::new().bars(x, y)`).
     pub fn bars(mut self, x: bool, y: bool) -> Self {
         self.bars.show = (x, y);
@@ -154,7 +173,18 @@ impl ScrollView {
         } else {
             0.0
         };
-        Rect::new(b.x, b.y, (b.w - BAR).max(0.0), (b.h - bottom).max(0.0))
+        // The hairline's row stays put (D-433).
+        let top = if self.top_hairline {
+            1.0 / self.scale.max(1.0)
+        } else {
+            0.0
+        };
+        Rect::new(
+            b.x,
+            b.y + top,
+            (b.w - BAR).max(0.0),
+            (b.h - bottom - top).max(0.0),
+        )
     }
 
     /// The bars' column and row, to repaint when the offset moves.
@@ -198,6 +228,9 @@ impl ScrollView {
         for r in self.bar_rects() {
             cx.set_needs_display_in(r);
         }
+        if self.top_hairline && dy != 0.0 {
+            cx.set_needs_display_in(self.hairline_rect());
+        }
         cx.accessibility_changed();
     }
 }
@@ -240,6 +273,13 @@ impl Widget for ScrollView {
     fn draw_over(&mut self, cx: &mut DrawCx) {
         // Overlay scrollbars (D-187), for the axes that overflow.
         self.bounds = cx.bounds();
+        self.scale = cx.scale;
+        if self.top_hairline && self.offset.1 > 0.0 {
+            cx.scene.quad(oxide_render::Quad::fill(
+                self.hairline_rect(),
+                crate::theme::SHELL.get(),
+            ));
+        }
         let g = self.geometry();
         self.bars.draw(cx.scene, &g);
         // Repaint its row when the horizontal bar hides (D-192), its
@@ -459,6 +499,36 @@ mod tests {
         let mut scene = oxide_render::Scene::new(1.0);
         tree.paint(&mut scene, &mut text);
         (tree, scroll, rows, field)
+    }
+
+    /// The top hairline (D-433): its device pixel's row is kept out of the
+    /// blit and drawn only while scrolled down.
+    #[test]
+    fn the_top_hairline_shows_once_scrolled_and_never_rides_a_blit() {
+        let (mut tree, scroll, _, _) = fixture();
+        let plain = tree
+            .get_mut_quiet::<ScrollView>(scroll)
+            .unwrap()
+            .content_rect();
+        tree.get_mut_quiet::<ScrollView>(scroll)
+            .unwrap()
+            .set_top_hairline(true);
+        let s = tree.get_mut_quiet::<ScrollView>(scroll).unwrap();
+        let r = s.content_rect();
+        assert_eq!((r.y, r.h), (plain.y + 1.0, plain.h - 1.0));
+        let shell = crate::theme::SHELL.get();
+        let has_line = |tree: &mut WidgetTree| {
+            let mut text = oxide_render::TextSystem::new();
+            let mut scene = oxide_render::Scene::new(1.0);
+            tree.paint(&mut scene, &mut text);
+            scene
+                .quads()
+                .any(|q| q.background == shell && q.bounds.h == 1.0)
+        };
+        assert!(!has_line(&mut tree), "not at the top");
+        let f = tree.frame(scroll);
+        tree.scroll((f.x + 20.0, f.y + 20.0), 0.0, 40.0, true);
+        assert!(has_line(&mut tree), "scrolled down");
     }
 
     /// Following the end (D-260): rows added at the end keep the view at
