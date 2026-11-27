@@ -317,15 +317,29 @@ impl TabBar {
         let now = std::time::Instant::now();
         let d = crate::theme::motion::duration(crate::theme::motion::TAB_REVEAL).as_secs_f32();
         let (mut changed, mut moving) = (false, false);
+        // A new target anywhere (D-442): every tab still on its way
+        // starts again from where it is, all on one clock. With the same
+        // curve and start, their sum moves only by what their targets add
+        // or take away: the mouse moving on (one tab's room for another's)
+        // keeps it, however quickly it goes, and the tabs after them
+        // still.
+        let retarget = (0..n).any(|i| {
+            let t = self.reveal_target(i);
+            match self.reveal_anim[i] {
+                Some((_, to, _)) => to != t,
+                None => self.reveal[i] != t,
+            }
+        });
+        if retarget {
+            for i in 0..n {
+                let t = self.reveal_target(i);
+                self.reveal_anim[i] = (self.reveal[i] != t).then_some((self.reveal[i], t, now));
+            }
+        }
         for i in 0..n {
             let t = self.reveal_target(i);
-            // A new target: from where it is now, the whole duration.
-            if self.reveal_anim[i].is_none_or(|(_, to, _)| to != t) {
-                if self.reveal[i] == t {
-                    self.reveal_anim[i] = None;
-                    continue;
-                }
-                self.reveal_anim[i] = Some((self.reveal[i], t, now));
+            if self.reveal_anim[i].is_none() && self.reveal[i] == t {
+                continue;
             }
             let Some((from, to, at)) = self.reveal_anim[i] else {
                 continue;
@@ -852,9 +866,13 @@ impl TabBar {
         if self.close_all && pos.0 >= self.bounds.x + self.view_width() {
             return None;
         }
+        // Each tab has half the gap on either side (D-442): the mouse
+        // goes from one tab straight to the next, never over no tab, so
+        // one's close button hides as the next's shows, in step.
+        let half = SPACING / 2.0;
         (0..self.layout.len()).find(|&i| {
             let r = self.tab_rect(i);
-            pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h
+            pos.0 >= r.x - half && pos.0 < r.x + r.w + half && pos.1 >= r.y && pos.1 < r.y + r.h
         })
     }
 
@@ -1711,6 +1729,75 @@ mod tests {
         assert!(halfway, "seen part way");
         let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
         assert_eq!((b.reveal[1], b.reveal[2]), (0.0, 1.0));
+    }
+
+    /// Moving on while tabs are part way (D-442): the gap between two
+    /// tabs is one of theirs, and a tab the mouse leaves mid-reveal
+    /// changes in step with the next, so the tab after all of them holds
+    /// still every frame, the reveals summing to one throughout.
+    #[test]
+    fn moving_on_mid_reveal_moves_nothing_after() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style {
+            flex_direction: taffy::FlexDirection::Column,
+            ..Default::default()
+        }));
+        tree.set_root(root);
+        let id = tree.add_child(root, TabBar::new().on_close(|_, _| {}));
+        let tabs = ["main.rs", "lib.rs", "state.rs", "parser.rs", "lexer.rs"]
+            .iter()
+            .map(|t| TabItem {
+                title: t.to_string(),
+                ..Default::default()
+            })
+            .collect();
+        tree.get_mut::<TabBar>(id).unwrap().set_tabs(tabs, Some(0));
+        let mut text = oxide_render::TextSystem::new();
+        let mut paint = |tree: &mut WidgetTree| {
+            let mut scene = oxide_render::Scene::new(1.0);
+            tree.layout((600.0, 400.0), 1.0, &mut text);
+            let f = tree.frame(id);
+            tree.invalidate(f);
+            tree.paint(&mut scene, &mut text);
+        };
+        paint(&mut tree);
+        let rect = |tree: &mut WidgetTree, i| tree.get_mut_quiet::<TabBar>(id).unwrap().tab_rect(i);
+        let hover = |tree: &mut WidgetTree| tree.get_mut_quiet::<TabBar>(id).unwrap().hover;
+        // The gap between tabs 1 and 2 is theirs, not nothing.
+        let (r1, r2) = (rect(&mut tree, 1), rect(&mut tree, 2));
+        let gap = (r1.x + r1.w + r2.x) / 2.0;
+        tree.mouse_moved((gap, r1.y + r1.h / 2.0));
+        assert!(hover(&mut tree).is_some(), "over the gap");
+        // Tab 1 open.
+        tree.mouse_moved((r1.x + 5.0, r1.y + r1.h / 2.0));
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            paint(&mut tree);
+        }
+        let x4 = rect(&mut tree, 4).x;
+        let sum = |tree: &mut WidgetTree| {
+            let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+            b.reveal[1] + b.reveal[2] + b.reveal[3]
+        };
+        // To tab 2, and on to 3 part way through.
+        let r2 = rect(&mut tree, 2);
+        tree.mouse_moved((r2.x + r2.w / 2.0, r2.y + r2.h / 2.0));
+        for _ in 0..3 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            paint(&mut tree);
+            assert_eq!(rect(&mut tree, 4).x, x4);
+        }
+        let r3 = rect(&mut tree, 3);
+        tree.mouse_moved((r3.x + r3.w / 2.0, r3.y + r3.h / 2.0));
+        assert_eq!(hover(&mut tree), Some(3));
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            paint(&mut tree);
+            assert_eq!(rect(&mut tree, 4).x, x4, "the tab after them still");
+            assert!((sum(&mut tree) - 1.0).abs() < 1e-4, "summing to one");
+        }
+        let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+        assert_eq!((b.reveal[1], b.reveal[2], b.reveal[3]), (0.0, 0.0, 1.0));
     }
 
     #[test]

@@ -5653,6 +5653,22 @@ Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"
 - **Verified:** a test (the mouse from one open tab to the next: every frame the two reveals sum to 1 and the tab after both stays put, part way seen); the reveal tests (within a pixel now); the workspace's tests with `OXIDE_VERIFY_LAYOUT=panic`, clippy, kit-spike's `--verify-partial`.
 - **Not verified:** live.
 
+### D-442 · No jumps as the mouse moves across tabs
+
+- **What (Chris):** "It's still possible for other tabs to jump a little … part of the problem is that there's a small gap between the tabs."
+- **Why they still jumped:**
+  - **The gap:** crossing the 4 px gap between two tabs, the mouse was over no tab for a moment, so one tab started shrinking a few milliseconds before the next started growing. D-441's symmetric curve keeps the sum only for reveals that start together.
+  - **Moving on mid-reveal:** a tab the mouse left part way through restarted on its own clock while the next started on another, and their sum drifted.
+- **Done:**
+  - Each tab's hit area takes half the gap on either side (`tab_at`), so hover goes straight from one tab to the next. A click in the gap now goes to the nearer tab.
+  - When any tab's target changes, every tab still on its way restarts from where it is, all with the same start and curve (`step_reveal`). Their sum then moves only by what the targets add or take away. Moving from one tab to another trades one tab's room for another's, so the sum stays put however quickly the mouse goes. Moving off the bar still shrinks it, as it should.
+  - The cost: a tab caught mid-way starts its curve again (slow at first, from where it is). It doesn't jump, but it's briefly slower than it was going.
+- **Verified:** a test (the gap between two tabs is hovered as one of them; moving from an open tab to the next and on to a third part way: every frame, the tab after them all holds still and the three reveals sum to one; it fails with the shared clock turned off); the other reveal tests; the workspace's tests with `OXIDE_VERIFY_LAYOUT=panic`, clippy, kit-spike's `--verify-partial`.
+- **Not verified:** live.
+- **Also fixed:** D-441's entry had replaced this log's "Open Phase 0 items" heading instead of going above it; the heading is back.
+
+## Open Phase 0 items
+
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
 
 - [x] Plugin ABI decision: WASM components + WIT on wasmtime (D-043)
