@@ -1,0 +1,19 @@
+# Spike only (D-461): sends .java files to the IntelliJ wrapper from OxIDE.
+# The grammar is Zig's (plugins need one); Java isn't highlighted by it.
+id = "intellij-lsp-spike"
+name = "IntelliJ LSP spike"
+version = "0.1.0"
+description = "Java through IntelliJ Community's platform, headless (spike)."
+authors = ["OxIDE"]
+
+[[language]]
+id = "java"
+name = "Java (spike)"
+extensions = ["java"]
+grammar = "grammar/zig.wasm"
+grammar_name = "zig"
+highlights = "queries/highlights.scm"
+line_comment = "//"
+
+[language.server]
+command = "/Users/chris/Development/OxIDE/spikes/intellij-lsp-spike/run-server.sh"

@@ -5898,6 +5898,52 @@ The last of D-456's milestones. `oxide-profile-dotnet` is active for a `.sln`, `
 - **Docs:** the TypeScript profile's page says which icon each kind of file gets and what the + menu makes (it said "the generic script icon").
 - **Verified:** headless snapshots of a temp folder: the Project view's four files, each with its icon, and the + menu filtered by "sx" listing JSX File and TSX File with theirs; the three icons rendered at 16× beside JavaScript's. The workspace's tests, clippy.
 
+### D-461 · Java's analysis: IntelliJ Community's platform, headless, behind LSP; the spike (user)
+
+**Chris's choices** (the JVM plan, "Let's get at it"):
+- **Java:** asked what IntelliJ Community uses ("that's FOSS, right, so we should be able to use that?"), he chose to **build a wrapper now**. That's OxIDE's own IntelliJ plugin serving IntelliJ Community's Java analysis over LSP, chosen over Eclipse JDT LS and over JetBrains' proprietary "Java and Kotlin by IntelliJ IDEA".
+- **Kotlin:** JetBrains' kotlin-lsp.
+- **Gradle's model:** a Gradle init script printing JSON.
+- **Scope:** everything, as Go's and C#'s.
+- **Recorded in ADR 0019.**
+
+**The spike (`spikes/intellij-lsp-spike`, README with the numbers):**
+- **The platform:** IntelliJ Community 2026.3.0.1's published build (`ideaIC`, 662 MB; `productCode: IC`; 66 Community plugins: Java, Gradle, Maven, Kotlin…). It's still published, though the last standalone Community download is 2025.3.
+  - Its licence file is the "JetBrains Open-Source Build Terms" 1.3: Apache-2.0 code, plus data-collection and update terms.
+  - It needs Java 25+ and bundles no runtime. It ran on Homebrew's OpenJDK 27.
+- **Starting it:** a launcher from `product-info.json` (`idea.sh` is the Linux launcher), headless, with its own config and system folders.
+- **The plugin** (Kotlin, built with `kotlinc` against the platform's jars, no Gradle plugin) adds the `oxide-lsp` command, served over stdio with the bundled lsp4j.
+- **All five checks** worked on a plain folder, a Gradle 9.9 project (Guava, JUnit 5, Java 17 toolchain) and a Maven one, both through a driver and **from OxIDE** (a spike-only plugin, `OXIDE_PLUGIN_PATH`):
+  - **import:** IntelliJ's own Gradle and Maven importers; it picked JDK 17 for the toolchain by itself;
+  - **edits;**
+  - **diagnostics:** with IntelliJ's inspections;
+  - **completion:** in IntelliJ's ranking;
+  - **definition and hover:** a JDK source opens from a read-only copy.
+- **Measured, with a 1 GB heap:**
+  - first diagnostics 2.5 s (plain folder), 3.4 s (Maven, its sync 2.7 s) and 6.1 s (Gradle, its sync 4.5 s); 7.1 s with the JDK indexed from cold;
+  - diagnostics after an edit 340 ms; completion 360–600 ms first, then 23–70 ms; definition about 10 ms; hover 40–70 ms;
+  - 1.24–1.45 GB resident (2.8 GB with the platform's own 2 GB heap).
+- **Eclipse JDT LS on the same projects:** 2.3 s (Maven) and 7.6 s (Gradle) to first diagnostics, completion 10–80 ms, about 1 GB resident, 51 MB on disk. Its messages are weaker, it has no inspections, and it writes `.project`, `.classpath` and `.settings` into the project.
+- **The plan's exit is met** (under 20 s, under 1.5 GB): **go ahead**.
+
+**Problems found and fixed in the spike** (the product keeps the fixes):
+- **A 63 s stall:** a plain read action blocked writes the passes needed. Fixed with requests in order on one queue, and analysis in read actions that give way to writes and retry in smart mode.
+- **The JDK vanished:** it was added only in memory, and IntelliJ reloaded its SDK table from disk. Fixed by saving it at once.
+- **The server saved the client's unsaved text to disk on exit.** Fixed: autosave off, unsaved documents discarded.
+- **`.idea` in the user's folder.** Fixed: IntelliJ's project lives in the server's system folder, and the user's Gradle or Maven build is linked into it.
+- **Gradle's and Maven's syncs** report through different events; both are waited for, and a reopen gets a short grace period.
+- **Completion:** IntelliJ's ranking kept through `sortText`; postfix templates left out until they're sent as edits.
+- **My own bugs:** a never-ending wait on reopening (no sync comes); and the spike's folder broke the workspace build for a moment by having no `Cargo.toml` (fixed at once).
+
+**Still to handle in the product** (milestone 2):
+- one system folder per server (the platform's single-instance lock);
+- turning off Gradle's daily compatibility fetch from `download.jetbrains.com`;
+- completion waiting for smart mode;
+- hover as Markdown (not stripped HTML);
+- trimming unused plugins from the unpacked platform (2.2 GB).
+
+**What was installed** (with Chris's OK), all under `~/.cache/oxide-spike`, outside the repository: IntelliJ Community's build and JDT LS.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
