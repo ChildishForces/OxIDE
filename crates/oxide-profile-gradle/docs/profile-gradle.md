@@ -1,0 +1,52 @@
+---
+id: profile-gradle
+title: Java, Kotlin and Gradle
+group: Languages
+order: 96
+summary: How OxIDE works with Java and Kotlin projects built with Gradle: the Gradle tool window and its sync, running tasks and tests, the JDK, and the language servers built on IntelliJ.
+---
+OxIDE supports Java, Kotlin and Groovy as languages that are always on: highlighting, structure, the gutter's ▶ and language servers. The Gradle profile turns on when a project has a Gradle build. It adds the **Gradle** tool window and a sync that keeps it up to date. See [Languages and profiles](doc:languages-and-profiles) for how languages and profiles fit together.
+
+## When the Gradle profile is active
+
+The profile turns on when the project's folder contains `settings.gradle(.kts)` or `build.gradle(.kts)`. When you open a file on its own, OxIDE opens the build it belongs to: the nearest folder above it with Gradle settings, else with a build script.
+
+## The Gradle tool window
+
+Open it with {{action:toolwindow.gradle}}, or click **Gradle** on the right-hand tool window stripe. It shows each project in the build (the root first, then `:app`, `:libs:core`…) with what it is (`application`, `library`, `kotlin`, `java`) and its Java toolchain (`java 17`) on the right. Under each project:
+
+| Row | What it shows |
+|---|---|
+| Tasks | The project's tasks by group (`build`, `verification`…; ungrouped ones under `other`). Double-click a task, or press Enter on it, to run it |
+| Dependencies | Its declared dependencies (`group:name:version`, versions from a version catalog filled in), with the configuration (`implementation`, `testImplementation`…) on the right. A dependency on another project opens that project's build script |
+| Source Sets | Each source set (`main`, `test`…) and its source and resource folders; a folder that doesn't exist says `missing` |
+
+Press Enter or double-click a project to open its build script. Type in the filter field at the top to keep only projects, tasks and dependencies whose names contain what you type. The toolbar has **Sync All Gradle Projects** ({{action:gradle.sync}}), **Expand All** and **Collapse All**.
+
+## Syncing
+
+The sync asks Gradle about your build, using the build's own wrapper (`gradlew`) when it has one. It runs OxIDE's init script with Gradle's `help` task: the projects are configured, and the script prints what the window shows. Nothing is compiled, and dependencies aren't resolved, so a sync is quick and needs no network once Gradle itself is set up.
+
+It runs when the project opens, when you choose {{action:gradle.sync}}, and when a build script, `gradle.properties`, a version catalog (`*.versions.toml`) or the wrapper's properties change. A save that leaves a file as it was doesn't count. Its step shows in the **Sync** tab of the Build window ({{action:toolwindow.build}}). To stop syncing on changes, turn off **Sync when build scripts change** in **Settings ▸ Languages & Frameworks ▸ Java ▸ Gradle**.
+
+The Project view leaves out `build`, `.gradle` and `.kotlin`.
+
+## Running tasks and tests
+
+The **Gradle** run configuration type runs any tasks and arguments with the build's wrapper. A ▶ in the gutter makes one:
+
+| ▶ beside | Command |
+|---|---|
+| A test method (JUnit 4 or 5, TestNG, kotlin.test) | `:app:test --tests 'pkg.Class.method' --rerun` |
+| A test class | `:app:test --tests 'pkg.Class' --rerun` |
+| `main`, in a project with the `application` plugin | `:app:run` |
+
+`--rerun` runs the tests even when Gradle thinks they're up to date. A run of a test task reports each test to the test runner as it finishes, through OxIDE's init script: the tree shows each class, its methods, and a parameterized test's cases under its method, with their times and failures. Rerunning chosen tests replaces any `--tests` with theirs. When a Gradle build opens, OxIDE also suggests `gradle build`, `gradle test` and, where a build applies the `application` plugin, `gradle run`. See [Run configurations](doc:run-configurations) and [Tests](doc:tests).
+
+## The JDK
+
+OxIDE finds the JDKs on your machine: macOS's `JavaVirtualMachines` folders, Homebrew's `openjdk`s, SDKMAN's, Gradle's downloaded toolchains, mise's and asdf's, and `JAVA_HOME`. Choose one in **Settings ▸ Languages & Frameworks ▸ Java ▸ JDK** (per project). **Automatic** uses the version the project asks for in `.java-version`, `.sdkmanrc` or `.tool-versions`, else the newest found. A Gradle toolchain (`languageVersion = 17`) picks its own JDK among those found.
+
+## The language servers
+
+Java's language server is IntelliJ Community's own Java analysis, running in the background without its window: its errors and inspections, its completion, Go to Declaration and documentation. It runs on IntelliJ Community's platform, which OxIDE downloads the first time you open a Java file, after asking (about 660 MB), and on a JDK 25 or newer from those it found. Kotlin's language server is JetBrains' kotlin-lsp, also downloaded after asking (about 365 MB). Each project gets its own server process; see [Languages and profiles](doc:languages-and-profiles#how-a-server-starts).

@@ -1,0 +1,54 @@
+// OxIDE's test listener for Gradle runs (D-464): every Test task reports
+// each test as it starts and ends on its own line, `##oxide-test {json}`,
+// for OxIDE's test tree. Names are `pkg.Class::method`, and a parameterized
+// test's cases `pkg.Class::method::[1] 1` (JUnit's `method()` loses its
+// parentheses). Written to a temporary file and passed with --init-script.
+import groovy.json.JsonOutput
+
+def oxideName = { TestDescriptor d ->
+    def cls = d.className ?: d.parent?.className ?: ''
+    def name = d.name.replaceAll(/\(\)$/, '')
+    def bracket = name.indexOf('(')
+    if (bracket > 0 && name != d.displayName) {
+        return "${cls}::${name.substring(0, bracket)}::${d.displayName}"
+    }
+    return "${cls}::${name}"
+}
+
+def oxideSay = { Map event ->
+    println '##oxide-test ' + JsonOutput.toJson(event)
+}
+
+allprojects {
+    tasks.withType(Test).configureEach { Test task ->
+        def output = [:]
+        task.addTestOutputListener({ TestDescriptor d, TestOutputEvent e ->
+            if (d.className != null) {
+                def key = oxideName(d)
+                output[key] = (output[key] ?: '') + e.message
+            }
+        } as TestOutputListener)
+        task.addTestListener(new TestListener() {
+            void beforeSuite(TestDescriptor suite) {}
+            void afterSuite(TestDescriptor suite, TestResult result) {}
+            void beforeTest(TestDescriptor d) {
+                oxideSay([event: 'started', name: oxideName(d)])
+            }
+            void afterTest(TestDescriptor d, TestResult r) {
+                def name = oxideName(d)
+                def text = output.remove(name) ?: ''
+                if (r.exception != null) {
+                    def w = new StringWriter()
+                    r.exception.printStackTrace(new PrintWriter(w))
+                    text += w.toString()
+                }
+                oxideSay([
+                    event: r.resultType.toString().toLowerCase(),
+                    name: name,
+                    secs: (r.endTime - r.startTime) / 1000.0,
+                    output: text,
+                ])
+            }
+        })
+    }
+}

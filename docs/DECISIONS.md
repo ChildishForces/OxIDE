@@ -6045,6 +6045,55 @@ Chris's choices: the plugin ships as a **prebuilt jar in the repository** (over 
 
 **Not done:** semantic tokens from IntelliJ's highlighting, quick-fixes as code actions, formatting, rename and find usages (later); progress for a download beyond its start and failure notices; Windows' `intellij-server` launcher name is assumed (`.exe`), not checked.
 
+### D-464 · JVM, milestone 3: the Gradle profile and run type
+
+The fourth of ADR 0019's milestones.
+
+**The Gradle run configuration type** (`oxide-lang-java/src/run.rs`; a language's run templates, ADR 0011)
+- **What it runs:** tasks and arguments through the build's wrapper (`gradlew`, else `gradle`), with `--console=plain`.
+- **From the gutter:** Java's and Kotlin's runnables share the key `jvm`, so both use it.
+  - **A test** runs as `:app:test --tests 'pkg.Class.method' --rerun`. `--rerun` is there because Gradle skips tests it thinks are up to date; a class runs the same way with the class's name.
+  - **`main`** runs as `:app:run` in a project whose build applies the `application` plugin (read from the script). Others wait for the Application type (milestone 5).
+  - **The project** is the nearest build script's folder within the build (`:app`, `:libs:core`); the build is its settings' folder.
+- **Test results:** a run of a test task gets OxIDE's init script (`gradle/oxide-tests.gradle`, written once to the temporary folder by content), with the configuration cache off for that run, since listeners can't be cached.
+  - **The listener:** it prints `##oxide-test {json}` as each test starts and ends (result, time, the test's output and a failure's stack).
+  - **Names:** `pkg.Class::method`. JUnit's `method()` loses its parentheses; a parameterized test's cases go under their method (`::positive::[1] 1`).
+  - **Reruns:** rerunning chosen tests replaces `--tests`, after the test task.
+- **Detection:** `gradle build` and `gradle test`, plus `gradle run` where a build applies the `application` plugin.
+
+**`oxide-profile-gradle`** (active for Gradle settings or a build script; a file opens its build)
+- **The model:** OxIDE's init script (`gradle/oxide-model.gradle`), run by the wrapper with `-q --no-configuration-cache -Doxide.model=true help`. Once every project is configured, it prints `##oxide-model {json}`:
+  - each project's path, folder and known plugins;
+  - the application's main class and the Java toolchain;
+  - source sets' Java, Kotlin and resource folders;
+  - declared dependencies by configuration, with catalog versions filled in;
+  - tasks with their groups.
+
+  Nothing is resolved or compiled; it took 0.35 s on the sample with the daemon warm.
+- **Sync:** on start, on demand (Sync All Gradle Projects), and when a build script, `gradle.properties`, a version catalog or the wrapper's properties change from what the last sync read (`build` and `.gradle` ignored). It shows as a step in the Build window's Sync tab; Settings ▸ Languages & Frameworks ▸ Java ▸ Gradle can turn the automatic sync off.
+- **The Gradle tool window** (right, the shared tree and filter; IntelliJ's Gradle icons):
+  - each project, with its kind and toolchain (`application · java 17`);
+  - its tasks by group (ungrouped under "other"); Enter or a double-click runs one;
+  - its dependencies, with the configuration on the right (a project dependency opens that project's build script);
+  - its source sets' folders, `missing` where one doesn't exist.
+
+  A project opens its build script.
+- **Excluded:** `build`, `.gradle`, `.kotlin`. **User docs:** "Java, Kotlin and Gradle" (`docs/profile-gradle.md`): the window, sync, tasks and tests, the JDK, the servers.
+
+**Platform:** `BackgroundTask::take_runs` (new): configurations a profile asks to run (`RunRequest`: type, name, values), run as a ▶'s, as temporary configurations.
+
+**Also:** the .NET window had a stray doc comment left from the Go window; removed.
+
+**Verified:**
+- tests: the listener's lines, reruns' filters, runnables (projects, `:app:run` only with `application`), detection, the model's parse, which files count, `take_runs`, the window's rows and filter, and Enter running a task;
+- the listener and the model script run by hand on the Gradle sample;
+- headless snapshots:
+  - **tests from the gutter:** "Tests failed: 1, passed: 3 of 4 tests", with a parameterized test's two cases and results in the gutter;
+  - **the window:** "Automatic (Gradle)", the sync's step ("2 projects, 48 tasks", 350 ms), and the expanded tree;
+  - **a task from the window**, filtered to "test": `:app:testClasses` ran.
+
+**Not done:** Maven (milestone 4); debugging Gradle runs and the Application type (milestone 5); test runs and the model use the build's own JDK resolution, not OxIDE's JDK setting (Gradle's `JAVA_HOME`).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

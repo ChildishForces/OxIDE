@@ -42,6 +42,7 @@ oxide-lang-java.workspace = true
 oxide-lang-kotlin.workspace = true
 oxide-lang-groovy.workspace = true
 oxide-profile-dotnet.workspace = true
+oxide-profile-gradle.workspace = true
 oxide-lang-rust.workspace = true
 oxide-lang-markdown.workspace = true
 oxide-lang-css.workspace = true

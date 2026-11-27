@@ -1,0 +1,59 @@
+// OxIDE's Gradle model (D-464): run as `gradle -q --init-script <this>
+// -Doxide.model=true help` (no configuration cache), it prints the build
+// on one line, `##oxide-model {json}`, once every project is configured:
+// each project's path, folder and plugins, its application's main class
+// and Java toolchain, its source sets' folders, its declared dependencies
+// by configuration (as written, versions from a catalog filled in; nothing
+// resolved, so nothing is downloaded), and its tasks by group.
+import groovy.json.JsonOutput
+
+if (System.getProperty('oxide.model') != null) {
+    gradle.projectsEvaluated { g ->
+        def wanted = ['api', 'implementation', 'compileOnly', 'runtimeOnly', 'testImplementation',
+                      'testCompileOnly', 'testRuntimeOnly', 'annotationProcessor', 'kapt', 'ksp']
+        def known = ['java', 'java-library', 'application', 'groovy', 'org.jetbrains.kotlin.jvm',
+                     'org.jetbrains.kotlin.multiplatform', 'org.springframework.boot',
+                     'com.android.application', 'com.android.library', 'war', 'java-platform']
+        def projects = g.rootProject.allprojects.collect { p ->
+            def sourceSets = p.extensions.findByName('sourceSets')
+            def java = p.extensions.findByName('java')
+            def app = p.extensions.findByName('application')
+            def toolchain = null
+            try { toolchain = java?.toolchain?.languageVersion?.getOrNull()?.asInt() } catch (ignored) {}
+            def main = null
+            try { main = app?.mainClass?.getOrNull() } catch (ignored) {}
+            [
+                path: p.path,
+                name: p.name,
+                dir: p.projectDir.path,
+                plugins: known.findAll { p.pluginManager.hasPlugin(it) },
+                mainClass: main,
+                toolchain: toolchain,
+                sourceSets: sourceSets == null ? [] : sourceSets.collect { s ->
+                    def kotlin = s.extensions.findByName('kotlin')
+                    [
+                        name: s.name,
+                        java: s.java.srcDirs*.path,
+                        kotlin: kotlin == null ? [] : kotlin.srcDirs*.path,
+                        resources: s.resources.srcDirs*.path,
+                    ]
+                },
+                dependencies: p.configurations.findAll { it.name in wanted }.collectMany { c ->
+                    c.dependencies.collect { d ->
+                        def project = null
+                        if (d instanceof ProjectDependency) {
+                            project = d.hasProperty('path') ? d.path : d.dependencyProject.path
+                        }
+                        [configuration: c.name, group: d.group, name: d.name, version: d.version, project: project]
+                    }
+                },
+                tasks: p.tasks.collect { t -> [name: t.name, group: t.group, description: t.description] },
+            ]
+        }
+        println '##oxide-model ' + JsonOutput.toJson([
+            gradleVersion: g.gradleVersion,
+            root: g.rootProject.projectDir.path,
+            projects: projects,
+        ])
+    }
+}

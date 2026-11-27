@@ -136,9 +136,9 @@ fn found(name: &str, query: &str) -> Option<std::ops::Range<usize>> {
     })
 }
 
-/// The tree for `modules` filtered by `query` (case-insensitive, a part of
-/// a name): its nodes, icons, right-hand details, highlighted matches, and
-/// each node's file.
+/// The tree for `projects` filtered by `query` (case-insensitive, a part
+/// of a name): its nodes, icons, right-hand details, highlighted matches,
+/// and each node's file.
 pub(crate) struct Rows {
     pub nodes: Vec<Node>,
     pub icons: Vec<Option<Icon>>,
@@ -170,8 +170,6 @@ impl Rows {
     }
 }
 
-/// A package's name in the tree: its import path within its module (the
-/// module's own package by the module path's last part).
 /// A project's detail: what it is and its framework(s):
 /// `program · net11.0`, `tests · net11.0`, `library · net8.0;net10.0`.
 fn project_detail(p: &Project) -> String {

@@ -100,8 +100,9 @@ impl Language for Kotlin {
                 semantic_capture: standard_semantic_capture,
                 consent: None,
             }],
+            // Run by Java's build tools' types (`jvm`).
             runnables: vec![RunnablesContribution {
-                language: "kotlin",
+                language: "jvm",
                 extensions: vec!["kt"],
                 find: Arc::new(runnables::find),
             }],

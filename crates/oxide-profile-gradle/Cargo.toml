@@ -1,0 +1,17 @@
+[package]
+name = "oxide-profile-gradle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# The Gradle profile (D-070, ADR 0006, D-464): builds, their projects,
+# tasks and dependencies. The languages are `oxide-lang-java`,
+# `oxide-lang-kotlin` and `oxide-lang-groovy`.
+[dependencies]
+oxide-ui.workspace = true
+oxide-workbench.workspace = true
+oxide-lang-java.workspace = true
+oxide-render.workspace = true
+serde_json = "1"

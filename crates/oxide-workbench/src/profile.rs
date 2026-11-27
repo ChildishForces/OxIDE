@@ -142,6 +142,15 @@ pub struct RunConfig {
     pub env: Vec<(String, String)>,
 }
 
+/// A configuration a profile asks to run (D-464): its type, name and
+/// values, as a ▶'s.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunRequest {
+    pub kind: String,
+    pub name: String,
+    pub values: crate::run_configs::Values,
+}
+
 /// A line that can be run (a ▶ in the gutter) and the configuration it
 /// makes (ADR 0010): its type, name and values.
 #[derive(Clone, Debug, PartialEq)]
@@ -287,6 +296,13 @@ pub trait BackgroundTask {
     /// language server restarted after it configured one, D-341). Polled
     /// on the UI thread.
     fn take_actions(&mut self) -> Vec<Action> {
+        Vec::new()
+    }
+
+    /// Configurations to run, asked for since the last call (a task
+    /// double-clicked in the profile's tool window, D-464): each runs as a
+    /// ▶ does, as a temporary configuration. Polled on the UI thread.
+    fn take_runs(&mut self) -> Vec<RunRequest> {
         Vec::new()
     }
     /// Files in the project changed on disk (created, changed or removed;

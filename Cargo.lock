@@ -4741,6 +4741,7 @@ dependencies = [
  "oxide-plugins",
  "oxide-profile-dotnet",
  "oxide-profile-go",
+ "oxide-profile-gradle",
  "oxide-profile-rust",
  "oxide-profile-swift",
  "oxide-profile-typescript",
@@ -5205,6 +5206,17 @@ name = "oxide-profile-go"
 version = "0.1.0"
 dependencies = [
  "oxide-lang-go",
+ "oxide-render",
+ "oxide-ui",
+ "oxide-workbench",
+ "serde_json",
+]
+
+[[package]]
+name = "oxide-profile-gradle"
+version = "0.1.0"
+dependencies = [
+ "oxide-lang-java",
  "oxide-render",
  "oxide-ui",
  "oxide-workbench",

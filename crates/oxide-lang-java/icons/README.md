@@ -2,7 +2,7 @@
 
 IntelliJ IDEA Community's New UI ("expui") icons, dark variants, from
 [`platform/icons/src/expui`](https://github.com/JetBrains/intellij-community/tree/master/platform/icons/src/expui)
-(`fileTypes/java`, and `nodes/` `class`, `classAbstract`, `interface`,
+(`fileTypes/java`, `fileTypes/gradle` (the Gradle run type), and `nodes/` `class`, `classAbstract`, `interface`,
 `enum`, `annotation`, `record`, `method`, `field` and `jdk`). Apache License
 2.0 (`LICENSE-intellij.txt`, with IntelliJ's `NOTICE-intellij.txt`).
 **Modified:** renamed (the `_dark` suffix dropped); contents unchanged.

@@ -21,6 +21,7 @@
 //!   settings, else the outermost `pom.xml`, else the repository.
 
 pub mod jdks;
+pub mod run;
 mod runnables;
 pub mod server;
 
@@ -116,11 +117,15 @@ impl Language for Java {
                 title: "Java File",
                 extension: "java",
             }],
+            // Java's and Kotlin's runnables share the build tools' types.
             runnables: vec![RunnablesContribution {
-                language: "java",
+                language: "jvm",
                 extensions: EXTENSIONS.to_vec(),
                 find: Arc::new(runnables::find),
             }],
+            config_types: vec![run::config_type(Some(icon(include_bytes!(
+                "../icons/gradle.svg"
+            ))))],
             language_servers: vec![LanguageServer {
                 language_id: "java",
                 extensions: EXTENSIONS.to_vec(),
