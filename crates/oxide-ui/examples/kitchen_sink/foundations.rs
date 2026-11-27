@@ -312,17 +312,27 @@ fn swatch(tree: &mut WidgetTree, grid: WidgetId, token: Token, name: &str, what:
     let c = tree.add_child(grid, card(wide(226.0)).clipping());
     // The colour, over the card's and the window's fill so translucent
     // ones show what they do.
+    // Inset in the card, so its own edge shows all round.
     let mut top = sized(226.0, 64.0);
     top.size.width = Dimension::auto();
-    let chip_area = tree.add_child(c, Panel::new(top).background(theme::BG).rounded(10.0));
+    top.margin = oxide_ui::kit::taffy::Rect {
+        left: oxide_ui::kit::taffy::LengthPercentageAuto::length(6.0),
+        right: oxide_ui::kit::taffy::LengthPercentageAuto::length(6.0),
+        top: oxide_ui::kit::taffy::LengthPercentageAuto::length(6.0),
+        bottom: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+    };
+    let chip_area = tree.add_child(c, Panel::new(top).background(theme::BG).rounded(6.0));
     let mut fill = sized(0.0, 64.0);
     fill.size.width = Dimension::percent(1.0);
     tree.add_child(
         chip_area,
         Panel::new(fill)
             .background(token)
-            .rounded(10.0)
-            .border(1.0, theme::SEPARATOR),
+            .rounded(6.0)
+            // An edge inside the chip that dark colours on the dark page
+            // still show against: the text colour at 10% (near-white in
+            // Dark, black in Light).
+            .border(1.0, theme::Paint::Faded(theme::UI_TEXT, 0.1)),
     );
     let mut text = column(3.0);
     text.padding = pad(10.0, 12.0, 12.0, 12.0);
