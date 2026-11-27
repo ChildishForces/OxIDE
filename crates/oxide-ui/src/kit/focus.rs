@@ -8,7 +8,6 @@
 //! sets, for a frame around a field, [`FocusBorder::set`]), and repaints
 //! the control on timed redraws while it changes, so idle stays idle.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use oxide_render::{Color, Quad, Rect};
@@ -16,24 +15,23 @@ use oxide_render::{Color, Quad, Rect};
 use crate::kit::DrawCx;
 use crate::theme;
 
-/// How long the change takes.
-pub const DURATION: Duration = Duration::from_millis(120);
+/// How long the change takes (`motion::FOCUS`).
+pub const DURATION: Duration = theme::motion::FOCUS;
 /// Between frames while it changes.
-const FRAME: Duration = Duration::from_millis(8);
+const FRAME: Duration = theme::motion::FRAME;
 /// The border's widths at rest and focused.
 pub const WIDTH: f32 = 1.0;
 pub const FOCUSED_WIDTH: f32 = 2.0;
 
-static INSTANT: AtomicBool = AtomicBool::new(false);
-
-/// Changes of focus take effect at once (verifiers: a partial frame and
-/// the full one it's compared with must not depend on the clock).
+/// Changes take effect at once (verifiers: a partial frame and the full
+/// one it's compared with must not depend on the clock). Every animation's
+/// switch: `theme::motion::set_instant` (D-430).
 pub fn set_instant(on: bool) {
-    INSTANT.store(on, Ordering::Relaxed);
+    theme::motion::set_instant(on);
 }
 
 pub fn instant() -> bool {
-    INSTANT.load(Ordering::Relaxed)
+    theme::motion::instant()
 }
 
 /// A control's focus border and its change in progress.
@@ -80,7 +78,7 @@ impl FocusBorder {
             return target;
         }
         let x = (since.elapsed().as_secs_f32() / DURATION.as_secs_f32()).clamp(0.0, 1.0);
-        let e = 1.0 - (1.0 - x).powi(3);
+        let e = theme::motion::EASE_RESPOND.at(x);
         self.from + (target - self.from) * e
     }
 

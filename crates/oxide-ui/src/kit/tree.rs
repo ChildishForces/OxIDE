@@ -2030,10 +2030,10 @@ impl WidgetTree {
     }
 
     /// How long the mouse rests before a tooltip shows.
-    const TOOLTIP_DELAY: std::time::Duration = std::time::Duration::from_millis(600);
+    const TOOLTIP_DELAY: std::time::Duration = crate::theme::motion::TOOLTIP_DELAY;
     /// After leaving a shown tooltip's trigger, how long another trigger
     /// shows its tooltip straight away.
-    const TOOLTIP_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
+    const TOOLTIP_GRACE: std::time::Duration = crate::theme::motion::TOOLTIP_GRACE;
 
     /// The mouse moved over `hit`: keep a tooltip that still applies, or
     /// start waiting for the new one (a timer brings a frame then).

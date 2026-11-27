@@ -29,11 +29,12 @@ const WAVELENGTH: f32 = 24.0;
 /// Between the filled part and the track.
 const GAP: f32 = 4.0;
 /// How long the fill takes to reach a new value.
-const EASE: Duration = Duration::from_millis(300);
-/// The wave travels this many px a second; an indeterminate cycle.
-const SPEED: f32 = 30.0;
-const CYCLE: f32 = 1.8;
-const FRAME: Duration = Duration::from_micros(16_667);
+const EASE: Duration = crate::theme::motion::PROGRESS;
+/// The wave travels this many px a second; an indeterminate cycle
+/// (seconds).
+const SPEED: f32 = crate::theme::motion::WAVE_SPEED;
+const CYCLE: f32 = crate::theme::motion::PROGRESS_CYCLE.as_secs_f32();
+const FRAME: Duration = crate::theme::motion::FRAME_60;
 
 pub struct ProgressBar {
     /// `None`: indeterminate.
@@ -105,7 +106,7 @@ impl ProgressBar {
             return to;
         };
         let u = (now.duration_since(since).as_secs_f32() / EASE.as_secs_f32()).min(1.0);
-        let e = 1.0 - (1.0 - u).powi(3);
+        let e = crate::theme::motion::EASE_RESPOND.at(u);
         self.from + (to - self.from) * e
     }
 
@@ -131,14 +132,7 @@ impl ProgressBar {
 /// across each cycle, each head leading its tail, eased in and out.
 fn indeterminate(t: f32) -> Vec<(f32, f32)> {
     let u = (t / CYCLE).fract();
-    let ease = |x: f32| {
-        let x = x.clamp(0.0, 1.0);
-        if x < 0.5 {
-            4.0 * x * x * x
-        } else {
-            1.0 - (-2.0 * x + 2.0).powi(3) / 2.0
-        }
-    };
+    let ease = |x: f32| crate::theme::motion::EASE_TRAVEL.at(x);
     let seg = |head_at: f32, head_for: f32, tail_at: f32, tail_for: f32| {
         (
             ease((u - tail_at) / tail_for),

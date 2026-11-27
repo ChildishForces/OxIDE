@@ -55,13 +55,13 @@ pub struct Momentum {
 /// A mouse wheel's scroll (D-140): how fast it settles, and how far one
 /// event travels relative to its delta (a notch's 40 px → 60 px, three
 /// editor lines, over about 0.2 s).
-pub const WHEEL_RATE: f32 = 18.0;
-pub const WHEEL_GAIN: f32 = 1.5;
+pub const WHEEL_RATE: f32 = crate::theme::motion::MOMENTUM_WHEEL.rate;
+pub const WHEEL_GAIN: f32 = crate::theme::motion::MOMENTUM_WHEEL.gain;
 
 impl Momentum {
     /// Advance by `dt`, returning the distance travelled.
     pub fn step(&mut self, dt: f32) -> f32 {
-        self.step_at(dt, 4.0)
+        self.step_at(dt, crate::theme::motion::MOMENTUM_FLICK.rate)
     }
 
     /// Advance by `dt` decaying at `rate` per second: the velocity's

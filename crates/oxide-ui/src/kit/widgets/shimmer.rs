@@ -19,10 +19,10 @@ use crate::kit::{AccessCx, DrawCx, MeasureCx, Widget};
 use crate::theme::{self, Paint, Token};
 
 /// The shortest sweep, start to end (OpenIDEA's 2 s, for a short line).
-pub const PERIOD: f32 = 2.0;
+pub const PERIOD: f32 = crate::theme::motion::SHIMMER_PERIOD.as_secs_f32();
 /// How fast the band travels (logical px a second): a long line's sweep
 /// takes longer than a short one's, at the same pace (D-298).
-pub const SPEED: f32 = 100.0;
+pub const SPEED: f32 = crate::theme::motion::SHIMMER_SPEED;
 
 /// How long a sweep across a line `w` wide takes: the band's whole travel
 /// at [`SPEED`], at least [`PERIOD`].
@@ -32,7 +32,7 @@ pub fn period(w: f32) -> f32 {
 /// Strips the band is drawn in, each side of its centre.
 const STRIPS: usize = 6;
 /// Between frames while it shimmers.
-pub const FRAME: Duration = Duration::from_millis(33);
+pub const FRAME: Duration = crate::theme::motion::FRAME_30;
 /// The base colour and the glow (OpenIDEA's `--fg-muted` and `--fg`).
 pub const BASE: Token = theme::SHIMMER;
 pub const GLOW: Token = theme::SHIMMER_GLOW;

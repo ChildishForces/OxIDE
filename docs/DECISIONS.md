@@ -5515,6 +5515,17 @@ Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"
 - **Verified:** tests (the opacity in and out, the repaints asked for, turning back mid-fade); a snapshot shown 400 ms after a scroll and gone after 2.3 s; all three `--verify-partial` runs; the workspace's tests.
 - **Not verified:** the fade's look mid-way on screen (snapshots can't hit a 150 ms window reliably).
 
+### D-430 · Motion tokens, and a Motion page in the style guide
+
+- **What (Chris):** "add a section to the ui kitchen sink foundations section about motion and state durations and easings/spring configs. If these are not already tokenised, tokenise them and make sure that those tokens are used throughout the application."
+- **Found:** none were tokens. Some 30 numbers lived as local constants or inline formulas across `oxide-ui`, the editor, the terminal and the workbench: four copies of the caret's 500 ms blink, three of the cubic ease-out, three of the in-out cubic, two of smoothstep, and three frame intervals in eleven places.
+- **Decided:** `theme::motion` (Rust constants, not theme TOML: motion doesn't change with Dark or Light). Durations are named by role (what moves), not a bare scale, so two roles sharing a value today can part tomorrow: transitions, delays and lingers, loops, frames. `Easing` (Linear, OutCubic, InOutCubic, Smooth) with roles `EASE_RESPOND`, `EASE_TRAVEL`, `EASE_FADE`; `SpringConfig` (`SPRING_SLIDE`, stiffness 900) and `MomentumConfig` (`MOMENTUM_WHEEL` 18/s × 1.5, `MOMENTUM_FLICK` 4/s); `CATALOGUE` for the guide. `set_instant` moved here from `focus` (which forwards to it): it's every animation's switch.
+- **No timing changed.** Every animation now reads its value from the tokens (local names kept where they read well): focus border, scrollbars, `Fade`, `FadeIn`, the segmented control, the progress bar, tabs (their settling and spinner), shimmer, tooltips, carets (text field, search field, inline edit, editor), the editor's hover delay and gutter fades, the terminal's caret (its 530 ms kept as `TERMINAL_BLINK`), the hover popup's grace, the status bar's activity (its 1.4 s sweep as `STATUS_SWEEP`), the window zoom, the split spring, the wheel and flick momentum.
+- **Left out on purpose:** debounces, polling and I/O timeouts (the watcher's quiet period, analysis pushes, retries); the double-click interval; the diff connectors' and shimmer's spatial smoothsteps (shapes, not motion).
+- **Kitchen sink:** Foundations ▸ Motion: each duration by group with its value, easing and use; transitions and loops play (a dot crossing a track over the token's time with its easing; TAB_SETTLE's exponential approach) once when shown and again on hover, so the page doesn't keep the window busy; the four easings plotted with a marker running along; the slide spring's step response and both momentums' decay, with their numbers (the spring settles in about 220 ms).
+- **CLAUDE.md:** a rule: motion comes from tokens.
+- **Verified:** tests (the easings, the spring's damping and settling, the guide's durations); the workspace's tests with `OXIDE_VERIFY_LAYOUT=panic`; all three `--verify-partial` runs; snapshots of the page in Dark and Light.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

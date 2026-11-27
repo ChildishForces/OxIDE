@@ -119,6 +119,29 @@ pub fn stories() -> Vec<Story> {
                 "Round a corner of something that scrolls under a fixed edge (blits carry it along).",
             ],
         },
+        Story {
+            group: "Foundations",
+            name: "Motion",
+            icon: icons::run_run,
+            lead: "How long things take and how they move. Every duration, easing, spring and frame rate is a token in `theme::motion`: transitions respond quickly and settle, fades are gentle at both ends, and nothing moves when nothing changes.",
+            api: "oxide_ui::theme::motion",
+            refs: &["D-430", "D-276", "D-429"],
+            knobs: &[],
+            play: None,
+            code: no_code,
+            gallery: Some(crate::motion::page),
+            dos: &[
+                "Take a duration and an easing from `theme::motion` by what moves (`FADE`, `EASE_FADE`), never a number in place.",
+                "Repaint only what moves, only while it moves: timed redraws at `FRAME`, none at rest.",
+                "Respect `motion::instant()`: a change asked to be instant takes effect at once.",
+                "Use a spring for anything that can be interrupted mid-way (a slide reversed): it keeps its speed.",
+            ],
+            donts: &[
+                "Animate what people are reading or typing into.",
+                "Keep a loop running for something that isn't under way (a spinner with nothing pending).",
+                "Add a new token when an existing role fits; add one, with its use, when none does.",
+            ],
+        },
     ]
 }
 

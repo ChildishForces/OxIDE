@@ -6,6 +6,7 @@
 //! [`Paint`], a token or a fixed colour, so a theme switch reaches them.
 
 mod file;
+pub mod motion;
 mod tokens;
 
 pub use file::{Theme, ThemeError, builtin, builtins, load_dir};

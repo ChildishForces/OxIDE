@@ -14,10 +14,10 @@ use taffy::Style;
 use crate::kit::{AccessCx, Composite, DrawCx, Widget};
 
 /// How long it takes, and how far below it starts (logical px).
-pub const DURATION: Duration = Duration::from_millis(360);
-pub const RISE: f32 = 4.0;
+pub const DURATION: Duration = crate::theme::motion::ENTER;
+pub const RISE: f32 = crate::theme::motion::ENTER_RISE;
 /// Between frames while it fades.
-const FRAME: Duration = Duration::from_millis(8);
+const FRAME: Duration = crate::theme::motion::FRAME;
 
 pub struct FadeIn {
     style: Style,
@@ -46,8 +46,7 @@ impl FadeIn {
 
     /// How far along it is (0 to 1, eased out), `t` seconds in.
     pub fn progress(t: f32) -> f32 {
-        let x = (t / DURATION.as_secs_f32()).clamp(0.0, 1.0);
-        1.0 - (1.0 - x).powi(3)
+        crate::theme::motion::EASE_RESPOND.at(t / DURATION.as_secs_f32())
     }
 
     fn eased(&self) -> f32 {

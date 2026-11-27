@@ -79,8 +79,9 @@ fn report_stall(what: &str, since: Instant) {
     }
 }
 
-/// How long a title bar zoom takes (D-356; about AppKit's own).
-const ZOOM_SECS: f64 = 0.28;
+/// How long a title bar zoom takes (D-356; about AppKit's own;
+/// `motion::ZOOM`).
+const ZOOM_SECS: f64 = crate::theme::motion::ZOOM.as_secs_f64();
 
 /// A resize with no further `Resized` events for this long is over.
 const RESIZE_SETTLE: Duration = Duration::from_millis(200);
@@ -968,11 +969,7 @@ impl<V: View> Host<V> {
         }
         let zooming = if let Some((begun, from, to)) = self.zooming {
             let t = (begun.elapsed().as_secs_f64() / ZOOM_SECS).min(1.0);
-            let e = if t < 0.5 {
-                4.0 * t * t * t
-            } else {
-                1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
-            };
+            let e = f64::from(crate::theme::motion::EASE_TRAVEL.at(t as f32));
             let mut f = [0.0; 4];
             for i in 0..4 {
                 f[i] = (from[i] + (to[i] - from[i]) * e).round();

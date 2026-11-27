@@ -27,12 +27,13 @@ const PAD: f32 = 2.0;
 const MIN_THUMB: f32 = 24.0;
 const THUMB: crate::theme::Token = theme::SCROLLBAR;
 const THUMB_ACTIVE: crate::theme::Token = theme::SCROLLBAR_ACTIVE;
-/// How long the horizontal bar stays after it was last wanted.
-pub const H_LINGER: Duration = Duration::from_secs(2);
-/// How long a bar takes to fade in or out (D-429).
-pub const FADE: Duration = Duration::from_millis(150);
+/// How long a bar stays after it was last wanted
+/// (`motion::SCROLLBAR_LINGER`).
+pub const H_LINGER: Duration = crate::theme::motion::SCROLLBAR_LINGER;
+/// How long a bar takes to fade in or out (D-429, `motion::FADE`).
+pub const FADE: Duration = crate::theme::motion::FADE;
 /// Between a fading bar's frames.
-const FADE_FRAME: Duration = Duration::from_millis(8);
+const FADE_FRAME: Duration = crate::theme::motion::FRAME;
 
 static SHOWN: AtomicBool = AtomicBool::new(true);
 
@@ -85,11 +86,7 @@ impl Default for Scrollbars {
 /// (verifiers: a partial frame and the full one it's compared with must
 /// not depend on the clock; `focus::set_instant`).
 fn fade() -> Duration {
-    if crate::kit::focus::instant() {
-        Duration::ZERO
-    } else {
-        FADE
-    }
+    crate::theme::motion::duration(FADE)
 }
 
 /// A bar's opacity at `now`: fading in from `since`, out after `until`.
@@ -112,9 +109,7 @@ fn opacity(since: Option<Instant>, until: Option<Instant>, now: Instant) -> f32 
             1.0 - (now.duration_since(u).as_secs_f32() / f).min(1.0)
         }
     });
-    let o = fade_in.min(fade_out);
-    // Eased: smoothstep.
-    o * o * (3.0 - 2.0 * o)
+    crate::theme::motion::EASE_FADE.at(fade_in.min(fade_out))
 }
 
 /// When a bar that shows until `until` (since `since`) next needs its strip

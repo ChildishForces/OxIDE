@@ -94,6 +94,9 @@ The framework is AppKit-style retained widgets, chosen by Chris. A SwiftUI-style
 - **Colours come from the theme:** draw with a token (`theme::UI_TEXT.get()`), never a `Color::hex` literal. A new colour is a new key in `theme/tokens.rs` with a value in both `themes/dark.toml` and `light.toml`.
 - **A colour a widget keeps is a `theme::Paint`** (builders take `impl Into<Paint>`; pass the token, not `.get()`), and caches of themed drawing are keyed by the colour or cleared in `Widget::theme_changed`, so a live theme switch reaches them.
 
+**Motion (D-430):**
+- **Motion comes from tokens:** take a duration, easing, spring or frame interval from `theme::motion` by what moves (`FADE` with `EASE_FADE`, `FOCUS`, `SPRING_SLIDE`), never a number in place; a new role gets a token (and a row in `motion::CATALOGUE`, which the kitchen sink's Foundations ▸ Motion shows). Debounces, polling and I/O timeouts aren't motion. Honour `motion::instant()` (verifiers' `focus::set_instant`): changes take effect at once.
+
 **Drawing and damage:**
 - **Invalidate the minimum.** Prefer `set_needs_display_in(rect)` over `set_needs_display()`.
 - **Layout is incremental (D-366).** A widget whose size may have changed must be reached through `tree.get_mut` (measured again), or ask with `set_needs_layout()` (everything laid out again); a widget whose own state changes its size (a field gaining a line) calls `cx.set_needs_measure()` (D-407). Changing what `measure` returns through `get_mut_quiet` or shared state alone leaves a stale layout; `OXIDE_VERIFY_LAYOUT=panic` catches it.

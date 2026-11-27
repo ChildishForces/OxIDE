@@ -21,6 +21,7 @@
 mod chrome;
 mod components;
 mod foundations;
+mod motion;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;

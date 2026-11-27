@@ -16,9 +16,9 @@ use crate::kit::{DrawCx, Event, EventCx, Widget, WidgetId, WidgetTree};
 use crate::theme;
 
 const DIVIDER: f32 = 1.0;
-/// The collapse/open spring's stiffness (D-108): critically damped, so it
-/// never overshoots; about 0.3 s to settle across a tool window's width.
-const STIFFNESS: f32 = 900.0;
+/// The collapse/open spring's stiffness (D-108; `motion::SPRING_SLIDE`):
+/// critically damped, so it never overshoots.
+const STIFFNESS: f32 = theme::motion::SPRING_SLIDE.stiffness;
 /// The divider is 1 px wide, but grabbable over a wider strip.
 const GRAB: f32 = 6.0;
 

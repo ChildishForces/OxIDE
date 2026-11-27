@@ -574,7 +574,7 @@ pub struct TerminalView {
 pub type OpenFile = Box<dyn FnMut(std::path::PathBuf, Option<(u32, u32)>)>;
 
 /// The caret is shown and hidden for this long each.
-const BLINK: std::time::Duration = std::time::Duration::from_millis(530);
+const BLINK: std::time::Duration = oxide_ui::theme::motion::TERMINAL_BLINK;
 
 impl TerminalView {
     pub fn new(session: Session) -> Self {

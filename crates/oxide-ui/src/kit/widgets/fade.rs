@@ -14,10 +14,10 @@ use taffy::Style;
 
 use crate::kit::{AccessCx, Composite, DrawCx, Widget};
 
-/// How long a whole fade takes.
-pub const DURATION: Duration = Duration::from_millis(150);
+/// How long a whole fade takes (`motion::FADE`).
+pub const DURATION: Duration = crate::theme::motion::FADE;
 /// Between frames while it fades.
-const FRAME: Duration = Duration::from_millis(8);
+const FRAME: Duration = crate::theme::motion::FRAME;
 
 pub struct Fade {
     style: Style,
@@ -105,7 +105,7 @@ impl Fade {
             return self.to;
         }
         let u = (now.duration_since(since).as_secs_f32() / span).min(1.0);
-        let e = u * u * (3.0 - 2.0 * u);
+        let e = crate::theme::motion::EASE_FADE.at(u);
         self.from + (self.to - self.from) * e
     }
 }
