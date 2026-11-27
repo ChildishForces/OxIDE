@@ -12,13 +12,21 @@
 //!   `~/go/bin` (where `go install` puts it; an app started from the
 //!   Finder has a short PATH); without it, a notification says how to
 //!   install it. Rooted at the nearest `go.work`, else `go.mod`.
+//! - **Running and tests** (D-412): the gutter's ▶ on `main`, tests,
+//!   benchmarks, fuzz tests, examples and a test file's `package` line;
+//!   the Go configuration type (`run.rs`), test results from `go test
+//!   -json`.
+
+pub mod run;
+mod runnables;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oxide_workbench::language::{
     CommentContribution, FileIcon, FileTypeContribution, GrammarContribution, Language,
-    LanguageContributions, LanguageServer, repository_root, standard_semantic_capture,
+    LanguageContributions, LanguageServer, RunnablesContribution, repository_root,
+    standard_semantic_capture,
 };
 
 const GO: &str = include_str!("../queries/go.scm");
@@ -160,12 +168,26 @@ impl Language for Go {
             file_icons: vec![FileIcon {
                 names: vec![],
                 extensions: ALL.to_vec(),
-                icon: oxide_render::Icon::from_svg(include_bytes!("../icons/go.svg"))
-                    .expect("bundled icon is valid SVG"),
+                icon: icon(),
             }],
+            runnables: vec![RunnablesContribution {
+                language: "go",
+                extensions: vec!["go"],
+                find: Arc::new(runnables::find),
+            }],
+            config_types: vec![run::config_type(Some(icon()))],
             ..Default::default()
         }
     }
+}
+
+fn icon() -> oxide_render::Icon {
+    oxide_render::Icon::from_svg(include_bytes!("../icons/go.svg"))
+        .expect("bundled icon is valid SVG")
+}
+
+pub(crate) fn grammar() -> Result<oxide_syntax::Grammar, String> {
+    go()
 }
 
 fn go() -> Result<oxide_syntax::Grammar, String> {

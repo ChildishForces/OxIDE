@@ -1454,6 +1454,7 @@ fn test_line(run: &mut TestRun, doc: &mut ConsoleDoc, line: &str) {
                     TestEvent::Failed { output, .. } if !output.is_empty() => {
                         doc.write_bytes(output.as_bytes(), Kind::Err)
                     }
+                    TestEvent::Output(text) => doc.write_bytes(text.as_bytes(), Kind::Out),
                     _ => {}
                 }
                 run.tree.borrow_mut().event(e);

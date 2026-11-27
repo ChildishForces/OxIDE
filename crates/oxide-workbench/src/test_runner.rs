@@ -35,6 +35,9 @@ pub enum TestEvent {
         output: String,
     },
     Ignored(String),
+    /// Text for the run's output that's no test's (a test tool's own lines
+    /// in its structured format: Go's `ok  pkg 0.2s`, D-412).
+    Output(String),
 }
 
 /// Reads a test tool's standard output a line at a time: the events in a
@@ -211,6 +214,7 @@ impl TestTree {
                 let i = self.test(&name);
                 self.nodes[i].status = Status::Ignored;
             }
+            TestEvent::Output(_) => return,
         }
         self.roll_up();
     }

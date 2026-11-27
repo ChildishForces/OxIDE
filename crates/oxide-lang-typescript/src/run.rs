@@ -1028,6 +1028,7 @@ mod tests {
                 TestEvent::Failed { name, .. } => format!("fail {name}"),
                 TestEvent::Ignored(n) => format!("skip {n}"),
                 TestEvent::SuiteStarted(n) => format!("suite {n}"),
+                TestEvent::Output(t) => format!("output {t}"),
             })
             .collect()
     }

@@ -5286,6 +5286,25 @@ Chris asked for Go next, the first of group 4, with all of it: the language, run
 - **Verified:** a test (500 rows: the mouse near the right edge, a press on the thumb and a drag scroll the rows and select no cells; it failed before, at (0, 0)); the kitchen sink's table with the mouse at its edge (the bar shows); clippy, `oxide-ui`'s tests and kit-spike's `--verify-partial` (its table steps match).
 - **Not verified:** a live drag in a window; the timed hide (a clock the tests can't move).
 
+### D-412 · Go, milestone 2: running and tests
+
+The second of D-410's four milestones.
+
+- **Runnables** (`runnables.rs`, from the parsed functions), as GoLand's gutter:
+  - `func main()` in a `package main` file;
+  - in a `_test.go` file, each `TestXxx`, `BenchmarkXxx`, `FuzzXxx` and `ExampleXxx`, by the Go tool's own rule (the name after the prefix doesn't start with a lower-case letter: `Test_x` yes, `Testify` no);
+  - the `package` line, for all of the package's tests.
+- **The Go configuration type** (`run.rs`, ADR 0011): a `go` command line and a working directory.
+  - **From the ▶, each in the file's package folder:** `go run .`; `go test -run '^TestX$' .`; for a benchmark `go test -run '^$' -bench '^BenchmarkX$' .`; for the package `go test .`.
+  - **Tests:** `-json` is added to a `go test` without it, and test2json's events fill the test runner. Each test's output is kept and given with its result; the `=== RUN`/`--- PASS` lines are the tree's own, so they're dropped. Rerunning chosen tests swaps in a `-run '^(A|B)$'` (subtests run with their test).
+  - **Detected** (`go list` in a module): `go run` for each `main` package, then `go test ./...`.
+- **Platform:** `TestEvent::Output`, text for the run's console that's no test's. Go's package lines (`ok  example.com/app/greet 0.004s`, `FAIL`) arrive as JSON. Before this, a reader could only drop such a line or let it show raw, and the first snapshot showed the raw JSON.
+- **Verified:**
+  - tests: runnables (`main`, the four prefixes, the package line, non-tests); each runnable's command; reruns by name with `-json`; test2json events (a pass with its output, a failure, a skip, the package's lines as text, a build error shown as it is); detection from `go list`'s lines;
+  - snapshots of a temp module: the ▶ on the package line, a test and a benchmark; Run Context on `TestGreet` made a "TestGreet" configuration and ran `go test -json -run ^TestGreet$ .`: "Tests passed: 1 of 1", ✓ in the tree and the gutter, `PASS` and `ok … 0.004s` as text. The first run stopped on my sample's `b.Loop()` (Go 1.24; this Mac has 1.23.5), and the build error showed with a link to the line;
+  - `cargo fmt`, clippy, the workspace tests.
+- **Next:** milestone 3, debugging with Delve.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
