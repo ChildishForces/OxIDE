@@ -157,6 +157,8 @@ mod other {
     }
     pub fn forget_title_bar(_window: &winit::window::Window) {}
     pub fn invalidate_shadow(_window: &winit::window::Window) {}
+    pub fn set_corner_radius(_window: &winit::window::Window, _radius: Option<f32>) {}
+    pub fn forget_corner_radius(_window: &winit::window::Window) {}
     pub fn order_above(_window: &winit::window::Window, _owner: &winit::window::Window) {}
     pub fn set_presents_with_transaction(_surface: &wgpu::Surface<'_>, _on: bool) {}
     /// No sounds yet off macOS (D-377).

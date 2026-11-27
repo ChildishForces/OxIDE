@@ -411,6 +411,143 @@ pub fn invalidate_shadow(window: &winit::window::Window) {
     }
 }
 
+/// Borderless windows' corner radii in pt, by their `NSWindow`s'
+/// addresses, for `_cornerMask` (D-443).
+static CORNER_RADII: std::sync::Mutex<Vec<(usize, f64)>> = std::sync::Mutex::new(Vec::new());
+
+/// What `_cornerMask` answered before ours (inherited from `NSWindow`),
+/// for windows without a radius.
+static CORNER_MASK_BEFORE: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+
+thread_local! {
+    /// The mask images made so far, by radius in 1/100 pt.
+    static CORNER_MASKS: std::cell::RefCell<Vec<(u32, objc2::rc::Retained<objc2_app_kit::NSImage>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A stretchable rounded rectangle `radius` round its corners.
+fn corner_mask_image(radius: f64) -> objc2::rc::Retained<objc2_app_kit::NSImage> {
+    use objc2::runtime::Bool;
+    use objc2_app_kit::{NSBezierPath, NSColor, NSImage, NSImageResizingMode};
+    use objc2_foundation::{NSEdgeInsets, NSRect, NSSize};
+    let side = radius * 2.0 + 1.0;
+    let draw = block2::RcBlock::new(move |rect: NSRect| -> Bool {
+        NSColor::blackColor().set();
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, radius, radius).fill();
+        Bool::YES
+    });
+    let image =
+        NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(side, side), false, &draw);
+    image.setCapInsets(NSEdgeInsets {
+        top: radius,
+        left: radius,
+        bottom: radius,
+        right: radius,
+    });
+    // Stretch (1): the middle pixel row and column fill the edges.
+    image.setResizingMode(NSImageResizingMode(1));
+    image
+}
+
+/// Give a borderless window the shape of its drawn corners (D-443), or
+/// AppKit's own with `None`. macOS draws such a window's dark outline and
+/// shadow from its pixels' alpha cut at a threshold, so rounded corners
+/// came out stair-stepped; a corner mask (`-[NSWindow _cornerMask]`, which
+/// AppKit asks its windows for, as Chromium's frameless windows answer it)
+/// gives the window server a smooth shape instead.
+///
+/// winit's window class doesn't answer `_cornerMask` itself, so ours is
+/// added to it, once: the mask for windows listed here, `NSWindow`'s
+/// answer for the rest.
+pub fn set_corner_radius(window: &winit::window::Window, radius: Option<f32>) {
+    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
+    use objc2::{msg_send, sel};
+    use objc2_foundation::NSObjectProtocol;
+    let Some(w) = ns_window(window) else { return };
+    extern "C-unwind" fn corner_mask(this: *mut AnyObject, sel: Sel) -> *mut AnyObject {
+        let radius = CORNER_RADII
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(p, _)| *p == this as usize)
+            .map(|&(_, r)| r);
+        let Some(radius) = radius else {
+            return match CORNER_MASK_BEFORE.get().copied().flatten() {
+                Some(before) => {
+                    // SAFETY: `NSWindow`'s `-(NSImage *)_cornerMask`, this
+                    // method's own signature.
+                    let before: extern "C-unwind" fn(*mut AnyObject, Sel) -> *mut AnyObject =
+                        unsafe { std::mem::transmute(before) };
+                    before(this, sel)
+                }
+                None => std::ptr::null_mut(),
+            };
+        };
+        let key = (radius * 100.0).round() as u32;
+        CORNER_MASKS.with_borrow_mut(|masks| {
+            let image = match masks.iter().find(|(k, _)| *k == key) {
+                Some((_, image)) => image.clone(),
+                None => {
+                    let image = corner_mask_image(radius);
+                    masks.push((key, image.clone()));
+                    image
+                }
+            };
+            // +0, as a getter's: the cache keeps it alive.
+            objc2::rc::Retained::as_ptr(&image) as *mut AnyObject
+        })
+    }
+    let class: &AnyClass = w.class();
+    CORNER_MASK_BEFORE.get_or_init(|| {
+        let name = sel!(_cornerMask);
+        let before = class
+            .instance_method(name)
+            .map(|m| m.implementation() as usize);
+        // SAFETY: an `-(NSImage *)_cornerMask` method ("@@:") on the class
+        // winit made, which doesn't define it (it would fail otherwise,
+        // leaving AppKit's).
+        unsafe {
+            let imp: Imp = std::mem::transmute(
+                corner_mask as extern "C-unwind" fn(*mut AnyObject, Sel) -> *mut AnyObject,
+            );
+            objc2::ffi::class_addMethod(
+                class as *const AnyClass as *mut AnyClass,
+                name,
+                imp,
+                c"@@:".as_ptr(),
+            );
+        }
+        before
+    });
+    let ptr = objc2::rc::Retained::as_ptr(&w) as usize;
+    {
+        let mut radii = CORNER_RADII.lock().unwrap_or_else(|e| e.into_inner());
+        radii.retain(|&(p, _)| p != ptr);
+        if let Some(r) = radius {
+            radii.push((ptr, r as f64));
+        }
+    }
+    // Tell AppKit the shape changed, then work the shadow out again.
+    let changed = sel!(_cornerMaskChanged);
+    if w.respondsToSelector(changed) {
+        // SAFETY: AppKit's `-(void)_cornerMaskChanged`, no arguments.
+        let _: () = unsafe { msg_send![&*w, _cornerMaskChanged] };
+    }
+    w.invalidateShadow();
+}
+
+/// A borderless window is closing: its radius off the list (its address
+/// may be a new window's next).
+pub fn forget_corner_radius(window: &winit::window::Window) {
+    if let Some(w) = ns_window(window) {
+        let ptr = objc2::rc::Retained::as_ptr(&w) as usize;
+        CORNER_RADII
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|&(p, _)| p != ptr);
+    }
+}
+
 /// Put `window` just above `owner` (an owned window: above the IDE's, as
 /// IntelliJ's popups are, without moving with it; ADR 0013).
 pub fn order_above(window: &winit::window::Window, owner: &winit::window::Window) {

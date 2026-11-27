@@ -5667,6 +5667,15 @@ Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"
 - **Not verified:** live.
 - **Also fixed:** D-441's entry had replaced this log's "Open Phase 0 items" heading instead of going above it; the heading is back.
 
+### D-443 · Popup windows' corners smooth: a corner mask from the body's radius
+
+- **What (Chris):** "Notice how the popover corners have a strange hard aliased corner, can we fix that?" (a menu and its submenu in windows of their own, D-427).
+- **Found:** macOS draws a borderless window's dark outline and shadow from its pixels' alpha cut at a threshold, so round our antialiased corners (6 px on menus, 8 px on popup windows) the outline was whole dark pixels in steps. Our own lighter edge was smooth.
+- **Decided:** give the window server the shape as AppKit's own windows do: `-[NSWindow _cornerMask]` (private; Chromium's and Electron's frameless windows answer it too), a stretchable rounded-rectangle image. winit's window class doesn't define it, so ours is added to that class once (`class_addMethod`): the mask for windows given a radius, `NSWindow`'s answer for the rest (the IDE's titled windows). The radius comes from what the window draws: after each paint the host looks for the opaque, unblurred quad filling the window (`host::body_radius`) and sets it when it changes (`platform::set_corner_radius`, then `_cornerMaskChanged` and `invalidateShadow`), so every popup and overlay gets its own radius with no widget changes. No-ops off macOS.
+- **Verified:** a test (the body's radius found; a drawn shadow and rows inside left out). Live on a 1x display, the New menu's (6 px) corner over the wallpaper, before and after: the outline's pixels round the curve went from dark (21–22 of 255) in steps to blended (36–47); straight edges unchanged. A 30 pt mask, as a test, rounded the window to 30 pt with a smooth outline, so the window server uses it. Clippy, the workspace's tests and kit-spike's `--verify-partial`.
+- **Not verified:** a Retina display (steps there were half the size); Find in Files' 8 px corners looked about the same before and after over a dark window.
+- **Revisit:** if a macOS release drops `_cornerMask` (the corners go back to stepped; nothing breaks), or if a popup's body isn't a single quad filling its window (it keeps the old look).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

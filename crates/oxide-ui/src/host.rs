@@ -366,6 +366,9 @@ struct Secondary {
     /// The size its system shadow was last worked out for (from its
     /// pixels' shape).
     shadow_size: (u32, u32),
+    /// The corner radius its window's shape was given (D-443): its body's,
+    /// the quad that fills it.
+    corner: Option<f32>,
     /// A titled window (D-324): opaque, the system's frame and shadow.
     titled: bool,
     /// An overlay's window (D-427): closing it gives no focus back (it
@@ -396,6 +399,24 @@ struct Gfx {
 /// (D-188), and AppKit's own in full screen (D-190): after a paint or a
 /// resize that changed which, remake it; the view sees its new height next
 /// frame.
+/// The corner radius of a borderless window's body (D-443): the opaque,
+/// unblurred quad filling its `w` × `h` (logical px, the window's size
+/// rounded up to device px). `None` if nothing fills it.
+fn body_radius(scene: &Scene, w: f32, h: f32) -> Option<f32> {
+    scene
+        .quads()
+        .find(|q| {
+            q.blur == 0.0
+                && q.background.a >= 0.99
+                && q.bounds.x.abs() < 0.5
+                && q.bounds.y.abs() < 0.5
+                && (q.bounds.w - w).abs() < 1.0
+                && (q.bounds.h - h).abs() < 1.0
+        })
+        .map(|q| q.corner_radius)
+        .filter(|&r| r > 0.0)
+}
+
 fn sync_title_bar(options: &HostOptions, title_bar: &mut f32, cx: &mut Cx) {
     let want = if cx.window.fullscreen().is_some() {
         0.0
@@ -1216,6 +1237,7 @@ impl<V: View> Host<V> {
                     let overlay = self.windows.iter().any(|w| w.id == id && w.overlay);
                     for w in self.windows.iter().filter(|w| w.id == id) {
                         crate::platform::forget_title_bar(&w.window);
+                        crate::platform::forget_corner_radius(&w.window);
                         if w.overlay {
                             crate::platform::forget_overlay(&w.window);
                         }
@@ -1372,6 +1394,7 @@ impl<V: View> Host<V> {
             backbuffer_valid: false,
             redraw_at: None,
             shadow_size: (0, 0),
+            corner: None,
             titled,
             overlay,
             occluded_since: None,
@@ -1409,6 +1432,16 @@ impl<V: View> Host<V> {
         };
         self.view.window_paint(w.id, &mut pcx, cx);
         w.redraw_at = pcx.redraw_at;
+        // A borderless window takes its shape from its body's corners
+        // (D-443): macOS's outline and shadow from its alpha alone are
+        // stair-stepped.
+        if !w.titled {
+            let corner = body_radius(&w.scene, size.0 as f32 / scale, size.1 as f32 / scale);
+            if corner != w.corner {
+                w.corner = corner;
+                crate::platform::set_corner_radius(&w.window, corner);
+            }
+        }
         let Some((target, back)) = &w.backbuffer else {
             return;
         };
@@ -1865,5 +1898,32 @@ impl<V: View> Host<V> {
             }
         }
         self.flush(event_loop);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxide_render::{Quad, Rect};
+
+    #[test]
+    fn a_windows_shape_is_its_bodys_corners() {
+        let mut scene = Scene::new(2.0);
+        // A drawn shadow (blurred) and a row inside don't count.
+        scene.quad(
+            Quad::fill(
+                Rect::new(0.0, 3.0, 200.0, 100.0),
+                Color::rgba(0.0, 0.0, 0.0, 1.0),
+            )
+            .rounded(6.0)
+            .blur(9.8),
+        );
+        scene.quad(Quad::fill(Rect::new(4.0, 4.0, 192.0, 20.0), Color::hex(0x2e436e)).rounded(4.0));
+        assert_eq!(body_radius(&scene, 200.0, 100.0), None);
+        // The body: the window's size, give or take its rounding up.
+        scene.quad(
+            Quad::fill(Rect::new(0.0, 0.0, 199.75, 100.0), Color::hex(0x2b2d30)).rounded(6.0),
+        );
+        assert_eq!(body_radius(&scene, 200.0, 100.0), Some(6.0));
     }
 }
