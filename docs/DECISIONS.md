@@ -5676,6 +5676,16 @@ Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"
 - **Not verified:** a Retina display (steps there were half the size); Find in Files' 8 px corners looked about the same before and after over a dark window.
 - **Revisit:** if a macOS release drops `_cornerMask` (the corners go back to stepped; nothing breaks), or if a popup's body isn't a single quad filling its window (it keeps the old look).
 
+### D-444 · The Terminal's header as RustRover's: + and ⌄ with shells, SSH and Settings
+
+- **What (Chris):** "Let's also improve the controls for the terminal header. Let's make them like this" (RustRover's: the tabs, then + and ⌄; ⌄'s menu lists bash, zsh, New SSH Session…, then Settings with the gear).
+- **Header:** the drawn "+" glyph (`PlusButton`) became an `IconBar` of IntelliJ's `generalAdd` and `chevronDown`, with the small hover (D-434), as the Git window's buttons. `IconBar::button_rect` (new) places a menu under a button.
+- **⌄'s menu:** the shells installed (`oxide_terminal::shells`: `/etc/shells`' interactive ones (bash, zsh, fish, nu, pwsh, xonsh, elvish; not sh, csh, dash, ksh or tcsh, as IntelliJ offers), then Homebrew's (`/opt/homebrew/bin`, `/usr/local/bin`), then `$SHELL` whatever it is; one per name, the first found; Windows: PowerShell and cmd); New SSH Session…; a divider; Settings. A shell's tab is named after it ("zsh", "zsh (2)"), numbered apart from "Local". A second click on ⌄ closes the menu.
+- **New SSH Session…** asks for `user@host` in the status bar's prompt (as New Worktree's, D-428) and runs `ssh` to it on a pty, the tab named after the host; it closes when `ssh` exits, as a shell's does. Nothing more (no saved hosts, keys or options): `ssh`'s own config does that.
+- **Settings** opens Settings ▸ Tools ▸ Terminal, a new page with **Shell path** (`terminal.shell`; empty, the default: `$SHELL`, as before). It's the shell "Local" tabs start (+, ⌘T, Open in Terminal). Tools' description now names the terminal; the settings tree's test expects the Tools group, always there now.
+- **Verified:** tests (the shells picked from a list: the old ones left out, one per name, uninstalled dropped, the user's own kept; the menu's rows and what each does; tab titles). Snapshots: the header with + and ⌄; ⌄'s menu (bash, zsh, New SSH Session…, divider, Settings with its gear); zsh chosen, a "zsh" tab beside "Local"; Settings opening on Tools ▸ Terminal; New SSH Session… showing its prompt under ⌄. Clippy, the workspace's tests and kit-spike's `--verify-partial`.
+- **Not verified:** an SSH session connecting (not run against a host); clicking live (snapshots only); Linux's and Windows' shell lists.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

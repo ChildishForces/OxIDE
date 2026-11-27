@@ -15,11 +15,14 @@ To open a terminal in a particular folder, right-click the folder (or a file in 
 
 ## Sessions and tabs
 
-Each session is a tab in the Terminal window's header, named "Local", "Local (2)" and so on.
+Each session is a tab in the Terminal window's header, named "Local", "Local (2)" and so on. A session started from the ⌄ menu is named after its shell ("zsh") or the host it connects to.
 
 | To | Do this |
 |---|---|
 | Open a new session | Click + after the tabs, or press {{keys:terminal.newSession}} ({{action:terminal.newSession}}) from anywhere in OxIDE |
+| Open a session in another shell | Click ⌄ after the +, then choose a shell. The menu lists the interactive shells installed (bash, zsh, fish and others) |
+| Connect to another machine | Click ⌄ and choose **New SSH Session…**, then type `user@host` and press Enter. The session runs `ssh` to that host |
+| Choose the shell new sessions start | Click ⌄ and choose **Settings** (Settings ▸ Tools ▸ Terminal), then set **Shell path**. Left empty, it's your login shell (`$SHELL`) |
 | Switch sessions | Click a tab |
 | Close a session | Click the tab's ×, or press {{keys:editor.closeTab}} while the terminal has the focus |
 | Reorder sessions | Drag a tab along the bar |

@@ -102,7 +102,19 @@ impl Session {
     /// Start the user's shell (`$SHELL`, as a login shell, like IntelliJ)
     /// in `cwd`. `wake` is called on the I/O thread when there's output.
     pub fn spawn(cwd: &Path, wake: Arc<dyn Fn() + Send + Sync>) -> std::io::Result<Self> {
-        let shell = default_shell();
+        Self::spawn_shell(cwd, None, wake)
+    }
+
+    /// Start `shell` (a path; `None`: the user's, as [`Session::spawn`])
+    /// as a login shell in `cwd` (the Terminal's shell menu, D-444).
+    pub fn spawn_shell(
+        cwd: &Path,
+        shell: Option<&str>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> std::io::Result<Self> {
+        let shell = shell
+            .filter(|s| !s.is_empty())
+            .map_or_else(default_shell, str::to_string);
         let args = if cfg!(unix) {
             vec!["-l".to_string()]
         } else {
@@ -273,6 +285,59 @@ fn window_size(size: Size, cell: (u16, u16)) -> WindowSize {
         cell_width: cell.0,
         cell_height: cell.1,
     }
+}
+
+/// Interactive shells offered in the Terminal's menu (D-444), by file
+/// name: what IntelliJ's shell detection offers, less the system's old
+/// ones (`sh`, `csh`, `dash`, `ksh`, `tcsh`).
+const INTERACTIVE: &[&str] = &["bash", "zsh", "fish", "nu", "pwsh", "xonsh", "elvish"];
+
+/// The shells installed (D-444): `/etc/shells`' interactive ones, then
+/// any in Homebrew's folders, and the user's own (`$SHELL`) if it's none
+/// of those; one per name, the first found, in that order. Windows:
+/// PowerShell and the command prompt.
+pub fn shells() -> Vec<String> {
+    if cfg!(windows) {
+        return vec!["powershell.exe".into(), "cmd.exe".into()];
+    }
+    let listed = std::fs::read_to_string("/etc/shells").unwrap_or_default();
+    let brew = ["/opt/homebrew/bin", "/usr/local/bin"]
+        .iter()
+        .flat_map(|d| INTERACTIVE.iter().map(move |n| format!("{d}/{n}")));
+    let candidates = listed
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_string)
+        .chain(brew)
+        .chain(std::env::var("SHELL").ok());
+    let user = std::env::var("SHELL").ok();
+    pick_shells(candidates, user.as_deref(), |p| Path::new(p).is_file())
+}
+
+/// `candidates` that exist, one per file name, interactive ones (and the
+/// user's own, last, whatever it is).
+fn pick_shells(
+    candidates: impl Iterator<Item = String>,
+    user: Option<&str>,
+    exists: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for c in candidates {
+        let name = shell_name(&c);
+        let wanted = INTERACTIVE.contains(&name.as_str()) || user == Some(c.as_str());
+        if wanted && exists(&c) && out.iter().all(|o| shell_name(o) != name) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// A shell's name: its file name (`/bin/zsh` → `zsh`).
+pub fn shell_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 /// `$SHELL`, else the platform's usual shell.
@@ -1434,6 +1499,32 @@ impl Widget for TerminalView {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_shell_menu_offers_installed_interactive_shells_once_each() {
+        let listed = [
+            "/bin/bash",
+            "/bin/csh",
+            "/bin/sh",
+            "/bin/zsh",
+            "/opt/homebrew/bin/zsh",
+            "/opt/homebrew/bin/fish",
+            "/usr/local/bin/nu",
+            "/opt/odd/myshell",
+        ];
+        let exists = |p: &str| p != "/usr/local/bin/nu";
+        let picked = super::pick_shells(listed.iter().map(|s| s.to_string()), None, exists);
+        // The old ones left out, zsh once (the first), nu not installed.
+        assert_eq!(picked, ["/bin/bash", "/bin/zsh", "/opt/homebrew/bin/fish"]);
+        // The user's own is offered whatever it is.
+        let picked = super::pick_shells(
+            listed.iter().map(|s| s.to_string()),
+            Some("/opt/odd/myshell"),
+            exists,
+        );
+        assert_eq!(picked.last().map(String::as_str), Some("/opt/odd/myshell"));
+        assert_eq!(super::shell_name("/opt/homebrew/bin/fish"), "fish");
+    }
+
     use super::*;
 
     #[test]

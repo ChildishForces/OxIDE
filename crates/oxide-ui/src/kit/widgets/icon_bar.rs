@@ -158,6 +158,12 @@ impl IconBar {
         Some(self.rect(self.bounds, i))
     }
 
+    /// Button `i`'s rect where it was last drawn (window px): to open its
+    /// menu under it.
+    pub fn button_rect(&self, i: usize) -> Rect {
+        self.rect(self.bounds, i)
+    }
+
     fn rect(&self, b: Rect, i: usize) -> Rect {
         if self.vertical {
             return Rect::new(

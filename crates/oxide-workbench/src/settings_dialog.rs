@@ -300,7 +300,7 @@ fn group_description(path: &str) -> &'static str {
             "Configure the settings related to version control used in your project"
         }
         "Languages & Frameworks" => "Configure language servers, debuggers and build tool support.",
-        "Tools" => "Configure coding agents and other integrations.",
+        "Tools" => "Configure the terminal, coding agents and other integrations.",
         _ => "",
     }
 }
@@ -2312,7 +2312,8 @@ mod tests {
                 "> Editor",
                 "Plugins",
                 "> Version Control",
-                "> Languages & Frameworks"
+                "> Languages & Frameworks",
+                "> Tools"
             ]
         );
         let open: HashSet<String> = ["Languages & Frameworks", "Languages & Frameworks/Lang"]
@@ -2321,7 +2322,12 @@ mod tests {
         let rows = tree_rows(&paths, &d, &open, &[]);
         assert_eq!(
             &shape(&rows)[5..],
-            ["v Languages & Frameworks", "  v Lang", "    Tool"]
+            [
+                "v Languages & Frameworks",
+                "  v Lang",
+                "    Tool",
+                "> Tools"
+            ]
         );
         let t = terms("minimap");
         let rows = tree_rows(&paths, &d, &HashSet::new(), &t);

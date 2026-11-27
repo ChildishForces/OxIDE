@@ -562,6 +562,8 @@ enum FilePrompt {
     RenameColumn(WidgetId, usize),
     /// A new worktree's branch (D-428): made beside the repository.
     NewWorktree,
+    /// New SSH Session…'s host (D-444): `user@host`.
+    SshSession,
 }
 
 /// A move under way (D-248): files or folders (from, to), waiting for the
@@ -2483,6 +2485,8 @@ impl Workbench {
 
     fn apply_settings(&mut self, tree: &mut WidgetTree) {
         self.apply_agent_settings();
+        // The shell new terminal tabs start (D-444).
+        self.terminal.shell = self.settings.text("terminal.shell");
         self.apply_theme(tree, false);
         // Compact mode (D-188).
         let compact = self.settings.bool("appearance.compact");
@@ -4333,6 +4337,7 @@ impl Workbench {
                     oxide_git::cli::git(root, &["worktree", "add", "-b", &branch, &p])
                 });
             }
+            FilePrompt::SshSession => self.terminal.request_ssh(name),
             FilePrompt::NewDir(dir) => {
                 if let Err(e) = std::fs::create_dir_all(dir.join(name)) {
                     self.notice = Some(format!("Can't create {name}: {e}"));
@@ -8724,6 +8729,16 @@ impl Workbench {
         }
         if let Some(n) = out.notice {
             self.notice = Some(n);
+        }
+        // The ⌄ menu (D-444): ask for a host, or the Terminal's settings.
+        if let Some(at) = out.ssh {
+            self.file_prompt
+                .show_titled(tree, at, "New SSH Session", "user@host");
+            self.file_prompt_for = Some(FilePrompt::SshSession);
+        }
+        if out.settings {
+            self.settings_dialog.show(tree, &self.settings, true);
+            self.settings_dialog.select_page(tree, "Tools/Terminal");
         }
     }
 
