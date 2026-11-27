@@ -20,6 +20,7 @@ use oxide_ui::Waker;
 use oxide_ui::kit::{Action, WidgetTree};
 use oxide_workbench::language::FileIcon;
 use oxide_workbench::language::ServerConfig;
+use oxide_workbench::profile::run_cancellable;
 use oxide_workbench::profile::{
     BackgroundTask, BuildEvent, Contributions, LanguageProfile, OutputKind, TaskProgress,
 };
@@ -496,58 +497,6 @@ impl CargoSync {
             .expect("spawn cargo-sync");
         self.rx = Some(rx);
     }
-}
-
-/// Run `cmd` to the end, its output collected, unless `cancel` is set
-/// first: then it's killed (D-254). As `Command::output`.
-fn run_cancellable(
-    cmd: &mut std::process::Command,
-    cancel: &std::sync::atomic::AtomicBool,
-) -> std::io::Result<std::process::Output> {
-    use std::io::Read;
-    use std::process::Stdio;
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    // Read both pipes as it runs (a full pipe would stall it).
-    let reader = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut p) = pipe {
-                let _ = p.read_to_end(&mut buf);
-            }
-            buf
-        })
-    };
-    let out = reader(
-        child
-            .stdout
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-    );
-    let err = reader(
-        child
-            .stderr
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-    );
-    let status = loop {
-        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            let _ = child.kill();
-            break child.wait()?;
-        }
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    };
-    Ok(std::process::Output {
-        status,
-        stdout: out.join().unwrap_or_default(),
-        stderr: err.join().unwrap_or_default(),
-    })
 }
 
 impl BackgroundTask for CargoSync {

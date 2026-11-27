@@ -57,6 +57,7 @@ oxide-profile-typescript = { path = "crates/oxide-profile-typescript" }
 oxide-lang-swift = { path = "crates/oxide-lang-swift" }
 oxide-profile-swift = { path = "crates/oxide-profile-swift" }
 oxide-profile-rust = { path = "crates/oxide-profile-rust" }
+oxide-profile-go = { path = "crates/oxide-profile-go" }
 oxide-terminal = { path = "crates/oxide-terminal" }
 oxide-git = { path = "crates/oxide-git" }
 oxide-dap = { path = "crates/oxide-dap" }

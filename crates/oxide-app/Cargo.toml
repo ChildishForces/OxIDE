@@ -45,6 +45,7 @@ oxide-profile-typescript.workspace = true
 oxide-lang-swift.workspace = true
 oxide-profile-swift.workspace = true
 oxide-profile-rust.workspace = true
+oxide-profile-go.workspace = true
 oxide-agent-claude.workspace = true
 oxide-agent-codex.workspace = true
 oxide-agent-gemini.workspace = true

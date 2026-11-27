@@ -4725,6 +4725,7 @@ dependencies = [
  "oxide-lang-xml",
  "oxide-lang-yaml",
  "oxide-plugins",
+ "oxide-profile-go",
  "oxide-profile-rust",
  "oxide-profile-swift",
  "oxide-profile-typescript",
@@ -5091,6 +5092,17 @@ dependencies = [
  "wasmtime 48.0.10",
  "wasmtime-wasi 48.0.10",
  "zip",
+]
+
+[[package]]
+name = "oxide-profile-go"
+version = "0.1.0"
+dependencies = [
+ "oxide-lang-go",
+ "oxide-render",
+ "oxide-ui",
+ "oxide-workbench",
+ "serde_json",
 ]
 
 [[package]]

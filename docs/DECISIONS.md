@@ -5362,6 +5362,33 @@ The third of D-410's milestones.
 - **Verified:** a test (a plain field: no parts, the text after the glass, no part and no tooltip under it; a leading button is a part there); snapshots of the kitchen sink's search field and sidebar filter in Dark and Light; clippy and the workspace's tests (except `oxide-profile-rust`'s doctest, which another session's uncommitted move of `run_cancellable` breaks).
 - **Not verified:** the six workbench fields on screen.
 
+### D-418 · Go, milestone 4: the Go profile (modules and workspaces)
+
+The last of D-410's milestones. `oxide-profile-go` is active for a `go.mod` or `go.work`; a file's project is its nearest `go.work`, else `go.mod` (the folder gopls loads).
+
+- **Sync** (a `BackgroundTask`, as Cargo's sync, D-252):
+  - **When:** on start, on demand (Sync Go Modules), and when a `go.mod` or `go.work` changes. A change counts only if the file differs from what the last sync read, so a save that changes nothing doesn't sync. Settings ▸ Languages & Frameworks ▸ Go ▸ Go Modules can turn this off.
+  - **What it runs:** `go version`; for a workspace, `go work edit -json` (its `use` folders); `go mod edit -json` in each module (path, `go` version, requirements, replacements); then one `go list -find -e -json=… ./app/... ./lib/...`.
+  - **Why it's built this way:**
+    - `go mod edit -json` parses `go.mod` without loading the module graph.
+    - `-find` lists packages without resolving their imports, and `-e` keeps broken ones too.
+    - `./...` from a workspace's folder matches nothing ("directory prefix . does not contain modules listed in go.work"), so each module gets its own pattern, and a pattern that matched nothing (an entry without a folder) is skipped.
+  - **Caveat:** in a workspace the go tool may write `go.work.sum`, as gopls does.
+  - **Steps** go to the Build window's Sync tab, with the module's folder in their titles ("go mod tidy in app", "Reading lib/go.mod").
+- **Go Modules tool window** (right, the Cargo window's tree and filter, D-290). It shows:
+  - each module with its Go version;
+  - its packages by their path within the module (the module's own package by its last part), each marked `command` or `package`, with its name if it differs from its folder's, `· tests`, or why it didn't load;
+  - its requirements: version, `· indirect`, and `→` a replacement.
+
+  Enter or a double-click opens a package's first file, or a module's `go.mod`. The window's icon is our own.
+- **Go Mod Tidy and Go Mod Download** (actions, in Find Action): `go mod tidy`/`download` in every module, then a sync in the same Build run. File changes they cause don't start a second sync while they run, and afterwards the last-read comparison makes those changes no-ops.
+- **`testdata` folders** are test resources (the go tool ignores them).
+- **`profile::run_cancellable`** (platform): the cancellable runner that Rust's and Swift's profiles each had a copy of is now shared, and Go uses it too.
+- **Verified:**
+  - unit tests on recorded `go mod edit`/`go work edit`/`go list` output, the window's rows and filter, and the change check;
+  - headless snapshots of a two-module workspace in a temp folder: the tree, and Go Mod Tidy's run in the Build window (version, go.work, tidy in each module, go.mod in each, packages: "2 modules, 4 packages", each step 12–32 ms).
+- **Not done:** a module's full build list (`go list -m all` needs the network and every dependency's `go.mod`); vendor folders; dependency nodes opening the module cache. Revisit if GoLand-style library browsing is wanted.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
