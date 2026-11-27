@@ -41,6 +41,105 @@ const FONT: &str =
 
 /// Padding around the grid, logical px.
 const PAD: f32 = 6.0;
+
+/// The cursor's shape when the program doesn't ask for one (D-453).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CursorStyle {
+    #[default]
+    Block,
+    Underline,
+    /// A vertical bar.
+    Bar,
+}
+
+/// How a terminal looks and behaves (D-453): Settings ▸ Tools ▸ Terminal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerminalOptions {
+    /// Font family, tried before the usual ones (empty: just those).
+    pub font: String,
+    pub font_size: f32,
+    /// Line height, as a multiple of the font's.
+    pub line_height: f32,
+    pub cursor: CursorStyle,
+    /// Text kept at least this contrast ratio against its background
+    /// (WCAG's; 4.5 is its AA for text), lightened or darkened as needed.
+    pub min_contrast: Option<f32>,
+    /// Programs may ask for the mouse (selecting with ⇧ still selects).
+    pub mouse_reporting: bool,
+    /// A selection made with the mouse is copied.
+    pub copy_on_select: bool,
+    /// A middle click pastes.
+    pub paste_on_middle_click: bool,
+    /// Links (web addresses, files) are found under ⌘ and open on ⌘-click.
+    pub links: bool,
+    /// ⌥ with a character sends Esc and the character (Meta), not what ⌥
+    /// types (`∂`, `#` on some layouts).
+    pub option_as_meta: bool,
+    /// Escape asks to leave for the editor ([`TerminalView::take_leave`])
+    /// instead of reaching the program.
+    pub escape_to_editor: bool,
+}
+
+impl Default for TerminalOptions {
+    fn default() -> Self {
+        Self {
+            font: String::new(),
+            font_size: 13.0,
+            line_height: 1.0,
+            cursor: CursorStyle::Block,
+            min_contrast: Some(4.5),
+            mouse_reporting: true,
+            copy_on_select: false,
+            paste_on_middle_click: true,
+            links: true,
+            option_as_meta: false,
+            escape_to_editor: false,
+        }
+    }
+}
+
+/// `fg` with at least `ratio` contrast against `bg` (WCAG's relative
+/// luminance; D-453): moved towards white on a dark background, black on
+/// a light one, as little as it takes.
+pub fn with_contrast(fg: Color, bg: Color, ratio: f32) -> Color {
+    fn lin(c: f32) -> f32 {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    fn lum(c: Color) -> f32 {
+        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    }
+    let contrast = |a: Color, b: Color| {
+        let (x, y) = (lum(a) + 0.05, lum(b) + 0.05);
+        x.max(y) / x.min(y)
+    };
+    if contrast(fg, bg) >= ratio {
+        return fg;
+    }
+    let to = if lum(bg) < 0.5 { 1.0 } else { 0.0 };
+    let mix = |t: f32| {
+        Color::rgba(
+            fg.r + (to - fg.r) * t,
+            fg.g + (to - fg.g) * t,
+            fg.b + (to - fg.b) * t,
+            fg.a,
+        )
+    };
+    // The least mix that reaches it (or all the way).
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..12 {
+        let mid = (lo + hi) / 2.0;
+        if contrast(mix(mid), bg) >= ratio {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    mix(hi)
+}
 /// Lines of scrollback.
 const HISTORY: usize = 10_000;
 
@@ -86,6 +185,8 @@ pub struct Session {
     size: Size,
     cell: (u16, u16),
     pub title: String,
+    /// The program rang the bell (BEL) since [`Session::take_bell`].
+    bell: bool,
     pub exited: bool,
     /// The process's exit code, once it has exited (`None` if killed by a
     /// signal, or not yet).
@@ -102,7 +203,12 @@ impl Session {
     /// Start the user's shell (`$SHELL`, as a login shell, like IntelliJ)
     /// in `cwd`. `wake` is called on the I/O thread when there's output.
     pub fn spawn(cwd: &Path, wake: Arc<dyn Fn() + Send + Sync>) -> std::io::Result<Self> {
-        Self::spawn_shell(cwd, None, wake)
+        Self::spawn_shell(cwd, None, &[], wake)
+    }
+
+    /// Whether the program rang the bell since the last call (D-453).
+    pub fn take_bell(&mut self) -> bool {
+        std::mem::take(&mut self.bell)
     }
 
     /// Start `shell` (a path; `None`: the user's, as [`Session::spawn`])
@@ -110,6 +216,7 @@ impl Session {
     pub fn spawn_shell(
         cwd: &Path,
         shell: Option<&str>,
+        env: &[(String, String)],
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> std::io::Result<Self> {
         let shell = shell
@@ -123,7 +230,7 @@ impl Session {
         let title = Path::new(&shell)
             .file_name()
             .map_or_else(|| shell.clone(), |n| n.to_string_lossy().into_owned());
-        Self::spawn_program(cwd, &shell, &args, &[], &title, None, wake)
+        Self::spawn_program(cwd, &shell, &args, env, &title, None, wake)
     }
 
     /// Run `program` with `args` in `cwd` on a pseudo-terminal (a run
@@ -185,6 +292,7 @@ impl Session {
             size,
             cell,
             title,
+            bell: false,
             exited: false,
             exit_code: None,
             cwd: cwd.to_path_buf(),
@@ -248,6 +356,8 @@ impl Session {
             match e {
                 TermEvent::Wakeup => changed = true,
                 TermEvent::Title(t) => self.title = t,
+                TermEvent::ResetTitle => self.title.clear(),
+                TermEvent::Bell => self.bell = true,
                 TermEvent::ChildExit(status) => {
                     self.exited = true;
                     // Killed by a signal: 128 + its number, as shells and
@@ -493,6 +603,21 @@ fn key_bytes(
     })
 }
 
+/// The text `key` types without its modifiers (⌥b: `b`), for ⌥ as Meta.
+fn without_modifiers(key: &winit::event::KeyEvent) -> Option<String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let k = {
+        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+        key.key_without_modifiers()
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let k = key.logical_key.clone();
+    match k {
+        Key::Character(s) => Some(s.to_string()),
+        _ => None,
+    }
+}
+
 /// What a link in the terminal opens (D-135).
 #[derive(Clone, Debug, PartialEq)]
 pub enum LinkTarget {
@@ -633,6 +758,10 @@ pub struct TerminalView {
     /// display offset it was last drawn for.
     pub bars: Scrollbars,
     bar_drawn: (usize, usize),
+    /// How it looks and behaves (D-453).
+    options: TerminalOptions,
+    /// Escape asked to leave for the editor (`escape_to_editor`).
+    leave: bool,
 }
 
 /// Opens a file a link points at: its path and 1-based line and column.
@@ -670,7 +799,49 @@ impl TerminalView {
             mouse: (0.0, 0.0),
             bars: Scrollbars::new(false, true),
             bar_drawn: (0, 0),
+            options: TerminalOptions::default(),
+            leave: false,
         }
+    }
+
+    /// How it looks and behaves (D-453); whether that changed (then it
+    /// repaints and fits its grid again on its next frame).
+    pub fn set_options(&mut self, options: &TerminalOptions) -> bool {
+        if *options == self.options {
+            return false;
+        }
+        self.options = options.clone();
+        let font = options.font.trim();
+        self.style.family = if font.is_empty() {
+            FONT.into()
+        } else {
+            format!("{font}, {FONT}").into()
+        };
+        self.style.size = options.font_size.clamp(6.0, 72.0);
+        // Measured and fitted again on the next frame.
+        self.scale = 0.0;
+        self.bounds = Rect::default();
+        self.rows.clear();
+        let shape = match options.cursor {
+            CursorStyle::Block => CursorShape::Block,
+            CursorStyle::Underline => CursorShape::Underline,
+            CursorStyle::Bar => CursorShape::Beam,
+        };
+        self.session.term.lock().set_options(Config {
+            scrolling_history: HISTORY,
+            default_cursor_style: alacritty_terminal::vte::ansi::CursorStyle {
+                shape,
+                blinking: false,
+            },
+            ..Default::default()
+        });
+        true
+    }
+
+    /// Escape asked to leave for the editor since the last call (with
+    /// `escape_to_editor` on; D-453).
+    pub fn take_leave(&mut self) -> bool {
+        std::mem::take(&mut self.leave)
     }
 
     /// Where file links open (the editor).
@@ -702,6 +873,10 @@ impl TerminalView {
     /// The link at a visible row and column: a program's own hyperlink
     /// (OSC 8) first, else one found in the text.
     fn link_at(&self, row: usize, col: usize) -> Option<(std::ops::Range<usize>, LinkTarget)> {
+        // Off in the settings (D-453).
+        if !self.options.links {
+            return None;
+        }
         {
             let term = self.session.term.lock();
             let grid = term.grid();
@@ -797,6 +972,7 @@ impl TerminalView {
     /// Does the program want the mouse (and the user isn't selecting)?
     fn wants_mouse(&self, shift: bool) -> bool {
         !shift
+            && self.options.mouse_reporting
             && self.mode().intersects(
                 TermMode::MOUSE_REPORT_CLICK | TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION,
             )
@@ -988,8 +1164,12 @@ impl Widget for TerminalView {
                 .text
                 .shape_line("0000000000", &[], FOREGROUND.get(), &self.style, s);
             self.char_w = m.width / s / 10.0;
-            self.line_h = m.height.round() / s;
-            self.baseline = m.baseline / s;
+            // Taller lines by the setting (D-453), the text centred in
+            // them on a whole device pixel.
+            let natural = m.height.round();
+            let tall = (m.height * self.options.line_height.clamp(0.8, 3.0)).round();
+            self.line_h = tall.max(1.0) / s;
+            self.baseline = (m.baseline + ((tall - natural) / 2.0).round()) / s;
         }
         if self.bounds != b {
             self.bounds = b;
@@ -1063,14 +1243,20 @@ impl Widget for TerminalView {
             // Text: the row as one line, styled in byte ranges.
             let mut text = String::with_capacity(cells.len());
             let mut spans: Vec<(std::ops::Range<usize>, SpanStyle)> = Vec::new();
-            for &(c, fg, _, flags) in cells {
+            let min_contrast = self.options.min_contrast;
+            for &(c, fg, bg, flags) in cells {
                 if flags.contains(Flags::WIDE_CHAR_SPACER) {
                     continue;
                 }
                 let start = text.len();
                 text.push(if c == '\0' { ' ' } else { c });
+                let mut color = fg.unwrap_or(FOREGROUND.get());
+                // Readable on its background (D-453).
+                if let Some(ratio) = min_contrast {
+                    color = with_contrast(color, bg.unwrap_or(theme::BG.get()), ratio);
+                }
                 let style = SpanStyle {
-                    color: fg.unwrap_or(FOREGROUND.get()),
+                    color,
                     bold: flags.contains(Flags::BOLD),
                     italic: flags.contains(Flags::ITALIC),
                     underline: flags.intersects(Flags::ALL_UNDERLINES),
@@ -1198,6 +1384,28 @@ impl Widget for TerminalView {
                 let m = cx.modifiers();
                 if m.super_key() {
                     return false;
+                }
+                // Escape to the editor (D-453).
+                if self.options.escape_to_editor
+                    && key.logical_key == Key::Named(NamedKey::Escape)
+                    && !m.control_key()
+                    && !m.alt_key()
+                    && !m.shift_key()
+                {
+                    self.leave = true;
+                    return true;
+                }
+                // ⌥ as Meta for characters too (D-453): Esc and the key
+                // as typed without ⌥.
+                if self.options.option_as_meta
+                    && m.alt_key()
+                    && !m.control_key()
+                    && let Some(base) = without_modifiers(key)
+                {
+                    let mut bytes = vec![0x1b];
+                    bytes.extend(base.into_bytes());
+                    self.send(bytes);
+                    return true;
                 }
                 let app = self.mode().contains(TermMode::APP_CURSOR);
                 match key_bytes(
@@ -1344,6 +1552,16 @@ impl Widget for TerminalView {
                         return true;
                     }
                 }
+                // A middle click pastes (D-453), unless the program wants it.
+                if *button == winit::event::MouseButton::Middle
+                    && self.options.paste_on_middle_click
+                    && !self.wants_mouse(cx.modifiers().shift_key())
+                {
+                    if let Some(t) = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok()) {
+                        self.paste(&t);
+                    }
+                    return true;
+                }
                 if self.wants_mouse(cx.modifiers().shift_key()) {
                     let b = match button {
                         winit::event::MouseButton::Left => 0,
@@ -1396,7 +1614,16 @@ impl Widget for TerminalView {
                 if term.selection.as_ref().is_some_and(|s| s.is_empty()) {
                     term.selection = None;
                 }
+                // Copied as it's made (D-453).
+                let copied = self
+                    .options
+                    .copy_on_select
+                    .then(|| term.selection_to_string())
+                    .flatten();
                 drop(term);
+                if let (Some(t), Some(cb)) = (copied, &mut self.clipboard) {
+                    let _ = cb.set_text(t);
+                }
                 cx.set_needs_display();
                 true
             }
@@ -1499,6 +1726,25 @@ impl Widget for TerminalView {
 
 #[cfg(test)]
 mod tests {
+    /// Contrast (D-453): grey on the dark background lightened just
+    /// enough for 4.5, white left alone, and a light background darkens.
+    #[test]
+    fn text_is_kept_readable_on_its_background() {
+        let dark = Color::rgba(0.12, 0.12, 0.13, 1.0);
+        let dim = Color::rgba(0.25, 0.25, 0.27, 1.0);
+        let fixed = super::with_contrast(dim, dark, 4.5);
+        assert!(fixed.r > dim.r, "lightened");
+        assert!(fixed.r < 0.9, "not all the way to white");
+        let white = Color::rgba(1.0, 1.0, 1.0, 1.0);
+        assert_eq!(super::with_contrast(white, dark, 4.5), white);
+        let light = Color::rgba(0.95, 0.95, 0.95, 1.0);
+        let pale = Color::rgba(0.8, 0.8, 0.8, 1.0);
+        assert!(
+            super::with_contrast(pale, light, 4.5).r < pale.r,
+            "darkened"
+        );
+    }
+
     #[test]
     fn the_shell_menu_offers_installed_interactive_shells_once_each() {
         let listed = [

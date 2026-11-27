@@ -367,9 +367,19 @@ pub struct Run {
     /// The last configuration run (⌃R).
     pub last: Option<RunConfig>,
     shown_running: Vec<bool>,
-    /// "Nothing to show", over the window without runs (D-239).
+    /// How to start a run, over the window without runs (D-452; it said
+    /// "Nothing to show", D-239), and its links clicked.
     empty: Rc<Cell<Option<WidgetId>>>,
+    empty_links: Rc<RefCell<Vec<crate::debug::EmptyLink>>>,
 }
+
+/// The Run window's empty state (D-452), as RustRover's.
+const RUN_HINTS: crate::debug::StartHints = crate::debug::StartHints {
+    verb: "run",
+    menu_item: "Run",
+    keys: "⌃⌥R",
+    help: "Running code",
+};
 
 impl Run {
     /// The Run tool window (bottom, ⌘4).
@@ -379,7 +389,7 @@ impl Run {
         let (toolbar, tools) = (self.toolbar.clone(), self.tools.clone());
         let bar_cell: Rc<Cell<Option<WidgetId>>> = Rc::default();
         let bar_for_content = bar_cell.clone();
-        let empty_cell = self.empty.clone();
+        let (empty_cell, empty_links) = (self.empty.clone(), self.empty_links.clone());
         ToolWindow {
             controls: crate::Controls::default(),
             id: "run".into(),
@@ -508,12 +518,9 @@ impl Run {
                 if let Some(bar) = bar_for_content.get() {
                     ids.set(Some((bar, deck)));
                 }
-                // Without runs: "Nothing to show" (D-239).
-                let label = tree.add(
-                    oxide_ui::kit::widgets::Label::new("Nothing to show")
-                        .color(oxide_ui::theme::UI_TEXT_SECONDARY),
-                );
-                empty_cell.set(Some(crate::empty_state(tree, column, label)));
+                // Without runs: how to start one (D-452), as RustRover's.
+                let hints = crate::debug::empty_state(tree, &RUN_HINTS, &empty_links);
+                empty_cell.set(Some(crate::empty_state(tree, column, hints)));
                 column
             }),
         }
@@ -530,7 +537,12 @@ impl Run {
         Action(format!("toolwindow.{}", "run").into())
     }
 
-    /// "Nothing to show" while there are no runs (D-239).
+    /// The empty state's links clicked since the last call (D-452).
+    pub fn take_empty_links(&self) -> Vec<crate::debug::EmptyLink> {
+        std::mem::take(&mut *self.empty_links.borrow_mut())
+    }
+
+    /// The empty state while there are no runs (D-239, D-452).
     pub fn sync_empty(&self, tree: &mut WidgetTree) {
         if let Some(e) = self.empty.get() {
             let none = !self.has_tabs();

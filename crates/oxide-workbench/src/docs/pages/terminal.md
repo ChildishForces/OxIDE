@@ -64,6 +64,29 @@ Hold ⌘ and move the mouse over output: a link is underlined and the pointer be
 - web addresses (`http://`, `https://`) and `file://` links, opened in your browser or the system;
 - paths to files that exist, relative to the folder the shell started in or absolute, with `:line` or `:line:column` after them as compilers print them. These open in OxIDE's editor at that place.
 
+## Terminal settings
+
+**Settings ▸ Tools ▸ Terminal** (or **Settings** in the ⌄ menu after the tabs) has three groups. Changes apply to open sessions at once, except where a setting is about starting one.
+
+| Setting | What it does |
+|---|---|
+| **Start directory** | Where new sessions start: a folder, relative to the project or absolute. Empty: the project's folder. Can be set for this project only. |
+| **Environment variables** | Added to new sessions, as `NAME=value`, separated by semicolons. Can be set for this project only. |
+| **Font**, **Size**, **Line height** | The terminal's font: yours first, then JetBrains Mono, Nerd Fonts and Menlo for anything it lacks. Line height spaces the lines out. |
+| **Shell path** | The shell new sessions start, as a login shell. Empty: your own (`$SHELL`). |
+| **Default tab name** | What new sessions' tabs are called ("Local", then "Local (2)" and so on). |
+| **Use the program's title as the tab's name** | Programs can set a title (a running command, the folder). Show it in place of the tab's name never, while a command is running, or always. |
+| **Enforce minimum contrast ratio** | Text too close in colour to its background is lightened or darkened to this ratio (4.5 is the usual standard for text). |
+| **Audible bell** | A program's bell plays your Mac's alert sound. |
+| **Close session when it ends** | Off: when the shell exits, its tab stays open and says so ("Process completed with exit code 1"); close it with its × or {{keys:editor.closeTab}}. |
+| **Mouse reporting** | Full-screen programs can use the mouse. Hold Shift to select text anyway. |
+| **Move focus to the editor with Escape** | Escape goes back to the editor instead of reaching the program. |
+| **Copy to clipboard on selection** | Selecting text with the mouse copies it. |
+| **Paste on middle mouse button click** | A middle click pastes. |
+| **Highlight hyperlinks** | Off: web addresses and file paths aren't links (no underline under ⌘, no ⌘-click). |
+| **Use Option as Meta key** | ⌥ with a key sends Esc and the key, which shells use for word motions (⌥B, ⌥F). Off (the default), ⌥ types what it types on your keyboard, such as # on a UK layout. |
+| **Cursor shape** | Block, underline or a vertical bar, unless the program asks for one. |
+
 ## What the terminal supports
 
 - 16 colours, 256 colours and true colour (`TERM` is `xterm-256color` and `COLORTERM` is `truecolor`).

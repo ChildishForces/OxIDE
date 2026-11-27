@@ -5739,6 +5739,26 @@ Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"
 - **Done:** the workbench records the tab bars in each tool window's header as it builds them (`tool_tab_bars`), and when the focus moves (only then, D-367) sets each one focused if the focus is in its window (`TabBar::set_focused`, as editor groups', D-131). `TabBar::stays_grey()` (new) ignores the focus; the Terminal's uses it. Problems, Git, Run, Build, Debug and Find's tabs turn blue.
 - **Verified:** a test (a grey bar ignores the focus). Snapshots on a copy of `axum-service`: Problems opened (File blue); the Project tree clicked (File grey); the Terminal with its session focused (Local grey). Clippy, the workspace's tests, kit-spike's and ui-spike's `--verify-partial`.
 
+### D-452 · The Run window's empty state as RustRover's; both link to OxIDE's documentation (user)
+
+- **What (Chris):** "For 2 - let's align with RustRover" (the tool-window pass, whose one sure difference was Run's empty state). **Supersedes** D-239's "Nothing to show" for Run.
+- **Done:** Run's empty state is Debug's, worded for running: "To run your code, do one of the following:", the gutter's Run icon, "Run" in the editor's context menu, "Launch a run configuration (⌃⌥R)" (the link opens the Run… chooser), and "Running code". `debug::empty_state` takes the wording (`StartHints`); `EmptyLink::ChooseDebug` became `Choose`. Both help links now open OxIDE's own documentation (`run-configurations`, `debugger`) instead of RustRover's guide (D-239 linked it until OxIDE had documentation, D-431).
+- **Verified:** a snapshot of the Run window empty; the workspace's tests.
+- **Not changed:** Build, Debug, Commit, Structure and Notifications showed no difference that's sure without RustRover's own (Structure's sort and filter toolbar, where Notifications puts its note).
+
+### D-453 · Terminal settings as RustRover's page (user)
+
+- **What (Chris):** "For Terminal settings, we are pretty light, let's try to add some more options" (RustRover's Tools ▸ Terminal page).
+- **Done** (each works; defaults keep the terminal as it was, but the bell, which RustRover rings, and middle-click paste):
+  - **Project Settings** (per project): Start directory (relative to the project; empty or missing: its folder), Environment variables (`NAME=value;…`, IntelliJ's field; `terminal::parse_env`).
+  - **Font Settings:** Font (tried before the usual chain), Size, Line height (1.0 to 1.5; the text centred in taller rows on whole device pixels).
+  - **Application Settings:** Shell path (D-444), Default tab name, the program's title as the tab's name (never, while a command runs (default), always; `Session::title` from OSC 0/2, cleared on reset), minimum contrast ratio (off, 3, 4.5 (default), 7: `oxide_terminal::with_contrast`, WCAG's luminance, the least mix towards white or black that reaches it), Audible bell (BEL: `NSBeep`, `oxide_ui::beep`, new), Close session when it ends (off: "[Process completed with exit code N]", the tab kept), Mouse reporting, Move focus to the editor with Escape, Copy to clipboard on selection, Paste on middle mouse button click, Highlight hyperlinks (off: no links), Use Option as Meta key (off by default, unlike Chris's RustRover: on, ⌥3 would stop typing # on a UK layout), Cursor shape (alacritty's default cursor style, so programs' own still win).
+  - Applied to open sessions when settings change (`TerminalView::set_options`; measured and fitted again).
+- **Left out:** the engine choice, command completion, separators between commands and shell integration (OxIDE has none of these yet); override IDE shortcuts; Column width (the glyphs sit on the font's own cell grid); Configure colors… (themes hold the terminal's colours, D-339); Fallback font (the chain after the chosen one); virtualenv and `node_modules/.bin` on `PATH` (a language's tools: those would be profile contributions to the terminal's environment, D-070).
+- **Verified:** tests (the settings' defaults are `TerminalSettings::default()`; environment parsing; contrast lightened just enough, white untouched, darkened on light). Snapshots: the page in its three sections; with a settings file in a scratch state folder: size 18, line height 1.4, tab name "Shell" and `OXIDE_PROBE=works` (`echo $OXIDE_PROBE` printed `works`); with Close session off, `exit 3` left the tab saying "[Process completed with exit code 3]". Clippy, the workspace's tests with `OXIDE_VERIFY_LAYOUT=panic`, kit-spike's and ui-spike's `--verify-partial`.
+- **Not verified:** the bell, ⌥ as Meta, middle-click paste, copy on selection and Escape live (they need real keys and mouse); the cursor's shape (the snapshot caught the blink's off phase); fonts other than the default.
+- **Also:** the Settings tree's search test expects the Terminal page for "edit font" now (its font, and "editor" in Escape's setting).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

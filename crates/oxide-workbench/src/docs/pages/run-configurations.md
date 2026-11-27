@@ -120,7 +120,7 @@ The toolbar, from the left:
 | **Clear All** | Clears the output. |
 | **Edit Configuration…** | Opens Edit Configurations at this run's configuration. |
 
-When nothing has run yet, the window says "Nothing to show".
+When nothing has run yet, the window says how to start a run: the ▶ in the editor's gutter, **Run** in the editor's context menu, or a run configuration ({{action:run.chooseRun}}; the link opens the list), with a link to this page.
 
 ### Reading the output
 

@@ -874,6 +874,12 @@ thread_local! {
 
 /// Play the sound file at `path` (AIFF, CAF, M4A…) at `volume` (0 to 1),
 /// through `NSSound`, from its start. False if it can't be read.
+/// The system's alert sound (a terminal's bell, D-453), at the user's
+/// alert volume.
+pub fn beep() {
+    objc2_app_kit::NSBeep();
+}
+
 pub fn play_sound(path: &std::path::Path, volume: f32) -> bool {
     use objc2::AllocAnyThread;
     use objc2_app_kit::NSSound;

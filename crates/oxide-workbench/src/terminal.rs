@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use oxide_render::Rect;
-use oxide_terminal::{Session, TerminalView};
+use oxide_terminal::{Session, TerminalOptions, TerminalView};
 use oxide_ui::Waker;
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Style};
 use oxide_ui::kit::widgets::{ContextMenu, IconBar, MenuEntry, MenuRow, Panel, TabBar, TabItem};
@@ -40,11 +40,69 @@ enum Launch {
 }
 
 /// A session's tab: its view, its title's base ("Local", "zsh", a host)
-/// and its number among those ("Local (2)").
+/// and its number among those ("Local (2)"), and whether its session
+/// ended with the tab kept open (D-453).
 struct Tab {
     view: WidgetId,
     base: String,
     n: usize,
+    ended: bool,
+}
+
+/// When a tab is named by the title the program sets (D-453).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TitleMode {
+    Never,
+    /// While a command runs (RustRover's default).
+    #[default]
+    Running,
+    Always,
+}
+
+/// What Settings ▸ Tools ▸ Terminal asks (D-453), set by the workbench.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerminalSettings {
+    /// The shell "Local" tabs start (empty: the user's own).
+    pub shell: String,
+    /// Where they start (empty: the project's folder; relative: in it).
+    pub start_dir: String,
+    /// Added to their environment.
+    pub env: Vec<(String, String)>,
+    /// Their tabs' name ("Local").
+    pub tab_name: String,
+    pub title: TitleMode,
+    /// A tab closes when its session ends (else it stays, saying so).
+    pub close_on_exit: bool,
+    /// The bell (BEL) plays the system's alert.
+    pub bell: bool,
+    pub view: TerminalOptions,
+}
+
+impl Default for TerminalSettings {
+    fn default() -> Self {
+        Self {
+            shell: String::new(),
+            start_dir: String::new(),
+            env: Vec::new(),
+            tab_name: "Local".into(),
+            title: TitleMode::Running,
+            close_on_exit: true,
+            bell: true,
+            view: TerminalOptions::default(),
+        }
+    }
+}
+
+/// `KEY=value` pairs, separated by `;` or new lines (IntelliJ's field);
+/// blanks and pairs without a name left out.
+pub fn parse_env(text: &str) -> Vec<(String, String)> {
+    text.split([';', '\n'])
+        .filter_map(|pair| {
+            let (k, v) = pair.split_once('=')?;
+            let k = k.trim();
+            (!k.is_empty()).then(|| (k.to_string(), v.trim().to_string()))
+        })
+        .collect()
 }
 
 impl Tab {
@@ -78,6 +136,10 @@ pub struct Outcome {
     pub ssh: Option<Rect>,
     /// Settings was chosen: show the Terminal's page.
     pub settings: bool,
+    /// A program rang the bell, and the setting plays it (D-453).
+    pub bell: bool,
+    /// Escape in a session asked for the editor (D-453).
+    pub focus_editor: bool,
 }
 
 #[derive(Default)]
@@ -102,9 +164,12 @@ pub struct Terminal {
     was_shown: bool,
     /// Asked for (⌘T, a click on +, the ⌄ menu).
     new_requested: Option<Launch>,
-    /// The shell new tabs start (the `terminal.shell` setting; empty: the
-    /// user's own).
-    pub shell: String,
+    /// The Terminal settings (D-453), and whether open sessions have
+    /// their view's options yet.
+    settings: TerminalSettings,
+    settings_applied: bool,
+    /// The tabs' titles as last shown (programs' titles change them).
+    shown_titles: Vec<String>,
     /// The next new session's folder (Open in Terminal, D-244).
     new_in: Option<std::path::PathBuf>,
     /// Opens files (the terminal's file links), once the tool window's
@@ -241,6 +306,41 @@ impl Terminal {
         self.new_in = Some(dir);
     }
 
+    /// The Terminal settings (D-453): new sessions use them, open ones
+    /// take their view's options on the next `sync`.
+    pub fn set_settings(&mut self, settings: TerminalSettings) {
+        if settings != self.settings {
+            self.settings = settings;
+            self.settings_applied = false;
+        }
+    }
+
+    /// Where a new "Local" session starts: Open in Terminal's folder,
+    /// else the setting's (in the project if relative; if it's there),
+    /// else the project's folder.
+    fn start_dir(
+        &self,
+        root: &std::path::Path,
+        asked: Option<std::path::PathBuf>,
+    ) -> std::path::PathBuf {
+        if let Some(dir) = asked {
+            return dir;
+        }
+        let set = self.settings.start_dir.trim();
+        if !set.is_empty() {
+            let p = std::path::Path::new(set);
+            let p = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                root.join(p)
+            };
+            if p.is_dir() {
+                return p;
+            }
+        }
+        root.to_path_buf()
+    }
+
     /// ⌘T: a new session on the next `sync`.
     pub fn request_new(&mut self) {
         self.new_requested = Some(Launch::Default);
@@ -292,16 +392,19 @@ impl Terminal {
         {
             let w = w.clone();
             let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || w.wake());
-            let dir = self.new_in.take();
-            let dir = dir.as_deref().unwrap_or(cwd);
+            let asked = self.new_in.take();
+            let dir = self.start_dir(cwd, asked);
+            let dir = dir.as_path();
+            let env = &self.settings.env;
+            let name = self.settings.tab_name.trim();
             let (base, spawned) = match &launch {
                 Launch::Default => (
-                    "Local".to_string(),
-                    Session::spawn_shell(dir, Some(&self.shell), wake),
+                    if name.is_empty() { "Local" } else { name }.to_string(),
+                    Session::spawn_shell(dir, Some(&self.settings.shell), env, wake),
                 ),
                 Launch::Shell(path) => (
                     oxide_terminal::shell_name(path),
-                    Session::spawn_shell(dir, Some(path), wake),
+                    Session::spawn_shell(dir, Some(path), env, wake),
                 ),
                 Launch::Ssh(target) => (
                     target.clone(),
@@ -309,7 +412,7 @@ impl Terminal {
                         dir,
                         "ssh",
                         std::slice::from_ref(target),
-                        &[],
+                        env,
                         target,
                         None,
                         wake,
@@ -330,11 +433,18 @@ impl Terminal {
                             }
                         }
                     });
+                    let mut view = view;
+                    view.set_options(&self.settings.view);
                     let view = tree.add_child(deck, view);
                     let n = (1..)
                         .find(|n| self.sessions.iter().all(|t| t.base != base || t.n != *n))
                         .unwrap_or(1);
-                    self.sessions.push(Tab { view, base, n });
+                    self.sessions.push(Tab {
+                        view,
+                        base,
+                        n,
+                        ended: false,
+                    });
                     self.select(tree, bar, self.sessions.len() - 1);
                     self.refresh(tree, bar);
                 }
@@ -355,19 +465,51 @@ impl Terminal {
                 TabRequest::Menu(..) | TabRequest::CloseAll | TabRequest::Drag(_) => {}
             }
         }
-        // Output, and shells that exited.
-        let mut output = opened;
-        for (i, tab) in self.sessions.iter().enumerate() {
-            if let Some(v) = tree.get_mut_quiet::<TerminalView>(tab.view) {
-                let rects = v.poll();
-                output |= !rects.is_empty() || v.session.exited;
-                if v.session.exited {
-                    closing.push(i);
-                }
-                for r in rects {
-                    tree.invalidate(r);
+        // Settings changed: every open session's look and behaviour.
+        if !self.settings_applied {
+            self.settings_applied = true;
+            for tab in &self.sessions {
+                if let Some(v) = tree.get_mut_quiet::<TerminalView>(tab.view)
+                    && v.set_options(&self.settings.view)
+                {
+                    let f = tree.frame(tab.view);
+                    tree.invalidate(f);
                 }
             }
+        }
+        // Output, the bell, Escape to the editor, and shells that exited.
+        let mut output = opened;
+        let mut ended = false;
+        for i in 0..self.sessions.len() {
+            let view = self.sessions[i].view;
+            let Some(v) = tree.get_mut_quiet::<TerminalView>(view) else {
+                continue;
+            };
+            let rects = v.poll();
+            output |= !rects.is_empty() || v.session.exited;
+            out.bell |= v.session.take_bell() && self.settings.bell;
+            out.focus_editor |= v.take_leave();
+            if v.session.exited && !self.sessions[i].ended {
+                if self.settings.close_on_exit {
+                    closing.push(i);
+                } else {
+                    // Kept open, saying so (⌘W or its × closes it).
+                    let code = v
+                        .session
+                        .exit_code
+                        .map_or(String::new(), |c| format!(" with exit code {c}"));
+                    v.session
+                        .print(&format!("\r\n\r\n[Process completed{code}]\r\n"));
+                    self.sessions[i].ended = true;
+                    ended = true;
+                }
+            }
+            for r in rects {
+                tree.invalidate(r);
+            }
+        }
+        if ended {
+            self.refresh(tree, bar);
         }
         // A command started or finished: spinners on or off. Checked when
         // a shell says something, and at most every 250 ms otherwise (a
@@ -381,7 +523,7 @@ impl Terminal {
             && !self.sessions.is_empty()
         {
             self.busy_checked = Some(now);
-            if self.busy(tree) != self.shown_busy {
+            if self.busy(tree) != self.shown_busy || self.titles(tree) != self.shown_titles {
                 self.refresh(tree, bar);
             }
         }
@@ -486,24 +628,201 @@ impl Terminal {
             .collect()
     }
 
+    /// Each tab's title: the program's while the setting says so (while a
+    /// command runs, or always), else its own ("Local (2)").
+    fn titles(&self, tree: &mut WidgetTree) -> Vec<String> {
+        self.sessions
+            .iter()
+            .map(|t| {
+                let program = tree.get_mut_quiet::<TerminalView>(t.view).and_then(|v| {
+                    let title = v.session.title.trim();
+                    let shown = match self.settings.title {
+                        TitleMode::Never => false,
+                        TitleMode::Running => !t.ended && v.session.busy(),
+                        TitleMode::Always => true,
+                    };
+                    (shown && !title.is_empty()).then(|| title.to_string())
+                });
+                program.unwrap_or_else(|| t.title())
+            })
+            .collect()
+    }
+
     fn refresh(&mut self, tree: &mut WidgetTree, bar: WidgetId) {
         let busy = self.busy(tree);
-        let items: Vec<TabItem> = self
-            .sessions
+        let titles = self.titles(tree);
+        let items: Vec<TabItem> = titles
             .iter()
             .zip(&busy)
-            .map(|(t, working)| TabItem {
-                title: t.title(),
+            .map(|(title, working)| TabItem {
+                title: title.clone(),
                 working: *working,
                 ..Default::default()
             })
             .collect();
         self.shown_busy = busy;
+        self.shown_titles = titles;
         // Through `get_mut`: it's re-measured (as wide as its tabs).
         if let Some(b) = tree.get_mut::<TabBar>(bar) {
             b.set_tabs(items, self.selected);
         }
         tree.set_needs_layout();
+    }
+}
+
+/// Settings ▸ Tools ▸ Terminal (D-453), as RustRover's page: where
+/// sessions start and their environment (per project), the font, then
+/// the shell, tabs' names and how the terminal behaves.
+pub fn settings() -> Vec<crate::settings::SettingDef> {
+    use crate::settings::SettingDef as S;
+    const PAGE: &str = "Tools/Terminal";
+    const PROJECT: &str = "Project Settings";
+    const FONT: &str = "Font Settings";
+    const APP: &str = "Application Settings";
+    vec![
+        S::text("terminal.start_directory", "Start directory", PAGE, "")
+            .help("Where new sessions start; relative to the project. Empty: the project's folder.")
+            .per_project()
+            .section(PROJECT),
+        S::text("terminal.environment", "Environment variables", PAGE, "")
+            .help("Added to new sessions, as NAME=value; separate them with semicolons.")
+            .per_project()
+            .section(PROJECT),
+        S::text("terminal.font", "Font", PAGE, "")
+            .help("Tried first, then JetBrains Mono, Nerd Fonts and Menlo. Empty: those.")
+            .section(FONT),
+        S::int("terminal.font_size", "Size", PAGE, 13, 8, 32).section(FONT),
+        S::choice(
+            "terminal.line_height",
+            "Line height",
+            PAGE,
+            &[
+                ("1.0", "1.0"),
+                ("1.1", "1.1"),
+                ("1.2", "1.2"),
+                ("1.3", "1.3"),
+                ("1.4", "1.4"),
+                ("1.5", "1.5"),
+            ],
+            "1.0",
+        )
+        .section(FONT),
+        S::text("terminal.shell", "Shell path", PAGE, "")
+            .help("The shell new sessions start, as a login shell. Empty: your own ($SHELL).")
+            .section(APP),
+        S::text("terminal.tab_name", "Default tab name", PAGE, "Local").section(APP),
+        S::choice(
+            "terminal.title_as_tab_name",
+            "Use the program's title as the tab's name",
+            PAGE,
+            &[
+                ("never", "Never"),
+                ("running", "When a command is running"),
+                ("always", "Always"),
+            ],
+            "running",
+        )
+        .section(APP),
+        S::choice(
+            "terminal.min_contrast",
+            "Enforce minimum contrast ratio",
+            PAGE,
+            &[
+                ("off", "Off"),
+                ("3", "3"),
+                ("4.5", "4.5"),
+                ("7", "7"),
+            ],
+            "4.5",
+        )
+        .help("Text too close to its background is lightened or darkened to this ratio.")
+        .section(APP),
+        S::bool("terminal.audible_bell", "Audible bell", PAGE, true).section(APP),
+        S::bool(
+            "terminal.close_on_exit",
+            "Close session when it ends",
+            PAGE,
+            true,
+        )
+        .section(APP),
+        S::bool("terminal.mouse_reporting", "Mouse reporting", PAGE, true)
+            .help("Programs may use the mouse. Hold Shift to select text anyway.")
+            .section(APP),
+        S::bool(
+            "terminal.escape_to_editor",
+            "Move focus to the editor with Escape",
+            PAGE,
+            false,
+        )
+        .section(APP),
+        S::bool(
+            "terminal.copy_on_select",
+            "Copy to clipboard on selection",
+            PAGE,
+            false,
+        )
+        .section(APP),
+        S::bool(
+            "terminal.paste_on_middle_click",
+            "Paste on middle mouse button click",
+            PAGE,
+            true,
+        )
+        .section(APP),
+        S::bool("terminal.links", "Highlight hyperlinks", PAGE, true)
+            .help("Web addresses and files underline under ⌘ and open on ⌘-click.")
+            .section(APP),
+        S::bool("terminal.option_as_meta", "Use Option as Meta key", PAGE, false)
+            .help("⌥ with a key sends Esc and the key, for shells' word motions. Off: ⌥ types what it types (# on some layouts).")
+            .section(APP),
+        S::choice(
+            "terminal.cursor_shape",
+            "Cursor shape",
+            PAGE,
+            &[
+                ("block", "Block"),
+                ("underline", "Underline"),
+                ("bar", "Vertical"),
+            ],
+            "block",
+        )
+        .section(APP),
+    ]
+}
+
+/// The Terminal settings as `settings` hold them (D-453).
+pub fn from_settings(settings: &crate::settings::Settings) -> TerminalSettings {
+    use oxide_terminal::CursorStyle;
+    let text = |k: &str| settings.text(k);
+    TerminalSettings {
+        shell: text("terminal.shell"),
+        start_dir: text("terminal.start_directory"),
+        env: parse_env(&text("terminal.environment")),
+        tab_name: text("terminal.tab_name"),
+        title: match text("terminal.title_as_tab_name").as_str() {
+            "never" => TitleMode::Never,
+            "always" => TitleMode::Always,
+            _ => TitleMode::Running,
+        },
+        close_on_exit: settings.bool("terminal.close_on_exit"),
+        bell: settings.bool("terminal.audible_bell"),
+        view: TerminalOptions {
+            font: text("terminal.font"),
+            font_size: settings.int("terminal.font_size") as f32,
+            line_height: text("terminal.line_height").parse().unwrap_or(1.0),
+            cursor: match text("terminal.cursor_shape").as_str() {
+                "underline" => CursorStyle::Underline,
+                "bar" => CursorStyle::Bar,
+                _ => CursorStyle::Block,
+            },
+            min_contrast: text("terminal.min_contrast").parse().ok(),
+            mouse_reporting: settings.bool("terminal.mouse_reporting"),
+            copy_on_select: settings.bool("terminal.copy_on_select"),
+            paste_on_middle_click: settings.bool("terminal.paste_on_middle_click"),
+            links: settings.bool("terminal.links"),
+            option_as_meta: settings.bool("terminal.option_as_meta"),
+            escape_to_editor: settings.bool("terminal.escape_to_editor"),
+        },
     }
 }
 
@@ -565,6 +884,26 @@ mod tests {
         );
         assert_eq!(menu_choice(2, &shells), MenuChoice::Ssh);
         assert_eq!(menu_choice(3, &shells), MenuChoice::Settings);
+    }
+
+    /// The settings' defaults are the terminal's (D-453): nothing changes
+    /// until the user changes it.
+    #[test]
+    fn the_settings_defaults_are_the_terminals() {
+        let settings = crate::settings::Settings::default();
+        assert_eq!(from_settings(&settings), TerminalSettings::default());
+    }
+
+    #[test]
+    fn environment_variables_parse_as_intellij_writes_them() {
+        assert_eq!(
+            parse_env("RUST_LOG=debug; PATH_EXTRA = /opt/bin ;\nEMPTY=;=nameless; junk"),
+            [
+                ("RUST_LOG".to_string(), "debug".to_string()),
+                ("PATH_EXTRA".to_string(), "/opt/bin".to_string()),
+                ("EMPTY".to_string(), String::new()),
+            ]
+        );
     }
 
     #[test]

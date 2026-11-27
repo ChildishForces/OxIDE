@@ -430,8 +430,6 @@ impl ToolWindow {
 
 /// "Debugging code" in the Debug window's empty state (D-239): RustRover's
 /// guide, until OxIDE has documentation of its own.
-const DEBUGGING_HELP: &str = "https://www.jetbrains.com/help/rust/debugging-code.html";
-
 /// A tool window's empty state (D-239): over `parent` (made a positioning
 /// container), below its top hairline, opaque and on its own layer,
 /// `content` centred. Hidden and shown by its owner.
@@ -2504,8 +2502,9 @@ impl Workbench {
 
     fn apply_settings(&mut self, tree: &mut WidgetTree) {
         self.apply_agent_settings();
-        // The shell new terminal tabs start (D-444).
-        self.terminal.shell = self.settings.text("terminal.shell");
+        // The Terminal settings (D-444, D-453).
+        self.terminal
+            .set_settings(terminal::from_settings(&self.settings));
         self.apply_theme(tree, false);
         // Compact mode (D-188).
         let compact = self.settings.bool("appearance.compact");
@@ -6274,12 +6273,12 @@ impl Workbench {
         // The empty state (D-239): its links, and whether it shows.
         for link in self.debug.take_empty_links() {
             match link {
-                debug::EmptyLink::ChooseDebug => {
+                debug::EmptyLink::Choose => {
                     self.perform_action_without_cx(tree, &run::CHOOSE_DEBUG);
                 }
-                debug::EmptyLink::Help => {
-                    oxide_ui::open_url(DEBUGGING_HELP);
-                }
+                // OxIDE's own documentation (D-452; RustRover's guide
+                // until it had some, D-239).
+                debug::EmptyLink::Help => self.show_docs(tree, Some("debugger")),
             }
         }
         self.debug.sync_empty(tree);
@@ -6646,6 +6645,14 @@ impl Workbench {
         }
         let out = self.run.sync(tree, self.waker.as_ref());
         // "Nothing to show" without runs (D-239).
+        for link in self.run.take_empty_links() {
+            match link {
+                debug::EmptyLink::Choose => {
+                    self.perform_action_without_cx(tree, &run::CHOOSE_RUN);
+                }
+                debug::EmptyLink::Help => self.show_docs(tree, Some("run-configurations")),
+            }
+        }
         self.run.sync_empty(tree);
         if out.show {
             let tw = run::Run::action();
@@ -8787,6 +8794,13 @@ impl Workbench {
         }
         if let Some(n) = out.notice {
             self.notice = Some(n);
+        }
+        // The bell (D-453); Escape back to the editor.
+        if out.bell {
+            oxide_ui::beep();
+        }
+        if out.focus_editor {
+            self.focus_editor(tree);
         }
         // The ⌄ menu (D-444): ask for a host, or the Terminal's settings.
         if let Some(at) = out.ssh {

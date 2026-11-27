@@ -756,9 +756,6 @@ pub fn platform() -> Vec<SettingDef> {
             "Version Control/Git",
             true,
         ),
-        // Tools.
-        SettingDef::text("terminal.shell", "Shell path", "Tools/Terminal", "")
-            .help("The shell new terminal tabs start, as a login shell. Empty: your own ($SHELL)."),
     ];
     // Each page's sections (D-324), as OpenIDEA's titled separators.
     const SECTIONS: &[(&str, &str)] = &[
@@ -787,6 +784,7 @@ pub fn platform() -> Vec<SettingDef> {
         })
         // Alert sounds (D-377).
         .chain(crate::sounds::settings())
+        .chain(crate::terminal::settings())
         .collect()
 }
 

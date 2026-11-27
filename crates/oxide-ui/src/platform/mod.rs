@@ -162,6 +162,8 @@ mod other {
     pub fn order_above(_window: &winit::window::Window, _owner: &winit::window::Window) {}
     pub fn set_presents_with_transaction(_surface: &wgpu::Surface<'_>, _on: bool) {}
     /// No sounds yet off macOS (D-377).
+    /// No alert sound off macOS yet (D-453).
+    pub fn beep() {}
     pub fn play_sound(_path: &std::path::Path, _volume: f32) -> bool {
         false
     }
