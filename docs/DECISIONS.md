@@ -5644,7 +5644,14 @@ Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"
 - **Done:** the spinner is placed from the end of the title (4 px after it, in the room the tab has had for it since D-404), so it stays still while the close room opens or closes after it. A working tab now keeps no close room unless selected, hovered or modified, and grows on hover as the others do. Revealed, the spinner sits 6 px before the ×.
 - **Verified:** a test (a working tab: no close room at rest, its spinner inside it; hovered, grown, the spinner where it was and clear of the ×); kitchen sink snapshots (config.yaml at rest, and hovered with its × after the spinner); the workspace's tests with `OXIDE_VERIFY_LAYOUT=panic`, clippy, kit-spike's `--verify-partial`.
 
-## Open Phase 0 items
+### D-441 · Tabs' reveals in step: a symmetric curve, edges rounded
+
+- **What (Chris):** "choose an animation curve that will mean that 1 tab shrinking and another expanding are synchronised … a symmetrical curve like ease-in-out."
+- **Before:** each tab's close room eased exponentially to its target (the tabs' settle, D-437), and each tab's width was rounded on its own. A tab shrinking and the next growing didn't add up to the same width frame by frame, so every tab after them shook by a pixel.
+- **Curve:** a reveal now runs from where it is to its target over a new token, `motion::TAB_REVEAL` (180 ms), on `EASE_TRAVEL` (in-out cubic). The curve is symmetric, f(t) + f(1 − t) = 1, so two reveals that start in the same frame in opposite directions always sum to one. A new target mid-way starts again from where the tab is, over the whole duration. `TAB_REVEAL` is in `motion::CATALOGUE` (the style guide's Motion page).
+- **Rounding:** tabs are placed by rounding their edges (cumulative), not their widths: a total that holds still moves nothing after it. Widths can differ from before by a pixel.
+- **Verified:** a test (the mouse from one open tab to the next: every frame the two reveals sum to 1 and the tab after both stays put, part way seen); the reveal tests (within a pixel now); the workspace's tests with `OXIDE_VERIFY_LAYOUT=panic`, clippy, kit-spike's `--verify-partial`.
+- **Not verified:** live.
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
 

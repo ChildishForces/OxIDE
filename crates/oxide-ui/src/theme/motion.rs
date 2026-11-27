@@ -42,6 +42,10 @@ pub const ZOOM: Duration = ms(280);
 /// Tabs moving aside for a dragged one (D-344): an exponential approach
 /// with this time constant (most of the way in about 120 ms).
 pub const TAB_SETTLE: Duration = ms(40);
+/// A tab growing to reveal its close button, or shrinking back (D-437,
+/// D-441): with `EASE_TRAVEL`, symmetric, so one tab shrinking as another
+/// grows keeps their total width, and the tabs after them, still.
+pub const TAB_REVEAL: Duration = ms(180);
 
 // ── Delays and lingers: how long before a state changes ────────────────
 
@@ -284,6 +288,13 @@ pub const CATALOGUE: &[Token] = &[
         group: "Transitions",
         use_: "Content arriving (FadeIn)",
         easing: Some(EASE_RESPOND),
+    },
+    Token {
+        name: "TAB_REVEAL",
+        value: TAB_REVEAL,
+        group: "Transitions",
+        use_: "A tab revealing its close button",
+        easing: Some(EASE_TRAVEL),
     },
     Token {
         name: "TAB_SETTLE",

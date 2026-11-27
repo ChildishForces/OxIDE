@@ -225,6 +225,9 @@ pub struct TabBar {
     /// `reveal_target`), and when it last moved (D-437).
     natural: Vec<(f32, f32)>,
     reveal: Vec<f32>,
+    /// Each tab's reveal under way: from, to, and when it started
+    /// (`TAB_REVEAL` on `EASE_TRAVEL`, D-441).
+    reveal_anim: Vec<Option<(f32, f32, std::time::Instant)>>,
     reveal_tick: Option<std::time::Instant>,
 }
 
@@ -267,6 +270,7 @@ impl TabBar {
             always_close: false,
             natural: Vec::new(),
             reveal: Vec::new(),
+            reveal_anim: Vec::new(),
             reveal_tick: None,
         }
     }
@@ -294,36 +298,51 @@ impl TabBar {
         if self.closes(i) && shown { 1.0 } else { 0.0 }
     }
 
-    /// Ease each tab's close room towards its target: whether any
-    /// changed, and whether any is still on its way. New tabs (or a bar
-    /// not drawn yet) start where they should be.
+    /// Move each tab's close room towards its target: whether any
+    /// changed, and whether any is still on its way. Each goes from where
+    /// it is to its target over `TAB_REVEAL` on `EASE_TRAVEL` (D-441): a
+    /// symmetric curve, so a tab shrinking as another grows (the mouse
+    /// moving from one to the next) keeps their sum, and the tabs after
+    /// them, still. New tabs (or a bar not drawn yet) start where they
+    /// should be.
     fn step_reveal(&mut self) -> (bool, bool) {
         let n = self.tabs.len();
         if self.reveal.len() != n {
             self.reveal = (0..n).map(|i| self.reveal_target(i)).collect();
+            self.reveal_anim = vec![None; n];
             self.reveal_tick = None;
             return (true, false);
         }
+        self.reveal_anim.resize(n, None);
         let now = std::time::Instant::now();
-        let dt = self.reveal_tick.map_or(1.0 / 120.0, |t| {
-            now.duration_since(t).as_secs_f32().min(0.1)
-        });
-        let k = if crate::kit::focus::instant() {
-            1.0
-        } else {
-            1.0 - (-dt / EASE).exp()
-        };
+        let d = crate::theme::motion::duration(crate::theme::motion::TAB_REVEAL).as_secs_f32();
         let (mut changed, mut moving) = (false, false);
         for i in 0..n {
             let t = self.reveal_target(i);
-            let v = &mut self.reveal[i];
-            if *v == t {
-                continue;
+            // A new target: from where it is now, the whole duration.
+            if self.reveal_anim[i].is_none_or(|(_, to, _)| to != t) {
+                if self.reveal[i] == t {
+                    self.reveal_anim[i] = None;
+                    continue;
+                }
+                self.reveal_anim[i] = Some((self.reveal[i], t, now));
             }
-            changed = true;
-            *v += (t - *v) * k;
-            if (t - *v).abs() < 0.01 {
-                *v = t;
+            let Some((from, to, at)) = self.reveal_anim[i] else {
+                continue;
+            };
+            let p = if d > 0.0 {
+                (now.duration_since(at).as_secs_f32() / d).min(1.0)
+            } else {
+                1.0
+            };
+            let v = from + (to - from) * crate::theme::motion::EASE_TRAVEL.at(p);
+            if v != self.reveal[i] {
+                self.reveal[i] = v;
+                changed = true;
+            }
+            if p >= 1.0 {
+                self.reveal[i] = to;
+                self.reveal_anim[i] = None;
             } else {
                 moving = true;
             }
@@ -345,13 +364,16 @@ impl TabBar {
             && !self.layout.is_empty()
             && old_max > 0.0
             && self.scroll >= old_max - (GAP + CLOSE + PAD_RIGHT);
+        // Edges rounded, not widths (D-441): a total that holds still
+        // (one tab shrinking as another grows) moves nothing after it.
         let mut x = LEFT;
         self.layout.clear();
         for (i, &(w, room)) in self.natural.iter().enumerate() {
             let r = self.reveal.get(i).copied().unwrap_or(1.0);
-            let w = (w + room * r).round();
-            self.layout.push((x, w));
-            x += w + SPACING;
+            let end = x + w + room * r;
+            let (left, right) = (x.round(), end.round());
+            self.layout.push((left, right - left));
+            x = end + SPACING;
         }
         if view > 0.0 {
             let max = (self.total_width() - view).max(0.0);
@@ -685,6 +707,7 @@ impl TabBar {
         self.shown_gap = (0.0, 0.0);
         self.tick = None;
         self.reveal.clear();
+        self.reveal_anim.clear();
         self.bounds
     }
 
@@ -1417,6 +1440,12 @@ mod tests {
     /// reveal it (eased, a frame at a time) and shrinks back after; a
     /// modified tab keeps room for its dot; selecting repaints the bar,
     /// whose tabs move.
+    /// Widths within a pixel: tabs' edges are rounded, not their widths
+    /// (D-441).
+    fn near(a: f32, b: f32, what: &str) {
+        assert!((a - b).abs() <= 1.0, "{what}: {a} vs {b}");
+    }
+
     #[test]
     fn close_buttons_are_revealed_on_hover() {
         let mut tree = WidgetTree::new();
@@ -1453,22 +1482,24 @@ mod tests {
                 .0
                 .round()
         };
-        assert_eq!(
+        near(
             w(&mut tree, 0),
             (natural(&mut tree, 0) + room).round(),
-            "selected"
+            "selected",
         );
-        assert_eq!(w(&mut tree, 1), natural(&mut tree, 1), "no room at rest");
-        assert_eq!(
+        near(w(&mut tree, 1), natural(&mut tree, 1), "no room at rest");
+        near(
             w(&mut tree, 2),
             (natural(&mut tree, 2) + room).round(),
-            "the dot's"
+            "the dot's",
         );
         // Hovered: it grows, a frame at a time, to its full room.
         let r = tree.get_mut_quiet::<TabBar>(id).unwrap().tab_rect(1);
         tree.mouse_moved((r.x + 10.0, r.y + r.h / 2.0));
         let x2 = tree.get_mut_quiet::<TabBar>(id).unwrap().tab_rect(2).x;
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        // Started by the first frame, part way a moment later (D-441).
+        paint(&mut tree);
+        std::thread::sleep(std::time::Duration::from_millis(60));
         paint(&mut tree);
         let mid = w(&mut tree, 1);
         assert!(
@@ -1479,7 +1510,11 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
             paint(&mut tree);
         }
-        assert_eq!(w(&mut tree, 1), (natural(&mut tree, 1) + room).round());
+        near(
+            w(&mut tree, 1),
+            (natural(&mut tree, 1) + room).round(),
+            "revealed",
+        );
         let moved = tree.get_mut_quiet::<TabBar>(id).unwrap().tab_rect(2).x;
         assert!(moved > x2, "the tab after it moves aside");
         // Left: back to no room.
@@ -1488,7 +1523,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
             paint(&mut tree);
         }
-        assert_eq!(w(&mut tree, 1), natural(&mut tree, 1));
+        near(w(&mut tree, 1), natural(&mut tree, 1), "hidden again");
         // Selecting moves tabs: the bar repaints.
         let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
         assert_eq!(b.set_selected(Some(1)), vec![b.bounds]);
@@ -1605,7 +1640,7 @@ mod tests {
         let natural = tree.get_mut_quiet::<TabBar>(id).unwrap().natural[1]
             .0
             .round();
-        assert_eq!(rest, natural, "no close room at rest");
+        near(rest, natural, "no close room at rest");
         assert!(
             spinner.x + spinner.w <= pill.x + pill.w - PAD,
             "the spinner inside it"
@@ -1621,6 +1656,61 @@ mod tests {
         assert_eq!(b.spinner_rect(1), spinner, "the spinner stays put");
         let c = b.close_rect(1);
         assert!(spinner.x + spinner.w <= c.x, "clear of the close button");
+    }
+
+    /// The mouse moving from one tab to the next (D-441): one shrinks as
+    /// the other grows, in step (a symmetric curve), so the tab after
+    /// both holds still every frame, and the two pass through half way.
+    #[test]
+    fn one_tab_shrinking_as_the_next_grows_moves_nothing_after_them() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style {
+            flex_direction: taffy::FlexDirection::Column,
+            ..Default::default()
+        }));
+        tree.set_root(root);
+        let id = tree.add_child(root, TabBar::new().on_close(|_, _| {}));
+        let tabs = ["main.rs", "lib.rs", "state.rs", "parser.rs"]
+            .iter()
+            .map(|t| TabItem {
+                title: t.to_string(),
+                ..Default::default()
+            })
+            .collect();
+        tree.get_mut::<TabBar>(id).unwrap().set_tabs(tabs, Some(0));
+        let mut text = oxide_render::TextSystem::new();
+        let mut paint = |tree: &mut WidgetTree| {
+            let mut scene = oxide_render::Scene::new(1.0);
+            tree.layout((600.0, 400.0), 1.0, &mut text);
+            let f = tree.frame(id);
+            tree.invalidate(f);
+            tree.paint(&mut scene, &mut text);
+        };
+        paint(&mut tree);
+        let rect = |tree: &mut WidgetTree, i| tree.get_mut_quiet::<TabBar>(id).unwrap().tab_rect(i);
+        // Tab 1 hovered until it's open.
+        let r1 = rect(&mut tree, 1);
+        tree.mouse_moved((r1.x + 5.0, r1.y + r1.h / 2.0));
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            paint(&mut tree);
+        }
+        // To tab 2: tab 3 stays where it is throughout.
+        let r2 = rect(&mut tree, 2);
+        let x3 = rect(&mut tree, 3).x;
+        tree.mouse_moved((r2.x + r2.w - 5.0, r2.y + r2.h / 2.0));
+        let mut halfway = false;
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            paint(&mut tree);
+            assert_eq!(rect(&mut tree, 3).x, x3, "the tab after them still");
+            let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+            assert!((b.reveal[1] + b.reveal[2] - 1.0).abs() < 1e-4, "in step");
+            halfway |= (0.3..0.7).contains(&b.reveal[2]);
+        }
+        assert!(halfway, "seen part way");
+        let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+        assert_eq!((b.reveal[1], b.reveal[2]), (0.0, 1.0));
     }
 
     #[test]
