@@ -4997,6 +4997,21 @@ Chris asked for `.bashrc` and `.zshrc` to be supported (D-388 left them out: eve
   - a `#!` line typed into an open file takes effect when it's next opened;
   - plugins' manifests can't declare file types yet. They go into the manifest when a plugin needs them (ADR 0018's rule).
 
+### D-397 · File-type coverage in PLAN.md; group 1, known languages by name (user)
+
+Chris agreed the file-type hit list and asked to work through it. He added two richer editors: a settings screen for `.xcodeproj` as Xcode's, and live shader previews (fragment shaders on a 2D plane or a 3D model). The list and both editors are now PLAN.md §2.16, in five groups.
+
+- **Group 1, done:**
+  - **TOML:** `Cargo.lock`, `rust-toolchain`, `poetry.lock`, `uv.lock`, `pdm.lock`, `Pipfile`.
+  - **JSON:** `Package.resolved`, `.babelrc`, `.eslintrc`, `.prettierrc`, `.stylelintrc`, `.jshintrc`, `.swcrc`, `.watchmanconfig`, `composer.lock`, `Pipfile.lock`, `flake.lock`, `deno.lock`; `.ipynb` by extension.
+  - **JSON with comments:** `tsconfig*.json` (the usual names), `jsconfig.json`, `devcontainer.json`, `deno.json`, `biome.json`. Sent to the JSON server as `jsonc`, so comments aren't errors.
+  - **YAML:** `.clang-format`, `_clang-format`, `.clang-tidy`, `.yamllint`.
+- **A name now wins over an extension** in `file_ext` (D-396 had the extension first). `Cargo.lock`'s `.lock` and `tsconfig.json`'s `.json` are less specific than their names.
+- **Verified:**
+  - D-396's test extended: a lock file named as TOML is TOML, `yarn.lock` keeps `lock` (the platform test uses a neutral name, as the boundary test requires);
+  - a snapshot of a temp folder: `Cargo.lock` with the TOML icon; `tsconfig.json` with `//` and `/* */` comments highlighted as comments and no error marks; `.clang-format` with the YAML icon;
+  - the workspace tests and clippy.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -11,8 +11,9 @@
 //! describes keys from the schema too, and formats.
 
 use oxide_workbench::language::{
-    CommentContribution, GrammarContribution, Language, LanguageContributions, LanguageServer,
-    ServerConfig, repository_root, standard_semantic_capture,
+    CommentContribution, FileTypeContribution, GrammarContribution, Language,
+    LanguageContributions, LanguageServer, ServerConfig, repository_root,
+    standard_semantic_capture,
 };
 use oxide_workbench::settings::{SettingDef, Settings};
 use serde_json::{Value, json};
@@ -96,16 +97,18 @@ impl Language for Json {
         LanguageContributions {
             grammars: vec![GrammarContribution {
                 names: vec!["json", "jsonc"],
-                extensions: vec!["json", "jsonc"],
+                extensions: vec!["json", "jsonc", "ipynb"],
                 make: std::sync::Arc::new(grammar),
             }],
             language_servers: vec![LanguageServer {
                 language_id: "json",
-                extensions: vec!["json", "jsonc"],
+                extensions: vec!["json", "jsonc", "ipynb"],
                 command: "vscode-json-language-server".into(),
                 args: vec!["--stdio"],
                 npx_package: Some("vscode-langservers-extracted"),
-                document_languages: Vec::new(),
+                // JSON with comments is its own language to the server, so
+                // comments aren't errors.
+                document_languages: vec![("jsonc", "jsonc")],
                 home_dirs: Vec::new(),
                 program_for: None,
                 launch_for: None,
@@ -136,6 +139,46 @@ impl Language for Json {
                 language: "json",
                 apply: configure,
             }],
+            // JSON files whose names don't say so, and JSON with comments
+            // by its usual names (D-396, PLAN.md §2.16).
+            file_types: vec![
+                FileTypeContribution {
+                    extension: "json",
+                    names: vec![
+                        "Package.resolved",
+                        ".babelrc",
+                        ".eslintrc",
+                        ".prettierrc",
+                        ".stylelintrc",
+                        ".jshintrc",
+                        ".swcrc",
+                        ".watchmanconfig",
+                        "composer.lock",
+                        "Pipfile.lock",
+                        "flake.lock",
+                        "deno.lock",
+                    ],
+                    interpreters: Vec::new(),
+                },
+                FileTypeContribution {
+                    extension: "jsonc",
+                    names: vec![
+                        "tsconfig.json",
+                        "jsconfig.json",
+                        "tsconfig.base.json",
+                        "tsconfig.app.json",
+                        "tsconfig.node.json",
+                        "tsconfig.lib.json",
+                        "tsconfig.spec.json",
+                        "tsconfig.build.json",
+                        "devcontainer.json",
+                        ".devcontainer.json",
+                        "deno.json",
+                        "biome.json",
+                    ],
+                    interpreters: Vec::new(),
+                },
+            ],
             // Only JSON with comments has them.
             comments: vec![CommentContribution {
                 extensions: vec!["jsonc"],

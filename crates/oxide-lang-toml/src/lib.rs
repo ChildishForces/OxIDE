@@ -12,8 +12,9 @@
 //! schemas off.
 
 use oxide_workbench::language::{
-    CommentContribution, GrammarContribution, Language, LanguageContributions, LanguageServer,
-    ServerConfig, repository_root, standard_semantic_capture,
+    CommentContribution, FileTypeContribution, GrammarContribution, Language,
+    LanguageContributions, LanguageServer, ServerConfig, repository_root,
+    standard_semantic_capture,
 };
 use oxide_workbench::settings::{SettingDef, Settings};
 use serde_json::json;
@@ -150,6 +151,19 @@ impl Language for Toml {
             server_config: vec![ServerConfig {
                 language: "toml",
                 apply: configure,
+            }],
+            // TOML files whose names don't say so (D-396, PLAN.md §2.16).
+            file_types: vec![FileTypeContribution {
+                extension: "toml",
+                names: vec![
+                    "Cargo.lock",
+                    "rust-toolchain",
+                    "poetry.lock",
+                    "uv.lock",
+                    "pdm.lock",
+                    "Pipfile",
+                ],
+                interpreters: Vec::new(),
             }],
             comments: vec![CommentContribution {
                 extensions: vec!["toml"],

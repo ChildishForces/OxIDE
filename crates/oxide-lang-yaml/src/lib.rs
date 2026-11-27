@@ -10,8 +10,9 @@
 //! (Settings ▸ Languages & Frameworks ▸ YAML turns that off).
 
 use oxide_workbench::language::{
-    CommentContribution, GrammarContribution, Language, LanguageContributions, LanguageServer,
-    ServerConfig, repository_root, standard_semantic_capture,
+    CommentContribution, FileTypeContribution, GrammarContribution, Language,
+    LanguageContributions, LanguageServer, ServerConfig, repository_root,
+    standard_semantic_capture,
 };
 use oxide_workbench::settings::{SettingDef, Settings};
 use serde_json::json;
@@ -85,6 +86,12 @@ impl Language for Yaml {
             server_config: vec![ServerConfig {
                 language: "yaml",
                 apply: configure,
+            }],
+            // YAML files whose names don't say so (D-396, PLAN.md §2.16).
+            file_types: vec![FileTypeContribution {
+                extension: "yaml",
+                names: vec![".clang-format", ".clang-tidy", ".yamllint", "_clang-format"],
+                interpreters: Vec::new(),
             }],
             comments: vec![CommentContribution {
                 extensions: vec!["yaml", "yml"],

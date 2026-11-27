@@ -136,6 +136,19 @@ Java/Kotlin/Groovy deep support, Android, Swing GUI designer, JVM-specific debug
 
 ---
 
+### 2.16 File-type coverage (hit list, D-396)
+IntelliJ ships with a file type for nearly everything in a repository; OxIDE should open the same files properly. Each is a language crate (a grammar and a curated highlight query, icons, comments, a server where one exists) or a file type on an existing language (`LanguageContributions::file_types`: by name, or by `#!` interpreter). Done so far: Rust, Markdown, CSS/SCSS, JSON, TOML, YAML, Swift, XML (and its project formats), JS/TS, Mermaid, CSV/TSV, shell scripts (and their dotfiles), WIT; Zig as a plugin. In order:
+
+1. **Known languages, by name:** `Cargo.lock` and `rust-toolchain` as TOML; `.babelrc`, `.eslintrc`, `.prettierrc`, `Package.resolved`, `.ipynb` as JSON, `tsconfig*.json` as JSON with comments; `.clang-format`, `.yamllint` as YAML.
+2. **Config in every repository:** ignore files (`.gitignore`, `.dockerignore`, `.npmignore`…); `.gitattributes`, `.gitmodules`; INI-style (`.editorconfig`, `.ini`, `.cfg`, `.conf`, `.properties`, `.env*`); `Dockerfile`/`Containerfile`; `Makefile`/`*.mk`; `justfile`; `.patch`/`.diff`.
+3. **Languages beside ours:** HTML; C and C++ (`-sys` crates, FFI; clangd); Protocol Buffers; GraphQL; SQL (with the database module and the table view); Python (`.py`, `.pyi`, `requirements.txt`); LESS/Sass, Vue, Svelte, Astro; shaders: WGSL (OxIDE's own, through wgpu), then GLSL and Metal.
+4. **Breadth:** Go; Java, Kotlin and Gradle scripts, Groovy (Jenkinsfile); C#; Ruby; PHP; Perl; Lua; Terraform/HCL; Bazel/Starlark; Nix; reStructuredText; `.http` request files; regex inside strings; PowerShell and batch files (with Windows).
+5. **Files that want a viewer, not highlighting:** images (and SVG shown as well as its XML), a hex view for binary files, fonts and archives.
+
+**Richer editors for two of them** (each its own milestone, with an ADR when it's designed):
+- **Xcode projects (`.xcodeproj`):** besides the project file as text, a settings screen as Xcode's project editor: the project and its targets in a sidebar; for a target its General (deployment targets, identity, frameworks), Signing & Capabilities, Build Settings (searchable, levels resolved: target, project, defaults, `.xcconfig`, as Xcode shows them), Build Phases and Info; the schemes. Read first, from `xcodebuild -showBuildSettings -json` and the project file; editing the project file later, carefully (OxIDE doesn't write `project.pbxproj` today, D-335).
+- **Shader previews:** a shader file (WGSL first; GLSL and Metal after) gets a live preview beside it, as Markdown's: a fragment shader drawn on a 2D plane, or on a 3D model (a sphere, a cube, a teapot, one of the project's) with a turntable; uniforms for time, resolution and the mouse, and controls for the shader's own; recompiled after each pause in typing, its errors in the editor. It renders through our own wgpu device into a `Surface` (D-333), so it costs a texture, not a process.
+
 ## 3. Proposed workspace layout (Cargo, high level)
 ```
 crates/

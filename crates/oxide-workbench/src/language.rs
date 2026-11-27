@@ -351,21 +351,24 @@ pub fn register_file_types(types: Vec<FileTypeContribution>) {
     }
 }
 
-/// The extension `path` is treated as (D-396): its own, else the one its
-/// name has as a file type, else what its `#!` line said when it was
-/// read ([`note_first_line`]).
+/// The extension `path` is treated as (D-396): the one its name has as a
+/// file type (a name is more specific: `Cargo.lock` is TOML,
+/// `tsconfig.json` JSON with comments), else its own, else what its `#!`
+/// line said when it was read ([`note_first_line`]).
 pub fn file_ext(path: &Path) -> Option<String> {
-    if let Some(e) = path.extension().and_then(|e| e.to_str()) {
+    let own = path.extension().and_then(|e| e.to_str());
+    let name = path.file_name().and_then(|n| n.to_str());
+    let g = FILE_TYPES.read().unwrap_or_else(|e| e.into_inner());
+    let t = g.as_ref();
+    if let (Some(t), Some(name)) = (t, name)
+        && let Some(f) = t.types.iter().find(|f| f.names.contains(&name))
+    {
+        return Some(f.extension.to_string());
+    }
+    if let Some(e) = own {
         return Some(e.to_string());
     }
-    let name = path.file_name()?.to_str()?;
-    let g = FILE_TYPES.read().unwrap_or_else(|e| e.into_inner());
-    let t = g.as_ref()?;
-    t.types
-        .iter()
-        .find(|f| f.names.contains(&name))
-        .map(|f| f.extension.to_string())
-        .or_else(|| t.by_first_line.get(path).map(|e| e.to_string()))
+    t?.by_first_line.get(path).map(|e| e.to_string())
 }
 
 /// The program a `#!` line runs: `#!/bin/bash` and `#!/usr/bin/env -S
@@ -802,6 +805,17 @@ mod tests {
         note_first_line(Path::new("/p/v"), "#!/bin/sh5.2\n");
         assert_eq!(file_ext(Path::new("/p/v")).as_deref(), Some("bash"));
         assert_eq!(typed_name(".zshrc"), ".zshrc.zsh");
+        // A name wins over an extension (a lock file that is TOML).
+        register_file_types(vec![FileTypeContribution {
+            extension: "toml",
+            names: vec!["Build.lock"],
+            interpreters: vec![],
+        }]);
+        assert_eq!(
+            file_ext(Path::new("/p/Build.lock")).as_deref(),
+            Some("toml")
+        );
+        assert_eq!(file_ext(Path::new("/p/yarn.lock")).as_deref(), Some("lock"));
         assert_eq!(typed_name("main.rs"), "main.rs");
     }
 
