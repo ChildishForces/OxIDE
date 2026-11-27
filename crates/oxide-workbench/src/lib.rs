@@ -273,11 +273,17 @@ pub struct ToolControl {
 /// A tool window's header controls (D-241), shown while it's hovered or
 /// focused, as IntelliJ's: its own, then the standard Options (⋮: Move To,
 /// Hide) and Hide (—), which a window can turn off.
+///
+/// When the header is too narrow for them all, they're dropped (D-423):
+/// first those in `drop_first`, in its order; then its other own
+/// controls, the last first; then Hide; Options last (its menu has Hide).
 #[derive(Clone)]
 pub struct Controls {
     pub custom: Vec<ToolControl>,
     pub options: bool,
     pub hide: bool,
+    /// Own controls (by action) to drop first, in this order (D-423).
+    pub drop_first: Vec<Action>,
 }
 
 impl Default for Controls {
@@ -286,7 +292,28 @@ impl Default for Controls {
             custom: Vec::new(),
             options: true,
             hide: true,
+            drop_first: Vec::new(),
         }
+    }
+}
+
+impl Controls {
+    /// Each control's drop weight (D-423), in `ControlKind` order: the
+    /// lowest go first.
+    fn weights(&self, kinds: &[ControlKind]) -> Vec<u32> {
+        let rest = self.drop_first.len() as u32 + 1;
+        kinds
+            .iter()
+            .map(|k| match k {
+                ControlKind::Custom(a) => self
+                    .drop_first
+                    .iter()
+                    .position(|d| d == a)
+                    .map_or(rest, |p| p as u32 + 1),
+                ControlKind::Hide => 1000,
+                ControlKind::Options => 1001,
+            })
+            .collect()
     }
 }
 
@@ -369,6 +396,10 @@ pub struct ToolWindow {
     /// Terminal's session tabs, IntelliJ's tool window tabs and toolbars.
     /// It gets the header's height and the width left.
     pub title_accessory: Option<ToolWindowContent>,
+    /// Builds the header's title in place of the plain bold label (D-423):
+    /// e.g. a `PopUpButton::heading` choosing between views, as IntelliJ's
+    /// Project ▾. `None`: the title as a label.
+    pub title_widget: Option<ToolWindowContent>,
     /// Its header's controls (D-241).
     pub controls: Controls,
 }
@@ -917,7 +948,9 @@ pub struct Workbench {
     pair_set: [Option<(f32, f32)>; 3],
     /// Tool windows' header controls (D-241): the window's toggle, the
     /// controls' box and what each does; their clicks (control box, button).
-    tool_controls: Vec<(Action, WidgetId, Vec<ControlKind>)>,
+    /// Each window's controls: its action, their group, what each does
+    /// and each one's button (D-423).
+    tool_controls: Vec<(Action, WidgetId, Vec<ControlKind>, Vec<WidgetId>)>,
     control_clicks: Rc<RefCell<Vec<(usize, usize)>>>,
     /// A tool window's Options menu open: its overlay, the row chosen, the
     /// window, and what each row does.
@@ -1516,6 +1549,7 @@ impl Workbench {
                 stripe_label: "Pv".into(),
                 keys: None,
                 open: false,
+                title_widget: None,
                 title_accessory: None,
                 content: Box::new(move |_, _| root),
             });
@@ -1593,14 +1627,23 @@ impl Workbench {
                     ));
                 }),
             );
-            tree.add_child(
-                header,
-                // Bold, as Chris asked (D-189).
-                Label::new(tw.title.clone())
-                    .size(13.0)
-                    .bold()
-                    .color(theme::UI_TEXT),
-            );
+            match tw.title_widget {
+                // The window's own title (a choice of views, D-423).
+                Some(title) => {
+                    let t = title(tree, &handle);
+                    tree.append(header, t);
+                }
+                None => {
+                    tree.add_child(
+                        header,
+                        // Bold, as Chris asked (D-189).
+                        Label::new(tw.title.clone())
+                            .size(13.0)
+                            .bold()
+                            .color(theme::UI_TEXT),
+                    );
+                }
+            }
             if let Some(accessory) = tw.title_accessory {
                 let a = accessory(tree, &handle);
                 let holder = tree.add_child(
@@ -1609,6 +1652,8 @@ impl Workbench {
                         flex_direction: FlexDirection::Row,
                         align_items: AlignItems::CENTER,
                         flex_grow: 1.0,
+                        // Gives up its room before the controls (D-423).
+                        flex_shrink: 1000.0,
                         min_size: oxide_ui::kit::taffy::Size {
                             width: LengthPercentageAuto::length(0.0),
                             height: LengthPercentageAuto::auto(),
@@ -1645,11 +1690,28 @@ impl Workbench {
                     buttons.push((oxide_ui::icons::hide().clone(), "Hide  ⇧⎋".into()));
                 }
                 if !kinds.is_empty() {
+                    // A weighted row taking what the header leaves (D-423):
+                    // it gives up room only once an accessory has none
+                    // left (the accessory shrinks 1000 times as hard),
+                    // then drops controls, the least needed first.
                     let wrap = tree.add_child(
                         header,
                         Panel::new(Style {
-                            flex_shrink: 0.0,
+                            flex_shrink: 1.0,
                             align_items: AlignItems::CENTER,
+                            justify_content: oxide_ui::kit::taffy::JustifyContent::FLEX_END,
+                            gap: oxide_ui::kit::taffy::Size {
+                                width: LengthPercentage::length(2.0),
+                                height: LengthPercentage::length(0.0),
+                            },
+                            min_size: oxide_ui::kit::taffy::Size {
+                                width: LengthPercentageAuto::length(0.0),
+                                height: LengthPercentageAuto::auto(),
+                            },
+                            overflow: oxide_ui::kit::taffy::Point {
+                                x: oxide_ui::kit::taffy::Overflow::Hidden,
+                                y: oxide_ui::kit::taffy::Overflow::Visible,
+                            },
                             margin: oxide_ui::kit::taffy::Rect {
                                 left: LengthPercentageAuto::auto(),
                                 right: LengthPercentageAuto::length(-6.0),
@@ -1658,17 +1720,24 @@ impl Workbench {
                             },
                             ..Default::default()
                         })
+                        .drops_by_weight()
                         .labeled("Controls"),
                     );
                     let index = tool_controls.len();
-                    let q = control_clicks.clone();
-                    tree.add_child(
-                        wrap,
-                        oxide_ui::kit::widgets::IconBar::new(buttons)
-                            .on_click(move |_, i| q.borrow_mut().push((index, i))),
-                    );
+                    let weights = tw.controls.weights(&kinds);
+                    let mut bars = Vec::new();
+                    for (k, (button, weight)) in buttons.into_iter().zip(weights).enumerate() {
+                        let q = control_clicks.clone();
+                        let bar = tree.add_child(
+                            wrap,
+                            oxide_ui::kit::widgets::IconBar::new(vec![button])
+                                .on_click(move |_, _| q.borrow_mut().push((index, k))),
+                        );
+                        tree.set_drop_weight(bar, Some(weight));
+                        bars.push(bar);
+                    }
                     tree.set_hidden(wrap, true);
-                    tool_controls.push((action.clone(), wrap, kinds));
+                    tool_controls.push((action.clone(), wrap, kinds, bars));
                 }
             }
             let body = (tw.content)(tree, &handle);
@@ -2575,7 +2644,7 @@ impl Workbench {
     fn run_tool_controls(&mut self, tree: &mut WidgetTree) {
         let clicks: Vec<(usize, usize)> = self.control_clicks.borrow_mut().drain(..).collect();
         for (i, b) in clicks {
-            let Some((action, wrap, kinds)) = self.tool_controls.get(i).cloned() else {
+            let Some((action, _, kinds, bars)) = self.tool_controls.get(i).cloned() else {
                 continue;
             };
             let (Some(kind), Some((a, w))) =
@@ -2586,10 +2655,9 @@ impl Workbench {
             match kind {
                 ControlKind::Hide => self.hide_area(tree, a),
                 ControlKind::Options => {
-                    // Under its button (26 px wide, 2 px apart).
-                    let f = tree.frame(wrap);
-                    let x = f.x + b as f32 * 28.0;
-                    self.show_tool_options(tree, &action, (x, f.y + f.h + 2.0));
+                    // Under its button.
+                    let f = tree.frame(bars[b]);
+                    self.show_tool_options(tree, &action, (f.x, f.y + f.h + 2.0));
                 }
                 ControlKind::Custom(act) => {
                     if act == actions::EXPAND_ALL || act == actions::COLLAPSE_ALL {
@@ -12590,6 +12658,7 @@ mod tests {
             stripe_label: id[..1].into(),
             keys: None,
             open,
+            title_widget: None,
             title_accessory: None,
             content: Box::new(|tree: &mut WidgetTree, _| {
                 tree.add(oxide_ui::kit::widgets::TextField::new("focusable"))
@@ -13351,6 +13420,95 @@ mod tests {
         wb.reload_changed(&mut tree, std::slice::from_ref(&a));
         assert!(wb.editors.docs.is_empty());
         let _ = status(&mut tree, &wb);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A narrowing header drops its controls (D-423): those in
+    /// `drop_first` in its order, then the rest of its own, then Hide;
+    /// Options last. Widened, they come back. A `title_widget` stands in
+    /// for the title label.
+    #[test]
+    fn header_controls_drop_in_order_and_the_title_can_be_a_widget() {
+        let dir = files();
+        let mut tree = WidgetTree::new();
+        let made: Rc<std::cell::Cell<Option<WidgetId>>> = Rc::default();
+        let m = made.clone();
+        let mut tw = tool("project", Anchor::Left, true);
+        let control = |name: &'static str| ToolControl {
+            icon: oxide_ui::icons::refresh().clone(),
+            title: name.into(),
+            action: Action::new(name),
+        };
+        tw.controls = Controls {
+            custom: vec![
+                control("new"),
+                control("select"),
+                control("expand"),
+                control("collapse"),
+            ],
+            drop_first: vec![
+                Action::new("select"),
+                Action::new("expand"),
+                Action::new("collapse"),
+            ],
+            ..Default::default()
+        };
+        tw.title_widget = Some(Box::new(move |tree: &mut WidgetTree, _| {
+            let id = tree.add(
+                oxide_ui::kit::widgets::PopUpButton::new(vec!["Project".into(), "Xcode".into()], 0)
+                    .heading(13.0),
+            );
+            m.set(Some(id));
+            id
+        }));
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tw],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        let title = made.get().expect("built");
+        let content = wb.areas[0].windows[0].1;
+        assert!(
+            tree.is_descendant_or_self(title, content),
+            "the title is the widget"
+        );
+        perform(&mut wb, &mut tree, &Action::new("toolwindow.project"));
+        wb.sync_tool_controls(&mut tree);
+        let project = Action::new("toolwindow.project");
+        let i = wb
+            .tool_controls
+            .iter()
+            .position(|c| c.0 == project)
+            .unwrap();
+        let (wrap, bars) = (wb.tool_controls[i].1, wb.tool_controls[i].3.clone());
+        assert!(!tree.is_hidden(wrap), "shown, focused");
+        // new, select, expand, collapse, Options, Hide.
+        let split = wb.areas[0].split;
+        // Open now, not sliding (a size set mid-slide waits for its end).
+        oxide_ui::kit::widgets::set_pane_visible(&mut tree, split, true, false);
+        let mut order: Vec<usize> = Vec::new();
+        for w in (60..=400).rev().step_by(2) {
+            oxide_ui::kit::widgets::set_pane_size(&mut tree, split, w as f32);
+            tree.layout((1200.0, 800.0), 1.0, &mut text);
+            for (i, &b) in bars.iter().enumerate() {
+                if tree.is_dropped(b) && !order.contains(&i) {
+                    order.push(i);
+                }
+            }
+        }
+        assert_eq!(
+            order,
+            [1, 2, 3, 0, 5, 4],
+            "select, expand, collapse, new, Hide, Options"
+        );
+        let t = tree.frame(title);
+        assert!(t.w > 0.0, "the title stays");
+        oxide_ui::kit::widgets::set_pane_size(&mut tree, split, 400.0);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        assert!(bars.iter().all(|&b| !tree.is_dropped(b)), "all back");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

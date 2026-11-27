@@ -813,6 +813,7 @@ impl Log {
             stripe_label: "Gi".into(),
             keys: Some("cmd+9".into()),
             open: false,
+            title_widget: None,
             title_accessory: None,
             content: Box::new(move |tree: &mut WidgetTree, _| {
                 let fill = |grow: f32| Style {

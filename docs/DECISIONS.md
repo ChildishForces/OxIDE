@@ -5389,7 +5389,7 @@ The last of D-410's milestones. `oxide-profile-go` is active for a `go.mod` or `
   - headless snapshots of a two-module workspace in a temp folder: the tree, and Go Mod Tidy's run in the Build window (version, go.work, tidy in each module, go.mod in each, packages: "2 modules, 4 packages", each step 12–32 ms).
 - **Not done:** a module's full build list (`go list -m all` needs the network and every dependency's `go.mod`); vendor folders; dependency nodes opening the module cache. Revisit if GoLand-style library browsing is wanted.
 
-### D-419 · An outlined button, drawn as the split button is
+### D-420 · An outlined button, drawn as the split button is
 
 - **What (Chris):** "a variant of the button that only has an outline, no BG change", then: "the outline and BG should look exactly like the split button."
 - **Decided:** `Button::outlined()` draws as `SplitButton` (D-392) does: a 1 px `POPUP_BORDER` outline rounded 5 px, `UI_TEXT`, no fill, and nothing changes on hover or press. `default_button` still makes it the default (Return presses it) but doesn't change its look. It keeps the button's focus border (it's focusable; the split button isn't) and its dimmed title when disabled.
@@ -5398,7 +5398,7 @@ The last of D-410's milestones. `oxide-profile-go` is active for a `go.mod` or `
 - **Also:** `Scene::quads()` in `oxide-render`, so tests can check what was drawn.
 - **Verified:** a test (the default and plain, at rest and pressed: one quad, no fill, `POPUP_BORDER`, 1 px, 5 px corners); snapshots of the gallery row in Dark and Light, one hovered, next to a split button.
 
-### D-420 · Split is a button option; buttons get a size
+### D-421 · Split is a button option; buttons get a size
 
 - **What (Chris):** "we should be able to do the split button with any button variant. Also please add a size parameter to the button that encompasses both the normal button size and the split button size."
 - **Decided:** `SplitButton` is gone; a split button is a `Button` with `.menu(|cx| ..)`, so it combines with plain, default, outlined, an icon, disabled and either size. `ButtonSize::Regular` is the old push button (14 px sides, at least 72 px wide, the default) and `Compact` the old split button's (8 px sides, as wide as its content); both stay 28 px tall, as both were.
@@ -5407,7 +5407,7 @@ The last of D-410's milestones. `oxide-profile-go` is active for a `go.mod` or `
 - **Migrated:** the Agents panel's New Session (`Button` outlined, Compact, split, not focusable). The kitchen sink's Button page gets Size and Split options and a gallery row per variant (each with an icon, disabled and split); the Split button page uses the same playground with split, outlined and Compact on.
 - **Verified:** tests (every variant split: the ▾ press opens the menu and doesn't click, the action clicks on release, ↓ opens the menu, outlined repaints nothing on hover; Regular's 72 px least width, Compact's 6 px less a side, the ▾'s 24 px); snapshots of the gallery and the Split button page in Dark and Light; the IDE's Agents panel (New Session as before; a click on its ▾ opens the agent menu under it).
 
-### D-421 · Rows and columns that drop their lowest-weight children
+### D-422 · Rows and columns that drop their lowest-weight children
 
 - **What (Chris):** "a sort of row/column component that allows us to weight the children such that in a scenario where there's not enough room, it removes the lower weight items."
 - **Decided:** in the tree's layout, not a widget of its own: any `Panel` can `.drops_by_weight()` (`Panel::weighted_row(gap)` and `weighted_column(gap)` are ready-made: centred across, growing to their parent's size, `min_size` 0 and `overflow: hidden` along their direction so their children can't widen them). A child's weight is the tree's (`tree.set_drop_weight(id, Some(w))`), so any widget can be weighed without wrapping it. When the shown children's lengths, margins and gaps exceed the room inside the padding, the lowest weights go first, the last first among equals, until the rest fit. No weight: never dropped. Children of such a row don't shrink: they're shown whole or not at all.
@@ -5415,6 +5415,15 @@ The last of D-410's milestones. `oxide-profile-go` is active for a `go.mod` or `
 - **Not done:** dropped items go nowhere (no "»" overflow menu). That's for the owner for now; it can read `tree.is_dropped`. A shrinkable child (an eliding title) that gives up room before anything is dropped isn't supported either.
 - **Kitchen sink:** a Weighted row page (Layout): a toolbar of outlined Compact buttons titled with their weights beside an unweighted project name, in 560, 420, 320 or 220 px, with a gap option.
 - **Verified:** tests (drop order by weight and position, ties, unweighted children staying, a column, the gap between those left; narrowing drops and widening restores, and focus leaves a dropped button), with `OXIDE_VERIFY_LAYOUT=panic`; snapshots at each room in Dark and Light.
+
+### D-423 · Tool window headers drop controls; a title can be a dropdown
+
+- **What (Chris):** "use this in the project header - first to drop should be select opened file, expand all and collapse all, then new. Try to keep minimise and the 3 dot menu as long as possible. Also - in the case project - the dropdown should be the title itself, rather than one placed next to it. Can you facilitate making the panel title a dropdown so we can align with IntelliJ's project panel?"
+- **Controls drop (every tool window):** each header control is now its own one-button `IconBar` in the controls group, which is a weighted row (D-422). It takes what the header leaves: an accessory gives up its room first (its holder shrinks 1000 times as hard; the CSS rule taffy follows takes only that fraction of the overflow when the shrink factors add to under 1, so the group's is 1). Order: `Controls::drop_first` in its order, then the window's other controls (the last first), then Hide, then Options, which stays longest because its menu also has Hide. Project's `drop_first`: Select Opened File, Expand All, Collapse All, New. Options' menu now opens under its own button (each button's frame, not a 28 px stride).
+- **Refines D-422:** in a row that drops by weight, only *weighted* children are kept from shrinking. Unweighted ones keep their own style, so one that can shrink gives up its room before anything's dropped.
+- **Title as a dropdown:** `ToolWindow::title_widget` builds the title in place of the bold label (every tool window definition got `title_widget: None`). `PopUpButton::heading(size)` is a flat pop-up as a title: bold at `size` in the text colour, a ▾, the text where a plain title's would be (−5 px margin, so the hover tint reaches past it). With one option it's just a title (no ▾, tint or list; a heading to accessibility). Project's title is that, offering "Project" (the files; was "Files") and the active profiles' views (Xcode's navigator, D-337); the "Files ▾" accessory beside it is gone.
+- **Verified:** a workbench test (a Project-like window narrowed 2 px at a time drops Select Opened File, Expand All, Collapse All, New, Hide, Options in that order, keeps the title, and widened brings them all back; the title widget stands in for the label); the existing controls and accessory tests; `OXIDE_VERIFY_LAYOUT=panic`; a snapshot of the IDE's Project header hovered at its usual width.
+- **Not verified:** narrowed on screen (a snapshot doesn't take an edited panel width from the saved state, so only the test narrows it); the title dropdown with a second view on screen (needs an Xcode project).
 
 ## Open Phase 0 items
 

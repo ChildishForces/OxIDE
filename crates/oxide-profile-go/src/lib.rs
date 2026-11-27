@@ -115,6 +115,7 @@ impl LanguageProfile for GoProfile {
                 stripe_label: "Go".into(),
                 keys: None,
                 open: false,
+                title_widget: None,
                 title_accessory: None,
                 content: Box::new(move |tree: &mut WidgetTree, _| {
                     window::content(tree, shown.clone())

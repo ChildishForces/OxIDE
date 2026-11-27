@@ -1395,6 +1395,7 @@ impl Agents {
             stripe_label: "AI".into(),
             keys: None,
             open: false,
+            title_widget: None,
             title_accessory: None,
             content: Box::new(move |tree: &mut WidgetTree, _| {
                 let column = tree.add(Panel::new(fill(FlexDirection::Column)));
@@ -1412,7 +1413,7 @@ impl Agents {
                         ..row_style(6.0)
                     }),
                 );
-                // A split button: New Session, then ▾ (D-392, D-420).
+                // A split button: New Session, then ▾ (D-392, D-421).
                 let (c, m) = (clicks.clone(), clicks.clone());
                 let button = tree.add_child(
                     top,

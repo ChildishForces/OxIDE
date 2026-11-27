@@ -1152,6 +1152,7 @@ impl Debug {
             stripe_label: "Db".into(),
             keys: Some("cmd+5".into()),
             open: false,
+            title_widget: None,
             title_accessory: Some(Box::new(move |tree: &mut WidgetTree, _| {
                 let t = tab_for_bar.clone();
                 let bar = tree.add(

@@ -148,6 +148,7 @@ impl LanguageProfile for RustProfile {
                 stripe_label: "Ca".into(),
                 keys: None,
                 open: false,
+                title_widget: None,
                 title_accessory: None,
                 content: Box::new(move |tree: &mut WidgetTree, _| {
                     window::content(tree, shown.clone())

@@ -26,10 +26,10 @@ struct Node {
     frame: Rect,
     /// `NSView.isHidden`: takes no space, isn't drawn, hit or focusable.
     hidden: bool,
-    /// Dropped by its parent for lack of room (D-421): as hidden, but the
+    /// Dropped by its parent for lack of room (D-422): as hidden, but the
     /// layout's to set and clear, never the owner's.
     dropped: bool,
-    /// How much it matters in a parent that drops by weight (D-421): the
+    /// How much it matters in a parent that drops by weight (D-422): the
     /// lowest go first when the children don't fit. `None`: never dropped.
     drop_weight: Option<u32>,
 }
@@ -1331,9 +1331,10 @@ impl WidgetTree {
     }
 
     /// Slot `index`'s style as laid out: the widget's, `display: none`
-    /// when hidden or dropped, never shrinking in a parent that drops by
-    /// weight (its children are shown whole or not at all, D-421), and
-    /// the root filling the window.
+    /// when hidden or dropped, a weighted child never shrinking in a
+    /// parent that drops by weight (it's shown whole or not at all, D-422;
+    /// an unweighted one keeps its own, so it can give up room before
+    /// anything's dropped, D-423), and the root filling the window.
     fn effective_style(
         &self,
         index: usize,
@@ -1344,11 +1345,12 @@ impl WidgetTree {
         if node.gone() {
             style.display = taffy::Display::None;
         }
-        if node
-            .parent
-            .and_then(|p| self.node(p))
-            .and_then(|p| p.widget.as_ref())
-            .is_some_and(|w| w.drops_by_weight())
+        if node.drop_weight.is_some()
+            && node
+                .parent
+                .and_then(|p| self.node(p))
+                .and_then(|p| p.widget.as_ref())
+                .is_some_and(|w| w.drops_by_weight())
         {
             style.flex_shrink = 0.0;
         }
@@ -1372,7 +1374,7 @@ impl WidgetTree {
         }
     }
 
-    /// Rows and columns that drop by weight (D-421): with every child
+    /// Rows and columns that drop by weight (D-422): with every child
     /// shown at its natural size, drop the lowest-weight ones (the last
     /// first among equals) until the rest fit, then lay out again. A
     /// child with no weight is never dropped. Costs nothing without such
@@ -1507,12 +1509,12 @@ impl WidgetTree {
         }
     }
 
-    /// Whether the layout dropped `id` for lack of room (D-421).
+    /// Whether the layout dropped `id` for lack of room (D-422).
     pub fn is_dropped(&self, id: WidgetId) -> bool {
         self.node(id).is_some_and(|n| n.dropped)
     }
 
-    /// How much `id` matters in a parent that drops by weight (D-421):
+    /// How much `id` matters in a parent that drops by weight (D-422):
     /// when the children don't fit, the lowest weights go first (the last
     /// among equals). `None` (the default): never dropped.
     pub fn set_drop_weight(&mut self, id: WidgetId, weight: Option<u32>) {

@@ -1,9 +1,9 @@
 //! A push button (`NSButton`). Click, Space or Enter fires `on_click`.
 //!
-//! Variants, which combine freely (D-420):
+//! Variants, which combine freely (D-421):
 //! - **plain** or **default** (`default_button`: blue, a dialog's OK);
 //! - **outlined** (`outlined`): a 1 px `POPUP_BORDER` outline rounded
-//!   5 px, `UI_TEXT`, no fill, unchanged by hover and press (D-419);
+//!   5 px, `UI_TEXT`, no fill, unchanged by hover and press (D-420);
 //! - **split** (`menu`): past a thin divider, a ▾ that opens a menu of
 //!   alternatives (New Session, D-392). A press on the ▾ calls the menu
 //!   callback at once (the owner shows the menu under the frame); the
@@ -27,7 +27,7 @@ const ICON_GAP: f32 = 6.0;
 const MENU_W: f32 = 24.0;
 const CHEVRON: f32 = 12.0;
 
-/// A button's size: its side padding and least width (D-420).
+/// A button's size: its side padding and least width (D-421).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonSize {
     /// A dialog's or form's: 14 px sides, at least 72 px wide.
@@ -56,7 +56,7 @@ impl ButtonSize {
 pub struct Button {
     title: String,
     pub default: bool,
-    /// Drawn as an outline: no fill, no hover or press (D-419).
+    /// Drawn as an outline: no fill, no hover or press (D-420).
     outlined: bool,
     size: ButtonSize,
     /// Before the title (16 px), e.g. a dialog's Run and Debug.

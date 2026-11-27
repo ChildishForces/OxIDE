@@ -196,6 +196,7 @@ impl Usages {
             keys: Some("cmd+3".into()),
             open: false,
             // The results' tabs, in the header.
+            title_widget: None,
             title_accessory: Some(Box::new(move |tree: &mut WidgetTree, _| {
                 let row = tree.add(Panel::new(Style {
                     flex_direction: FlexDirection::Row,

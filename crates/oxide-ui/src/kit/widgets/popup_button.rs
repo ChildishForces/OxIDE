@@ -46,6 +46,9 @@ pub struct PopUpButton {
     /// Flat: an icon before the title, and a ▾ after it (D-272).
     icon: Option<oxide_render::Icon>,
     chevron: bool,
+    /// A heading (D-423): flat, its title bold at this size in the text
+    /// colour, as a tool window's title (IntelliJ's Project ▾).
+    heading: Option<f32>,
 }
 
 impl PopUpButton {
@@ -62,6 +65,35 @@ impl PopUpButton {
             flat: false,
             icon: None,
             chevron: false,
+            heading: None,
+        }
+    }
+
+    /// A heading that's a choice (D-423), as IntelliJ's Project tool
+    /// window's title: flat, the chosen title bold at `size` in the text
+    /// colour (not muted), and a ▾. Its text starts at its frame's left
+    /// edge, as a plain title's would (the tint reaches past it). With one
+    /// option it's just a title: no ▾, no tint, nothing to open.
+    pub fn heading(mut self, size: f32) -> Self {
+        self.flat = true;
+        self.chevron = true;
+        self.heading = Some(size);
+        self
+    }
+
+    /// A heading with nothing to choose from: just its title.
+    fn inert(&self) -> bool {
+        self.heading.is_some() && self.options.len() < 2
+    }
+
+    /// Its titles' style: the UI font, or a heading's bold.
+    fn text_style(&self) -> oxide_render::TextStyle {
+        match self.heading {
+            Some(size) => oxide_render::TextStyle {
+                weight: 600.0,
+                ..ui_style(size)
+            },
+            None => ui_style(theme::UI_FONT_SIZE),
         }
     }
 
@@ -79,7 +111,11 @@ impl PopUpButton {
     /// The extra width a flat one's icon and ▾ take.
     fn flat_extra(&self) -> f32 {
         let icon = if self.icon.is_some() { 16.0 + 5.0 } else { 0.0 };
-        let chevron = if self.chevron { 12.0 + 4.0 } else { 0.0 };
+        let chevron = if self.chevron && !self.inert() {
+            12.0 + 4.0
+        } else {
+            0.0
+        };
         icon + chevron
     }
 
@@ -122,7 +158,7 @@ impl PopUpButton {
     }
 
     fn open_list(&mut self, cx: &mut EventCx) {
-        if self.open.is_some_and(|o| cx.is_overlay(o)) || self.options.is_empty() {
+        if self.open.is_some_and(|o| cx.is_overlay(o)) || self.options.is_empty() || self.inert() {
             return;
         }
         let b = cx.bounds();
@@ -180,7 +216,7 @@ impl PopUpButton {
     fn draw_flat(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
         let s = cx.scale;
-        let lit = cx.is_hovered() || self.open.is_some();
+        let lit = (cx.is_hovered() || self.open.is_some()) && !self.inert();
         if lit {
             cx.scene.quad(Quad::fill(b, FLAT_TINT.get()).rounded(6.0));
         }
@@ -190,8 +226,14 @@ impl PopUpButton {
             .as_ref()
             .is_none_or(|(sc, t, ..)| *sc != s || *t != title)
         {
-            let style = ui_style(theme::UI_FONT_SIZE);
-            let muted = cx.text.shape_line(&title, &[], FLAT_MUTED.get(), &style, s);
+            let style = self.text_style();
+            // A heading is in the text colour, lit or not.
+            let rest = if self.heading.is_some() {
+                theme::UI_TEXT.get()
+            } else {
+                FLAT_MUTED.get()
+            };
+            let muted = cx.text.shape_line(&title, &[], rest, &style, s);
             let bright = cx
                 .text
                 .shape_line(&title, &[], FLAT_BRIGHT.get(), &style, s);
@@ -199,7 +241,11 @@ impl PopUpButton {
         }
         let (_, _, muted, bright) = self.flat_shaped.as_ref().unwrap();
         let line = if lit { bright } else { muted };
-        let alpha = if lit { 1.0 } else { 0.75 };
+        let alpha = if lit || self.heading.is_some() {
+            1.0
+        } else {
+            0.75
+        };
         let mut x = b.x + FLAT_PAD;
         if let Some(icon) = &self.icon {
             cx.text
@@ -208,7 +254,7 @@ impl PopUpButton {
         }
         let y = ((b.y + (b.h - line.height / s) / 2.0) * s).round() / s;
         cx.text.paint_line(cx.scene, line, (x, y));
-        if self.chevron {
+        if self.chevron && !self.inert() {
             let cx0 = x + line.width / s + 4.0;
             cx.text.paint_icon(
                 cx.scene,
@@ -235,6 +281,17 @@ impl Widget for PopUpButton {
                 height: Dimension::length(if self.flat { FLAT_H } else { H }),
             },
             flex_shrink: if self.flat { 0.0 } else { 1.0 },
+            // A heading's text where a plain title's would be.
+            margin: taffy::Rect {
+                left: taffy::LengthPercentageAuto::length(if self.heading.is_some() {
+                    -FLAT_PAD
+                } else {
+                    0.0
+                }),
+                right: taffy::LengthPercentageAuto::length(0.0),
+                top: taffy::LengthPercentageAuto::length(0.0),
+                bottom: taffy::LengthPercentageAuto::length(0.0),
+            },
             ..Default::default()
         }
     }
@@ -263,7 +320,7 @@ impl Widget for PopUpButton {
                     self.title(),
                     &[],
                     theme::TEXT.get(),
-                    &ui_style(theme::UI_FONT_SIZE),
+                    &self.text_style(),
                     cx.scale,
                 )
                 .width
@@ -374,6 +431,11 @@ impl Widget for PopUpButton {
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
+        if self.inert() {
+            cx.node.set_role(accesskit::Role::Heading);
+            cx.node.set_label(self.title());
+            return;
+        }
         cx.node.set_role(accesskit::Role::ComboBox);
         cx.node.set_value(self.title());
         cx.node.add_action(accesskit::Action::Click);

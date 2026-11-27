@@ -152,6 +152,7 @@ impl Build {
             stripe_label: "B".into(),
             keys: None,
             open: false,
+            title_widget: None,
             title_accessory: Some(Box::new(move |tree: &mut WidgetTree, _| {
                 let (t, c, m) = (tab.clone(), closed.clone(), moved.clone());
                 let bar = tree.add(

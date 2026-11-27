@@ -552,6 +552,7 @@ impl Commit {
             stripe_label: "Co".into(),
             keys: Some("cmd+0".into()),
             open: false,
+            title_widget: None,
             title_accessory: None,
             content: Box::new(move |tree: &mut WidgetTree, _| {
                 let col = tree.add(Panel::new(Style {

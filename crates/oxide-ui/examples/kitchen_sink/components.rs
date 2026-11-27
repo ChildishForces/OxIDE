@@ -49,7 +49,7 @@ pub fn stories() -> Vec<Story> {
             icon: icons::general_add,
             lead: "A push button starts an action right away. Use it in dialogs, forms and empty states; a toolbar uses an icon bar instead. Plain or default, filled or outlined, Regular or Compact, and any of them can be split with a ▾ menu.",
             api: "kit::widgets::Button",
-            refs: &["D-276", "D-419", "D-420"],
+            refs: &["D-276", "D-420", "D-421"],
             knobs: &[
                 Knob::Text("Title", "Save Changes"),
                 Knob::Choice("Kind", &["Plain", "Default"], 1),
@@ -80,7 +80,7 @@ pub fn stories() -> Vec<Story> {
             icon: icons::tool_window_agents,
             lead: "An action and a menu of alternatives in one button: click the title for the usual case, the chevron for the others (New Session, Run All Tests). It's a `Button` with `.menu(..)`, so it comes in every button variant; the Agents panel's is outlined and Compact.",
             api: "kit::widgets::Button::menu",
-            refs: &["D-392", "D-420"],
+            refs: &["D-392", "D-421"],
             knobs: &[
                 Knob::Text("Title", "New Session"),
                 Knob::Choice("Kind", &["Plain", "Default"], 0),
@@ -451,7 +451,7 @@ pub fn stories() -> Vec<Story> {
             icon: icons::general_filter,
             lead: "A row or column whose children each have a weight: when they don't all fit, the lowest weights are dropped until the rest do, and come back when there's room. A toolbar keeps Run and Debug as it narrows and lets Profile go. A child without a weight always stays.",
             api: "kit::widgets::Panel::weighted_row",
-            refs: &["D-421"],
+            refs: &["D-422"],
             knobs: &[
                 Knob::Choice("Room", &["560", "420", "320", "220"], 0),
                 Knob::Choice("Gap", &["4", "8", "16"], 1),

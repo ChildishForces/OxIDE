@@ -51,7 +51,7 @@ pub struct Panel {
     on_drag: Option<PanelDragCallback>,
     /// Where the mouse went down, and whether it's dragging yet.
     pressed: Option<((f32, f32), bool)>,
-    /// Drops its lowest-weight children when they don't fit (D-421).
+    /// Drops its lowest-weight children when they don't fit (D-422).
     drops: bool,
 }
 
@@ -88,7 +88,7 @@ impl Panel {
     }
 
     /// A row that drops its lowest-weight children when they don't fit
-    /// (D-421), `gap` px apart, centred across; it takes its width from
+    /// (D-422), `gap` px apart, centred across; it takes its width from
     /// its parent (stretched, or `flex_grow`), never from its children.
     /// Weigh each child with `tree.set_drop_weight(child, Some(w))`; one
     /// with none always stays.
@@ -97,7 +97,7 @@ impl Panel {
     }
 
     /// A column that drops its lowest-weight children when they don't
-    /// fit (D-421); see `weighted_row`.
+    /// fit (D-422); see `weighted_row`.
     pub fn weighted_column(gap: f32) -> Self {
         Self::weighted(taffy::FlexDirection::Column, gap)
     }
@@ -130,7 +130,7 @@ impl Panel {
     }
 
     /// Drop the lowest-weight children when they don't fit along its
-    /// direction (D-421): `tree.set_drop_weight`. They're shown whole or
+    /// direction (D-422): `tree.set_drop_weight`. They're shown whole or
     /// not at all (they don't shrink). Give it a size that doesn't come
     /// from its children (`weighted_row` does).
     pub fn drops_by_weight(mut self) -> Self {
@@ -622,6 +622,12 @@ mod tests {
     /// A weighted row of fixed-size boxes in a window `width` wide: which
     /// were dropped. Each box is 100 px; the row's gap 10.
     fn dropped_in(width: f32, weights: &[Option<u32>], column: bool) -> Vec<bool> {
+        dropped_with(width, weights, column, 0.0)
+    }
+
+    /// As `dropped_in`, the unweighted boxes shrinking by `shrink` (to
+    /// nothing, if need be).
+    fn dropped_with(width: f32, weights: &[Option<u32>], column: bool, shrink: f32) -> Vec<bool> {
         let mut tree = WidgetTree::new();
         let root = tree.add(Panel::new(Style {
             flex_direction: taffy::FlexDirection::Column,
@@ -646,6 +652,7 @@ mod tests {
                             width: Dimension::length(100.0),
                             height: Dimension::length(100.0),
                         },
+                        flex_shrink: if w.is_none() { shrink } else { 0.0 },
                         ..Default::default()
                     }),
                 );
@@ -695,6 +702,13 @@ mod tests {
             "the last first"
         );
         assert_eq!(dropped_in(209.0, &ties, false), [false, true, true]);
+        // An unweighted box that can shrink gives up its 100 px first
+        // (D-423): nothing goes until it's at nothing.
+        assert_eq!(dropped_with(330.0, &w, false, 1.0), [false; 4]);
+        assert_eq!(
+            dropped_with(329.0, &w, false, 1.0),
+            [false, true, false, false]
+        );
         assert_eq!(
             dropped_in(319.0, &w, true),
             [false, true, false, true],

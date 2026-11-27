@@ -662,8 +662,9 @@ pub trait Widget: Any {
     }
 
     /// A row or column that drops its lowest-weight children when they
-    /// don't fit (`TreeView::set_drop_weight`, D-421). Its children are
-    /// shown whole (they don't shrink) or not at all.
+    /// don't fit (`WidgetTree::set_drop_weight`, D-422). Its weighted
+    /// children are shown whole (they don't shrink) or not at all; an
+    /// unweighted one that can shrink gives up its room first (D-423).
     fn drops_by_weight(&self) -> bool {
         false
     }

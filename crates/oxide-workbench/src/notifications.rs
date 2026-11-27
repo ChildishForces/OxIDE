@@ -425,6 +425,7 @@ impl Notifications {
             stripe_label: "N".into(),
             keys: None,
             open: false,
+            title_widget: None,
             title_accessory: None,
             content: Box::new(move |tree: &mut WidgetTree, _wb| {
                 let root = tree.add(Panel::new(Style {

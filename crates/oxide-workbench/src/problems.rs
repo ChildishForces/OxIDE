@@ -101,6 +101,7 @@ impl Problems {
             stripe_label: "!".into(),
             keys: Some("cmd+6".into()),
             open: false,
+            title_widget: None,
             title_accessory: None,
             content: Box::new(move |tree: &mut WidgetTree, wb| {
                 *view.icon_for.borrow_mut() = Some(icon_for.clone());

@@ -137,6 +137,7 @@ impl Terminal {
             open: false,
             // The session tabs and + sit in the header, after the title,
             // as in IntelliJ (D-130).
+            title_widget: None,
             title_accessory: Some(Box::new(move |tree: &mut WidgetTree, _| {
                 let row = tree.add(Panel::new(Style {
                     flex_direction: FlexDirection::Row,

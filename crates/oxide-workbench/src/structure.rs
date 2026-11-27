@@ -185,6 +185,7 @@ impl Structure {
             stripe_label: "S".into(),
             keys: Some("cmd+7".into()),
             open: false,
+            title_widget: None,
             title_accessory: None,
             content: Box::new(move |tree: &mut WidgetTree, wb| {
                 let handle = wb.clone();

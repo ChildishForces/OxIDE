@@ -95,14 +95,15 @@ fn profiles() -> Vec<Box<dyn LanguageProfile>> {
 const EXCLUDED: &[&str] = &[".git", "node_modules", ".idea"];
 
 /// The Project view's parts that follow the active profiles (D-345):
-/// its file icons, and which of the profiles' views its switch offers.
+/// its file icons, and which of the profiles' views its title offers
+/// (the title is the switch, as IntelliJ's Project ▾, D-423).
 #[derive(Default)]
 struct ProjectViews {
     icons: Vec<language::FileIcon>,
     /// Each view (the files first): its title, its widget, whether its
     /// profile is active.
     views: Vec<(String, Option<oxide_ui::kit::WidgetId>, bool)>,
-    /// The switch, and its options' views (indices into `views`).
+    /// The title's switch, and its options' views (indices into `views`).
     switch: Option<oxide_ui::kit::WidgetId>,
     offered: Vec<usize>,
 }
@@ -118,8 +119,9 @@ impl ProjectViews {
         }
     }
 
-    /// The active profiles changed: the switch offers their views (hidden
-    /// with only the files), the files shown if the view showing went.
+    /// The active profiles changed: the title offers their views (just a
+    /// title with only the files), the files shown if the view showing
+    /// went.
     fn sync(&mut self, tree: &mut WidgetTree) {
         use oxide_ui::kit::widgets::PopUpButton;
         let offered: Vec<usize> = (0..self.views.len())
@@ -140,7 +142,6 @@ impl ProjectViews {
             .iter()
             .map(|&j| self.views[j].0.clone())
             .collect();
-        tree.set_hidden(switch, titles.len() < 2);
         if let Some(b) = tree.get_mut::<PopUpButton>(switch) {
             b.set_options(titles);
             b.set_selected(at);
@@ -160,17 +161,17 @@ fn project_tool_window(
     views: Vec<profile::ProjectView>,
 ) -> ToolWindow {
     // Profiles' other views of the project (D-337: Xcode's navigator):
-    // a switch in the header shows one at a time, the files first; only
-    // the active profiles' (D-345).
-    let switch = (!views.is_empty()).then(|| {
+    // the title is a switch showing one at a time, the files (Project)
+    // first, as IntelliJ's Project ▾ (D-423); only the active profiles'
+    // (D-345). With just the files it's a plain title.
+    let switch = {
         let shared = shared.clone();
-        let accessory: oxide_workbench::ToolWindowContent =
+        let title: oxide_workbench::ToolWindowContent =
             Box::new(move |tree: &mut WidgetTree, _| {
                 let s = shared.clone();
                 let id = tree.add(
-                    oxide_ui::kit::widgets::PopUpButton::new(vec!["Files".into()], 0)
-                        .flat()
-                        .chevron()
+                    oxide_ui::kit::widgets::PopUpButton::new(vec!["Project".into()], 0)
+                        .heading(13.0)
                         .on_change(move |cx, i| {
                             let s = s.borrow();
                             let pick = s.offered.get(i).copied().unwrap_or(0);
@@ -187,12 +188,20 @@ fn project_tool_window(
                 shared.borrow_mut().switch = Some(id);
                 id
             });
-        accessory
-    });
+        Some(title)
+    };
     ToolWindow {
-        // IntelliJ's Project header (D-241): Select Opened File, Expand
-        // All, Collapse All, then Options and Hide.
+        // IntelliJ's Project header (D-241): New, Select Opened File,
+        // Expand All, Collapse All, then Options and Hide. Narrowed, Select
+        // Opened File, Expand All and Collapse All go first, then New;
+        // Hide and Options stay longest (D-423).
         controls: oxide_workbench::Controls {
+            drop_first: vec![
+                oxide_workbench::workbench_actions::SELECT_OPENED_FILE,
+                oxide_ui::kit::actions::EXPAND_ALL,
+                oxide_ui::kit::actions::COLLAPSE_ALL,
+                oxide_workbench::workbench_actions::PROJECT_NEW,
+            ],
             custom: vec![
                 oxide_workbench::ToolControl {
                     icon: oxide_ui::icons::general_add().clone(),
@@ -224,7 +233,8 @@ fn project_tool_window(
         stripe_label: "Pr".into(),
         keys: Some("cmd+1".into()),
         open: true,
-        title_accessory: switch,
+        title_widget: switch,
+        title_accessory: None,
         content: Box::new(move |tree: &mut WidgetTree, wb| {
             // Excluded folders shown, sources and tests marked (D-382).
             let rules = oxide_workbench::folders::Folders {
@@ -373,7 +383,7 @@ fn main() {
         .flat_map(|p| p.views.iter().map(move |_| p.id))
         .collect();
     let shared: SharedViews = std::rc::Rc::new(std::cell::RefCell::new(ProjectViews {
-        views: std::iter::once(("Files".to_string(), None, true))
+        views: std::iter::once(("Project".to_string(), None, true))
             .chain(project_views.iter().map(|v| (v.title.clone(), None, false)))
             .collect(),
         ..Default::default()

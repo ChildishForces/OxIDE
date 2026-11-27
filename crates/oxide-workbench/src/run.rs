@@ -389,6 +389,7 @@ impl Run {
             stripe_label: "▶".into(),
             keys: Some("cmd+4".into()),
             open: false,
+            title_widget: None,
             title_accessory: Some(Box::new(move |tree: &mut WidgetTree, _| {
                 let (sel, close, moved) = (requests.clone(), requests.clone(), requests.clone());
                 let bar = tree.add(
