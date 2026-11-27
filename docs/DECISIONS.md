@@ -5884,6 +5884,20 @@ The last of D-456's milestones. `oxide-profile-dotnet` is active for a `.sln`, `
   - a headless snapshot of the temp solution: the profile picked ("Automatic (.NET)"), the tree (App.Tests with 4 packages and its reference to App; App as a program), and the sync's steps (334 ms in all).
 - **Not done:** adding and updating packages (Rider's NuGet window: searching nuget.org needs the network), F# and VB projects in the tree (they'd evaluate the same way; their languages aren't in OxIDE), solution folders, and restoring when Roslyn's server asks (`workspace/_roslyn_projectNeedsRestore`, D-456).
 
+### D-460 · TypeScript, JSX and TSX files get icons of their own; New ▸ JSX File and TSX File (user)
+
+- **What (Chris):** "The icon for Typescript file is javascript lol - please fix that. Please also add a JSX and TSX file option."
+- **Why it happened:** the TypeScript language contributed no file icons, so every one of its extensions fell back to the platform's generic mapping (`icons::for_file`), which gives `.ts`, `.tsx` and `.jsx` the JavaScript icon. The New menu (D-426) shows a kind with its language's icon for its extension, so **TypeScript File** had JavaScript's there too.
+- **Icons:** IntelliJ Community has no TypeScript or JSX icons (WebStorm's JavaScript plugin isn't open source), so they're our own, in the shape of the JavaScript file icon (`javaScript.svg`'s rounded square):
+  - **TS:** TypeScript's blue, with "TS" drawn as strokes;
+  - **JSX:** a generic three-orbit atom on JavaScript's yellow;
+  - **TSX:** the same atom on TypeScript's blue.
+
+  Contributed for `.ts`/`.mts`/`.cts`, `.tsx` and `.jsx`; plain JavaScript keeps the platform's icon. The platform's mapping is unchanged, as the fallback without the language.
+- **New menu:** **JSX File** (`.jsx`) and **TSX File** (`.tsx`), after JavaScript File and TypeScript File.
+- **Docs:** the TypeScript profile's page says which icon each kind of file gets and what the + menu makes (it said "the generic script icon").
+- **Verified:** headless snapshots of a temp folder: the Project view's four files, each with its icon, and the + menu filtered by "sx" listing JSX File and TSX File with theirs; the three icons rendered at 16× beside JavaScript's. The workspace's tests, clippy.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

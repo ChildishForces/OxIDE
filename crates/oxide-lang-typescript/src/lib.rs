@@ -104,6 +104,16 @@ const LOCAL_SCOPES: &[&str] = &[
     "for_in_statement",
 ];
 
+/// A bundled file icon for `extensions` (our own SVGs: parsing can't fail
+/// at run time).
+fn file_icon(extensions: &[&'static str], svg: &[u8]) -> oxide_workbench::language::FileIcon {
+    oxide_workbench::language::FileIcon {
+        names: Vec::new(),
+        extensions: extensions.to_vec(),
+        icon: oxide_render::Icon::from_svg(svg).expect("bundled icon is valid SVG"),
+    }
+}
+
 pub struct TypeScript;
 
 impl Language for TypeScript {
@@ -133,6 +143,21 @@ impl Language for TypeScript {
                     title: "TypeScript File",
                     extension: "ts",
                 },
+                oxide_workbench::language::NewFileType {
+                    title: "JSX File",
+                    extension: "jsx",
+                },
+                oxide_workbench::language::NewFileType {
+                    title: "TSX File",
+                    extension: "tsx",
+                },
+            ],
+            // TypeScript's, JSX's and TSX's own icons (D-460); plain
+            // JavaScript keeps the platform's.
+            file_icons: vec![
+                file_icon(TS_EXTENSIONS, include_bytes!("../icons/typeScript.svg")),
+                file_icon(TSX_EXTENSIONS, include_bytes!("../icons/tsx.svg")),
+                file_icon(&["jsx"], include_bytes!("../icons/jsx.svg")),
             ],
             grammars: vec![
                 GrammarContribution {

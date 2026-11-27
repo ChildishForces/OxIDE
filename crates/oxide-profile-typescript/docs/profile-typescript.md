@@ -23,7 +23,7 @@ All of them get:
 - **Documentation comments:** `/** … */` comments are rendered as documentation.
 - **Comments:** line comments use `//`, block comments `/* */`.
 
-In the Project view these files show the generic script icon.
+In the Project view, JavaScript files show the JavaScript icon, TypeScript files (`.ts`, `.mts`, `.cts`) a blue TS icon, and JSX and TSX files an atom on JavaScript's yellow or TypeScript's blue. The Project view's **+** menu makes a **JavaScript File**, **TypeScript File**, **JSX File** or **TSX File**: type the name, and the extension is added if you leave it off.
 
 ## When the profile is active
 
