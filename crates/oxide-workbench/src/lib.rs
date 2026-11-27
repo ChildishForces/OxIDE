@@ -5841,14 +5841,23 @@ impl Workbench {
         anchor: oxide_render::Rect,
         rows: Vec<(oxide_ui::kit::widgets::PopupItem, run_widget::Choice)>,
         selected: Option<usize>,
+        search: bool,
     ) {
-        self.run_menu.show_items(
-            tree,
-            anchor,
-            rows,
-            selected,
-            oxide_ui::kit::Placement::Below,
-        );
+        let below = oxide_ui::kit::Placement::Below;
+        if search {
+            // The configurations (D-448): a project may have dozens.
+            self.run_menu.show_searchable(
+                tree,
+                anchor,
+                rows,
+                selected,
+                below,
+                "Search run configurations",
+            );
+        } else {
+            self.run_menu
+                .show_items(tree, anchor, rows, selected, below);
+        }
     }
 
     /// The popups' last row.
@@ -5988,7 +5997,7 @@ impl Workbench {
             .and_then(|n| rows.iter().position(|(i, _)| &i.label == n));
         let w = tree.frame(tree.root().expect("a root"));
         let anchor = oxide_render::Rect::new(w.x + w.w / 2.0 - 160.0, w.y + w.h * 0.22, 1.0, 1.0);
-        self.show_run_menu(tree, anchor, rows, selected);
+        self.show_run_menu(tree, anchor, rows, selected, true);
     }
 
     /// The title bar's run widget (ADR 0010): its clicks, the popups'
@@ -6074,7 +6083,7 @@ impl Workbench {
                         .selected
                         .as_ref()
                         .and_then(|n| self.run_configs.list.iter().position(|c| &c.name == n));
-                    self.show_run_menu(tree, r, rows, selected);
+                    self.show_run_menu(tree, r, rows, selected, true);
                 }
                 run_widget::Click::Destination(r) => {
                     if let Some((_, options, value)) = self.destination() {
@@ -6091,7 +6100,7 @@ impl Workbench {
                                 )
                             })
                             .collect();
-                        self.show_run_menu(tree, r, rows, selected.or(Some(0)));
+                        self.show_run_menu(tree, r, rows, selected.or(Some(0)), false);
                     }
                 }
                 run_widget::Click::Run => self.run_or_debug(tree, false, false),
@@ -6610,7 +6619,7 @@ impl Workbench {
                             run_widget::Choice::DebugMarker(m),
                         ));
                     }
-                    self.show_run_menu(tree, rect, rows, Some(0));
+                    self.show_run_menu(tree, rect, rows, Some(0), false);
                 }
             }
         }

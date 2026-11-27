@@ -273,6 +273,33 @@ impl<T: Clone> Choices<T> {
         selected: Option<usize>,
         placement: Placement,
     ) {
+        self.show_list(tree, anchor, rows, selected, placement, None);
+    }
+
+    /// [`show_items`](Self::show_items) with a search line at the top
+    /// (D-448): typing filters the rows; `placeholder` says what's
+    /// searched.
+    pub fn show_searchable(
+        &mut self,
+        tree: &mut WidgetTree,
+        anchor: Rect,
+        rows: Vec<(PopupItem, T)>,
+        selected: Option<usize>,
+        placement: Placement,
+        placeholder: &str,
+    ) {
+        self.show_list(tree, anchor, rows, selected, placement, Some(placeholder));
+    }
+
+    fn show_list(
+        &mut self,
+        tree: &mut WidgetTree,
+        anchor: Rect,
+        rows: Vec<(PopupItem, T)>,
+        selected: Option<usize>,
+        placement: Placement,
+        search: Option<&str>,
+    ) {
         self.close(tree);
         let items = rows.iter().map(|(item, _)| item.clone()).collect();
         let popup = tree.show_overlay(
@@ -289,6 +316,9 @@ impl<T: Clone> Choices<T> {
         let mut list = PopupList::new(items, 0)
             .ui_font()
             .on_accept(move |_, i| c.set(Some(i)));
+        if let Some(placeholder) = search {
+            list = list.searchable(placeholder);
+        }
         if let Some(i) = selected {
             list.set_selected(i);
         }

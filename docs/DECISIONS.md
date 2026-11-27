@@ -5708,6 +5708,14 @@ Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"
 - **Done:** both were OxIDE's own drawings (D-252's hammer used about half the 20 px box; D-218's was a small tree of three boxes). They're now IntelliJ's expui 20×20 `toolwindows/build` and `toolwindows/structure` (Apache-2.0, credited in `icons/README.md`), drawn edge to edge as the other stripe icons are. The Rust profile's Cargo tree uses the build icon for build scripts too, so it changes there as well.
 - **Verified:** a snapshot of the stripes: Structure as IntelliJ's (a line with two boxes), the hammer as large as Debug's bug and Run's triangle. oxide-ui's tests.
 
+### D-448 · The run configurations popup scrolls and searches
+
+- **What (Chris):** "Can we add scroll + search to the run configurations dropdown?"
+- **Found:** the popup is a `PopupList` (via `status::Choices`), showing ten rows that only the keys moved through: no wheel or trackpad scrolling and no scrollbar, so on this repository (about 40 configurations) Edit Configurations… was out of reach by mouse.
+- **Decided:** in `PopupList`, so every list popup gains it: the wheel and trackpad scroll its rows (a trackpad's px add up to whole rows, a wheel's notch is at least one), the selection left where it is; a 4 px thumb at the right once there are more rows than show (the right-aligned detail moves clear of it). `.searchable(placeholder)` adds a search line as the searchable `ContextMenu`'s (D-426): typing filters by label (any case, matches lit, first selected), ⌫ takes one back, "No matches" when none, the width kept; choices still report the row's index among every item, so owners don't change. `Choices::show_searchable` uses it; the run configurations' lists (the title bar's chooser, Run… and Debug…) are searchable ("Search run configurations"); the destination chooser and the gutter's Run/Debug pair aren't (a few rows).
+- **Verified:** a test (the query's rows, their matches and original indices; scrolling stops at both ends). Snapshots on this repository: the chooser with its search line and thumb; scrolled by a trackpad's 200 px; "kit" typed (four rows, matches lit); "zzq" (No matches). Clippy, the workspace's tests with `OXIDE_VERIFY_LAYOUT=panic`, kit-spike's and ui-spike's `--verify-partial`.
+- **Not verified:** a mouse wheel's notches (snapshots send precise scrolls); live.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

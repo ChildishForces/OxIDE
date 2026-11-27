@@ -114,6 +114,22 @@ const ICON: f32 = 16.0;
 const HINT_GAP: f32 = 6.0;
 /// The most of a row's room after its label that a hint takes.
 const HINT_SHARE: f32 = 0.6;
+/// A searchable list's search line (D-448), as a searchable menu's.
+const SEARCH_H: f32 = 30.0;
+/// The scrollbar's thumb: its width and its gap from the right edge.
+const THUMB_W: f32 = 4.0;
+const THUMB_GAP: f32 = 2.0;
+/// The shortest thumb.
+const THUMB_MIN: f32 = 16.0;
+
+/// A searchable list's search line (D-448): what's typed, every item
+/// (`items` is what the query leaves), and the line as shaped.
+struct ListSearch {
+    placeholder: String,
+    query: String,
+    all: Vec<PopupItem>,
+    shaped: Option<(f32, String, ShapedLine)>,
+}
 
 /// `s` shaped to fit `width` (logical px): cut at a character
 /// with "…" (the most that fits, by halving); italic if asked.
@@ -190,6 +206,12 @@ pub struct PopupList {
     /// The row under the mouse becomes the selection (a menu's way,
     /// D-409), rather than the selection staying the keyboard's.
     hover_selects: bool,
+    /// A search line at the top (D-448).
+    search: Option<ListSearch>,
+    /// Each row's index among every item (the search leaves some out).
+    index: Vec<usize>,
+    /// A precise scroll's px not yet a whole row (D-448).
+    scroll_px: f32,
 }
 
 impl PopupList {
@@ -212,7 +234,94 @@ impl PopupList {
             elided: Vec::new(),
             elided_hints: Vec::new(),
             hover_selects: false,
+            search: None,
+            index: Vec::new(),
+            scroll_px: 0.0,
         }
+    }
+
+    /// A search line at the top (D-448), as a searchable menu's: typing
+    /// keeps the rows whose label contains it (any case), matches lit, the
+    /// first selected; ⌫ takes a character back. Choices still report the
+    /// row's index among every item.
+    pub fn searchable(mut self, placeholder: impl Into<String>) -> Self {
+        self.search = Some(ListSearch {
+            placeholder: placeholder.into(),
+            query: String::new(),
+            all: self.items.clone(),
+            shaped: None,
+        });
+        self
+    }
+
+    /// The query typed so far (a searchable list's).
+    pub fn query(&self) -> &str {
+        self.search.as_ref().map_or("", |s| s.query.as_str())
+    }
+
+    /// Search for `query`: the rows it leaves (their matches lit), the
+    /// first selected, scrolled to the top.
+    pub fn set_query(&mut self, query: impl Into<String>) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        search.query = query.into();
+        search.shaped = None;
+        let q = search.query.to_lowercase();
+        let (items, index): (Vec<PopupItem>, Vec<usize>) = search
+            .all
+            .iter()
+            .enumerate()
+            .filter_map(|(i, it)| {
+                if q.is_empty() {
+                    return Some((it.clone(), i));
+                }
+                let label = it.label.to_lowercase();
+                let at = label.find(&q)?;
+                let mut it = it.clone();
+                // Lowercasing kept the bytes where (ASCII): light them.
+                it.matches = if label.len() == it.label.len() {
+                    std::iter::once(at..at + q.len()).collect()
+                } else {
+                    Vec::new()
+                };
+                Some((it, i))
+            })
+            .unzip();
+        self.items = items;
+        self.index = index;
+        self.selected = 0;
+        self.first = 0;
+        self.scroll_px = 0.0;
+        self.shaped.clear();
+    }
+
+    /// The row's index among every item.
+    fn original(&self, row: usize) -> usize {
+        self.index.get(row).copied().unwrap_or(row)
+    }
+
+    /// The search line's height (none without one).
+    fn header(&self) -> f32 {
+        if self.search.is_some() { SEARCH_H } else { 0.0 }
+    }
+
+    /// The query changed: measured again (fewer rows), repainted.
+    fn searched(&mut self, cx: &mut EventCx, query: String) {
+        self.set_query(query);
+        cx.set_needs_measure();
+        cx.set_needs_display();
+        cx.accessibility_changed();
+    }
+
+    /// Scroll by `rows` (down when positive), the selection left where it
+    /// is; whether it moved.
+    fn scroll_rows(&mut self, rows: isize) -> bool {
+        let last = self.items.len().saturating_sub(self.max_rows);
+        let first = (self.first as isize + rows).clamp(0, last as isize) as usize;
+        let moved = first != self.first;
+        self.first = first;
+        moved
     }
 
     /// The selection follows the mouse, as a menu's highlight (macOS
@@ -259,6 +368,12 @@ impl PopupList {
 
     /// Replace the items (e.g. the filter changed). Resets the selection.
     pub fn set_items(&mut self, items: Vec<PopupItem>, highlight: usize) {
+        if let Some(search) = &mut self.search {
+            search.all = items.clone();
+            search.query.clear();
+            search.shaped = None;
+        }
+        self.index.clear();
         self.items = items;
         self.highlight = highlight;
         self.selected = 0;
@@ -284,7 +399,7 @@ impl PopupList {
     fn row_rect(&self, b: Rect, row: usize) -> Rect {
         Rect::new(
             b.x,
-            b.y + (row - self.first.min(row)) as f32 * POPUP_ROW,
+            b.y + self.header() + (row - self.first.min(row)) as f32 * POPUP_ROW,
             b.w,
             POPUP_ROW,
         )
@@ -316,7 +431,7 @@ impl PopupList {
         if self.items.is_empty() {
             return;
         }
-        let i = self.selected;
+        let i = self.original(self.selected);
         if let Some(f) = &mut self.on_accept {
             f(cx, i);
         }
@@ -344,6 +459,11 @@ impl PopupList {
         if self.shaped_scale == scale && self.shaped.len() == self.items.len() {
             return;
         }
+        let width_before = if self.shaped_scale == scale {
+            self.width
+        } else {
+            0.0
+        };
         let style = ui_style(theme::UI_FONT_SIZE);
         let (label_color, muted) = (self.colors.0.get(), self.colors.1.get());
         let mono = self.label_style();
@@ -415,6 +535,91 @@ impl PopupList {
             .fold(0.0, f32::max)
             + 56.0
             + if badges { 22.0 } else { 0.0 };
+        // A searchable list keeps its width as rows go (D-448).
+        if self.search.is_some() {
+            self.width = self.width.max(width_before);
+        }
+    }
+}
+
+impl PopupList {
+    /// The room the scrollbar's thumb takes at the right (none when every
+    /// row shows).
+    fn thumb_room(&self) -> f32 {
+        if self.items.len() > self.max_rows {
+            THUMB_W + THUMB_GAP
+        } else {
+            0.0
+        }
+    }
+
+    /// A searchable list's search line: the glass, the query (or the
+    /// placeholder, muted) and a caret, a line under them.
+    fn draw_search(&mut self, cx: &mut DrawCx, b: Rect) {
+        let s = cx.scale;
+        let snap = |v: f32| (v * s).round() / s;
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        let iy = snap(b.y + (SEARCH_H - ICON) / 2.0);
+        cx.text.paint_icon(
+            cx.scene,
+            crate::icons::general_search(),
+            (b.x + 8.0, iy),
+            ICON,
+            0.8,
+        );
+        let (text, color) = if search.query.is_empty() {
+            (search.placeholder.clone(), theme::TEXT_MUTED.get())
+        } else {
+            (search.query.clone(), theme::UI_TEXT.get())
+        };
+        if search
+            .shaped
+            .as_ref()
+            .is_none_or(|(sc, t, _)| *sc != s || *t != text)
+        {
+            let line = cx
+                .text
+                .shape_line(&text, &[], color, &ui_style(theme::UI_FONT_SIZE), s);
+            search.shaped = Some((s, text, line));
+        }
+        let line = &search.shaped.as_ref().unwrap().2;
+        let tx = b.x + 30.0;
+        let ty = snap(b.y + (SEARCH_H - line.height / s) / 2.0);
+        cx.text.paint_line(cx.scene, line, (tx, ty));
+        let caret_x = if search.query.is_empty() {
+            tx
+        } else {
+            tx + line.width / s + 1.0
+        };
+        cx.scene.quad(Quad::fill(
+            Rect::new(snap(caret_x), iy, 1.0, ICON),
+            theme::UI_TEXT.get(),
+        ));
+        cx.scene.quad(Quad::fill(
+            Rect::new(b.x, snap(b.y + SEARCH_H - 4.0), b.w, 1.0),
+            theme::BORDER.get(),
+        ));
+    }
+
+    /// The scrollbar's thumb, where the rows shown are among them all.
+    fn draw_thumb(&self, cx: &mut DrawCx, b: Rect) {
+        let n = self.items.len();
+        if n <= self.max_rows {
+            return;
+        }
+        let top = b.y + self.header();
+        let h = self.max_rows as f32 * POPUP_ROW;
+        let thumb = (h * self.max_rows as f32 / n as f32).max(THUMB_MIN);
+        let y = top + (h - thumb) * self.first as f32 / (n - self.max_rows) as f32;
+        cx.scene.quad(
+            Quad::fill(
+                Rect::new(b.x + b.w - THUMB_W, y, THUMB_W, thumb),
+                theme::SCROLLBAR.get(),
+            )
+            .rounded(THUMB_W / 2.0),
+        );
     }
 }
 
@@ -428,9 +633,15 @@ impl Widget for PopupList {
 
     fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
         self.shape(cx.text, cx.scale);
+        // A search that leaves nothing has a row saying so.
+        let rows = if self.search.is_some() {
+            self.visible_rows().max(1)
+        } else {
+            self.visible_rows()
+        };
         (
             self.width.clamp(220.0, self.max_width),
-            self.visible_rows() as f32 * POPUP_ROW,
+            self.header() + rows as f32 * POPUP_ROW,
         )
     }
 
@@ -438,6 +649,20 @@ impl Widget for PopupList {
         let b = cx.bounds();
         let s = cx.scale;
         self.shape(cx.text, s);
+        self.draw_search(cx, b);
+        self.draw_thumb(cx, b);
+        if self.items.is_empty() && self.search.is_some() {
+            let line = cx.text.shape_line(
+                "No matches",
+                &[],
+                self.colors.1.get(),
+                &ui_style(theme::UI_FONT_SIZE),
+                s,
+            );
+            let r = self.row_rect(b, 0);
+            let y = r.y + (POPUP_ROW - line.height / s) / 2.0;
+            cx.text.paint_line(cx.scene, &line, (r.x + 8.0, y));
+        }
         for row in self.first..(self.first + self.max_rows).min(self.items.len()) {
             let r = self.row_rect(b, row);
             if row == self.selected {
@@ -471,7 +696,8 @@ impl Widget for PopupList {
             {
                 x += 22.0;
             }
-            let dx = r.x + r.w - 8.0 - detail.width / s;
+            // Clear of the scrollbar's thumb.
+            let dx = r.x + r.w - 8.0 - self.thumb_room() - detail.width / s;
             // The label and its detail stop short of the right-aligned
             // detail (a long line of code, a long import path).
             let room = if detail.width > 0.0 {
@@ -542,7 +768,12 @@ impl Widget for PopupList {
         match event {
             Event::MouseDown { pos, .. } => {
                 let b = cx.bounds();
-                let row = self.first + ((pos.1 - b.y) / POPUP_ROW).max(0.0) as usize;
+                let y = pos.1 - b.y - self.header();
+                if y < 0.0 {
+                    // The search line.
+                    return true;
+                }
+                let row = self.first + (y / POPUP_ROW) as usize;
                 if row < self.items.len() {
                     self.select(cx, row);
                     self.accept(cx);
@@ -551,8 +782,9 @@ impl Widget for PopupList {
             }
             Event::MouseMoved { pos } if self.hover_selects => {
                 let b = cx.bounds();
-                if pos.1 >= b.y && pos.1 < b.y + b.h {
-                    let row = self.first + ((pos.1 - b.y) / POPUP_ROW) as usize;
+                let top = b.y + self.header();
+                if pos.1 >= top && pos.1 < b.y + b.h {
+                    let row = self.first + ((pos.1 - top) / POPUP_ROW) as usize;
                     if row < self.items.len() {
                         self.select(cx, row);
                     }
@@ -560,11 +792,63 @@ impl Widget for PopupList {
                 true
             }
             Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
+            // The wheel and the trackpad scroll the rows (D-448): a
+            // trackpad's px add up to whole rows; a wheel's notch is one.
+            Event::Scroll { dy, precise, .. } => {
+                if self.items.len() <= self.max_rows {
+                    return true;
+                }
+                let rows = if *precise {
+                    self.scroll_px += dy;
+                    let rows = (self.scroll_px / POPUP_ROW).trunc();
+                    self.scroll_px -= rows * POPUP_ROW;
+                    rows as isize
+                } else {
+                    dy.signum() as isize * (dy.abs() / POPUP_ROW).ceil().max(1.0) as isize
+                };
+                if self.scroll_rows(rows) {
+                    cx.set_needs_display();
+                    cx.accessibility_changed();
+                }
+                true
+            }
+            // Typing searches a searchable list (D-448): keys, or text an
+            // input method commits.
+            Event::KeyDown(_) | Event::Ime(winit::event::Ime::Commit(_))
+                if self.search.is_some() =>
+            {
+                let text = match event {
+                    Event::KeyDown(k) => k.text.as_deref().unwrap_or("").to_string(),
+                    Event::Ime(winit::event::Ime::Commit(t)) => t.clone(),
+                    _ => String::new(),
+                };
+                let typed: String = text.chars().filter(|c| !c.is_control()).collect();
+                if typed.is_empty() {
+                    return false;
+                }
+                let query = format!("{}{typed}", self.query());
+                self.searched(cx, query);
+                true
+            }
             _ => false,
         }
     }
 
     fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
+        if self.search.is_some() {
+            if *action == actions::DELETE_BACKWARD {
+                let mut query = self.query().to_string();
+                query.pop();
+                self.searched(cx, query);
+                return true;
+            }
+            if *action == actions::CANCEL && self.items.is_empty() {
+                if let Some(o) = self.overlay {
+                    cx.close_overlay(o);
+                }
+                return true;
+            }
+        }
         let n = self.items.len();
         if n == 0 {
             return false;
@@ -590,6 +874,11 @@ impl Widget for PopupList {
     }
 
     fn validate(&self, action: &Action) -> bool {
+        if self.search.is_some()
+            && (*action == actions::DELETE_BACKWARD || *action == actions::CANCEL)
+        {
+            return true;
+        }
         !self.items.is_empty()
             && [
                 actions::MOVE_DOWN,
@@ -601,6 +890,11 @@ impl Widget for PopupList {
                 actions::CANCEL,
             ]
             .contains(action)
+    }
+
+    /// Typing goes to a searchable list's search line.
+    fn accepts_text_input(&self) -> bool {
+        self.search.is_some()
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
@@ -627,6 +921,42 @@ impl Widget for PopupList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A searchable list (D-448): a query keeps the rows whose label has
+    /// it, lit; a choice is still the row's index among every item;
+    /// scrolling stops at the ends.
+    #[test]
+    fn a_searchable_list_filters_and_scrolls() {
+        let items: Vec<PopupItem> = (0..30)
+            .map(|i| PopupItem {
+                label: if i % 10 == 3 {
+                    format!("Kit {i}")
+                } else {
+                    format!("row {i}")
+                },
+                ..Default::default()
+            })
+            .collect();
+        let mut list = PopupList::new(items, 0).searchable("Search");
+        assert_eq!(list.header(), SEARCH_H);
+        list.set_query("KIT");
+        let labels: Vec<&str> = list.items().iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["Kit 3", "Kit 13", "Kit 23"]);
+        assert_eq!(
+            list.items()[1].matches,
+            std::iter::once(0..3).collect::<Vec<_>>()
+        );
+        assert_eq!(list.original(1), 13, "the row's index among every item");
+        list.set_query("");
+        assert_eq!(list.items().len(), 30);
+        // Ten rows show; scrolling stops at the last ten.
+        assert!(!list.scroll_rows(-3), "already at the top");
+        assert!(list.scroll_rows(100));
+        assert_eq!(list.first, 20);
+        assert!(!list.scroll_rows(1));
+        assert!(list.scroll_rows(-5));
+        assert_eq!(list.first, 15);
+    }
 
     /// Cut text fits its width and ends in "…"; what already fits is kept
     /// whole by its caller (D-275).

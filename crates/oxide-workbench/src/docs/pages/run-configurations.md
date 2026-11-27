@@ -22,7 +22,7 @@ All of these are also in the **Run** menu, next to **Edit Configurations…** an
 
 The right of the title bar holds the run widget:
 
-- **The configuration chooser** shows the selected configuration's icon and name. Click it for a list of every configuration; choosing one selects it. When the selected configuration is temporary, the list also offers **Save '…' Configuration**. The last row is **Edit Configurations…**.
+- **The configuration chooser** shows the selected configuration's icon and name. Click it for a list of every configuration; choosing one selects it. When the selected configuration is temporary, the list also offers **Save '…' Configuration**. The last row is **Edit Configurations…**. The list shows ten rows at a time; scroll it with the mouse wheel or trackpad, or type to search: the search line at the top keeps only the rows whose name contains what you type, and ⌫ takes a character back. The **Run…** and **Debug…** lists search the same way.
 - **Where it runs:** some configuration types run in more than one place, for example on this computer or on a simulator. For those, a second chooser beside the name picks the destination.
 - **Run** and **Debug** run or debug the selected configuration. Hover over a button to see what it does.
 - **Stop** appears while something runs.
