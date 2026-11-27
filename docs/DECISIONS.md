@@ -5318,6 +5318,12 @@ The second of D-410's four milestones.
   - clippy and the workspace's tests; kit-spike's and ui-spike's `--verify-partial`, 0 differing pixels.
 - **Not verified:** a live window with a real trackpad's clicks.
 
+### D-414 · No stop dot on the flat progress bar
+
+- **What (Chris):** "The flat progress bar also has a random blue dot at the end in determinate mode."
+- **Decided:** the dot was Material 3's stop indicator (D-406), marking the track's end. On a flat bar it reads as a stray dot, so only the wavy bar draws it now. Revisit if the wavy bar's dot is unwanted too.
+- **Verified:** a snapshot of the kitchen sink's variants (flat: none; wavy: still there); the progress bar's tests and clippy.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

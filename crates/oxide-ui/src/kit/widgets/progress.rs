@@ -3,7 +3,8 @@
 //!
 //! The filled part is the progress blue (`CHECKED`, as the status bar's
 //! tasks), the rest a flat track (`FILL_STRONG`), with a gap between them
-//! and, when determinate, a stop dot at the track's end. The wavy bar's
+//! and, when wavy and determinate, Material's stop dot at the track's end
+//! (the flat bar has none: there it reads as a stray dot, D-414). The wavy bar's
 //! filled part is a travelling sine wave whose height eases in from its
 //! ends, so it starts and finishes flat. The renderer draws quads and
 //! glyphs only, so a wave is round quads a fraction of a pixel apart.
@@ -223,8 +224,12 @@ impl Widget for ProgressBar {
                 line(cx, a, z, fill);
             }
         }
-        // The stop dot at the end, while determinate and short of it.
-        if self.value.is_some() && active.first().is_some_and(|p| p.1 < 1.0 - GAP / len) {
+        // The wavy bar's stop dot at the end, while determinate and short
+        // of it; the flat bar has none (D-414).
+        if self.wavy
+            && self.value.is_some()
+            && active.first().is_some_and(|p| p.1 < 1.0 - GAP / len)
+        {
             let d = thick;
             let r = Rect::new(x0 + len - d, cy - d / 2.0, d, d);
             cx.scene.quad(Quad::fill(r, fill).rounded(d / 2.0));
