@@ -5865,6 +5865,25 @@ The third of D-456's milestones.
   - a hand-driven DAP script against netcoredbg's attach, before wiring it.
 - **Not verified:** NUnit's and MSTest's hosts (same VSTest host); Microsoft.Testing.Platform test projects (they're executables: those would debug as programs); Windows' `taskkill` path.
 
+### D-459 · C#, milestone 4: the .NET profile (solutions, projects, NuGet packages)
+
+The last of D-456's milestones. `oxide-profile-dotnet` is active for a `.sln`, `.slnx` or `.csproj` in the folder. A file's project is its nearest solution's folder, else its project's (`oxide_lang_csharp::dotnet_root`, the folder Roslyn's server loads). Opening a solution opens its folder through that lookup, with no `opens_as` needed.
+
+- **Sync** (a `BackgroundTask`, as Cargo's and Go's):
+  - **What it runs:** `dotnet --version`; then `dotnet sln <file> list` for a solution, else the `.csproj` files up to four folders down; then `dotnet msbuild <project> -getProperty:TargetFramework,TargetFrameworks,OutputType,IsTestProject,AssemblyName -getItem:PackageReference,PackageVersion,ProjectReference` for each project.
+  - **Why MSBuild's evaluation:** reading `.csproj` files would miss `Directory.Build.props`, imported targets and central package management. Versions come from the reference, else its `VersionOverride`, else `Directory.Packages.props`' `PackageVersion`. Nothing is built or restored, and evaluating a project took about 130 ms here (the build server is reused).
+  - **Project kinds:** a project is `tests` (`IsTestProject`, even though test projects are `Exe`s), `program` (`Exe`/`WinExe`) or `library`.
+  - **When it runs:** on start, on demand, and when a project file, the solution or a shared `.props`/`.targets` changes from what it last read. Files under `obj`/`bin` (NuGet's generated props) don't count. Settings ▸ Languages & Frameworks ▸ C# ▸ .NET can turn the automatic sync off.
+  - **Its steps** go to the Build window's Sync tab. `DOTNET_NOLOGO` keeps the first-run banner out.
+- **The .NET tool window** (right, the Cargo window's tree and filter): each project (`program · net11.0`, `tests · net11.0`, `library · net8.0;net10.0`), its packages with versions, and the projects it references. Enter opens a project's `.csproj`, or a referenced one's.
+- **Restore NuGet Packages** (`dotnet restore`, then a sync). File changes don't start a second sync while a restore runs.
+- `bin` and `obj` are excluded. Solutions and project files (`.csproj`, `.props`, `.targets`) get our own icons. The XML language now takes `.slnx` and `.nuspec`.
+- **User documentation:** `docs/profile-dotnet.md` covers the language and the profile together, as Go's page does: activation, the window, the sync, restore, highlighting, Roslyn's server (how to install it), the gutter, the run type, tests and debugging (where to put netcoredbg).
+- **Verified:**
+  - tests: MSBuild's JSON (central versions, overrides, multi-targeting, Windows-style references), `dotnet sln list`, detection and roots, which changes count, the window's rows, filter, note and Enter;
+  - a headless snapshot of the temp solution: the profile picked ("Automatic (.NET)"), the tree (App.Tests with 4 packages and its reference to App; App as a program), and the sync's steps (334 ms in all).
+- **Not done:** adding and updating packages (Rider's NuGet window: searching nuget.org needs the network), F# and VB projects in the tree (they'd evaluate the same way; their languages aren't in OxIDE), solution folders, and restoring when Roslyn's server asks (`workspace/_roslyn_projectNeedsRestore`, D-456).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

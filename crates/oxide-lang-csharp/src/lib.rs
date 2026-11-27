@@ -55,7 +55,7 @@ fn has_ext(path: &Path, exts: &[&str]) -> bool {
 }
 
 /// The files in `dir` (not below) with one of `exts`, sorted.
-fn files_with(dir: &Path, exts: &[&str]) -> Vec<PathBuf> {
+pub fn files_with(dir: &Path, exts: &[&str]) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -83,7 +83,7 @@ pub fn dotnet_root(file: &Path) -> Option<PathBuf> {
 
 /// The projects under `root`, a few folders deep, skipping build output
 /// and dependencies.
-fn projects_under(root: &Path) -> Vec<PathBuf> {
+pub fn projects_under(root: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
         out.extend(files_with(dir, &["csproj"]));
         if depth == 0 {

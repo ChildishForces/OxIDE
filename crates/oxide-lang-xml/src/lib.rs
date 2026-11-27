@@ -34,6 +34,9 @@ const EXTENSIONS: &[&str] = &[
     "targets",
     "resx",
     "iml",
+    // .NET's XML solutions and NuGet's package manifests (D-459).
+    "slnx",
+    "nuspec",
 ];
 
 pub struct Xml;
