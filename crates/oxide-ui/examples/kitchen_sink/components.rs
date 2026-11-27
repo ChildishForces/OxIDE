@@ -299,9 +299,9 @@ pub fn stories() -> Vec<Story> {
             group: "Inputs",
             name: "Text field",
             icon: icons::edit,
-            lead: "Text to type: a name, a path, a message. The placeholder says what goes in; the focus border eases in. Text longer than the field scrolls sideways, or, multiline, wraps and grows a line at a time.",
+            lead: "Text to type: a name, a path, a message. The placeholder says what goes in; the focus border eases in. Text longer than the field scrolls sideways, or, multiline, wraps and grows a line at a time. Small for toolbars and dense panes; dark (recessed) for a field that sits on a panel.",
             api: "kit::widgets::TextField",
-            refs: &["D-276", "D-194", "D-407"],
+            refs: &["D-276", "D-194", "D-407", "D-432"],
             knobs: &[
                 Knob::Text("Placeholder", "Working directory"),
                 Knob::Text(
@@ -311,6 +311,8 @@ pub fn stories() -> Vec<Story> {
                 Knob::Choice("Width", &["120", "220", "320"], 1),
                 Knob::Choice("Overflow", &["Scroll", "Wrap and grow"], 0),
                 Knob::Choice("Most lines", &["3", "6"], 0),
+                Knob::Choice("Size", &["Regular", "Small"], 0),
+                Knob::Choice("Look", &["Default", "Dark"], 0),
             ],
             play: Some(play_text_field),
             code: code_text_field,
@@ -319,6 +321,7 @@ pub fn stories() -> Vec<Story> {
                 "Size a field for what it holds: a port is narrow, a path is wide.",
                 "Pair it with a label; a placeholder disappears as soon as you type.",
                 "Make a field for prose or a message multiline, so it grows as people write; keep names, paths and values on one line.",
+                "Use the small size beside other small controls (a toolbar, a pane's header), and the dark look on a panel, outside a form.",
             ],
             donts: &[
                 "Let a multiline field grow without limit: give it a most, after which it scrolls.",
@@ -330,13 +333,15 @@ pub fn stories() -> Vec<Story> {
             group: "Inputs",
             name: "Search field",
             icon: icons::general_search,
-            lead: "A search box: a magnifying glass, the query, a clear button, and option toggles (match case, words, regex). Framed in a panel; bare at the top of a popup. A leading button (search history) can take the glass's place.",
+            lead: "A search box: a magnifying glass, the query, a clear button, and option toggles (match case, words, regex). Framed in a panel; bare at the top of a popup. A leading button (search history) can take the glass's place. Small and dark (recessed) for a filter above a pane's list, as the Git log's branches.",
             api: "kit::widgets::SearchField",
-            refs: &[],
+            refs: &["D-432"],
             knobs: &[
                 Knob::Text("Placeholder", "Search"),
                 Knob::Toggle("Options", true),
                 Knob::Toggle("Bare", false),
+                Knob::Choice("Size", &["Regular", "Small"], 0),
+                Knob::Choice("Look", &["Default", "Dark"], 0),
             ],
             play: Some(play_search),
             code: code_search,
@@ -1245,6 +1250,12 @@ fn play_text_field(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
     if k.pick("Overflow") == 1 {
         f = f.max_lines(k.choice("Most lines").parse().unwrap_or(3));
     }
+    if k.pick("Size") == 1 {
+        f = f.small();
+    }
+    if k.pick("Look") == 1 {
+        f = f.dark();
+    }
     f.set_text(k.text("Value"));
     tree.add_child(at, f.on_change(move |_, t| log(&r, format!("Text: {t}"))));
 }
@@ -1259,13 +1270,26 @@ fn code_text_field(k: &Knobs) -> String {
     } else {
         String::new()
     };
+    let looks = variants(k);
     let mut s = format!(
-        "let mut field = TextField::new({})\n    .width({}.0){grow}\n    .on_change(|cx, text| {{ /* … */ }});",
+        "let mut field = TextField::new({})\n    .width({}.0){grow}{looks}\n    .on_change(|cx, text| {{ /* … */ }});",
         lit(k.text("Placeholder")),
         k.choice("Width")
     );
     if !k.text("Value").is_empty() {
         s += &format!("\nfield.set_text({});", lit(k.text("Value")));
+    }
+    s
+}
+
+/// The size and look knobs' builder calls, for the code.
+fn variants(k: &Knobs) -> String {
+    let mut s = String::new();
+    if k.pick("Size") == 1 {
+        s += "\n    .small()";
+    }
+    if k.pick("Look") == 1 {
+        s += "\n    .dark()";
     }
     s
 }
@@ -1287,6 +1311,13 @@ fn text_fields(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
     filled.set_text("oxide-ui");
     tree.add_child(b, filled);
     tree.add_child(b, TextField::new("Port").width(120.0));
+    let b = section(tree, doc, "Small, dark, and both");
+    tree.add_child(b, TextField::new("Small").width(160.0).small());
+    tree.add_child(b, TextField::new("Dark").width(160.0).dark());
+    tree.add_child(
+        b,
+        TextField::new("Small and dark").width(160.0).small().dark(),
+    );
     let b = section(
         tree,
         doc,
@@ -1328,6 +1359,12 @@ fn play_search(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
     if k.on("Bare") {
         f = f.bare();
     }
+    if k.pick("Size") == 1 {
+        f = f.small();
+    }
+    if k.pick("Look") == 1 {
+        f = f.dark();
+    }
     tree.add_child(holder, f);
 }
 
@@ -1339,6 +1376,7 @@ fn code_search(k: &Knobs) -> String {
     if k.on("Bare") {
         s += "\n    .bare()";
     }
+    s += &variants(k);
     s + "\n    .on_change(|cx, text| { /* filter */ })"
         + if k.on("Options") {
             "\n    .on_toggle(|cx, i, on| { /* option i */ })"
@@ -1363,6 +1401,9 @@ fn search_fields(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
     let b = section(tree, doc, "Bare (a popup's)");
     let holder = tree.add_child(b, Panel::new(sized(420.0, 34.0)));
     tree.add_child(holder, SearchField::new("Type to filter").bare());
+    let b = section(tree, doc, "Small and dark (a filter above a pane's list)");
+    let holder = tree.add_child(b, Panel::new(sized(420.0, 34.0)));
+    tree.add_child(holder, SearchField::new("Branch or tag").small().dark());
 }
 
 // ── Tabs ───────────────────────────────────────────────────────────────

@@ -104,6 +104,8 @@ disabled_border = "#ebecf0"
 [field]
 background = "tabs.selected"
 border = "#c9ccd6"
+dark_background = "ui.dialog"
+dark_border = "ui.border_strong"
 inline_selection = "#a6d2ff"
 
 [checkbox]

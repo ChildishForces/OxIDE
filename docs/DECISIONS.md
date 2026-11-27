@@ -5560,6 +5560,16 @@ Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"
   - one early snapshot didn't include the window; three runs since did, so I couldn't reproduce it.
 - **Revisit:** plugins contributing pages (a `docs/` folder in the manifest); docs for agents other than Claude Code; a "?" link from features to their page (`show_docs(tree, Some("git#branches"))` exists for it); search with stemming if questions miss.
 
+### D-432 · Small and dark text fields
+
+- **What (Chris):** "add a \"small\" variant of the text input, and a \"dark\" variant", with a screenshot of RustRover's Git log "Branch or tag" filter to match.
+- **Decided:** two builders on both `TextField` and `SearchField`, combinable: `.small()` and `.dark()`. Two flags rather than a size enum and a style enum: there is one alternative of each, and a builder reads as the other options do (`bare()`, `multiline()`).
+  - **Small:** `SearchField` 26 px (from 30), the screenshot's height; `TextField` 24 px a line (from 28), the same 4 px less. The font, padding and icons stay; only the height (and so the text's centring) changes.
+  - **Dark:** new tokens `field.dark_background` (`ui.dialog`: `#191a1c` dark, `#f7f8f9` light) and `field.dark_border` (`ui.border_strong`: `#40434a` dark, `#d1d3d9` light), both measured from the screenshot. Focused, the border is the usual 2 px blue (D-276). In Light the field is a recessed light grey: "dark" names the look in the dark theme.
+- **Not changed:** the Git log's "Branch or tag" still uses the regular field; switching it is left to Chris.
+- **Kitchen sink:** Size and Look options on both pages' playgrounds (with the code they make), a "Small, dark, and both" row of text fields and a small dark "Branch or tag" search field.
+- **Verified:** snapshots of both pages; the workspace's tests and clippy.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

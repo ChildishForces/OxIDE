@@ -18,6 +18,8 @@ use crate::theme;
 
 const BLINK: Duration = crate::theme::motion::CARET_BLINK;
 pub const HEIGHT: f32 = 30.0;
+/// A [`small`](SearchField::small) field's height.
+pub const SMALL_HEIGHT: f32 = 26.0;
 /// A button inside the field: its square and its icon.
 const BTN: f32 = 22.0;
 /// The magnifying glass's inset from the field's start, and the room from
@@ -76,6 +78,10 @@ pub struct SearchField {
     bounds: Rect,
     /// No frame or background (a popup's search row, D-317).
     bare: bool,
+    /// Shorter (26 px): for toolbars and dense panes (D-432).
+    small: bool,
+    /// Recessed: the darker fill and border (D-432).
+    dark: bool,
     pass: Option<PassThrough>,
 }
 
@@ -98,8 +104,23 @@ impl SearchField {
             caret_rect: None,
             bounds: Rect::default(),
             bare: false,
+            small: false,
+            dark: false,
             pass: None,
         }
+    }
+
+    /// Shorter: 26 px instead of 30, for toolbars and dense panes (D-432).
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
+    /// Recessed: a darker fill with a quieter border, for a field that sits
+    /// on a panel, as the Git log's "Branch or tag" (D-432).
+    pub fn dark(mut self) -> Self {
+        self.dark = true;
+        self
     }
 
     /// Without a frame or background: the search row of a popup that
@@ -242,7 +263,7 @@ impl Widget for SearchField {
         Style {
             size: taffy::Size {
                 width: Dimension::percent(1.0),
-                height: Dimension::length(HEIGHT),
+                height: Dimension::length(if self.small { SMALL_HEIGHT } else { HEIGHT }),
             },
             flex_shrink: 0.0,
             ..Default::default()
@@ -262,9 +283,13 @@ impl Widget for SearchField {
         self.bounds = b;
         let s = cx.scale;
         let focused = cx.is_focused() && cx.is_window_focused();
+        let (fill, border) = if self.dark {
+            (theme::FIELD_DARK, theme::FIELD_DARK_BORDER)
+        } else {
+            (theme::FIELD, theme::CONTROL_BORDER)
+        };
         if !self.bare {
-            cx.scene
-                .quad(Quad::fill(b, theme::FIELD.get()).rounded(4.0));
+            cx.scene.quad(Quad::fill(b, fill.get()).rounded(4.0));
         }
         if self.bare {
         } else if self.error {
@@ -275,7 +300,7 @@ impl Widget for SearchField {
                     .border(2.0, theme::ERROR.get()),
             );
         } else {
-            self.focus.draw(cx, b, 4.0, theme::CONTROL_BORDER.get());
+            self.focus.draw(cx, b, 4.0, border.get());
         }
         let snap = |v: f32| (v * s).round() / s;
         // The magnifying glass, where there's no leading button: a sign of

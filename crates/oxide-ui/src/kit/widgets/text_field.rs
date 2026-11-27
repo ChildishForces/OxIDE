@@ -19,8 +19,9 @@ use crate::theme;
 
 const BLINK: Duration = crate::theme::motion::CARET_BLINK;
 const PAD: f32 = 8.0;
-/// A one-line field's height.
+/// A one-line field's height, and a [`small`](TextField::small) one's.
 const HEIGHT: f32 = 28.0;
+const SMALL_HEIGHT: f32 = 24.0;
 /// How far the clip reaches into the padding: scrolled text shows to
 /// here, so a cut-off glyph says there's more.
 const CLIP_INSET: f32 = 3.0;
@@ -55,6 +56,10 @@ pub struct TextField {
     extent: f32,
     /// A press's selecting, for the drag after it (D-413).
     mouse: Option<crate::text_input::MouseSelect>,
+    /// Shorter (24 px a line): for toolbars and dense panes (D-432).
+    small: bool,
+    /// Recessed: the darker fill and border (D-432).
+    dark: bool,
 }
 
 impl TextField {
@@ -74,7 +79,28 @@ impl TextField {
             row_h: 0.0,
             extent: 0.0,
             mouse: None,
+            small: false,
+            dark: false,
         }
+    }
+
+    /// Shorter: 24 px a line instead of 28, for toolbars and dense panes
+    /// (D-432).
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
+    /// Recessed: a darker fill with a quieter border, for a field that sits
+    /// on a panel rather than in a form (D-432).
+    pub fn dark(mut self) -> Self {
+        self.dark = true;
+        self
+    }
+
+    /// A one-line field's height.
+    fn height(&self) -> f32 {
+        if self.small { SMALL_HEIGHT } else { HEIGHT }
     }
 
     /// Wrap the text and grow a line at a time, up to 6 lines, then
@@ -148,9 +174,9 @@ impl TextField {
     }
 
     /// The padding above and below the text: a one-line field's text is
-    /// centred in its 28 px, and each line of a taller one adds a row.
+    /// centred in its height, and each line of a taller one adds a row.
     fn pad_y(&self) -> f32 {
-        ((HEIGHT - self.row_h) / 2.0).max(0.0)
+        ((self.height() - self.row_h) / 2.0).max(0.0)
     }
 
     /// Where the text's first row starts (logical px), scrolled.
@@ -239,7 +265,7 @@ impl Widget for TextField {
                 height: if self.multiline.is_some() {
                     Dimension::auto()
                 } else {
-                    Dimension::length(HEIGHT)
+                    Dimension::length(self.height())
                 },
             },
             flex_shrink: 1.0,
@@ -253,7 +279,7 @@ impl Widget for TextField {
         // Its own width if set (a length), else what it's given.
         let w = self.width.into_option().or(width).unwrap_or(220.0);
         let Some(most) = self.multiline else {
-            return (w, HEIGHT);
+            return (w, self.height());
         };
         let s = cx.scale;
         let style = ui_style(theme::UI_FONT_SIZE);
@@ -268,16 +294,20 @@ impl Widget for TextField {
         let (top, bottom) = line.line_box(0);
         let row = (bottom - top) / s;
         let rows = line.row_count().min(most) as f32;
-        (w, (HEIGHT + (rows - 1.0) * row).ceil())
+        (w, (self.height() + (rows - 1.0) * row).ceil())
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
         let s = cx.scale;
         let focused = cx.is_focused() && cx.is_window_focused();
-        cx.scene
-            .quad(Quad::fill(b, theme::FIELD.get()).rounded(4.0));
-        self.focus.draw(cx, b, 4.0, theme::FIELD_BORDER.get());
+        let (fill, border) = if self.dark {
+            (theme::FIELD_DARK, theme::FIELD_DARK_BORDER)
+        } else {
+            (theme::FIELD, theme::FIELD_BORDER)
+        };
+        cx.scene.quad(Quad::fill(b, fill.get()).rounded(4.0));
+        self.focus.draw(cx, b, 4.0, border.get());
         let style = ui_style(theme::UI_FONT_SIZE);
         let (display, preedit, caret) = self.input.display();
         let wrap = self.multiline.is_some();

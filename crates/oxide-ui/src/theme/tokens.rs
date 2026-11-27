@@ -173,6 +173,10 @@ tokens! {
     /// Text fields.
     FIELD = "field.background";
     FIELD_BORDER = "field.border";
+    /// A dark (recessed) text field's fill and border at rest: one that
+    /// sits on a panel, as the Git log's "Branch or tag".
+    FIELD_DARK = "field.dark_background";
+    FIELD_DARK_BORDER = "field.dark_border";
     /// A text field's selection being renamed inline.
     INLINE_EDIT_SELECTION = "field.inline_selection";
     /// Checkboxes.
