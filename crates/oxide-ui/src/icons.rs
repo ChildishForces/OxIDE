@@ -148,6 +148,10 @@ icon!(general_search, "generalSearch.svg");
 icon!(general_scroll_down, "generalScrollDown.svg");
 icon!(general_delete, "generalDelete.svg");
 icon!(general_settings, "generalSettings.svg");
+// The Problems window's toolbar (D-445): IntelliJ's `general/show` (View
+// Options) and `codeInsight/intentionBulb` (Show Quick Fixes).
+icon!(general_show, "generalShow.svg");
+icon!(intention_bulb, "intentionBulb.svg");
 icon!(test_passed, "testPassed.svg");
 icon!(test_failed, "testFailed.svg");
 icon!(test_error, "testError.svg");

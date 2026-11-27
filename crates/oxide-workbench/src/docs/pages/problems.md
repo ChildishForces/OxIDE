@@ -3,42 +3,50 @@ id: problems
 title: Problems
 group: Tool windows
 order: 43
-summary: The Problems tool window: errors and warnings from language servers for the current file or the whole project, filtering and grouping them, and going to a problem.
+summary: The Problems tool window: errors and warnings from language servers for the current file, errors for the whole project, filtering, grouping, previewing and fixing them, and going to a problem.
 ---
 The Problems tool window lists the errors and warnings in your code, as IntelliJ's does. It's at the bottom of the window; toggle it with {{action:toolwindow.problems}}.
 
 ## Where problems come from
 
-Problems are the diagnostics your project's language servers report: compiler errors, type errors, warnings and lints. They appear as you type, for the text on screen. Some language servers also run a fuller check (often when you save) that reports on files you don't have open; those show in the Project scope.
+Problems are the diagnostics your project's language servers report: compiler errors, type errors, warnings and lints. They appear as you type, for the text on screen. Some language servers also run a fuller check (often when you save) that reports on files you don't have open; their errors show in the Project Errors tab.
 
 The same problems are underlined with a wavy line in the editor and marked on the editor's scrollbar. Hover over an underline to read the message.
 
 The Problems window lists errors and warnings only, not hints or informational messages.
 
-## File and Project
+## File and Project Errors
 
-A **File | Project** switch at the top chooses what's listed:
+Two tabs in the window's header choose what's listed:
 
-- **File** lists the active editor's problems. It follows you as you switch tabs.
-- **Project** lists every file the language servers have reported problems in, open or not. For open files, the problems shown are their current ones, as you've edited them.
+- **File** lists the active editor's errors and warnings. It follows you as you switch tabs.
+- **Project Errors** lists the errors in every file the language servers have reported on, open or not. For open files, the errors shown are their current ones, as you've edited them. Warnings aren't listed here.
 
 ## Reading the list
 
 Problems are grouped by file. Each file shows its icon, its path and a count such as "2 errors, 1 warning"; under it, each problem has an error or warning icon, the first line of its message, and its `:line:column` at the right. Errors come first, then warnings, each in line order; files are sorted by path.
 
-When nothing is listed, a note says why: "No file open", "No problems in notes.md", "No problems found" or "Nothing matches".
+When nothing is listed, a note in the middle of the window says why: "No file open", "No problems in notes.md", "No errors found in the project" or "Nothing matches".
 
 ## Going to a problem
 
 Press Enter or double-click a problem to open its file with the caret at the problem. Doing the same on a file's row opens the file at its start.
 
+## The toolbar
+
+The buttons down the window's left side:
+
+| Button | What it does |
+|---|---|
+| **View Options** (the eye) | A menu: **Show Errors** and **Show Warnings** choose which severities the File tab lists (one always stays on), and **Group by Severity** puts an **Errors** group and a **Warnings** group above the files. Project Errors lists errors only, so its severities can't be changed |
+| **Show Quick Fixes** (the light bulb) | With a problem selected, goes to it in the editor and lists the fixes the language server offers there, as {{action:editor.showIntentionActions}} does |
+| **Preview Source** | Opens a pane at the right showing the selected problem's file, read-only, at the problem. Click again to close it |
+
 ## Filtering problems
 
-- **Filter problems:** type in the field beside the switch to keep only the problems whose message or file path contains the text (any case). Matches are highlighted. A file whose path matches keeps all its problems.
-- **Severity:** the menu in the toolbar chooses **Errors and warnings**, **Errors only** or **Warnings only**.
-- **Group by severity:** turn this on to put an **Errors** group and a **Warnings** group above the files.
+Type in the **Filter problems** field above the list to keep only the problems whose message or file path contains the text (any case). Matches are highlighted. A file whose path matches keeps all its problems.
 
 ## Tips
 
 - If problems stop updating, the language server may have stopped or be busy. Click the `{}` button in the status bar (or choose **Window ▸ Show Language Services**) to see each server's state, and use **Restart** there, or {{action:ide.restartLanguageServers}}, if one is stuck.
-- To fix a problem, put the caret on it and press {{action:editor.showIntentionActions}} to see the fixes the language server offers. See [Code actions](doc:code-actions).
+- To fix a problem, select it and click the light bulb, or put the caret on it in the editor and press {{action:editor.showIntentionActions}}, to see the fixes the language server offers. See [Code actions](doc:code-actions).

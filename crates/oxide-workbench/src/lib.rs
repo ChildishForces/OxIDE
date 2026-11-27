@@ -2764,6 +2764,40 @@ impl Workbench {
         }
     }
 
+    /// A read-only editor of `path` for a tool window's preview (the Find
+    /// window's, D-232; Problems', D-445): an open editor's text, else the
+    /// file's; parsed on the syntax thread, coloured when that's done
+    /// (`apply_preview_parse`).
+    fn preview_editor(&mut self, tree: &mut WidgetTree, path: &Path) -> EditorView {
+        let text = self
+            .all_docs()
+            .into_iter()
+            .find(|(_, p)| p == path)
+            .and_then(|(e, _)| tree.get_mut_quiet::<EditorView>(e).map(|v| v.buffer.text()))
+            .or_else(|| oxide_text::read_text(path).ok().map(|(t, _)| t))
+            .unwrap_or_default();
+        let mut e = EditorView::new(
+            &text,
+            Some(path.to_path_buf()),
+            (self.highlighter_for)(path),
+        )
+        .read_only();
+        e.set_minimap(false);
+        let ext = crate::language::file_ext(path);
+        let ext = ext.as_deref().unwrap_or("");
+        let rope = e.buffer.rope().clone();
+        if rope.len_lines() < 100_000
+            && let Some(waker) = self.waker.clone()
+        {
+            let path = path.to_path_buf();
+            self.preview_parse = self
+                .syntax
+                .parse_elsewhere(ext, rope, move || waker.wake())
+                .map(|rx| (path, rx));
+        }
+        e
+    }
+
     /// Find in Files' preview was parsed: its styles, and its rows
     /// repainted (on a wake, or the next frame).
     fn apply_preview_parse(&mut self, tree: &mut WidgetTree) {
@@ -2789,6 +2823,7 @@ impl Workbench {
                 self.usages
                     .preview()
                     .filter(|(_, p)| p == path)
+                    .or_else(|| self.problems.preview().filter(|(_, p)| p == path))
                     .map(|(id, _)| id),
             ),
         };
@@ -5184,28 +5219,7 @@ impl Workbench {
                 .set_rerun(tree, usages::Rerun::Occurrences(search));
         }
         if let Some(u) = self.usages.sync_preview(tree) {
-            let text = self
-                .all_docs()
-                .into_iter()
-                .find(|(_, p)| *p == u.path)
-                .and_then(|(e, _)| tree.get_mut_quiet::<EditorView>(e).map(|v| v.buffer.text()))
-                .or_else(|| oxide_text::read_text(&u.path).ok().map(|(t, _)| t))
-                .unwrap_or_default();
-            let mut e =
-                EditorView::new(&text, Some(u.path.clone()), (self.highlighter_for)(&u.path))
-                    .read_only();
-            e.set_minimap(false);
-            let ext = crate::language::file_ext(&u.path);
-            let ext = ext.as_deref().unwrap_or("");
-            let rope = e.buffer.rope().clone();
-            if rope.len_lines() < 100_000
-                && let Some(waker) = self.waker.clone()
-            {
-                self.preview_parse = self
-                    .syntax
-                    .parse_elsewhere(ext, rope, move || waker.wake())
-                    .map(|rx| (u.path.clone(), rx));
-            }
+            let e = self.preview_editor(tree, &u.path);
             self.usages.set_preview_editor(tree, e, &u);
         }
         self.apply_preview_parse(tree);
@@ -5539,6 +5553,20 @@ impl Workbench {
             &self.root_dir,
             project,
         );
+        // Its preview (D-445), as the Find window's.
+        if let Some(place) = self.problems.sync_preview(tree) {
+            let e = self.preview_editor(tree, &place.0);
+            self.problems.set_preview_editor(tree, e, &place);
+        }
+        // Show Quick Fixes: go to the problem, then ⌥Enter's list there.
+        if let Some((path, line, col)) = self.problems.take_quick_fix() {
+            self.jump(tree, &path, Some((line, col)));
+            if let Some(d) = self.editors.active()
+                && d.path == path
+            {
+                self.pending_actions = Some(d.editor);
+            }
+        }
     }
 
     /// ⌥Enter: list the actions that came back, and apply the chosen one

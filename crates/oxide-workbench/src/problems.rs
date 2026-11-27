@@ -1,19 +1,29 @@
-//! The Problems tool window (⌘6, D-104, D-309), as IntelliJ's: a switch
-//! between **File** (the active file's problems) and **Project** (every
-//! file a check reported on, and open files' own), and a filter field over
-//! a tree of files, each with its errors and warnings under it (an icon by
-//! severity, the message, where). Errors come first, then by line; files
-//! by path. Typing in the filter keeps the problems whose message or file
-//! contains it, matches highlighted. Enter or a double-click goes there.
+//! The Problems tool window (⌘6, D-104, D-309, D-445), as RustRover's: tabs
+//! in the header, **File** (the active file's problems) and **Project
+//! Errors** (the errors of every file a check reported on, and open files'
+//! own); a toolbar down the left (View Options: which severities and
+//! grouping by them; Show Quick Fixes for the selected problem; Preview
+//! Source); a small filter field over a tree of files, each with its
+//! problems under it (an icon by severity, the message, where); and the
+//! selected one's file in a preview at the right, when it's on. Errors
+//! come first, then by line; files by path. Typing in the filter keeps the
+//! problems whose message or file contains it, matches highlighted. Enter
+//! or a double-click goes there.
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use oxide_editor::EditorView;
 use oxide_lsp::{Diagnostic, Severity};
 use oxide_render::{Icon, SpanStyle};
-use oxide_ui::kit::taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
-use oxide_ui::kit::widgets::{Label, Panel, PopUpButton, SearchField, SegmentedControl, Toggle};
+use oxide_ui::kit::taffy::{
+    Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Style,
+};
+use oxide_ui::kit::widgets::{
+    Axis, ContextMenu, IconBar, Label, MenuEntry, MenuRow, Panel, SearchField, Side, SplitOptions,
+    TabBar, TabItem,
+};
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
 use oxide_ui::tree::{FileTree, Node, NodeSpans, TreeView};
@@ -32,9 +42,22 @@ pub enum Scope {
     /// The active file's.
     #[default]
     File,
-    /// Every file's.
+    /// Every file's errors (RustRover's Project Errors).
     Project,
 }
+
+/// The toolbar's buttons (D-445).
+const VIEW_OPTIONS: usize = 0;
+const QUICK_FIX: usize = 1;
+const PREVIEW: usize = 2;
+
+/// View Options' rows.
+const SHOW_ERRORS: usize = 0;
+const SHOW_WARNINGS: usize = 1;
+const GROUP: usize = 2;
+
+/// A place in a file: its path, line and column.
+pub type Place = (PathBuf, u32, u32);
 
 /// A problem as listed.
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +80,18 @@ struct View {
     dirty: Cell<bool>,
     /// Each node's place to go: a file's start, a problem's position.
     targets: RefCell<Vec<Option<(PathBuf, u32, u32)>>>,
+    /// Which nodes are problems (not files or groups).
+    problem_nodes: RefCell<Vec<bool>>,
+    /// The header's tabs (File, Project Errors).
+    tabs: Cell<Option<WidgetId>>,
+    /// The toolbar, and the button clicked since the last sync.
+    toolbar: Cell<Option<WidgetId>>,
+    clicked: Cell<Option<usize>>,
+    /// The split between the tree and the preview, the preview's box and
+    /// its hint.
+    split: Cell<Option<WidgetId>>,
+    preview_box: Cell<Option<WidgetId>>,
+    placeholder: Cell<Option<WidgetId>>,
     /// Files' icons, by name (the workbench's, as the Project tree's).
     icon_for: RefCell<Option<IconFor>>,
 }
@@ -65,13 +100,33 @@ pub struct Problems {
     view: Rc<View>,
     /// What's shown: (scope, file, diagnostics generation, query).
     shown: Option<(Scope, Option<PathBuf>, u64, String)>,
+    /// View Options' menu while it's open, and the row chosen.
+    menu: Option<(WidgetId, Rc<Cell<Option<usize>>>)>,
+    /// Show Quick Fixes was clicked on a problem: go there and list them.
+    quick_fix: Option<Place>,
+    /// The preview is on (off at first, as RustRover's).
+    preview_on: bool,
+    /// The preview's editor and its file, and the place it shows.
+    preview: Option<(WidgetId, PathBuf)>,
+    previewed: Option<Place>,
+    /// Show Quick Fixes was last shown enabled.
+    fix_enabled: bool,
 }
 
 impl Default for Problems {
     fn default() -> Self {
         let view = Rc::new(View::default());
         view.dirty.set(true);
-        Self { view, shown: None }
+        Self {
+            view,
+            shown: None,
+            menu: None,
+            quick_fix: None,
+            preview_on: false,
+            preview: None,
+            previewed: None,
+            fix_enabled: true,
+        }
     }
 }
 
@@ -92,6 +147,7 @@ impl Problems {
     /// (by name).
     pub fn tool_window(&self, icon_for: Rc<dyn Fn(&str) -> Icon>) -> ToolWindow {
         let view = self.view.clone();
+        let tab_view = self.view.clone();
         ToolWindow {
             controls: crate::Controls::default(),
             id: "problems".into(),
@@ -102,7 +158,20 @@ impl Problems {
             keys: Some("cmd+6".into()),
             open: false,
             title_widget: None,
-            title_accessory: None,
+            // File and Project Errors as the header's tabs (D-445).
+            title_accessory: Some(Box::new(move |tree: &mut WidgetTree, _| {
+                let v = tab_view.clone();
+                let mut bar = TabBar::new().inline().small().on_select(move |_, i| {
+                    let scope = if i == 0 { Scope::File } else { Scope::Project };
+                    if v.scope.replace(scope) != scope {
+                        v.dirty.set(true);
+                    }
+                });
+                bar.set_tabs(scope_tabs(), Some(0));
+                let bar = tree.add(bar);
+                tab_view.tabs.set(Some(bar));
+                bar
+            })),
             content: Box::new(move |tree: &mut WidgetTree, wb| {
                 *view.icon_for.borrow_mut() = Some(icon_for.clone());
                 content(tree, view.clone(), wb.clone())
@@ -123,6 +192,7 @@ impl Problems {
         root: &Path,
         project: impl FnOnce() -> Vec<(PathBuf, Vec<Diagnostic>)>,
     ) {
+        self.sync_toolbar(tree);
         let scope = self.view.scope.get();
         let query = self.view.query.borrow().clone();
         let key = (
@@ -140,10 +210,15 @@ impl Problems {
             Scope::File => file
                 .map(|f| vec![(f.to_path_buf(), problems(diagnostics))])
                 .unwrap_or_default(),
+            // Errors only, as RustRover's Project Errors.
             Scope::Project => {
                 let mut all: Vec<(PathBuf, Vec<Problem>)> = project()
                     .into_iter()
-                    .map(|(p, d)| (p, problems(&d)))
+                    .map(|(p, d)| {
+                        let mut list = problems(&d);
+                        list.retain(|x| x.error);
+                        (p, list)
+                    })
                     .filter(|(_, p)| !p.is_empty())
                     .collect();
                 all.sort_by(|a, b| a.0.cmp(&b.0));
@@ -155,7 +230,11 @@ impl Problems {
             Some(f) => f(name),
             None => oxide_ui::icons::for_file(name).clone(),
         };
-        let r = rows(&files, &query, root, &icon, self.view.options.get());
+        let mut opts = self.view.options.get();
+        if scope == Scope::Project {
+            opts.show = Show::Errors;
+        }
+        let r = rows(&files, &query, root, &icon, opts);
         let shown = r.nodes.len() > 1;
         let note = match (scope, file, shown, query.is_empty()) {
             (_, _, true, _) => None,
@@ -166,7 +245,7 @@ impl Problems {
                 f.file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
             )),
-            (Scope::Project, ..) => Some("No problems found".to_string()),
+            (Scope::Project, ..) => Some("No errors found in the project".to_string()),
         };
         let (Some(list), Some(label)) = (self.view.tree.get(), self.view.note.get()) else {
             return;
@@ -177,6 +256,7 @@ impl Problems {
         tree.set_hidden(label, note.is_none());
         tree.set_hidden(list, !shown);
         *self.view.targets.borrow_mut() = r.targets;
+        *self.view.problem_nodes.borrow_mut() = r.nodes.iter().map(|n| !n.is_dir).collect();
         if let Some(v) = tree.get_mut::<TreeView>(list) {
             v.set_tree(FileTree {
                 root: PathBuf::new(),
@@ -192,124 +272,350 @@ impl Problems {
     }
 }
 
-/// The window's widgets: the scope and the filter over the note and the
-/// tree.
+impl Problems {
+    /// The toolbar's clicks, View Options' choice, and Show Quick Fixes
+    /// enabled only on a problem.
+    fn sync_toolbar(&mut self, tree: &mut WidgetTree) {
+        match self.view.clicked.take() {
+            Some(VIEW_OPTIONS) => self.show_options(tree),
+            Some(QUICK_FIX) => self.quick_fix = self.selected_problem(tree),
+            Some(PREVIEW) => self.toggle_preview(tree),
+            _ => {}
+        }
+        // The tab clicked shows selected (the bar only reports it).
+        let tab = match self.view.scope.get() {
+            Scope::File => 0,
+            Scope::Project => 1,
+        };
+        if let Some(bar) = self.view.tabs.get()
+            && let Some(b) = tree.get_mut_quiet::<TabBar>(bar)
+            && b.selected() != Some(tab)
+        {
+            for r in b.set_selected(Some(tab)) {
+                tree.invalidate(r);
+            }
+        }
+        if let Some((menu, chosen)) = self.menu.take() {
+            match chosen.get() {
+                Some(row) => {
+                    tree.close_overlay(menu);
+                    let opts = choose_option(self.view.options.get(), row);
+                    if opts != self.view.options.get() {
+                        self.view.options.set(opts);
+                        self.view.dirty.set(true);
+                    }
+                }
+                None if tree.is_overlay(menu) => self.menu = Some((menu, chosen)),
+                None => {}
+            }
+        }
+        let enabled = self.selected_problem(tree).is_some();
+        if enabled != self.fix_enabled {
+            self.fix_enabled = enabled;
+            if let Some(bar) = self.view.toolbar.get()
+                && let Some(b) = tree.get_mut_quiet::<IconBar>(bar)
+                && let Some(r) = b.set_enabled(QUICK_FIX, enabled)
+            {
+                tree.invalidate(r);
+            }
+        }
+    }
+
+    /// View Options' menu (RustRover's eye): Show Errors, Show Warnings
+    /// (not in Project Errors), Group by Severity; a check on those on.
+    fn show_options(&mut self, tree: &mut WidgetTree) {
+        if let Some((m, _)) = self.menu.take()
+            && tree.is_overlay(m)
+        {
+            tree.close_overlay(m);
+            return;
+        }
+        let Some(bar) = self.view.toolbar.get() else {
+            return;
+        };
+        let Some(r) = tree
+            .get_mut_quiet::<IconBar>(bar)
+            .map(|b| b.button_rect(VIEW_OPTIONS))
+        else {
+            return;
+        };
+        let entries = option_rows(self.view.options.get(), self.view.scope.get());
+        let chosen: Rc<Cell<Option<usize>>> = Rc::default();
+        let menu = ContextMenu::show(tree, entries, (r.x + r.w, r.y), chosen.clone());
+        self.menu = Some((menu, chosen));
+    }
+
+    /// The selected node's place, if it's a problem.
+    fn selected_problem(&self, tree: &mut WidgetTree) -> Option<Place> {
+        let node = self.selected_node(tree)?;
+        if !self.view.problem_nodes.borrow().get(node).copied()? {
+            return None;
+        }
+        self.view.targets.borrow().get(node).cloned().flatten()
+    }
+
+    /// The selected node, while the tree shows.
+    fn selected_node(&self, tree: &mut WidgetTree) -> Option<usize> {
+        let list = self.view.tree.get()?;
+        if tree.is_hidden(list) {
+            return None;
+        }
+        Some(tree.get_mut_quiet::<TreeView>(list)?.selected_node() as usize)
+    }
+
+    /// Preview Source on or off: the pane slides open or shut.
+    fn toggle_preview(&mut self, tree: &mut WidgetTree) {
+        self.preview_on = !self.preview_on;
+        if let Some(bar) = self.view.toolbar.get()
+            && let Some(b) = tree.get_mut_quiet::<IconBar>(bar)
+            && let Some(r) = b.set_on(PREVIEW, self.preview_on)
+        {
+            tree.invalidate(r);
+        }
+        if let Some(split) = self.view.split.get() {
+            oxide_ui::kit::widgets::set_pane_visible(tree, split, self.preview_on, true);
+        }
+    }
+
+    /// Show Quick Fixes was clicked on a problem: where it is (the
+    /// workbench goes there and lists them, as ⌥Enter).
+    pub fn take_quick_fix(&mut self) -> Option<Place> {
+        self.quick_fix.take()
+    }
+
+    /// The preview follows the selection (a file's start, a problem's
+    /// place): returns a place whose file needs an editor made (by the
+    /// workbench, then [`set_preview_editor`](Self::set_preview_editor)).
+    /// Within the file shown, it just moves there.
+    pub fn sync_preview(&mut self, tree: &mut WidgetTree) -> Option<Place> {
+        let wanted = if self.preview_on {
+            self.selected_node(tree)
+                .and_then(|n| self.view.targets.borrow().get(n).cloned().flatten())
+        } else {
+            None
+        };
+        if self.previewed == wanted {
+            return None;
+        }
+        self.previewed = wanted.clone();
+        let Some(place) = wanted else {
+            if let Some((e, _)) = self.preview.take() {
+                tree.remove(e);
+            }
+            if let Some(h) = self.view.placeholder.get() {
+                tree.set_hidden(h, false);
+            }
+            return None;
+        };
+        match &self.preview {
+            Some((e, p)) if *p == place.0 => {
+                point_at(tree, *e, &place);
+                None
+            }
+            _ => {
+                if let Some((e, _)) = self.preview.take() {
+                    tree.remove(e);
+                }
+                Some(place)
+            }
+        }
+    }
+
+    /// The preview's editor for `place`'s file (read-only), there.
+    pub fn set_preview_editor(&mut self, tree: &mut WidgetTree, editor: EditorView, place: &Place) {
+        let Some(b) = self.view.preview_box.get() else {
+            return;
+        };
+        if let Some(h) = self.view.placeholder.get() {
+            tree.set_hidden(h, true);
+        }
+        let e = tree.add_child(b, editor);
+        self.preview = Some((e, place.0.clone()));
+        point_at(tree, e, place);
+        let f = tree.frame(b);
+        tree.invalidate(f);
+    }
+
+    /// The preview's editor and file, if it shows one.
+    pub fn preview(&self) -> Option<(WidgetId, PathBuf)> {
+        self.preview.clone()
+    }
+}
+
+/// The preview's caret at `place`, centred.
+fn point_at(tree: &mut WidgetTree, e: WidgetId, place: &Place) {
+    if let Some(v) = tree.get_mut::<EditorView>(e) {
+        v.go_to(place.1, place.2);
+    }
+}
+
+/// The header's tabs: File and Project Errors, neither closable.
+fn scope_tabs() -> Vec<TabItem> {
+    ["File", "Project Errors"]
+        .into_iter()
+        .map(|t| TabItem {
+            title: t.into(),
+            fixed: true,
+            ..Default::default()
+        })
+        .collect()
+}
+
+/// The severities `show` lets through: (errors, warnings).
+fn shown(show: Show) -> (bool, bool) {
+    match show {
+        Show::All => (true, true),
+        Show::Errors => (true, false),
+        Show::Warnings => (false, true),
+    }
+}
+
+/// View Options' rows for `opts` in `scope`.
+fn option_rows(opts: Options, scope: Scope) -> Vec<MenuEntry> {
+    let check = |on: bool, row: MenuRow| {
+        if on {
+            row.icon(oxide_ui::icons::actions_checked())
+        } else {
+            row
+        }
+    };
+    let (errors, warnings) = shown(opts.show);
+    // Project Errors lists errors only: its severities are fixed.
+    let project = scope == Scope::Project;
+    vec![
+        check(errors || project, MenuRow::new("Show Errors", SHOW_ERRORS))
+            .enabled(!project)
+            .into(),
+        check(
+            warnings && !project,
+            MenuRow::new("Show Warnings", SHOW_WARNINGS),
+        )
+        .enabled(!project)
+        .into(),
+        MenuEntry::Separator,
+        check(opts.group, MenuRow::new("Group by Severity", GROUP)).into(),
+    ]
+}
+
+/// `opts` after View Options' row `row`: a severity turned on or off (the
+/// last one shown stays on), or grouping toggled.
+fn choose_option(opts: Options, row: usize) -> Options {
+    let (mut errors, mut warnings) = shown(opts.show);
+    let mut group = opts.group;
+    match row {
+        SHOW_ERRORS => errors = !errors || !warnings,
+        SHOW_WARNINGS => warnings = !warnings || !errors,
+        GROUP => group = !group,
+        _ => {}
+    }
+    let show = match (errors, warnings) {
+        (true, false) => Show::Errors,
+        (false, true) => Show::Warnings,
+        _ => Show::All,
+    };
+    Options { show, group }
+}
+
+/// The window's widgets: the toolbar down the left, then the filter field
+/// over the note and the tree, and the preview at the right.
 fn content(tree: &mut WidgetTree, view: Rc<View>, wb: crate::WorkbenchHandle) -> WidgetId {
-    let host = tree.add(Panel::new(Style {
-        flex_direction: FlexDirection::Column,
+    let fill = |direction: FlexDirection| Style {
+        flex_direction: direction,
         flex_grow: 1.0,
+        flex_basis: Dimension::length(0.0),
         min_size: oxide_ui::kit::taffy::Size {
-            width: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
-            height: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+            width: LengthPercentageAuto::length(0.0),
+            height: LengthPercentageAuto::length(0.0),
         },
+        ..Default::default()
+    };
+    let host = tree.add(Panel::new(Style {
         size: oxide_ui::kit::taffy::Size {
             width: Dimension::percent(1.0),
             height: Dimension::percent(1.0),
         },
-        ..Default::default()
+        ..fill(FlexDirection::Column)
     }));
-    let pad = |v: f32| LengthPercentage::length(v);
-    let row = tree.add_child(
-        host,
-        Panel::new(Style {
-            flex_direction: FlexDirection::Row,
-            flex_shrink: 0.0,
-            align_items: AlignItems::CENTER,
-            gap: oxide_ui::kit::taffy::Size {
-                width: pad(8.0),
-                height: pad(0.0),
-            },
-            padding: oxide_ui::kit::taffy::Rect {
-                left: pad(8.0),
-                right: pad(8.0),
-                top: pad(2.0),
-                bottom: pad(6.0),
-            },
-            ..Default::default()
-        }),
-    );
-    let scope = tree.add_child(
+    // A hairline under the header, as the other bottom windows'.
+    crate::build::hairline(tree, host, false);
+    let row = tree.add_child(host, Panel::new(fill(FlexDirection::Row)));
+    // The toolbar (D-445): View Options, Show Quick Fixes, Preview Source.
+    let side = tree.add_child(
         row,
         Panel::new(Style {
+            flex_direction: FlexDirection::Column,
             flex_shrink: 0.0,
-            size: oxide_ui::kit::taffy::Size {
-                width: Dimension::length(150.0),
-                height: Dimension::auto(),
+            padding: oxide_ui::kit::taffy::Rect {
+                left: LengthPercentage::length(2.0),
+                right: LengthPercentage::length(2.0),
+                top: LengthPercentage::length(2.0),
+                bottom: LengthPercentage::length(0.0),
             },
             ..Default::default()
         }),
     );
     let v = view.clone();
-    tree.add_child(
-        scope,
-        SegmentedControl::new(vec!["File".into(), "Project".into()], 0).on_change(move |_, i| {
-            v.scope
-                .set(if i == 0 { Scope::File } else { Scope::Project });
-            v.dirty.set(true);
-        }),
+    let bar = tree.add_child(
+        side,
+        IconBar::new(vec![
+            (
+                oxide_ui::icons::general_show().clone(),
+                "View Options".into(),
+            ),
+            (
+                oxide_ui::icons::intention_bulb().clone(),
+                "Show Quick Fixes  ⌥⏎".into(),
+            ),
+            (oxide_ui::icons::preview().clone(), "Preview Source".into()),
+        ])
+        .vertical()
+        .small_hover()
+        .menu_mark(VIEW_OPTIONS)
+        .on_click(move |_, i| v.clicked.set(Some(i))),
     );
+    view.toolbar.set(Some(bar));
+    crate::build::hairline(tree, row, true);
+    // The list: the filter field, then the tree or a note.
+    let list_box = tree.add(Panel::new(fill(FlexDirection::Column)));
     let field = tree.add_child(
-        row,
+        list_box,
         Panel::new(Style {
-            flex_grow: 1.0,
+            flex_shrink: 0.0,
+            padding: oxide_ui::kit::taffy::Rect {
+                left: LengthPercentage::length(6.0),
+                right: LengthPercentage::length(6.0),
+                top: LengthPercentage::length(4.0),
+                bottom: LengthPercentage::length(4.0),
+            },
             ..Default::default()
         }),
     );
     let v = view.clone();
     tree.add_child(
         field,
-        SearchField::new("Filter problems").on_change(move |_, text| {
-            *v.query.borrow_mut() = text.trim().to_string();
-            v.dirty.set(true);
-        }),
+        SearchField::new("Filter problems")
+            .small()
+            .dark()
+            .on_change(move |_, text| {
+                *v.query.borrow_mut() = text.trim().to_string();
+                v.dirty.set(true);
+            }),
     );
-    // Which severities, and grouping by them (D-310).
-    let v = view.clone();
-    tree.add_child(
-        row,
-        PopUpButton::new(
-            vec![
-                "Errors and warnings".into(),
-                "Errors only".into(),
-                "Warnings only".into(),
-            ],
-            0,
-        )
-        .flat()
-        .chevron()
-        .on_change(move |_, i| {
-            let mut o = v.options.get();
-            o.show = match i {
-                1 => Show::Errors,
-                2 => Show::Warnings,
-                _ => Show::All,
-            };
-            v.options.set(o);
-            v.dirty.set(true);
-        }),
-    );
-    let v = view.clone();
-    tree.add_child(
-        row,
-        Toggle::new("Group by severity", false).on_change(move |_, on| {
-            let mut o = v.options.get();
-            o.group = on;
-            v.options.set(o);
-            v.dirty.set(true);
-        }),
-    );
+    // Centred in the window, as RustRover's "No problems in todos.rs".
+    let centred = Style {
+        margin: oxide_ui::kit::taffy::Rect {
+            left: LengthPercentageAuto::auto(),
+            right: LengthPercentageAuto::auto(),
+            top: LengthPercentageAuto::auto(),
+            bottom: LengthPercentageAuto::auto(),
+        },
+        ..Default::default()
+    };
     let note = tree.add_child(
-        host,
-        Label::new("").color(theme::TEXT_MUTED).with_style(Style {
-            flex_shrink: 0.0,
-            margin: oxide_ui::kit::taffy::Rect {
-                left: oxide_ui::kit::taffy::LengthPercentageAuto::length(12.0),
-                right: oxide_ui::kit::taffy::LengthPercentageAuto::length(8.0),
-                top: oxide_ui::kit::taffy::LengthPercentageAuto::length(2.0),
-                bottom: oxide_ui::kit::taffy::LengthPercentageAuto::length(4.0),
-            },
-            ..Default::default()
-        }),
+        list_box,
+        Label::new("")
+            .color(theme::TEXT_MUTED)
+            .with_style(centred.clone()),
     );
     let v = view.clone();
     let mut list = TreeView::new(FileTree {
@@ -323,8 +629,37 @@ fn content(tree: &mut WidgetTree, view: Rc<View>, wb: crate::WorkbenchHandle) ->
     });
     list.set_hide_root(true);
     list.set_indent_guides(true);
-    let list = tree.add_child(host, list);
+    let list = tree.add_child(list_box, list);
     tree.set_hidden(list, true);
+    // The preview: the selected problem's file, or a hint.
+    let preview_box = tree.add(
+        Panel::new(fill(FlexDirection::Column))
+            .background(theme::BG)
+            .clipping(),
+    );
+    let hint = tree.add_child(
+        preview_box,
+        Label::new("Select a problem to preview")
+            .color(theme::TEXT_MUTED)
+            .with_style(centred),
+    );
+    let split = oxide_ui::kit::widgets::split(
+        tree,
+        row,
+        list_box,
+        preview_box,
+        SplitOptions {
+            min: 160.0,
+            line: theme::SHELL.into(),
+            grab: 10.0,
+            ..SplitOptions::new(Axis::Horizontal, Side::Trailing, 560.0)
+        },
+    );
+    // Off at first, as RustRover's.
+    oxide_ui::kit::widgets::set_pane_visible(tree, split, false, false);
+    view.split.set(Some(split));
+    view.preview_box.set(Some(preview_box));
+    view.placeholder.set(Some(hint));
     view.tree.set(Some(list));
     view.note.set(Some(note));
     view.dirty.set(true);
@@ -712,6 +1047,41 @@ mod tests {
         );
     }
 
+    /// View Options (D-445): a check on what's on; a severity off leaves
+    /// the other, the last one shown stays on; Project Errors' severities
+    /// are fixed.
+    #[test]
+    fn view_options_choose_severities_and_grouping() {
+        let all = Options::default();
+        let errors = choose_option(all, SHOW_WARNINGS);
+        assert_eq!(errors.show, Show::Errors);
+        // The last one shown stays on.
+        assert_eq!(choose_option(errors, SHOW_ERRORS).show, Show::Errors);
+        assert_eq!(choose_option(errors, SHOW_WARNINGS).show, Show::All);
+        assert_eq!(choose_option(all, SHOW_ERRORS).show, Show::Warnings);
+        assert!(choose_option(all, GROUP).group);
+        let rows = |o, scope| -> Vec<(String, bool, bool)> {
+            option_rows(o, scope)
+                .into_iter()
+                .filter_map(|e| match e {
+                    MenuEntry::Item(r) => Some((r.title, r.icon.is_some(), r.enabled)),
+                    MenuEntry::Separator => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            rows(errors, Scope::File),
+            [
+                ("Show Errors".into(), true, true),
+                ("Show Warnings".into(), false, true),
+                ("Group by Severity".into(), false, true),
+            ]
+        );
+        let r = rows(all, Scope::Project);
+        assert_eq!(r[0], ("Show Errors".into(), true, false));
+        assert_eq!(r[1], ("Show Warnings".into(), false, false));
+    }
+
     /// The scope switches what's listed: the active file, or every file
     /// reported (the project's list asked for only then); the note says
     /// why nothing shows.
@@ -756,7 +1126,8 @@ mod tests {
             Path::new("/r"),
             project,
         );
-        assert_eq!(count(&mut tree), 4, "both files, open");
+        // Project Errors: errors only, so b.rs's warning isn't there.
+        assert_eq!(count(&mut tree), 2, "a.rs's error, not b.rs's warning");
         // No file and the file scope: says so.
         p.view.scope.set(Scope::File);
         p.sync(&mut tree, None, &[], 2, Path::new("/r"), project);
