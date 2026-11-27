@@ -5582,6 +5582,15 @@ Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"
 - **Not verified:** the scroll hairline in a `--verify-partial` run (no verifier has a scroll view with it; the unit test checks the blit's rect); indent guides in the pane seen on screen (the setting is off in snapshots; the workbench's walk reaches any `TreeView` in a tool window); live use; the changes tree scrolled in a snapshot (the pane is about 35 px tall at the snapshot's size; the headless test scrolls it).
 - **Noticed, not changed:** a commit whose labels fill the subject column shows no subject at all (the labels win; the merge commit at the top of this branch's log).
 
+### D-434 · The Git window's small dark fields, the branches' scroll hairline, an icon bar's small hover
+
+- **What (Chris):** on the Git window: the search fields in the "small" and "dark" variants (D-432); the "hairline on scroll" (D-433) on the branches pane's top bar; a variant of the icon bar whose hover background is smaller, with a screenshot of RustRover's Git log toolbar.
+- **Fields:** "Branch or tag" and "Text or hash" are `.small().dark()`. They're the Git window's only search fields; the Branches popup's search isn't the Git window and stays as it was.
+- **Hairline:** a 1 px row under the "Branch or tag" bar, `SHELL` while the branches' `TreeView` is scrolled, clear otherwise: the changes' mechanism (D-433), now shared as `log::hairline_slot` and `log::sync_scroll_line`. The tree scrolls itself (no `ScrollView`), so `ScrollView::set_top_hairline` doesn't apply.
+- **Icon bar:** `IconBar::small_hover()`: the hover and pressed fills are 20 px squares (measured from the screenshot, at 1×) centred on the 16 px icon, not the 26 px button; the buttons' size, spacing and hit areas stay, and so does the menu triangle's place (it falls inside the smaller fill). A builder flag like `vertical()` rather than a size enum: one alternative. The Git window's side toolbar uses it. Kitchen sink: a Hover (Button / Small) option on the Icon bar playground, and a small-hover row.
+- **Verified:** tests (the fill's rect; the branches' hairline only while their tree is scrolled, gone back at the top); a snapshot of the Git window on this repository: both fields 26 px and dark, the branches scrolled with the `#26282b` line under the field (absent unscrolled, read from the PNG's pixels), the New Branch… button hovered with the 20 px fill.
+- **Not verified:** live use.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

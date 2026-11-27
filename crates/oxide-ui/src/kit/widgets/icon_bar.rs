@@ -5,7 +5,9 @@
 //! calls `on_click` with the button's index. `vertical()` stacks them (a
 //! tool window's side toolbar, D-232). A button that opens a menu
 //! (`menu_mark`) shows IntelliJ's small triangle in its bottom-right
-//! corner (D-426).
+//! corner (D-426). `small_hover()` draws the hover and pressed fills
+//! 20 px rather than the button's 26, the buttons spaced as before
+//! (RustRover's Git log toolbar, D-434).
 
 use oxide_render::{Icon, Quad, Rect};
 use taffy::{Dimension, Style};
@@ -20,6 +22,8 @@ const BTN: f32 = 26.0;
 const GAP: f32 = 2.0;
 /// The space a group separator takes, its line in the middle.
 const SEP: f32 = 13.0;
+/// The hover and pressed fill with `small_hover()`.
+const SMALL_FILL: f32 = 20.0;
 
 pub struct IconBar {
     /// Icon, name (the tooltip), enabled.
@@ -36,6 +40,8 @@ pub struct IconBar {
     vertical: bool,
     /// Buttons that open a menu (the corner triangle), by index.
     menus: Vec<usize>,
+    /// Hover and pressed fills `SMALL_FILL` square, not the button's.
+    small_hover: bool,
 }
 
 impl IconBar {
@@ -49,7 +55,26 @@ impl IconBar {
             on: Vec::new(),
             vertical: false,
             menus: Vec::new(),
+            small_hover: false,
         }
+    }
+
+    /// Draw the hover and pressed fills 20 px square, centred on the
+    /// icon, rather than filling the 26 px button (D-434). The buttons
+    /// keep their size and spacing, so a click still lands anywhere on
+    /// one.
+    pub fn small_hover(mut self) -> Self {
+        self.small_hover = true;
+        self
+    }
+
+    /// Where button `i`'s hover and pressed fill goes (`r`, its rect).
+    fn fill_rect(&self, r: Rect) -> Rect {
+        if !self.small_hover {
+            return r;
+        }
+        let inset = (BTN - SMALL_FILL) / 2.0;
+        Rect::new(r.x + inset, r.y + inset, SMALL_FILL, SMALL_FILL)
     }
 
     /// Button `i` opens a menu: a small triangle in its bottom-right
@@ -195,12 +220,13 @@ impl Widget for IconBar {
         self.bounds = b;
         for (i, (icon, _, enabled)) in self.buttons.iter().enumerate() {
             let r = self.rect(b, i);
+            let fill = self.fill_rect(r);
             if self.on.get(i).copied().unwrap_or(false) {
                 cx.scene
-                    .quad(Quad::fill(r, theme::ICON_PRESSED.get()).rounded(4.0));
+                    .quad(Quad::fill(fill, theme::ICON_PRESSED.get()).rounded(4.0));
             } else if *enabled && self.hover == Some(i) {
                 cx.scene
-                    .quad(Quad::fill(r, theme::ICON_HOVER.get()).rounded(4.0));
+                    .quad(Quad::fill(fill, theme::ICON_HOVER.get()).rounded(4.0));
             }
             // A group's separator: a short line in the gap before it.
             if self.group_starts.contains(&i) {
@@ -277,4 +303,19 @@ impl Widget for IconBar {
     }
 
     crate::impl_as_any!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `small_hover` shrinks the fill, not the button (D-434).
+    #[test]
+    fn a_small_hover_fills_less_than_the_button() {
+        let bar = IconBar::new(Vec::new());
+        let r = Rect::new(10.0, 20.0, BTN, BTN);
+        assert_eq!(bar.fill_rect(r), r);
+        let small = IconBar::new(Vec::new()).small_hover();
+        assert_eq!(small.fill_rect(r), Rect::new(13.0, 23.0, 20.0, 20.0));
+    }
 }

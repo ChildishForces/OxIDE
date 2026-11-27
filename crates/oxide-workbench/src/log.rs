@@ -902,6 +902,9 @@ struct Ids {
     changes_tree: WidgetId,
     changes_line: WidgetId,
     message: WidgetId,
+    /// The hairline under "Branch or tag", shown while the tree's
+    /// scrolled (D-434).
+    branch_line: WidgetId,
     /// What holds the pages, and each page (by `Page::index`).
     deck: WidgetId,
     pages: [WidgetId; 3],
@@ -915,6 +918,40 @@ struct Ids {
     console: WidgetId,
     console_scroll: WidgetId,
     worktrees: WidgetId,
+}
+
+/// A 1 px row for a hairline that shows while a tree under it is
+/// scrolled (`sync_scroll_line`); clear until then.
+fn hairline_slot() -> Panel {
+    Panel::new(Style {
+        flex_shrink: 0.0,
+        size: oxide_ui::kit::taffy::Size {
+            width: Dimension::percent(1.0),
+            height: Dimension::length(1.0),
+        },
+        ..Default::default()
+    })
+}
+
+/// `line` (a `hairline_slot`) drawn while the tree `view` is scrolled
+/// down; `shown` remembers which, so only a change repaints it.
+fn sync_scroll_line(
+    tree: &mut WidgetTree,
+    view: WidgetId,
+    line: WidgetId,
+    shown: &std::cell::Cell<bool>,
+) {
+    let scrolled = tree
+        .get_mut_quiet::<oxide_ui::tree::TreeView>(view)
+        .is_some_and(|v| v.scroll > 0.0);
+    if scrolled != shown.get() {
+        shown.set(scrolled);
+        if let Some(p) = tree.get_mut_quiet::<Panel>(line) {
+            p.background = scrolled.then(|| theme::SHELL.into());
+        }
+        let f = tree.frame(line);
+        tree.invalidate(f);
+    }
 }
 
 /// A file's icon by its name.
@@ -961,6 +998,8 @@ pub struct Log {
     changes: Rc<RefCell<Changes>>,
     /// The changes' hairline shown (they're scrolled).
     changes_scrolled: std::cell::Cell<bool>,
+    /// The branches' hairline shown (their tree's scrolled, D-434).
+    branches_scrolled: std::cell::Cell<bool>,
     /// What the branch field was typed to, not yet applied.
     branch_query: Rc<RefCell<Option<String>>>,
     pane_hidden: std::cell::Cell<bool>,
@@ -1005,6 +1044,7 @@ impl Log {
             pane: Rc::default(),
             changes: Rc::default(),
             changes_scrolled: Default::default(),
+            branches_scrolled: Default::default(),
             branch_query: Rc::default(),
             pane_hidden: Default::default(),
             tab_events: Rc::default(),
@@ -1105,6 +1145,7 @@ impl Log {
                     log_page,
                     IconBar::new(crate::git_branches::toolbar_buttons())
                         .vertical()
+                        .small_hover()
                         .groups(&[1, 4, 1, 2, 2])
                         .on_click(move |_, i| {
                             let sel = pn.borrow().selected_branch();
@@ -1140,10 +1181,16 @@ impl Log {
                 let bq = branch_query.clone();
                 tree.add_child(
                     field,
-                    SearchField::new("Branch or tag").on_change(move |_, t| {
-                        *bq.borrow_mut() = Some(t.to_string());
-                    }),
+                    SearchField::new("Branch or tag")
+                        .small()
+                        .dark()
+                        .on_change(move |_, t| {
+                            *bq.borrow_mut() = Some(t.to_string());
+                        }),
                 );
+                // A hairline under the field once the tree is scrolled
+                // (D-434; the tree scrolls itself).
+                let branch_line = tree.add_child(branches_col, hairline_slot());
                 // The tree (D-433): a `TreeView`, as every tool window's.
                 let tree_box = tree.add_child(branches_col, Panel::new(fill(1.0)));
                 let branch_tree =
@@ -1190,6 +1237,8 @@ impl Log {
                 tree.add_child(
                     text_box,
                     SearchField::new("Text or hash")
+                        .small()
+                        .dark()
                         .toggle(oxide_ui::icons::inline_regex().clone(), "Regex", false)
                         .toggle(
                             oxide_ui::icons::inline_match_case().clone(),
@@ -1358,17 +1407,7 @@ impl Log {
                 );
                 // A hairline under Show Diff once the files are scrolled
                 // (D-433; the tree scrolls itself).
-                let changes_line = tree.add_child(
-                    changes_col,
-                    Panel::new(Style {
-                        flex_shrink: 0.0,
-                        size: oxide_ui::kit::taffy::Size {
-                            width: Dimension::percent(1.0),
-                            height: Dimension::length(1.0),
-                        },
-                        ..Default::default()
-                    }),
-                );
+                let changes_line = tree.add_child(changes_col, hairline_slot());
                 // The files as a tree by folder (D-433), or the placeholder.
                 let changes_empty = tree.add_child(changes_col, Details::new(Part::Changes));
                 let (st, rq) = (changes.clone(), requests.clone());
@@ -1454,6 +1493,7 @@ impl Log {
                     changes_tree: changes_tree_id,
                     changes_line,
                     message,
+                    branch_line,
                     deck,
                     pages: [log_page, console_page, worktrees_page],
                     empty,
@@ -1832,19 +1872,21 @@ impl Log {
         }
     }
 
-    /// The hairline over the changes while they're scrolled (D-433).
-    fn sync_changes_line(&self, tree: &mut WidgetTree, ids: &Ids) {
-        let scrolled = tree
-            .get_mut_quiet::<oxide_ui::tree::TreeView>(ids.changes_tree)
-            .is_some_and(|v| v.scroll > 0.0);
-        if scrolled != self.changes_scrolled.get() {
-            self.changes_scrolled.set(scrolled);
-            if let Some(p) = tree.get_mut_quiet::<Panel>(ids.changes_line) {
-                p.background = scrolled.then(|| theme::SHELL.into());
-            }
-            let f = tree.frame(ids.changes_line);
-            tree.invalidate(f);
-        }
+    /// The hairlines over the changes (D-433) and under "Branch or tag"
+    /// (D-434) while their trees are scrolled.
+    fn sync_scroll_lines(&self, tree: &mut WidgetTree, ids: &Ids) {
+        sync_scroll_line(
+            tree,
+            ids.changes_tree,
+            ids.changes_line,
+            &self.changes_scrolled,
+        );
+        sync_scroll_line(
+            tree,
+            ids.branch_tree,
+            ids.branch_line,
+            &self.branches_scrolled,
+        );
     }
 
     /// The branches' tree caught up with the pane, if it changed.
@@ -1910,7 +1952,7 @@ impl Log {
             self.sync_tabs(tree, &ids);
             self.sync_pane(tree, &ids);
             self.sync_console(tree, &ids);
-            self.sync_changes_line(tree, &ids);
+            self.sync_scroll_lines(tree, &ids);
         }
         if !self.filter_dirty.replace(false) {
             return;
@@ -2049,6 +2091,64 @@ mod tests {
         tree.scroll((f.x + 20.0, f.y + 40.0), 0.0, 60.0, true);
         log.sync(&mut tree);
         assert!(line(&mut tree), "scrolled");
+    }
+
+    /// The branches pane (D-434): a hairline under "Branch or tag" only
+    /// while its tree is scrolled.
+    #[test]
+    fn the_branch_field_gets_a_hairline_when_its_tree_scrolls() {
+        let log = Log::new();
+        let w = log.tool_window(
+            PathBuf::from("/repo"),
+            Rc::new(|_: &str| oxide_ui::icons::folder().clone()),
+        );
+        let mut tree = WidgetTree::new();
+        let content = (w.content)(&mut tree, &crate::WorkbenchHandle::default());
+        tree.set_root(content);
+        let mut text = oxide_render::TextSystem::new();
+        let ids = (*log.ids.borrow()).unwrap();
+        let names: Vec<String> = (0..60).map(|i| format!("b{i:02}")).collect();
+        let branches = oxide_git::Branches {
+            current: Some("b00".into()),
+            local: names.clone(),
+            refs: names
+                .iter()
+                .map(|n| oxide_git::refs::BranchRef {
+                    name: n.clone(),
+                    remote: false,
+                    upstream: None,
+                    ahead: 0,
+                    behind: 0,
+                    commit: "c".into(),
+                    time: 0,
+                })
+                .collect(),
+            head_commit: Some("c".into()),
+            ..Default::default()
+        };
+        log.set_branches(
+            &mut tree,
+            &branches,
+            &crate::branches::model::Memory::default(),
+        );
+        tree.layout((1200.0, 600.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        let line = |tree: &mut WidgetTree| {
+            tree.get_mut_quiet::<Panel>(ids.branch_line)
+                .unwrap()
+                .background
+                .is_some()
+        };
+        log.sync(&mut tree);
+        assert!(!line(&mut tree), "not scrolled");
+        let f = tree.frame(ids.branch_tree);
+        tree.scroll((f.x + 20.0, f.y + 40.0), 0.0, 60.0, true);
+        log.sync(&mut tree);
+        assert!(line(&mut tree), "scrolled");
+        tree.scroll((f.x + 20.0, f.y + 40.0), 0.0, -600.0, true);
+        log.sync(&mut tree);
+        assert!(!line(&mut tree), "back at the top");
     }
 
     #[test]

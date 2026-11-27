@@ -183,6 +183,7 @@ pub fn stories() -> Vec<Story> {
             refs: &[],
             knobs: &[
                 Knob::Choice("Orientation", &["Horizontal", "Vertical"], 0),
+                Knob::Choice("Hover", &["Button", "Small"], 0),
                 Knob::Toggle("Groups", true),
                 Knob::Toggle("Debug on", true),
                 Knob::Toggle("Stop disabled", true),
@@ -970,6 +971,9 @@ fn play_icon_bar(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
     if k.pick("Orientation") == 1 {
         bar = bar.vertical();
     }
+    if k.pick("Hover") == 1 {
+        bar = bar.small_hover();
+    }
     bar.set_on(1, k.on("Debug on"));
     bar.set_enabled(2, !k.on("Stop disabled"));
     tree.add_child(at, bar);
@@ -984,6 +988,9 @@ fn code_icon_bar(k: &Knobs) -> String {
     }
     if k.pick("Orientation") == 1 {
         s += "\n.vertical()";
+    }
+    if k.pick("Hover") == 1 {
+        s += "\n.small_hover()";
     }
     s += "\n.on_click(|cx, i| { /* button i */ });";
     if k.on("Debug on") {
@@ -1016,6 +1023,17 @@ fn icon_bars(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
             .vertical()
             .on_click(move |_, i| log(&r2, format!("Vertical icon bar: button {i}"))),
     );
+    let b = section(
+        tree,
+        doc,
+        "Small hover: a 20 px fill on the 26 px button (a Git log's side toolbar)",
+    );
+    let r3 = cx.requests.clone();
+    let mut bar = IconBar::new(icon_set())
+        .small_hover()
+        .on_click(move |_, i| log(&r3, format!("Small-hover icon bar: button {i}")));
+    bar.set_on(1, true);
+    tree.add_child(b, bar);
 }
 
 // ── Toggle ─────────────────────────────────────────────────────────────
