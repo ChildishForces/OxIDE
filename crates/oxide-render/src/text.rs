@@ -810,6 +810,9 @@ impl TextSystem {
             clip.h * scale,
         );
         let ox = origin.0 * scale;
+        // The scene's origin moves sprites as they're added (D-427), and
+        // the clip already: the clip test below needs the moved x.
+        let shift = (scene.origin().0 * scale).round();
         // Snap the line vertically so baselines land on whole pixels.
         let oy = (origin.1 * scale).round();
         // Decorations: whole device pixels thick, on whole pixels.
@@ -834,7 +837,8 @@ impl TextSystem {
             // Mono's second `:` of `::`) draws left of its pen, and was
             // skipped when its pen was just past a partial redraw's edge
             // though its ink was inside (D-142).
-            if x - g.size_px > clip_px.x + clip_px.w || x + g.size_px * 2.0 < clip_px.x {
+            let sx = x + shift;
+            if sx - g.size_px > clip_px.x + clip_px.w || sx + g.size_px * 2.0 < clip_px.x {
                 continue;
             }
             let x_floor = x.floor();

@@ -306,6 +306,103 @@ pub fn configure_popup(window: &winit::window::Window) {
     }
 }
 
+/// Overlay windows (their `NSWindow`s' addresses): never key or main.
+static OVERLAY_WINDOWS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+/// A popup overlay's own window (D-427): it never becomes key or main, so
+/// the IDE's window keeps the keys, its input method and its active look;
+/// it's a child of `owner` (above it, moving with it, hidden with it); and
+/// a tracking area sends it mouse moves though it isn't key (AppKit sends
+/// those to the key window only), for hovering in a menu.
+///
+/// winit's window class answers yes to `canBecomeKeyWindow` and
+/// `canBecomeMainWindow` for every window. Swapping an overlay's class for
+/// a subclass trips AppKit's per-class property cache (an assertion in
+/// `NSDP_getComputedPropertyValue`), so instead the class's two answers
+/// are replaced, once, by ones that say no for the windows listed here
+/// and yes (winit's answer) for the rest.
+pub fn configure_overlay(window: &winit::window::Window, owner: &winit::window::Window) {
+    use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
+    use objc2::sel;
+    use objc2_app_kit::{NSTrackingArea, NSTrackingAreaOptions, NSWindowOrderingMode};
+    use objc2_foundation::{MainThreadMarker, NSRect};
+    let (Some(w), Some(o)) = (ns_window(window), ns_window(owner)) else {
+        return;
+    };
+    extern "C-unwind" fn not_overlay(this: *const AnyObject, _sel: Sel) -> Bool {
+        let overlays = OVERLAY_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+        Bool::new(!overlays.contains(&(this as usize)))
+    }
+    static SWAPPED: std::sync::Once = std::sync::Once::new();
+    let class: &AnyClass = w.class();
+    SWAPPED.call_once(|| {
+        for name in [sel!(canBecomeKeyWindow), sel!(canBecomeMainWindow)] {
+            if let Some(m) = class.instance_method(name) {
+                // SAFETY: the same `-(BOOL)name` signature as winit's
+                // methods, and as safe (it reads a locked list).
+                unsafe {
+                    let imp: Imp = std::mem::transmute(
+                        not_overlay as extern "C-unwind" fn(*const AnyObject, Sel) -> Bool,
+                    );
+                    m.set_implementation(imp);
+                }
+            }
+        }
+    });
+    let ptr = objc2::rc::Retained::as_ptr(&w) as usize;
+    OVERLAY_WINDOWS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(ptr);
+    // SAFETY: both are live windows on the main thread.
+    unsafe { o.addChildWindow_ordered(&w, NSWindowOrderingMode::Above) };
+    if let (Some(view), Some(mtm)) = (w.contentView(), MainThreadMarker::new()) {
+        let options = NSTrackingAreaOptions::MouseMoved
+            | NSTrackingAreaOptions::ActiveInActiveApp
+            | NSTrackingAreaOptions::InVisibleRect;
+        // SAFETY: the view owns (and outlives) its tracking area.
+        let area = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                mtm.alloc(),
+                NSRect::ZERO,
+                options,
+                Some(&view),
+                None,
+            )
+        };
+        view.addTrackingArea(&area);
+    }
+}
+
+/// The visible area of the screen `window` is on (less the menu bar and
+/// Dock), in its content's logical px (top left 0, 0; y down), for
+/// overlays in windows of their own to keep within (D-427).
+pub fn screen_around(window: &winit::window::Window) -> Option<oxide_render::Rect> {
+    let w = ns_window(window)?;
+    let screen = w.screen()?;
+    let vf = screen.visibleFrame();
+    let content = w.contentRectForFrameRect(w.frame());
+    // Cocoa's global coordinates grow upward from the bottom left.
+    Some(oxide_render::Rect::new(
+        (vf.origin.x - content.origin.x) as f32,
+        ((content.origin.y + content.size.height) - (vf.origin.y + vf.size.height)) as f32,
+        vf.size.width as f32,
+        vf.size.height as f32,
+    ))
+}
+
+/// An overlay's window is closing (D-427): off the list (its address may
+/// be a new window's next).
+pub fn forget_overlay(window: &winit::window::Window) {
+    if let Some(w) = ns_window(window) {
+        let ptr = objc2::rc::Retained::as_ptr(&w) as usize;
+        OVERLAY_WINDOWS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|&p| p != ptr);
+    }
+}
+
 /// Work a borderless window's shadow out again from its pixels (their
 /// alpha: rounded corners), after it drew at a new size (D-201).
 pub fn invalidate_shadow(window: &winit::window::Window) {

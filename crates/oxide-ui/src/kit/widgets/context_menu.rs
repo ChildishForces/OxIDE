@@ -875,6 +875,16 @@ mod tests {
         assert!(tree.frame(id).h < full, "shorter");
         tree.perform_action(&actions::INSERT_NEWLINE);
         assert_eq!(chosen.get(), Some(0));
+        // The mouse chooses as in any menu: below the search line.
+        tree.get_mut::<ContextMenu>(id).unwrap().set_query("");
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        let r = tree.get_mut_quiet::<ContextMenu>(id).unwrap().row_rect(3);
+        let at = (r.x + 40.0, r.y + r.h / 2.0);
+        tree.mouse_moved(at);
+        tree.mouse_down(at, MouseButton::Left, 1);
+        assert_eq!(chosen.get(), Some(2), "Rust File, clicked");
         tree.get_mut::<ContextMenu>(id).unwrap().set_query("x");
         tree.perform_action(&actions::DELETE_BACKWARD);
         let m = tree.get_mut_quiet::<ContextMenu>(id).unwrap();

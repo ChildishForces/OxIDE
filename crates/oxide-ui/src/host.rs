@@ -324,8 +324,11 @@ fn take_snap_windows<V: View>(
     for r in view.take_window_requests() {
         match r {
             crate::kit::WindowRequest::Open(id, spec) => {
-                view.event(cx, &WindowEvent::Focused(false));
-                view.window_event(id, cx, &WindowEvent::Focused(true));
+                // An overlay's window never takes the focus (D-427).
+                if !matches!(spec.style, crate::kit::WindowStyle::Overlay { .. }) {
+                    view.event(cx, &WindowEvent::Focused(false));
+                    view.window_event(id, cx, &WindowEvent::Focused(true));
+                }
                 windows.push((id, spec.frame));
             }
             crate::kit::WindowRequest::Close(id) => {
@@ -364,6 +367,12 @@ struct Secondary {
     shadow_size: (u32, u32),
     /// A titled window (D-324): opaque, the system's frame and shadow.
     titled: bool,
+    /// An overlay's window (D-427): closing it gives no focus back (it
+    /// never took it).
+    overlay: bool,
+    /// Since when its surface has read as occluded (retries stop after a
+    /// second).
+    occluded_since: Option<Instant>,
 }
 
 struct Gfx {
@@ -1207,11 +1216,16 @@ impl<V: View> Host<V> {
                     // Surface first, then the window; the IDE's window
                     // takes focus back.
                     let had = self.windows.len();
+                    let overlay = self.windows.iter().any(|w| w.id == id && w.overlay);
                     for w in self.windows.iter().filter(|w| w.id == id) {
                         crate::platform::forget_title_bar(&w.window);
+                        if w.overlay {
+                            crate::platform::forget_overlay(&w.window);
+                        }
                     }
                     self.windows.retain(|w| w.id != id);
                     if self.windows.len() < had
+                        && !overlay
                         && let Some(cx) = self.cx.as_ref()
                     {
                         cx.window.focus_window();
@@ -1254,7 +1268,7 @@ impl<V: View> Host<V> {
             // popup, so snapping and placement use its real edges. Moved
             // by the view's header (`drag_window`), resized by its edges
             // (`WindowFrame`).
-            crate::kit::WindowStyle::Popup => {
+            crate::kit::WindowStyle::Popup | crate::kit::WindowStyle::Overlay { .. } => {
                 let attrs = attrs.with_decorations(false).with_transparent(true);
                 #[cfg(target_os = "macos")]
                 let attrs = {
@@ -1292,6 +1306,10 @@ impl<V: View> Host<V> {
         let window = Arc::new(window);
         match spec.style {
             crate::kit::WindowStyle::Popup => crate::platform::configure_popup(&window),
+            crate::kit::WindowStyle::Overlay { hit_test } => {
+                crate::platform::configure_popup(&window);
+                let _ = window.set_cursor_hittest(hit_test);
+            }
             crate::kit::WindowStyle::Titled { title_bar, .. } => {
                 crate::platform::set_title_bar(&window, title_bar);
             }
@@ -1330,11 +1348,21 @@ impl<V: View> Host<V> {
         crate::platform::configure_layer(&surface);
         let scale = window.scale_factor() as f32;
         self.view.window_opened(id, window.clone());
+        let overlay = matches!(spec.style, crate::kit::WindowStyle::Overlay { .. });
         if let Some(main) = self.cx.as_ref() {
-            crate::platform::order_above(&window, &main.window);
+            if overlay {
+                // A child of the IDE's window (which shows it): after the
+                // accessibility adapter, which must come first.
+                crate::platform::configure_overlay(&window, &main.window);
+            } else {
+                crate::platform::order_above(&window, &main.window);
+            }
         }
         window.set_visible(true);
-        window.focus_window();
+        // An overlay never takes the keys (D-427).
+        if !overlay {
+            window.focus_window();
+        }
         window.request_redraw();
         self.windows.push(Secondary {
             id,
@@ -1348,6 +1376,8 @@ impl<V: View> Host<V> {
             redraw_at: None,
             shadow_size: (0, 0),
             titled,
+            overlay,
+            occluded_since: None,
         });
     }
 
@@ -1408,8 +1438,21 @@ impl<V: View> Host<V> {
                 w.window.request_redraw();
                 return;
             }
+            // A window just shown reads as occluded for a moment (as the
+            // main window's does, `about_to_wait_inner`): try again shortly,
+            // for up to a second, then wait to be asked (D-427: a new
+            // overlay's window drew nothing otherwise).
+            wgpu::CurrentSurfaceTexture::Occluded | wgpu::CurrentSurfaceTexture::Timeout => {
+                let now = Instant::now();
+                let since = *w.occluded_since.get_or_insert(now);
+                if now.duration_since(since) < Duration::from_secs(1) {
+                    w.redraw_at = Some(now + Duration::from_millis(50));
+                }
+                return;
+            }
             _ => return,
         };
+        w.occluded_since = None;
         let mut encoder = gfx
             .gpu
             .device

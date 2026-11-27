@@ -31,10 +31,10 @@ muda.workspace = true
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "CATransaction", "objc2-core-foundation"] }
 # Native layers' geometry (D-347).
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSGeometry", "NSArray", "NSTimeZone", "NSFileManager", "NSURL", "NSError", "NSData"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSGeometry", "NSArray", "NSTimeZone", "NSFileManager", "NSURL", "NSError", "NSData", "NSDictionary"] }
 # The window's title bar and toolbar style (D-111); the versions muda uses.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "NSToolbar", "NSButton", "NSControl", "NSLayoutConstraint", "NSLayoutAnchor", "NSGraphics", "objc2-core-foundation", "NSPanel", "NSSavePanel", "NSOpenPanel", "NSApplication", "NSPasteboard", "NSSound", "block2"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "NSToolbar", "NSButton", "NSControl", "NSLayoutConstraint", "NSLayoutAnchor", "NSGraphics", "objc2-core-foundation", "NSPanel", "NSSavePanel", "NSOpenPanel", "NSApplication", "NSPasteboard", "NSSound", "NSTrackingArea", "block2"] }
 # The file picker's completion handler (D-285).
 block2 = "0.6"
 raw-window-handle = "0.6"
