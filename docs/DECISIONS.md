@@ -5328,7 +5328,7 @@ The second of D-410's four milestones.
 
 - **What (Chris):** "double the duration of kit::widgets::FadeIn."
 - **Decided:** `fade_in::DURATION` goes from 180 ms to 360 ms; the rise (4 px) and the ease-out stay. It reaches everything that fades in: the agent log's new rows and the kitchen sink's Fade in page. It's still timed redraws of just the row, 8 ms apart, for the 360 ms.
-- **Verified:** `FadeIn`'s tests (written against the constant) and clippy.
+- **Verified:** `FadeIn`'s tests and clippy, and the workspace's tests. One test had "halfway" written as 0.09 s, half the old duration; it now takes half of `DURATION`. (The first commit of this change went in with that test failing; the next fixed it.)
 
 ## Open Phase 0 items
 

@@ -104,6 +104,6 @@ mod tests {
         assert_eq!(FadeIn::progress(DURATION.as_secs_f32()), 1.0);
         assert_eq!(FadeIn::progress(10.0), 1.0);
         // Eased out: most of the way there by halfway.
-        assert!(FadeIn::progress(0.09) > 0.85);
+        assert!(FadeIn::progress(DURATION.as_secs_f32() / 2.0) > 0.85);
     }
 }
