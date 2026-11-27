@@ -383,10 +383,11 @@ impl Widget for BranchList {
                 continue;
             }
             let row = &s.rows[i];
+            // In line with the rows' selection and hover (D-446).
             if matches!(row.kind, RowKind::Separator) {
                 let y = snap(r.y + (r.h / 2.0).floor());
                 cx.scene.quad(Quad::fill(
-                    Rect::new(r.x + PAD + 4.0, y, r.w - 2.0 * (PAD + 4.0), 1.0 / scale),
+                    Rect::new(r.x, y, r.w, 1.0 / scale),
                     BORDER.get(),
                 ));
                 continue;

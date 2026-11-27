@@ -5696,6 +5696,12 @@ Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"
 - **Not verified:** clicking live (snapshots only); the selected tab is drawn grey as the Git and Terminal windows' tabs are, not RustRover's blue.
 - **Found on the way:** a tab bar only reports the tab clicked; its owner selects it (Problems' showed the old tab selected until it did).
 
+### D-446 · Menus' dividers in line with their rows' highlight
+
+- **What (Chris):** "Please also make popover/menu dividers be in line with the hover/selected bg."
+- **Done:** `ContextMenu`'s divider was 12 px in from each side, its highlight 6 px (`INSET`); the divider now uses `INSET` too. The Branches popup's divider was `PAD + 4` in from its rows' edges, its selection and hover the whole row; the divider is now the whole row. Those are the only popovers that draw dividers (the rest use `ContextMenu`).
+- **Verified:** snapshots: the Terminal's ⌄ menu with Settings hovered (the divider above it starts and ends with the highlight); the Branches popup on a repository (its dividers as wide as the selected row). Clippy, the workspace's tests, kit-spike's and ui-spike's `--verify-partial`.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

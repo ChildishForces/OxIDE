@@ -592,9 +592,10 @@ impl Widget for ContextMenu {
         for i in 0..self.entries.len() {
             let r = self.row_rect(i);
             match &self.entries[i] {
+                // In line with the rows' highlight (D-446).
                 MenuEntry::Separator => {
                     cx.scene.quad(Quad::fill(
-                        Rect::new(b.x + 12.0, snap(r.y + SEP_H / 2.0), b.w - 24.0, 1.0),
+                        Rect::new(b.x + INSET, snap(r.y + SEP_H / 2.0), b.w - 2.0 * INSET, 1.0),
                         theme::BORDER.get(),
                     ));
                 }
