@@ -63,7 +63,7 @@ pub fn platform() -> ServerDownload {
             os: "any",
             arch: "any",
             url: "https://cache-redirector.jetbrains.com/intellij-repository/releases/com/jetbrains/intellij/idea/ideaIC/2026.3.0.1/ideaIC-2026.3.0.1.zip",
-            sha256: "5cd103545ac81ee0872cdbf2ac65401a66a1bf46ed4aef97823fa71098e52b56",
+            checksum: "5cd103545ac81ee0872cdbf2ac65401a66a1bf46ed4aef97823fa71098e52b56",
             bytes: 661_615_944,
         }],
         // Plugins a headless Java server never loads (D-463: 2.2 GB to
@@ -104,6 +104,75 @@ pub fn platform() -> ServerDownload {
     }
 }
 
+/// JetBrains Runtime 25 (D-477, Chris's choice): what the server runs on
+/// when the machine has no JDK 25 or newer. JBR 25.0.5.1 b635.102, the
+/// line IntelliJ 2026.3 bundles; its plain build (no JCEF: the server is
+/// headless). Checksums are JetBrains' SHA-512s.
+pub fn jbr() -> ServerDownload {
+    ServerDownload {
+        what: "JetBrains Runtime 25",
+        folder: "jbr-25.0.5.1-b635.102",
+        files: vec![
+            DownloadFile {
+                os: "macos",
+                arch: "aarch64",
+                url: "https://cache-redirector.jetbrains.com/intellij-jbr/jbr-25.0.5.1-osx-aarch64-b635.102.tar.gz",
+                checksum: "c75f09ab37d9746eb903731e501af273b6c89fabfeef87c05cbc9dede1c39b2e1b7803e11e531b6f62051ecc837bde7c0d780cdf84c153006cfd9c0bbb6f0464",
+                bytes: 98_784_805,
+            },
+            DownloadFile {
+                os: "macos",
+                arch: "x86_64",
+                url: "https://cache-redirector.jetbrains.com/intellij-jbr/jbr-25.0.5.1-osx-x64-b635.102.tar.gz",
+                checksum: "f2e3330ab23ce55a57471ef96b946840c7483c4ff28a57c4e685e0e5944564877fbb83e30155a09f6807a9cf1d927c5f6ee43f37a4f25057f0ae91d3c55493d1",
+                bytes: 100_009_552,
+            },
+            DownloadFile {
+                os: "linux",
+                arch: "aarch64",
+                url: "https://cache-redirector.jetbrains.com/intellij-jbr/jbr-25.0.5.1-linux-aarch64-b635.102.tar.gz",
+                checksum: "1e61497b19fbe1421b2ad5404515605e0f78351742e970cb0c60950dd8c53334d47aaf9df0f1f59b325d4fecb0d2d1f272999c1ba0c7083683825cacd42aa45a",
+                bytes: 103_504_468,
+            },
+            DownloadFile {
+                os: "linux",
+                arch: "x86_64",
+                url: "https://cache-redirector.jetbrains.com/intellij-jbr/jbr-25.0.5.1-linux-x64-b635.102.tar.gz",
+                checksum: "f8ed9eb96c114f061ea873dbb6014a87f09fdd5711b81c7ee72a5e4923fd6aa3b8e1104197c5b5a3aacc05b329fc1603bfe3a16b6a052f696b64da458f5de7b3",
+                bytes: 104_244_060,
+            },
+            DownloadFile {
+                os: "windows",
+                arch: "aarch64",
+                url: "https://cache-redirector.jetbrains.com/intellij-jbr/jbr-25.0.5.1-windows-aarch64-b635.102.tar.gz",
+                checksum: "4b839396c23ebbeecd7d292f5af2f5212775d1905bfdfde9f6f35e90b28ad5e820f4ab02975ce8ed7877e4c2ef056e5b3af69d9b18f164ef5dc22ffdf28ac158",
+                bytes: 80_565_061,
+            },
+            DownloadFile {
+                os: "windows",
+                arch: "x86_64",
+                url: "https://cache-redirector.jetbrains.com/intellij-jbr/jbr-25.0.5.1-windows-x64-b635.102.tar.gz",
+                checksum: "c0d0448aa64bf0e4b3341460ae0bc58c7c54c5962dc9e4f8733cbe0044f03904b5a9b7a92adc9142381d60e848f3ef544f18e934ed656e46c6529ba3b28d447a",
+                bytes: 100_209_896,
+            },
+        ],
+        prune: Vec::new(),
+    }
+}
+
+/// JetBrains Runtime, when the server needs it: no JDK 25 or newer found.
+pub fn runtime_download() -> Option<ServerDownload> {
+    let all = jdks::scan(&jdks::Places::system());
+    all.iter().all(|j| j.major() < 25).then(jbr)
+}
+
+/// The downloaded JetBrains Runtime, if it's there.
+fn jbr_installed() -> Option<jdks::Jdk> {
+    let d = jbr();
+    // macOS's is a bundle: `jdk_at` looks in `Contents/Home` too.
+    jdks::jdk_at(&d.dir().filter(|_| d.ready())?)
+}
+
 /// The JDK setting, as the server's configuration last saw it.
 static CHOSEN_JDK: RwLock<String> = RwLock::new(String::new());
 
@@ -127,7 +196,8 @@ pub fn launch(root: &Path) -> Option<(String, Vec<String>)> {
     let all = jdks::scan(&jdks::Places::system());
     let chosen = CHOSEN_JDK.read().map(|c| c.clone()).unwrap_or_default();
     let project = jdks::resolve(&all, &chosen, Some(root));
-    let runtime = runtime(&all, project)?;
+    let jbr = jbr_installed();
+    let runtime = runtime(&all, project).or(jbr.as_ref())?;
     command(&Paths::new(&data, root), &ide, runtime, project, &all).ok()
 }
 

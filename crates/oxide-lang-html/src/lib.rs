@@ -54,6 +54,7 @@ impl Language for Html {
                 init_options: None,
                 settings: serde_json::json!({ "html": { "format": { "enable": true }, "hover": { "documentation": true } } }),
                 on_start: None,
+                runtime_download: None,
                 watch_files: false,
                 download: None,
                 env: Vec::new(),

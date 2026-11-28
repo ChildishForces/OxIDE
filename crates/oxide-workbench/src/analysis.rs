@@ -438,7 +438,8 @@ pub struct Analysis {
     consent_known: HashMap<usize, bool>,
     /// Servers' downloads (D-463), and the answers about them.
     downloads: crate::downloads::Downloads,
-    download_known: HashMap<usize, bool>,
+    /// Downloads answered about, by server and the download's consent key.
+    download_known: HashMap<(usize, String), bool>,
     /// Failed downloads already said (each once).
     download_failed: std::collections::HashSet<usize>,
     /// Plugins' inspections' problems, by editor (D-380): shown with the
@@ -538,7 +539,8 @@ impl Analysis {
             let (_, ask) = self.consent_pending.remove(i);
             let _ = crate::consent::remember(&ask.consent, &ask.command, allowed);
             if ask.download.is_some() {
-                self.download_known.insert(spec, allowed);
+                self.download_known
+                    .insert((spec, ask.consent.key.clone()), allowed);
                 return;
             }
         }
@@ -624,11 +626,14 @@ impl Analysis {
                 }
             }
         }
-        // A server that's a download (D-463): asked about, fetched once,
-        // then started on the wake after it's ready.
-        if let Some(d) = &s.download
-            && !d.ready()
-        {
+        // A server that's a download (D-463), and a runtime it runs on
+        // when the machine has none (D-477): each asked about, fetched
+        // once, in turn; started on the wake after they're ready.
+        let mut needed: Vec<crate::language::ServerDownload> = s.download.iter().cloned().collect();
+        if let Some(runtime) = s.runtime_download.and_then(|f| f()) {
+            needed.push(runtime);
+        }
+        for d in needed.iter().filter(|d| !d.ready()) {
             use crate::consent::{self, Answer};
             use crate::downloads::Status;
             let language = {
@@ -645,14 +650,15 @@ impl Analysis {
                 who: format!("{language}'s language server"),
                 key: format!("download:{}", d.folder),
             };
-            let answer = match self.download_known.get(&spec) {
+            let known = (spec, key.key.clone());
+            let answer = match self.download_known.get(&known) {
                 Some(true) => Answer::Allowed,
                 Some(false) => Answer::Denied,
                 None if self.consent_pending.iter().any(|(p, _)| *p == spec) => return None,
                 None => {
                     let a = consent::answer(&key, &url);
                     if a != Answer::Unknown {
-                        self.download_known.insert(spec, a == Answer::Allowed);
+                        self.download_known.insert(known, a == Answer::Allowed);
                     }
                     a
                 }
@@ -681,7 +687,10 @@ impl Analysis {
                     ));
                     return None;
                 }
-                Answer::Denied => refused = true,
+                Answer::Denied => {
+                    refused = true;
+                    break;
+                }
                 Answer::Allowed => match self.downloads.status(d) {
                     None => {
                         self.downloads.start(d, waker);
@@ -700,6 +709,7 @@ impl Analysis {
                                 .push(format!("{language}'s language server: {e}"));
                         }
                         missing = true;
+                        break;
                     }
                 },
             }
@@ -1262,7 +1272,7 @@ impl Analysis {
 
     /// Files other apps changed on disk (the watcher's batch, D-117): told
     /// to running servers that ask for them (`LanguageServer::watch_files`,
-    /// D-475), those in each one's project.
+    /// D-478), those in each one's project.
     pub fn files_changed(&self, paths: &[PathBuf]) {
         for server in &self.servers {
             let Some(c) = &server.client else { continue };

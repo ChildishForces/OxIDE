@@ -589,10 +589,15 @@ pub struct LanguageServer {
     /// that loads nothing until it's told what to (D-456: Roslyn's, which
     /// is sent the solution or projects to open).
     pub on_start: Option<OnStart>,
+    /// A download it runs on when the machine has no runtime for it
+    /// (D-477: JetBrains Runtime for Java's server, without a JDK 25):
+    /// `None` when there's one; asked about and fetched like `download`,
+    /// after it.
+    pub runtime_download: Option<fn() -> Option<ServerDownload>>,
     /// Told of the project's files that changed on disk (each as changed,
     /// or deleted if it's gone; `workspace/didChangeWatchedFiles`, without
     /// registering for them): for a server that doesn't watch the disk
-    /// itself (D-475). Excluded folders aren't reported.
+    /// itself (D-478). Excluded folders aren't reported.
     pub watch_files: bool,
     /// Downloaded on first use, with the user's consent (D-463): a server
     /// that's no program on the machine but an archive OxIDE fetches into
@@ -688,7 +693,9 @@ pub struct DownloadFile {
     /// `std::env::consts::ARCH` (`aarch64`, `x86_64`) or `any`.
     pub arch: &'static str,
     pub url: &'static str,
-    pub sha256: &'static str,
+    /// Its digest in hex: SHA-256, or SHA-512 (128 digits; JetBrains
+    /// Runtime's are, D-477).
+    pub checksum: &'static str,
     /// Its size, said in the question.
     pub bytes: u64,
 }
@@ -1022,6 +1029,7 @@ mod tests {
             install_hint: None,
             init_options: None,
             on_start: None,
+            runtime_download: None,
             watch_files: false,
             download: None,
             env: Vec::new(),

@@ -1381,7 +1381,7 @@ impl LspClient {
         );
     }
 
-    /// Files changed on disk (D-475), by URI: changed, or deleted where
+    /// Files changed on disk (D-478), by URI: changed, or deleted where
     /// `gone`. For a server that doesn't watch the disk itself.
     pub fn did_change_files(&self, changes: &[(String, bool)]) {
         self.notify(

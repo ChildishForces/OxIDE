@@ -62,6 +62,7 @@ impl Language for Docker {
                 init_options: None,
                 settings: serde_json::json!({ "docker": { "languageserver": {} } }),
                 on_start: None,
+                runtime_download: None,
                 watch_files: false,
                 download: None,
                 env: Vec::new(),

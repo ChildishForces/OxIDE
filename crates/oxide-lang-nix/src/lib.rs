@@ -88,6 +88,7 @@ impl Language for Nix {
                 init_options: None,
                 settings: serde_json::Value::Null,
                 on_start: None,
+                runtime_download: None,
                 watch_files: false,
                 download: None,
                 env: Vec::new(),

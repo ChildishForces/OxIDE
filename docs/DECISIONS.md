@@ -6341,7 +6341,7 @@ The last of ADR 0019's milestones.
 - **Not seen on screen:** the tables with long keys are in the Documentation window, which snapshot input can't reach (D-469); the tests lay the tables out directly.
 - **Checks:** fmt, clippy, all tests, `kit-spike --verify-partial` (0 differing pixels).
 
-### D-475 · Java's server sees files changed on disk (committed as D-468, a number already taken)
+### D-478 · Java's server sees files changed on disk (committed as D-468, then D-475: numbers already taken)
 
 **The problem**
 - Headless, IntelliJ runs no file watcher, so Java's server (D-463) saw only the documents OxIDE opened.
@@ -6480,6 +6480,38 @@ The small debugger features left out of D-466.
   - **Test:** closed at first; 30% in, part open with the labels not yet showing; then fully open and opaque. Closing, the labels stay while it shuts, then go. Instant motion opens and shuts it at once.
   - **Snapshots:** a temporary repository with two authors: the labels white in the numbers' size, "Chris" whole; and closed again after a second toggle. A snapshot is taken after its wait, so it shows where each animation ends, not its frames; the test covers those.
   - **Checks:** fmt, clippy, all tests, `kit-spike` and `ui-spike --verify-partial` (0 differing pixels). `editor-spike --verify-partial` still fails at its "`*/` recolours" syntax step, as since D-468, before any annotation step.
+
+### D-477 · JetBrains Runtime for Java's server when there's no JDK 25 (user)
+
+**The problem:** IntelliJ's platform needs Java 25 or newer. Without one installed, Java's language server (D-463) and its debugger (D-466) didn't start.
+
+**Chris chose:** offer to download JetBrains Runtime, only when no JDK 25+ is found. An installed one is still preferred. The other options were always downloading it, or leaving it as it was.
+
+**The build:**
+- JBR 25.0.5.1 b635.102 (2026-11-22), the line IntelliJ 2026.3 bundles.
+- Its plain build: no JCEF, since the server is headless.
+- For macOS, Linux and Windows on arm64 and x64; about 80–104 MB each.
+- Pinned with JetBrains' SHA-512 checksums.
+
+**Platform** (none name a language)
+- **`LanguageServer::runtime_download`:** a download a server runs on when the machine has no runtime for it (`None` when there's one). `Analysis::server_for` now takes a server's downloads in turn: its own, then its runtime. Each is asked about, fetched and remembered under its own consent key (`download_known` by server and key, no longer by server).
+- **`DownloadFile::sha256` is now `checksum`:** SHA-256, or SHA-512 when it's 128 digits (`downloads::digest`). JetBrains publishes only SHA-512s, and downloading every platform's archive to compute SHA-256s would have been 600 MB for nothing.
+
+**Java** (`server.rs`)
+- **When it's offered:** `runtime_download` gives JBR only when no JDK 25+ is found.
+- **Using it:** the server runs on the project's JDK if it's 25+, else the newest 25+ found, else the downloaded JBR (`jdk_at` finds macOS's `Contents/Home`).
+
+**Verified**
+- **The macOS arm64 archive:** it matched the pinned SHA-512; one top folder with `Contents/Home`; `release` says 25.0.5.1; `java -version` is JBR 25.0.5.1.
+- **The server on that JBR:** driven over LSP and DAP on the Maven sample: the project opened and indexed, a breakpoint stopped, variables, evaluation, a step.
+- **Tests:** SHA-512 digests; the workspace's tests pass.
+- **Not tried:** the consent dialog and download inside OxIDE on a machine without a JDK 25. This one has JDK 27, so the runtime isn't offered here. That path is the same code as the platform's download (D-463), now in a loop.
+
+**Renumbered:** "Java's server sees files changed on disk" became D-475 in D-476, a number another entry took at the same time. It's D-478 now.
+
+**Also tried, and reverted:** attaching with IntelliJ's own polling (`DefaultDebugEnvironment` with a poll timeout) instead of probing the port, which prints "Debugger failed to attach: handshake failed" once in the program's output.
+- IntelliJ polled ("Debugger is waiting for application to start"), connected once the JVM listened, and then neither the attach nor the program went on.
+- The probe stays, and the line with it.
 
 ## Open Phase 0 items
 

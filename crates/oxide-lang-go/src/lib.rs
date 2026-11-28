@@ -176,6 +176,7 @@ impl Language for Go {
                     },
                 } }),
                 on_start: None,
+                runtime_download: None,
                 watch_files: false,
                 download: None,
                 env: Vec::new(),

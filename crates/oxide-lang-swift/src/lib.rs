@@ -89,6 +89,7 @@ impl Language for Swift {
                 install_hint: None,
                 init_options: None,
                 on_start: None,
+                runtime_download: None,
                 watch_files: false,
                 download: None,
                 env: Vec::new(),

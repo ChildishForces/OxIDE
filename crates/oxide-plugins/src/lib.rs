@@ -262,6 +262,7 @@ impl PluginLanguage {
             npx_package: None,
             init_options: json(&srv.init_options),
             on_start: None,
+            runtime_download: None,
             watch_files: false,
             download: None,
             env: Vec::new(),
