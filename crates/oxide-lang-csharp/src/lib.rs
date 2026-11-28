@@ -309,6 +309,7 @@ impl Language for CSharp {
                 command: |_| netcoredbg(),
                 args: vec!["--interpreter=vscode"],
                 transport: DebugTransport::Stdio,
+                exception_filters: Vec::new(),
                 launch: |_| serde_json::json!({ "justMyCode": true }),
             }],
             ..Default::default()

@@ -112,6 +112,8 @@ impl Component for Form {
 pub enum Ask {
     /// Send this file's breakpoints again (one changed or went).
     Changed(PathBuf),
+    /// Send the exception breakpoints again (D-476).
+    Exceptions,
     /// Show this place (Go to Source).
     GoTo(PathBuf, usize),
 }
@@ -366,11 +368,29 @@ fn row_of(b: &Breakpoint, root: &Path) -> (u64, bool, String, String) {
     (b.id, b.enabled, format!("{file}:{}", b.line + 1), dir)
 }
 
-/// The rows, by file then line.
-fn rows(list: &[Breakpoint], root: &Path) -> Vec<(u64, bool, String, String)> {
-    let mut v: Vec<&Breakpoint> = list.iter().filter(|b| !b.temporary).collect();
+/// Exception breakpoints' rows' ids: from here, by index (D-476).
+const EXCEPTION_ROW: u64 = 1 << 62;
+
+/// The exception breakpoint a row is, if it is one.
+fn exception_of(id: u64) -> Option<usize> {
+    id.checked_sub(EXCEPTION_ROW).map(|i| i as usize)
+}
+
+/// The rows: line breakpoints by file then line, then the adapters'
+/// exception breakpoints.
+fn rows(bps: &Breakpoints, root: &Path) -> Vec<(u64, bool, String, String)> {
+    let mut v: Vec<&Breakpoint> = bps.list.iter().filter(|b| !b.temporary).collect();
     v.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
-    v.into_iter().map(|b| row_of(b, root)).collect()
+    let mut out: Vec<_> = v.into_iter().map(|b| row_of(b, root)).collect();
+    out.extend(bps.exceptions.iter().enumerate().map(|(i, e)| {
+        (
+            EXCEPTION_ROW + i as u64,
+            e.enabled,
+            e.label.to_string(),
+            String::new(),
+        )
+    }));
+    out
 }
 
 // ── Popup and dialog ────────────────────────────────────────────────────
@@ -749,6 +769,12 @@ impl BreakpointsUi {
         }
         for e in events {
             match e {
+                ListEvent::Toggle(id) if exception_of(id).is_some() => {
+                    let i = exception_of(id).unwrap_or(0);
+                    let on = bps.exceptions.get(i).is_some_and(|e| !e.enabled);
+                    bps.set_exception(i, on);
+                    out.push(Ask::Exceptions);
+                }
                 ListEvent::Toggle(id) => {
                     if let Some(b) = bps.get_mut(id) {
                         b.enabled = !b.enabled;
@@ -787,7 +813,7 @@ impl BreakpointsUi {
             self.close_dialog(tree);
         }
         if let Some(d) = &mut self.dialog {
-            let now = rows(&bps.list, root);
+            let now = rows(bps, root);
             if now != d.rows {
                 d.rows = now.clone();
                 if let Some(l) = tree.get_mut::<List>(d.list) {
@@ -805,8 +831,14 @@ impl BreakpointsUi {
                     f.remove(tree);
                 }
                 let b = selected.and_then(|id| bps.list.iter().find(|b| b.id == id));
+                let exception = selected
+                    .and_then(exception_of)
+                    .and_then(|i| bps.exceptions.get(i));
                 let heading = b.map_or_else(
-                    || "No breakpoint selected".to_string(),
+                    || match exception {
+                        Some(e) => e.label.to_string(),
+                        None => "No breakpoint selected".to_string(),
+                    },
                     |b| {
                         let r = row_of(b, root);
                         format!("{}  {}", r.2, r.3)
@@ -892,5 +924,56 @@ mod tests {
             [Ask::GoTo(dir.join("src/b.rs"), 9)]
         );
         assert!(!ui.is_open(), "Go to Source closes it");
+    }
+
+    /// An adapter's exception breakpoints are rows after the line ones;
+    /// their checkbox turns them on and asks for them to be sent (D-476).
+    #[test]
+    fn exception_breakpoints_are_rows_to_turn_on() {
+        let mut bps = Breakpoints::default();
+        bps.add(Path::new("/p/a.java"), 3, false);
+        bps.set_exception_filters(&[crate::language::DebugAdapter {
+            language: "jvm",
+            extensions: vec!["java"],
+            adapter_id: "x",
+            command: |_| String::new(),
+            args: Vec::new(),
+            transport: crate::language::DebugTransport::Stdio,
+            exception_filters: vec![
+                crate::language::ExceptionFilter {
+                    id: "uncaught",
+                    label: "Uncaught",
+                    default: true,
+                },
+                crate::language::ExceptionFilter {
+                    id: "caught",
+                    label: "Caught",
+                    default: false,
+                },
+            ],
+            launch: |_| serde_json::Value::Null,
+        }]);
+        let r = rows(&bps, Path::new("/p"));
+        assert_eq!(
+            r.iter().map(|r| (r.1, r.2.as_str())).collect::<Vec<_>>(),
+            [(true, "a.java:4"), (true, "Uncaught"), (false, "Caught")]
+        );
+        assert_eq!(bps.exception_filters("x"), ["uncaught"]);
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let mut ui = BreakpointsUi::default();
+        ui.show_dialog(&mut tree, None);
+        ui.events.borrow_mut().push(ListEvent::Toggle(r[2].0));
+        let asks = ui.poll(&mut tree, &mut bps, Path::new("/p"));
+        assert!(asks.iter().any(|a| matches!(a, Ask::Exceptions)));
+        assert_eq!(bps.exception_filters("x"), ["uncaught", "caught"]);
+        // Saved, and kept for the adapter when it's contributed again.
+        let saved = bps.exceptions_json();
+        let mut again = Breakpoints::default();
+        again.load_exceptions(&saved);
+        again.set_exception_filters(&[]);
+        assert!(again.exceptions.is_empty());
+        assert_eq!(again.exceptions_json(), saved, "not forgotten");
     }
 }

@@ -47,6 +47,10 @@ Changes apply as you make them. **Done** closes the popup; **More** opens View B
 
 {{action:debug.viewBreakpoints}} lists every breakpoint by file and line, each with a checkbox to turn it on or off, beside the same options as the popup. **Remove** (or Delete) removes the selected breakpoint, and **Go to Source** (or a double-click) shows it in the editor.
 
+### Exception breakpoints
+
+A language's debugger may offer to stop wherever an exception is thrown, such as uncaught exceptions only, or caught ones too. They're listed in View Breakpoints after the line breakpoints, each with a checkbox. They're off until you turn them on, are remembered with the project, and apply at once to a session that's running. When one stops the program, the exception is shown first in the Variables tree.
+
 ## The Debug tool window
 
 The Debug tool window has two tabs in its title row: **Debugger** and **Console**.
@@ -91,6 +95,10 @@ To hear when the debugger stops at a breakpoint or exception, choose a sound for
 ## Evaluate Expression
 
 {{action:debug.evaluate}} opens a field filled with the selection or the expression at the caret. The result is evaluated in the selected frame as you type and shown as a tree you can open. **Add to Watches** keeps the expression as a watch.
+
+## Set a value
+
+While the program is stopped, select a variable in the Variables tree and press {{action:debug.setValue}} to change its value: type the new one (an expression) over it in place and press Enter, or Escape to leave it. The program goes on with the new value. Not every debugger can set values; one that can't says so.
 
 ## Watches
 

@@ -1262,7 +1262,7 @@ impl Analysis {
 
     /// Files other apps changed on disk (the watcher's batch, D-117): told
     /// to running servers that ask for them (`LanguageServer::watch_files`,
-    /// D-468), those in each one's project.
+    /// D-475), those in each one's project.
     pub fn files_changed(&self, paths: &[PathBuf]) {
         for server in &self.servers {
             let Some(c) = &server.client else { continue };

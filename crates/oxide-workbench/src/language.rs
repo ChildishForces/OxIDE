@@ -242,8 +242,23 @@ pub struct DebugAdapter {
     /// How OxIDE talks to it: standard input and output, or TCP where it
     /// says it listens (D-416).
     pub transport: DebugTransport,
+    /// Its exception breakpoints (DAP's `exceptionBreakpointFilters`, D-476):
+    /// offered in View Breakpoints, sent with `setExceptionBreakpoints`.
+    pub exception_filters: Vec<ExceptionFilter>,
     /// The language's part of `launch` (merged under the profile's).
     pub launch: fn(&crate::settings::Settings) -> serde_json::Value,
+}
+
+/// An adapter's exception breakpoint (D-476): stop when an exception it
+/// names is thrown.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExceptionFilter {
+    /// The filter's id in `setExceptionBreakpoints`.
+    pub id: &'static str,
+    /// Its row in View Breakpoints ("Java: uncaught exceptions").
+    pub label: &'static str,
+    /// On until the user says otherwise.
+    pub default: bool,
 }
 
 /// How settings configure a language server (its command, its settings):
@@ -577,7 +592,7 @@ pub struct LanguageServer {
     /// Told of the project's files that changed on disk (each as changed,
     /// or deleted if it's gone; `workspace/didChangeWatchedFiles`, without
     /// registering for them): for a server that doesn't watch the disk
-    /// itself (D-468). Excluded folders aren't reported.
+    /// itself (D-475). Excluded folders aren't reported.
     pub watch_files: bool,
     /// Downloaded on first use, with the user's consent (D-463): a server
     /// that's no program on the machine but an archive OxIDE fetches into

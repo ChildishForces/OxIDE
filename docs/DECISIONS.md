@@ -6341,7 +6341,7 @@ The last of ADR 0019's milestones.
 - **Not seen on screen:** the tables with long keys are in the Documentation window, which snapshot input can't reach (D-469); the tests lay the tables out directly.
 - **Checks:** fmt, clippy, all tests, `kit-spike --verify-partial` (0 differing pixels).
 
-### D-468 · Java's server sees files changed on disk
+### D-475 · Java's server sees files changed on disk (committed as D-468, a number already taken)
 
 **The problem**
 - Headless, IntelliJ runs no file watcher, so Java's server (D-463) saw only the documents OxIDE opened.
@@ -6438,6 +6438,38 @@ The last of ADR 0019's milestones.
     - The kitchen sink's tabs, with the dot on README.md.
     - The app with a stand-in agent: a session working shows "Working" in Agent Sessions and a spinner on its tab. A session asking "Which layout?" shows "Needs input" in orange and an orange dot on its tab.
   - **Checks:** fmt, clippy, all tests, `kit-spike` and `ui-spike --verify-partial` (0 differing pixels).
+
+### D-476 · Exception breakpoints, Set Value, log points and hit counts with IntelliJ's debugger
+
+The small debugger features left out of D-466.
+
+**Exception breakpoints** (platform: none name a language)
+- **The contribution:** an adapter contribution lists its exception breakpoints (`DebugAdapter::exception_filters`, `ExceptionFilter`: DAP's `exceptionBreakpointFilters`, each with an id, a label and its default).
+- **The model:** `Breakpoints::exceptions` holds them on or off. They're saved as the workspace's `debug.exceptions` (by `adapter/filter`), and kept while an adapter isn't contributed.
+- **View Breakpoints** lists them after the line breakpoints, each with a checkbox.
+- **The session** sends `setExceptionBreakpoints` after the line breakpoints, and again when one is turned on or off (`Debug::exceptions_changed`).
+- **Why a contribution and not the initialize answer:** the filters are known from the contribution before any session, so they can be set first.
+- **Java's** are "uncaught exceptions" and "caught exceptions", both off by default. The wrapper sets IntelliJ's default "Any exception" breakpoint from them (`NOTIFY_UNCAUGHT`, `NOTIFY_CAUGHT`). A stop there is reported as `exception`, with the exception's class, and IntelliJ shows the exception first in the Variables tree.
+
+**Set Value**
+- **The UI:** IntelliJ's F2 in the Variables tree (`debug.setValue`) opens an `InlineEdit` over the value; the tree remembers where each drawn row's value starts. Enter sends `setVariable` to the row's parent (`parent_ref`: the row one level out above it, else the locals scope), when the adapter says `supportsSetVariable`. The answer updates the row.
+- **The adapter:** uses IntelliJ's `XValueModifier`. A value knows whether it can be set only once its presentation has been computed, so it's presented first; until then it said "can't be set".
+
+**Log points and hit counts** (OxIDE already had them; the adapter now takes them)
+- **Log points:** a log message's `{expression}`s become a Java expression IntelliJ evaluates and logs (`"added " + (i)`). The breakpoint doesn't suspend, and IntelliJ's log lines come back as `output` events.
+- **Hit counts:** a hit count is IntelliJ's pass count.
+
+**Verified** (headless OxIDE on the Maven sample's `Main`)
+- **Log points:** a log point in a loop printed "added 0, size 0" to "added 2, size 2".
+- **Set Value:** at a breakpoint, F2 on `n`, typed `42`, Enter; the program printed "items: 42".
+- **Caught exceptions on:** it stopped in `Integer.parseInt:529` (the JDK's source, read-only), with the `NumberFormatException` first among the variables.
+- **Uncaught only:** it passed the caught one and stopped at the `throw` on line 14.
+- **View Breakpoints:** both rows, as saved.
+- **Tests:** the rows, toggling them, saving and loading them; Set Value's parent.
+
+**How this was built:** another session was committing to `phase-4` at the same time, with unfinished changes in shared files. This work was built and checked in a separate worktree (`git worktree --detach`, its own target folder), and committed by staging only its own hunks.
+
+**Renumbered:** "Java's server sees files changed on disk" was committed as D-468, a number another entry already had. It's D-475 now, in its entry and in the code's comments.
 
 ## Open Phase 0 items
 

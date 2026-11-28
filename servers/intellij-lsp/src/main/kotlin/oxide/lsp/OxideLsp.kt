@@ -123,7 +123,7 @@ class SyncWatch : com.intellij.openapi.externalSystem.model.task.ExternalSystemT
 
 /**
  * The project's files (or just `paths`) read again from disk, and those
- * that changed indexed again at once (D-468). Headless, IntelliJ runs no
+ * that changed indexed again at once (D-475). Headless, IntelliJ runs no
  * file watcher; and a refresh alone left a file made while no server ran
  * out of the indexes (its classes not found). Each root's own refresh:
  * `VfsUtil.markDirtyAndRefresh` missed a file deleted meanwhile. Returns
@@ -215,7 +215,7 @@ class Server : LanguageServer, TextDocumentService, WorkspaceService, LanguageCl
                 log("smart after ${System.currentTimeMillis() - t0} ms")
                 project = p
                 ready.complete(p)
-                // What changed on disk while no server ran (D-468).
+                // What changed on disk while no server ran (D-475).
                 queue.execute {
                     try { reconcile(p) } catch (e: Throwable) { log("reconcile failed: $e") }
                 }
@@ -379,7 +379,7 @@ class Server : LanguageServer, TextDocumentService, WorkspaceService, LanguageCl
     private fun lastExitFile(): Path = Paths.get(com.intellij.openapi.application.PathManager.getSystemPath(), "oxide-last-exit")
 
     /**
-     * Files changed while no server ran (D-468), found and handled as
+     * Files changed while no server ran (D-475), found and handled as
      * OxIDE's watcher's are: on disk and modified since the last exit
      * (IntelliJ's own startup refresh may know a new file without indexing
      * it), or known to IntelliJ and gone from disk. Build output and tools'
@@ -420,7 +420,7 @@ class Server : LanguageServer, TextDocumentService, WorkspaceService, LanguageCl
     }
 
     /**
-     * Files changed on disk (D-468: OxIDE's watcher; headless, IntelliJ
+     * Files changed on disk (D-475: OxIDE's watcher; headless, IntelliJ
      * runs none). Refreshed, and those that exist indexed again (a refresh
      * alone left a new Kotlin file out of the indexes). A document holding
      * text the client sent and didn't save keeps it, unless the disk now

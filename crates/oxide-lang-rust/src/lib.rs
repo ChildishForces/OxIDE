@@ -154,6 +154,7 @@ impl Language for Rust {
                 args: Vec::new(),
                 transport: oxide_workbench::language::DebugTransport::Stdio,
                 command: |s| s.text("rust.debugger.path"),
+                exception_filters: Vec::new(),
                 launch: |_| json!({ "sourceLanguages": ["rust"] }),
             }],
             // Its run configuration templates (D-174): Cargo, which the

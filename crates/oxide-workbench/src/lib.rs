@@ -1375,6 +1375,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         ("alt+f8", debug::EVALUATE, "Evaluate Expression…"),
         ("alt+f9", debug::RUN_TO_CURSOR, "Run to Cursor"),
         ("cmd+shift+f8", debug::VIEW_BREAKPOINTS, "View Breakpoints…"),
+        ("f2", debug::SET_VALUE, "Set Value…"),
         ("cmd+l", GOTO_LINE, "Line/Column…"),
         (
             "cmd+enter",
@@ -5729,6 +5730,7 @@ impl Workbench {
 
     /// Languages' debug adapters (D-167).
     pub fn set_debugging(&mut self, adapters: Vec<language::DebugAdapter>) {
+        self.debug.breakpoints.set_exception_filters(&adapters);
         self.debug_adapters = adapters;
     }
 
@@ -5806,6 +5808,7 @@ impl Workbench {
             transport: a.transport,
             adapter_id: a.adapter_id,
             launch: (a.launch)(&self.settings),
+            offers_exceptions: !a.exception_filters.is_empty(),
         };
         let Some(waker) = self.waker.clone() else {
             return;
@@ -6331,6 +6334,7 @@ impl Workbench {
         for ask in self.bp_ui.poll(tree, &mut self.debug.breakpoints, &root) {
             match ask {
                 debug_breakpoints::Ask::Changed(p) => self.debug.breakpoints_changed(&p),
+                debug_breakpoints::Ask::Exceptions => self.debug.exceptions_changed(),
                 debug_breakpoints::Ask::GoTo(p, l) => self.jump(tree, &p, Some((l as u32, 0))),
             }
         }
@@ -6339,6 +6343,7 @@ impl Workbench {
         for r in requests {
             effects.extend(self.debug.act(r));
         }
+        self.debug.poll_edit(tree);
         effects.extend(self.debug.poll(self.waker.as_ref()));
         let mut here: Option<(PathBuf, usize)> = self
             .debug
@@ -6358,6 +6363,7 @@ impl Workbench {
                 debug::Effect::RunToCursor => self.run_to_cursor(tree),
                 debug::Effect::ShowEvaluate => self.show_evaluate(tree),
                 debug::Effect::ShowBreakpoints => self.show_breakpoints(tree),
+                debug::Effect::EditValue(i, at) => self.debug.edit_value(tree, i, at),
                 debug::Effect::HoverValue => {
                     if let Some((editor, word, anchor)) = self.debug_hover.take() {
                         self.debug.show_hover(tree, anchor, editor, word);
@@ -8399,6 +8405,7 @@ impl Workbench {
         ws.run = self.run_configs.local_json();
         ws.debug = serde_json::json!({
             "breakpoints": self.debug.breakpoints.to_json(&self.root_dir),
+            "exceptions": self.debug.breakpoints.exceptions_json(),
             "watches": self.debug.watches,
         });
         // Folds, per file still there (D-214); the most recent 300.
@@ -8499,6 +8506,9 @@ impl Workbench {
         self.debug
             .breakpoints
             .load(&ws.debug["breakpoints"], &self.root_dir);
+        self.debug
+            .breakpoints
+            .load_exceptions(&ws.debug["exceptions"]);
         self.debug.watches = ws.debug["watches"]
             .as_array()
             .map(|a| {

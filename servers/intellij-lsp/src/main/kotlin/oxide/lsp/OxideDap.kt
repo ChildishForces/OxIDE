@@ -93,6 +93,36 @@ fun startDebugAdapter(project: Project) {
     log("debug adapter on ${socket.localPort}")
 }
 
+/**
+ * DAP's log message (`count is {count}`, braces around expressions) as a
+ * Java expression IntelliJ evaluates and logs: `"count is " + (count)`.
+ */
+fun logExpression(message: String): String {
+    val parts = mutableListOf<String>()
+    val text = StringBuilder()
+    var i = 0
+    fun flush() {
+        if (text.isNotEmpty()) {
+            parts += "\"" + text.toString().replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+            text.clear()
+        }
+    }
+    while (i < message.length) {
+        val c = message[i]
+        val close = if (c == '{') message.indexOf('}', i + 1) else -1
+        if (close > i + 1) {
+            flush()
+            parts += "(" + message.substring(i + 1, close) + ")"
+            i = close + 1
+        } else {
+            text.append(c)
+            i++
+        }
+    }
+    flush()
+    return if (parts.isEmpty()) "\"\"" else (listOf("\"\"") + parts).joinToString(" + ")
+}
+
 private fun <T> fail(msg: String): T =
     throw ResponseErrorException(ResponseError(ResponseErrorCode.InternalError, msg, null))
 
@@ -159,6 +189,13 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
             supportsConditionalBreakpoints = true
             supportsEvaluateForHovers = true
             supportsTerminateRequest = true
+            supportsSetVariable = true
+            supportsLogPoints = true
+            supportsHitConditionalBreakpoints = true
+            exceptionBreakpointFilters = arrayOf(
+                ExceptionBreakpointsFilter().apply { filter = "uncaught"; label = "Uncaught exceptions" },
+                ExceptionBreakpointsFilter().apply { filter = "caught"; label = "Caught exceptions" },
+            )
         })
     }
 
@@ -200,6 +237,12 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
                 project.messageBus.connect(project).subscribe(
                     com.intellij.xdebugger.breakpoints.XBreakpointListener.TOPIC,
                     object : com.intellij.xdebugger.breakpoints.XBreakpointListener<com.intellij.xdebugger.breakpoints.XBreakpoint<*>> {
+                        override fun breakpointLogMessage(b: com.intellij.xdebugger.breakpoints.XBreakpoint<*>, session: XDebugSession, message: String) {
+                            client.output(OutputEventArguments().apply {
+                                category = OutputEventArgumentsCategory.CONSOLE
+                                output = if (message.endsWith("\n")) message else message + "\n"
+                            })
+                        }
                         override fun breakpointPresentationUpdated(b: com.intellij.xdebugger.breakpoints.XBreakpoint<*>, session: XDebugSession?) {
                             val msg = (b as? com.intellij.xdebugger.impl.breakpoints.XBreakpointBase<*, *, *>)?.errorMessage
                             if (!msg.isNullOrBlank() && b is XLineBreakpoint<*>) log("breakpoint ${b.shortFilePath}:${b.line + 1}: $msg")
@@ -273,8 +316,13 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
             pool.execute {
                 forget()
                 val stack = s.suspendContext?.activeExecutionStack
+                // An exception breakpoint's stop: the exception's class.
+                val thrown = ((s.suspendContext as? com.intellij.debugger.engine.SuspendContextImpl)?.eventSet
+                    ?.firstOrNull { it is com.sun.jdi.event.ExceptionEvent } as? com.sun.jdi.event.ExceptionEvent)
+                    ?.let { runCatching { it.exception().referenceType().name() }.getOrNull() }
                 client.stopped(StoppedEventArguments().apply {
-                    reason = this@DapSession.reason
+                    reason = if (thrown != null) "exception" else this@DapSession.reason
+                    if (thrown != null) { description = thrown; text = thrown }
                     threadId = stack?.let { threadId(it) }
                     allThreadsStopped = true
                 })
@@ -375,6 +423,18 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
                         @Suppress("UNCHECKED_CAST")
                         addLine(type as XLineBreakpointType<XBreakpointProperties<*>>, file, line).also { bp ->
                             sb.condition?.takeIf { it.isNotBlank() }?.let { bp.conditionExpression = XExpressionImpl.fromText(it) }
+                            // A log point: its message, as an expression; it doesn't stop.
+                            sb.logMessage?.takeIf { it.isNotBlank() }?.let {
+                                bp.logExpressionObject = XExpressionImpl.fromText(logExpression(it))
+                                bp.suspendPolicy = com.intellij.xdebugger.breakpoints.SuspendPolicy.NONE
+                            }
+                            // A hit count: IntelliJ's pass count.
+                            sb.hitCondition?.trim()?.toIntOrNull()?.takeIf { it > 0 }?.let { n ->
+                                (bp.properties as? org.jetbrains.java.debugger.breakpoints.properties.JavaBreakpointProperties<*>)?.apply {
+                                    setCOUNT_FILTER_ENABLED(true)
+                                    setCOUNT_FILTER(n)
+                                }
+                            }
                         }
                     } else null
                     out[i] = Breakpoint().apply {
@@ -389,8 +449,60 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
         return SetBreakpointsResponse().apply { breakpoints = out.requireNoNulls() }
     }
 
+    /**
+     * IntelliJ's "Any exception" breakpoint (Java's default exception
+     * breakpoint), on for the filters asked for: uncaught, caught.
+     */
     override fun setExceptionBreakpoints(args: SetExceptionBreakpointsArguments?): CompletableFuture<SetExceptionBreakpointsResponse> =
-        CompletableFuture.completedFuture(SetExceptionBreakpointsResponse())
+        CompletableFuture.supplyAsync({
+            val filters = args?.filters?.toSet() ?: emptySet()
+            onEdt {
+                WriteAction.run<Throwable> {
+                    val type = XDebuggerUtil.getInstance()
+                        .findBreakpointType(com.intellij.debugger.ui.breakpoints.JavaExceptionBreakpointType::class.java)
+                    val m = XDebuggerManager.getInstance(project).breakpointManager
+                    for (b in m.getDefaultBreakpoints(type)) {
+                        val p = b.properties ?: continue
+                        p.NOTIFY_UNCAUGHT = "uncaught" in filters
+                        p.NOTIFY_CAUGHT = "caught" in filters
+                        b.isEnabled = filters.isNotEmpty()
+                        (b as? com.intellij.xdebugger.impl.breakpoints.XBreakpointBase<*, *, *>)?.fireBreakpointChanged()
+                    }
+                }
+            }
+            log("exception breakpoints: $filters")
+            SetExceptionBreakpointsResponse()
+        }, breakpointQueue)
+
+    // ── Setting values ─────────────────────────────────────────────────
+    override fun setVariable(args: SetVariableArguments): CompletableFuture<SetVariableResponse> = async {
+        val parent = refs[args.variablesReference] ?: fail("No such variables")
+        val child = children(parent).firstOrNull { it.first == args.name }?.second as? XValue
+            ?: fail("No variable ${args.name}")
+        // Its presentation first: a value knows whether it can be set once
+        // it's been computed.
+        present(child)
+        val modifier = runCatching { child.modifierAsync.get(5, TimeUnit.SECONDS) }.getOrNull()
+            ?: child.modifier ?: fail("${args.name} can't be set")
+        val done = CompletableFuture<Unit>()
+        modifier.setValue(XExpressionImpl.fromText(args.value), object : com.intellij.xdebugger.frame.XValueModifier.XModificationCallback {
+            override fun valueModified() { done.complete(Unit) }
+            override fun errorOccurred(errorMessage: String) { done.completeExceptionally(Exception(errorMessage)) }
+        })
+        try {
+            done.get(30, TimeUnit.SECONDS)
+        } catch (e: java.util.concurrent.ExecutionException) {
+            fail(e.cause?.message ?: "Couldn't set it")
+        }
+        // Its value now, read again.
+        val now = children(parent).firstOrNull { it.first == args.name }?.second as? XValue ?: child
+        val (v, t) = javaStyle(present(now))
+        SetVariableResponse().apply {
+            value = v
+            type = t
+            variablesReference = if (present(now).hasChildren) next.getAndIncrement().also { refs[it] = now } else 0
+        }
+    }
 
     // ── Threads and frames ─────────────────────────────────────────────
     private fun threadId(stack: XExecutionStack): Int {
