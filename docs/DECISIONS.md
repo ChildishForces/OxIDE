@@ -7627,6 +7627,47 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Waiting on TypeScript 7.1:** content mappers for Vue and Astro, and their hierarchy markers.
 - **ADR 0018** notes the marketplace's move.
 
+### D-528 · Language servers for the rest of Phase 4; PHP deferred to a server of OxIDE's own (user)
+
+- **Chris's choices:**
+  - **Ruby:** ruby-lsp (Shopify, MIT; VS Code's Ruby extension's default), a gem found on PATH or through the project's Bundler.
+  - **Perl, Starlark, reStructuredText, PowerShell:** servers where installed. Perl Navigator (MIT, fetched with npx), starpls (Apache), esbonio, and PowerShell Editor Services only if installed. `.http` files, regex and batch files get highlighting only.
+- **PHP, deferred:** asked how PhpStorm does it. Its PHP support is JetBrains' own proprietary engine, which isn't in IntelliJ Community, so the headless-IntelliJ route Java takes (ADR 0019) isn't open. No free server matches it:
+  - **Phpactor** (MIT) is the most complete free one, with refactorings, but needs PHP and is slower.
+  - **Intelephense's** free tier lacks rename, implementations and most code actions.
+  - **Psalm's** server is a type checker first.
+  - **Decided (Chris):** "Let's loop back to PHP. I'm thinking later we will create one in Rust." PHP, its grammar included, waits for that work. It will be a native analysis like PhpStorm's, a larger piece than a Phase 4 chunk.
+- **Revisit:** when the Rust PHP server is planned (its own ADR).
+
+### D-529 · Ruby
+
+- **`oxide-lang-ruby`:** tree-sitter-ruby 0.23 (MIT, depends only on `tree-sitter-language`). There's no profile yet.
+- **Query:** upstream's, modified (its licence beside it), in RubyMine's colours:
+  - **Order:** reordered for first-match, without the catch-all `(identifier) @variable` that would win everywhere.
+  - **Keywords:** `nil`/`true`/`false`, `self`/`super`, and Ruby's declarations written as calls: `attr_*`, `include`, `extend`, `require`, `raise`, `private`…
+  - **Strings:** symbols and hash keys alike. Only a string's text is string-coloured, so interpolations keep their own colours, with `#{ }` marked.
+  - **Constants:** all-caps ones as constants, other constants as types.
+  - **The rest:** instance and class variables as fields; definitions, calls and Kernel's own (`puts`, `lambda`…) apart; parameters.
+- **Structure:** classes, modules and methods (singleton methods too) are symbols and sticky headers. Blocks, hashes, arrays and heredocs fold. Comments are `#` and `=begin`/`=end`.
+- **Files:** `.rb`, `.rake`, `.gemspec`, `.ru`, `.rbw`, `.jbuilder`, `.podspec`, and by name `Gemfile`, `Rakefile`, `Guardfile`, `Podfile`, `Fastfile`, `Appfile`, `Brewfile`, `Vagrantfile`, `Capfile`, `Dangerfile`, `Steepfile`, `.irbrc`, `.pryrc`, `.simplecov`. Scripts by `#!` `ruby`, `jruby` or `truffleruby`. New ▸ Ruby File.
+- **Icon:** our own (a cut gem).
+- **Server:** ruby-lsp (D-528).
+  - **Root:** the nearest folder with a `Gemfile`, else the repository.
+  - **Finding it:** looked for on PATH and in rbenv's, asdf's and mise's shims. Missing, it says "gem install ruby-lsp".
+  - **Semantic tokens:** its variables and parameters are left to the grammar, since it marks `self` as a variable and the standard mapping painted it plain.
+- **Not done:**
+  - running Ruby, and RSpec or Minitest in the test runner;
+  - debugging (rdbg);
+  - a profile for Bundler and Rails.
+- **Verified:**
+  - **Tests:** the grammar and query load; classes, modules and methods are symbols; what the query colours.
+  - **Live** (a `/tmp` project, with Homebrew's Ruby 3.4 and ruby-lsp 0.26.11 installed into a `/tmp` gem folder):
+    - **Without the server:** the status bar said how to install it.
+    - **With it:** ruby-lsp started (its `.ruby-lsp` bundle made) and code vision showed "1 usage" over `module Shop`.
+    - **Highlighting** was as intended, `self` keyword-coloured again after the semantic-token change.
+    - **A gotcha:** ruby-lsp refuses a project with a `Gemfile` and no `Gemfile.lock`, which my first sample lacked. Its message goes to the server's log, not a notification.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

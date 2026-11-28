@@ -49,6 +49,7 @@ oxide-lang-proto = { path = "crates/oxide-lang-proto" }
 oxide-lang-graphql = { path = "crates/oxide-lang-graphql" }
 oxide-lang-sql = { path = "crates/oxide-lang-sql" }
 oxide-lang-python = { path = "crates/oxide-lang-python" }
+oxide-lang-ruby = { path = "crates/oxide-lang-ruby" }
 oxide-lang-web = { path = "crates/oxide-lang-web" }
 oxide-lang-shaders = { path = "crates/oxide-lang-shaders" }
 oxide-lang-go = { path = "crates/oxide-lang-go" }

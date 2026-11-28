@@ -79,6 +79,7 @@ fn builtin_languages() -> Vec<Box<dyn Language>> {
         Box::new(oxide_lang_shaders::Shaders),
         Box::new(oxide_lang_go::Go),
         Box::new(oxide_lang_lua::Lua),
+        Box::new(oxide_lang_ruby::Ruby),
         Box::new(oxide_lang_hcl::Hcl),
         Box::new(oxide_lang_nix::Nix),
         Box::new(oxide_lang_csharp::CSharp),

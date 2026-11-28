@@ -35,6 +35,7 @@ oxide-lang-web.workspace = true
 oxide-lang-shaders.workspace = true
 oxide-lang-go.workspace = true
 oxide-lang-lua.workspace = true
+oxide-lang-ruby.workspace = true
 oxide-lang-hcl.workspace = true
 oxide-lang-nix.workspace = true
 oxide-lang-csharp.workspace = true

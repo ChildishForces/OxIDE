@@ -1,0 +1,16 @@
+[package]
+name = "oxide-lang-ruby"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Ruby: grammar, highlighting, symbols, ruby-lsp (ADR 0006, D-529). No profile.
+[dependencies]
+oxide-render.workspace = true
+oxide-syntax.workspace = true
+oxide-workbench.workspace = true
+serde_json = "1"
+# Its tree-sitter grammar; C, MIT (D-072).
+tree-sitter-ruby = "0.23"
