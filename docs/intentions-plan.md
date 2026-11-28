@@ -1,6 +1,12 @@
 # Intentions and code-sense conveniences for every major language: work plan (D-503)
 
-**Status:** proposed, for Chris to review. Each chunk becomes its own piece of work, with its own decision entry and commit. Tick chunks off in the tables as they land.
+**Status:** approved with Chris's choices (D-503, 2026-11-28):
+- **full per-language catalogues;**
+- **preview now;**
+- **Surround With, Unwrap and the bulb with the platform;**
+- **downloads into `/tmp` as before.**
+
+Each chunk becomes its own piece of work, with its own decision entry and commit. Tick chunks off in the tables as they land.
 
 ## Context
 
@@ -69,7 +75,7 @@ The engine:
 - **Duplicates:** where both offer the same thing (rust-analyzer's "Invert if", say), the server's is kept, as it knows types and scopes. Duplicates are detected by an `id` each native intention declares (`invert-if`) mapped to the server's titles or kinds per language, else by title.
 - **Order:** IntelliJ's: quick fixes, then intentions (native and server), then source actions.
 - **Applying:** a native intention applies at once; it needs no `resolve`.
-- **The bulb** (optional chunk P5): IntelliJ shows a bulb at the caret's line when something applies. It needs a cheap "anything here?" check (native: the shape scan; server: a code-action request after typing pauses, throttled).
+- **The bulb** (P4): IntelliJ shows a bulb at the caret's line when something applies. It needs a cheap "anything here?" check (native: the shape scan; server: a code-action request after typing pauses, throttled).
 
 ### 3. Add import (platform helper + per language)
 
@@ -144,31 +150,54 @@ Sizes: **S** ≈ under half a day, **M** ≈ a day, **L** ≈ several days.
 
 | # | Chunk | Size | Contents | Depends on |
 |---|---|---|---|---|
-| A0 | What servers offer | S | For each server, ask for code actions at a set of sample places (scripted, like the hierarchy checks) and record what comes back. Fill in the `?`s. Find settings or preferences that switch actions on (tsserver preferences, gopls analyses, rust-analyzer assists). No code changes, except preferences that are plainly missing | — |
-| P1 | Intentions engine | M | `intentions.scm` captures, shapes, the syntax table, `IntentionContribution` (query or function), a worker scan at the caret. Transforms: invert if, flip ternary, ternary ↔ if/else, swap operands, De Morgan, merge/split ifs. Pure and unit-tested on synthetic snippets | — |
-| P2 | ⌥Enter merges | S–M | Native intentions in the list with the server's; dedupe by id or title; IntelliJ's order; applied at once; the docs page | P1 |
-| L1 | TypeScript / JavaScript | M | Queries and syntax table. Function ↔ arrow (N if tsserver's isn't there). Concatenation ↔ template. Add import checked with CJS and ESM under TS 7; preferences passed | P1, P2, A0 |
-| L2 | Python | M | Queries and table (`not`, `and`/`or`, `a if c else b`). def ↔ lambda, f-strings. **Add import helper** (§3) first used here | P1, P2, A0 |
-| L3 | Go | S–M | Queries for what gopls lacks (invert if if missing, swap operands, split/join `var`) | P1, P2, A0 |
-| L4 | C# | S | Only what Roslyn lacks (likely flip conditional, swap operands) | P1, P2, A0 |
-| L5 | Kotlin | S–M | After A0: what kotlin-lsp lacks (invert if, De Morgan, string templates) | P1, P2, A0 |
-| L6 | Swift | M | Invert if, flip/expand ternary, interpolation, `override` | P1, P2, A0 |
-| L7 | C++ | M | Flip ternary, swap operands, De Morgan, braces, split declarations; clangd's tweaks checked | P1, P2, A0 |
-| L8 | Rust | S | Check rust-analyzer's assists reach ⌥Enter (resolve, snippets in edits); native only where missing | P2, A0 |
-| J1 | Java: intentions through our server | L | `codeAction` and `resolve` in `servers/intellij-lsp`: IntelliJ's intentions and quick fixes at the caret, applied on a copy and diffed to edits. Jar rebuild (as D-500) | — |
-| X1 | Surround With / Unwrap | M | Actions (⌥⌘T, ⇧⌘Delete), per-language templates (in the same query files), re-indent, caret placement | P1 |
-| X2 | Plugins | S | `[language.intentions]` in `plugin.toml` (query and syntax table), `docs/plugins.md` | P1 |
-| P5 | The bulb (optional) | M | The intention bulb at the caret line, throttled checks | P2 |
+| A0 | What servers offer | S–M | For each server, ask for code actions at a set of sample places (scripted, like the hierarchy checks) and record what comes back. Fill in the `?`s. Find settings or preferences that switch actions on (tsserver preferences, gopls analyses, rust-analyzer assists). No code changes, except preferences that are plainly missing | — |
+| P1 | Intentions engine | M | `intentions.scm` captures, shapes, the syntax table, `IntentionContribution` (query or function), a worker scan at the caret. The shared transforms: invert if, flip ternary, ternary ↔ if/else, swap operands, De Morgan, merge/split ifs, braces, split/join declarations. Pure and unit-tested | — |
+| P2 | ⌥Enter merges, with preview | M | Native intentions in the list with the server's; dedupe by id or title; IntelliJ's order; applied at once. **Preview** of the selected entry (native: computed; server: resolved for the selected row, debounced). The docs page | P1 |
+| P3 | Surround With / Unwrap | M | ⌥⌘T and ⇧⌘Delete, with menus and keymap entries (IntelliJ's). Per-language templates in the same query files. Re-indent and caret placement. Unwrap keeps the body | P1 |
+| P4 | The bulb | M | The intention bulb at the caret's line: shown when OxIDE's scan finds something, or a throttled code-action request after typing pauses does; clicking it opens ⌥Enter. Idle stays near 0% CPU | P2 |
+| L1 | TypeScript / JavaScript: shared shapes and imports | M | Queries and syntax table. Function ↔ arrow. Concatenation ↔ template. Add import checked with CJS and ESM under TS 7; preferences passed | P1, P2, A0 |
+| C1 | TypeScript / JavaScript: catalogue | L | WebStorm's list classified; OxIDE's own in batches (e.g. split/merge `if`, `forEach` ↔ `for…of`, optional chaining, destructuring, `async` conversions, JSX attributes) | L1 |
+| J1 | Java: IntelliJ's intentions through our server | L | `codeAction` and `resolve` in `servers/intellij-lsp`: IntelliJ's intentions and quick fixes at the caret, applied on a copy and diffed to edits; headless-unsafe ones filtered out. Jar rebuild (as D-500). This *is* Java's catalogue | P2 |
+| L2 | Python: shared shapes and imports | M | Queries and table (`not`, `and`/`or`, `a if c else b`). def ↔ lambda, f-strings. The **add-import helper** (§3) | P1, P2, A0 |
+| C2 | Python: catalogue | L | PyCharm Community's intentions ported where they're syntax (convert dict literal ↔ `dict()`, flip comparison, quotes, `%` ↔ `format` ↔ f-string, type-annotation intentions…) | L2 |
+| C3 | Kotlin: catalogue | M–L | After A0: if kotlin-lsp exposes IntelliJ's Kotlin intentions, check and fill gaps; else port the syntax ones from IntelliJ Community's Kotlin plugin | P1, P2, A0 |
+| C4 | Rust: catalogue | M | intellij-rust's list against rust-analyzer's assists; native only where rust-analyzer lacks one | P2, A0 |
+| C5 | Go: catalogue | M–L | GoLand's list against gopls; native for the rest (invert if, `if err` helpers, struct tags, receiver conversions…) | P1, P2, A0 |
+| C6 | C#: catalogue | M | Rider's list against Roslyn's (most present); native for gaps | P1, P2, A0 |
+| C7 | C++: catalogue | L | CLion's list against clangd's tweaks; native for the syntax ones (flip, De Morgan, braces, split declarations, `#include` guards…) | P1, P2, A0 |
+| C8 | Swift: catalogue | M | AppCode's list against sourcekit-lsp; native for the rest | P1, P2, A0 |
+| X1 | Plugins | S | `[language.intentions]` in `plugin.toml` (query, syntax table, Surround With templates), `docs/plugins.md` | P1, P3 |
 | — | Postfix completion | — | Separate plan if wanted | — |
 
-**Suggested order:** A0 → P1 → P2 → L1 (TypeScript, Chris's example) → J1 (the biggest single win) → L2 → L3 → L4 → L5 → L6 → L7 → L8 → X1 → X2 → P5.
+**Order:** A0 → P1 → P2 → P3 → P4 → L1 → C1 (TypeScript, Chris's example) → J1 (Java's whole catalogue) → L2 → C2 → C3 → C4 → C5 → C6 → C7 → C8 → X1.
 
-## Decisions for Chris
+This is several weeks of work in all. Each chunk ends usable, so it can stop or reorder anywhere.
 
-1. **Scope of native intentions:** the shapes above (about ten, shared by all languages), or aim at IntelliJ's full per-language catalogues? Recommendation: the shared shapes, plus J1 for Java's full catalogue, then add per-language ones on request.
-2. **Preview:** IntelliJ previews an intention's result beside the list. Worth a chunk, since the diff is cheap for native intentions? Recommendation: later, after P2.
-3. **Surround With / Unwrap and the bulb:** in scope now, or after the languages? Recommendation: after the languages.
-4. **Downloads for checking servers:** as before (TS 7, kotlin-lsp, pyright, IntelliJ into `/tmp`, removed after)? A0 and J1 need them.
+## Chris's decisions (D-503)
+
+1. **Scope: full catalogues.** Every language aims at IntelliJ's own intention list for it, not only the shared shapes. Each language has a catalogue chunk (C-*) working from a reference list (below): every entry is classified as the server's, IntelliJ's (Java) or OxIDE's own, and OxIDE's are implemented in batches. The shared shapes (P1) are the first batch everywhere.
+2. **Preview: now.** The ⌥Enter list shows the selected entry's result beside it, as IntelliJ does: a small diff of the lines it changes.
+   - **OxIDE's intentions** compute it directly.
+   - **Server actions** are resolved for the selected row only, with a short pause so arrowing through the list doesn't flood the server.
+   - **Edits across several files** show the first file and "+N files".
+3. **Surround With, Unwrap/Remove and the bulb: with the platform** (P3, P4).
+4. **Downloads:** as before, into throwaway `/tmp` folders, deleted afterwards.
+
+### Reference catalogues
+
+What each language's catalogue chunk works from. Porting rules follow CLAUDE.md: IntelliJ Community (Apache-2.0) and intellij-rust (MIT) may be ported with their notices; JetBrains' commercial products' lists are used as **names only** (what to offer), never as code.
+
+| Language | Reference | Roughly |
+|---|---|---|
+| Java | IntelliJ Community's intentions and quick fixes, run by our server itself (J1) | ~300 |
+| Kotlin | IntelliJ Community's Kotlin plugin (`intentionDescriptions`); kotlin-lsp may already expose them (A0) | ~150 |
+| Python | IntelliJ Community's Python plugin (PyCharm Community's intentions) | ~50 |
+| Rust | intellij-rust's intentions (MIT), against rust-analyzer's assists | ~70, most already in rust-analyzer |
+| TypeScript / JavaScript | WebStorm's documented intentions (names only), against tsserver's fixes and refactors | ~100 |
+| Go | GoLand's documented intentions (names only), against gopls | ~50 |
+| C# | Rider's documented context actions (names only), against Roslyn's | hundreds, most in Roslyn |
+| C++ | CLion's documented intentions (names only), against clangd's tweaks | ~50 |
+| Swift | AppCode's last documented intentions (names only), against sourcekit-lsp | ~30 |
 
 ## Risks
 

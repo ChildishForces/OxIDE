@@ -7013,7 +7013,7 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
 - **Groovy** stays without markers until it has a language server.
 - **Revisit:** X2 if Vue, Svelte or Astro projects with class hierarchies come up.
 
-### D-503 · A plan for intentions and code-sense conveniences in every major language (proposed)
+### D-503 · A plan for intentions and code-sense conveniences in every major language (user)
 
 - **What (Chris):** "we should also have a number of other convenience code sense features like… importing a symbol that doesn't yet have an import (intelligent, require for CJS and import for ESM), refactoring a const fn = () => {} into function() {}, reverse conditional, reverse ternary, etc. Please prepare a plan of features like this for all major languages."
 - **The plan:** [`intentions-plan.md`](intentions-plan.md), proposed and awaiting Chris's review.
@@ -7021,7 +7021,12 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **OxIDE's own intentions:** an engine driven by each language's `intentions.scm` (shapes such as if, ternary, binary expression, function or lambda, string concatenation), generic transforms, and a small syntax table per language. The query-driven pattern of the hierarchy markers (D-491).
   - **Surfacing what servers offer:** ⌥Enter merging both lists. An add-import helper for servers without one (pyright). IntelliJ's intentions and quick fixes through our Java server.
 - **Also in it:** a per-language catalogue (who provides each intention: server, OxIDE or IntelliJ), chunks with sizes and order, and four decisions for Chris (scope, preview, Surround With / bulb timing, downloads for checking).
-- **Not decided yet:** nothing is built until Chris approves.
+- **Chris's decisions:**
+  - **Full catalogues:** each language aims at IntelliJ's list for it, from a reference catalogue. IntelliJ Community and intellij-rust may be ported; commercial products' lists are names only.
+  - **Preview now,** in ⌥Enter.
+  - **Surround With, Unwrap/Remove and the bulb** with the platform.
+  - **Downloads** into `/tmp` as before.
+- **The plan was updated** with these: catalogue chunks per language, order, and sizes. Several weeks in all.
 
 ## Open Phase 0 items
 
