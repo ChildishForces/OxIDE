@@ -503,15 +503,18 @@ pub struct IntentionSyntax {
     pub flipped: &'static [(&'static str, &'static str)],
     pub true_: &'static str,
     pub false_: &'static str,
-    /// An if/else statement: (condition, then statement, else statement,
-    /// the if's indent, one indent unit).
-    pub if_else: fn(&str, &str, &str, &str, &str) -> String,
-    /// A return of a value, and an assignment.
-    pub return_stmt: fn(&str) -> String,
-    pub assign_stmt: fn(&str, &str) -> String,
-    /// A conditional expression (condition, then, else), if the language
-    /// has one: "Replace 'if else' with '?:'" (D-509).
-    pub ternary: Option<fn(&str, &str, &str) -> String>,
+    /// Templates (D-513): `$c` the condition, `$t` and `$e` the then and
+    /// else statements, `$i` the if's indent, `$u` one indent unit, `$a`
+    /// and `$b` a ternary's branches, `$x` a value, `$v` a target.
+    ///
+    /// An if/else statement (`if ($c) {\n$i$u$t\n$i} else {…}`).
+    pub if_else: &'static str,
+    /// A return of `$x`, and an assignment of `$x` to `$v`.
+    pub return_stmt: &'static str,
+    pub assign_stmt: &'static str,
+    /// A conditional expression, if the language has one: "Replace 'if
+    /// else' with '?:'" (D-509).
+    pub ternary: Option<&'static str>,
 }
 
 /// A language's hierarchy items, for files of `extensions` (D-482, D-491).

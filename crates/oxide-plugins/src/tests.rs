@@ -206,3 +206,54 @@ fn a_language_pack_gives_hierarchy_markers() {
     assert_eq!(found, vec![(0, "Shape".into()), (1, "area".into())]);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A plugin's `[language.intentions]` (D-513): its query on the plugin's
+/// WASM grammar, written with its syntax, loaded on first use; Surround
+/// With's templates and Unwrap from the same query.
+#[test]
+fn a_language_pack_gives_intentions() {
+    let mut lang = zig();
+    let dir = std::env::temp_dir().join(format!(
+        "oxide-intentions-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let query = dir.join("intentions.scm");
+    std::fs::write(
+        &query,
+        "(if_statement condition: (_) @if.condition body: (block_expression) @if.then \
+           (else_clause alternative: (labeled_statement) @if.else)) @if\n\
+         (binary_expression left: (_) @binary.left operator: _ @binary.operator right: (_) @binary.right) @binary\n\
+         (if_statement body: (block_expression (block) @unwrap.body)) @unwrap\n",
+    )
+    .unwrap();
+    lang.def.intentions = Some(manifest::IntentionsDef {
+        query: query.to_string_lossy().into_owned(),
+        and: Some(vec!["and".into()]),
+        or: Some(vec!["or".into()]),
+        surround: vec![manifest::SurroundDef {
+            title: "if".into(),
+            head: "if ($0) {".into(),
+            tail: "}".into(),
+        }],
+        ..Default::default()
+    });
+    let c = lang.contributions();
+    let i = &c.intentions[0];
+    let text = "fn f(a: i32, b: i32) i32 {\n    if (a < b) {\n        return 1;\n    } else {\n        return 2;\n    }\n}\n";
+    let at = text.find("if").unwrap();
+    let found = (i.find)(text, at..at);
+    let invert = found.iter().find(|x| x.id == "invert-if").expect("invert");
+    assert_eq!(
+        oxide_workbench::intentions_query::apply(text, &invert.edits),
+        "fn f(a: i32, b: i32) i32 {\n    if (a >= b) {\n        return 2;\n    } else {\n        return 1;\n    }\n}\n"
+    );
+    let at = text.find("return 1").unwrap();
+    let u = (i.unwrap.as_ref().unwrap())(text, at..at);
+    assert_eq!(u[0].title, "Unwrap 'if...'");
+    assert_eq!(i.surround[0].head, "if ($0) {");
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -296,12 +296,10 @@ pub const INTENTION_SYNTAX: oxide_workbench::language::IntentionSyntax =
         flipped: &[("<", ">"), ("<=", ">="), ("==", "=="), ("!=", "!=")],
         true_: "True",
         false_: "False",
-        if_else: |c, t, e, ind, unit| {
-            format!("if {c}:\n{ind}{unit}{t}\n{ind}else:\n{ind}{unit}{e}")
-        },
-        return_stmt: |e| format!("return {e}"),
-        assign_stmt: |t, e| format!("{t} = {e}"),
-        ternary: Some(|c, a, b| format!("{a} if {c} else {b}")),
+        if_else: "if $c:\n$i$u$t\n$ielse:\n$i$u$e",
+        return_stmt: "return $x",
+        assign_stmt: "$v = $x",
+        ternary: Some("$a if $c else $b"),
     };
 
 /// Surround With's templates (⌥⌘T, D-510), PyCharm's.

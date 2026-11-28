@@ -441,11 +441,9 @@ pub const INTENTION_SYNTAX: oxide_workbench::language::IntentionSyntax =
         flipped: &[("<", ">"), ("<=", ">="), ("==", "=="), ("!=", "!=")],
         true_: "true",
         false_: "false",
-        if_else: |c, t, e, ind, unit| {
-            format!("if {c} {{\n{ind}{unit}{t}\n{ind}}} else {{\n{ind}{unit}{e}\n{ind}}}")
-        },
-        return_stmt: |e| format!("return {e}"),
-        assign_stmt: |t, e| format!("{t} = {e}"),
+        if_else: "if $c {\n$i$u$t\n$i} else {\n$i$u$e\n$i}",
+        return_stmt: "return $x",
+        assign_stmt: "$v = $x",
         ternary: None,
     };
 

@@ -286,6 +286,105 @@ impl PluginLanguage {
         }
     }
 
+    /// Its intentions, from `[language.intentions]` (D-513): the grammar
+    /// and query loaded when first used.
+    fn intentions(
+        self: &Arc<Self>,
+        d: &manifest::IntentionsDef,
+    ) -> oxide_workbench::language::IntentionContribution {
+        use oxide_workbench::language::{FindIntentions, IntentionSyntax, SurroundTemplate};
+        let pairs =
+            |v: &Option<Vec<[String; 2]>>, dflt: &'static [(&'static str, &'static str)]| match v {
+                Some(v) => &*Box::leak(
+                    v.iter()
+                        .map(|[a, b]| (leak(a), leak(b)))
+                        .collect::<Vec<_>>()
+                        .into_boxed_slice(),
+                ),
+                None => dflt,
+            };
+        let words = |v: &Option<Vec<String>>, dflt: &'static [&'static str]| match v {
+            Some(v) => &*Box::leak(leak_all(v).into_boxed_slice()),
+            None => dflt,
+        };
+        let s = |v: &Option<String>, dflt: &'static str| v.as_deref().map(leak).unwrap_or(dflt);
+        let and = words(&d.and, &["&&"]);
+        let or = words(&d.or, &["||"]);
+        let syntax = IntentionSyntax {
+            not: s(&d.not, "!"),
+            and,
+            or,
+            write_and: and.first().copied().unwrap_or("&&"),
+            write_or: or.first().copied().unwrap_or("||"),
+            negated: pairs(&d.negated, &[("<", ">="), (">", "<="), ("==", "!=")]),
+            flipped: pairs(
+                &d.flipped,
+                &[("<", ">"), ("<=", ">="), ("==", "=="), ("!=", "!=")],
+            ),
+            true_: s(&d.true_, "true"),
+            false_: s(&d.false_, "false"),
+            if_else: s(&d.if_else, "if ($c) {\n$i$u$t\n$i} else {\n$i$u$e\n$i}"),
+            return_stmt: s(&d.return_stmt, "return $x;"),
+            assign_stmt: s(&d.assign, "$v = $x;"),
+            ternary: d.ternary.as_deref().map(leak),
+        };
+        // The grammar and query, loaded once on first use (a worker's).
+        type Both = Option<(FindIntentions, FindIntentions)>;
+        let cell: Arc<std::sync::OnceLock<Both>> = Arc::default();
+        let load = {
+            let me = self.clone();
+            let rel = d.query.clone();
+            let cell = cell.clone();
+            move || -> Option<(FindIntentions, FindIntentions)> {
+                cell.get_or_init(|| {
+                    let made = || -> Result<(FindIntentions, FindIntentions), String> {
+                        let wasm = std::fs::read(me.dir.join(&me.def.grammar))
+                            .map_err(|e| format!("{}: {e}", me.def.grammar))?;
+                        let language = oxide_syntax::load_wasm_language(me.grammar_name(), &wasm)?;
+                        let query = std::fs::read_to_string(me.dir.join(&rel))
+                            .map_err(|e| format!("{rel}: {e}"))?;
+                        // Checked now, so a mistake is said once.
+                        oxide_workbench::intentions_query::compile(&language, &query)?;
+                        let find = oxide_workbench::intentions_query::finder(
+                            language.clone(),
+                            &query,
+                            syntax,
+                        )?;
+                        let unwrap =
+                            oxide_workbench::intentions_query::unwrapper(language, &query)?;
+                        Ok((find, unwrap))
+                    };
+                    made()
+                        .map_err(|e| eprintln!("plugin {}: {e}", me.plugin))
+                        .ok()
+                })
+                .clone()
+            }
+        };
+        let load2 = load.clone();
+        oxide_workbench::language::IntentionContribution {
+            extensions: leak_all(&self.def.extensions),
+            find: Arc::new(move |text: &str, at: std::ops::Range<usize>| {
+                load().map(|(f, _)| f(text, at)).unwrap_or_default()
+            }),
+            hide_kinds: Vec::new(),
+            surround: d
+                .surround
+                .iter()
+                .map(|t| SurroundTemplate {
+                    title: leak(&t.title),
+                    head: leak(&t.head),
+                    tail: leak(&t.tail),
+                })
+                .collect(),
+            unwrap: Some(Arc::new(move |text: &str, at: std::ops::Range<usize>| {
+                load2().map(|(_, u)| u(text, at)).unwrap_or_default()
+            })),
+            find_at: None,
+            hide_titles: Vec::new(),
+        }
+    }
+
     /// Its language server, which runs only once the user allows it
     /// (ADR 0018 §6): the consent is keyed by the plugin's id and version.
     fn server(
@@ -354,6 +453,12 @@ impl Language for PluginLanguage {
             .map(|h| me.hierarchy(h))
             .into_iter()
             .collect();
+        let intentions = d
+            .intentions
+            .as_ref()
+            .map(|i| me.intentions(i))
+            .into_iter()
+            .collect();
         let grammar = GrammarContribution {
             names,
             extensions: extensions.clone(),
@@ -369,6 +474,7 @@ impl Language for PluginLanguage {
         LanguageContributions {
             grammars: vec![grammar],
             hierarchy,
+            intentions,
             language_servers: d
                 .server
                 .as_ref()

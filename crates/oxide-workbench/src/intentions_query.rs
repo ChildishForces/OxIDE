@@ -485,7 +485,11 @@ impl<'a, 't> Ctx<'a, 't> {
             let sy = self.syntax;
             let written = match (self.shapes.get(&a.id()), self.shapes.get(&b.id())) {
                 (Some(Shape::Return { value: x }), Some(Shape::Return { value: y })) => {
-                    Some((sy.return_stmt)(&ternary(c, self.src(*x), self.src(*y))))
+                    let t = fill(
+                        ternary,
+                        &[('c', c), ('a', self.src(*x)), ('b', self.src(*y))],
+                    );
+                    Some(fill(sy.return_stmt, &[('x', &t)]))
                 }
                 (
                     Some(Shape::Assign {
@@ -496,10 +500,13 @@ impl<'a, 't> Ctx<'a, 't> {
                         target: t2,
                         value: y,
                     }),
-                ) if self.src(*t1) == self.src(*t2) => Some((sy.assign_stmt)(
-                    self.src(*t1),
-                    &ternary(c, self.src(*x), self.src(*y)),
-                )),
+                ) if self.src(*t1) == self.src(*t2) => {
+                    let t = fill(
+                        ternary,
+                        &[('c', c), ('a', self.src(*x)), ('b', self.src(*y))],
+                    );
+                    Some(fill(sy.assign_stmt, &[('v', self.src(*t1)), ('x', &t)]))
+                }
                 _ => None,
             };
             if let Some(w) = written {
@@ -584,23 +591,32 @@ impl<'a, 't> Ctx<'a, 't> {
         let (stmt, then_s, else_s) = match self.shapes.get(&parent.id()).copied() {
             Some(Shape::Return { value }) if self.unparen(value).id() == n.id() => (
                 parent,
-                (sy.return_stmt)(self.src(then)),
-                (sy.return_stmt)(self.src(else_)),
+                fill(sy.return_stmt, &[('x', self.src(then))]),
+                fill(sy.return_stmt, &[('x', self.src(else_))]),
             ),
             Some(Shape::Assign { target, value }) if self.unparen(value).id() == n.id() => (
                 parent,
-                (sy.assign_stmt)(self.src(target), self.src(then)),
-                (sy.assign_stmt)(self.src(target), self.src(else_)),
+                fill(
+                    sy.assign_stmt,
+                    &[('v', self.src(target)), ('x', self.src(then))],
+                ),
+                fill(
+                    sy.assign_stmt,
+                    &[('v', self.src(target)), ('x', self.src(else_))],
+                ),
             ),
             _ => return,
         };
         let c = self.unparen(cond);
-        let written = (sy.if_else)(
-            self.src(c),
-            &then_s,
-            &else_s,
-            self.indent_of(stmt),
-            self.unit(),
+        let written = fill(
+            sy.if_else,
+            &[
+                ('c', self.src(c)),
+                ('t', &then_s),
+                ('e', &else_s),
+                ('i', self.indent_of(stmt)),
+                ('u', self.unit()),
+            ],
         );
         out.push(Intention {
             id: "ternary-to-if",
@@ -894,6 +910,30 @@ fn unwraps(tree: &Tree, query: &Query, text: &str, at: Range<usize>) -> Vec<Inte
             }
         })
         .collect()
+}
+
+/// `template` with its `$`-placeholders filled (`$$` is a `$`).
+pub fn fill(template: &str, values: &[(char, &str)]) -> String {
+    let mut out = String::new();
+    let mut chars = template.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '$' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek().copied() {
+            Some('$') => {
+                chars.next();
+                out.push('$');
+            }
+            Some(k) if values.iter().any(|v| v.0 == k) => {
+                chars.next();
+                out.push_str(values.iter().find(|v| v.0 == k).unwrap().1);
+            }
+            _ => out.push('$'),
+        }
+    }
+    out
 }
 
 /// `op`'s partner in `pairs` (looked up both ways round).

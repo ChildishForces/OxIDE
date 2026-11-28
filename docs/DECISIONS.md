@@ -7255,6 +7255,21 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - **Rust:** no own intentions, unwrap else (keeping a tail expression), surround loop.
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-513 · Intentions for plugins' languages; the syntax table's statements as templates (intentions plan, X1)
+
+- **Chunk X1** of [`intentions-plan.md`](intentions-plan.md).
+- **Templates:** `IntentionSyntax`'s if/else, return, assignment and ternary were Rust functions, which a manifest can't give. They're now text templates with one-character placeholders: `$c` condition, `$t`/`$e` statements, `$i` indent, `$u` unit, `$x` value, `$v` target, `$a`/`$b` branches, `$$` a dollar (`intentions_query::fill`). All seven languages were moved over and their tests are unchanged.
+- **`[language.intentions]`** in `plugin.toml`:
+  - `query`;
+  - optional `not`, `and`, `or`, `negated`, `flipped`, `true`, `false`, and the templates `if_else`, `return`, `assign`, `ternary`;
+  - `surround` templates.
+  - **Defaults** are C's (`!`, `&&`, `||`, `if (…) {…}`, `return …;`), and no ternary unless given.
+  - **Loading:** the WASM grammar and query load on first use, and a query mistake is printed once.
+- **Docs:** `docs/plugins.md`'s manifest example and a section on the captures, syntax and templates.
+- **Verified:**
+  - **Tests:** the example Zig plugin's WASM grammar with a test query and `and`/`or`: invert if negates `a < b` to `a >= b` and swaps the branches; Unwrap finds the if; the surround template is carried. All languages' intention tests pass on templates.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

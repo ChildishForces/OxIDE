@@ -201,7 +201,7 @@ Sizes: **S** ≈ under half a day, **M** ≈ a day, **L** ≈ several days.
 | C6 ✅ (D-511) | C#: catalogue | M | Rider's list against Roslyn's (most present); native for gaps | P1, P2, A0 |
 | C7 ✅ (D-511) | C++: catalogue | L | CLion's list against clangd's tweaks; native for the syntax ones (flip, De Morgan, braces, split declarations, `#include` guards…) | P1, P2, A0 |
 | C8 ✅ (D-512) | Swift: catalogue | M | AppCode's list against sourcekit-lsp; native for the rest | P1, P2, A0 |
-| X1 | Plugins | S | `[language.intentions]` in `plugin.toml` (query, syntax table, Surround With templates), `docs/plugins.md` | P1, P3 |
+| X1 ✅ (D-513) | Plugins | S | `[language.intentions]` in `plugin.toml` (query, syntax table, Surround With templates), `docs/plugins.md` | P1, P3 |
 | — | Postfix completion | — | Separate plan if wanted | — |
 
 **Order:** A0 → P1 → P2 → P3 → P4 → L1 → C1 (TypeScript, Chris's example) → J1 (Java's whole catalogue) → L2 → C2 → C3 → C4 → C5 → C6 → C7 → C8 → X1.

@@ -103,6 +103,9 @@ pub struct LanguageDef {
     /// (D-501): a `hierarchy.scm` query and how its server is asked.
     #[serde(default)]
     pub hierarchy: Option<HierarchyDef>,
+    /// OxIDE's own ⌥Enter intentions, Surround With and Unwrap (D-513).
+    #[serde(default)]
+    pub intentions: Option<IntentionsDef>,
     #[serde(default)]
     pub server: Option<ServerDef>,
 }
@@ -121,6 +124,57 @@ pub struct HierarchyDef {
     /// `implementation` (default) or `references`.
     #[serde(default)]
     pub down: Option<HierarchyDown>,
+}
+
+/// `[language.intentions]` (D-513): the query (captures as
+/// `oxide_workbench::intentions_query` documents) and how the language
+/// writes code, by default as C does.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct IntentionsDef {
+    pub query: String,
+    /// Logical not as written before an operand (default `!`).
+    #[serde(default)]
+    pub not: Option<String>,
+    /// The operators that are logical and / or (default `&&` / `||`); the
+    /// first of each is written.
+    #[serde(default)]
+    pub and: Option<Vec<String>>,
+    #[serde(default)]
+    pub or: Option<Vec<String>>,
+    /// Comparisons and their negations, and their operands-swapped forms
+    /// (default C's).
+    #[serde(default)]
+    pub negated: Option<Vec<[String; 2]>>,
+    #[serde(default)]
+    pub flipped: Option<Vec<[String; 2]>>,
+    #[serde(default, rename = "true")]
+    pub true_: Option<String>,
+    #[serde(default, rename = "false")]
+    pub false_: Option<String>,
+    /// Templates: `$c` condition, `$t`/`$e` statements, `$i` indent, `$u`
+    /// indent unit, `$x` value, `$v` target, `$a`/`$b` branches.
+    #[serde(default)]
+    pub if_else: Option<String>,
+    #[serde(default, rename = "return")]
+    pub return_stmt: Option<String>,
+    #[serde(default)]
+    pub assign: Option<String>,
+    /// A conditional expression; none if the language has none.
+    #[serde(default)]
+    pub ternary: Option<String>,
+    /// Surround With's templates (`$0` for the caret).
+    #[serde(default)]
+    pub surround: Vec<SurroundDef>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SurroundDef {
+    pub title: String,
+    pub head: String,
+    #[serde(default)]
+    pub tail: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]

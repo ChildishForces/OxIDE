@@ -69,6 +69,12 @@ query = "queries/hierarchy.scm"
 up = "supers"                     # or "declaration", "implementation"
 down = "implementation"           # or "references"
 
+[language.intentions]             # ⌥Enter's rewrites, Surround With, Unwrap
+query = "queries/intentions.scm"
+and = ["and"]                     # defaults are C's: !, &&, ||, if (…) {…}
+or = ["or"]
+surround = [{ title = "if", head = "if ($0) {", tail = "}" }]
+
 [language.server]
 command = "zls"                   # looked up on PATH and the usual install folders
 args = []
@@ -126,6 +132,25 @@ How the server is asked:
   - `references`: references to the type, kept where they're a supertype as written, for servers without implementation.
 
 The query and grammar load when the first file of the language is shown. If the query doesn't compile, the plugin's error is printed and the language has no markers.
+
+#### Context actions, Surround With and Unwrap
+
+`[language.intentions]` gives the language OxIDE's own ⌥Enter rewrites (Invert 'if' condition, Merge nested 'if's, Replace 'if else' with '?:' and back, Invert conditional expression, Flip, Apply De Morgan's law), Surround With's templates and Unwrap/Remove. `query` captures the shapes they work on:
+
+| Capture | Parts | Is |
+|---|---|---|
+| `@if` | `@if.condition`, `@if.then`, `@if.else` (a block), `@if.elseif` (an else that's another if) | an if statement |
+| `@ternary` | `@ternary.condition`, `@ternary.then`, `@ternary.else` | a conditional expression |
+| `@binary` | `@binary.left`, `@binary.operator`, `@binary.right` | a binary expression |
+| `@not` | `@not.operand` | a logical not |
+| `@paren` | `@paren.inner` | parentheses |
+| `@true`, `@false` | | boolean literals |
+| `@effect` | | a call, an assignment…: operands with one aren't swapped |
+| `@return` | `@return.value` | a return statement |
+| `@assign` | `@assign.target`, `@assign.value` | an assignment statement |
+| `@unwrap` | `@unwrap.body`, `(#set! title "else")` | a statement Unwrap can remove, keeping its block |
+
+How the language writes code, each optional (C's by default): `not` (`"!"`), `and` and `or` (lists; the first is written), `negated` and `flipped` (pairs of operators, `[["<", ">="]]`), `true`, `false`, and templates `if_else`, `return`, `assign` and `ternary` (none by default; then "Replace 'if else' with '?:'" isn't offered). Templates use `$c` the condition, `$t`/`$e` the statements, `$i` the indent, `$u` one indent unit, `$x` a value, `$v` an assignment's target and `$a`/`$b` a ternary's branches: Python's `if_else` is `"if $c:\n$i$u$t\n$ielse:\n$i$u$e"`. `surround` lists Surround With's templates: `title`, `head`, `tail` (lines after the body; empty for none), `$0` where the caret goes.
 
 #### The language server
 
