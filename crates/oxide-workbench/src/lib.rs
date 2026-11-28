@@ -9824,7 +9824,9 @@ impl Workbench {
             &authors,
         );
         for path in ask {
-            self.git.blame(&path);
+            if !self.git.blame(&path) {
+                self.code_vision.blame_not_asked(&path);
+            }
         }
         if let Some(at) = next {
             tree.invalidate_at(code_vision::wake_rect(), at);
@@ -9838,10 +9840,11 @@ impl Workbench {
                     tree.set_focus(Some(editor));
                     self.perform_action_without_cx(tree, &actions::FIND_USAGES);
                 }
+                // The author again closes it (D-484), in the editor clicked.
                 code_vision::Click::Annotate(editor) => {
                     tree.set_focus(Some(editor));
-                    if !self.annotate.contains_key(&editor) {
-                        self.toggle_annotate(tree);
+                    if let Some(path) = self.path_of(editor) {
+                        self.toggle_annotate_of(tree, editor, path);
                     }
                 }
             }
@@ -9983,6 +9986,9 @@ impl Workbench {
                 },
                 git::Done::CommitFiles(id, files) => self.git_log.set_details(tree, &id, files),
                 git::Done::Worktrees(l) => self.git_log.set_worktrees(tree, l),
+                // Blame worked out at the old HEAD is out of date: the hints'
+                // authors ask again (D-488).
+                git::Done::HeadMoved => self.code_vision.head_moved(),
                 git::Done::Blame { path, result } => match result {
                     Ok(b) => {
                         self.blames.insert(path.clone(), b);
@@ -10566,6 +10572,12 @@ impl Workbench {
             return;
         };
         let (editor, path) = (d.editor, d.path.clone());
+        self.toggle_annotate_of(tree, editor, path);
+    }
+
+    /// Blame on or off in `editor` (showing `path`), whichever group it's
+    /// in (a hint's author clicked, D-484).
+    fn toggle_annotate_of(&mut self, tree: &mut WidgetTree, editor: WidgetId, path: PathBuf) {
         if self.annotate.remove(&editor).is_some() {
             // The column slides closed (D-475).
             if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)

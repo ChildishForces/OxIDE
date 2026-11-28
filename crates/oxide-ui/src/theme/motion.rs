@@ -106,6 +106,9 @@ pub enum Easing {
     /// Fast, then settling: `1 − (1 − t)³`. Things arriving and
     /// responding (focus, a slide, a fill, entering content).
     OutCubic,
+    /// Faster, then settling longer: `1 − (1 − t)⁵`. Something opening
+    /// out of an edge (the blame column, D-485).
+    OutQuint,
     /// Slow at both ends: half a cubic each way. Things that travel (the
     /// window zoom, a progress sweep).
     InOutCubic,
@@ -120,6 +123,7 @@ impl Easing {
         match self {
             Easing::Linear => t,
             Easing::OutCubic => 1.0 - (1.0 - t).powi(3),
+            Easing::OutQuint => 1.0 - (1.0 - t).powi(5),
             Easing::InOutCubic => {
                 if t < 0.5 {
                     4.0 * t * t * t
@@ -135,14 +139,16 @@ impl Easing {
         match self {
             Easing::Linear => "Linear",
             Easing::OutCubic => "Out cubic",
+            Easing::OutQuint => "Out quint",
             Easing::InOutCubic => "In-out cubic",
             Easing::Smooth => "Smooth",
         }
     }
 
-    pub const ALL: [Easing; 4] = [
+    pub const ALL: [Easing; 5] = [
         Easing::Linear,
         Easing::OutCubic,
+        Easing::OutQuint,
         Easing::InOutCubic,
         Easing::Smooth,
     ];
@@ -152,6 +158,9 @@ impl Easing {
 pub const EASE_RESPOND: Easing = Easing::OutCubic;
 pub const EASE_TRAVEL: Easing = Easing::InOutCubic;
 pub const EASE_FADE: Easing = Easing::Smooth;
+/// Something opening out of an edge and closing back into it: more
+/// ease-out than a response (D-485).
+pub const EASE_REVEAL: Easing = Easing::OutQuint;
 
 // ── Springs and momentum ──────────────────────────────────────────────
 
@@ -255,7 +264,7 @@ pub const CATALOGUE: &[Token] = &[
         value: BLAME,
         group: "Transitions",
         use_: "The editor's blame column opening and closing",
-        easing: Some(EASE_RESPOND),
+        easing: Some(EASE_REVEAL),
     },
     Token {
         name: "GUTTER_DOT",

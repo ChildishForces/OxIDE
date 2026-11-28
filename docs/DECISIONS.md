@@ -6666,7 +6666,49 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Checks:** fmt, all tests. Clippy has no new warnings (the two D-482 named remain).
 - **Revisit:** when tree-sitter-rust reads this syntax itself, go back to the crate. The changes are worth offering upstream, as a PR from Chris's account if he wants.
 
-### D-484 · Types get "Has implementations" too (user)
+### D-484 · Blame's labels slide in with its column; the author toggles blame (user)
+
+- **What (Chris):** "When git blame is open, pressing the person's name again should close it. Also the fade in of the text should happen in concert with the slide, not before/after. And it should be part of the slide."
+- **The labels:** fade on the column's own curve (`EASE_RESPOND` of its progress, D-475's fade over the last 55% gone) and are drawn from the column's moving edge (`annotation_text_x`: 8 px in, less what's still to open), so they come in from the left with it and go back out the same way.
+- **The author's hint (D-481):** toggles blame in the editor clicked (`toggle_annotate_of`, whichever group it's in; it had only opened it, and in the main group's active file).
+- **Found on the way:** resting the mouse on a hint row asked for the docs of the line under it (a `Debug` popup over the derive in the snapshot): a hint row isn't text, so it no longer starts hover docs or a ⌘-link.
+- **Verified:**
+  - **Tests:** the blame test: 30% open, the labels' opacity matches the column's openness, and they start at the moving edge. The hints test: resting on a hint row over text asks for no docs; it failed with the check turned off.
+  - **Snapshots:** the author clicked once (blame open, the hint moved right with the text), then again where it moved to (closed).
+  - **Checks:** fmt, clippy, all tests, `kit-spike` and `ui-spike --verify-partial` (0 differing pixels).
+
+### D-485 · Blame's column eases out more: out-quint (user)
+
+- **What (Chris):** "Can we choose an easing value that is more 'ease-out' esque" (for the blame column's slide and its labels, D-484).
+- **Easing:** a new curve, `Easing::OutQuint`, `1 − (1 − t)⁵`: most of the way out in the first third, then a long settle. Out-cubic, the responses' curve, settles sooner. Its role is `EASE_REVEAL`, something opening out of an edge and closing back into it. The `BLAME` token (220 ms, unchanged) takes it in `CATALOGUE`, and the kitchen sink's Motion page lists it with its formula. Closing runs the same curve backwards (a fast start, slowing as it shuts), as it did with out-cubic.
+- **Where:** the column's width and its labels' opacity, still one curve, so they stay together.
+- **Verified:** the blame test (opacity matching the column's openness on the new curve); fmt, clippy, all tests.
+
+### D-486 · An animation started while painting gets its frames (user)
+
+- **What (Chris):** after D-485's out-quint, "It just doesn't seem possible, the stop is so sudden."
+- **The cause:** not the curve. The host keeps drawing frames while the last frame's `update` said something moved. Blame opened by clicking a hint's author (D-484) starts in the workbench's `will_draw`, during painting, after that frame's `update`. The paint ended scheduling only timers, so the slide got no next frame: it stepped only when something else drew (the mouse moving, the caret's blink, one display frame each), and stopped dead between. Opened from the menu or keys it starts in an event, before `update`, and ran smoothly, which is why it varied.
+- **The fix:** `KitWindow::paint` ends by asking for a frame at once (`redraw_at(now)`, the timed redraw's path, its first step one display frame) while `WidgetTree::wants_frame()`, any widget animating. The next `update` drops widgets that stopped, so it can't keep frames going. Secondary windows' animations step on the main window's frames, so they're unchanged.
+- **Verified:** a tree test (an animation started outside an event wants frames until its widget is done); fmt, clippy, all tests, every binary rebuilt, `kit-spike` and `ui-spike --verify-partial` (0 differing pixels; `editor-spike` at its earlier `*/` step). **Not seen live:** the broken path needs a real click on a hint in a live window, which I didn't drive.
+
+### D-487 · Blame's column eases out closing too (user)
+
+- **What (Chris):** "The opening is fine, but the dismissal is still not ease-out-like."
+- **The cause:** closing ran the opening's curve backwards (progress falling linearly through the same out-quint), which is an ease-in: it lingered open, then slammed shut. A third of the way in it was still 99.8% open.
+- **Now:** each move eases out from where the column is to where it's going (`annotation_from`, `annotation_p`; openness `from + (to − from) · EASE_REVEAL(p)`): fast at first, settling gently into place, open or shut. Turned round midway, a new move starts from where it is (no jump), taking the slide's time in proportion to the distance left, at least a quarter of it. The labels' fade and position still follow the openness.
+- **Verified:**
+  - **Test:** a third of the way in, more than 70% open when opening and under 30% when closing; turned round mid-close with no jump, then open again and shut.
+  - **Checks:** fmt, clippy, all tests, `kit-spike` and `ui-spike --verify-partial`.
+
+### D-488 · Authors over declarations show from startup, and after `HEAD` moves (user)
+
+- **What (Chris):** "when I first load the app, the contributor doesn't appear until first opening git blame?"
+- **The cause:** a file restored at startup is shown before Git's reader has started (the repository still opening). The hints asked for its blame then, and `Git::blame` dropped the request with nowhere to send it, but the file was marked as asked, so it never was. Opening blame asked again, which is why the authors then came.
+- **The fix:** `Git::blame` says whether it sent the request; one that wasn't sent is forgotten (`CodeVision::blame_not_asked`) and asked again on a later frame.
+- **And `HEAD` moving** (a commit, checkout or pull): the reader, which already noticed, now says so (`Done::HeadMoved`), and every shown file's blame is asked again (`CodeVision::head_moved`). D-481's "authors can be stale until shown in a new session" is gone.
+- **Verified:** two snapshots sharing a state folder: one opening `error.rs`, then a start with it restored and no input. With the fix: "9 usages 👤 Ann Lee" and the rest. With the retry turned off: the usages only, no authors, as reported. fmt, clippy, all tests, `kit-spike` and `ui-spike --verify-partial`.
+
+### D-489 · Types get "Has implementations" too (user)
 
 - **What (Chris):** "AppError still doesn't have a Has implementations mark?" D-482 had left structs and enums out.
 - **Now:** a new `HierarchyKind::Type`, which Rust's finder gives each `struct`, `enum` and `union`.

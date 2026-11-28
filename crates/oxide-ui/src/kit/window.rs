@@ -716,6 +716,13 @@ impl<D: WindowDelegate> View for KitWindow<D> {
         if let Some(at) = self.tree.next_timer() {
             cx.redraw_at(at);
         }
+        // An animation started while painting (by the delegate's
+        // `will_draw`: a hint clicked starting blame's slide) gets its next
+        // frame now, not whenever something else draws (D-486): this
+        // frame's update ran before it and said nothing moved.
+        if self.tree.wants_frame() {
+            cx.redraw_at(Instant::now());
+        }
     }
 
     fn event(&mut self, cx: &mut Cx, event: &WindowEvent) {

@@ -1,6 +1,6 @@
 //! A Rust file's place in the trait hierarchy (D-482), for the gutter's
 //! implements / implemented markers: each trait, trait item, struct,
-//! enum and union (whose implementations the server finds, D-484), and
+//! enum and union (whose implementations the server finds, D-489), and
 //! each item of an
 //! `impl Trait for Type` block (which implements, or overrides, the
 //! trait's). Found from the syntax tree alone; no tools.
