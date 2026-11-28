@@ -23,6 +23,14 @@ const INTENTIONS: &str = include_str!("../queries/intentions.scm");
 pub mod imports;
 pub mod intentions;
 mod rewrites;
+pub mod run;
+mod runnables;
+
+/// Python's icon.
+fn icon() -> oxide_render::Icon {
+    oxide_render::Icon::from_svg(include_bytes!("../icons/python.svg"))
+        .expect("bundled icon is valid SVG")
+}
 const EXTENSIONS: &[&str] = &["py", "pyi", "pyw"];
 
 pub struct Python;
@@ -131,8 +139,7 @@ impl Language for Python {
                 FileIcon {
                     names: vec![],
                     extensions: EXTENSIONS.to_vec(),
-                    icon: oxide_render::Icon::from_svg(include_bytes!("../icons/python.svg"))
-                        .expect("bundled icon is valid SVG"),
+                    icon: icon(),
                 },
                 FileIcon {
                     names: vec![],
@@ -140,6 +147,17 @@ impl Language for Python {
                     icon: oxide_render::Icon::from_svg(include_bytes!("../icons/requirements.svg"))
                         .expect("bundled icon is valid SVG"),
                 },
+            ],
+            // The ▶ (D-521): `__main__` checks, and tests in test files.
+            runnables: vec![oxide_workbench::language::RunnablesContribution {
+                language: "python",
+                extensions: vec!["py"],
+                find: Arc::new(runnables::find),
+            }],
+            // Its run configuration templates (D-521).
+            config_types: vec![
+                run::script_type(Some(icon())),
+                run::tests_type(Some(icon())),
             ],
             ..Default::default()
         }

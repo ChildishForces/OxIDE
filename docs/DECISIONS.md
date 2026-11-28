@@ -7466,6 +7466,42 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - **Preview:** with "Extract to constant in enclosing scope" selected, it showed the note.
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-521 · Python, milestone 2: running and tests
+
+- **What (Chris):** "Okay, keep going", after Python's running, tests and debugging were named the biggest Phase 4 gap. The milestones follow Go's and C#'s:
+  - D-401: the language;
+  - this one: running and tests;
+  - next: debugging (debugpy);
+  - last: a profile (environments, uv/Poetry, packages, excluded folders).
+- **Runnables** (`runnables.rs`, tree-sitter), as PyCharm's ▶:
+  - a module-level `if __name__ == "__main__":` (either way round, either quote);
+  - in a test file (`test*.py` or `*_test.py`, pytest's and unittest's default patterns): each module-level `test*` function (async and decorated too); each test class (pytest's `Test*` without an `__init__`, or a `…TestCase` subclass, nested ones too) with its `test*` methods.
+- **The interpreter:** the configuration's, else the project's virtual environment (`.venv`, `venv` or `env` at the folder or above), else `python3` (`python` on Windows). uv, `python -m venv` and Poetry's in-project setting all make `.venv`. Poetry's own environments elsewhere are for the profile.
+- **The Python type** (`run.rs`):
+  - **What it runs:** a script path or a module name (`-m`), with parameters and interpreter options, `PYTHONUNBUFFERED=1`.
+  - **From the ▶:** the file, in its own folder, as PyCharm does.
+- **The Python Tests type:** pytest or unittest, for a file or folder, `Class::test` lines in it, or everything.
+  - **Automatic:** pytest where the project uses it (`pytest.ini`, `conftest.py`, or `pytest` in `pyproject.toml`, `setup.cfg`, `tox.ini` or a requirements file, or installed in its environment), else unittest.
+  - **From the ▶:** in the project folder, the nearest with `pyproject.toml`, `setup.py`, `setup.cfg`, `pytest.ini`, `tox.ini`, `requirements.txt` or `.git`.
+  - **Results:** OxIDE's reporters (`reporters/`, written once to a temporary folder by version, as JavaScript's) stream `##oxide-test {json}` lines.
+    - *pytest:* a plugin (`-p oxide_pytest`, its folder put before `PYTHONPATH`). It writes to the standard output it took before pytest's capture. Its results come from the call, or a setup that failed or skipped, or a failed teardown, with captured output and the failure's report.
+    - *unittest:* a runner script with the same output. It takes pytest-style names (`tests/test_a.py::A::t` becomes `tests.test_a.A.t`), unittest's own, or folders. With none, it discovers from the folder and from a `tests`/`test` folder that isn't a package (unittest since 3.11 finds only packages' tests, so `python -m unittest` alone would miss them).
+  - **Names:** `file::Class::test`, the file relative to the working folder, so the tree, the gutter's results (`test_id`) and reruns (full names) agree for both runners.
+  - **Detected:** a project with a Python project file and tests (a `tests`/`test` folder or test files at its root) suggests "pytest in <project>" or "unittest in <project>".
+- **Not yet:**
+  - debugging (next);
+  - a ▶ for a whole test file;
+  - Poetry's environments outside the project;
+  - a user page for Python, which comes with the profile;
+  - `.pytest_cache` and `.venv` shown in the project tree, which the profile will exclude.
+- **Verified:**
+  - **Tests:** the runnables (main, functions, classes, methods, nested, a `TestCase`, a class with `__init__` skipped, not in non-test files); the interpreter and runner choice; each runnable's command for both runners; `test_id` matching the reporter's names; reruns by full names; the script and module commands; reporter lines as events.
+  - **The reporters, run directly** (pytest 8 in a `/tmp` venv, the system's Python 3.13 for unittest): pytest gave a suite of 5 with passed, failed (with its print and assertion), class and `TestCase` tests and a skip. Both runners named `tests/test_math.py::Cases::test_one` alike, and unittest's discovery found `tests/` without `__init__.py`.
+  - **Live** (this branch's app):
+    - **A failing test:** Run Context on `def test_fails` ran `python -m pytest -p oxide_pytest tests/test_math.py::test_fails` on the project's `.venv`. It showed "Tests failed: 1, passed: 0 of 1 test", the tree `tests/test_math.py › test_fails`, the ✗ in the gutter, and pytest's summary in the console. The ▶ were on each test function, class and method, and on none of the helpers.
+    - **A script:** Run Context on `if __name__ == "__main__":` in `app.py` ran `.venv/bin/python app.py`, printing `hello from True` (the venv's interpreter).
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
