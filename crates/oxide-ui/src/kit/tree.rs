@@ -392,6 +392,12 @@ impl WidgetTree {
         self.animating.insert(id);
     }
 
+    /// Whether a widget is animating: the host must keep drawing frames,
+    /// even for one started after this frame's update (D-486).
+    pub fn wants_frame(&self) -> bool {
+        !self.animating.is_empty()
+    }
+
     /// Re-run layout before the next paint.
     pub fn set_needs_layout(&mut self) {
         self.needs_layout = true;
@@ -3455,6 +3461,20 @@ mod tests {
         assert_eq!(f.tree.frame(f.a), Rect::new(0.0, 0.0, 100.0, 50.0));
         assert_eq!(f.tree.frame(f.b1).x, 100.0);
         assert_eq!(f.tree.frame(f.root).w, 400.0);
+    }
+
+    /// An animation started outside an event (while painting) wants a
+    /// frame until its widget's update says it's done (D-486).
+    #[test]
+    fn a_started_animation_wants_frames_until_done() {
+        let mut tree = WidgetTree::new();
+        let p = tree.add(crate::kit::widgets::Panel::new(taffy::Style::default()));
+        tree.set_root(p);
+        assert!(!tree.wants_frame());
+        tree.start_animation(p);
+        assert!(tree.wants_frame(), "the next frame comes");
+        tree.update(0.008);
+        assert!(!tree.wants_frame(), "a panel doesn't move: done");
     }
 
     #[test]

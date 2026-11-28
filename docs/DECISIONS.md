@@ -6684,6 +6684,13 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
 - **Where:** the column's width and its labels' opacity, still one curve, so they stay together.
 - **Verified:** the blame test (opacity matching the column's openness on the new curve); fmt, clippy, all tests.
 
+### D-486 · An animation started while painting gets its frames (user)
+
+- **What (Chris):** after D-485's out-quint, "It just doesn't seem possible, the stop is so sudden."
+- **The cause:** not the curve. The host keeps drawing frames while the last frame's `update` said something moved. Blame opened by clicking a hint's author (D-484) starts in the workbench's `will_draw`, during painting, after that frame's `update`. The paint ended scheduling only timers, so the slide got no next frame: it stepped only when something else drew (the mouse moving, the caret's blink, one display frame each), and stopped dead between. Opened from the menu or keys it starts in an event, before `update`, and ran smoothly, which is why it varied.
+- **The fix:** `KitWindow::paint` ends by asking for a frame at once (`redraw_at(now)`, the timed redraw's path, its first step one display frame) while `WidgetTree::wants_frame()`, any widget animating. The next `update` drops widgets that stopped, so it can't keep frames going. Secondary windows' animations step on the main window's frames, so they're unchanged.
+- **Verified:** a tree test (an animation started outside an event wants frames until its widget is done); fmt, clippy, all tests, every binary rebuilt, `kit-spike` and `ui-spike --verify-partial` (0 differing pixels; `editor-spike` at its earlier `*/` step). **Not seen live:** the broken path needs a real click on a hint in a live window, which I didn't drive.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
