@@ -7028,6 +7028,28 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Downloads** into `/tmp` as before.
 - **The plan was updated** with these: catalogue chunks per language, order, and sizes. Several weeks in all.
 
+### D-504 · What language servers offer at ⌥Enter (intentions plan, A0)
+
+- **Chunk A0** of [`intentions-plan.md`](intentions-plan.md). The full table is in the plan's "What the servers offer".
+- **How:** a script (in `/tmp`, not kept) asked each server for code actions at the same eleven kinds of place in a sample file, with the diagnostics there as context: an `if`, a ternary, a comparison, `&&`, a lambda, concatenation, a multiple declaration, an unresolved name, a class missing members, a switch, and a selection.
+- **Servers:**
+  - **already installed:** rust-analyzer (rustup's), gopls, clangd and sourcekit-lsp (Xcode's), Roslyn's;
+  - **downloaded into `/tmp`** (approved, removed after): TypeScript 7.0.2, pyright, kotlin-lsp 271.2085.0 (checked against its SHA-256).
+- **Findings:**
+  - **rust-analyzer, Roslyn and kotlin-lsp** (IntelliJ's Kotlin intentions) offer nearly everything asked for.
+  - **gopls** offers invert if, add import, fill switch/struct and extract. It also answers every place with browser and command actions (assembly, documentation, add test, split package…).
+  - **clangd and sourcekit-lsp** offer a few: swap operands, De Morgan, interpolation, switch cases, extract.
+  - **TypeScript 7 offers no refactors,** only quick fixes and source actions.
+  - **pyright offers nothing.**
+  - **Chris's import example already works in TypeScript 7:** in a CommonJS file, `Add import from "./util"` inserts `const { helper } = require("./util");`. In an ES module, `Update import from "./util.js"` adds `helper` to the existing import.
+- **Plan changes:**
+  - P2 gets a per-language list of action kinds to keep out of ⌥Enter (gopls's browser and command actions).
+  - C3 (Kotlin) shrinks to gap-filling, plus hiding dialog halves ("… → Cancel").
+  - Python's and TypeScript's native chunks carry the most.
+- **To check later:**
+  - OxIDE starts clangd with `--header-insertion=never`, which may be why no add-include fix came for `std::vector` (C7).
+  - Roslyn's and kotlin-lsp's implement-members fixes didn't show at the place probed (on the class line, not its name). C6 and C3 will look again.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

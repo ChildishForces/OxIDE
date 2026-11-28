@@ -42,6 +42,41 @@ He wants these for every major language: Rust, TypeScript/JavaScript, Go, Python
 
 So there are two kinds of gap: **missing conveniences** (no server offers invert-if in TypeScript or Python), and **servers' features not reaching the user** (Java's IntelliJ intentions, perhaps settings or preferences that switch a server's actions on).
 
+## What the servers offer (A0, D-504)
+
+**Method:** a script asked each server for code actions at the same eleven kinds of place in a sample file: an `if`, a ternary, a comparison, `&&`, a lambda, string concatenation, a multiple declaration, an unresolved name, a class missing members, a switch, and a selected expression. Real servers, in `/tmp`:
+- rust-analyzer (rustup's);
+- gopls;
+- clangd and sourcekit-lsp (Xcode's);
+- Roslyn's server;
+- TypeScript 7.0.2's native server;
+- pyright;
+- kotlin-lsp 271 on a Gradle project.
+
+Our Java server has no code actions yet (J1).
+
+| Place | Rust | TS 7 | Go | Python | C# | Kotlin | Swift | C++ |
+|---|---|---|---|---|---|---|---|---|
+| `if` | invert if, if → match | — | invert if | — | invert if, to conditional | invert if, if → when, split if, braces | — | — |
+| ternary / if-expression | invert if | — | (none in Go) | — | invert conditional, to statements | invert if, braces, if → when | — | swap operands only |
+| comparison | flip binary expression | — | — | — | — | flip `<`, `&&` → `\|\|` | De Morgan | swap operands |
+| `&&` | De Morgan, flip | — | — | — | `&&` → `\|\|`, split into nested ifs | `&&` → `\|\|`, flip, split if | De Morgan | swap operands |
+| lambda / arrow | closure → fn, add braces | — | — | — | block body | to anonymous function, multi-line | — | — |
+| concatenation | raw string, extract | — | extract constant | — | interpolated string, raw string | template, `buildString`, raw | interpolation, extract | extract |
+| multiple declaration | — | — | — | — | — | (split property) | — | — |
+| unresolved name | **import** (`use`), qualify | **import** (ESM: added to the import; CommonJS: `const { x } = require(…)`) | **add import** | — | **add `using`** | **import class** | — | — (include fixer off: OxIDE starts clangd with `--header-insertion=never`, to check) |
+| missing members | implement members | implement interface | — (`implementInterface` exists) | — | (not at this place) | (not at this place) | — | define constructor… |
+| switch / match | add missing arm | — | fill switch | — | add missing cases, to switch expression | add remaining branches | add missing case | populate switch |
+| selection | extract variable / constant / static / function | — | extract variable | — | extract method / local function, introduce local | extract local variable | extract expression / method | extract subexpression |
+
+**What this changes:**
+- **TypeScript 7 offers no refactors at all,** only quick fixes (import, implement interface) and source actions. Function ↔ arrow, template strings, invert if and the rest are OxIDE's own for TS 7. Older TypeScript through `typescript-language-server` (projects pinned to ≤6) does have tsserver's refactors, and dedupe keeps those. **Chris's import example works already:** the server picks `import` or `require` by the file's module system (above).
+- **pyright offers nothing,** not even add import. Python is the largest native chunk, and the add-import helper (§3) is needed there.
+- **Kotlin's kotlin-lsp exposes IntelliJ's Kotlin intentions,** so C3 is gap-filling, not porting. It doesn't resolve actions later (all edits up front), and some entries are halves of a dialog ("Make 'Sq' 'abstract' → Continue / → Cancel"), which should be hidden.
+- **rust-analyzer and Roslyn** cover nearly everything. C4 and C6 are mostly about checking these reach ⌥Enter well.
+- **gopls** has invert if, add import, fill switch/struct and extract. But it answers **every** place with browser and command actions ("Browse arm64 assembly", "Browse documentation", "Add test", "Split package", "Show compiler optimization details", "Browse gopls feature documentation"), which IntelliJ wouldn't put in ⌥Enter. So **P2 lets a language list action kinds to keep out of the list** (Go: `source.assembly`, `source.doc`, `source.freesymbols`, `source.splitPackage`, `source.toggleCompilerOptDetails`, `source.addTest`, `gopls.doc.features`). They could live in a menu instead.
+- **sourcekit-lsp and clangd** have a few (De Morgan, interpolation, swap operands, switch cases, extract). Invert if, ternary and imports are native there.
+
 ## Design
 
 ### 1. OxIDE's own intentions, driven by queries (platform)
@@ -150,7 +185,7 @@ Sizes: **S** ≈ under half a day, **M** ≈ a day, **L** ≈ several days.
 
 | # | Chunk | Size | Contents | Depends on |
 |---|---|---|---|---|
-| A0 | What servers offer | S–M | For each server, ask for code actions at a set of sample places (scripted, like the hierarchy checks) and record what comes back. Fill in the `?`s. Find settings or preferences that switch actions on (tsserver preferences, gopls analyses, rust-analyzer assists). No code changes, except preferences that are plainly missing | — |
+| A0 ✅ (D-504) | What servers offer | S–M | For each server, ask for code actions at a set of sample places (scripted, like the hierarchy checks) and record what comes back. Fill in the `?`s. Find settings or preferences that switch actions on (tsserver preferences, gopls analyses, rust-analyzer assists). No code changes, except preferences that are plainly missing | — |
 | P1 | Intentions engine | M | `intentions.scm` captures, shapes, the syntax table, `IntentionContribution` (query or function), a worker scan at the caret. The shared transforms: invert if, flip ternary, ternary ↔ if/else, swap operands, De Morgan, merge/split ifs, braces, split/join declarations. Pure and unit-tested | — |
 | P2 | ⌥Enter merges, with preview | M | Native intentions in the list with the server's; dedupe by id or title; IntelliJ's order; applied at once. **Preview** of the selected entry (native: computed; server: resolved for the selected row, debounced). The docs page | P1 |
 | P3 | Surround With / Unwrap | M | ⌥⌘T and ⇧⌘Delete, with menus and keymap entries (IntelliJ's). Per-language templates in the same query files. Re-indent and caret placement. Unwrap keeps the body | P1 |
@@ -159,8 +194,8 @@ Sizes: **S** ≈ under half a day, **M** ≈ a day, **L** ≈ several days.
 | C1 | TypeScript / JavaScript: catalogue | L | WebStorm's list classified; OxIDE's own in batches (e.g. split/merge `if`, `forEach` ↔ `for…of`, optional chaining, destructuring, `async` conversions, JSX attributes) | L1 |
 | J1 | Java: IntelliJ's intentions through our server | L | `codeAction` and `resolve` in `servers/intellij-lsp`: IntelliJ's intentions and quick fixes at the caret, applied on a copy and diffed to edits; headless-unsafe ones filtered out. Jar rebuild (as D-500). This *is* Java's catalogue | P2 |
 | L2 | Python: shared shapes and imports | M | Queries and table (`not`, `and`/`or`, `a if c else b`). def ↔ lambda, f-strings. The **add-import helper** (§3) | P1, P2, A0 |
-| C2 | Python: catalogue | L | PyCharm Community's intentions ported where they're syntax (convert dict literal ↔ `dict()`, flip comparison, quotes, `%` ↔ `format` ↔ f-string, type-annotation intentions…) | L2 |
-| C3 | Kotlin: catalogue | M–L | After A0: if kotlin-lsp exposes IntelliJ's Kotlin intentions, check and fill gaps; else port the syntax ones from IntelliJ Community's Kotlin plugin | P1, P2, A0 |
+| C2 | Python: catalogue | L (pyright offers nothing: A0) | PyCharm Community's intentions ported where they're syntax (convert dict literal ↔ `dict()`, flip comparison, quotes, `%` ↔ `format` ↔ f-string, type-annotation intentions…) | L2 |
+| C3 | Kotlin: catalogue | S–M | kotlin-lsp exposes IntelliJ's Kotlin intentions (A0): hide dialog halves, check its edits apply (no resolve), fill gaps against IntelliJ Community's list | P1, P2, A0 |
 | C4 | Rust: catalogue | M | intellij-rust's list against rust-analyzer's assists; native only where rust-analyzer lacks one | P2, A0 |
 | C5 | Go: catalogue | M–L | GoLand's list against gopls; native for the rest (invert if, `if err` helpers, struct tags, receiver conversions…) | P1, P2, A0 |
 | C6 | C#: catalogue | M | Rider's list against Roslyn's (most present); native for gaps | P1, P2, A0 |
