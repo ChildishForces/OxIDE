@@ -1,0 +1,18 @@
+[package]
+name = "oxide-lang-http"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# HTTP request files (.http, .rest): grammar, highlighting, symbols (ADR
+# 0006, D-531). No server. Its grammar is vendored (D-400): see build.rs.
+[dependencies]
+oxide-render.workspace = true
+oxide-syntax.workspace = true
+oxide-workbench.workspace = true
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1"

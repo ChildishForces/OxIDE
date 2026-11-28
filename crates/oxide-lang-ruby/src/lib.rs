@@ -15,6 +15,8 @@ use oxide_workbench::language::{
 };
 
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
+/// Regex literals as regular expressions (D-531).
+const INJECTIONS: &str = include_str!("../queries/injections.scm");
 const EXTENSIONS: &[&str] = &["rb", "rake", "gemspec", "ru", "rbw", "jbuilder", "podspec"];
 /// Files that are Ruby by name.
 const NAMES: &[&str] = &[
@@ -129,45 +131,44 @@ impl Language for Ruby {
 }
 
 fn grammar() -> Result<oxide_syntax::Grammar, String> {
-    Ok(
-        oxide_syntax::Grammar::new("Ruby", tree_sitter_ruby::LANGUAGE.into(), HIGHLIGHTS)?
-            .with_scopes(&[
+    oxide_syntax::Grammar::new("Ruby", tree_sitter_ruby::LANGUAGE.into(), HIGHLIGHTS)?
+        .with_scopes(&[
+            "class",
+            "module",
+            "method",
+            "singleton_method",
+            "singleton_class",
+        ])
+        .with_folds(
+            &[
                 "class",
                 "module",
                 "method",
                 "singleton_method",
                 "singleton_class",
-            ])
-            .with_folds(
-                &[
-                    "class",
-                    "module",
-                    "method",
-                    "singleton_method",
-                    "singleton_class",
-                    "if",
-                    "unless",
-                    "while",
-                    "until",
-                    "for",
-                    "case",
-                    "case_match",
-                    "begin",
-                    "do_block",
-                    "block",
-                    "hash",
-                    "array",
-                    "heredoc_body",
-                ],
-                &["comment"],
-            )
-            .with_symbols(&[
-                ("class", ""),
-                ("module", ""),
-                ("method", "()"),
-                ("singleton_method", "()"),
-            ]),
-    )
+                "if",
+                "unless",
+                "while",
+                "until",
+                "for",
+                "case",
+                "case_match",
+                "begin",
+                "do_block",
+                "block",
+                "hash",
+                "array",
+                "heredoc_body",
+            ],
+            &["comment"],
+        )
+        .with_symbols(&[
+            ("class", ""),
+            ("module", ""),
+            ("method", "()"),
+            ("singleton_method", "()"),
+        ])
+        .with_injections(INJECTIONS)
 }
 
 #[cfg(test)]

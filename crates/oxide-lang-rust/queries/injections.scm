@@ -26,3 +26,19 @@
 ((block_comment
   doc: (doc_comment) @injection.content)
  (#set! injection.language "markdown"))
+
+; The pattern given to `Regex::new` (and `RegexBuilder::new`, `RegexSet`'s),
+; as a regular expression (D-531).
+((call_expression
+  function: (scoped_identifier
+    path: (_) @_type
+    name: (identifier) @_new)
+  arguments: (arguments
+    .
+    [
+      (string_literal (string_content) @injection.content)
+      (raw_string_literal (string_content) @injection.content)
+    ]))
+  (#match? @_type "(^|::)(Regex|RegexBuilder|bytes::Regex)$")
+  (#eq? @_new "new")
+  (#set! injection.language "regex"))

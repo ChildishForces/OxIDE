@@ -15,6 +15,8 @@ use oxide_workbench::language::{
 };
 
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
+/// `re`'s patterns as regular expressions (D-531).
+const INJECTIONS: &str = include_str!("../queries/injections.scm");
 /// What implements and overrides what (D-499).
 const HIERARCHY: &str = include_str!("../queries/hierarchy.scm");
 /// The shapes OxIDE's own intentions work on (D-510).
@@ -191,15 +193,14 @@ impl Language for Python {
 }
 
 fn grammar() -> Result<oxide_syntax::Grammar, String> {
-    Ok(
-        oxide_syntax::Grammar::new("Python", tree_sitter_python::LANGUAGE.into(), HIGHLIGHTS)?
-            .with_scopes(&["class_definition", "function_definition"])
-            .with_folds(
-                &[],
-                &["comment", "import_statement", "import_from_statement"],
-            )
-            .with_symbols(&[("class_definition", ""), ("function_definition", "()")]),
-    )
+    oxide_syntax::Grammar::new("Python", tree_sitter_python::LANGUAGE.into(), HIGHLIGHTS)?
+        .with_scopes(&["class_definition", "function_definition"])
+        .with_folds(
+            &[],
+            &["comment", "import_statement", "import_from_statement"],
+        )
+        .with_symbols(&[("class_definition", ""), ("function_definition", "()")])
+        .with_injections(INJECTIONS)
 }
 
 #[cfg(test)]

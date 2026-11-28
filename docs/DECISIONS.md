@@ -7693,6 +7693,37 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - **PowerShell and batch:** highlighted as intended.
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-531 · Perl, HTTP request files, regular expressions inside strings
+
+- **Perl** (`oxide-lang-perl`):
+  - **Grammar:** the tree-sitter-perl organisation's own grammar (MIT), which Neovim and Helix use, published as `ts-parser-perl` 2.1. It depends only on `tree-sitter-language`, so nothing is vendored. The crate named `tree-sitter-perl` is an older grammar that links tree-sitter 0.26, and the generated parser is 12 MB, so the published crate was the better route.
+  - **Query:** upstream's, modified (its licence beside it): Neovim's capture names mapped to OxIDE's (`@include`, `@repeat`, `@conditional`… as keywords), its Lua predicate and error and punctuation captures dropped, built-ins before functions, POD as doc comments.
+  - **Structure:** packages and subroutines are symbols and sticky headers. Blocks, anonymous subs and heredocs fold.
+  - **Files:** `.pl`, `.pm`, `.t`, `.psgi`, `.pod`, `cpanfile`, `Makefile.PL`, `Build.PL`, and `#!` `perl`. New ▸ Perl Script.
+  - **Server:** Perl Navigator (MIT), from PATH or through npx (`perlnavigator-server`), as D-528 chose.
+- **HTTP request files** (`oxide-lang-http`, `.http` and `.rest`, as IntelliJ's HTTP Client and VS Code's REST Client write them):
+  - **Grammar:** rest-nvim's tree-sitter-http (MIT), its generated parser vendored at `db8b4398de90` and built by `build.rs` (D-400). The crate published as `tree-sitter-http` names no author or repository and links tree-sitter 0.26.
+  - **Query:** upstream's, modified: methods as keywords, URLs as links, headers as fields, `{{ }}` and variables, responses, `###` separators as comments.
+  - **Injections:** JSON, XML and GraphQL bodies in their languages. Upstream's comment and script injections are dropped (no `comment` grammar here, and `#offset!` isn't supported).
+  - **Structure:** requests are symbols, and sections fold.
+  - **Not done:** no server, and requests don't run yet. Running them is the HTTP Client, a feature of its own.
+- **Regular expressions inside strings** (`oxide-lang-regex`):
+  - **Grammar:** tree-sitter-regex 0.25 (MIT) as a grammar named `regex`, with no files of its own.
+  - **Query:** upstream's, modified to IntelliJ's RegExp colours: groups, classes, quantifiers, alternation and anchors as keywords, escapes as string escapes, group names as properties, counts as numbers. Literal characters keep the string's colour.
+  - **Injected by the languages:**
+    - **JavaScript and TypeScript:** regex literals' patterns (a new `injections-javascript.scm` for the family).
+    - **Python:** the first argument of `re.compile`/`match`/`search`/`sub`/… (Python's first injections query).
+    - **Rust:** the first argument of `Regex::new`, `RegexBuilder::new` and `bytes::Regex::new` (added to its query).
+    - **Ruby:** regex literals.
+    - **Go:** the first argument of `regexp.Compile`/`MustCompile`/`MatchString`/… (Go's first injections query).
+- **Verified:**
+  - **Tests:** each grammar and query loads; Perl's and the http sample's colours and symbols; the regex grammar's colours; every changed language's tests still pass.
+  - **Live** (`/tmp` projects; Perl Navigator fetched by npx into a `/tmp` npm cache):
+    - **Perl:** a module highlighted, POD as documentation, with Perl Navigator running.
+    - **`.http`:** a file highlighted, its JSON body as JSON.
+    - **Regexes:** coloured in all five languages, and plain strings beside them left as strings.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

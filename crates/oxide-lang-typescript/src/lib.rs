@@ -37,6 +37,8 @@ use oxide_workbench::language::{
 const JAVASCRIPT: &str = include_str!("../queries/javascript.scm");
 const JS_PARAMS: &str = include_str!("../queries/javascript-params.scm");
 const JSX: &str = include_str!("../queries/jsx.scm");
+/// Regex literals as regular expressions (D-531).
+const JS_INJECTIONS: &str = include_str!("../queries/injections-javascript.scm");
 const TYPESCRIPT: &str = include_str!("../queries/typescript.scm");
 /// What implements and overrides what (D-492).
 const TS_HIERARCHY: &str = include_str!("../queries/hierarchy-typescript.scm");
@@ -320,12 +322,13 @@ impl Language for TypeScript {
 
 /// A grammar with the family's scopes, folds, symbols and doc comments.
 fn family(grammar: oxide_syntax::Grammar) -> Result<oxide_syntax::Grammar, String> {
-    Ok(grammar
+    grammar
         .with_scopes(SCOPES)
         .with_folds(FOLDS, FOLD_RUNS)
         .with_doc_block_comments(&[("/**", "*/")])
         .with_symbols(SYMBOLS)
-        .with_locals(&["variable_declarator"], LOCAL_SCOPES))
+        .with_locals(&["variable_declarator"], LOCAL_SCOPES)
+        .with_injections(JS_INJECTIONS)
 }
 
 /// JavaScript (with JSX): JSX's patterns, its parameters', then the rest.

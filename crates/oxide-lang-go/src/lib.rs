@@ -32,6 +32,8 @@ use oxide_workbench::language::{
 };
 
 const GO: &str = include_str!("../queries/go.scm");
+/// `regexp`'s patterns as regular expressions (D-531).
+const GO_INJECTIONS: &str = include_str!("../queries/injections.scm");
 /// The shapes OxIDE's own intentions work on (D-511).
 const INTENTIONS: &str = include_str!("../queries/intentions.scm");
 /// Interfaces and what implements them (D-497).
@@ -240,24 +242,23 @@ pub(crate) fn grammar() -> Result<oxide_syntax::Grammar, String> {
 }
 
 fn go() -> Result<oxide_syntax::Grammar, String> {
-    Ok(
-        oxide_syntax::Grammar::new("Go", tree_sitter_go::LANGUAGE.into(), GO)?
-            .with_scopes(&[
-                "function_declaration",
-                "method_declaration",
-                "type_declaration",
-                "func_literal",
-            ])
-            .with_folds(
-                &["import_declaration", "const_declaration", "var_declaration"],
-                &["comment"],
-            )
-            .with_symbols(&[
-                ("function_declaration", "()"),
-                ("method_declaration", "()"),
-                ("type_spec", ""),
-            ]),
-    )
+    oxide_syntax::Grammar::new("Go", tree_sitter_go::LANGUAGE.into(), GO)?
+        .with_scopes(&[
+            "function_declaration",
+            "method_declaration",
+            "type_declaration",
+            "func_literal",
+        ])
+        .with_folds(
+            &["import_declaration", "const_declaration", "var_declaration"],
+            &["comment"],
+        )
+        .with_symbols(&[
+            ("function_declaration", "()"),
+            ("method_declaration", "()"),
+            ("type_spec", ""),
+        ])
+        .with_injections(GO_INJECTIONS)
 }
 
 fn gomod() -> Result<oxide_syntax::Grammar, String> {

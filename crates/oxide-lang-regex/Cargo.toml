@@ -1,0 +1,15 @@
+[package]
+name = "oxide-lang-regex"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Regular expressions, for languages to inject into their regex literals and
+# patterns (ADR 0006, D-531): a grammar alone, no files of its own.
+[dependencies]
+oxide-syntax.workspace = true
+oxide-workbench.workspace = true
+# Its tree-sitter grammar; C, MIT (D-072).
+tree-sitter-regex = "0.25"

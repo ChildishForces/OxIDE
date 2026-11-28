@@ -54,6 +54,9 @@ oxide-lang-starlark = { path = "crates/oxide-lang-starlark" }
 oxide-lang-rst = { path = "crates/oxide-lang-rst" }
 oxide-lang-powershell = { path = "crates/oxide-lang-powershell" }
 oxide-lang-batch = { path = "crates/oxide-lang-batch" }
+oxide-lang-perl = { path = "crates/oxide-lang-perl" }
+oxide-lang-http = { path = "crates/oxide-lang-http" }
+oxide-lang-regex = { path = "crates/oxide-lang-regex" }
 oxide-lang-web = { path = "crates/oxide-lang-web" }
 oxide-lang-shaders = { path = "crates/oxide-lang-shaders" }
 oxide-lang-go = { path = "crates/oxide-lang-go" }

@@ -1,0 +1,18 @@
+[package]
+name = "oxide-lang-perl"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Perl: grammar, highlighting, symbols, Perl Navigator (ADR 0006, D-531).
+# No profile.
+[dependencies]
+oxide-render.workspace = true
+oxide-syntax.workspace = true
+oxide-workbench.workspace = true
+serde_json = "1"
+# Its tree-sitter grammar (tree-sitter-perl's own, published as
+# ts-parser-perl); C, MIT (D-072).
+ts-parser-perl = "2.1"
