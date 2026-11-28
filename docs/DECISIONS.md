@@ -6677,6 +6677,13 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Snapshots:** the author clicked once (blame open, the hint moved right with the text), then again where it moved to (closed).
   - **Checks:** fmt, clippy, all tests, `kit-spike` and `ui-spike --verify-partial` (0 differing pixels).
 
+### D-485 · Blame's column eases out more: out-quint (user)
+
+- **What (Chris):** "Can we choose an easing value that is more 'ease-out' esque" (for the blame column's slide and its labels, D-484).
+- **Easing:** a new curve, `Easing::OutQuint`, `1 − (1 − t)⁵`: most of the way out in the first third, then a long settle. Out-cubic, the responses' curve, settles sooner. Its role is `EASE_REVEAL`, something opening out of an edge and closing back into it. The `BLAME` token (220 ms, unchanged) takes it in `CATALOGUE`, and the kitchen sink's Motion page lists it with its formula. Closing runs the same curve backwards (a fast start, slowing as it shuts), as it did with out-cubic.
+- **Where:** the column's width and its labels' opacity, still one curve, so they stay together.
+- **Verified:** the blame test (opacity matching the column's openness on the new curve); fmt, clippy, all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

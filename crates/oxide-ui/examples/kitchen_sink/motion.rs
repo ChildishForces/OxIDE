@@ -304,7 +304,7 @@ pub fn page(tree: &mut WidgetTree, doc: WidgetId, _: &Ctx) {
         doc,
         "Easing",
         Some(
-            "How a transition moves from start to end. Respond with out-cubic, travel with in-out cubic, fade with smooth.",
+            "How a transition moves from start to end. Respond with out-cubic, reveal with out-quint, travel with in-out cubic, fade with smooth.",
         ),
     );
     let cards = tree.add_child(s, Panel::new(grid(16.0)));
@@ -318,6 +318,11 @@ pub fn page(tree: &mut WidgetTree, doc: WidgetId, _: &Ctx) {
             Easing::OutCubic,
             "1 − (1 − t)³",
             "EASE_RESPOND: focus, slides, fills, entering content",
+        ),
+        (
+            Easing::OutQuint,
+            "1 − (1 − t)⁵",
+            "EASE_REVEAL: opening out of an edge (the blame column)",
         ),
         (
             Easing::InOutCubic,

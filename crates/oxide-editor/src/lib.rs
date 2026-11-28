@@ -2422,7 +2422,7 @@ impl EditorView {
             self.annotation_full =
                 (self.annotation_chars as f32 * self.number_char_w() + 16.0).ceil();
         }
-        let eased = theme::motion::EASE_RESPOND.at(self.annotation_t);
+        let eased = theme::motion::EASE_REVEAL.at(self.annotation_t);
         self.annotation_w = (self.annotation_full * eased).round();
         if !self.annotation_open && self.annotation_t <= 0.0 {
             self.annotations = None;
@@ -2435,7 +2435,7 @@ impl EditorView {
     /// How opaque the blame labels are: as far as the column is open,
     /// on the same curve, so they fade with the slide (D-484).
     fn annotation_alpha(&self) -> f32 {
-        theme::motion::EASE_RESPOND.at(self.annotation_t)
+        theme::motion::EASE_REVEAL.at(self.annotation_t)
     }
 
     /// Where the blame labels start (window px): carried by the column's
