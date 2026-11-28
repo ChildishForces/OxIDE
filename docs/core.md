@@ -126,6 +126,14 @@ rust-analyzer runs out of process (D-065). `oxide-lsp::LspClient` keeps the UI t
 - **Diagnostics are pulled** (`textDocument/diagnostic`) after each change and when the server asks (refresh, or once quiescent). rust-analyzer 1.98 didn't push diagnostics after edits. A result is applied only if it's for the document version on screen.
 - **A check's pushed diagnostics are throttled** (D-203). rust-analyzer republishes a file's whole growing set after every `cargo check` message, so a drain keeps only the latest set per file (`latest_diagnostics`), and sets are shown at most every 250 ms (`PUSHED_EVERY`; a timer thread wakes the UI for the last one).
 - **Files changed on disk** (D-478): servers aren't told by default (rust-analyzer watches the disk itself when the client doesn't offer to, and OxIDE doesn't register watchers). A server contribution with `watch_files` gets the project watcher's batches (`Analysis::files_changed`) as `workspace/didChangeWatchedFiles`, each file changed or, if it's gone, deleted, without registration. Java's IntelliJ server needs it: headless, IntelliJ runs no file watcher.
+- **Companion servers** (D-519): a language may contribute a server with `companion` set, which serves the same files beside its main one (Ruff beside pyright; TypeScript 6's `tsserver` beside TypeScript 7 for its refactorings).
+  - **Documents:** a document's `Doc` holds a `Doc` for each companion, with its own versions; opens, edits, saves and closes go to all of them.
+  - **Problems:** a companion's (pushed or pulled, for the version on screen) are shown with the main server's, unless its `Companion::diagnostics` is off.
+  - **Code actions:** asked of every server at once (`ActionsAsk`), merged once all have answered (a failure counts as none), the main server's first, each title once. Each `CodeAction` keeps its `server`, so it's resolved, and its command run, where it came from.
+  - **Formatting:** a companion's, when the main server has no formatter.
+  - **Missing:** a companion that isn't installed is skipped without a notice and not looked for again this run.
+  - **Not asked:** completion, hover, navigation and everything else go to the main server only.
+- **Commands** (D-519): a code action with a command and no edit (typescript-language-server's refactorings) runs it with `workspace/executeCommand`; the server sends the edit back as `workspace/applyEdit`, answered "applied" and made by the workbench (`Analysis::applied_edits`). Diagnostics keep their `data` to send back with code action requests (Ruff keeps each problem's fix there).
 - **Cancellation:** a newer completion cancels the older one (`$/cancelRequest`); a cancelled id is forgotten, so a late answer is dropped. A completion answer is used only if the caret and version are still the ones it was asked for.
 
 ## 5.3 The trigram index: `oxide-index` (ADR 0012)

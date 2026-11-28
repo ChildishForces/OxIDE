@@ -852,6 +852,22 @@ pub struct LanguageServer {
     /// who wants it run, and what the answer is remembered by. Built-in
     /// languages' servers need none.
     pub consent: Option<Consent>,
+    /// A server that serves beside the language's main one, for the same
+    /// files (D-519): a linter's (Ruff beside a type checker), or an older
+    /// version's for what the newer lacks. `None`: the main server.
+    pub companion: Option<Companion>,
+}
+
+/// What a companion server ([`LanguageServer::companion`]) is asked for.
+/// Its code actions always join the main server's (the same titles once);
+/// it formats a file when the main server can't. It starts only where
+/// `root_for` gives a root, and only if it's installed: missing, it's
+/// skipped without a word, as an optional extra.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Companion {
+    /// Its problems are shown with the main server's (a linter's); off for
+    /// one that would repeat them.
+    pub diagnostics: bool,
 }
 
 /// Who asks to run a language server, and what the answer is kept by
@@ -1267,6 +1283,7 @@ mod tests {
             root_for: |_| None,
             semantic_capture: standard_semantic_capture,
             consent: None,
+            companion: None,
         }];
         tune_servers(
             &mut s,

@@ -93,6 +93,18 @@ OxIDE chooses the server like this:
 
 Because the project's TypeScript comes first, a project pinned to TypeScript 5 uses `typescript-language-server` even if TypeScript 7 is installed globally.
 
+### TypeScript 6 beside TypeScript 7
+
+TypeScript 7's server has no refactorings yet: no Extract, Inline, Move to file, or conversions. To get them in a TypeScript 7 project, install TypeScript 6 beside it the way Microsoft describes, with its `@typescript/typescript6` package, and `typescript-language-server`:
+
+```sh
+npm install -D @typescript/typescript6 typescript-language-server
+```
+
+OxIDE then runs TypeScript 6 beside 7, through `typescript-language-server`, for the same files. {{action:editor.showIntentionActions}} lists both servers' actions, TypeScript 7's first, each title once: **Extract to constant**, **Extract to function**, **Move to a new file** and the rest come from TypeScript 6. Problems, completion and navigation still come from TypeScript 7 alone. Without both packages nothing changes and nothing is said.
+
+Refactorings that TypeScript 6 indents use 4 spaces, whatever the file uses: OxIDE doesn't tell servers the file's indentation yet.
+
 If no server can be found, editing still works (highlighting, structure and folding), just without code insight. To get it, add TypeScript to your project's dependencies, or install TypeScript 7 globally, which needs nothing else. `typescript-language-server` is only needed for projects on TypeScript 6 or earlier. After installing, use {{action:ide.restartLanguageServers}}.
 
 Yarn Plug'n'Play projects (with no `node_modules`) aren't supported: OxIDE finds TypeScript through `node_modules`.
@@ -135,7 +147,7 @@ Besides the TypeScript language server's quick fixes (such as adding a missing i
 - **Convert require to import** for a top-level `require`;
 - in JSX, **Wrap attribute value in braces** and **Remove braces from attribute value**.
 
-The TypeScript 7 server offers no refactorings of its own yet, so Extract and Inline aren't available with it.
+The TypeScript 7 server offers no refactorings of its own yet; see [TypeScript 6 beside TypeScript 7](doc:profile-typescript#typescript-6-beside-typescript-7) for how to get them.
 
 {{action:editor.surroundWith}} offers if, if/else, while, do/while, for, try/catch, try/finally and a block; {{action:editor.unwrap}} removes an if, else, loop or try around the caret.
 

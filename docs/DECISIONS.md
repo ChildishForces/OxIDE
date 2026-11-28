@@ -7397,6 +7397,52 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - **Python:** on a `def` it lists "Convert function to lambda", previewing `add = lambda a, b=1: a + b`, and "Insert documentation string stub".
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-519 · Companion servers: TypeScript 6 beside 7, Ruff beside pyright (user)
+
+- **What (Chris):**
+  - **TypeScript:** run TypeScript 6 beside TypeScript 7 for its refactorings, both at once, rather than a setting that switches one for the other.
+  - **Python:** pyright plus Ruff.
+- **Why:**
+  - **TypeScript 7.1 won't fill the gap.** Its iteration plan (microsoft/TypeScript#63703: RC 1 December 2026, stable in December) lists no refactorings, and the Go code base has no issue or PR porting Extract, Inline or Move to file. The 7.0.2 server answers no `refactor` code actions.
+  - **Microsoft's side-by-side setup is the way in.** It ships TypeScript 6 as `@typescript/typescript6` (which holds `typescript@6` as `@typescript/old`). typescript-language-server can drive its `tsserver.js` when told where it is.
+  - **pyright plus Ruff is the usual setup outside VS Code.** Ruff is the most used code-quality tool (43% in JetBrains' 2026 Django survey). Pylance is Microsoft-only, mypy runs mostly in CI, and ty is still in beta. pyright offers almost no fixes.
+- **Platform: companion servers** (`LanguageServer::companion: Option<Companion { diagnostics }>`). A language may contribute a server that serves the same files beside its main one.
+  - **Documents:** each `Doc` keeps one per companion, with its own versions. Opens, changes, saves and closes go to every server.
+  - **Problems:** a companion's are shown with the main server's (pushed or pulled, for the version on screen), unless `diagnostics` is off.
+  - **Code actions:** every server is asked at once (`ActionsAsk`) and the answers are merged once all have come, a failed request counting as none. The main server's come first and each title appears once. Each `CodeAction` remembers its `server`, so it's resolved, and its command run, on the server that offered it. The bulb works the same way.
+  - **Formatting:** Reformat Code goes to a companion when the main server has no formatter.
+  - **Not installed:** a missing companion is skipped silently (an optional extra) and not looked for again this run. `root_for` returning `None` means not wanted there.
+  - **Not asked:** completion, hover, navigation, rename, hints and tokens stay with the main server.
+  - **Docs:** the languages reference lists a companion as "Beside it, where installed".
+- **Platform: commands and server edits** (`oxide-lsp`). These were missing, so typescript-language-server's refactorings couldn't apply even in TypeScript 6 projects.
+  - **Commands:** a code action with a command and no edit (and nothing to resolve) is run with `workspace/executeCommand`. So is the command of an action that has both, after its edit.
+  - **Edits back:** the server's `workspace/applyEdit` is answered "applied", and the edit is made like any code action's (`Analysis::applied_edits`). The client now offers `applyEdit` and `executeCommand`.
+  - **Diagnostics' `data`** is kept and sent back with code action requests. Ruff keeps each problem's fix there: without it, Ruff offered only Fix all and Organize imports.
+- **TypeScript** (`oxide-lang-typescript/src/server.rs`): a second `typescript-language-server` spec, a companion without problems (TypeScript 7's are the ones shown).
+  - **Where:** only at a root where TypeScript 7 serves the project and `node_modules/@typescript/old/lib/tsserver.js` is at or above it.
+  - **How:** its `initializationOptions` point `tsserver.path` there.
+  - **Never installed by OxIDE:** both packages come from the project (D-370).
+- **Python:** `ruff server` as a companion with problems. It's found in the project's virtual environment (`.venv`, `venv` or `env`, at the root or above), then `~/.local/bin` (uv tool, pipx), `~/.cargo/bin` and PATH. It's never fetched.
+- **Docs:**
+  - the JavaScript and TypeScript page: how to install TypeScript 6 beside 7, and what comes from which;
+  - code actions: second servers, without naming them;
+  - `core.md`: companions and commands.
+- **Not done / known:**
+  - **Indentation:** refactorings from TypeScript 6 indent with 4 spaces whatever the file uses, because OxIDE doesn't tell servers a file's indentation (Reformat Code sends `tabSize: 4` too). That's a separate fix: pass the detected indentation to formatting requests and to typescript-language-server's format settings.
+  - **Previews:** command-based actions have no preview, since their edit exists only once they run.
+  - **TypeScript's rename after extraction:** typescript-language-server asks the client to rename what it extracted (`_typescript.rename`), which isn't done, so the new name stays `newLocal`.
+- **Verified:**
+  - **Tests:**
+    - a command-based action and `workspace/applyEdit` decoded and answered;
+    - several servers' actions merged in order, deduped and tagged;
+    - TypeScript 6 found beside 7 and not beside 6;
+    - Ruff found in a virtual environment above the root;
+    - Python's two servers.
+  - **Live** (this branch's app; npm and pip installs into `/tmp` with their caches there, deleted after):
+    - **TypeScript** (7.0.2 + `@typescript/typescript6` 6.0.2 + typescript-language-server): ⌥Enter on a selected `xs.reduce(…)` listed OxIDE's "Split into declaration and assignment" with TypeScript 6's "Move to a new file", "Extract to inner function in function 'total'", "Extract to function in module scope" and "Extract to constant in enclosing scope". Choosing the last wrote `const newLocal = xs.reduce(…); const sum = newLocal;` through `executeCommand` and `applyEdit`. A run whose remembered caret moved the selection applied "Convert named export to default export" the same way.
+    - **Python** (pyright 1.1.414 from npm, Ruff 0.17.6 in the project's `.venv`): "2 problems" from Ruff. ⌥Enter on `import os` listed "Ruff (F401): Remove unused import: `os`" and "Disable for this line" under the red bulb, with a preview, then "Fix all" and "Organize imports". Choosing the first removed the import. Reformat Code then went to Ruff (pyright has no formatter): `y=[1,2]` became `y = [1, 2]`, with PEP 8's blank lines.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

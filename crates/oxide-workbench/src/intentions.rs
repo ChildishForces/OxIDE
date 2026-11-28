@@ -467,6 +467,7 @@ mod tests {
             disabled: disabled.then(|| "no".to_string()),
             edit: None,
             raw: serde_json::Value::Null,
+            server: 0,
         }
     }
 

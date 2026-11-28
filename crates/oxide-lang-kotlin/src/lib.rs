@@ -109,6 +109,7 @@ impl Language for Kotlin {
                 root_for: oxide_lang_java::java_root,
                 semantic_capture: standard_semantic_capture,
                 consent: None,
+                companion: None,
             }],
             // Run by Java's build tools' types (`jvm`).
             runnables: vec![RunnablesContribution {

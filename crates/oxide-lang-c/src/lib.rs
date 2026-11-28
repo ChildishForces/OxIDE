@@ -128,6 +128,7 @@ impl Language for CFamily {
                 root_for: repository_root,
                 semantic_capture: standard_semantic_capture,
                 consent: None,
+                companion: None,
             }],
             comments: vec![CommentContribution {
                 extensions: all,

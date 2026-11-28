@@ -92,6 +92,7 @@ impl Language for Bash {
                 root_for: repository_root,
                 semantic_capture: standard_semantic_capture,
                 consent: None,
+                companion: None,
             }],
             // By name, and scripts without an extension by their `#!`.
             file_types: vec![

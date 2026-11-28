@@ -753,3 +753,48 @@ fn file_changes_are_changed_or_deleted() {
         ] })
     );
 }
+
+/// A refactoring that's a command (D-519): it runs on the server, which
+/// sends its edit back as `workspace/applyEdit`, answered "applied".
+#[test]
+fn commands_run_and_their_edits_come_back() {
+    let a = code_action(&json!({
+        "title": "Extract to function in module scope",
+        "kind": "refactor.extract.function",
+        "command": { "command": "_typescript.applyRefactoring", "arguments": [{ "file": "a.ts" }] },
+    }))
+    .unwrap();
+    assert!(a.edit.is_none());
+    assert_eq!(
+        a.command().unwrap()["command"],
+        "_typescript.applyRefactoring"
+    );
+    let plain = code_action(&json!({ "title": "Fix", "edit": { "changes": {} } })).unwrap();
+    assert!(plain.command().is_none());
+
+    let shared = Shared {
+        pending: Mutex::new(HashMap::new()),
+        uris: Mutex::new(Vec::new()),
+        next_id: AtomicI64::new(1),
+        will_rename: std::sync::atomic::AtomicBool::new(false),
+        full_sync: std::sync::atomic::AtomicBool::new(false),
+        capabilities: Mutex::new(None),
+        answered: std::sync::atomic::AtomicBool::new(false),
+    };
+    let (reply, replies) = std::sync::mpsc::channel();
+    let msg = json!({
+        "jsonrpc": "2.0", "id": 7, "method": "workspace/applyEdit",
+        "params": { "label": "Extract", "edit": { "changes": { "file:///a.ts": [
+            { "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } },
+              "newText": "x" }
+        ] } } },
+    });
+    let event = handle(&msg, &shared, &reply, &Value::Null, &mut HashMap::new());
+    let Some(LspEvent::ApplyEdit { edit }) = event else {
+        panic!("no edit");
+    };
+    assert_eq!(edit.changes.len(), 1);
+    let answer = replies.try_recv().unwrap();
+    assert_eq!(answer["id"], 7);
+    assert_eq!(answer["result"]["applied"], true);
+}

@@ -5690,7 +5690,17 @@ impl Workbench {
         }
         match self.intentions.chosen(tree) {
             Some(intentions::Chosen::Server(editor, action)) => match &action.edit {
-                Some(edit) => self.apply_edit(tree, edit),
+                // Its edit, then its command if it has one too (LSP's
+                // order).
+                Some(edit) => {
+                    self.apply_edit(tree, edit);
+                    self.analysis.run_command(&action);
+                }
+                // A command that makes the edit itself (a refactoring's,
+                // D-519): nothing to resolve.
+                None if action.command().is_some() && action.raw.get("data").is_none() => {
+                    self.analysis.run_command(&action);
+                }
                 None => self.analysis.resolve_code_action(tree, editor, &action),
             },
             Some(intentions::Chosen::Native(editor, version, i)) => {
@@ -5760,9 +5770,20 @@ impl Workbench {
         }
         if let Some(action) = self.analysis.action_resolved.take() {
             match &action.edit {
-                Some(edit) => self.apply_edit(tree, edit),
+                Some(edit) => {
+                    self.apply_edit(tree, edit);
+                    self.analysis.run_command(&action);
+                }
+                None if self.analysis.run_command(&action) => {}
                 None => self.notice = Some(format!("“{}” made no change", action.title)),
             }
+        }
+        // What commands did (D-519): the servers' edits.
+        for edit in std::mem::take(&mut self.analysis.applied_edits) {
+            self.apply_edit(tree, &edit);
+        }
+        if let Some(msg) = self.analysis.command_error.take() {
+            self.notice = Some(msg);
         }
     }
 
@@ -12093,6 +12114,7 @@ impl Workbench {
                     message: p.message,
                     code: None,
                     source: Some(source),
+                    data: None,
                 })
                 .collect();
             self.analysis.set_inspected(tree, id, diags);

@@ -886,6 +886,7 @@ mod tests {
             message: message.into(),
             code: None,
             source: None,
+            data: None,
         }
     }
 

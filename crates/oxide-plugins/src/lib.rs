@@ -419,6 +419,7 @@ impl PluginLanguage {
                 who: format!("The {} plugin", self.plugin_name),
                 key: format!("{}@{}", self.plugin, self.plugin_version),
             }),
+            companion: None,
         }
     }
 }

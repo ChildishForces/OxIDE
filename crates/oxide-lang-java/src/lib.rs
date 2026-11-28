@@ -185,6 +185,7 @@ impl Language for Java {
                 root_for: java_root,
                 semantic_capture: standard_semantic_capture,
                 consent: None,
+                companion: None,
             }],
             server_config: vec![ServerConfig {
                 language: "java",

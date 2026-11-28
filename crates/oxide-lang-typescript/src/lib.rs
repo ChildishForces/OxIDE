@@ -30,8 +30,8 @@ pub mod templates;
 use server::{native_server, project_program};
 
 use oxide_workbench::language::{
-    CommentContribution, GrammarContribution, Language, LanguageContributions, LanguageServer,
-    RunnablesContribution, SymbolIcons, repository_root, standard_semantic_capture,
+    CommentContribution, Companion, GrammarContribution, Language, LanguageContributions,
+    LanguageServer, RunnablesContribution, SymbolIcons, repository_root, standard_semantic_capture,
 };
 
 const JAVASCRIPT: &str = include_str!("../queries/javascript.scm");
@@ -183,37 +183,74 @@ impl Language for TypeScript {
                     make: std::sync::Arc::new(tsx),
                 },
             ],
-            language_servers: vec![LanguageServer {
-                language_id: "typescript",
-                extensions: all.clone(),
-                document_languages: vec![
-                    ("tsx", "typescriptreact"),
-                    ("js", "javascript"),
-                    ("mjs", "javascript"),
-                    ("cjs", "javascript"),
-                    ("jsx", "javascriptreact"),
-                ],
-                home_dirs: vec![".volta/bin", ".bun/bin", ".npm-global/bin"],
-                program_for: Some(project_program),
-                launch_for: Some(native_server),
-                init_for: None,
-                install_hint: None,
-                command: "typescript-language-server".into(),
-                args: vec!["--stdio"],
-                // Never installed by OxIDE (D-370): used where it is.
-                npx_package: None,
-                init_options: Some(serde_json::json!({})),
-                settings: serde_json::json!({}),
-                on_start: None,
-                runtime_download: None,
-                watch_files: false,
-                download: None,
-                env: Vec::new(),
-                reports_status: false,
-                root_for: repository_root,
-                semantic_capture: standard_semantic_capture,
-                consent: None,
-            }],
+            language_servers: vec![
+                LanguageServer {
+                    language_id: "typescript",
+                    extensions: all.clone(),
+                    document_languages: vec![
+                        ("tsx", "typescriptreact"),
+                        ("js", "javascript"),
+                        ("mjs", "javascript"),
+                        ("cjs", "javascript"),
+                        ("jsx", "javascriptreact"),
+                    ],
+                    home_dirs: vec![".volta/bin", ".bun/bin", ".npm-global/bin"],
+                    program_for: Some(project_program),
+                    launch_for: Some(native_server),
+                    init_for: None,
+                    install_hint: None,
+                    command: "typescript-language-server".into(),
+                    args: vec!["--stdio"],
+                    // Never installed by OxIDE (D-370): used where it is.
+                    npx_package: None,
+                    init_options: Some(serde_json::json!({})),
+                    settings: serde_json::json!({}),
+                    on_start: None,
+                    runtime_download: None,
+                    watch_files: false,
+                    download: None,
+                    env: Vec::new(),
+                    reports_status: false,
+                    root_for: repository_root,
+                    semantic_capture: standard_semantic_capture,
+                    consent: None,
+                    companion: None,
+                },
+                LanguageServer {
+                    // TypeScript 6 beside 7 (D-519): its refactorings and fixes
+                    // where the project has both.
+                    language_id: "typescript",
+                    extensions: all.clone(),
+                    document_languages: vec![
+                        ("tsx", "typescriptreact"),
+                        ("js", "javascript"),
+                        ("mjs", "javascript"),
+                        ("cjs", "javascript"),
+                        ("jsx", "javascriptreact"),
+                    ],
+                    home_dirs: vec![".volta/bin", ".bun/bin", ".npm-global/bin"],
+                    program_for: Some(project_program),
+                    launch_for: None,
+                    init_for: Some(server::beside_init),
+                    install_hint: None,
+                    command: "typescript-language-server".into(),
+                    args: vec!["--stdio"],
+                    // Never installed by OxIDE (D-370): used where it is.
+                    npx_package: None,
+                    init_options: Some(serde_json::json!({})),
+                    settings: serde_json::json!({}),
+                    on_start: None,
+                    runtime_download: None,
+                    watch_files: false,
+                    download: None,
+                    env: Vec::new(),
+                    reports_status: false,
+                    root_for: server::beside_root,
+                    semantic_capture: standard_semantic_capture,
+                    consent: None,
+                    companion: Some(Companion { diagnostics: false }),
+                },
+            ],
             symbol_icons: ["JavaScript", "TypeScript", "TSX"]
                 .into_iter()
                 .map(|grammar| SymbolIcons {

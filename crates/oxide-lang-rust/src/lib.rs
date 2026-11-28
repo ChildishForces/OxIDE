@@ -111,6 +111,7 @@ impl Language for Rust {
                 root_for: workspace_root,
                 semantic_capture,
                 consent: None,
+                companion: None,
             }],
             runnables: vec![RunnablesContribution {
                 language: "rust",

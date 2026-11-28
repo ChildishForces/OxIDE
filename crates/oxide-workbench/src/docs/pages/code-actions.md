@@ -17,6 +17,8 @@ A list opens under the caret, with what the language server offers and what OxID
 - **Then OxIDE's own intentions**, where the file's language has them: small rewrites such as **Invert 'if' condition**, **Merge nested 'if's**, **Invert conditional expression**, **Replace '?:' with 'if else'**, **Flip** a comparison's operands and **Apply De Morgan's law**. Where the server already offers the same thing, only the server's is listed.
 - **Then everything else**, in the server's order: refactorings (extract, inline, rewrite), source actions (such as organising imports) and generators (code the server can write for you).
 
+Some languages run a second server beside the main one, where it's installed: a linter's, say, or an older version's for what the newer one can't do yet. Its problems show with the main server's, its actions join the list (each title once, the main server's first), and {{action:editor.reformatCode}} uses it when the main server can't format. The language's page says which.
+
 When something can be done at the caret, a **bulb** appears in the gutter on its line (red when there's a quick fix for a problem there), a moment after you stop typing or moving. Click it to open the same list.
 
 Beside the list, a **preview** shows the code the selected entry would leave, as IntelliJ does. It follows the selection as you move through the list; a change to other files says how many.

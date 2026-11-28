@@ -96,6 +96,7 @@ impl Language for Nix {
                 root_for: nix_root,
                 semantic_capture: standard_semantic_capture,
                 consent: None,
+                companion: None,
             }],
             comments: vec![CommentContribution {
                 extensions: EXTENSIONS.to_vec(),

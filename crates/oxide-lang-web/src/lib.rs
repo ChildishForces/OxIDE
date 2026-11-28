@@ -155,6 +155,7 @@ impl Language for Web {
                     root_for: repository_root,
                     semantic_capture: standard_semantic_capture,
                     consent: None,
+                    companion: None,
                 },
                 // Vue's 2, standalone (`hybridMode: false`): 3 only works
                 // beside a TypeScript server running Vue's plugin, with the
@@ -182,6 +183,7 @@ impl Language for Web {
                     root_for: package_root,
                     semantic_capture: standard_semantic_capture,
                     consent: None,
+                    companion: None,
                 },
                 LanguageServer {
                     language_id: "astro",
@@ -206,6 +208,7 @@ impl Language for Web {
                     root_for: package_root,
                     semantic_capture: standard_semantic_capture,
                     consent: None,
+                    companion: None,
                 },
             ],
             comments: vec![CommentContribution {

@@ -195,6 +195,7 @@ impl Language for Go {
                 root_for: module_root,
                 semantic_capture: standard_semantic_capture,
                 consent: None,
+                companion: None,
             }],
             comments: vec![CommentContribution {
                 extensions: ALL.to_vec(),

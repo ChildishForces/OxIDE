@@ -19,6 +19,13 @@
 //! back to its package (npm, nvm, Homebrew; Volta's image folder). An
 //! older TypeScript, or none, leaves it to `typescript-language-server`.
 //! Files are only read here (D-174: language crates run no tools).
+//!
+//! **TypeScript 6 beside 7** (D-519): TypeScript 7's server has no
+//! refactorings yet. Where a project served by 7 also has TypeScript 6
+//! installed side by side as Microsoft describes (`@typescript/typescript6`,
+//! which holds it as `node_modules/@typescript/old`),
+//! `typescript-language-server` drives that one's `tsserver` beside 7, for
+//! its refactorings and fixes (no problems: 7's are the ones shown).
 
 use std::path::{Path, PathBuf};
 
@@ -197,6 +204,29 @@ pub(crate) fn native_server(root: &Path) -> Option<(String, Vec<String>)> {
     native_server_in(root, &dirs, home.as_deref())
 }
 
+/// TypeScript 6's `tsserver.js` from `@typescript/typescript6` (its
+/// `@typescript/old`), at or above `root`.
+pub(crate) fn tsserver6_in(root: &Path) -> Option<PathBuf> {
+    root.ancestors()
+        .map(|d| d.join("node_modules/@typescript/old/lib/tsserver.js"))
+        .find(|p| p.is_file())
+}
+
+/// The root for TypeScript 6's server beside 7 (D-519): where 7 serves the
+/// project and 6 is installed beside it.
+pub(crate) fn beside_root(path: &Path) -> Option<PathBuf> {
+    let root = oxide_workbench::language::repository_root(path)?;
+    (tsserver6_in(&root).is_some() && native_server(&root).is_some()).then_some(root)
+}
+
+/// Its options: drive TypeScript 6's `tsserver`, not one it finds itself.
+pub(crate) fn beside_init(root: &Path) -> Result<Option<serde_json::Value>, String> {
+    let path = tsserver6_in(root).ok_or("TypeScript 6 isn't installed beside 7")?;
+    Ok(Some(
+        serde_json::json!({ "tsserver": { "path": path.to_string_lossy() } }),
+    ))
+}
+
 /// `typescript-language-server` from the project's own
 /// `node_modules/.bin` (the root or a folder above it); else `None`, and
 /// it's looked for on PATH and in the usual folders.
@@ -245,6 +275,33 @@ mod tests {
             std::fs::write(lib.join(bin), "").unwrap();
         }
         p
+    }
+
+    /// TypeScript 6 beside 7 (D-519): found from a package below the
+    /// project's root, and only wanted where 7 serves the project.
+    #[test]
+    fn typescript_6_beside_7() {
+        let dir = scratch("beside");
+        std::fs::create_dir_all(dir.join("packages/app")).unwrap();
+        let modules = dir.join("node_modules");
+        assert_eq!(tsserver6_in(&dir.join("packages/app")), None);
+        let old = modules.join("@typescript/old/lib");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("tsserver.js"), "").unwrap();
+        assert_eq!(
+            tsserver6_in(&dir.join("packages/app")),
+            Some(old.join("tsserver.js"))
+        );
+        let init = beside_init(&dir).unwrap().unwrap();
+        assert_eq!(
+            init["tsserver"]["path"],
+            old.join("tsserver.js").to_string_lossy().as_ref()
+        );
+        // Wanted beside 7 only: 6 itself is the main server otherwise.
+        package(&modules, "typescript", "tsc", "7.0.2", true);
+        assert!(native_server_in(&dir, &[], None).is_some());
+        package(&modules, "typescript", "tsc", "6.0.2", false);
+        assert!(native_server_in(&dir, &[], None).is_none());
     }
 
     /// The project's TypeScript 7 serves itself through its native binary,

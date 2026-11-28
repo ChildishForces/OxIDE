@@ -106,6 +106,7 @@ impl Language for Swift {
                 root_for: project_root,
                 semantic_capture,
                 consent: None,
+                companion: None,
             }],
             symbol_icons: vec![SymbolIcons {
                 grammar: "Swift",

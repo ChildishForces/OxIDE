@@ -4,11 +4,13 @@
 //! (`python`, `python3`), `requirements*.txt` by name (its icon and
 //! comments), and pyright as the language server (`pyright-langserver
 //! --stdio`, else through npx): types, completion, go to, diagnostics.
+//! Ruff's server (`ruff server`) serves beside it where it's installed
+//! (D-519): its lint problems and their fixes, and Reformat Code.
 
 use std::sync::Arc;
 
 use oxide_workbench::language::{
-    CommentContribution, FileIcon, FileTypeContribution, GrammarContribution, Language,
+    CommentContribution, Companion, FileIcon, FileTypeContribution, GrammarContribution, Language,
     LanguageContributions, LanguageServer, repository_root, standard_semantic_capture,
 };
 
@@ -63,30 +65,63 @@ impl Language for Python {
                     interpreters: Vec::new(),
                 },
             ],
-            language_servers: vec![LanguageServer {
-                language_id: "python",
-                extensions: EXTENSIONS.to_vec(),
-                command: "pyright-langserver".into(),
-                args: vec!["--stdio"],
-                npx_package: Some("pyright"),
-                document_languages: Vec::new(),
-                home_dirs: Vec::new(),
-                program_for: None,
-                launch_for: None,
-                init_for: None,
-                install_hint: None,
-                init_options: None,
-                settings: serde_json::json!({ "python": { "analysis": { "autoSearchPaths": true, "useLibraryCodeForTypes": true, "diagnosticMode": "openFilesOnly" } } }),
-                on_start: None,
-                runtime_download: None,
-                watch_files: false,
-                download: None,
-                env: Vec::new(),
-                reports_status: false,
-                root_for: repository_root,
-                semantic_capture: standard_semantic_capture,
-                consent: None,
-            }],
+            language_servers: vec![
+                LanguageServer {
+                    language_id: "python",
+                    extensions: EXTENSIONS.to_vec(),
+                    command: "pyright-langserver".into(),
+                    args: vec!["--stdio"],
+                    npx_package: Some("pyright"),
+                    document_languages: Vec::new(),
+                    home_dirs: Vec::new(),
+                    program_for: None,
+                    launch_for: None,
+                    init_for: None,
+                    install_hint: None,
+                    init_options: None,
+                    settings: serde_json::json!({ "python": { "analysis": { "autoSearchPaths": true, "useLibraryCodeForTypes": true, "diagnosticMode": "openFilesOnly" } } }),
+                    on_start: None,
+                    runtime_download: None,
+                    watch_files: false,
+                    download: None,
+                    env: Vec::new(),
+                    reports_status: false,
+                    root_for: repository_root,
+                    semantic_capture: standard_semantic_capture,
+                    consent: None,
+                    companion: None,
+                },
+                LanguageServer {
+                    // Ruff beside pyright (D-519): lint problems with their
+                    // fixes, Fix all, Organize imports, and formatting (pyright
+                    // has none). The project's own first (its virtual
+                    // environment), else where `uv tool` and pipx put it, else
+                    // PATH; never fetched.
+                    language_id: "python",
+                    extensions: EXTENSIONS.to_vec(),
+                    command: "ruff".into(),
+                    args: vec!["server"],
+                    npx_package: None,
+                    document_languages: Vec::new(),
+                    home_dirs: vec![".local/bin", ".cargo/bin"],
+                    program_for: Some(venv_program),
+                    launch_for: None,
+                    init_for: None,
+                    install_hint: None,
+                    init_options: None,
+                    settings: serde_json::json!({}),
+                    on_start: None,
+                    runtime_download: None,
+                    watch_files: false,
+                    download: None,
+                    env: Vec::new(),
+                    reports_status: false,
+                    root_for: repository_root,
+                    semantic_capture: standard_semantic_capture,
+                    consent: None,
+                    companion: Some(Companion { diagnostics: true }),
+                },
+            ],
             comments: vec![CommentContribution {
                 extensions: vec!["py", "pyi", "pyw", "requirements"],
                 line: Some("#"),
@@ -345,6 +380,20 @@ const SURROUND: &[oxide_workbench::language::SurroundTemplate] = {
         },
     ]
 };
+
+/// `command` from the project's virtual environment (`.venv`, `venv` or
+/// `env`, at the root or a folder above it); `None`: looked for as usual.
+fn venv_program(command: &str, root: &std::path::Path) -> Option<String> {
+    let (bin, exe) = if cfg!(windows) {
+        ("Scripts", format!("{command}.exe"))
+    } else {
+        ("bin", command.to_string())
+    };
+    root.ancestors()
+        .flat_map(|d| [".venv", "venv", "env"].map(|v| d.join(v).join(bin).join(&exe)))
+        .find(|p| p.is_file())
+        .map(|p| p.to_string_lossy().into_owned())
+}
 
 /// Python's own intentions (D-510).
 fn intentions() -> oxide_workbench::language::IntentionContribution {
@@ -697,5 +746,32 @@ mod intention_tests {
         ));
         assert!(none("create-function", "from m import *\nhel|per()\n"));
         assert!(none("create-function", "pri|nt(1)\n"));
+    }
+
+    /// Ruff from the project's virtual environment (D-519), at the root or
+    /// above it.
+    #[test]
+    fn ruff_from_the_virtual_environment() {
+        let dir = std::env::temp_dir().join("oxide-python-venv");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("pkg/sub")).unwrap();
+        assert_eq!(super::venv_program("ruff", &dir.join("pkg/sub")), None);
+        let bin = dir
+            .join(".venv")
+            .join(if cfg!(windows) { "Scripts" } else { "bin" });
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join(if cfg!(windows) { "ruff.exe" } else { "ruff" });
+        std::fs::write(&exe, "").unwrap();
+        assert_eq!(
+            super::venv_program("ruff", &dir.join("pkg/sub")),
+            Some(exe.to_string_lossy().into_owned())
+        );
+        let servers =
+            &<super::Python as oxide_workbench::language::Language>::contributions(&super::Python)
+                .language_servers;
+        assert_eq!(servers[0].command, "pyright-langserver");
+        assert!(servers[0].companion.is_none());
+        assert_eq!(servers[1].command, "ruff");
+        assert!(servers[1].companion.is_some_and(|c| c.diagnostics));
     }
 }

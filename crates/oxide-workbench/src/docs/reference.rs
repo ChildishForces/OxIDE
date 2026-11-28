@@ -146,6 +146,7 @@ pub fn languages(languages: &[&dyn Language]) -> DocPage {
     let servers = |c: &crate::language::LanguageContributions| {
         c.language_servers
             .iter()
+            .filter(|s| s.companion.is_none())
             .map(|s| format!("`{}`", s.command))
             .collect::<Vec<_>>()
     };
@@ -179,6 +180,11 @@ pub fn languages(languages: &[&dyn Language]) -> DocPage {
             body += &format!("- **Files:** {}\n", f.join(", "));
         }
         for s in &c.language_servers {
+            // One beside the main server (D-519).
+            if s.companion.is_some() {
+                body += &format!("- **Beside it, where installed:** `{}`.\n", s.command);
+                continue;
+            }
             body += &format!("- **Language server:** `{}`", s.command);
             if let Some(pkg) = s.npx_package {
                 body += &format!(" (fetched from the `{pkg}` package when it isn't installed)");

@@ -206,6 +206,56 @@ struct Doc {
     /// them for (D-214).
     folds: Option<RequestId>,
     folds_for: Option<i64>,
+    /// The document as companion servers have it (D-519): each its own
+    /// versions and problems.
+    companions: Vec<Doc>,
+    /// Whether companions were looked for (after it opened, or one of
+    /// them restarted).
+    companions_found: bool,
+}
+
+/// A code actions request to a document's servers (D-519): each server's
+/// request, and the answers so far by server; for the editor, buffer
+/// version and caret asked about.
+struct ActionsAsk {
+    asks: Vec<(usize, RequestId)>,
+    got: Vec<(usize, Vec<CodeAction>)>,
+    editor: WidgetId,
+    version: u64,
+    caret: usize,
+}
+
+impl ActionsAsk {
+    /// Take server `s`'s answer to `id`; true if it was one of these.
+    fn answer(&mut self, s: usize, id: RequestId, actions: Vec<CodeAction>) -> bool {
+        let Some(i) = self.asks.iter().position(|&a| a == (s, id)) else {
+            return false;
+        };
+        self.asks.remove(i);
+        self.got.push((s, actions));
+        true
+    }
+
+    fn is(&self, s: usize, id: RequestId) -> bool {
+        self.asks.contains(&(s, id))
+    }
+
+    /// Every answer, the main server's first, each title once.
+    fn merged(&mut self, order: &[usize]) -> Vec<CodeAction> {
+        let rank = |s: usize| order.iter().position(|&o| o == s).unwrap_or(usize::MAX);
+        self.got.sort_by_key(|(s, _)| rank(*s));
+        let mut out: Vec<CodeAction> = Vec::new();
+        for (s, actions) in self.got.drain(..) {
+            for mut a in actions {
+                if out.iter().any(|o| o.title == a.title) {
+                    continue;
+                }
+                a.server = s;
+                out.push(a);
+            }
+        }
+        out
+    }
 }
 
 impl Doc {
@@ -412,13 +462,11 @@ pub struct Analysis {
     /// Its answer, for the text on screen: (editor, char, Markdown, the
     /// range it's about in chars).
     pub hover_result: Option<HoverResult>,
-    /// A code actions request in flight: server, id, editor, version,
-    /// caret.
-    actions_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
-    /// The intention bulb's own code actions request (D-508): server, id,
-    /// editor, version, caret; and its answer, for the text and caret on
-    /// screen.
-    bulb_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
+    /// A code actions request in flight, to the document's servers.
+    actions_pending: Option<ActionsAsk>,
+    /// The intention bulb's own code actions request (D-508); and its
+    /// answer, for the text and caret on screen.
+    bulb_pending: Option<ActionsAsk>,
     pub bulb_result: Option<(WidgetId, u64, usize, Vec<CodeAction>)>,
     /// Its answer, for the text and caret on screen.
     pub actions_result: Option<(WidgetId, Vec<CodeAction>)>,
@@ -474,6 +522,16 @@ pub struct Analysis {
     /// Plugins' inspections' problems, by editor (D-380): shown with the
     /// server's, or alone for a file no server has.
     inspected: HashMap<WidgetId, Vec<oxide_lsp::Diagnostic>>,
+    /// Companion servers (spec, root) that aren't installed: not looked
+    /// for again this run (D-519).
+    missing_companions: std::collections::HashSet<(usize, PathBuf)>,
+    /// Code actions' commands run (D-519): (server, request).
+    commands_pending: Vec<(usize, RequestId)>,
+    /// Edits servers asked for (`workspace/applyEdit`, after a command),
+    /// for the workbench to make.
+    pub applied_edits: Vec<oxide_lsp::WorkspaceEdit>,
+    /// Why a command failed (the server's words).
+    pub command_error: Option<String>,
 }
 
 /// Something to rename: editor, its chars, where it is (LSP), and the
@@ -562,6 +620,10 @@ impl Analysis {
             download_known: HashMap::new(),
             download_failed: Default::default(),
             inspected: HashMap::new(),
+            missing_companions: Default::default(),
+            commands_pending: Vec::new(),
+            applied_edits: Vec::new(),
+            command_error: None,
         }
     }
 
@@ -597,7 +659,30 @@ impl Analysis {
         let spec = self
             .specs
             .iter()
-            .position(|s| s.extensions.contains(&ext))?;
+            .position(|s| s.companion.is_none() && s.extensions.contains(&ext))?;
+        self.start(spec, path, waker)
+    }
+
+    /// The companion servers for `path` (D-519), started if need be; those
+    /// not installed are skipped.
+    fn companions_for(&mut self, path: &Path, waker: &Waker) -> Vec<usize> {
+        let Some(ext) = crate::language::file_ext(path) else {
+            return Vec::new();
+        };
+        let specs: Vec<usize> = (0..self.specs.len())
+            .filter(|&i| {
+                self.specs[i].companion.is_some()
+                    && self.specs[i].extensions.contains(&ext.as_str())
+            })
+            .collect();
+        specs
+            .into_iter()
+            .filter_map(|spec| self.start(spec, path, waker))
+            .collect()
+    }
+
+    /// Spec `spec`'s server for `path`: running, or started.
+    fn start(&mut self, spec: usize, path: &Path, waker: &Waker) -> Option<usize> {
         // Outside the project (library sources reached by navigation): the
         // project's server knows them; never start one for a library.
         if let Some(project) = &self.project_root
@@ -612,6 +697,10 @@ impl Analysis {
             .position(|s| s.spec == spec && s.root == root)
         {
             return Some(i);
+        }
+        let companion = self.specs[spec].companion.is_some();
+        if companion && self.missing_companions.contains(&(spec, root.clone())) {
+            return None;
         }
         let s = &self.specs[spec];
         let cmd = crate::language::server_command(s, &root);
@@ -769,6 +858,11 @@ impl Analysis {
             }
             _ => None,
         };
+        // A companion that isn't there: an optional extra, not a problem.
+        if companion && client.is_none() {
+            self.missing_companions.insert((spec, root));
+            return None;
+        }
         // Not installed, and not fetchable: how to install it (D-408).
         if client.is_none()
             && !refused
@@ -834,8 +928,10 @@ impl Analysis {
             .retain(|id, _| open_docs.iter().any(|(d, _)| d == id));
         for id in gone {
             let doc = self.docs.remove(&id).unwrap();
-            if let Some(c) = &self.servers[doc.server].client {
-                c.did_close(&doc.uri);
+            for d in std::iter::once(&doc).chain(&doc.companions) {
+                if let Some(c) = &self.servers[d.server].client {
+                    c.did_close(&d.uri);
+                }
             }
             // Other views may keep the text (and its markers) alive.
             if let Some(e) = tree.get_mut_quiet::<EditorView>(id) {
@@ -847,6 +943,9 @@ impl Analysis {
         // New documents.
         for (id, path) in open_docs {
             if self.docs.contains_key(id) {
+                if !self.docs[id].companions_found {
+                    self.open_companions(tree, *id, path, waker);
+                }
                 continue;
             }
             let Some(server) = self.server_for(path, waker) else {
@@ -877,9 +976,12 @@ impl Analysis {
                 hints_for: None,
                 folds: None,
                 folds_for: None,
+                companions: Vec::new(),
+                companions_found: false,
             };
             doc.request_tokens(&self.servers[server]);
             self.docs.insert(*id, doc);
+            self.open_companions(tree, *id, path, waker);
         }
         // Edits.
         for (id, doc) in &mut self.docs {
@@ -895,19 +997,31 @@ impl Analysis {
                 continue;
             };
             doc.sent_version = editor.buffer.version();
-            doc.doc_version += 1;
-            if let Some(c) = &self.servers[doc.server].client {
+            let servers = &self.servers;
+            let specs = &self.specs;
+            let send = |d: &mut Doc| {
+                d.doc_version += 1;
+                let Some(c) = &servers[d.server].client else {
+                    return;
+                };
                 if c.wants_full_text() {
-                    c.did_change_full(&doc.uri, doc.doc_version, &editor.buffer.text());
+                    c.did_change_full(&d.uri, d.doc_version, &editor.buffer.text());
                 } else {
-                    c.did_change(&doc.uri, doc.doc_version, changes);
+                    c.did_change(&d.uri, d.doc_version, changes);
                 }
-                if let Some(p) = doc.pull.take() {
+                if let Some(p) = d.pull.take() {
                     c.cancel(p);
                 }
-                doc.pull = c
-                    .supports("diagnosticProvider")
-                    .then(|| c.pull_diagnostics(&doc.uri, doc.doc_version));
+                let wanted = specs[servers[d.server].spec]
+                    .companion
+                    .is_none_or(|c| c.diagnostics);
+                d.pull = (wanted && c.supports("diagnosticProvider"))
+                    .then(|| c.pull_diagnostics(&d.uri, d.doc_version));
+            };
+            send(doc);
+            for d in &mut doc.companions {
+                d.sent_version = doc.sent_version;
+                send(d);
             }
             doc.request_tokens(&self.servers[doc.server]);
         }
@@ -976,6 +1090,47 @@ impl Analysis {
             caret,
             editor.buffer.version(),
         ));
+    }
+
+    /// Open document `id` on its companion servers (D-519), once after it
+    /// opens or one of them restarts.
+    fn open_companions(&mut self, tree: &mut WidgetTree, id: WidgetId, path: &Path, waker: &Waker) {
+        let servers = self.companions_for(path, waker);
+        let Some(editor) = tree.get_mut_quiet::<EditorView>(id) else {
+            return;
+        };
+        let Some(doc) = self.docs.get_mut(&id) else {
+            return;
+        };
+        doc.companions_found = true;
+        for server in servers {
+            if doc.companions.iter().any(|d| d.server == server) {
+                continue;
+            }
+            let language = self.specs[self.servers[server].spec].language_for(path);
+            if let Some(c) = &self.servers[server].client {
+                c.did_open(&doc.uri, language, 0, &editor.buffer.text());
+            }
+            doc.companions.push(Doc {
+                server,
+                uri: doc.uri.clone(),
+                language,
+                sent_version: editor.buffer.version(),
+                doc_version: 0,
+                pull: None,
+                tokens: None,
+                diagnostics: Vec::new(),
+                pulled: Vec::new(),
+                checked: Vec::new(),
+                saved: doc.saved,
+                hints: None,
+                hints_for: None,
+                folds: None,
+                folds_for: None,
+                companions: Vec::new(),
+                companions_found: true,
+            });
+        }
     }
 
     /// Drain every server's events (on wake and each frame).
@@ -1048,6 +1203,11 @@ impl Analysis {
                 c.did_save(&doc.uri);
                 self.project_generation += 1;
             }
+            for d in &doc.companions {
+                if let Some(c) = &self.servers[d.server].client {
+                    c.did_save(&d.uri);
+                }
+            }
         }
     }
 
@@ -1061,6 +1221,9 @@ impl Analysis {
             return;
         };
         let mut all = doc.pulled.clone();
+        for c in &doc.companions {
+            all.extend(c.pulled.iter().cloned());
+        }
         if let Some(found) = self.inspected.get(&id) {
             all.extend(found.iter().cloned());
         }
@@ -1141,13 +1304,27 @@ impl Analysis {
         let Some(c) = &self.servers[server].client else {
             return;
         };
-        for doc in self.docs.values_mut().filter(|d| d.server == server) {
+        if self.specs[self.servers[server].spec]
+            .companion
+            .is_some_and(|c| !c.diagnostics)
+        {
+            return;
+        }
+        let pull = |doc: &mut Doc| {
             if let Some(p) = doc.pull.take() {
                 c.cancel(p);
             }
             doc.pull = c
                 .supports("diagnosticProvider")
                 .then(|| c.pull_diagnostics(&doc.uri, doc.doc_version));
+        };
+        for doc in self.docs.values_mut() {
+            if doc.server == server {
+                pull(doc);
+            }
+            for d in doc.companions.iter_mut().filter(|d| d.server == server) {
+                pull(d);
+            }
         }
     }
 
@@ -1229,30 +1406,46 @@ impl Analysis {
     pub fn code_actions_for_bulb(&mut self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
         let saved = self.actions_pending.take();
         let asked = self.code_actions(tree, editor);
-        if let Some((s, id, ..)) = self.bulb_pending.take()
-            && let Some(old) = &self.servers[s].client
-        {
-            old.cancel(id);
+        if let Some(old) = self.bulb_pending.take() {
+            self.cancel_actions(old);
         }
         self.bulb_pending = std::mem::replace(&mut self.actions_pending, saved).filter(|_| asked);
         asked
     }
 
+    fn cancel_actions(&self, ask: ActionsAsk) {
+        for (s, id) in ask.asks {
+            if let Some(c) = &self.servers[s].client {
+                c.cancel(id);
+            }
+        }
+    }
+
+    /// The servers of `editor`'s document: its main one, then its
+    /// companions (D-519).
+    fn servers_of(&self, editor: WidgetId) -> Vec<usize> {
+        self.docs
+            .get(&self.primary(editor))
+            .map_or_else(Vec::new, |d| {
+                std::iter::once(d.server)
+                    .chain(d.companions.iter().map(|c| c.server))
+                    .collect()
+            })
+    }
+
+    /// Ask every server of the editor's document for code actions at the
+    /// selection (D-519: companions too); the answers are merged into
+    /// `actions_result`. False if no server serves it.
     pub fn code_actions(&mut self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
+        if let Some(old) = self.actions_pending.take() {
+            self.cancel_actions(old);
+        }
         let Some(doc) = self.docs.get(&self.primary(editor)) else {
-            return false;
-        };
-        let Some(c) = &self.servers[doc.server].client else {
             return false;
         };
         let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
             return false;
         };
-        if let Some((s, id, ..)) = self.actions_pending.take()
-            && let Some(old) = &self.servers[s].client
-        {
-            old.cancel(id);
-        }
         let r = e.buffer.sel.range();
         let (start, end) = (
             e.buffer.utf16_position(r.start),
@@ -1265,9 +1458,74 @@ impl Analysis {
             .filter(|d| d.range.start.line <= end.0 && d.range.end.line >= start.0)
             .cloned()
             .collect();
-        let id = c.code_actions(&doc.uri, (start, end), &near);
-        let caret = e.buffer.caret();
-        self.actions_pending = Some((doc.server, id, editor, e.buffer.version(), caret));
+        let asks: Vec<(usize, RequestId)> = std::iter::once(doc)
+            .chain(&doc.companions)
+            .filter_map(|d| {
+                let c = self.servers[d.server].client.as_ref()?;
+                Some((d.server, c.code_actions(&d.uri, (start, end), &near)))
+            })
+            .collect();
+        if asks.is_empty() {
+            return false;
+        }
+        self.actions_pending = Some(ActionsAsk {
+            asks,
+            got: Vec::new(),
+            editor,
+            version: e.buffer.version(),
+            caret: e.buffer.caret(),
+        });
+        true
+    }
+
+    /// Server `s` answered `id` (empty if it failed): once every server
+    /// asked has, the merged list is the result.
+    fn actions_answered(
+        &mut self,
+        tree: &mut WidgetTree,
+        s: usize,
+        id: RequestId,
+        actions: Vec<CodeAction>,
+    ) {
+        if let Some(b) = self.bulb_pending.as_mut()
+            && b.answer(s, id, actions.clone())
+        {
+            if b.asks.is_empty() {
+                let mut b = self.bulb_pending.take().expect("there");
+                let all = b.merged(&self.servers_of(b.editor));
+                self.bulb_result = Some((b.editor, b.version, b.caret, all));
+            }
+            return;
+        }
+        let Some(a) = self.actions_pending.as_mut() else {
+            return;
+        };
+        if !a.answer(s, id, actions) || !a.asks.is_empty() {
+            return;
+        }
+        let mut a = self.actions_pending.take().expect("there");
+        let all = a.merged(&self.servers_of(a.editor));
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(a.editor)
+            && e.buffer.version() == a.version
+            && e.buffer.caret() == a.caret
+        {
+            self.actions_result = Some((a.editor, all));
+        }
+    }
+
+    /// Run a chosen action's command on the server that offered it
+    /// (D-519): its edits come back as `applied_edits`.
+    pub fn run_command(&mut self, action: &CodeAction) -> bool {
+        let (Some(command), Some(c)) = (
+            action.command(),
+            self.servers
+                .get(action.server)
+                .and_then(|s| s.client.as_ref()),
+        ) else {
+            return false;
+        };
+        let id = c.execute_command(command);
+        self.commands_pending.push((action.server, id));
         true
     }
 
@@ -1385,6 +1643,19 @@ impl Analysis {
         let Some(doc) = self.docs.get(&self.primary(editor)) else {
             return false;
         };
+        // The main server, or a companion that formats when it can't
+        // (D-519: Ruff beside a type checker).
+        let servers = &self.servers;
+        let formats = |d: &&Doc| {
+            servers[d.server]
+                .client
+                .as_ref()
+                .is_some_and(|c| c.supports("documentFormattingProvider"))
+        };
+        let doc = std::iter::once(doc)
+            .chain(&doc.companions)
+            .find(formats)
+            .unwrap_or(doc);
         let Some(c) = &self.servers[doc.server].client else {
             return false;
         };
@@ -1411,17 +1682,16 @@ impl Analysis {
         editor: WidgetId,
         action: &CodeAction,
     ) {
-        let Some(doc) = self.docs.get(&self.primary(editor)) else {
-            return;
-        };
-        let Some(c) = &self.servers[doc.server].client else {
+        // On the server that offered it (D-519).
+        let s = action.server;
+        let Some(c) = self.servers.get(s).and_then(|x| x.client.as_ref()) else {
             return;
         };
         let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
             return;
         };
         let id = c.resolve_code_action(&action.raw);
-        self.action_resolving = Some((doc.server, id, editor, e.buffer.version()));
+        self.action_resolving = Some((s, id, editor, e.buffer.version()));
     }
 
     /// Resolve `action` for ⌥Enter's preview of row `tag` (D-506): the
@@ -1433,14 +1703,13 @@ impl Analysis {
         {
             c.cancel(id);
         }
-        let Some(doc) = self.docs.get(&self.primary(editor)) else {
-            return;
-        };
-        let Some(c) = &self.servers[doc.server].client else {
+        let _ = editor;
+        let s = action.server;
+        let Some(c) = self.servers.get(s).and_then(|x| x.client.as_ref()) else {
             return;
         };
         let id = c.resolve_code_action(&action.raw);
-        self.preview_resolving = Some((doc.server, id, tag));
+        self.preview_resolving = Some((s, id, tag));
     }
 
     /// The open editor showing `uri`, and whether its text is still what
@@ -1952,6 +2221,41 @@ impl Analysis {
                 version,
                 items,
                 pulled,
+            } if self.specs[self.servers[s].spec].companion.is_some() => {
+                // A companion's (D-519): for the text on screen, pushed or
+                // pulled; none from one that would repeat the main one's.
+                if self.specs[self.servers[s].spec]
+                    .companion
+                    .is_some_and(|c| !c.diagnostics)
+                {
+                    return;
+                }
+                let Some((&id, doc)) = self
+                    .docs
+                    .iter_mut()
+                    .find(|(_, d)| d.companions.iter().any(|c| c.server == s && c.uri == uri))
+                else {
+                    return;
+                };
+                let c = doc
+                    .companions
+                    .iter_mut()
+                    .find(|c| c.server == s && c.uri == uri)
+                    .expect("found");
+                if version.is_some_and(|v| v != c.doc_version) {
+                    return;
+                }
+                if pulled {
+                    c.pull = None;
+                }
+                c.pulled = items;
+                self.show_diagnostics(tree, id);
+            }
+            LspEvent::Diagnostics {
+                uri,
+                version,
+                items,
+                pulled,
             } => {
                 // Every file's checks, for the Project scope (D-309).
                 if !pulled && let Some(path) = oxide_lsp::uri_to_path(&uri) {
@@ -2171,36 +2475,16 @@ impl Analysis {
                     self.goto_result = Some((editor, self.goto_kind, locations));
                 }
             }
-            LspEvent::CodeActions { id, actions }
-                if self
-                    .bulb_pending
-                    .is_some_and(|(srv, r, ..)| srv == s && r == id) =>
-            {
-                let (_, _, editor, version, caret) = self.bulb_pending.take().unwrap();
-                self.bulb_result = Some((editor, version, caret, actions));
-            }
-            LspEvent::CodeActions { id, actions } => {
-                let Some((server, want, editor, version, caret)) = self.actions_pending else {
-                    return;
-                };
-                if server != s || id != want {
-                    return;
-                }
-                self.actions_pending = None;
-                if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
-                    && e.buffer.version() == version
-                    && e.buffer.caret() == caret
-                {
-                    self.actions_result = Some((editor, actions));
-                }
-            }
+            LspEvent::CodeActions { id, actions } => self.actions_answered(tree, s, id, actions),
+            LspEvent::ApplyEdit { edit } => self.applied_edits.push(edit),
             LspEvent::CodeActionResolved { id, action }
                 if self
                     .preview_resolving
                     .is_some_and(|(srv, r, _)| srv == s && r == id) =>
             {
                 let (_, _, tag) = self.preview_resolving.take().unwrap();
-                if let Some(a) = action {
+                if let Some(mut a) = action {
+                    a.server = s;
                     self.preview_resolved = Some((tag, a));
                 }
             }
@@ -2216,7 +2500,10 @@ impl Analysis {
                     .get_mut_quiet::<EditorView>(editor)
                     .is_some_and(|e| e.buffer.version() == version)
                 {
-                    self.action_resolved = action;
+                    self.action_resolved = action.map(|mut a| {
+                        a.server = s;
+                        a
+                    });
                 }
             }
             LspEvent::PrepareRename {
@@ -2364,13 +2651,14 @@ impl Analysis {
                     self.goto_pending = None;
                     self.goto_result = None;
                 }
-                // A failed request: as if there were no actions.
-                if let Some((srv, r, editor, ..)) = self.actions_pending
-                    && srv == s
-                    && r == id
-                {
-                    self.actions_pending = None;
-                    self.actions_result = Some((editor, Vec::new()));
+                // A failed request: as if that server had no actions.
+                let asked = |a: &Option<ActionsAsk>| a.as_ref().is_some_and(|a| a.is(s, id));
+                if asked(&self.actions_pending) || asked(&self.bulb_pending) {
+                    self.actions_answered(tree, s, id, Vec::new());
+                }
+                if let Some(i) = self.commands_pending.iter().position(|&c| c == (s, id)) {
+                    self.commands_pending.remove(i);
+                    self.command_error = Some(message.clone());
                 }
                 if self
                     .action_resolving
@@ -2537,6 +2825,21 @@ impl Analysis {
         server.legend = None;
         server.captures.clear();
         self.docs.retain(|_, d| d.server != i);
+        // Documents it had as a companion: opened on it again by `sync`.
+        for d in self.docs.values_mut() {
+            if d.companions.iter().any(|c| c.server == i) {
+                d.companions.retain(|c| c.server != i);
+                d.companions_found = false;
+            }
+        }
+        for p in [&mut self.actions_pending, &mut self.bulb_pending] {
+            if p.as_ref()
+                .is_some_and(|a| a.asks.iter().any(|(s, _)| *s == i))
+            {
+                *p = None;
+            }
+        }
+        self.commands_pending.retain(|(s, _)| *s != i);
         let mine =
             |p: &Option<(usize, RequestId, WidgetId, u64, usize)>| p.is_some_and(|(s, ..)| s == i);
         if self.pending.is_some_and(|(s, ..)| s == i) {
@@ -2550,7 +2853,6 @@ impl Analysis {
             &mut self.probe_pending,
             &mut self.signature_pending,
             &mut self.hover_pending,
-            &mut self.actions_pending,
             &mut self.rename_pending,
         ] {
             if p.is_some_and(|(s, ..)| s == i) {
@@ -2638,6 +2940,42 @@ impl Analysis {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Code actions from a document's servers (D-519): merged once all
+    /// have answered, the main server's first, each title once, each
+    /// tagged with the server that offered it.
+    #[test]
+    fn several_servers_actions_merge() {
+        let action = |title: &str| CodeAction {
+            title: title.into(),
+            kind: None,
+            preferred: false,
+            disabled: None,
+            edit: None,
+            raw: serde_json::Value::Null,
+            server: 0,
+        };
+        let mut ask = ActionsAsk {
+            asks: vec![(3, 10), (5, 11)],
+            got: Vec::new(),
+            editor: {
+                let mut tree = WidgetTree::new();
+                tree.add(oxide_ui::kit::widgets::Panel::new(
+                    oxide_ui::kit::taffy::Style::default(),
+                ))
+            },
+            version: 1,
+            caret: 0,
+        };
+        assert!(!ask.answer(3, 99, Vec::new()), "not asked");
+        assert!(ask.answer(5, 11, vec![action("Extract"), action("Add import")]));
+        assert!(!ask.asks.is_empty());
+        assert!(ask.answer(3, 10, vec![action("Add import"), action("Fix")]));
+        assert!(ask.asks.is_empty());
+        let all = ask.merged(&[3, 5]);
+        let got: Vec<(&str, usize)> = all.iter().map(|a| (a.title.as_str(), a.server)).collect();
+        assert_eq!(got, [("Add import", 3), ("Fix", 3), ("Extract", 5)]);
+    }
 
     #[test]
     fn an_underline_spans_its_range_in_utf16_columns() {

@@ -65,6 +65,9 @@ pub struct Diagnostic {
     pub message: String,
     pub code: Option<String>,
     pub source: Option<String>,
+    /// The server's own data, kept to send back with code action requests
+    /// (D-519: Ruff keeps each problem's fix there).
+    pub data: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -189,6 +192,18 @@ pub struct CodeAction {
     pub edit: Option<WorkspaceEdit>,
     /// The action as sent, for resolving.
     pub raw: Value,
+    /// Which of the caller's servers offered it (set by the caller when
+    /// it asks several; D-519): resolve it and run its command there.
+    pub server: usize,
+}
+
+impl CodeAction {
+    /// The command to run to apply it, when it has no edit (a refactoring
+    /// whose server computes the edit when the command runs and sends it
+    /// back as `workspace/applyEdit`; D-519).
+    pub fn command(&self) -> Option<&Value> {
+        self.raw.get("command").filter(|c| c.is_object())
+    }
 }
 
 /// Decode a `WorkspaceEdit`: `documentChanges` (with versions and file
@@ -248,6 +263,7 @@ pub fn code_action(v: &Value) -> Option<CodeAction> {
         disabled: v["disabled"]["reason"].as_str().map(str::to_string),
         edit: v.get("edit").filter(|e| e.is_object()).map(workspace_edit),
         raw: v.clone(),
+        server: 0,
     })
 }
 
@@ -268,6 +284,9 @@ fn diagnostic_json(d: &Diagnostic) -> Value {
     }
     if let Some(s) = &d.source {
         v["source"] = json!(s);
+    }
+    if let Some(data) = &d.data {
+        v["data"] = data.clone();
     }
     v
 }
@@ -522,6 +541,9 @@ pub enum LspEvent {
         id: RequestId,
         action: Option<CodeAction>,
     },
+    /// The server asks for an edit to be made (`workspace/applyEdit`):
+    /// what a command it was asked to run does (D-519). Answered "applied".
+    ApplyEdit { edit: WorkspaceEdit },
     /// Inlay hints for `uri` at document `version`, for lines `lines`
     /// (the result of [`LspClient::inlay_hints`]).
     InlayHints {
@@ -595,6 +617,7 @@ enum Pending {
     SignatureHelp,
     CodeActions,
     ResolveCodeAction,
+    ExecuteCommand,
     PrepareRename,
     Rename,
     WillRenameFiles,
@@ -774,6 +797,7 @@ fn diagnostic(v: &Value) -> Diagnostic {
             _ => None,
         },
         source: v["source"].as_str().map(str::to_string),
+        data: v.get("data").filter(|d| !d.is_null()).cloned(),
     }
 }
 
@@ -994,6 +1018,9 @@ impl LspClient {
                     "window": { "workDoneProgress": true },
                     "workspace": {
                         "configuration": true,
+                        // Commands' edits (D-519).
+                        "applyEdit": true,
+                        "executeCommand": { "dynamicRegistration": false },
                         "symbol": { "dynamicRegistration": false },
                         "diagnostics": { "refreshSupport": true },
                         "semanticTokens": { "refreshSupport": true },
@@ -1427,6 +1454,20 @@ impl LspClient {
         id
     }
 
+    /// Run a code action's command (`{ command, arguments }`); its edits
+    /// come as [`LspEvent::ApplyEdit`] (D-519).
+    pub fn execute_command(&self, command: &Value) -> RequestId {
+        let id = self.next_id(Pending::ExecuteCommand);
+        self.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "workspace/executeCommand",
+            "params": {
+                "command": command["command"],
+                "arguments": command.get("arguments").cloned().unwrap_or_else(|| json!([])),
+            },
+        }));
+        id
+    }
+
     pub fn hover(&self, uri: &str, at: (u32, u32)) -> RequestId {
         let id = self.next_id(Pending::Hover);
         self.send(json!({
@@ -1580,6 +1621,7 @@ fn handle(
                 // (`yaml`, `http`; D-329), else the settings whole (a
                 // server whose settings are its own, rust-analyzer).
                 "workspace/configuration" => configuration_answer(config, &msg["params"]),
+                "workspace/applyEdit" => json!({ "applied": true }),
                 _ => Value::Null,
             };
             let _ = reply.send(json!({ "jsonrpc": "2.0", "id": id.clone(), "result": result }));
@@ -1587,6 +1629,9 @@ fn handle(
                 "workspace/diagnostic/refresh" => Some(LspEvent::DiagnosticsRefresh),
                 "workspace/semanticTokens/refresh" => Some(LspEvent::SemanticTokensRefresh),
                 "workspace/inlayHint/refresh" => Some(LspEvent::InlayHintsRefresh),
+                "workspace/applyEdit" => Some(LspEvent::ApplyEdit {
+                    edit: workspace_edit(&msg["params"]["edit"]),
+                }),
                 _ => None,
             }
         }
@@ -1739,6 +1784,7 @@ fn handle(
                     id,
                     action: code_action(result),
                 }),
+                Pending::ExecuteCommand => None,
                 // `Range`, `{ range, placeholder }`, `{ defaultBehavior }`
                 // or null.
                 Pending::InlayHints {
