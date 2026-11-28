@@ -19,6 +19,7 @@ const HIERARCHY: &str = include_str!("../queries/hierarchy.scm");
 const INTENTIONS: &str = include_str!("../queries/intentions.scm");
 
 pub mod imports;
+pub mod intentions;
 const EXTENSIONS: &[&str] = &["py", "pyi", "pyw"];
 
 pub struct Python;
@@ -349,8 +350,20 @@ fn intentions() -> oxide_workbench::language::IntentionContribution {
     let lang: oxide_syntax::tree_sitter::Language = tree_sitter_python::LANGUAGE.into();
     oxide_workbench::language::IntentionContribution {
         extensions: EXTENSIONS.to_vec(),
-        find: oxide_workbench::intentions_query::finder(lang.clone(), INTENTIONS, INTENTION_SYNTAX)
-            .expect("bundled intentions query compiles"),
+        find: {
+            let shared = oxide_workbench::intentions_query::finder(
+                lang.clone(),
+                INTENTIONS,
+                INTENTION_SYNTAX,
+            )
+            .expect("bundled intentions query compiles");
+            let lang = lang.clone();
+            std::sync::Arc::new(move |text: &str, at: std::ops::Range<usize>| {
+                let mut out = shared(text, at.clone());
+                out.extend(intentions::find(&lang, text, at));
+                out
+            })
+        },
         hide_kinds: Vec::new(),
         surround: SURROUND.to_vec(),
         unwrap: Some(
@@ -443,6 +456,56 @@ mod intention_tests {
         );
         let ids: Vec<_> = at("x = f() <| g()").into_iter().map(|x| x.0).collect();
         assert!(!ids.contains(&"flip-binary"), "calls keep their order");
+    }
+
+    #[test]
+    fn f_strings_and_dicts() {
+        assert_eq!(
+            one("to-fstring", "s = 'x' + str(a) |+ 'y{'"),
+            "s = f'x{a}y{{'"
+        );
+        assert_eq!(one("to-fstring", "s = n +| \" px\""), "s = f\"{n} px\"");
+        assert!(
+            !at("s = 1 + 2 |+ 'a'").iter().any(|x| x.0 == "to-fstring"),
+            "a sum first"
+        );
+        assert!(
+            !at("s = 'a' |+ d['k']").iter().any(|x| x.0 == "to-fstring"),
+            "the quote inside"
+        );
+        assert_eq!(
+            one("to-fstring", "s = '{} is {:.2f} ({n})'.for|mat(a, b, n=c)"),
+            "s = f'{a} is {b:.2f} ({c})'"
+        );
+        assert_eq!(
+            one("to-fstring", "s = '{1}{0}{{x}}'.for|mat(a, b)"),
+            "s = f'{b}{a}{{x}}'"
+        );
+        assert!(
+            !at("s = '{} {}'.for|mat(a)")
+                .iter()
+                .any(|x| x.0 == "to-fstring"),
+            "too few"
+        );
+        assert_eq!(
+            one("dict-literal-to-call", "d = {|'a': 1, \"b\": x}"),
+            "d = dict(a=1, b=x)"
+        );
+        assert!(
+            !at("d = {|'a b': 1}")
+                .iter()
+                .any(|x| x.0 == "dict-literal-to-call"),
+            "not a name"
+        );
+        assert_eq!(
+            one("dict-call-to-literal", "d = di|ct(a=1, b=x)"),
+            "d = {\"a\": 1, \"b\": x}"
+        );
+        assert!(
+            !at("d = di|ct(items)")
+                .iter()
+                .any(|x| x.0 == "dict-call-to-literal")
+        );
     }
 
     #[test]

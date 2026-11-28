@@ -7315,6 +7315,22 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Snapshot:** the bulb is red on a Rust line with rust-analyzer's import fix.
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-516 · Intentions' gaps (2): more of TypeScript's and Python's catalogues (user)
+
+- **Continues D-515.**
+- **TypeScript and JavaScript:** "Replace 'forEach' with 'for…of'" and back (WebStorm's).
+  - **forEach → for…of:** only a one-parameter arrow callback (a destructured or typed one too; the type is dropped) without a `return`, which would mean `continue` there.
+  - **for…of → forEach:** only a non-`await` `for…of` without `break`, `continue`, `return`, `await` or `yield` outside nested functions.
+- **Python** (`oxide-lang-python/src/intentions.rs`, PyCharm's):
+  - **Convert to f-string,** from a `+` chain (a plain string among its first two operands; `str(x)` becomes `{x}`, braces doubled), or from `"…".format(…)` with `{}`, `{n}` and `{name}` fields, conversions and specs kept.
+  - **Not offered** where an expression holds the quote or a backslash, which f-strings before 3.12 can't; or where fields outnumber arguments.
+  - **Convert dict literal to dict constructor,** for string keys that are identifiers (not keywords), and **Convert dict constructor to dict literal,** for keyword arguments only.
+- **Docs:** the JavaScript and TypeScript profile's page.
+- **Still not done:** most of WebStorm's and PyCharm's remaining entries. These are the ones named as missing in D-514.
+- **Verified:**
+  - **Tests** for each, including where it isn't offered: a `return` in the callback, an index parameter, `break`, `for…in`, a numeric sum first, a quote inside, too few format arguments, a non-identifier key, a positional `dict(items)`.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

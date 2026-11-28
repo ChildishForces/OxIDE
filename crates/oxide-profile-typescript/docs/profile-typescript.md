@@ -120,6 +120,7 @@ Besides the TypeScript language server's quick fixes (such as adding a missing i
 - **Convert to function declaration** (`const f = () => …`) and **Convert to arrow function**, when the function doesn't use `this` or `arguments`;
 - **Replace with template string** (`"a" + x` becomes `` `a${x}` ``);
 - **Split into separate declarations** (`let a = 1, b = 2;`).
+- **Replace 'forEach' with 'for…of'** and back, when it means the same (no `return` in the callback; no `break`, `continue`, `return` or `await` in the loop).
 
 {{action:editor.surroundWith}} offers if, if/else, while, do/while, for, try/catch, try/finally and a block; {{action:editor.unwrap}} removes an if, else, loop or try around the caret.
 

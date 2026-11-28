@@ -5,7 +5,10 @@
 //!   or `arguments` (they'd mean something else);
 //! - **Replace with template string**: a `+` chain with a string among its
 //!   first two operands (so every `+` joins strings);
-//! - **Split into separate declarations**: `let a = 1, b = 2;`.
+//! - **Split into separate declarations**: `let a = 1, b = 2;`;
+//! - **Replace 'forEach' with 'for…of'** and back (D-516): a callback with
+//!   one parameter and no `return`; a loop without `break`, `continue`,
+//!   `return`, `await` or `yield`.
 
 use std::ops::Range;
 
@@ -32,6 +35,8 @@ pub fn find(language: &Language, text: &str, at: Range<usize>) -> Vec<Intention>
                 split(n, text, &mut out);
             }
             "function_declaration" => to_arrow(n, text, at.start, &mut out),
+            "expression_statement" => for_each_to_for_of(n, text, &mut out),
+            "for_in_statement" => for_of_to_for_each(n, text, at.start, &mut out),
             "binary_expression" if !concat_done && op(n, text) == "+" => {
                 concat_done = true;
                 to_template(n, text, &mut out);
@@ -303,6 +308,154 @@ fn split(decl: Node, text: &str, out: &mut Vec<Intention>) {
         id: "split-declaration",
         title: "Split into separate declarations".into(),
         edits: vec![(decl.byte_range(), lines.join(&format!("\n{indent}")))],
+        caret: None,
+    });
+}
+
+/// Whether `n` holds one of `kinds` outside nested functions.
+fn contains_kind(n: Node, kinds: &[&str]) -> bool {
+    let mut stack = vec![n];
+    while let Some(x) = stack.pop() {
+        if x.id() != n.id() && kinds.contains(&x.kind()) {
+            return true;
+        }
+        if x.id() != n.id()
+            && matches!(
+                x.kind(),
+                "function_expression"
+                    | "arrow_function"
+                    | "function_declaration"
+                    | "method_definition"
+                    | "generator_function"
+                    | "class_body"
+            )
+        {
+            continue;
+        }
+        let mut c = x.walk();
+        stack.extend(x.children(&mut c));
+    }
+    false
+}
+
+/// `xs.forEach((x) => { … });` → `for (const x of xs) { … }`.
+fn for_each_to_for_of(stmt: Node, text: &str, out: &mut Vec<Intention>) {
+    let Some(call) = stmt
+        .named_child(0)
+        .filter(|c| c.kind() == "call_expression")
+    else {
+        return;
+    };
+    let (Some(f), Some(args)) = (
+        call.child_by_field_name("function"),
+        call.child_by_field_name("arguments"),
+    ) else {
+        return;
+    };
+    if f.kind() != "member_expression"
+        || f.child_by_field_name("property").map(|p| src(p, text)) != Some("forEach")
+    {
+        return;
+    }
+    let Some(object) = f.child_by_field_name("object") else {
+        return;
+    };
+    let mut c = args.walk();
+    let list: Vec<Node> = args.named_children(&mut c).collect();
+    let [cb] = list.as_slice() else {
+        return;
+    };
+    if cb.kind() != "arrow_function" || is_async(*cb) {
+        return;
+    }
+    let param = match (
+        cb.child_by_field_name("parameter"),
+        cb.child_by_field_name("parameters"),
+    ) {
+        (Some(p), _) => src(p, text).to_string(),
+        (None, Some(ps)) => {
+            let mut c = ps.walk();
+            let names: Vec<Node> = ps.named_children(&mut c).collect();
+            match names.as_slice() {
+                // `(x)`, `({ a, b })`; a typed `(x: T)` loses its type.
+                [one] => {
+                    let p = one.child_by_field_name("pattern").unwrap_or(*one);
+                    src(p, text).to_string()
+                }
+                _ => return,
+            }
+        }
+        _ => return,
+    };
+    let Some(body) = cb.child_by_field_name("body") else {
+        return;
+    };
+    if contains_kind(body, &["return_statement"]) {
+        return;
+    }
+    let indent = indent_of(text, stmt.start_byte());
+    let body = if body.kind() == "statement_block" {
+        src(body, text).to_string()
+    } else {
+        format!("{{\n{indent}{}{};\n{indent}}}", unit(text), src(body, text))
+    };
+    out.push(Intention {
+        id: "foreach-to-for-of",
+        title: "Replace 'forEach' with 'for…of'".into(),
+        edits: vec![(
+            stmt.byte_range(),
+            format!("for (const {param} of {}) {body}", src(object, text)),
+        )],
+        caret: None,
+    });
+}
+
+/// `for (const x of xs) { … }` → `xs.forEach((x) => { … });`, in its head.
+fn for_of_to_for_each(stmt: Node, text: &str, at: usize, out: &mut Vec<Intention>) {
+    let (Some(left), Some(right), Some(body)) = (
+        stmt.child_by_field_name("left"),
+        stmt.child_by_field_name("right"),
+        stmt.child_by_field_name("body"),
+    ) else {
+        return;
+    };
+    let of = stmt.child_by_field_name("operator").map(|o| src(o, text)) == Some("of");
+    let awaited = {
+        let mut c = stmt.walk();
+        stmt.children(&mut c).any(|k| k.kind() == "await")
+    };
+    if !of || awaited || at >= body.start_byte() {
+        return;
+    }
+    if contains_kind(
+        body,
+        &[
+            "break_statement",
+            "continue_statement",
+            "return_statement",
+            "await_expression",
+            "yield_expression",
+        ],
+    ) {
+        return;
+    }
+    let indent = indent_of(text, stmt.start_byte());
+    let body = if body.kind() == "statement_block" {
+        src(body, text).to_string()
+    } else {
+        format!("{{\n{indent}{}{}\n{indent}}}", unit(text), src(body, text))
+    };
+    out.push(Intention {
+        id: "for-of-to-foreach",
+        title: "Replace 'for…of' with 'forEach'".into(),
+        edits: vec![(
+            stmt.byte_range(),
+            format!(
+                "{}.forEach(({}) => {body});",
+                src(right, text),
+                src(left, text)
+            ),
+        )],
         caret: None,
     });
 }

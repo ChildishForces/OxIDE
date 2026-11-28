@@ -1029,6 +1029,56 @@ mod intention_tests {
     }
 
     #[test]
+    fn for_each_and_for_of_convert() {
+        assert_eq!(
+            one(
+                "ts",
+                "foreach-to-for-of",
+                "  items.forEa|ch((x: number) => {\n    use(x);\n  });"
+            ),
+            "  for (const x of items) {\n    use(x);\n  }"
+        );
+        assert_eq!(
+            one("js", "foreach-to-for-of", "xs.forEa|ch(({ a }) => log(a));"),
+            "for (const { a } of xs) {\n  log(a);\n}"
+        );
+        let ids: Vec<_> = at("js", "xs.forEa|ch((x) => { if (x) return; use(x); });")
+            .into_iter()
+            .map(|x| x.0)
+            .collect();
+        assert!(
+            !ids.contains(&"foreach-to-for-of"),
+            "return would mean continue"
+        );
+        let ids: Vec<_> = at("js", "xs.forEa|ch((x, i) => use(x, i));")
+            .into_iter()
+            .map(|x| x.0)
+            .collect();
+        assert!(
+            !ids.contains(&"foreach-to-for-of"),
+            "the index has no for…of"
+        );
+        assert_eq!(
+            one(
+                "ts",
+                "for-of-to-foreach",
+                "f|or (const x of items) {\n  use(x);\n}"
+            ),
+            "items.forEach((x) => {\n  use(x);\n});"
+        );
+        let ids: Vec<_> = at("ts", "f|or (const x of items) {\n  if (x) break;\n}")
+            .into_iter()
+            .map(|x| x.0)
+            .collect();
+        assert!(!ids.contains(&"for-of-to-foreach"), "break");
+        let ids: Vec<_> = at("ts", "f|or (const k in obj) {\n  use(k);\n}")
+            .into_iter()
+            .map(|x| x.0)
+            .collect();
+        assert!(!ids.contains(&"for-of-to-foreach"), "for…in");
+    }
+
+    #[test]
     fn declarations_split() {
         assert_eq!(
             one("ts", "split-declaration", "  let x| = 1, y: number = 2;"),
