@@ -25,6 +25,7 @@ mod branch_widget;
 mod branches;
 mod breadcrumbs;
 mod build;
+mod bulb;
 mod code_vision;
 mod commit;
 mod completion;
@@ -1105,10 +1106,12 @@ pub struct Workbench {
     run_markers: Vec<(Vec<&'static str>, profile::RunMarkers)>,
     /// What implements what, in the gutter (D-482).
     hierarchy: hierarchy::Hierarchy,
+    /// The intention bulb on the caret's line (D-508).
+    bulb: bulb::Bulb,
     /// Each editor's run icons, and what its gutter shows was made from:
     /// the run markers' key and the hierarchy's generation.
     run_gutter: std::collections::HashMap<WidgetId, Vec<(usize, oxide_render::Icon)>>,
-    gutter_keys: std::collections::HashMap<WidgetId, (Option<u64>, u64)>,
+    gutter_keys: std::collections::HashMap<WidgetId, (Option<u64>, u64, Option<usize>)>,
     /// Clicks on hierarchy markers: (editor, line, the icon's rect).
     /// (editor, line, which of the line's hierarchy markers, its rect).
     hierarchy_clicks: Vec<(WidgetId, usize, usize, oxide_render::Rect)>,
@@ -2182,6 +2185,7 @@ impl Workbench {
             diff_wanted: Vec::new(),
             run_markers: Vec::new(),
             hierarchy: hierarchy::Hierarchy::default(),
+            bulb: bulb::Bulb::default(),
             run_gutter: std::collections::HashMap::new(),
             gutter_keys: std::collections::HashMap::new(),
             hierarchy_clicks: Vec::new(),
@@ -6693,8 +6697,12 @@ impl Workbench {
                     continue;
                 };
                 for (line, i, rect) in clicks {
-                    if self.hierarchy.marks(*editor, line) {
-                        self.hierarchy_clicks.push((*editor, line, i, rect));
+                    match self.gutter_icon(*editor, line, i) {
+                        GutterIcon::Hierarchy(nth) => {
+                            self.hierarchy_clicks.push((*editor, line, nth, rect));
+                        }
+                        GutterIcon::Bulb => self.pending_actions = Some(*editor),
+                        GutterIcon::Run | GutterIcon::None => {}
                     }
                 }
             }
@@ -6708,6 +6716,16 @@ impl Workbench {
         }
         self.hierarchy
             .sync(tree, &mut self.analysis, &open, &shown, self.waker.as_ref());
+        // The bulb follows the active editor's caret (D-508).
+        let active = self.editors.active().map(|d| (d.editor, d.path.clone()));
+        self.bulb.sync(
+            tree,
+            &mut self.analysis,
+            active.as_ref().map(|(e, p)| (*e, p.as_path())),
+            &self.intention_finders,
+            self.intentions.is_open(),
+            self.waker.as_ref(),
+        );
         self.run_gutter
             .retain(|e, _| open.iter().any(|(d, _)| d == e));
         self.gutter_keys
@@ -6716,6 +6734,7 @@ impl Workbench {
             let key = (
                 self.markers.get(editor).map(|m| m.0),
                 self.hierarchy.generation(*editor),
+                self.bulb.line_in(*editor),
             );
             if self.gutter_keys.get(editor) == Some(&key) {
                 continue;
@@ -6728,6 +6747,12 @@ impl Workbench {
                 let nth = gutter.iter().filter(|m| m.0 == line).count();
                 gutter.push((line, icon));
                 tips.push(((line, nth), tip));
+            }
+            // Then the bulb, last on its line.
+            if let Some(line) = self.bulb.line_in(*editor) {
+                let nth = gutter.iter().filter(|m| m.0 == line).count();
+                gutter.push((line, oxide_ui::icons::intention_bulb().clone()));
+                tips.push(((line, nth), "Show Context Actions (⌥↩)".into()));
             }
             gutter.sort_by_key(|m| m.0);
             if let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) {
@@ -6750,6 +6775,32 @@ impl Workbench {
                 }
                 hierarchy::Click::Notice(n) => self.notice = Some(n),
             }
+        }
+    }
+
+    /// Which of a line's gutter icons the `i`th is (D-493): its ▶, then
+    /// its hierarchy markers, then the bulb (D-508).
+    fn gutter_icon(&self, editor: WidgetId, line: usize, i: usize) -> GutterIcon {
+        let run = usize::from(
+            self.run_gutter
+                .get(&editor)
+                .is_some_and(|g| g.iter().any(|m| m.0 == line)),
+        );
+        if i < run {
+            return GutterIcon::Run;
+        }
+        let marks = self
+            .hierarchy
+            .markers(editor)
+            .iter()
+            .filter(|m| m.0 == line)
+            .count();
+        if i - run < marks {
+            GutterIcon::Hierarchy(i - run)
+        } else if i - run == marks && self.bulb.line_in(editor) == Some(line) {
+            GutterIcon::Bulb
+        } else {
+            GutterIcon::None
         }
     }
 
@@ -6869,18 +6920,20 @@ impl Workbench {
                     continue;
                 };
                 for ((line, i), rect) in clicks.into_iter().zip(rects) {
-                    // An implements / implemented marker (D-482): after the
-                    // line's ▶, if it has one (D-493).
-                    let run = self
-                        .run_gutter
-                        .get(editor)
-                        .is_some_and(|g| g.iter().any(|m| m.0 == line));
-                    if !run || i > 0 {
-                        if self.hierarchy.marks(*editor, line) {
-                            let nth = if run { i - 1 } else { i };
+                    // An implements / implemented marker (D-482) or the
+                    // bulb (D-508): after the line's ▶, if it has one
+                    // (D-493).
+                    match self.gutter_icon(*editor, line, i) {
+                        GutterIcon::Run => {}
+                        GutterIcon::Hierarchy(nth) => {
                             self.hierarchy_clicks.push((*editor, line, nth, rect));
+                            continue;
                         }
-                        continue;
+                        GutterIcon::Bulb => {
+                            self.pending_actions = Some(*editor);
+                            continue;
+                        }
+                        GutterIcon::None => continue,
                     }
                     // A preview's ▶: sent to the Preview tool window,
                     // shown (D-352).
@@ -13371,6 +13424,14 @@ struct CtxActions {
     hide: Vec<&'static str>,
     /// What to say when nothing's found.
     empty: &'static str,
+}
+
+/// A gutter icon clicked (D-493, D-508).
+enum GutterIcon {
+    Run,
+    Hierarchy(usize),
+    Bulb,
+    None,
 }
 
 /// What a list of intentions is asked for (D-506, D-507).

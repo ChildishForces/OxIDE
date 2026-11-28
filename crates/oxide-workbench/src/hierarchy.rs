@@ -795,13 +795,6 @@ impl Hierarchy {
             .map(|it| it.line)
     }
 
-    /// Whether `editor` has a marker on `line`.
-    pub fn marks(&self, editor: WidgetId, line: usize) -> bool {
-        self.docs
-            .get(&editor)
-            .is_some_and(|d| shown(d).iter().any(|m| m.0 == line))
-    }
-
     /// The `nth` marker on `line` was clicked: where to go, or `None`
     /// while the server is asked (the answer comes as one of `clicks`).
     pub fn click(

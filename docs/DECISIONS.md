@@ -7134,6 +7134,25 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - ⌥⌘T on `done();` lists the nine templates; choosing "if" and typing `ok` gives `if (ok) {` around `done();`.
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-508 · The intention bulb (intentions plan, P4)
+
+- **Chunk P4** of [`intentions-plan.md`](intentions-plan.md), the last platform chunk.
+- **What:** IntelliJ's intention bulb (`intentionBulb.svg`, already bundled) on the caret's line in the gutter, as the line's last icon (D-493's several icons), with the tooltip "Show Context Actions (⌥↩)". Clicking it opens ⌥Enter.
+- **When** (`bulb.rs`):
+  - **The pause:** once the active editor's caret and text have rested for 300 ms, the language's own intentions are found on a worker, and the server is asked for code actions.
+  - **Its own request** (`Analysis::code_actions_for_bulb`): a newer one cancels the older, and ⌥Enter's request is left alone.
+  - **Showing:** either finding something shows the bulb. The server's count only after hidden kinds and disabled actions are dropped.
+  - **Hiding:** a move or an edit hides it until the next pause.
+  - **Cost:** one timed wake per pause and one code-action request per pause, the same kind of request ⌥Enter sends. No polling.
+- **Clicks:** a gutter icon is now resolved by place (`gutter_icon`: the line's ▶, then its hierarchy markers, then the bulb), in both places that take gutter clicks.
+- **Not done:**
+  - IntelliJ's red bulb for quick fixes (its `quickfixBulb` icon isn't bundled), so fixes show the same bulb.
+  - The bulb's own CPU when idle wasn't measured in a live window. It sets one timer per caret move and asks once per pause, by construction.
+- **Verified** (snapshots):
+  - **TypeScript, no server:** the bulb shows on an `if` line after the pause, and not on the closing brace's line. Clicking it opens ⌥Enter with "Invert 'if' condition" and its preview.
+  - **Rust:** the bulb shows on `let w = HashMap::new();` from rust-analyzer's import fix alone.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

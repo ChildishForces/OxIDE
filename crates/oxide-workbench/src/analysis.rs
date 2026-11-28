@@ -415,6 +415,11 @@ pub struct Analysis {
     /// A code actions request in flight: server, id, editor, version,
     /// caret.
     actions_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
+    /// The intention bulb's own code actions request (D-508): server, id,
+    /// editor, version, caret; and its answer, for the text and caret on
+    /// screen.
+    bulb_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
+    pub bulb_result: Option<(WidgetId, u64, usize, Vec<CodeAction>)>,
     /// Its answer, for the text and caret on screen.
     pub actions_result: Option<(WidgetId, Vec<CodeAction>)>,
     /// A code action being resolved: server, id, editor, version.
@@ -531,6 +536,8 @@ impl Analysis {
             usages_pending: Vec::new(),
             usage_results: Vec::new(),
             actions_pending: None,
+            bulb_pending: None,
+            bulb_result: None,
             actions_result: None,
             action_resolving: None,
             action_resolved: None,
@@ -1215,6 +1222,22 @@ impl Analysis {
     /// Ask for code actions (⌥Enter) at the caret or selection, with the
     /// problems there as context. Call after the frame's sync. False if no
     /// server serves the editor.
+    /// Ask the editor's server for code actions at the caret for the
+    /// intention bulb (D-508), apart from ⌥Enter's request (a newer one
+    /// cancels the older). The answer lands in `bulb_result`. False if no
+    /// server serves it.
+    pub fn code_actions_for_bulb(&mut self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
+        let saved = self.actions_pending.take();
+        let asked = self.code_actions(tree, editor);
+        if let Some((s, id, ..)) = self.bulb_pending.take()
+            && let Some(old) = &self.servers[s].client
+        {
+            old.cancel(id);
+        }
+        self.bulb_pending = std::mem::replace(&mut self.actions_pending, saved).filter(|_| asked);
+        asked
+    }
+
     pub fn code_actions(&mut self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
         let Some(doc) = self.docs.get(&self.primary(editor)) else {
             return false;
@@ -2142,6 +2165,14 @@ impl Analysis {
                 {
                     self.goto_result = Some((editor, self.goto_kind, locations));
                 }
+            }
+            LspEvent::CodeActions { id, actions }
+                if self
+                    .bulb_pending
+                    .is_some_and(|(srv, r, ..)| srv == s && r == id) =>
+            {
+                let (_, _, editor, version, caret) = self.bulb_pending.take().unwrap();
+                self.bulb_result = Some((editor, version, caret, actions));
             }
             LspEvent::CodeActions { id, actions } => {
                 let Some((server, want, editor, version, caret)) = self.actions_pending else {
