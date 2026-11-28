@@ -6798,6 +6798,29 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - **JavaScript:** `Animal` and `speak` get I↓/O↓, `Dog.speak` and `Puppy.speak` O↑, and `move` gets nothing.
   - **Checks:** fmt, clippy (no new warnings), all tests.
 
+### D-493 · Several gutter icons on a line (user)
+
+- **What (Chris):** "we should support multiple icons, please add that." It came up in D-492: `Dog.speak`, overriding `Animal.speak` and overridden by `Puppy.speak`, could show only one of its arrows.
+- **The editor** (`EditorView`, platform):
+  - **Layout:** `set_gutter_markers` takes several icons per line, laid out left to right in the order given, 16 px apart (`ICON_STEP`). The icon column widens by 16 px for each icon beyond the first on the busiest line, and narrows again when it no longer needs to. The numbers and the first icon stay where they were; the text moves right.
+  - **Repaint:** a change of width repaints the whole view (everything moved), as blame's column does. Otherwise only the rows whose icons changed are repainted.
+  - **Clicks and tooltips:** `take_marker_clicks` and `set_gutter_marker_tips` now say which icon: `(line, index)`. `marker_rect_at(line, i)` is the `i`th icon's rect; `marker_rect(line)` is still the first, for doc comments' and bookmarks' icons.
+- **The workbench:**
+  - **What a line shows:** a line's ▶ first, then its up (what it implements or overrides), then its down (what implements or overrides it). At most one of each.
+  - **Clicks:** go to the run menu (index 0 when there's a ▶) or to the hierarchy marker they're on.
+  - **⌘U:** takes a line's up, which comes first among its hierarchy markers.
+- **Verified:**
+  - **Tests:**
+    - the editor: one icon keeps the width; two on a line widen it by 16 px and repaint everything; the second icon sits 16 px right of the first, has its own tooltip and click `(1, 1)`; narrow again with one;
+    - the hierarchy: a line shows its up then one down.
+  - **Live, against TypeScript 7.0.2** (installed again into a throwaway `/tmp` project, as approved for D-492, then removed):
+    - `Dog.speak` shows O↑ and O↓ side by side, and the gutter widened;
+    - clicking the O↓ puts the caret on `Puppy.speak` (14:3), clicking the O↑ on `Animal.speak` (2:3).
+  - **Pixel checks:**
+    - `kit-spike --verify-partial`: 60 steps, 0 differing pixels.
+    - `editor-spike --verify-partial` still fails at its `*/` recolours step, which comes before any gutter steps, as D-481 recorded.
+  - **Checks:** fmt, clippy (no new warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

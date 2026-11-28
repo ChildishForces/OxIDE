@@ -767,16 +767,17 @@ impl Hierarchy {
             .is_some_and(|d| shown(d).iter().any(|m| m.0 == line))
     }
 
-    /// The marker on `line` was clicked: where to go, or `None` while the
-    /// server is asked (the answer comes as one of `clicks`).
+    /// The `nth` marker on `line` was clicked: where to go, or `None`
+    /// while the server is asked (the answer comes as one of `clicks`).
     pub fn click(
         &mut self,
         analysis: &mut Analysis,
         editor: WidgetId,
         line: usize,
+        nth: usize,
     ) -> Option<Click> {
         let d = self.docs.get_mut(&editor)?;
-        let i = shown(d).into_iter().find(|m| m.0 == line)?.1;
+        let i = shown(d).into_iter().filter(|m| m.0 == line).nth(nth)?.1;
         // Worked out in this round: the answer stands. Else at once.
         if d.round.key.is_some_and(|(v, _)| v == d.version) && d.state[i].round == Some(d.round.id)
         {
@@ -805,12 +806,17 @@ fn spawn(work: impl FnOnce() + Send + 'static, waker: Option<&Waker>) {
     }
 }
 
-/// The markers a file shows: (line, item, icon), the first item on a
-/// line that has one.
+/// The markers a file shows: (line, item, icon), by line; on a line, at
+/// most one up (what it implements or overrides) then one down (what
+/// implements or overrides it, D-493).
 fn shown(d: &Doc) -> Vec<(usize, usize, &'static Icon)> {
     let mut out: Vec<(usize, usize, &'static Icon)> = Vec::new();
+    let up = |it: &HierarchyItem| matches!(it.kind, HierarchyKind::Implementing { .. });
     for (i, item) in d.items.iter().enumerate() {
-        if out.iter().any(|m| m.0 == item.line) {
+        if out
+            .iter()
+            .any(|m| m.0 == item.line && up(&d.items[m.1]) == up(item))
+        {
             continue;
         }
         let s = &d.state[i];
@@ -835,6 +841,8 @@ fn shown(d: &Doc) -> Vec<(usize, usize, &'static Icon)> {
         };
         out.push((item.line, i, icon));
     }
+    // Ups before downs on a line, whatever order the items came in.
+    out.sort_by_key(|m| (m.0, !up(&d.items[m.1])));
     out
 }
 
@@ -1134,5 +1142,25 @@ mod tests {
         };
         d.state[0].targets = None;
         assert_eq!(shown(&d).len(), 1, "a certain one shows at once");
+    }
+
+    #[test]
+    fn a_line_shows_its_up_then_its_down() {
+        let overridden = item(HierarchyKind::Member {
+            provided: true,
+            what: "method",
+        });
+        let overriding = item(IMPLEMENTING);
+        let found = ItemState {
+            targets: Some(vec![at("/p/a.x", 1, 1)]),
+            ..Default::default()
+        };
+        let d = Doc {
+            items: vec![overridden.clone(), overriding, overridden],
+            state: vec![found.clone(), found.clone(), found],
+            ..Default::default()
+        };
+        let shown: Vec<usize> = shown(&d).into_iter().map(|m| m.1).collect();
+        assert_eq!(shown, vec![1, 0], "the up first, one down only");
     }
 }

@@ -205,6 +205,9 @@ pub trait Scopes {
 /// The gutter after the line numbers: room for an icon (a run marker,
 /// D-142) 4 px clear of the number, as IntelliJ's icon column.
 const NUMBER_RIGHT: f32 = 22.0;
+/// Further icons on a line (D-493), each this much to the right of the
+/// one before; the column widens for the line with the most.
+const ICON_STEP: f32 = 16.0;
 /// Rendered doc comments (D-215, D-216), as RustRover's: text in the
 /// muted green of doc comments, a guide bar at their left, code blocks on
 /// a darker background.
@@ -316,9 +319,11 @@ pub struct EditorView {
     /// Gutter icons by line (run markers, D-142), and clicks on them not
     /// yet taken by the owner.
     markers: Vec<(usize, oxide_render::Icon)>,
-    marker_clicks: Vec<usize>,
+    marker_clicks: Vec<(usize, usize)>,
+    /// The icon column's extra width, for lines with several (D-493).
+    icons_w: f32,
     /// Tooltips for some of them, by line (D-482).
-    marker_tips: Vec<(usize, String)>,
+    marker_tips: Vec<((usize, usize), String)>,
     /// A right-click in the text, for the owner's context menu (D-244):
     /// where (window px).
     context_menu: Option<(f32, f32)>,
@@ -1237,7 +1242,7 @@ impl EditorView {
     fn number_rect(&self, line: usize) -> Rect {
         let b = self.bounds;
         let x = b.x + self.annotation_w;
-        let right = b.x + self.gutter_width() - self.fold_w() - NUMBER_RIGHT;
+        let right = b.x + self.gutter_width() - self.fold_w() - self.number_right();
         let y = b.y + self.row_of(line) as f32 * self.line_h - self.scroll_y;
         Rect::new(x, y, (right - x + 1.0).max(0.0), self.line_h)
     }
@@ -1580,11 +1585,24 @@ impl EditorView {
             .collect()
     }
 
-    /// Set the gutter icons (line, icon), e.g. run markers (D-142).
-    /// Returns the rows to repaint (those whose icon changed).
+    /// Set the gutter icons (line, icon), e.g. run markers (D-142); a
+    /// line may have several, left to right in the order given (D-493).
+    /// Returns the rows to repaint (those whose icons changed), or the
+    /// whole view if the icon column changed width.
     pub fn set_gutter_markers(&mut self, markers: Vec<(usize, oxide_render::Icon)>) -> Vec<Rect> {
         if markers == self.markers {
             return Vec::new();
+        }
+        let mut per_line: HashMap<usize, usize> = HashMap::new();
+        for (l, _) in &markers {
+            *per_line.entry(*l).or_default() += 1;
+        }
+        let most = per_line.values().copied().max().unwrap_or(1).max(1);
+        let icons_w = (most - 1) as f32 * ICON_STEP;
+        if icons_w != self.icons_w {
+            self.icons_w = icons_w;
+            self.markers = markers;
+            return vec![self.bounds];
         }
         let mut lines: Vec<usize> = self
             .markers
@@ -1602,9 +1620,9 @@ impl EditorView {
             .collect()
     }
 
-    /// Tooltips for gutter icons, by line (D-482): shown when the mouse
-    /// rests on the icon.
-    pub fn set_gutter_marker_tips(&mut self, tips: Vec<(usize, String)>) {
+    /// Tooltips for gutter icons, by (line, icon on the line) (D-482,
+    /// D-493): shown when the mouse rests on the icon.
+    pub fn set_gutter_marker_tips(&mut self, tips: Vec<((usize, usize), String)>) {
         self.marker_tips = tips;
     }
 
@@ -1694,17 +1712,49 @@ impl EditorView {
         Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0).intersect(&self.content_rect())
     }
 
-    /// The gutter icons clicked since the last call: their lines.
-    pub fn take_marker_clicks(&mut self) -> Vec<usize> {
+    /// The gutter icons clicked since the last call: (line, which icon on
+    /// the line, from 0 at the left).
+    pub fn take_marker_clicks(&mut self) -> Vec<(usize, usize)> {
         std::mem::take(&mut self.marker_clicks)
     }
 
     /// The gutter icon's rect on a line (window px): the space between the
-    /// line number and the text.
+    /// line number and the text; the first of the line's icons.
     pub fn marker_rect(&self, line: usize) -> Rect {
+        self.marker_rect_at(line, 0)
+    }
+
+    /// The rect of a line's `i`th icon (D-493).
+    pub fn marker_rect_at(&self, line: usize, i: usize) -> Rect {
         let y = self.bounds.y + self.row_of(line) as f32 * self.line_h - self.scroll_y;
-        let x = self.bounds.x + self.gutter_width() - self.fold_w() - NUMBER_RIGHT + 4.0;
+        let x = self.bounds.x + self.gutter_width() - self.fold_w() - self.number_right()
+            + 4.0
+            + i as f32 * ICON_STEP;
         Rect::new(x, y + (self.line_h - 14.0) / 2.0, 14.0, 14.0)
+    }
+
+    /// Where line numbers end, from the gutter's right before the folds:
+    /// the icon column, wider for lines with several icons.
+    fn number_right(&self) -> f32 {
+        NUMBER_RIGHT + self.icons_w
+    }
+
+    /// The icons with their place on their line: (line, index, icon).
+    fn placed_markers(&self) -> impl Iterator<Item = (usize, usize, &oxide_render::Icon)> {
+        let mut seen: HashMap<usize, usize> = HashMap::new();
+        self.markers.iter().map(move |(l, icon)| {
+            let n = seen.entry(*l).or_default();
+            let i = *n;
+            *n += 1;
+            (*l, i, icon)
+        })
+    }
+
+    /// The gutter icon under `pos`: (line, index).
+    fn marker_at(&self, pos: (f32, f32)) -> Option<(usize, usize)> {
+        self.placed_markers()
+            .find(|(l, i, _)| contains(&self.marker_rect_at(*l, *i), pos))
+            .map(|(l, i, _)| (l, i))
     }
 
     /// The mouse cursor for what's under `pos`, as IntelliJ's: an I-beam
@@ -1715,10 +1765,7 @@ impl EditorView {
         use winit::window::CursorIcon;
         let icon = if self.sticky_at(pos).is_some() {
             CursorIcon::Default
-        } else if self
-            .markers
-            .iter()
-            .any(|(l, _)| contains(&self.marker_rect(*l), pos))
+        } else if self.marker_at(pos).is_some()
             || self.change_at(pos).is_some()
             || self.number_line(pos).is_some()
             || self.hint_part_at(pos).is_some()
@@ -1786,6 +1833,7 @@ impl EditorView {
             scopes: None,
             markers: Vec::new(),
             marker_clicks: Vec::new(),
+            icons_w: 0.0,
             context_menu: None,
             changes: Vec::new(),
             change_clicks: Vec::new(),
@@ -2677,7 +2725,7 @@ impl EditorView {
         let g = self.gutter_width();
         self.gutter
             && pos.0 >= b.x + self.annotation_w
-            && pos.0 < b.x + g - self.fold_w() - NUMBER_RIGHT + 2.0
+            && pos.0 < b.x + g - self.fold_w() - self.number_right() + 2.0
             && pos.1 >= b.y
             && pos.1 < b.y + b.h
     }
@@ -2715,7 +2763,7 @@ impl EditorView {
                 .max(3),
             None => self.buffer.line_count().to_string().len().max(3),
         } as f32;
-        digits * self.char_w + 4.0 + NUMBER_RIGHT + self.annotation_w + self.fold_w()
+        digits * self.char_w + 4.0 + self.number_right() + self.annotation_w + self.fold_w()
     }
 
     fn text_x(&self) -> f32 {
@@ -4246,11 +4294,12 @@ impl EditorView {
             }
             let style = self.number_style();
             let number_text = self.number_text(line);
+            let number_right = self.number_right();
             let num = self.numbers.entry((line, false)).or_insert_with(|| {
                 cx.text
                     .shape_line(&number_text, &[], theme::LINE_NUMBER.get(), &style, s)
             });
-            let nx = b.x + gutter - fold_w - NUMBER_RIGHT - num.width / s;
+            let nx = b.x + gutter - fold_w - number_right - num.width / s;
             let ny = ((y + (self.line_h - num.height / s) / 2.0) * s).round() / s;
             cx.text.paint_line(cx.scene, num, (nx, ny));
             cx.scene.push_clip(self.text_rect());
@@ -4440,11 +4489,10 @@ impl Widget for EditorView {
         if !self.gutter {
             return None;
         }
+        let at = self.marker_at(pos)?;
         self.marker_tips
             .iter()
-            .find(|(l, _)| {
-                self.markers.iter().any(|(m, _)| m == l) && contains(&self.marker_rect(*l), pos)
-            })
+            .find(|(k, _)| *k == at)
             .map(|(_, t)| t.clone())
     }
 
@@ -4790,7 +4838,7 @@ impl Widget for EditorView {
                 .iter()
                 .find(|m| m.line == line)
                 .map(|m| m.kind);
-            let numbers_end = bounds.x + gutter - fold_w - NUMBER_RIGHT;
+            let numbers_end = bounds.x + gutter - fold_w - self.number_right();
             let fade = self
                 .dot_fades
                 .iter()
@@ -4915,9 +4963,13 @@ impl Widget for EditorView {
                 cx.text
                     .paint_icon(cx.scene, oxide_ui::icons::bookmark(), at, 14.0, 1.0);
             }
-            if let Some((_, icon)) = self.markers.iter().find(|(l, _)| *l == line) {
-                let icon = icon.clone();
-                let r = self.marker_rect(line);
+            let icons: Vec<(usize, oxide_render::Icon)> = self
+                .placed_markers()
+                .filter(|(l, ..)| *l == line)
+                .map(|(_, i, icon)| (i, icon.clone()))
+                .collect();
+            for (i, icon) in icons {
+                let r = self.marker_rect_at(line, i);
                 let at = ((r.x * s).round() / s, (r.y * s).round() / s);
                 cx.text.paint_icon(cx.scene, &icon, at, 14.0, 1.0);
             }
@@ -5588,21 +5640,13 @@ impl Widget for EditorView {
                 true
             }
             Event::MouseDown { pos, .. }
-                if self.sticky_at(*pos).is_none()
-                    && self
-                        .markers
-                        .iter()
-                        .any(|(l, _)| contains(&self.marker_rect(*l), *pos)) =>
+                if self.sticky_at(*pos).is_none() && self.marker_at(*pos).is_some() =>
             {
                 // A gutter icon: the owner acts on it (runs it, D-142).
-                if let Some((l, _)) = self
-                    .markers
-                    .iter()
-                    .find(|(l, _)| contains(&self.marker_rect(*l), *pos))
-                {
-                    self.marker_clicks.push(*l);
+                if let Some((l, i)) = self.marker_at(*pos) {
+                    self.marker_clicks.push((l, i));
                     // A frame, so the owner sees the click.
-                    cx.set_needs_display_in(self.marker_rect(*l));
+                    cx.set_needs_display_in(self.marker_rect_at(l, i));
                 }
                 true
             }
@@ -6689,6 +6733,46 @@ mod tests {
         );
     }
 
+    /// A line may have several gutter icons, side by side (D-493): the
+    /// column widens for the line with the most, each icon is clicked and
+    /// explained on its own, and a line with one keeps the first slot.
+    #[test]
+    fn several_gutter_icons_on_a_line() {
+        let (mut tree, id) = in_tree("a\nb\nc\n");
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        let icon = || oxide_ui::icons::gutter_run().clone();
+        let e = tree.get_mut::<EditorView>(id).unwrap();
+        let narrow = e.gutter_width();
+        let one = e.set_gutter_markers(vec![(1, icon())]);
+        assert!(one.iter().all(|r| r.h < e.bounds.h), "one row repainted");
+        assert_eq!(e.gutter_width(), narrow, "one icon a line fits");
+        let first = e.marker_rect(1);
+        let all = e.set_gutter_markers(vec![(1, icon()), (1, icon()), (2, icon())]);
+        assert_eq!(all, vec![e.bounds], "the column widened: everything moved");
+        assert_eq!(e.gutter_width(), narrow + ICON_STEP);
+        let (a, b) = (e.marker_rect_at(1, 0), e.marker_rect_at(1, 1));
+        assert_eq!(b.x, a.x + ICON_STEP);
+        assert_eq!(
+            a.x, first.x,
+            "numbers and the first icon stay; the text moves"
+        );
+        e.set_gutter_marker_tips(vec![((1, 1), "Overridden".into())]);
+        let mid = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+        assert_eq!(e.tooltip(mid).as_deref(), Some("Overridden"));
+        assert_eq!(
+            e.tooltip((a.x + 2.0, a.y + 2.0)),
+            None,
+            "the first has none"
+        );
+        tree.mouse_down(mid, winit::event::MouseButton::Left, 1);
+        tree.mouse_up(mid, winit::event::MouseButton::Left);
+        let e = tree.get_mut::<EditorView>(id).unwrap();
+        assert_eq!(e.take_marker_clicks(), vec![(1, 1)]);
+        e.set_gutter_markers(vec![(1, icon())]);
+        assert_eq!(e.gutter_width(), narrow, "narrow again");
+    }
+
     /// Over a line number its breakpoint's dot fades in (D-242), and out
     /// once the mouse moves on; the numbers' column has no separate
     /// breakpoint column any more.
@@ -6707,7 +6791,7 @@ mod tests {
             let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
             assert_eq!(
                 e.gutter_width(),
-                digits + 4.0 + NUMBER_RIGHT + e.annotation_w + e.fold_w(),
+                digits + 4.0 + e.number_right() + e.annotation_w + e.fold_w(),
                 "no breakpoint column"
             );
         }

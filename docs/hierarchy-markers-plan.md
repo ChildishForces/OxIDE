@@ -108,7 +108,7 @@ Sizes: **S** ≈ under half a day, **M** ≈ a day, **L** ≈ several days.
 | L9 | Java: markers | S–M | `@Override` certain, interfaces, abstract classes and methods, `extends`/`implements`. `up: Declaration` (exact, as Rust's), `down: Implementation` | L8, P1–P3 |
 | X1 | Plugins | S | `hierarchy = "queries/hierarchy.scm"` and `up`/`down` keys in `plugin.toml` (`oxide-plugins/src/manifest.rs`), `PluginLanguage` passing them through, `docs/plugins.md`, the `lang-zig` example if Zig has something to mark | P1, P2 |
 | X2 | Vue / Svelte / Astro | M–L, optional | Markers in script blocks: run the injected TS/JS finder over injection layers, map positions back. Check what each server answers first | L1 |
-| P4 | Two icons on a line | S | A member that both overrides and is overridden (`Dog.speak`) shows only its ↑ today; IntelliJ shows both. Room for two icons in the gutter's column, and which one a click on each means (found in L1) | P1 |
+| P4 ✅ (D-493) | Two icons on a line | S | A member that both overrides and is overridden (`Dog.speak`) shows only its ↑ today; IntelliJ shows both. Room for two icons in the gutter's column, and which one a click on each means (found in L1) | P1 |
 | — | Groovy | — | Deferred until it has a language server (could be done within a file from syntax alone, but that's not this feature) | — |
 
 **Suggested order:** P1 → P2 → P3 → L1 (most used, and tests the most new machinery) → L2 → L3 → L4 → L5 → L6 → L7 → L8 → L9 → X1 → X2. L8 can run in parallel with anything after P1.

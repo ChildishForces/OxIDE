@@ -1101,7 +1101,8 @@ pub struct Workbench {
     run_gutter: std::collections::HashMap<WidgetId, Vec<(usize, oxide_render::Icon)>>,
     gutter_keys: std::collections::HashMap<WidgetId, (Option<u64>, u64)>,
     /// Clicks on hierarchy markers: (editor, line, the icon's rect).
-    hierarchy_clicks: Vec<(WidgetId, usize, oxide_render::Rect)>,
+    /// (editor, line, which of the line's hierarchy markers, its rect).
+    hierarchy_clicks: Vec<(WidgetId, usize, usize, oxide_render::Rect)>,
     /// Where a hierarchy click's chooser goes, while the server answers.
     hierarchy_anchor: oxide_render::Rect,
     /// The debugger (ADR 0009, D-167): breakpoints, the session, the Debug
@@ -6523,14 +6524,14 @@ impl Workbench {
                 let Some(clicks) = tree.get_mut_quiet::<EditorView>(*editor).map(|e| {
                     let c = e.take_marker_clicks();
                     c.into_iter()
-                        .map(|l| (l, e.marker_rect(l)))
+                        .map(|(l, i)| (l, i, e.marker_rect_at(l, i)))
                         .collect::<Vec<_>>()
                 }) else {
                     continue;
                 };
-                for (line, rect) in clicks {
+                for (line, i, rect) in clicks {
                     if self.hierarchy.marks(*editor, line) {
-                        self.hierarchy_clicks.push((*editor, line, rect));
+                        self.hierarchy_clicks.push((*editor, line, i, rect));
                     }
                 }
             }
@@ -6538,9 +6539,9 @@ impl Workbench {
         // Clicks first: one the round hasn't worked out is asked about in
         // this sync.
         let mut out = Vec::new();
-        for (editor, line, rect) in std::mem::take(&mut self.hierarchy_clicks) {
+        for (editor, line, nth, rect) in std::mem::take(&mut self.hierarchy_clicks) {
             self.hierarchy_anchor = rect;
-            out.extend(self.hierarchy.click(&mut self.analysis, editor, line));
+            out.extend(self.hierarchy.click(&mut self.analysis, editor, line, nth));
         }
         self.hierarchy
             .sync(tree, &mut self.analysis, &open, &shown, self.waker.as_ref());
@@ -6557,13 +6558,13 @@ impl Workbench {
                 continue;
             }
             self.gutter_keys.insert(*editor, key);
+            // A line's ▶ first, then its up and down (D-493).
             let mut gutter = self.run_gutter.get(editor).cloned().unwrap_or_default();
             let mut tips = Vec::new();
             for (line, icon, tip) in self.hierarchy.markers(*editor) {
-                if !gutter.iter().any(|m| m.0 == line) {
-                    gutter.push((line, icon));
-                    tips.push((line, tip));
-                }
+                let nth = gutter.iter().filter(|m| m.0 == line).count();
+                gutter.push((line, icon));
+                tips.push(((line, nth), tip));
             }
             gutter.sort_by_key(|m| m.0);
             if let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) {
@@ -6699,20 +6700,23 @@ impl Workbench {
             for (editor, _) in &docs {
                 let Some((clicks, rects)) = tree.get_mut_quiet::<EditorView>(*editor).map(|e| {
                     let c = e.take_marker_clicks();
-                    let r: Vec<_> = c.iter().map(|&l| e.marker_rect(l)).collect();
+                    let r: Vec<_> = c.iter().map(|&(l, i)| e.marker_rect_at(l, i)).collect();
                     (c, r)
                 }) else {
                     continue;
                 };
-                for (line, rect) in clicks.into_iter().zip(rects) {
-                    // An implements / implemented marker (D-482).
-                    if self.hierarchy.marks(*editor, line)
-                        && !self
-                            .run_gutter
-                            .get(editor)
-                            .is_some_and(|g| g.iter().any(|m| m.0 == line))
-                    {
-                        self.hierarchy_clicks.push((*editor, line, rect));
+                for ((line, i), rect) in clicks.into_iter().zip(rects) {
+                    // An implements / implemented marker (D-482): after the
+                    // line's ▶, if it has one (D-493).
+                    let run = self
+                        .run_gutter
+                        .get(editor)
+                        .is_some_and(|g| g.iter().any(|m| m.0 == line));
+                    if !run || i > 0 {
+                        if self.hierarchy.marks(*editor, line) {
+                            let nth = if run { i - 1 } else { i };
+                            self.hierarchy_clicks.push((*editor, line, nth, rect));
+                        }
                         continue;
                     }
                     // A preview's ▶: sent to the Preview tool window,
@@ -12461,7 +12465,8 @@ impl Workbench {
         {
             // Inside an implementing member: what its marker goes to
             // (D-482).
-            self.hierarchy_clicks.push((d.editor, line, rect));
+            // Its up comes first on its line.
+            self.hierarchy_clicks.push((d.editor, line, 0, rect));
         } else if let Some(kind) = goto_kind(action) {
             let Some(d) = self.editors.active() else {
                 return false;

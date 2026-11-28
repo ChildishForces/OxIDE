@@ -53,7 +53,7 @@ The language server finds the implementations once it has loaded the project and
 
 Where the language marks overrides itself (an `override` keyword, or every member of an implementation block), the up arrow shows straight away. Where it doesn't, a method gets an up arrow only once OxIDE finds the member it overrides, by following its class's supertypes. Only what's on screen (and a little either side) is looked up, a few questions at a time, so markers fill in as you scroll.
 
-A line shows one icon: a run icon (▶) first, then an up arrow, then a down arrow. So a method that both overrides one and is overridden shows its up arrow.
+A line can show several icons side by side: a run icon (▶) first, then an up arrow, then a down arrow. A method that overrides another and is itself overridden shows both arrows, and each goes to its own end. When a line needs more than one icon, the gutter widens to make room.
 
 These commands are also in the editor's right-click menu under **Go To**.
 
