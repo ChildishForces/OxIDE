@@ -7616,6 +7616,17 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - **TypeScript:** in a TypeScript test it stopped in `twice:6` with `n = 21` and `doubled = 42`, inline and in Variables, the return value shown.
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-527 · The database tool and the marketplace move to a Phase 5 (user)
+
+- **What (Chris):** "I think bump the database tool and marketplace into a P5. Then complete P4."
+- **PLAN.md:** Phase 4 is now breadth alone: languages and deeper language-server integrations. A new Phase 5, "tools beyond the editor", holds the database tool and the plugin marketplace. Each starts with an ADR for Chris's choices: which databases and how to reach them in pure Rust; hosting, signing and trust.
+- **What's left of Phase 4:**
+  - **Group 4 languages** (PLAN §2.16): Ruby, PHP, Perl, Bazel/Starlark, reStructuredText, `.http` request files, regex inside strings, PowerShell and batch files.
+  - **Group 5 viewers:** images (and SVG as an image), a hex view, fonts, archives.
+  - **The small code-sense leftovers** (D-518): `.then()` → `async`/`await`, type annotations from inlay hints, wrapping JSX in a fragment, moving a Python function into a class.
+  - **Waiting on TypeScript 7.1:** content mappers for Vue and Astro, and their hierarchy markers.
+- **ADR 0018** notes the marketplace's move.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

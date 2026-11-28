@@ -198,7 +198,10 @@ crates/
 - Gaps relative to RustRover are what you build on top of rust-analyzer.
 
 **Phase 4: breadth**
-More native languages, or deeper LSP integrations (TS/Python/Go/Java via jdtls), database tool, and marketplace.
+More native languages, or deeper LSP integrations (TS/Python/Go/Java via jdtls).
+
+**Phase 5: tools beyond the editor** (D-527, Chris, 2026-11-28)
+The database tool (connections, a schema browser, queries, results in the table view) and the plugin marketplace (finding, installing and trusting plugins). Each starts with an ADR for Chris's choices.
 
 ---
 

@@ -56,7 +56,7 @@ Every language in OxIDE is a Rust crate linked into the binary (`oxide-lang-*`, 
    - Settings ▸ Plugins lists the installed plugins (name, version, what each contributes, any load error), turns each on or off, and removes them.
    - Install from Disk… takes a `.oxideplugin` file (a zip of the folder).
    - Changes apply on restart in v1; the page says so.
-   - A marketplace stays Phase 4.
+   - A marketplace stays Phase 4. (Moved to Phase 5, D-527.)
 8. **One wasmtime.** The plugin host uses the wasmtime that tree-sitter's `wasm` feature brings (48), with the component model turned on, not a second copy. The workspace's MSRV rises from 1.92 to 1.97 (wasmtime's).
 
 ## Consequences
