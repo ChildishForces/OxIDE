@@ -6873,6 +6873,31 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - Before the import fix, the same run had no ↓ markers and "no usages" everywhere.
   - **Checks:** fmt, clippy (no new warnings), all tests.
 
+### D-496 · Hierarchy markers for Swift
+
+- **Chunk L4** of [`hierarchy-markers-plan.md`](hierarchy-markers-plan.md).
+- **Query** (`oxide-lang-swift/queries/hierarchy.scm`):
+  - **Containers:**
+    - protocols are `@interface`, with the protocols they refine;
+    - classes, structs, enums and actors are `@type` (tree-sitter-swift's `class_declaration`, told apart by `declaration_kind`);
+    - extensions are `@implementation`: they add conformances and members to a type they don't declare;
+    - supertypes come from `inheritance_specifier`s.
+  - **Members:**
+    - a protocol's function and property requirements;
+    - `override` → certain;
+    - a class's (`declaration_kind: "class"`) methods may be overridden;
+    - any other function or property is a candidate implementing a protocol's requirement (conformance is implicit).
+  - **Not handled:** `final` isn't excluded: a final method's ↓ just never shows, since nothing overrides it. Protocol extensions' default implementations aren't marked as defaults.
+  - **Strategies:** the defaults. sourcekit-lsp offers definition, declaration, implementation, references and type hierarchy; down uses its implementation.
+- **Verified:**
+  - **Tests:** a protocol refining another, a class with a superclass and protocols (a plain method both a candidate and overridable, `override` both certain and overridable), a final subclass, a struct conforming to `Mod.Hashable`, an extension adding a conformance.
+  - **Live, against sourcekit-lsp** (Xcode's), on a SwiftPM package in `/tmp`, built first so it's indexed:
+    - **Down:** `Named`, `Shape`, their requirements and `Base` get I↓; `Base.describe` O↓.
+    - **Up:** `Base.area` shows I↑ and O↓. `Base.name` gets I↑ to `Named.name` through `Shape`. `Square.area` and `Square.describe` (`override`) get O↑. `Circle`'s members get I↑.
+    - **Clicks and ⌘U:** clicking `Shape`'s marker lists `Base` and `Circle`. ⌘U from inside `Square.area` goes to `Base.area`.
+    - **A false alarm:** two runs seemed to lose the ↓ markers. Tracing the rounds showed every answer arriving; my fixed crop and click positions had missed, because code vision's hint rows above lines arrive at different times in each run and move the lines.
+  - **Checks:** fmt, clippy (no new warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -40,6 +40,8 @@ const PAGE: &str = "Languages & Frameworks/Swift";
 pub const TOOLCHAIN: &str = "swift.toolchain";
 
 pub const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
+/// What implements and overrides what (D-496).
+const HIERARCHY: &str = include_str!("../queries/hierarchy.scm");
 
 impl Language for Swift {
     fn id(&self) -> &'static str {
@@ -52,6 +54,8 @@ impl Language for Swift {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // The gutter's implements / implemented markers (D-496).
+            hierarchy: vec![hierarchy()],
             // New ▸ in the project view (D-426).
             new_files: vec![
                 oxide_workbench::language::NewFileType {
@@ -591,5 +595,158 @@ protocol Named { var name: String { get } }
             Some(root.join("App"))
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// Swift's hierarchy finder (D-496): up by what a type inherits from and
+/// conforms to, then a member by name; down by implementations.
+fn hierarchy() -> oxide_workbench::language::HierarchyContribution {
+    oxide_workbench::language::HierarchyContribution::from_query(
+        vec!["swift"],
+        tree_sitter_swift::LANGUAGE.into(),
+        HIERARCHY,
+    )
+    .expect("the bundled hierarchy query compiles")
+}
+
+#[cfg(test)]
+mod hierarchy_tests {
+    use oxide_workbench::language::HierarchyKind::{self, *};
+
+    fn found(src: &str) -> Vec<(usize, String, HierarchyKind, Vec<String>)> {
+        (super::hierarchy().find)(src)
+            .into_iter()
+            .map(|i| {
+                (
+                    i.line,
+                    i.name,
+                    i.kind,
+                    i.supers.into_iter().map(|s| s.name).collect(),
+                )
+            })
+            .collect()
+    }
+
+    const fn candidate(what: &'static str) -> HierarchyKind {
+        Implementing {
+            what,
+            certain: false,
+        }
+    }
+
+    #[test]
+    fn protocols_classes_structs_and_extensions() {
+        let src = "\
+protocol Named: AnyObject {
+    func name() -> String
+    var label: String { get }
+}
+
+class Base: NSObject, Named {
+    func name() -> String { \"b\" }
+    override func copy() -> Any { self }
+    var label: String { \"\" }
+}
+
+final class Square: Base {
+    override func name() -> String { \"s\" }
+}
+
+struct P: Named, Mod.Hashable {
+    func name() -> String { \"p\" }
+}
+
+extension Square: CustomStringConvertible {
+    var description: String { \"\" }
+}
+";
+        let s = |x: &str| x.to_string();
+        let base = vec![s("NSObject"), s("Named")];
+        assert_eq!(
+            found(src),
+            vec![
+                (0, s("Named"), Interface, vec![s("AnyObject")]),
+                (
+                    1,
+                    s("name"),
+                    Member {
+                        provided: false,
+                        what: "method"
+                    },
+                    vec![s("AnyObject")]
+                ),
+                (
+                    2,
+                    s("label"),
+                    Member {
+                        provided: false,
+                        what: "property"
+                    },
+                    vec![s("AnyObject")]
+                ),
+                (5, s("Base"), Type, base.clone()),
+                (6, s("name"), candidate("method"), base.clone()),
+                (
+                    6,
+                    s("name"),
+                    Member {
+                        provided: true,
+                        what: "method"
+                    },
+                    base.clone()
+                ),
+                (
+                    7,
+                    s("copy"),
+                    Implementing {
+                        what: "method",
+                        certain: true
+                    },
+                    base.clone()
+                ),
+                (
+                    7,
+                    s("copy"),
+                    Member {
+                        provided: true,
+                        what: "method"
+                    },
+                    base.clone()
+                ),
+                (8, s("label"), candidate("property"), base.clone()),
+                (11, s("Square"), Type, vec![s("Base")]),
+                (
+                    12,
+                    s("name"),
+                    Implementing {
+                        what: "method",
+                        certain: true
+                    },
+                    vec![s("Base")]
+                ),
+                (
+                    12,
+                    s("name"),
+                    Member {
+                        provided: true,
+                        what: "method"
+                    },
+                    vec![s("Base")]
+                ),
+                (15, s("P"), Type, vec![s("Named"), s("Hashable")]),
+                (
+                    16,
+                    s("name"),
+                    candidate("method"),
+                    vec![s("Named"), s("Hashable")]
+                ),
+                (
+                    20,
+                    s("description"),
+                    candidate("property"),
+                    vec![s("CustomStringConvertible")]
+                ),
+            ]
+        );
     }
 }

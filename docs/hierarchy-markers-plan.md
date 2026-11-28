@@ -100,7 +100,7 @@ Sizes: **S** ≈ under half a day, **M** ≈ a day, **L** ≈ several days.
 | L1 ✅ (D-492) | TypeScript / JavaScript / TSX | M | Classes, abstract classes, interfaces, `extends`/`implements`, object-literal-free. `SupersByName` + `Implementation`. Check the TS 7 native server too. JS: classes only | P1–P3 |
 | L2 ✅ (D-494) | C# | M | `override` certain. Interface members implicit (candidates). Abstract, virtual, interfaces down through Roslyn `implementation` | P1–P3 |
 | L3 ✅ (D-495) | Kotlin | M | `override` certain; `open`/`abstract`/interface down. **First check** kotlin-lsp's `implementation`; if missing, use `References` | P1–P3 |
-| L4 | Swift | M | Classes (`override`), protocols (implicit conformance), extensions adding conformance. Check sourcekit-lsp's `implementation` on protocol requirements | P1–P3 |
+| L4 ✅ (D-496) | Swift | M | Classes (`override`), protocols (implicit conformance), extensions adding conformance. Check sourcekit-lsp's `implementation` on protocol requirements | P1–P3 |
 | L5 | Go | M | Interfaces and their methods down; concrete methods up, both via gopls `implementation`. Every method is a candidate, so P3's budget matters most here | P1–P3 |
 | L6 | C++ | M | `virtual`/`override`/`= 0` (pure means abstract), base-specifier lists; clangd `implementation` down. Headers vs sources: the declaration in a class body is the marked line | P1–P3 |
 | L7 | Python | M | Classes with bases (not `object`), `@abstractmethod`, `Protocol`, `@override`. Up by `SupersByName`; down by `References` (pyright has no `implementation`) | P1–P3 |
