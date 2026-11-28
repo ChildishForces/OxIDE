@@ -117,10 +117,14 @@ impl Language for Rust {
                 extensions: vec!["rs"],
                 find: std::sync::Arc::new(runnables::find),
             }],
+            // rust-analyzer's declaration goes from an impl's item to the
+            // trait's (D-482); implementation, down.
             hierarchy: vec![oxide_workbench::language::HierarchyContribution {
                 extensions: vec!["rs"],
-                find: std::sync::Arc::new(hierarchy::find),
-                has_default: std::sync::Arc::new(hierarchy::has_default),
+                find: hierarchy::finder(),
+                has_default: Some(std::sync::Arc::new(hierarchy::has_default)),
+                up: oxide_workbench::language::UpStrategy::Declaration,
+                down: oxide_workbench::language::DownStrategy::Implementation,
             }],
             symbol_icons: vec![SymbolIcons {
                 grammar: "Rust",

@@ -9,6 +9,8 @@ license.workspace = true
 # The IDE frame: tool windows, editor tabs, status bar (D-074). Never names
 # a language: profiles contribute language features (D-070).
 [dependencies]
+# Iterating query matches (the hierarchy query, D-491), as oxide-syntax.
+streaming-iterator = "0.1"
 oxide-render.workspace = true
 oxide-ui.workspace = true
 oxide-editor.workspace = true

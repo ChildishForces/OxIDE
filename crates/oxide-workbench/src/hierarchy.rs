@@ -1,45 +1,94 @@
-//! The gutter's hierarchy markers (D-482), IntelliJ's: what implements
-//! what. A language finds a file's interfaces, their members and the
-//! members of implementations (`HierarchyContribution`, from the syntax
-//! alone); the file's language server says where the other end is:
+//! The gutter's hierarchy markers (D-482, D-491), IntelliJ's: what
+//! implements what. A language finds a file's interfaces, types, their
+//! members and implementing members (`HierarchyContribution`, from the
+//! syntax alone, `hierarchy_query`); its language server says where the
+//! other end is, by the language's strategies:
 //!
-//! - an implementation's member gets ↑ at once (implements, or overrides
-//!   when the interface's has a default), and its declaration is asked
-//!   for (`textDocument/declaration`), so a click goes there;
-//! - an interface and its members get ↓ once the server finds
-//!   implementations (`textDocument/implementation`); a click goes to the
-//!   one, or lists them.
+//! - **up** (an implementing member → what it implements or overrides):
+//!   the server's declaration, or its implementation answered both ways,
+//!   or the supertypes' definitions and a member of the same name in them
+//!   (`UpStrategy::SupersByName`, up to `MAX_DEPTH` levels). A certain one
+//!   (a trait impl's item, `override`) is marked at once; a candidate only
+//!   once found. The interface member's default makes it O↑ rather than I↑.
+//! - **down** (an interface, type or member → its implementations): the
+//!   server's implementation, or its references kept where they're a
+//!   supertype or an implementing member.
 //!
-//! Everything runs off the UI thread or in the background: the scan on a
-//! worker, the questions once the text has been still for `QUIET` and the
-//! server has loaded the project, again when the project changes (a save,
-//! a reload). Only files shown in an editor group are scanned and asked
-//! about. Answers are kept for the text they were asked for; an edit keeps
-//! the old answers of the items it didn't touch (matched by name) until
-//! new ones come.
+//! **Rounds:** questions are asked once the text has been still for
+//! `QUIET` and the server is idle, for a round keyed by the text's version
+//! and the project's generation (a save, the server settling). A round
+//! caches the server's answers and the files read on the way (on workers,
+//! open editors' text first), and each item's result is worked out again
+//! from them until it's complete. Only the files shown in editor groups,
+//! and only items within `MARGIN` lines of the view, are asked about,
+//! with at most `IN_FLIGHT` questions unanswered; a click asks at once.
+//! An edit keeps the old results of the items it didn't touch (matched by
+//! name) until new ones come.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use oxide_editor::EditorView;
-use oxide_lsp::{Goto, Location, uri_to_path};
+use oxide_lsp::{Goto, Location, path_to_uri, uri_to_path};
 use oxide_render::Icon;
 use oxide_ui::Waker;
 use oxide_ui::kit::{WidgetId, WidgetTree};
 
 use crate::analysis::Analysis;
-use crate::language::{HierarchyContribution, HierarchyItem, HierarchyKind, file_ext};
+use crate::language::{
+    DownStrategy, HierarchyContribution, HierarchyItem, HierarchyKind, SuperName, UpStrategy,
+    file_ext,
+};
 
 /// How long the text must be still before the server is asked again.
 const QUIET: Duration = Duration::from_millis(600);
+/// Items this many lines above or below the view are asked about too.
+const MARGIN: usize = 40;
+/// At most this many questions unanswered at once (a click's aside).
+const IN_FLIGHT: usize = 4;
+/// How many supertypes up a member is looked for by name.
+const MAX_DEPTH: usize = 3;
 
 /// A file's scan: (editor, buffer version, items).
 type Scanned = (WidgetId, u64, Vec<HierarchyItem>);
-/// Which of a round's implementing members override a default: (editor,
-/// round, item indices).
-type Classified = (WidgetId, u64, Vec<usize>);
+/// Another file read for a round: (editor, round, path, its scan).
+type FileRead = (WidgetId, u64, PathBuf, Option<Arc<ScannedFile>>);
+
+/// A file read on the way: its items and text.
+pub struct ScannedFile {
+    items: Vec<HierarchyItem>,
+    text: String,
+}
+
+/// A question to the server: what, in which file, where (line, UTF-16).
+type AskKey = (Goto, PathBuf, u32, u32);
+
+enum Answer {
+    Pending(u64),
+    Done(Vec<Location>),
+}
+
+#[derive(Default)]
+struct Round {
+    id: u64,
+    /// (text version, project generation).
+    key: Option<(u64, u64)>,
+    answers: HashMap<AskKey, Answer>,
+    /// `None` while being read; then the scan, if it could be read.
+    files: HashMap<PathBuf, Option<Option<Arc<ScannedFile>>>>,
+}
+
+#[derive(Clone, Default)]
+struct ItemState {
+    /// Where the other end is, once known.
+    targets: Option<Vec<Location>>,
+    /// An implementing member overriding a default.
+    overrides: bool,
+    /// The round it was worked out in.
+    round: Option<u64>,
+}
 
 /// What a marker click asks of the workbench.
 pub enum Click {
@@ -57,22 +106,14 @@ struct Doc {
     /// The buffer version `items` were found in.
     version: u64,
     items: Vec<HierarchyItem>,
-    /// Per item: where the other end is, if answered.
-    targets: Vec<Option<Vec<Location>>>,
-    /// Per item: an implementing member that overrides a default.
-    overrides: Vec<bool>,
+    state: Vec<ItemState>,
     /// A scan running for this buffer version.
     scanning: Option<u64>,
     /// When the buffer version last changed (seen here).
     changed_at: Option<Instant>,
-    /// The (buffer version, project generation) last asked about, and
-    /// the round's number.
-    asked: Option<(u64, u64)>,
-    round: u64,
-    /// Questions in flight: (tag, item).
-    pending: Vec<(u64, usize)>,
-    /// A click waiting for an answer: (tag, item).
-    click: Option<(u64, usize)>,
+    round: Round,
+    /// A clicked item waiting for its answer.
+    click: Option<usize>,
     /// Bumped whenever the markers might look different.
     generation: u64,
 }
@@ -81,10 +122,11 @@ pub struct Hierarchy {
     finders: Vec<HierarchyContribution>,
     docs: HashMap<WidgetId, Doc>,
     scanned: (mpsc::Sender<Scanned>, mpsc::Receiver<Scanned>),
-    classified: (mpsc::Sender<Classified>, mpsc::Receiver<Classified>),
+    read: (mpsc::Sender<FileRead>, mpsc::Receiver<FileRead>),
+    next_round: u64,
     /// A wake-up for when the text will have been still long enough.
     timer_due: Option<Instant>,
-    /// Clicks answered by the server since the last look.
+    /// Clicks answered since the last look.
     pub clicks: Vec<Click>,
 }
 
@@ -94,7 +136,8 @@ impl Default for Hierarchy {
             finders: Vec::new(),
             docs: HashMap::new(),
             scanned: mpsc::channel(),
-            classified: mpsc::channel(),
+            read: mpsc::channel(),
+            next_round: 1,
             timer_due: None,
             clicks: Vec::new(),
         }
@@ -114,6 +157,237 @@ fn identities(items: &[HierarchyItem]) -> Vec<(String, String, HierarchyKind, us
             (key.0, key.1, key.2, *n)
         })
         .collect()
+}
+
+/// What working an item out still needs.
+#[derive(Debug, PartialEq)]
+enum Need {
+    Ask(AskKey),
+    Read(PathBuf),
+}
+
+/// An item's result, or what it waits for.
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    Done {
+        targets: Vec<Location>,
+        overrides: bool,
+    },
+    Waiting(Vec<Need>),
+}
+
+/// What an item is worked out with: the file's path, the language's
+/// strategies (as the server allows) and the round's answers.
+struct Ctx<'a> {
+    path: &'a Path,
+    round: &'a Round,
+    up: UpStrategy,
+    down: Option<DownStrategy>,
+    has_default: Option<&'a crate::language::HasDefault>,
+}
+
+impl Ctx<'_> {
+    fn answer(&self, key: &AskKey, needs: &mut Vec<Need>) -> Option<&[Location]> {
+        match self.round.answers.get(key) {
+            Some(Answer::Done(l)) => Some(l),
+            Some(Answer::Pending(_)) => {
+                needs.push(Need::Ask(key.clone()));
+                None
+            }
+            None => {
+                needs.push(Need::Ask(key.clone()));
+                None
+            }
+        }
+    }
+
+    /// A file read for this round: `Some(None)` if it couldn't be.
+    fn file(&self, path: &Path, needs: &mut Vec<Need>) -> Option<Option<&ScannedFile>> {
+        match self.round.files.get(path) {
+            Some(Some(f)) => Some(f.as_deref()),
+            _ => {
+                needs.push(Need::Read(path.to_path_buf()));
+                None
+            }
+        }
+    }
+
+    /// Whether the member named on `line` of a read file has a default.
+    fn provided(&self, f: &ScannedFile, line: usize) -> bool {
+        match self.has_default {
+            Some(has) => has(&f.text, line),
+            None => f.items.iter().any(|it| {
+                it.line == line
+                    && matches!(
+                        it.kind,
+                        HierarchyKind::Member { provided: true, .. }
+                            | HierarchyKind::Implementing { .. }
+                    )
+            }),
+        }
+    }
+
+    fn resolve(&self, item: &HierarchyItem) -> Outcome {
+        let mut needs = Vec::new();
+        let here = |kind: Goto| -> AskKey {
+            (
+                kind,
+                self.path.to_path_buf(),
+                item.line as u32,
+                item.column16,
+            )
+        };
+        let out = match item.kind {
+            HierarchyKind::Implementing { .. } => match self.up {
+                UpStrategy::SupersByName => {
+                    let supers: Vec<(PathBuf, SuperName)> = item
+                        .supers
+                        .iter()
+                        .map(|s| (self.path.to_path_buf(), s.clone()))
+                        .collect();
+                    let mut found = Vec::new();
+                    self.by_name(&item.name, &supers, 1, &mut needs, &mut found);
+                    let overrides = found.iter().any(|f| f.1);
+                    Some((found.into_iter().map(|f| f.0).collect(), overrides))
+                }
+                strategy => {
+                    let kind = if strategy == UpStrategy::Declaration {
+                        Goto::Declaration
+                    } else {
+                        Goto::Implementation
+                    };
+                    self.answer(&here(kind), &mut needs).and_then(|locs| {
+                        let locs = locs.to_vec();
+                        let first = locs.first().and_then(|l| Some((uri_to_path(&l.uri)?, l)));
+                        let overrides = match first {
+                            Some((p, l)) => match self.file(&p, &mut needs)? {
+                                Some(f) => self.provided(f, l.range.start.line as usize),
+                                None => false,
+                            },
+                            None => false,
+                        };
+                        Some((locs, overrides))
+                    })
+                }
+            },
+            _ => match self.down {
+                None => Some((Vec::new(), false)),
+                Some(DownStrategy::Implementation) => self
+                    .answer(&here(Goto::Implementation), &mut needs)
+                    .map(|l| (elsewhere(self.path, item, l.to_vec()), false)),
+                Some(DownStrategy::References) => self
+                    .answer(&here(Goto::References), &mut needs)
+                    .map(|l| l.to_vec())
+                    .and_then(|locs| {
+                        let mut kept = Vec::new();
+                        for l in locs {
+                            let Some(p) = uri_to_path(&l.uri) else {
+                                continue;
+                            };
+                            let Some(f) = self.file(&p, &mut needs) else {
+                                continue;
+                            };
+                            if f.is_some_and(|f| implements_at(f, item, &l)) {
+                                kept.push(l);
+                            }
+                        }
+                        needs
+                            .is_empty()
+                            .then(|| (elsewhere(self.path, item, kept), false))
+                    }),
+            },
+        };
+        match out {
+            Some((targets, overrides)) if needs.is_empty() => Outcome::Done { targets, overrides },
+            _ => Outcome::Waiting(needs),
+        }
+    }
+
+    /// A member named `name` in the supertypes `supers` (each in its
+    /// file), found by their definitions, then theirs, up to `MAX_DEPTH`:
+    /// (where, whether it has a default) into `found`.
+    fn by_name(
+        &self,
+        name: &str,
+        supers: &[(PathBuf, SuperName)],
+        depth: usize,
+        needs: &mut Vec<Need>,
+        found: &mut Vec<(Location, bool)>,
+    ) {
+        for (path, s) in supers {
+            let key: AskKey = (Goto::Definition, path.clone(), s.line as u32, s.column16);
+            let Some(defs) = self.answer(&key, needs) else {
+                continue;
+            };
+            for d in defs {
+                let Some(p) = uri_to_path(&d.uri) else {
+                    continue;
+                };
+                let Some(Some(f)) = self.file(&p, needs) else {
+                    continue;
+                };
+                // The interface or type defined there.
+                let Some(ci) = f.items.iter().position(|it| {
+                    matches!(it.kind, HierarchyKind::Interface | HierarchyKind::Type)
+                        && it.line == d.range.start.line as usize
+                }) else {
+                    continue;
+                };
+                let members: Vec<&HierarchyItem> = f
+                    .items
+                    .iter()
+                    .filter(|it| it.owner == Some(ci) && it.name == name)
+                    .collect();
+                if let Some(m) = members.first() {
+                    let len: u32 = m.name.chars().map(|c| c.len_utf16() as u32).sum();
+                    let at = oxide_lsp::Position {
+                        line: m.line as u32,
+                        character: m.column16,
+                    };
+                    found.push((
+                        Location {
+                            uri: path_to_uri(&p),
+                            range: oxide_lsp::Range {
+                                start: at,
+                                end: oxide_lsp::Position {
+                                    line: at.line,
+                                    character: at.character + len,
+                                },
+                            },
+                        },
+                        members.iter().any(|m| self.provided(f, m.line)),
+                    ));
+                } else if depth < MAX_DEPTH {
+                    let up: Vec<(PathBuf, SuperName)> = f.items[ci]
+                        .supers
+                        .iter()
+                        .map(|s| (p.clone(), s.clone()))
+                        .collect();
+                    self.by_name(name, &up, depth + 1, needs, found);
+                }
+            }
+        }
+    }
+}
+
+/// Whether a reference `l` in read file `f` is an implementation of
+/// `item`: a supertype as written (for an interface or type), or an
+/// implementing member of that name (for a member).
+fn implements_at(f: &ScannedFile, item: &HierarchyItem, l: &Location) -> bool {
+    let (line, col) = (l.range.start.line as usize, l.range.start.character);
+    match item.kind {
+        HierarchyKind::Interface | HierarchyKind::Type => f.items.iter().any(|it| {
+            it.supers
+                .iter()
+                .any(|s| s.line == line && s.column16 == col)
+        }),
+        _ => f.items.iter().any(|it| {
+            matches!(it.kind, HierarchyKind::Implementing { .. })
+                && it.line == line
+                && it.column16 == col
+                && it.name == item.name
+        }),
+    }
 }
 
 impl Hierarchy {
@@ -144,22 +418,7 @@ impl Hierarchy {
             return;
         }
         self.docs.retain(|e, _| open.iter().any(|(o, _)| o == e));
-        while let Ok((editor, version, items)) = self.scanned.1.try_recv() {
-            self.found(tree, editor, version, items);
-        }
-        while let Ok((editor, round, overriding)) = self.classified.1.try_recv() {
-            if let Some(d) = self.docs.get_mut(&editor)
-                && d.round == round
-            {
-                for i in overriding {
-                    if let Some(o) = d.overrides.get_mut(i) {
-                        *o = true;
-                    }
-                }
-                d.generation += 1;
-            }
-        }
-        self.answers(tree, analysis);
+        self.receive(tree, analysis);
         let now = Instant::now();
         let mut wait: Option<Instant> = None;
         for (editor, path) in shown {
@@ -190,51 +449,42 @@ impl Hierarchy {
                     let rope = e.buffer.rope().clone();
                     let tx = self.scanned.0.clone();
                     let editor = *editor;
-                    match waker {
-                        Some(w) => {
-                            let w = w.clone();
-                            std::thread::spawn(move || {
-                                let _ = tx.send((editor, version, find(&rope.to_string())));
-                                w.wake();
-                            });
-                        }
-                        // Tests: here.
-                        None => {
-                            let _ = tx.send((editor, version, find(&rope.to_string())));
-                        }
+                    let work = move || {
+                        let _ = tx.send((editor, version, find(&rope.to_string())));
+                    };
+                    spawn(work, waker);
+                }
+                continue;
+            }
+            // A new round once the text is still and the server idle.
+            let key = (version, analysis.project_generation);
+            if d.round.key != Some(key) && !d.items.is_empty() {
+                let due = d.changed_at.unwrap_or(now) + QUIET;
+                if due > now && d.click.is_none() {
+                    wait = Some(wait.map_or(due, |w| w.min(due)));
+                    continue;
+                }
+                if !analysis.settled(*editor) && d.click.is_none() {
+                    continue;
+                }
+                for a in d.round.answers.values() {
+                    if let Answer::Pending(tag) = a {
+                        analysis.cancel_ask(*tag);
                     }
                 }
-                continue;
-            }
-            // Ask, once the text is still and the server has the project.
-            let key = (version, analysis.project_generation);
-            if d.asked == Some(key) || d.items.is_empty() || !analysis.settled(*editor) {
-                continue;
-            }
-            let due = d.changed_at.unwrap_or(now) + QUIET;
-            if due > now {
-                wait = Some(wait.map_or(due, |w| w.min(due)));
-                continue;
-            }
-            d.asked = Some(key);
-            d.round += 1;
-            for (tag, _) in d.pending.drain(..) {
-                analysis.cancel_ask(tag);
-            }
-            for (i, item) in d.items.iter().enumerate() {
-                let kind = match item.kind {
-                    HierarchyKind::Implementing { .. } => Goto::Declaration,
-                    _ => Goto::Implementation,
+                d.round = Round {
+                    id: self.next_round,
+                    key: Some(key),
+                    ..Default::default()
                 };
-                let at = lsp_position(e, item);
-                if let Some(tag) = analysis.ask(*editor, kind, at) {
-                    d.pending.push((tag, i));
-                }
+                self.next_round += 1;
             }
-        }
-        // Scans that arrived above for shown files.
-        while let Ok((editor, version, items)) = self.scanned.1.try_recv() {
-            self.found(tree, editor, version, items);
+            if d.round.key.is_none() {
+                continue;
+            }
+            let lines = e.visible_lines();
+            let near = lines.start.saturating_sub(MARGIN)..lines.end + MARGIN;
+            self.work(tree, analysis, *editor, near, open, waker);
         }
         if let Some(due) = wait
             && self.timer_due.is_none_or(|t| t <= now || due < t)
@@ -249,8 +499,178 @@ impl Hierarchy {
         }
     }
 
+    /// Scans, files read and the server's answers that came in.
+    fn receive(&mut self, tree: &mut WidgetTree, analysis: &mut Analysis) {
+        while let Ok((editor, version, items)) = self.scanned.1.try_recv() {
+            self.found(tree, editor, version, items);
+        }
+        while let Ok((editor, round, path, scan)) = self.read.1.try_recv() {
+            if let Some(d) = self.docs.get_mut(&editor)
+                && d.round.id == round
+            {
+                d.round.files.insert(path, Some(scan));
+            }
+        }
+        if analysis.ask_results.is_empty() {
+            return;
+        }
+        let mut unclaimed = Vec::new();
+        for (tag, locations) in std::mem::take(&mut analysis.ask_results) {
+            let slot = self.docs.values_mut().find_map(|d| {
+                d.round
+                    .answers
+                    .values_mut()
+                    .find(|a| matches!(a, Answer::Pending(t) if *t == tag))
+            });
+            match slot {
+                Some(a) => *a = Answer::Done(locations),
+                None => unclaimed.push((tag, locations)),
+            }
+        }
+        // Not ours: someone else's (none yet), kept for them.
+        analysis.ask_results = unclaimed;
+    }
+
+    /// Work out the items near the view (and a clicked one) from what the
+    /// round knows; ask and read what they still need.
+    fn work(
+        &mut self,
+        tree: &mut WidgetTree,
+        analysis: &mut Analysis,
+        editor: WidgetId,
+        near: std::ops::Range<usize>,
+        open: &[(WidgetId, PathBuf)],
+        waker: Option<&Waker>,
+    ) {
+        let Some(lang) = self
+            .docs
+            .get(&editor)
+            .and_then(|d| self.finder_for(&d.path))
+            .cloned()
+        else {
+            return;
+        };
+        let Some(d) = self.docs.get_mut(&editor) else {
+            return;
+        };
+        // What the server allows.
+        let up = match lang.up {
+            UpStrategy::Declaration if !analysis.supports(editor, "declarationProvider") => {
+                UpStrategy::SupersByName
+            }
+            UpStrategy::Implementation if !analysis.supports(editor, "implementationProvider") => {
+                UpStrategy::SupersByName
+            }
+            up => up,
+        };
+        let down = match lang.down {
+            DownStrategy::Implementation
+                if !analysis.supports(editor, "implementationProvider") =>
+            {
+                None
+            }
+            DownStrategy::References if !analysis.supports(editor, "referencesProvider") => None,
+            down => Some(down),
+        };
+        let ctx = Ctx {
+            path: &d.path,
+            round: &d.round,
+            up,
+            down,
+            has_default: lang.has_default.as_ref(),
+        };
+        let mut done: Vec<(usize, Vec<Location>, bool)> = Vec::new();
+        let mut needs: Vec<(bool, Need)> = Vec::new();
+        for (i, item) in d.items.iter().enumerate() {
+            let clicked = d.click == Some(i);
+            if d.state[i].round == Some(d.round.id)
+                || !(clicked || near.contains(&item.line) || near.contains(&item.end_line))
+            {
+                continue;
+            }
+            match ctx.resolve(item) {
+                Outcome::Done { targets, overrides } => done.push((i, targets, overrides)),
+                Outcome::Waiting(n) => needs.extend(n.into_iter().map(|n| (clicked, n))),
+            }
+        }
+        let round = d.round.id;
+        for (i, targets, overrides) in done {
+            let s = &mut d.state[i];
+            if s.targets.as_ref() != Some(&targets) || s.overrides != overrides {
+                d.generation += 1;
+            }
+            *s = ItemState {
+                targets: Some(targets),
+                overrides,
+                round: Some(round),
+            };
+            if d.click == Some(i) {
+                d.click = None;
+                let t = s.targets.clone().unwrap_or_default();
+                self.clicks.push(click_on(&d.items[i], &t));
+            }
+        }
+        // Ask (a few at a time; a click's at once) and read.
+        let doc_uri = analysis.uri_of(editor);
+        for (urgent, need) in needs {
+            match need {
+                Need::Ask(key) => {
+                    if d.round.answers.contains_key(&key)
+                        || (!urgent && analysis.asks_in_flight() >= IN_FLIGHT)
+                    {
+                        continue;
+                    }
+                    let uri = if key.1 == d.path {
+                        doc_uri.clone()
+                    } else {
+                        Some(path_to_uri(&key.1))
+                    };
+                    let tag = uri.and_then(|u| analysis.ask_in(editor, key.0, &u, (key.2, key.3)));
+                    let answer = match tag {
+                        Some(t) => Answer::Pending(t),
+                        None => Answer::Done(Vec::new()),
+                    };
+                    d.round.answers.insert(key, answer);
+                }
+                Need::Read(path) => {
+                    if d.round.files.contains_key(&path) {
+                        continue;
+                    }
+                    d.round.files.insert(path.clone(), None);
+                    let find = self
+                        .finders
+                        .iter()
+                        .find(|f| {
+                            file_ext(&path).is_some_and(|x| f.extensions.contains(&x.as_str()))
+                        })
+                        .map(|f| f.find.clone());
+                    let rope = open.iter().find(|(_, p)| *p == path).and_then(|(e, _)| {
+                        tree.get_mut_quiet::<EditorView>(*e)
+                            .map(|e| e.buffer.rope().clone())
+                    });
+                    let tx = self.read.0.clone();
+                    let work = move || {
+                        let text = match rope {
+                            Some(r) => Some(r.to_string()),
+                            None => oxide_text::read_text(&path).ok().map(|(t, _)| t),
+                        };
+                        let scan = match (text, find) {
+                            (Some(text), Some(find)) => Some(Arc::new(ScannedFile {
+                                items: find(&text),
+                                text,
+                            })),
+                            _ => None,
+                        };
+                        let _ = tx.send((editor, round, path, scan));
+                    };
+                    spawn(work, waker);
+                }
+            }
+        }
+    }
+
     /// A scan finished: keep it if it's for the text on screen, with the
-    /// answers of items it still has.
+    /// results of items it still has.
     fn found(
         &mut self,
         tree: &mut WidgetTree,
@@ -272,131 +692,20 @@ impl Hierarchy {
         }
         let old = identities(&d.items);
         let new = identities(&items);
-        let mut targets = vec![None; items.len()];
-        let mut overrides = vec![false; items.len()];
+        let mut state = vec![ItemState::default(); items.len()];
         for (i, id) in new.iter().enumerate() {
             if let Some(j) = old.iter().position(|o| o == id) {
-                targets[i] = d.targets.get(j).cloned().flatten();
-                overrides[i] = d.overrides.get(j).copied().unwrap_or(false);
+                state[i] = ItemState {
+                    round: None,
+                    ..d.state[j].clone()
+                };
             }
         }
-        // Questions asked about the old items now point at the wrong ones.
-        d.pending.clear();
         d.click = None;
         d.items = items;
-        d.targets = targets;
-        d.overrides = overrides;
+        d.state = state;
         d.version = version;
-        d.asked = None;
         d.generation += 1;
-    }
-
-    /// The server's answers: kept for their items, and for a waiting
-    /// click, acted on.
-    fn answers(&mut self, tree: &mut WidgetTree, analysis: &mut Analysis) {
-        if analysis.ask_results.is_empty() {
-            return;
-        }
-        let results = std::mem::take(&mut analysis.ask_results);
-        let mut unclaimed = Vec::new();
-        for (tag, locations) in results {
-            let Some((editor, d)) = self.docs.iter_mut().find(|(_, d)| {
-                d.pending.iter().any(|p| p.0 == tag) || d.click.is_some_and(|c| c.0 == tag)
-            }) else {
-                unclaimed.push((tag, locations));
-                continue;
-            };
-            let editor = *editor;
-            let item = d
-                .click
-                .filter(|c| c.0 == tag)
-                .map(|c| c.1)
-                .or_else(|| d.pending.iter().find(|p| p.0 == tag).map(|p| p.1));
-            let locations = match item {
-                Some(i) => elsewhere(&d.path, &d.items[i], locations),
-                None => locations,
-            };
-            if let Some((_, i)) = d.click.take_if(|c| c.0 == tag) {
-                d.targets[i] = Some(locations.clone());
-                let click = click_on(&d.items[i], &locations);
-                self.clicks.push(click);
-            }
-            if let Some(p) = d.pending.iter().position(|p| p.0 == tag) {
-                let (_, i) = d.pending.remove(p);
-                d.targets[i] = Some(locations);
-                d.generation += 1;
-                if d.pending.is_empty() {
-                    self.classify(tree, editor);
-                }
-            }
-        }
-        // Not ours: someone else's (none yet), kept for them.
-        analysis.ask_results = unclaimed;
-    }
-
-    /// A round's answers are in: find which implementing members override
-    /// a default, from the interfaces' files, on a worker.
-    fn classify(&mut self, tree: &mut WidgetTree, editor: WidgetId) {
-        let Some(d) = self.docs.get(&editor) else {
-            return;
-        };
-        let wanted: Vec<(usize, PathBuf, u32)> = d
-            .items
-            .iter()
-            .zip(&d.targets)
-            .enumerate()
-            .filter(|(_, (item, _))| matches!(item.kind, HierarchyKind::Implementing { .. }))
-            .filter_map(|(i, (_, t))| {
-                let l = t.as_ref()?.first()?;
-                Some((i, uri_to_path(&l.uri)?, l.range.start.line))
-            })
-            .collect();
-        if wanted.is_empty() {
-            return;
-        }
-        // Open files' text may be newer than the disk's.
-        let mut texts: HashMap<PathBuf, oxide_syntax::Rope> = HashMap::new();
-        for (_, path, _) in &wanted {
-            if texts.contains_key(path) {
-                continue;
-            }
-            if let Some((other, _)) = self.docs.iter().find(|(_, o)| o.path == *path)
-                && let Some(e) = tree.get_mut_quiet::<EditorView>(*other)
-            {
-                texts.insert(path.clone(), e.buffer.rope().clone());
-            }
-        }
-        let finders: Vec<(Vec<&'static str>, crate::language::HasDefault)> = self
-            .finders
-            .iter()
-            .map(|f| (f.extensions.clone(), f.has_default.clone()))
-            .collect();
-        let (tx, round) = (self.classified.0.clone(), d.round);
-        let work = move || {
-            let mut read: HashMap<PathBuf, Option<String>> = HashMap::new();
-            let mut overriding = Vec::new();
-            for (i, path, line) in wanted {
-                let ext = file_ext(&path).unwrap_or_default();
-                let Some((_, has_default)) =
-                    finders.iter().find(|(e, _)| e.contains(&ext.as_str()))
-                else {
-                    continue;
-                };
-                let text = read
-                    .entry(path.clone())
-                    .or_insert_with(|| match texts.get(&path) {
-                        Some(r) => Some(r.to_string()),
-                        None => oxide_text::read_text(&path).ok().map(|(t, _)| t),
-                    });
-                if let Some(text) = text
-                    && has_default(text, line as usize)
-                {
-                    overriding.push(i);
-                }
-            }
-            let _ = tx.send((editor, round, overriding));
-        };
-        std::thread::spawn(work);
     }
 
     /// A number that changes whenever `editor`'s markers might.
@@ -411,7 +720,13 @@ impl Hierarchy {
         };
         shown(d)
             .into_iter()
-            .map(|(line, i, icon)| (line, icon.clone(), describe(&d.items[i], d.overrides[i])))
+            .map(|(line, i, icon)| {
+                (
+                    line,
+                    icon.clone(),
+                    describe(&d.items[i], d.state[i].overrides),
+                )
+            })
             .collect()
     }
 
@@ -440,40 +755,37 @@ impl Hierarchy {
     /// server is asked (the answer comes as one of `clicks`).
     pub fn click(
         &mut self,
-        tree: &mut WidgetTree,
         analysis: &mut Analysis,
         editor: WidgetId,
         line: usize,
     ) -> Option<Click> {
         let d = self.docs.get_mut(&editor)?;
         let i = shown(d).into_iter().find(|m| m.0 == line)?.1;
-        let item = d.items[i].clone();
-        // Asked for this text: the answer stands. Else ask now (the
-        // answer kept from before the edit may be off).
-        if d.asked.is_some_and(|(v, _)| v == d.version)
-            && d.pending.iter().all(|p| p.1 != i)
-            && let Some(t) = &d.targets[i]
+        // Worked out in this round: the answer stands. Else at once.
+        if d.round.key.is_some_and(|(v, _)| v == d.version) && d.state[i].round == Some(d.round.id)
         {
-            return Some(click_on(&item, t));
+            let t = d.state[i].targets.clone().unwrap_or_default();
+            return Some(click_on(&d.items[i], &t));
         }
-        let kind = match item.kind {
-            HierarchyKind::Implementing { .. } => Goto::Declaration,
-            _ => Goto::Implementation,
-        };
-        let e = tree.get_mut_quiet::<EditorView>(editor)?;
-        let at = lsp_position(e, &item);
-        match analysis.ask(editor, kind, at) {
-            Some(tag) => {
-                d.click = Some((tag, i));
-                None
-            }
-            None => d.targets[i]
-                .as_ref()
-                .map(|t| click_on(&item, t))
-                .or(Some(Click::Notice(
-                    "No language server for this file".into(),
-                ))),
+        if analysis.uri_of(editor).is_none() {
+            return Some(Click::Notice("No language server for this file".into()));
         }
+        d.click = Some(i);
+        None
+    }
+}
+
+/// Run `work` on a worker, waking the UI after; in tests (no waker), here.
+fn spawn(work: impl FnOnce() + Send + 'static, waker: Option<&Waker>) {
+    match waker {
+        Some(w) => {
+            let w = w.clone();
+            std::thread::spawn(move || {
+                work();
+                w.wake();
+            });
+        }
+        None => work(),
     }
 }
 
@@ -485,12 +797,16 @@ fn shown(d: &Doc) -> Vec<(usize, usize, &'static Icon)> {
         if out.iter().any(|m| m.0 == item.line) {
             continue;
         }
-        let found = d.targets[i].as_ref().is_some_and(|t| !t.is_empty());
+        let s = &d.state[i];
+        let found = s.targets.as_ref().is_some_and(|t| !t.is_empty());
         let icon = match item.kind {
-            HierarchyKind::Implementing { .. } if d.overrides[i] => {
-                oxide_ui::icons::gutter_overriding()
+            HierarchyKind::Implementing { certain, .. } if certain || found => {
+                if s.overrides {
+                    oxide_ui::icons::gutter_overriding()
+                } else {
+                    oxide_ui::icons::gutter_implementing()
+                }
             }
-            HierarchyKind::Implementing { .. } => oxide_ui::icons::gutter_implementing(),
             HierarchyKind::Member { provided: true, .. } if found => {
                 oxide_ui::icons::gutter_overridden()
             }
@@ -521,14 +837,6 @@ fn elsewhere(path: &Path, item: &HierarchyItem, locations: Vec<Location>) -> Vec
         .collect()
 }
 
-/// Where an item's name is, as the server counts (line, UTF-16 column).
-fn lsp_position(e: &mut EditorView, item: &HierarchyItem) -> (u32, u32) {
-    let rope = e.buffer.rope();
-    let line = item.line.min(rope.len_lines().saturating_sub(1));
-    let at = (rope.line_to_char(line) + item.column).min(rope.len_chars());
-    e.buffer.utf16_position(at)
-}
-
 /// A marker's tooltip: what it means, IntelliJ's words.
 pub fn describe(item: &HierarchyItem, overrides: bool) -> String {
     match item.kind {
@@ -542,10 +850,12 @@ pub fn describe(item: &HierarchyItem, overrides: bool) -> String {
             format!("Is overridden: {what} '{}'", item.name)
         }
         HierarchyKind::Member { what, .. } => format!("Is implemented: {what} '{}'", item.name),
-        HierarchyKind::Implementing { what } if overrides => {
+        HierarchyKind::Implementing { what, .. } if overrides => {
             format!("Overrides {what} in '{}'", item.parent)
         }
-        HierarchyKind::Implementing { what } => format!("Implements {what} in '{}'", item.parent),
+        HierarchyKind::Implementing { what, .. } => {
+            format!("Implements {what} in '{}'", item.parent)
+        }
     }
 }
 
@@ -581,23 +891,45 @@ mod tests {
         HierarchyItem {
             line: 0,
             column: 0,
+            column16: 0,
             end_line: 0,
             name: "fmt".into(),
             parent: "Display".into(),
             kind,
+            supers: Vec::new(),
+            owner: None,
         }
     }
+
+    fn at(file: &str, line: u32, character: u32) -> Location {
+        Location {
+            uri: path_to_uri(Path::new(file)),
+            range: oxide_lsp::Range {
+                start: oxide_lsp::Position { line, character },
+                end: oxide_lsp::Position {
+                    line,
+                    character: character + 3,
+                },
+            },
+        }
+    }
+
+    const IMPLEMENTING: HierarchyKind = HierarchyKind::Implementing {
+        what: "method",
+        certain: false,
+    };
 
     #[test]
     fn descriptions_say_what_a_marker_means() {
         use HierarchyKind::*;
         let what = "method";
+        let certain = true;
         assert_eq!(
-            describe(&item(Implementing { what }), false),
+            describe(&item(Implementing { what, certain }), false),
             "Implements method in 'Display'"
         );
         assert_eq!(
-            describe(&item(Implementing { what }), true),
+            describe(&item(Implementing { what, certain }), true),
             "Overrides method in 'Display'"
         );
         assert_eq!(
@@ -617,23 +949,13 @@ mod tests {
         let mut ty = item(HierarchyKind::Type);
         ty.line = 7;
         let path = PathBuf::from("/p/src/error.rs");
-        let at = |file: &str, line: u32| Location {
-            uri: oxide_lsp::path_to_uri(Path::new(file)),
-            range: oxide_lsp::Range {
-                start: oxide_lsp::Position { line, character: 9 },
-                end: oxide_lsp::Position {
-                    line,
-                    character: 17,
-                },
-            },
-        };
         let kept = elsewhere(
             &path,
             &ty,
             vec![
-                at("/p/src/error.rs", 7),
-                at("/p/src/error.rs", 6),
-                at("/p/src/other.rs", 7),
+                at("/p/src/error.rs", 7, 9),
+                at("/p/src/error.rs", 6, 9),
+                at("/p/src/other.rs", 7, 9),
             ],
         );
         assert_eq!(kept.len(), 2);
@@ -645,7 +967,7 @@ mod tests {
 
     #[test]
     fn identities_survive_moves_and_tell_twins_apart() {
-        let a = item(HierarchyKind::Implementing { what: "method" });
+        let a = item(IMPLEMENTING);
         let mut b = a.clone();
         b.line = 9;
         let ids = identities(&[a.clone(), b]);
@@ -654,5 +976,130 @@ mod tests {
         let mut moved = a;
         moved.line = 4;
         assert_eq!(identities(&[moved])[0], ids[0]);
+    }
+
+    /// A read file: an interface `Base` (line 2) with `fmt` (line 3,
+    /// a default), and `Mid` (line 6) extending `Base` (named on line 6,
+    /// UTF-16 column 14) without `fmt`.
+    fn library() -> Arc<ScannedFile> {
+        let mut base = item(HierarchyKind::Interface);
+        base.line = 2;
+        base.name = "Base".into();
+        let mut fmt = item(HierarchyKind::Member {
+            provided: true,
+            what: "method",
+        });
+        fmt.line = 3;
+        fmt.column16 = 7;
+        fmt.owner = Some(0);
+        let mut mid = item(HierarchyKind::Interface);
+        mid.line = 6;
+        mid.name = "Mid".into();
+        mid.supers = vec![SuperName {
+            name: "Base".into(),
+            line: 6,
+            column16: 14,
+        }];
+        Arc::new(ScannedFile {
+            items: vec![base, fmt, mid],
+            text: String::new(),
+        })
+    }
+
+    #[test]
+    fn supers_by_name_walks_up_until_the_member_is_found() {
+        let here = PathBuf::from("/p/src/main.x");
+        let lib = PathBuf::from("/p/src/lib.x");
+        let mut it = item(IMPLEMENTING);
+        it.supers = vec![SuperName {
+            name: "Mid".into(),
+            line: 10,
+            column16: 5,
+        }];
+        let mut round = Round::default();
+        let ctx = |round: &Round| -> Outcome {
+            Ctx {
+                path: &here,
+                round,
+                up: UpStrategy::SupersByName,
+                down: Some(DownStrategy::Implementation),
+                has_default: None,
+            }
+            .resolve(&it)
+        };
+        // First, the definition of `Mid` as written.
+        let mid_def: AskKey = (Goto::Definition, here.clone(), 10, 5);
+        assert_eq!(
+            ctx(&round),
+            Outcome::Waiting(vec![Need::Ask(mid_def.clone())])
+        );
+        round
+            .answers
+            .insert(mid_def, Answer::Done(vec![at("/p/src/lib.x", 6, 10)]));
+        // Then its file.
+        assert_eq!(ctx(&round), Outcome::Waiting(vec![Need::Read(lib.clone())]));
+        round.files.insert(lib.clone(), Some(Some(library())));
+        // `Mid` has no `fmt`: up to `Base`, named in lib.x.
+        let base_def: AskKey = (Goto::Definition, lib.clone(), 6, 14);
+        assert_eq!(
+            ctx(&round),
+            Outcome::Waiting(vec![Need::Ask(base_def.clone())])
+        );
+        round
+            .answers
+            .insert(base_def, Answer::Done(vec![at("/p/src/lib.x", 2, 10)]));
+        let Outcome::Done { targets, overrides } = ctx(&round) else {
+            panic!("done");
+        };
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].range.start.line, 3);
+        assert_eq!(targets[0].range.start.character, 7);
+        assert!(overrides, "Base's fmt has a default");
+    }
+
+    #[test]
+    fn references_are_kept_where_they_implement() {
+        let here = PathBuf::from("/p/src/main.x");
+        let lib = PathBuf::from("/p/src/lib.x");
+        let mut base = item(HierarchyKind::Interface);
+        base.name = "Base".into();
+        let mut round = Round::default();
+        round.answers.insert(
+            (Goto::References, here.clone(), 0, 0),
+            Answer::Done(vec![at("/p/src/lib.x", 6, 14), at("/p/src/lib.x", 9, 1)]),
+        );
+        round.files.insert(lib, Some(Some(library())));
+        let out = Ctx {
+            path: &here,
+            round: &round,
+            up: UpStrategy::SupersByName,
+            down: Some(DownStrategy::References),
+            has_default: None,
+        }
+        .resolve(&base);
+        let Outcome::Done { targets, .. } = out else {
+            panic!("done");
+        };
+        // Only `Mid`'s supertype list: the other is a mere use.
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].range.start.line, 6);
+    }
+
+    #[test]
+    fn candidates_show_only_once_found() {
+        let mut d = Doc {
+            items: vec![item(IMPLEMENTING)],
+            state: vec![ItemState::default()],
+            ..Default::default()
+        };
+        assert!(shown(&d).is_empty());
+        d.state[0].targets = Some(vec![at("/p/a.x", 1, 1)]);
+        assert_eq!(shown(&d).len(), 1);
+        d.items[0].kind = HierarchyKind::Implementing {
+            what: "method",
+            certain: true,
+        };
+        d.state[0].targets = None;
+        assert_eq!(shown(&d).len(), 1, "a certain one shows at once");
     }
 }

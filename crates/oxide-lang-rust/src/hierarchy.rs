@@ -1,26 +1,30 @@
-//! A Rust file's place in the trait hierarchy (D-482), for the gutter's
-//! implements / implemented markers: each trait, trait item, struct,
-//! enum and union (whose implementations the server finds, D-489), and
-//! each item of an
-//! `impl Trait for Type` block (which implements, or overrides, the
-//! trait's). Found from the syntax tree alone; no tools.
+//! A Rust file's place in the trait hierarchy (D-482, D-489), for the
+//! gutter's implements / implemented markers: each trait, trait item,
+//! struct, enum and union (whose implementations the server finds), and
+//! each item of an `impl Trait for Type` block (which implements, or
+//! overrides, the trait's). Found by `queries/hierarchy.scm` through the
+//! platform's query engine (D-491); no tools.
 
-use oxide_syntax::tree_sitter::{Node, Parser};
-use oxide_workbench::language::{HierarchyItem, HierarchyKind};
+use std::sync::OnceLock;
+
+use oxide_workbench::language::{FindHierarchy, HierarchyItem};
+
+pub const HIERARCHY_QUERY: &str = include_str!("../queries/hierarchy.scm");
+
+/// The finder made from `HIERARCHY_QUERY`, once.
+pub fn finder() -> FindHierarchy {
+    static FINDER: OnceLock<FindHierarchy> = OnceLock::new();
+    FINDER
+        .get_or_init(|| {
+            oxide_workbench::hierarchy_query::finder(crate::LANGUAGE.into(), HIERARCHY_QUERY)
+                .expect("the bundled hierarchy query compiles")
+        })
+        .clone()
+}
 
 /// The hierarchy items in `text`, by position.
 pub fn find(text: &str) -> Vec<HierarchyItem> {
-    let mut parser = Parser::new();
-    if parser.set_language(&crate::LANGUAGE.into()).is_err() {
-        return Vec::new();
-    }
-    let Some(tree) = parser.parse(text, None) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    walk(tree.root_node(), text, &mut out);
-    out.sort_by_key(|i| (i.line, i.column));
-    out
+    finder()(text)
 }
 
 /// Whether the trait item whose name is on `line` has a default (a body,
@@ -46,113 +50,10 @@ pub fn has_default(text: &str, line: usize) -> bool {
     false
 }
 
-fn walk(node: Node, text: &str, out: &mut Vec<HierarchyItem>) {
-    match node.kind() {
-        "trait_item" => trait_items(node, text, out),
-        // Types: implementations of traits for them (and their own
-        // `impl` blocks, as Go to Implementation lists).
-        "struct_item" | "enum_item" | "union_item" => {
-            if let Some(name) = node.child_by_field_name("name") {
-                out.push(item(node, name, text, HierarchyKind::Type, ""));
-            }
-        }
-        "impl_item" if node.child_by_field_name("trait").is_some() => impl_items(node, text, out),
-        _ => {}
-    }
-    let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        walk(child, text, out);
-    }
-}
-
-/// An item's name node and what it is (`fn`, `type`, `const`), if it's
-/// a trait or impl member.
-fn member(node: Node) -> Option<(Node, &'static str)> {
-    let what = match node.kind() {
-        "function_item" | "function_signature_item" => "method",
-        "associated_type" | "type_item" => "type",
-        "const_item" => "constant",
-        _ => return None,
-    };
-    Some((node.child_by_field_name("name")?, what))
-}
-
-fn item(node: Node, name: Node, text: &str, kind: HierarchyKind, parent: &str) -> HierarchyItem {
-    let p = name.start_position();
-    let line_start = name.start_byte() - p.column;
-    HierarchyItem {
-        line: p.row,
-        column: text[line_start..name.start_byte()].chars().count(),
-        end_line: node.end_position().row,
-        name: text[name.byte_range()].to_string(),
-        parent: parent.to_string(),
-        kind,
-    }
-}
-
-fn trait_items(node: Node, text: &str, out: &mut Vec<HierarchyItem>) {
-    let Some(name) = node.child_by_field_name("name") else {
-        return;
-    };
-    let trait_name = &text[name.byte_range()];
-    out.push(item(node, name, text, HierarchyKind::Interface, ""));
-    let Some(body) = node.child_by_field_name("body") else {
-        return;
-    };
-    let mut cursor = body.walk();
-    for child in body.named_children(&mut cursor) {
-        let Some((n, what)) = member(child) else {
-            continue;
-        };
-        // A default body (or type, or value) is overridden rather than
-        // implemented.
-        let provided = match child.kind() {
-            "function_item" => true,
-            // (Associated types' defaults are unstable: always required.)
-            "associated_type" => false,
-            "const_item" => child.child_by_field_name("value").is_some(),
-            _ => false,
-        };
-        out.push(item(
-            child,
-            n,
-            text,
-            HierarchyKind::Member { provided, what },
-            trait_name,
-        ));
-    }
-}
-
-fn impl_items(node: Node, text: &str, out: &mut Vec<HierarchyItem>) {
-    let Some(tr) = node.child_by_field_name("trait") else {
-        return;
-    };
-    // The trait as written, without its path or generic arguments
-    // (`fmt::Display` → `Display`, `From<u8>` → `From`).
-    let written = &text[tr.byte_range()];
-    let bare = written.split('<').next().unwrap_or(written);
-    let trait_name = bare.rsplit("::").next().unwrap_or(bare).trim();
-    let Some(body) = node.child_by_field_name("body") else {
-        return;
-    };
-    let mut cursor = body.walk();
-    for child in body.named_children(&mut cursor) {
-        let Some((n, what)) = member(child) else {
-            continue;
-        };
-        out.push(item(
-            child,
-            n,
-            text,
-            HierarchyKind::Implementing { what },
-            trait_name,
-        ));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxide_workbench::language::HierarchyKind;
 
     fn kinds(text: &str) -> Vec<(usize, usize, String, String, HierarchyKind)> {
         find(text)
@@ -234,9 +135,21 @@ impl From<u8> for Square {
                     7,
                     s("fmt"),
                     s("Display"),
-                    Implementing { what: "method" }
+                    Implementing {
+                        what: "method",
+                        certain: true
+                    }
                 ),
-                (16, 7, s("from"), s("From"), Implementing { what: "method" }),
+                (
+                    16,
+                    7,
+                    s("from"),
+                    s("From"),
+                    Implementing {
+                        what: "method",
+                        certain: true
+                    }
+                ),
             ]
         );
     }
@@ -276,6 +189,30 @@ impl From<u8> for Square {
                 (4, "Unit".into(), HierarchyKind::Type),
                 (5, "U".into(), HierarchyKind::Type),
             ]
+        );
+    }
+
+    #[test]
+    fn supertypes_are_where_their_names_are() {
+        let src = "trait Shape: fmt::Debug + Clone {\n    fn area(&self) -> f64;\n}\nimpl fmt::Display for Square {\n    fn fmt(&self) {}\n}\n";
+        let items = find(src);
+        let shape = &items[0];
+        let names: Vec<(&str, usize, u32)> = shape
+            .supers
+            .iter()
+            .map(|s| (s.name.as_str(), s.line, s.column16))
+            .collect();
+        assert_eq!(names, vec![("Debug", 0, 18), ("Clone", 0, 26)]);
+        assert_eq!(items[1].owner, Some(0), "area is Shape's");
+        let fmt = &items[2];
+        assert_eq!(fmt.parent, "Display");
+        assert_eq!(
+            fmt.supers
+                .iter()
+                .map(|s| (s.line, s.column16))
+                .collect::<Vec<_>>(),
+            vec![(3, 10)],
+            "the bare name, after `fmt::`"
         );
     }
 

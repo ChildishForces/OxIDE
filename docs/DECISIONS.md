@@ -6733,6 +6733,46 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
 - **Unknowns, settled at each chunk's start:** what kotlin-lsp, sourcekit-lsp and TS 7's native server answer.
 - **Approved** by Chris as written; no code yet.
 
+### D-491 · Hierarchy markers' platform: query-driven finders, up/down strategies, asking about what's on screen (user)
+
+- **What (Chris):** "start on the platform first, and move Rust to that, then merge to phase-4, don't go further than that yet." Chunks P1 to P3 of [`hierarchy-markers-plan.md`](hierarchy-markers-plan.md) (D-490).
+- **P1, finders from queries** (`hierarchy_query.rs`):
+  - A language's `queries/hierarchy.scm` becomes its `find` (`HierarchyContribution::from_query`).
+  - **Captures:** containers `@interface`, `@type` and `@implementation` (not marked itself), with `@name` and `@super`; members `@member`, `@member.provided`, `@member.overriding` (certain) and `@member.overridable`, with `@name` and `(#set! what …)`. An unknown capture is an error.
+  - **Nesting:** members belong to the innermost container. The first pattern capturing a member wins; containers' supertypes merge across patterns.
+  - **Items now carry:** UTF-16 columns, their supertypes (`SuperName`, on the bare name: `fmt::Display` → at `Display`), their owner, and `Implementing { certain }`.
+  - **Rust** moved to `oxide-lang-rust/queries/hierarchy.scm`, which also gives supertraits (`trait Shape: Debug`). Its tests are unchanged except for `certain`, plus a new one for where supertypes are.
+- **P2, strategies** (`UpStrategy`, `DownStrategy`):
+  - **Up:** `Declaration`, `Implementation` both ways, or `SupersByName` (definition on each supertype as written, then a member of the same name in the file there, up to three levels; the default).
+  - **Down:** `Implementation`, or `References` kept where they're a supertype as written or an implementing member.
+  - **Capabilities:** the server's (`Analysis::supports`) choose: an up strategy it doesn't offer falls back to `SupersByName`; with no down strategy offered, there are no ↓ markers.
+  - **Candidates** (implementing members the syntax doesn't vouch for) show only once found.
+  - **Rust** keeps `Declaration` / `Implementation`, so it looks as it did.
+- **How it's worked out:**
+  - A round, keyed by (text version, project generation), caches the server's answers (`Analysis::ask_in`: any file the server knows; `Analysis::ask` is gone) and the files read on the way (workers; open editors' text first).
+  - Each item is worked out again from that cache until complete (`Ctx::resolve`, a pure function). So up's several steps (definition → read → definition …) need no state machine of their own.
+- **P3, what's on screen:**
+  - Only items within 40 lines of the view are worked out, with at most 4 questions unanswered (code vision's numbers, D-481). A click asks at once.
+  - **Not done:** a question already asked isn't cancelled when it scrolls away (at most 4 are). Only a new round cancels the old one's.
+- **Verified:**
+  - **Tests:**
+    - the Rust finder through the query engine (all earlier cases), and supertypes' positions;
+    - `SupersByName` walking up two levels to a member with a default, through made-up answers and files;
+    - `References` keeping only a supertype list's reference;
+    - candidates showing only once found;
+    - the earlier description, own-place and identity tests.
+  - **Snapshots against rust-analyzer** (a scratch project), Rust's strategies:
+    - as before: `Shape`, `area` and `Square`/`Circle` get I↓, `name` O↓; the impls' items I↑; `Circle::name` and std's `size_hint` O↑;
+    - clicking `Shape`'s marker lists both impls;
+    - ⌘U from inside `Square::area`'s body goes to `Shape::area`.
+  - **Snapshots with Rust switched for the test to `SupersByName` + `References`** (then back):
+    - `Shape`, `area` and `name` marked down through filtered references, `Shape`'s click lists both impls;
+    - `Circle::name` O↑, and std's `size_hint` O↑ by following `Iterator`'s definition into std's source;
+    - ⌘U from inside `Circle::next` opens std's `iterator.rs` at `fn next`.
+    - Types aren't marked this way in Rust: an `impl X for Square` names `Square` as the type, not as a supertype. That's why Rust keeps `Implementation` for down.
+  - **Measured:** a 2,712-line file with 603 items: opening it and scrolling twice asked 67 questions, never more than 4 at once. The old code asked all 603 at once. No slow steps with `OXIDE_TRACE_STALLS=1` beyond the first frame's usual paint. Markers were right where it was scrolled to.
+  - **Checks:** fmt, clippy (no new warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

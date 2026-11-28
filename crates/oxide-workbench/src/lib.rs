@@ -46,6 +46,7 @@ mod git_branches;
 mod git_console;
 mod git_worktrees;
 mod hierarchy;
+pub mod hierarchy_query;
 mod history;
 mod hover;
 mod intentions;
@@ -6516,6 +6517,31 @@ impl Workbench {
             .chain(&self.other_groups)
             .filter_map(|g| g.active().map(|d| (d.editor, d.path.clone())))
             .collect();
+        // Without run markers, nothing else takes the clicks.
+        if self.run_markers.is_empty() {
+            for (editor, _) in &open {
+                let Some(clicks) = tree.get_mut_quiet::<EditorView>(*editor).map(|e| {
+                    let c = e.take_marker_clicks();
+                    c.into_iter()
+                        .map(|l| (l, e.marker_rect(l)))
+                        .collect::<Vec<_>>()
+                }) else {
+                    continue;
+                };
+                for (line, rect) in clicks {
+                    if self.hierarchy.marks(*editor, line) {
+                        self.hierarchy_clicks.push((*editor, line, rect));
+                    }
+                }
+            }
+        }
+        // Clicks first: one the round hasn't worked out is asked about in
+        // this sync.
+        let mut out = Vec::new();
+        for (editor, line, rect) in std::mem::take(&mut self.hierarchy_clicks) {
+            self.hierarchy_anchor = rect;
+            out.extend(self.hierarchy.click(&mut self.analysis, editor, line));
+        }
         self.hierarchy
             .sync(tree, &mut self.analysis, &open, &shown, self.waker.as_ref());
         self.run_gutter
@@ -6546,29 +6572,6 @@ impl Workbench {
                     tree.invalidate(r);
                 }
             }
-        }
-        // Without run markers, nothing else takes the clicks.
-        if self.run_markers.is_empty() {
-            for (editor, _) in &open {
-                let Some(clicks) = tree.get_mut_quiet::<EditorView>(*editor).map(|e| {
-                    let c = e.take_marker_clicks();
-                    c.into_iter()
-                        .map(|l| (l, e.marker_rect(l)))
-                        .collect::<Vec<_>>()
-                }) else {
-                    continue;
-                };
-                for (line, rect) in clicks {
-                    if self.hierarchy.marks(*editor, line) {
-                        self.hierarchy_clicks.push((*editor, line, rect));
-                    }
-                }
-            }
-        }
-        let mut out = Vec::new();
-        for (editor, line, rect) in std::mem::take(&mut self.hierarchy_clicks) {
-            self.hierarchy_anchor = rect;
-            out.extend(self.hierarchy.click(tree, &mut self.analysis, editor, line));
         }
         out.append(&mut self.hierarchy.clicks);
         for click in out {

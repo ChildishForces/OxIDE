@@ -398,7 +398,7 @@ pub struct Location {
 }
 
 /// What [`LspClient::goto`] looks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Goto {
     Definition,
     Implementation,

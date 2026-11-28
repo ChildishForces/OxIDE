@@ -1504,21 +1504,38 @@ impl Analysis {
         self.probe_pending = Some((doc.server, id, editor, e.buffer.version(), at));
     }
 
-    /// Ask `editor`'s server where the symbol at `at` (line, UTF-16
-    /// column) is defined, implemented or declared, in the background
-    /// (D-482). Call after `sync`. Returns a tag; the answer lands in
-    /// `ask_results`. `None` if no server serves it.
-    pub fn ask(&mut self, editor: WidgetId, kind: Goto, at: (u32, u32)) -> Option<u64> {
-        let doc = self.docs.get(&self.primary(editor))?;
+    /// Ask `via`'s server, in the background, where the symbol at `at`
+    /// (line, UTF-16 column) of `uri` (any file it knows) is defined,
+    /// implemented, declared or used (the gutter's hierarchy markers,
+    /// D-482, D-491). Call after `sync`. Returns a tag; the answer lands in
+    /// `ask_results`. `None` if no server serves `via`.
+    pub fn ask_in(&mut self, via: WidgetId, kind: Goto, uri: &str, at: (u32, u32)) -> Option<u64> {
+        let doc = self.docs.get(&self.primary(via))?;
         let c = self.servers[doc.server].client.as_ref()?;
-        let id = c.goto(kind, &doc.uri, at);
+        let id = c.goto(kind, uri, at);
         let tag = self.next_tag;
         self.next_tag += 1;
         self.asks_pending.push((doc.server, id, tag));
         Some(tag)
     }
 
-    /// Cancel a request from [`Self::ask`] that's no longer wanted.
+    /// How many [`Self::ask_in`] requests are unanswered.
+    pub fn asks_in_flight(&self) -> usize {
+        self.asks_pending.len()
+    }
+
+    /// Whether `editor`'s server offers `provider` (a capability such as
+    /// `implementationProvider`); false without a server.
+    pub fn supports(&self, editor: WidgetId, provider: &str) -> bool {
+        self.docs.get(&self.primary(editor)).is_some_and(|d| {
+            self.servers[d.server]
+                .client
+                .as_ref()
+                .is_some_and(|c| c.supports(provider))
+        })
+    }
+
+    /// Cancel a request from [`Self::ask_in`] that's no longer wanted.
     pub fn cancel_ask(&mut self, tag: u64) {
         if let Some(i) = self.asks_pending.iter().position(|a| a.2 == tag) {
             let (s, id, _) = self.asks_pending.remove(i);

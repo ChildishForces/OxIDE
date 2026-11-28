@@ -338,21 +338,39 @@ pub enum RunnableKind {
 /// Plain text in, so it may run on a worker thread (D-205).
 pub type FindRunnables = std::sync::Arc<dyn Fn(&Path, &str) -> Vec<Runnable> + Send + Sync>;
 
-/// A place in a file's type hierarchy (D-482): the gutter marks it with
-/// IntelliJ's implements / implemented icons, and the language server
-/// says where the other end is.
+/// A place in a file's type hierarchy (D-482, D-491): the gutter marks it
+/// with IntelliJ's implements / implemented icons, and the language server
+/// says where the other end is. Found by [`hierarchy_query`] from a
+/// language's `hierarchy.scm`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HierarchyItem {
-    /// Where its name is: 0-based line and char column.
+    /// Where its name is: 0-based line, char column and UTF-16 column (as
+    /// a language server counts).
     pub line: usize,
     pub column: usize,
+    pub column16: u32,
     /// Its last line (Go to Super Method from inside it).
     pub end_line: usize,
     pub name: String,
-    /// The interface it's in or implements, as written (empty for an
-    /// interface itself).
+    /// What it's in or implements, by name: an interface member's
+    /// interface, an implementing member's first supertype (empty for an
+    /// interface or type).
     pub parent: String,
     pub kind: HierarchyKind,
+    /// The supertypes as written: an interface's or type's own, an
+    /// implementing member's container's.
+    pub supers: Vec<SuperName>,
+    /// A member's interface or type: its index in the same list.
+    pub owner: Option<usize>,
+}
+
+/// A supertype as written (`fmt::Display`, `Base<T>`): its bare name
+/// (`Display`, `Base`) and where that name is.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SuperName {
+    pub name: String,
+    pub line: usize,
+    pub column16: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -364,13 +382,16 @@ pub enum HierarchyKind {
     /// implementations (what the language server's Go to Implementation
     /// finds for it).
     Type,
-    /// A member an interface declares: `provided` if it has a default
-    /// (overridden rather than implemented); `what` it is, in words
-    /// ("method", "type", "constant").
+    /// A member that may be implemented or overridden: an interface's
+    /// (`provided` if it has a default, so it's overridden rather than
+    /// implemented), or a type's that subtypes may override. `what` it is,
+    /// in words ("method", "type", "constant").
     Member { provided: bool, what: &'static str },
-    /// A member of an implementation of `parent`: it implements, or
-    /// overrides, the interface's.
-    Implementing { what: &'static str },
+    /// A member of an implementation or subtype: it implements, or
+    /// overrides, a supertype's. `certain` when the syntax says so (a
+    /// trait impl's item, an `override` keyword); otherwise a candidate,
+    /// marked only once its supertype's member is found.
+    Implementing { what: &'static str, certain: bool },
 }
 
 /// Finds a file's hierarchy items from its text. Plain text in, so it may
@@ -382,12 +403,75 @@ pub type FindHierarchy = std::sync::Arc<dyn Fn(&str) -> Vec<HierarchyItem> + Sen
 /// sources of any age (a standard library's).
 pub type HasDefault = std::sync::Arc<dyn Fn(&str, usize) -> bool + Send + Sync>;
 
-/// A language's hierarchy items, for files of `extensions` (D-482).
+/// How the "up" end of an implementing member is found (D-491).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpStrategy {
+    /// The server's `textDocument/declaration` goes there.
+    Declaration,
+    /// Its supertypes' definitions (`textDocument/definition` on their
+    /// names as written), then a member of the same name in them, up to
+    /// three levels. Needs only definitions, which every server has.
+    SupersByName,
+    /// The server's `textDocument/implementation` answers both ways: on a
+    /// concrete member, with the interface members it satisfies.
+    Implementation,
+}
+
+/// How the "down" end (implementations, overrides) is found (D-491).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownStrategy {
+    /// The server's `textDocument/implementation`.
+    Implementation,
+    /// `textDocument/references`, kept where a reference is a supertype as
+    /// written (for a type) or an implementing member (for a member):
+    /// for servers without `implementation`.
+    References,
+}
+
+/// A language's hierarchy items, for files of `extensions` (D-482, D-491).
 #[derive(Clone)]
 pub struct HierarchyContribution {
     pub extensions: Vec<&'static str>,
     pub find: FindHierarchy,
-    pub has_default: HasDefault,
+    /// Whether a member has a default, from text (else the found items'
+    /// `Member { provided }` say).
+    pub has_default: Option<HasDefault>,
+    pub up: UpStrategy,
+    pub down: DownStrategy,
+}
+
+impl HierarchyContribution {
+    /// From a `hierarchy.scm` query on `language` (see
+    /// [`hierarchy_query`]), with the default strategies: up by
+    /// supertypes' names, down by `implementation`.
+    pub fn from_query(
+        extensions: Vec<&'static str>,
+        language: oxide_syntax::tree_sitter::Language,
+        query: &str,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            extensions,
+            find: crate::hierarchy_query::finder(language, query)?,
+            has_default: None,
+            up: UpStrategy::SupersByName,
+            down: DownStrategy::Implementation,
+        })
+    }
+
+    pub fn up(mut self, up: UpStrategy) -> Self {
+        self.up = up;
+        self
+    }
+
+    pub fn down(mut self, down: DownStrategy) -> Self {
+        self.down = down;
+        self
+    }
+
+    pub fn has_default(mut self, f: HasDefault) -> Self {
+        self.has_default = Some(f);
+        self
+    }
 }
 
 pub struct RunnablesContribution {
