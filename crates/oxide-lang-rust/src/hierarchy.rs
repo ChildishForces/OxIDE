@@ -10,16 +10,10 @@ use oxide_workbench::language::{HierarchyItem, HierarchyKind};
 /// The hierarchy items in `text`, by position.
 pub fn find(text: &str) -> Vec<HierarchyItem> {
     let mut parser = Parser::new();
-    if parser
-        .set_language(&tree_sitter_rust::LANGUAGE.into())
-        .is_err()
-    {
+    if parser.set_language(&crate::LANGUAGE.into()).is_err() {
         return Vec::new();
     }
-    // `const trait` (the standard library's `Iterator`, unstable) is
-    // newer than the grammar: read as `trait`, positions kept.
-    let parsed = text.replace("const trait ", "      trait ");
-    let Some(tree) = parser.parse(&parsed, None) else {
+    let Some(tree) = parser.parse(text, None) else {
         return Vec::new();
     };
     let mut out = Vec::new();

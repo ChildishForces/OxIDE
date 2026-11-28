@@ -1600,7 +1600,6 @@ dependencies = [
  "rayon",
  "salsa",
  "serde_json",
- "tree-sitter-rust",
  "wgpu",
  "winit",
 ]
@@ -5058,6 +5057,7 @@ dependencies = [
 name = "oxide-lang-rust"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "oxide-editor",
  "oxide-lang-markdown",
  "oxide-render",
@@ -5065,7 +5065,7 @@ dependencies = [
  "oxide-ui",
  "oxide-workbench",
  "serde_json",
- "tree-sitter-rust",
+ "tree-sitter-language",
 ]
 
 [[package]]

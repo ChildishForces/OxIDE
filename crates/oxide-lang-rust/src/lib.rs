@@ -341,9 +341,20 @@ fn rust_visibility(
     })
 }
 
+unsafe extern "C" {
+    fn oxide_tree_sitter_rust() -> *const ();
+}
+
+/// The Rust grammar: tree-sitter-rust 0.24.2 with OxIDE's changes for
+/// newer syntax, vendored (`grammar/`, D-483).
+pub const LANGUAGE: tree_sitter_language::LanguageFn =
+    // SAFETY: the generated parser's entry point (renamed by `build.rs`),
+    // returning its static `TSLanguage`, as every grammar crate wraps it.
+    unsafe { tree_sitter_language::LanguageFn::from_raw(oxide_tree_sitter_rust) };
+
 fn rust_grammar() -> Result<oxide_syntax::Grammar, String> {
     Ok(
-        oxide_syntax::Grammar::new("Rust", tree_sitter_rust::LANGUAGE.into(), RUST_HIGHLIGHTS)?
+        oxide_syntax::Grammar::new("Rust", LANGUAGE.into(), RUST_HIGHLIGHTS)?
             .with_injections(RUST_INJECTIONS)?
             .with_scopes(RUST_SCOPES)
             .with_folds(&["block_comment"], &["use_declaration", "line_comment"])
@@ -687,5 +698,45 @@ fn list() -> Vec<Todo> { vec![] }
             l3.contains(&("MAX_LEN".into(), "constant".into())),
             "{l3:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod grammar_tests {
+    use oxide_syntax::tree_sitter::Parser;
+
+    fn errors(src: &str) -> bool {
+        let mut p = Parser::new();
+        p.set_language(&crate::LANGUAGE.into()).unwrap();
+        p.parse(src, None).unwrap().root_node().has_error()
+    }
+
+    #[test]
+    fn newer_syntax_parses() {
+        for src in [
+            "pub const trait Iterator { fn size_hint(&self) -> usize { 0 } }",
+            "pub(crate) const unsafe trait BytewiseEq<Rhs = Self>: [const] PartialEq<Rhs> {}",
+            "const impl<T> RangeBounds<T> for RangeFull { fn f() {} }",
+            "fn f<T: [const] Destruct + ~const Clone>(x: impl [const] FnMut() -> u8 + [const] Destruct) \
+             where F: const FnOnce<()>, R: [const] Try<Residual: [const] Residual<u8>> {}",
+            "fn f() { let g = const |x: u8| x + 1; super let y = 1; }",
+            "unsafe extern \"C\" { pub safe fn abs(x: i32) -> i32; safe static N: u8; unsafe static M: u8; }",
+            "trait T { final fn share(&self) -> Self { todo!() } }",
+            "pub macro addr_of_mut($place:expr) { &raw mut $place }",
+            "macro rules { ($x:expr) => { $x } }",
+        ] {
+            assert!(!errors(src), "{src}");
+        }
+    }
+
+    #[test]
+    fn contextual_words_stay_names() {
+        for src in [
+            "fn f(safe: bool, auto: u8) { let safe = 1; safe + 1; auto.connect(); }",
+            "fn g(row: bool) -> u8 { if row { auto } else { zero } }",
+            "struct S { safe: bool, auto: bool }",
+        ] {
+            assert!(!errors(src), "{src}");
+        }
     }
 }

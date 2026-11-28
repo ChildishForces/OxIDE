@@ -1,0 +1,167 @@
+--- a/grammar.js (tree-sitter-rust 0.24.2)
++++ b/grammar.js (OxIDE)
+@@ -112,6 +112,11 @@
+     [$.visibility_modifier],
+     [$.visibility_modifier, $.scoped_identifier, $.scoped_type_identifier],
+     [$.foreign_mod_item, $.function_modifiers],
++    // OxIDE: `const` / `unsafe` before `trait`, `impl` or `fn`.
++    [$.function_modifiers, $.impl_item, $.trait_item],
++    [$.function_modifiers, $.trait_item],
++    [$.decl_macro],
++    [$.function_modifiers, $._bound_constness],
+   ],
+ 
+   word: $ => $.identifier,
+@@ -138,6 +143,7 @@
+       $.const_item,
+       $.macro_invocation,
+       $.macro_definition,
++      alias($.decl_macro, $.macro_definition),
+       $.empty_statement,
+       $.attribute_item,
+       $.inner_attribute_item,
+@@ -180,6 +186,15 @@
+       );
+     },
+ 
++    // OxIDE: declarative macros 2.0 (`pub macro name($x:expr) { … }`,
++    // `macro name { rules }`); `macro` is a reserved word.
++    decl_macro: $ => seq(
++      optional($.visibility_modifier),
++      'macro',
++      field('name', $.identifier),
++      choice(seq($.token_tree, $.token_tree), $.token_tree),
++    ),
++
+     macro_rule: $ => seq(
+       field('left', $.token_tree_pattern),
+       '=>',
+@@ -285,10 +300,45 @@
+       $.extern_modifier,
+       choice(
+         ';',
+-        field('body', $.declaration_list),
++        field('body', alias($.foreign_declaration_list, $.declaration_list)),
+       ),
+     ),
+ 
++    // OxIDE: `safe` items in `extern` blocks (Rust 2024). `safe` is a
++    // keyword only here, where no identifier starts an item.
++    foreign_declaration_list: $ => seq(
++      '{',
++      repeat(choice(
++        $._declaration_statement,
++        alias($.foreign_safe_function, $.function_signature_item),
++        alias($.foreign_safe_static, $.static_item),
++      )),
++      '}',
++    ),
++
++    foreign_safe_function: $ => seq(
++      optional($.visibility_modifier),
++      'safe',
++      'fn',
++      field('name', choice($.identifier, $.metavariable)),
++      field('type_parameters', optional($.type_parameters)),
++      field('parameters', $.parameters),
++      optional(seq('->', field('return_type', $._type))),
++      optional($.where_clause),
++      ';',
++    ),
++
++    foreign_safe_static: $ => seq(
++      optional($.visibility_modifier),
++      'safe',
++      'static',
++      optional($.mutable_specifier),
++      field('name', $.identifier),
++      ':',
++      field('type', $._type),
++      ';',
++    ),
++
+     declaration_list: $ => seq(
+       '{',
+       repeat($._declaration_statement),
+@@ -406,6 +456,7 @@
+ 
+     static_item: $ => seq(
+       optional($.visibility_modifier),
++      optional('unsafe'),
+       'static',
+ 
+       // Not actual rust syntax, but made popular by the lazy_static crate.
+@@ -463,6 +514,8 @@
+       'default',
+       'const',
+       'unsafe',
++      // OxIDE: a reserved word, final trait methods (unstable).
++      'final',
+       $.extern_modifier,
+     )),
+ 
+@@ -491,6 +544,7 @@
+     ),
+ 
+     impl_item: $ => seq(
++      optional('const'),
+       optional('unsafe'),
+       'impl',
+       field('type_parameters', optional($.type_parameters)),
+@@ -510,6 +564,7 @@
+ 
+     trait_item: $ => seq(
+       optional($.visibility_modifier),
++      optional('const'),
+       optional('unsafe'),
+       'trait',
+       field('name', $._type_identifier),
+@@ -532,10 +587,15 @@
+       ':',
+       sepBy1('+', choice(
+         $._type,
++        seq($._bound_constness, $._type),
+         $.lifetime,
+         $.higher_ranked_trait_bound,
+       )),
+     ),
++
++    // OxIDE: const trait bounds (`[const] Trait`, `const Trait`, and the
++    // older `~const Trait`).
++    _bound_constness: _ => choice('const', seq('[', 'const', ']'), seq('~', 'const')),
+ 
+     higher_ranked_trait_bound: $ => seq(
+       'for',
+@@ -600,6 +660,7 @@
+     )),
+ 
+     let_declaration: $ => seq(
++      optional('super'),
+       'let',
+       optional($.mutable_specifier),
+       field('pattern', $._pattern),
+@@ -837,7 +898,7 @@
+     bounded_type: $ => prec.left(-1, seq(
+       choice($.lifetime, $._type, $.use_bounds),
+       '+',
+-      choice($.lifetime, $._type, $.use_bounds),
++      choice($.lifetime, $._type, $.use_bounds, seq($._bound_constness, $._type)),
+     )),
+ 
+     use_bounds: $ => seq(
+@@ -895,6 +956,7 @@
+     abstract_type: $ => seq(
+       'impl',
+       optional(seq('for', $.type_parameters)),
++      optional($._bound_constness),
+       field('trait', prec(1, choice(
+         $._type_identifier,
+         $.scoped_type_identifier,
+@@ -1293,6 +1355,7 @@
+     ),
+ 
+     closure_expression: $ => prec(PREC.closure, seq(
++      optional('const'),
+       optional('static'),
+       optional('async'),
+       optional('move'),

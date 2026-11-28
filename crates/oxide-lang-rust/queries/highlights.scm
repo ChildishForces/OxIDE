@@ -139,6 +139,12 @@
 "type" @keyword
 "union" @keyword
 "unsafe" @keyword
+; OxIDE's grammar (D-483): `safe fn` in `extern` blocks, `final fn`,
+; `macro` items, `super let`.
+"safe" @keyword
+"final" @keyword
+"macro" @keyword
+(let_declaration "super" @keyword)
 "use" @keyword
 "where" @keyword
 "while" @keyword
