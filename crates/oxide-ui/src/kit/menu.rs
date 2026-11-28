@@ -190,6 +190,7 @@ impl MenuBar {
                         A(GOTO_DECLARATION),
                         A(GOTO_IMPLEMENTATION),
                         A(GOTO_TYPE_DECLARATION),
+                        A(GOTO_SUPER_METHOD),
                         Sep,
                         MenuItem::Submenu(Menu::new(
                             "Bookmarks",

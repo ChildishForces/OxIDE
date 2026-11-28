@@ -144,6 +144,8 @@ pub mod actions {
     pub const GOTO_DECLARATION: Action = Action::new("editor.gotoDeclaration");
     pub const GOTO_IMPLEMENTATION: Action = Action::new("editor.gotoImplementation");
     pub const GOTO_TYPE_DECLARATION: Action = Action::new("editor.gotoTypeDeclaration");
+    /// What the member at the caret implements or overrides (D-475).
+    pub const GOTO_SUPER_METHOD: Action = Action::new("editor.gotoSuperMethod");
     pub const NAVIGATE_BACK: Action = Action::new("ide.back");
     pub const NAVIGATE_FORWARD: Action = Action::new("ide.forward");
     /// ⌃Space (D-083).
@@ -504,6 +506,7 @@ impl Keymap {
             ("cmd+b", GOTO_DECLARATION),            // GotoDeclaration
             ("cmd+alt+b", GOTO_IMPLEMENTATION),     // GotoImplementation
             ("cmd+shift+b", GOTO_TYPE_DECLARATION), // GotoTypeDeclaration
+            ("cmd+u", GOTO_SUPER_METHOD),           // GotoSuperMethod
             ("cmd+[", NAVIGATE_BACK),               // Back
             ("cmd+]", NAVIGATE_FORWARD),            // Forward
             ("ctrl+space", CODE_COMPLETION),        // CodeCompletion
@@ -649,6 +652,7 @@ impl ActionRegistry {
             (GOTO_DECLARATION, "Declaration or Usages"),
             (GOTO_IMPLEMENTATION, "Implementation(s)"),
             (GOTO_TYPE_DECLARATION, "Type Declaration"),
+            (GOTO_SUPER_METHOD, "Super Method"),
             (NAVIGATE_BACK, "Back"),
             (NAVIGATE_FORWARD, "Forward"),
             (CODE_COMPLETION, "Basic Completion"),

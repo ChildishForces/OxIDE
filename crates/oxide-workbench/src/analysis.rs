@@ -387,6 +387,13 @@ pub struct Analysis {
     next_tag: u64,
     /// Their answers: (tag, locations).
     pub lookup_results: Vec<(u64, Vec<Location>)>,
+    /// Background go-to requests (the gutter's hierarchy markers, D-475):
+    /// (server, id, tag); their answers (an empty list if it failed).
+    asks_pending: Vec<(usize, RequestId, u64)>,
+    pub ask_results: Vec<(u64, Vec<Location>)>,
+    /// Bumped when what servers know of the project may have changed: one
+    /// finished loading, or a file was saved (D-475).
+    pub project_generation: u64,
     /// A hover request in flight: server, id, editor, version, char.
     hover_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
     /// Its answer, for the text on screen: (editor, char, Markdown, the
@@ -500,6 +507,9 @@ impl Analysis {
             lookups_pending: Vec::new(),
             next_tag: 1,
             lookup_results: Vec::new(),
+            asks_pending: Vec::new(),
+            ask_results: Vec::new(),
+            project_generation: 0,
             actions_pending: None,
             actions_result: None,
             action_resolving: None,
@@ -996,6 +1006,7 @@ impl Analysis {
             doc.saved = Some(hash);
             if let Some(c) = &self.servers[doc.server].client {
                 c.did_save(&doc.uri);
+                self.project_generation += 1;
             }
         }
     }
@@ -1445,6 +1456,39 @@ impl Analysis {
         self.probe_pending = Some((doc.server, id, editor, e.buffer.version(), at));
     }
 
+    /// Ask `editor`'s server where the symbol at `at` (line, UTF-16
+    /// column) is defined, implemented or declared, in the background
+    /// (D-475). Call after `sync`. Returns a tag; the answer lands in
+    /// `ask_results`. `None` if no server serves it.
+    pub fn ask(&mut self, editor: WidgetId, kind: Goto, at: (u32, u32)) -> Option<u64> {
+        let doc = self.docs.get(&self.primary(editor))?;
+        let c = self.servers[doc.server].client.as_ref()?;
+        let id = c.goto(kind, &doc.uri, at);
+        let tag = self.next_tag;
+        self.next_tag += 1;
+        self.asks_pending.push((doc.server, id, tag));
+        Some(tag)
+    }
+
+    /// Cancel a request from [`Self::ask`] that's no longer wanted.
+    pub fn cancel_ask(&mut self, tag: u64) {
+        if let Some(i) = self.asks_pending.iter().position(|a| a.2 == tag) {
+            let (s, id, _) = self.asks_pending.remove(i);
+            if let Some(c) = &self.servers[s].client {
+                c.cancel(id);
+            }
+        }
+    }
+
+    /// Whether `editor`'s server has loaded the project and is idle, so
+    /// its answers about the whole project are complete.
+    pub fn settled(&self, editor: WidgetId) -> bool {
+        self.docs.get(&self.primary(editor)).is_some_and(|d| {
+            let s = &self.servers[d.server];
+            s.client.is_some() && s.quiescent
+        })
+    }
+
     pub fn cancel_symbols(&mut self) {
         for (s, id) in self.symbol_requests.drain(..) {
             if let Some(c) = &self.servers[s].client {
@@ -1549,6 +1593,7 @@ impl Analysis {
                 // A server that doesn't say when it's loaded is ready now
                 // (D-329): what's open is checked and coloured.
                 if !self.specs[self.servers[s].spec].reports_status {
+                    self.project_generation += 1;
                     let server = &mut self.servers[s];
                     server.quiescent = true;
                     server.progress = None;
@@ -1601,6 +1646,8 @@ impl Analysis {
                 let became = quiescent && !server.quiescent;
                 server.quiescent = quiescent;
                 if became {
+                    self.project_generation += 1;
+                    let server = &mut self.servers[s];
                     server.progress = None;
                     server
                         .ready_after
@@ -1915,6 +1962,20 @@ impl Analysis {
             }
             LspEvent::Locations { id, locations, .. }
                 if self
+                    .asks_pending
+                    .iter()
+                    .any(|&(srv, r, _)| srv == s && r == id) =>
+            {
+                let i = self
+                    .asks_pending
+                    .iter()
+                    .position(|&(srv, r, _)| srv == s && r == id)
+                    .unwrap();
+                let (_, _, tag) = self.asks_pending.remove(i);
+                self.ask_results.push((tag, locations));
+            }
+            LspEvent::Locations { id, locations, .. }
+                if self
                     .probe_pending
                     .is_some_and(|(srv, r, ..)| srv == s && r == id) =>
             {
@@ -2060,6 +2121,10 @@ impl Analysis {
                 }
             }
             LspEvent::RequestFailed { id, message } => {
+                if let Some(i) = self.asks_pending.iter().position(|a| (a.0, a.1) == (s, id)) {
+                    let (_, _, tag) = self.asks_pending.remove(i);
+                    self.ask_results.push((tag, Vec::new()));
+                }
                 // A file rename's edits (D-248): none, then.
                 if let Some(i) = self.will_rename_pending.iter().position(|&p| p == (s, id)) {
                     self.will_rename_pending.remove(i);

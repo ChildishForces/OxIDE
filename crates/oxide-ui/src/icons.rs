@@ -163,6 +163,12 @@ icon!(general_expand_all, "generalExpandAll.svg");
 icon!(general_collapse_all, "generalCollapseAll.svg");
 icon!(gutter_run_success, "gutterRunSuccess.svg");
 icon!(gutter_run_error, "gutterRunError.svg");
+// What implements what (D-475): IntelliJ's `gutter/implementingMethod`,
+// `implementedMethod`, `overridingMethod` and `overridenMethod`.
+icon!(gutter_implementing, "gutterImplementing.svg");
+icon!(gutter_implemented, "gutterImplemented.svg");
+icon!(gutter_overriding, "gutterOverriding.svg");
+icon!(gutter_overridden, "gutterOverridden.svg");
 // The debugger (D-167): its tool window and toolbar.
 icon!(tool_window_debug, "toolWindowDebug.svg");
 icon!(run_run, "runRun.svg");

@@ -403,6 +403,9 @@ pub enum Goto {
     Definition,
     Implementation,
     TypeDefinition,
+    /// Its declaration: for an implementation's member, the interface's
+    /// (D-475).
+    Declaration,
     /// Usages, without the declaration (IntelliJ's Find Usages).
     References,
 }
@@ -1057,6 +1060,7 @@ impl LspClient {
                         "inlayHint": { "dynamicRegistration": false },
                         "foldingRange": { "dynamicRegistration": false, "lineFoldingOnly": true },
                         "implementation": { "linkSupport": true },
+                        "declaration": { "linkSupport": true },
                         "typeDefinition": { "linkSupport": true },
                         // Whole-document tokens, layered over tree-sitter
                         // (ADR 0005). We accept any type the server names.
@@ -1450,6 +1454,7 @@ impl LspClient {
             Goto::Definition => "textDocument/definition",
             Goto::Implementation => "textDocument/implementation",
             Goto::TypeDefinition => "textDocument/typeDefinition",
+            Goto::Declaration => "textDocument/declaration",
             Goto::References => "textDocument/references",
         };
         let id = self.next_id(Pending::Locations(Instant::now()));

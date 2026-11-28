@@ -6439,6 +6439,39 @@ The last of ADR 0019's milestones.
     - The app with a stand-in agent: a session working shows "Working" in Agent Sessions and a spinner on its tab. A session asking "Which layout?" shows "Needs input" in orange and an orange dot on its tab.
   - **Checks:** fmt, clippy, all tests, `kit-spike` and `ui-spike --verify-partial` (0 differing pixels).
 
+### D-475 · Implements / implemented markers in the gutter, and Go to Super Method (⌘U)
+
+- **What (Chris):** "implement things like 'implements method' and 'has implementations', etc icons and actions in editor gutter for Rust."
+- **Platform, not Rust:** a language contributes `HierarchyContribution` (`language.rs`):
+  - `find` reads its items from the text alone: interfaces, their members (with or without a default) and implementations' members.
+  - `has_default` says whether the member named on a line of any file's text has a default.
+  - The workbench (`hierarchy.rs`) asks the language server about each item and draws the markers. Rust's is first (`oxide_lang_rust::hierarchy`: traits and their items, and items of `impl Trait for Type`). Others (Java, Kotlin, C#, Swift, TypeScript) can contribute the same later. Plugins can't yet: it isn't in the manifest or WIT.
+- **Icons:** IntelliJ's New UI gutter icons `implementingMethod`, `implementedMethod`, `overridingMethod` and `overridenMethod` (Apache-2.0; `icons/README.md`).
+  - I↑ / O↑ on an implementation's member: shown at once, since the syntax says it implements something. It turns to O↑ once the declaration it implements is found to have a default.
+  - I↓ / O↓ on an interface or its member: shown only once the server finds implementations, so an unimplemented trait has none.
+  - Rest the mouse on one for its meaning (a new `EditorView::set_gutter_marker_tips` and `Widget::tooltip`). Click one to jump to its one target, or to choose from the navigation chooser at the icon.
+- **Asking:** a new `Goto::Declaration` (`textDocument/declaration`, advertised with `linkSupport`). rust-analyzer's goes from a trait impl's item to the trait's. Implementations use `textDocument/implementation`.
+  - Questions go out in the background (`Analysis::ask`, with their own results so hover's lookups don't take them).
+  - They're asked only for the file shown in each editor group, once its text has been still for 600 ms and the server is quiescent.
+  - They're asked again when `Analysis::project_generation` moves: a save, or the server settling after loading.
+  - An edit rescans on a worker and keeps the old answers of the items it still has (matched by interface, name, kind and occurrence) until the next round, so ↓ markers don't flicker while typing.
+- **Overrides:** when a round's answers are in, the declarations' files are read on a worker (open editors' text first) and `has_default` is asked at the declaration's line.
+  - Rust's `has_default` scans the text rather than the tree: the standard library's `Iterator` is now `pub const trait`, which tree-sitter-rust 0.24 doesn't parse. Its whole body came back as errors, so `size_hint` showed I↑.
+  - `find` also reads `const trait` as `trait`, same length, so positions hold.
+- **Go to Super Method** (⌘U, IntelliJ's GotoSuperMethod; Navigate menu and the context menu's Go To):
+  - Inside an implementing member: does what its ↑ does, so the caret may be anywhere in the body.
+  - Elsewhere: asks `textDocument/declaration` at the caret. "No super method found" when that's the item itself or nothing.
+- **Collisions:** one icon per line; a run marker (▶) wins over a hierarchy marker on the same line. That's rare in Rust (a `#[test]` fn isn't a trait member).
+- **Not done:** structs' and enums' "has implementations" markers (IntelliJ Rust shows them on traits; for types, ⌥⌘B does the job); markers on the `impl Trait for` line itself; the hierarchy contribution in the plugin manifest.
+- **Verified:**
+  - **Tests:** the Rust finder (traits, provided and required items, impls of `fmt::Display` and `From<u8>`, char columns after non-ASCII, `const trait`), `has_default` (bodies, `where` clauses, `[u8; 2]` in a signature, consts with and without values, associated types), the markers' descriptions, and items' identities across edits.
+  - **Snapshots against the real rust-analyzer**, in a scratch Cargo project:
+    - `Shape` and `area` get I↓, `name` (with a default) gets O↓, and the unimplemented `Unused` gets nothing.
+    - The impls' `area` and `fmt::Display::fmt` get I↑, and `Circle::name` gets O↑. In `impl Iterator`, `type Item` and `next` get I↑ and `size_hint` gets O↑ (std's source, read from disk).
+    - `fn main` keeps its ▶.
+    - Clicking `Shape`'s I↓ lists both impls. Clicking `size_hint`'s O↑ opens std's `iterator.rs` at `fn size_hint`. ⌘U from inside `Square::area`'s body goes to `Shape::area`.
+  - **Checks:** fmt and all tests. Clippy shows no warnings in what this changed. It still shows two warnings it already had: `needless_range_loop` in `oxide-ui`'s `table.rs`, and an unused `serde_json` in `intellij-lsp-spike`'s manifest. Both come from the newer toolchain here (Rust 1.100) and weren't touched.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

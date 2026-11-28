@@ -301,6 +301,8 @@ pub struct EditorView {
     /// yet taken by the owner.
     markers: Vec<(usize, oxide_render::Icon)>,
     marker_clicks: Vec<usize>,
+    /// Tooltips for some of them, by line (D-475).
+    marker_tips: Vec<(usize, String)>,
     /// A right-click in the text, for the owner's context menu (D-244):
     /// where (window px).
     context_menu: Option<(f32, f32)>,
@@ -1546,6 +1548,12 @@ impl EditorView {
             .collect()
     }
 
+    /// Tooltips for gutter icons, by line (D-475): shown when the mouse
+    /// rests on the icon.
+    pub fn set_gutter_marker_tips(&mut self, tips: Vec<(usize, String)>) {
+        self.marker_tips = tips;
+    }
+
     /// Lines changed against version control (D-152). Returns what to
     /// repaint: the change column on the rows either set covers.
     pub fn set_change_markers(&mut self, changes: Vec<ChangeMarker>) -> Vec<Rect> {
@@ -1772,6 +1780,7 @@ impl EditorView {
             on_paste: None,
             pending_swap: None,
             gutter_clicks: Vec::new(),
+            marker_tips: Vec::new(),
             read_only: false,
             scroll_past_end: true,
             bars: Scrollbars::new(true, false),
@@ -4111,6 +4120,18 @@ impl EditorView {
 }
 
 impl Widget for EditorView {
+    fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
+        if !self.gutter {
+            return None;
+        }
+        self.marker_tips
+            .iter()
+            .find(|(l, _)| {
+                self.markers.iter().any(|(m, _)| m == l) && contains(&self.marker_rect(*l), pos)
+            })
+            .map(|(_, t)| t.clone())
+    }
+
     /// Shaped lines and numbers are in the old theme's colours (D-339).
     /// The owner restyles syntax (`set_styles`) for the new one.
     fn theme_changed(&mut self) {

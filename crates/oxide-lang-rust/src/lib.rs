@@ -6,11 +6,14 @@
 //! - rust-analyzer as the language server (D-065), rooted at the
 //!   workspace it would load, with rust-analyzer's semantic token types;
 //! - runnables: `fn main`, tests and test modules (D-142);
+//! - its trait hierarchy, for the gutter's implements / implemented
+//!   markers (D-475);
 //! - symbol icons for breadcrumbs (D-145).
 //!
 //! Cargo (sync, the tool window, run commands, Clippy on save) is the
 //! Rust profile's (`oxide-profile-rust`).
 
+pub mod hierarchy;
 pub mod highlight;
 pub mod run;
 pub mod runnables;
@@ -112,6 +115,11 @@ impl Language for Rust {
                 language: "rust",
                 extensions: vec!["rs"],
                 find: std::sync::Arc::new(runnables::find),
+            }],
+            hierarchy: vec![oxide_workbench::language::HierarchyContribution {
+                extensions: vec!["rs"],
+                find: std::sync::Arc::new(hierarchy::find),
+                has_default: std::sync::Arc::new(hierarchy::has_default),
             }],
             symbol_icons: vec![SymbolIcons {
                 grammar: "Rust",

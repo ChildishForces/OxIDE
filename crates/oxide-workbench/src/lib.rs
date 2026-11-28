@@ -44,6 +44,7 @@ mod git;
 mod git_branches;
 mod git_console;
 mod git_worktrees;
+mod hierarchy;
 mod history;
 mod hover;
 mod intentions;
@@ -1087,6 +1088,16 @@ pub struct Workbench {
     resolution: Option<Resolution>,
     diff_wanted: Vec<(PathBuf, Option<String>, String)>,
     run_markers: Vec<(Vec<&'static str>, profile::RunMarkers)>,
+    /// What implements what, in the gutter (D-475).
+    hierarchy: hierarchy::Hierarchy,
+    /// Each editor's run icons, and what its gutter shows was made from:
+    /// the run markers' key and the hierarchy's generation.
+    run_gutter: std::collections::HashMap<WidgetId, Vec<(usize, oxide_render::Icon)>>,
+    gutter_keys: std::collections::HashMap<WidgetId, (Option<u64>, u64)>,
+    /// Clicks on hierarchy markers: (editor, line, the icon's rect).
+    hierarchy_clicks: Vec<(WidgetId, usize, oxide_render::Rect)>,
+    /// Where a hierarchy click's chooser goes, while the server answers.
+    hierarchy_anchor: oxide_render::Rect,
     /// The debugger (ADR 0009, D-167): breakpoints, the session, the Debug
     /// window; languages' adapters.
     debug: debug::Debug,
@@ -2147,6 +2158,11 @@ impl Workbench {
             resolution: None,
             diff_wanted: Vec::new(),
             run_markers: Vec::new(),
+            hierarchy: hierarchy::Hierarchy::default(),
+            run_gutter: std::collections::HashMap::new(),
+            gutter_keys: std::collections::HashMap::new(),
+            hierarchy_clicks: Vec::new(),
+            hierarchy_anchor: oxide_render::Rect::default(),
             debug,
             build,
             agents,
@@ -3983,6 +3999,7 @@ impl Workbench {
             row(tr, wb, "Declaration or Usages", "⌘B", a::GOTO_DECLARATION).into(),
             row(tr, wb, "Implementation(s)", "⌥⌘B", a::GOTO_IMPLEMENTATION).into(),
             row(tr, wb, "Type Declaration", "⇧⌘B", a::GOTO_TYPE_DECLARATION).into(),
+            row(tr, wb, "Super Method", "⌘U", a::GOTO_SUPER_METHOD).into(),
         ];
         entries.push(MenuRow::submenu("Go To", goto).into());
         let marker = self.context_marker(tree);
@@ -5727,6 +5744,12 @@ impl Workbench {
         self.run_markers = markers;
     }
 
+    /// Languages' hierarchy finders, for the gutter's implements /
+    /// implemented markers (D-475).
+    pub fn set_hierarchy(&mut self, finders: Vec<language::HierarchyContribution>) {
+        self.hierarchy.set_finders(finders);
+    }
+
     /// Languages' debug adapters (D-167).
     pub fn set_debugging(&mut self, adapters: Vec<language::DebugAdapter>) {
         self.debug_adapters = adapters;
@@ -6470,6 +6493,85 @@ impl Workbench {
         self.debug.run_to(&path, line);
     }
 
+    /// The gutter's hierarchy markers (D-475): found and asked about in
+    /// the background, shown with the run markers (a line's ▶ first), and
+    /// clicks on them.
+    fn run_hierarchy(&mut self, tree: &mut WidgetTree) {
+        let open = self.all_docs();
+        let shown: Vec<(WidgetId, PathBuf)> = std::iter::once(&self.editors)
+            .chain(&self.other_groups)
+            .filter_map(|g| g.active().map(|d| (d.editor, d.path.clone())))
+            .collect();
+        self.hierarchy
+            .sync(tree, &mut self.analysis, &open, &shown, self.waker.as_ref());
+        self.run_gutter
+            .retain(|e, _| open.iter().any(|(d, _)| d == e));
+        self.gutter_keys
+            .retain(|e, _| open.iter().any(|(d, _)| d == e));
+        for (editor, _) in &open {
+            let key = (
+                self.markers.get(editor).map(|m| m.0),
+                self.hierarchy.generation(*editor),
+            );
+            if self.gutter_keys.get(editor) == Some(&key) {
+                continue;
+            }
+            self.gutter_keys.insert(*editor, key);
+            let mut gutter = self.run_gutter.get(editor).cloned().unwrap_or_default();
+            let mut tips = Vec::new();
+            for (line, icon, tip) in self.hierarchy.markers(*editor) {
+                if !gutter.iter().any(|m| m.0 == line) {
+                    gutter.push((line, icon));
+                    tips.push((line, tip));
+                }
+            }
+            gutter.sort_by_key(|m| m.0);
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) {
+                e.set_gutter_marker_tips(tips);
+                for r in e.set_gutter_markers(gutter) {
+                    tree.invalidate(r);
+                }
+            }
+        }
+        // Without run markers, nothing else takes the clicks.
+        if self.run_markers.is_empty() {
+            for (editor, _) in &open {
+                let Some(clicks) = tree.get_mut_quiet::<EditorView>(*editor).map(|e| {
+                    let c = e.take_marker_clicks();
+                    c.into_iter()
+                        .map(|l| (l, e.marker_rect(l)))
+                        .collect::<Vec<_>>()
+                }) else {
+                    continue;
+                };
+                for (line, rect) in clicks {
+                    if self.hierarchy.marks(*editor, line) {
+                        self.hierarchy_clicks.push((*editor, line, rect));
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for (editor, line, rect) in std::mem::take(&mut self.hierarchy_clicks) {
+            self.hierarchy_anchor = rect;
+            out.extend(self.hierarchy.click(tree, &mut self.analysis, editor, line));
+        }
+        out.append(&mut self.hierarchy.clicks);
+        for click in out {
+            match click {
+                hierarchy::Click::Jump(path, line, column) => {
+                    self.jump(tree, &path, Some((line, column)));
+                }
+                hierarchy::Click::Choose(places) => {
+                    let root = self.root_dir.clone();
+                    let anchor = self.hierarchy_anchor;
+                    self.nav.choose(tree, places, anchor, &root);
+                }
+                hierarchy::Click::Notice(n) => self.notice = Some(n),
+            }
+        }
+    }
+
     /// Run markers in open editors (recomputed when their text changes),
     /// clicks on them, and the Run window's runs (D-142).
     fn run_runs(&mut self, tree: &mut WidgetTree) {
@@ -6572,12 +6674,9 @@ impl Workbench {
                         .iter()
                         .map(|p| (p.line, oxide_ui::icons::gutter_run().clone())),
                 );
-                let rects = e.set_gutter_markers(gutter);
+                self.run_gutter.insert(*editor, gutter);
                 self.markers.insert(*editor, (version, found));
                 self.preview_markers.insert(*editor, previews);
-                for r in rects {
-                    tree.invalidate(r);
-                }
             }
             // ▶ clicked: Run or Debug it, from a menu below it (IntelliJ's).
             for (editor, _) in &docs {
@@ -6589,6 +6688,16 @@ impl Workbench {
                     continue;
                 };
                 for (line, rect) in clicks.into_iter().zip(rects) {
+                    // An implements / implemented marker (D-475).
+                    if self.hierarchy.marks(*editor, line)
+                        && !self
+                            .run_gutter
+                            .get(editor)
+                            .is_some_and(|g| g.iter().any(|m| m.0 == line))
+                    {
+                        self.hierarchy_clicks.push((*editor, line, rect));
+                        continue;
+                    }
                     // A preview's ▶: sent to the Preview tool window,
                     // shown (D-352).
                     if let Some(index) = self
@@ -6647,6 +6756,7 @@ impl Workbench {
                 }
             }
         }
+        self.run_hierarchy(tree);
         let out = self.run.sync(tree, self.waker.as_ref());
         // "Nothing to show" without runs (D-239).
         for link in self.run.take_empty_links() {
@@ -7766,6 +7876,15 @@ impl Workbench {
                         b.line,
                     ))
                 });
+            }
+            // ⌘U where nothing is implemented: the server answers with
+            // the item itself.
+            if kind == oxide_lsp::Goto::Declaration
+                && (places.is_empty()
+                    || locations.len() == 1 && self.is_at(tree, editor, &locations[0]))
+            {
+                self.notice = Some("No super method found".into());
+                return;
             }
             match places.len() {
                 0 if kind == oxide_lsp::Goto::References => {
@@ -12212,6 +12331,17 @@ impl Workbench {
             });
             self.usages_for = Some(name.unwrap_or_else(|| "symbol".into()));
             self.pending_goto = Some((oxide_lsp::Goto::References, editor));
+        } else if *action == actions::GOTO_SUPER_METHOD
+            && let Some(d) = self.editors.active()
+            && let Some((line, rect)) = tree.get_mut_quiet::<EditorView>(d.editor).and_then(|e| {
+                let caret = e.buffer.char_to_line_col(e.buffer.caret()).0;
+                let line = self.hierarchy.super_at(d.editor, caret)?;
+                Some((line, e.caret_rect))
+            })
+        {
+            // Inside an implementing member: what its marker goes to
+            // (D-475).
+            self.hierarchy_clicks.push((d.editor, line, rect));
         } else if let Some(kind) = goto_kind(action) {
             let Some(d) = self.editors.active() else {
                 return false;
@@ -12915,6 +13045,8 @@ impl WindowDelegate for Workbench {
         step.done("wake: syntax.poll");
         self.run_search(tree);
         self.run_navigation(tree);
+        // The servers' answers just polled (D-475).
+        self.run_hierarchy(tree);
         self.run_intentions(tree);
         self.run_hover(tree, false);
         self.update_status(tree);
@@ -12931,6 +13063,8 @@ fn goto_kind(action: &Action) -> Option<oxide_lsp::Goto> {
         Goto::Implementation
     } else if *action == actions::GOTO_TYPE_DECLARATION {
         Goto::TypeDefinition
+    } else if *action == actions::GOTO_SUPER_METHOD {
+        Goto::Declaration
     } else if *action == actions::SHOW_USAGES {
         Goto::References
     } else {

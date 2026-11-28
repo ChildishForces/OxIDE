@@ -73,6 +73,8 @@ pub struct LanguageContributions {
     pub language_servers: Vec<LanguageServer>,
     /// Where files of these extensions can be run (D-142).
     pub runnables: Vec<RunnablesContribution>,
+    /// What implements what, for the gutter's markers (D-475).
+    pub hierarchy: Vec<HierarchyContribution>,
     /// Settings it declares, and how they configure its server (D-160).
     pub settings: Vec<crate::settings::SettingDef>,
     pub server_config: Vec<ServerConfig>,
@@ -320,6 +322,54 @@ pub enum RunnableKind {
 /// Finds a file's runnables from its path and text.
 /// Plain text in, so it may run on a worker thread (D-205).
 pub type FindRunnables = std::sync::Arc<dyn Fn(&Path, &str) -> Vec<Runnable> + Send + Sync>;
+
+/// A place in a file's type hierarchy (D-475): the gutter marks it with
+/// IntelliJ's implements / implemented icons, and the language server
+/// says where the other end is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HierarchyItem {
+    /// Where its name is: 0-based line and char column.
+    pub line: usize,
+    pub column: usize,
+    /// Its last line (Go to Super Method from inside it).
+    pub end_line: usize,
+    pub name: String,
+    /// The interface it's in or implements, as written (empty for an
+    /// interface itself).
+    pub parent: String,
+    pub kind: HierarchyKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HierarchyKind {
+    /// An interface (a trait, a protocol): marked when it has
+    /// implementations.
+    Interface,
+    /// A member an interface declares: `provided` if it has a default
+    /// (overridden rather than implemented); `what` it is, in words
+    /// ("method", "type", "constant").
+    Member { provided: bool, what: &'static str },
+    /// A member of an implementation of `parent`: it implements, or
+    /// overrides, the interface's.
+    Implementing { what: &'static str },
+}
+
+/// Finds a file's hierarchy items from its text. Plain text in, so it may
+/// run on a worker thread.
+pub type FindHierarchy = std::sync::Arc<dyn Fn(&str) -> Vec<HierarchyItem> + Send + Sync>;
+
+/// Whether the interface member named on a line (0-based) of a file's
+/// text has a default, so implementing it overrides. Text alone: it reads
+/// sources of any age (a standard library's).
+pub type HasDefault = std::sync::Arc<dyn Fn(&str, usize) -> bool + Send + Sync>;
+
+/// A language's hierarchy items, for files of `extensions` (D-475).
+#[derive(Clone)]
+pub struct HierarchyContribution {
+    pub extensions: Vec<&'static str>,
+    pub find: FindHierarchy,
+    pub has_default: HasDefault,
+}
 
 pub struct RunnablesContribution {
     /// The language's id, matched with configuration types' runnables.
@@ -828,6 +878,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.new_files.extend(c.new_files);
         all.language_servers.extend(c.language_servers);
         all.runnables.extend(c.runnables);
+        all.hierarchy.extend(c.hierarchy);
         all.symbol_icons.extend(c.symbol_icons);
         all.settings.extend(c.settings);
         all.server_config.extend(c.server_config);
