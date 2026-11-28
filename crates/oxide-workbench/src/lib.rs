@@ -14498,6 +14498,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The page's outline at the right (D-470): its sections, the first
+    /// marked; a click scrolls the page there and marks it; narrow, it
+    /// goes.
+    #[test]
+    fn the_documentation_outline_follows_the_page() {
+        let (mut tree, mut wb, dir) = bench();
+        let mut km = Keymap::default_macos();
+        let mut reg = ActionRegistry::standard();
+        install_builtin(&mut km, &mut reg);
+        wb.keymap(&mut km, &reg);
+        perform(&mut wb, &mut tree, &DOCUMENTATION);
+        wb.docs_window.follow("doc:git");
+        wb.docs_window.poll(&mut tree);
+        assert_eq!(wb.docs_window.shown_page(), Some("git"));
+        let mut text = oxide_render::TextSystem::new();
+        let mut frame = |tree: &mut WidgetTree, wb: &mut Workbench, w: f32| {
+            for _ in 0..3 {
+                let t = wb.docs_window.tree(tree).unwrap();
+                t.layout((w, 820.0), 2.0, &mut text);
+                let mut scene = oxide_render::Scene::new(2.0);
+                t.invalidate_all();
+                t.paint(&mut scene, &mut text);
+                wb.docs_window.poll(tree);
+            }
+        };
+        frame(&mut tree, &mut wb, 1240.0);
+        let (shown, items) = wb.docs_window.outline(&mut tree);
+        assert!(shown && items.len() >= 4, "{items:?}");
+        assert!(items[0].2 && !items[1].2, "the first marked at the top");
+        assert_eq!(wb.docs_window.page_offset(&mut tree), 0.0);
+        // A click on the third: the page scrolls to it, and it's marked.
+        let r = items[2].1;
+        let t = wb.docs_window.tree(&mut tree).unwrap();
+        t.mouse_down(
+            (r.x + 20.0, r.y + r.h / 2.0),
+            winit::event::MouseButton::Left,
+            1,
+        );
+        t.mouse_up(
+            (r.x + 20.0, r.y + r.h / 2.0),
+            winit::event::MouseButton::Left,
+        );
+        frame(&mut tree, &mut wb, 1240.0);
+        assert!(wb.docs_window.page_offset(&mut tree) > 0.0, "scrolled");
+        let (_, items) = wb.docs_window.outline(&mut tree);
+        let marked: Vec<_> = items.iter().filter(|i| i.2).map(|i| i.0.as_str()).collect();
+        assert_eq!(marked, [items[2].0.as_str()]);
+        // Narrow: no room beside the page, so no outline.
+        frame(&mut tree, &mut wb, 800.0);
+        assert!(!wb.docs_window.outline(&mut tree).0);
+        frame(&mut tree, &mut wb, 1240.0);
+        assert!(wb.docs_window.outline(&mut tree).0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Go to Line:Column (⌘L): `line:column`, 1-based; Back returns.
     #[test]
     fn go_to_line_and_column() {

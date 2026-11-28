@@ -3,7 +3,9 @@
 //! on the shell, a sidebar with the brand, a search field and the pages by
 //! group; a bar with the page's path, Back and Forward and Copy as
 //! Markdown; the page under it: its group, title and summary over the body
-//! (Markdown as a document, `DocPopup`), then the previous and next pages.
+//! (Markdown as a document, `DocPopup`), then the previous and next pages;
+//! at the right, the page's outline (D-470), which stays put as the page
+//! scrolls and marks the section being read.
 //!
 //! Typing in the search keeps the pages that match in the sidebar and
 //! shows the sections that match best, each with the line that did; Enter
@@ -39,6 +41,14 @@ const MIN_SIZE: (f32, f32) = (760.0, 520.0);
 const SIDEBAR: f32 = 252.0;
 /// The widest the page's text runs (a readable measure).
 const MEASURE: f32 = 780.0;
+/// The outline's width at the right (D-470), and the least room the page
+/// keeps beside it: narrower, the outline goes.
+const OUTLINE: f32 = 220.0;
+const OUTLINE_ROOM: f32 = 620.0;
+/// An outline item's height, and how far below the top of the page a
+/// section counts as the one being read.
+const OUTLINE_ROW: f32 = 26.0;
+const OUTLINE_READING: f32 = 48.0;
 /// How long to wait for a page to be laid out before scrolling to a
 /// section of it, and how many times.
 const ANCHOR_WAIT: Duration = Duration::from_millis(16);
@@ -94,6 +104,16 @@ struct Open {
     forward: Vec<usize>,
     back_link: WidgetId,
     forward_link: WidgetId,
+    /// The page's outline at the right (D-470): its column (shown when
+    /// the page has two sections or more and there's room), its list,
+    /// each item and its section's anchor, the one being read, and the
+    /// scroll offset and page that was worked out for.
+    outline: WidgetId,
+    outline_list: WidgetId,
+    outline_items: Vec<(WidgetId, String)>,
+    outline_active: Option<usize>,
+    outline_at: Option<(f32, WidgetId)>,
+    stage: WidgetId,
 }
 
 /// The window, open or not, and where it was.
@@ -184,6 +204,12 @@ impl DocsWindow {
             forward: Vec::new(),
             back_link: parts.back,
             forward_link: parts.forward,
+            outline: parts.outline,
+            outline_list: parts.outline_list,
+            outline_items: Vec::new(),
+            outline_active: None,
+            outline_at: None,
+            stage: parts.stage,
         });
         self.fill_nav(main);
         self.go(main, page.unwrap_or("welcome"), false);
@@ -266,6 +292,8 @@ impl DocsWindow {
             .unwrap_or_default();
         let searched = q != o.query;
         o.query = q;
+        // The outline: shown with room, its section being read marked.
+        follow_outline(tree, o);
         // A section to scroll to, once the page is laid out.
         if let Some((anchor, tries)) = o.anchor.take()
             && let Some(body) = o.body
@@ -611,6 +639,14 @@ impl DocsWindow {
                 Link::new(text).on_click(move |_| push(&r, Req::Show(to))),
             );
         }
+        // Its outline: the sections under the title.
+        let sections: Vec<(String, u8, String)> = o
+            .docs
+            .sections(i)
+            .filter(|s| (2..=3).contains(&s.level) && !s.anchor.is_empty())
+            .map(|s| (s.heading.clone(), s.level, s.anchor.clone()))
+            .collect();
+        fill_outline(tree, o, &sections);
         o.anchor = anchor.filter(|a| !a.is_empty()).map(|a| (a, ANCHOR_TRIES));
         if let Some(s) = tree.get_mut::<ScrollView>(o.scroll) {
             s.set_offset_y(0.0);
@@ -643,6 +679,7 @@ impl DocsWindow {
         o.shown = Some(Shown::Results);
         o.body = None;
         o.anchor = None;
+        fill_outline(tree, o, &[]);
         let hits = o.docs.search(&o.query, 30);
         if let Some(l) = tree.get_mut::<Label>(o.crumb) {
             l.set_text("Search");
@@ -727,6 +764,40 @@ impl DocsWindow {
         }
     }
 
+    /// The outline (tests): whether it shows, and each item's anchor,
+    /// frame and whether it's the section being read.
+    pub fn outline(&self, main: &mut WidgetTree) -> (bool, Vec<(String, Rect, bool)>) {
+        let Some(o) = &self.open else {
+            return (false, Vec::new());
+        };
+        let Some(t) = main.window_tree(o.win) else {
+            return (false, Vec::new());
+        };
+        let items = o
+            .outline_items
+            .iter()
+            .map(|(id, a)| {
+                let on = t
+                    .get_mut_quiet::<OutlineItem>(*id)
+                    .is_some_and(|i| i.active);
+                (a.clone(), t.frame(*id), on)
+            })
+            .collect();
+        (!t.is_hidden(o.outline), items)
+    }
+
+    /// The page's scroll offset (tests).
+    pub fn page_offset(&self, main: &mut WidgetTree) -> f32 {
+        self.open
+            .as_ref()
+            .and_then(|o| {
+                main.window_tree(o.win)?
+                    .get_mut_quiet::<ScrollView>(o.scroll)
+                    .map(|s| s.offset().1)
+            })
+            .unwrap_or(0.0)
+    }
+
     /// The window's tree (tests).
     pub fn tree<'a>(&self, main: &'a mut WidgetTree) -> Option<&'a mut WidgetTree> {
         main.window_tree(self.open.as_ref()?.win)
@@ -748,6 +819,99 @@ impl DocsWindow {
             push(&o.reqs, Req::Link(link.to_string()));
         }
     }
+}
+
+/// The outline's items for `sections` (heading, level, anchor): shown
+/// when there are two or more.
+fn fill_outline(tree: &mut WidgetTree, o: &mut Open, sections: &[(String, u8, String)]) {
+    for c in tree.children(o.outline_list).to_vec() {
+        tree.remove(c);
+    }
+    o.outline_items.clear();
+    o.outline_active = None;
+    o.outline_at = None;
+    for (heading, level, anchor) in sections {
+        let id = tree.add_child(
+            o.outline_list,
+            OutlineItem::new(heading, *level, anchor, &o.reqs),
+        );
+        o.outline_items.push((id, anchor.clone()));
+    }
+    o.outline_at = None;
+    let room = tree.frame(o.stage).w - OUTLINE >= OUTLINE_ROOM;
+    tree.set_hidden(o.outline, sections.len() < 2 || !room);
+}
+
+/// Once a frame: the outline shown only with room beside the page, and
+/// its item for the section being read marked (the last whose heading is
+/// above the top of the view, give or take; the last of all once the page
+/// is scrolled to its end). Worked out only when the page scrolled or
+/// changed.
+fn follow_outline(tree: &mut WidgetTree, o: &mut Open) {
+    if o.outline_items.len() < 2 {
+        return;
+    }
+    let room = tree.frame(o.stage).w - OUTLINE >= OUTLINE_ROOM;
+    if tree.is_hidden(o.outline) == room {
+        tree.set_hidden(o.outline, !room);
+        tree.set_needs_layout();
+        let f = tree.frame(o.stage);
+        tree.invalidate(f);
+        o.outline_at = None;
+    }
+    let Some(body) = o.body else {
+        return;
+    };
+    if !room {
+        return;
+    }
+    let Some((offset, at_end)) = tree
+        .get_mut_quiet::<ScrollView>(o.scroll)
+        .map(|s| (s.offset().1, s.is_at_end()))
+    else {
+        return;
+    };
+    if o.outline_at == Some((offset, body)) {
+        return;
+    }
+    let base = tree.frame(body).y - tree.frame(o.content).y;
+    let Some(doc) = tree.get_mut_quiet::<DocPopup>(body) else {
+        return;
+    };
+    let tops: Vec<Option<f32>> = o
+        .outline_items
+        .iter()
+        .map(|(_, a)| doc.heading_top(a).map(|t| base + t))
+        .collect();
+    // Not laid out yet: try again next time.
+    if tops.iter().all(Option::is_none) {
+        return;
+    }
+    o.outline_at = Some((offset, body));
+    let reading = if at_end && offset > 0.0 {
+        tops.iter().rposition(Option::is_some)
+    } else {
+        tops.iter()
+            .rposition(|t| t.is_some_and(|t| t <= offset + OUTLINE_READING))
+    }
+    .unwrap_or(0);
+    if o.outline_active == Some(reading) {
+        return;
+    }
+    for (n, (id, _)) in o.outline_items.iter().enumerate() {
+        let on = n == reading;
+        if let Some(item) = tree.get_mut_quiet::<OutlineItem>(*id)
+            && item.active != on
+        {
+            item.active = on;
+            item.shaped = None;
+            let f = tree.frame(*id);
+            tree.invalidate(f);
+        }
+    }
+    o.outline_active = Some(reading);
+    let id = o.outline_items[reading].0;
+    tree.reveal(id);
 }
 
 fn set_link_enabled(tree: &mut WidgetTree, id: WidgetId, on: bool) {
@@ -796,6 +960,9 @@ struct Parts {
     content: WidgetId,
     back: WidgetId,
     forward: WidgetId,
+    outline: WidgetId,
+    outline_list: WidgetId,
+    stage: WidgetId,
 }
 
 /// The window's frame: the sidebar and the page, two islands.
@@ -913,10 +1080,19 @@ fn build(tree: &mut WidgetTree, root: WidgetId, reqs: &Reqs) -> Parts {
         Link::new("Copy as Markdown").on_click(move |_| push(&r, Req::Copy)),
     );
     rule(tree, stage);
+    // The page, and its outline beside it (D-470): outside the page's
+    // scroll view, so it stays put as the page scrolls.
+    let mut split = row(0.0);
+    split.flex_wrap = FlexWrap::NoWrap;
+    split.align_items = AlignItems::STRETCH;
+    split.flex_grow = 1.0;
+    split.min_size = shrinkable();
+    let split = tree.add_child(stage, Panel::new(split));
     let body = tree.add_child(
-        stage,
+        split,
         Panel::new(Style {
             flex_grow: 1.0,
+            flex_basis: Dimension::length(0.0),
             min_size: shrinkable(),
             ..column(0.0)
         }),
@@ -925,6 +1101,28 @@ fn build(tree: &mut WidgetTree, root: WidgetId, reqs: &Reqs) -> Parts {
     doc.padding = pad(36.0, 48.0, 64.0, 48.0);
     doc.size.width = Dimension::percent(1.0);
     let (scroll, content) = scroll_view(tree, body, doc);
+    let mut side = column(10.0);
+    side.flex_shrink = 0.0;
+    side.size.width = Dimension::length(OUTLINE);
+    side.min_size = shrinkable();
+    side.padding = pad(40.0, 16.0, 0.0, 0.0);
+    let outline = tree.add_child(split, Panel::new(side));
+    let mut cap = row(0.0);
+    cap.padding = pad(0.0, 0.0, 0.0, 12.0);
+    let cap = tree.add_child(outline, Panel::new(cap));
+    tree.add_child(cap, eyebrow("On this page"));
+    let list = tree.add_child(
+        outline,
+        Panel::new(Style {
+            flex_grow: 1.0,
+            min_size: shrinkable(),
+            ..column(0.0)
+        }),
+    );
+    let mut items = column(0.0);
+    items.padding = pad(0.0, 0.0, 24.0, 0.0);
+    let (_, outline_list) = scroll_view(tree, list, items);
+    tree.set_hidden(outline, true);
     Parts {
         nav_list,
         nav_scroll,
@@ -935,6 +1133,9 @@ fn build(tree: &mut WidgetTree, root: WidgetId, reqs: &Reqs) -> Parts {
         content,
         back,
         forward,
+        outline,
+        outline_list,
+        stage,
     }
 }
 
@@ -1151,6 +1352,150 @@ impl Widget for NavLink {
         cx.node.set_label(self.tip);
         if !self.enabled {
             cx.node.set_disabled();
+        }
+        cx.node.add_action(accesskit::Action::Click);
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+/// A section in the page's outline (D-470): its heading, indented by
+/// level, on a rail whose stretch beside the section being read is the
+/// accent; a click scrolls the page to it.
+struct OutlineItem {
+    title: String,
+    level: u8,
+    anchor: String,
+    reqs: Reqs,
+    active: bool,
+    hover: bool,
+    /// Its text as last shaped: for this width, scale and colour, and
+    /// whether it was cut short.
+    shaped: Option<(
+        f32,
+        f32,
+        oxide_render::Color,
+        oxide_render::ShapedLine,
+        bool,
+    )>,
+}
+
+impl OutlineItem {
+    fn new(title: &str, level: u8, anchor: &str, reqs: &Reqs) -> Self {
+        Self {
+            title: title.to_string(),
+            level,
+            anchor: anchor.to_string(),
+            reqs: reqs.clone(),
+            active: false,
+            hover: false,
+            shaped: None,
+        }
+    }
+
+    fn indent(&self) -> f32 {
+        12.0 + 12.0 * f32::from(self.level.saturating_sub(2))
+    }
+}
+
+impl Widget for OutlineItem {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            size: Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(OUTLINE_ROW),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        // The rail, the accent beside the section being read.
+        let (w, rail) = if self.active {
+            (2.0, theme::ACCENT.get())
+        } else {
+            (1.0, theme::SEPARATOR.get())
+        };
+        cx.scene.quad(Quad::fill(Rect::new(b.x, b.y, w, b.h), rail));
+        let color = if self.active || self.hover {
+            theme::UI_TEXT.get()
+        } else {
+            theme::UI_TEXT_SECONDARY.get()
+        };
+        let room = (b.w - self.indent() - 4.0).max(0.0);
+        if self
+            .shaped
+            .as_ref()
+            .is_none_or(|(rw, sc, c, _, _)| *rw != room || *sc != s || *c != color)
+        {
+            let mut st = oxide_ui::kit::widgets::ui_style(12.5);
+            if self.active {
+                st.weight = 500.0;
+            }
+            let whole = cx.text.shape_line(&self.title, &[], color, &st, s);
+            let cut = whole.width / s > room;
+            let line = if cut {
+                oxide_ui::kit::widgets::elide(cx.text, &self.title, room, color, false, &st, s)
+            } else {
+                whole
+            };
+            self.shaped = Some((room, s, color, line, cut));
+        }
+        let line = self.shaped.as_ref().unwrap().3.clone();
+        let y = ((b.y + (b.h - line.height / s) / 2.0) * s).round() / s;
+        cx.text
+            .paint_line(cx.scene, &line, (b.x + self.indent(), y));
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        match event {
+            Event::MouseEntered | Event::MouseMoved { .. } => {
+                if !self.hover {
+                    self.hover = true;
+                    cx.set_needs_display();
+                }
+                if let Some(w) = cx.window() {
+                    w.set_cursor(winit::window::CursorIcon::Pointer);
+                }
+                true
+            }
+            Event::MouseExited => {
+                self.hover = false;
+                cx.set_needs_display();
+                if let Some(w) = cx.window() {
+                    w.set_cursor(winit::window::CursorIcon::Default);
+                }
+                true
+            }
+            Event::MouseDown { .. } => {
+                push(&self.reqs, Req::Link(format!("#{}", self.anchor)));
+                true
+            }
+            Event::MouseUp { .. } => true,
+            _ => false,
+        }
+    }
+
+    fn tooltip(&self, _pos: (f32, f32)) -> Option<String> {
+        // Its whole heading, when it's cut short.
+        self.shaped
+            .as_ref()
+            .filter(|(.., cut)| *cut)
+            .map(|_| self.title.clone())
+    }
+
+    fn theme_changed(&mut self) {
+        self.shaped = None;
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Link);
+        cx.node.set_label(self.title.as_str());
+        if self.active {
+            cx.node.set_selected(true);
         }
         cx.node.add_action(accesskit::Action::Click);
     }

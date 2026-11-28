@@ -49,7 +49,9 @@ pub use inline_edit::InlineEdit;
 pub use link::Link;
 pub use list::{ListView, ROW_HEIGHT, StyledRow};
 pub use nav_item::{NAV_ROW, NavItem};
-pub use popup::{OnAccept, POPUP_ROW, Popup, PopupItem, PopupList, draw_framed_popup, draw_popup};
+pub use popup::{
+    OnAccept, POPUP_ROW, Popup, PopupItem, PopupList, draw_framed_popup, draw_popup, elide,
+};
 pub use popup_button::PopUpButton;
 pub use progress::ProgressBar;
 pub use prose::Prose;

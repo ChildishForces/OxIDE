@@ -19,6 +19,10 @@ OxIDE is an IDE in the spirit of IntelliJ, written from the ground up in Rust: n
 
 Shortcuts on these pages are the ones in effect: if you change one in the [keymap](doc:keymap), the pages change with it.
 
+## Finding your place on a page
+
+On the right, **On this page** lists the page's sections. Click one to go to it; the one you're reading is marked as you scroll. It shows on pages with a few sections when the window is wide enough.
+
 ## Searching
 
 Type in the field at the top of the sidebar: the sidebar keeps the pages that match, and the page shows the sections that match best, each with the line that matched. Press Enter to open the first one. Every word you type has to match, so add a word to narrow the results.

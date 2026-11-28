@@ -6304,6 +6304,19 @@ The last of ADR 0019's milestones.
 - **Verified:** a parse test; `oxide-app`'s docs test checks every page's icon is one a language contributes, and that there are at least seven. Not seen on screen: snapshot input reaches only the main window, not the Documentation window, so I couldn't scroll its sidebar to the Languages section.
 - **Checks:** fmt, clippy, all tests, `ui-spike` and `kit-spike --verify-partial` (0 differing pixels).
 
+### D-470 · An outline of the page beside it in the Documentation window (user)
+
+- **What (Chris):** "a sticky sidebar on the right with the headings so we can scroll to the appropriate section - some of those docs are quite large."
+- **Layout:** the page's area is a row: the page's scroll view, then a 220 px column, **On this page**, outside the scroll view, so it stays put without anything sticky to work out. It lists the page's `##` and `###` sections (`Docs::sections`), `###` indented, each cut with "…" to its width (`kit::widgets::elide`, now public) with the whole heading as its tooltip.
+- **A click** asks for `#anchor`, the same request as a link to a section of the page, which scrolls there once it's laid out.
+- **The section being read** is marked: its stretch of the rail on the left is the accent, 2 px, and its text is brighter and medium weight. It's the last section whose heading is above the view's top, give or take 48 px. Once the page is scrolled to its end it's the last section, which may never reach the top. It's worked out in `poll` only when the scroll offset or the page changed (`DocPopup::heading_top` per item), so a still window does nothing. The marked item is revealed if the outline itself scrolls.
+- **When it shows:** for pages with two sections or more, while the page keeps at least 620 px beside it. The window's smallest width hides it; its default (1240 px) shows it.
+- **Verified:**
+  - **Test** (`the_documentation_outline_follows_the_page`): the Git page's outline shows with the first section marked at the top. A click on the third scrolls the page and marks only it. At 800 px wide the outline goes, and at 1240 px it's back.
+  - **Layout:** the docs tests under `OXIDE_VERIFY_LAYOUT=panic`.
+  - **Snapshot:** the welcome page with the outline at the right.
+  - **Checks:** fmt, clippy, all tests, `kit-spike --verify-partial` (0 differing pixels).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

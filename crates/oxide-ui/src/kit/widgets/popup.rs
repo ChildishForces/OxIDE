@@ -129,7 +129,7 @@ struct ListFilter {
 
 /// `s` shaped to fit `width` (logical px): cut at a character
 /// with "…" (the most that fits, by halving); italic if asked.
-pub(crate) fn elide(
+pub fn elide(
     text: &mut oxide_render::TextSystem,
     s: &str,
     width: f32,
