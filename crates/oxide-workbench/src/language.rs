@@ -360,6 +360,10 @@ pub enum HierarchyKind {
     /// An interface (a trait, a protocol): marked when it has
     /// implementations.
     Interface,
+    /// A type (a struct, an enum, a class): marked when it has
+    /// implementations (what the language server's Go to Implementation
+    /// finds for it).
+    Type,
     /// A member an interface declares: `provided` if it has a default
     /// (overridden rather than implemented); `what` it is, in words
     /// ("method", "type", "constant").

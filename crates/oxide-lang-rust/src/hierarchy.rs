@@ -1,6 +1,7 @@
 //! A Rust file's place in the trait hierarchy (D-482), for the gutter's
-//! implements / implemented markers: each trait and trait item (whose
-//! implementations the server finds), and each item of an
+//! implements / implemented markers: each trait, trait item, struct,
+//! enum and union (whose implementations the server finds, D-484), and
+//! each item of an
 //! `impl Trait for Type` block (which implements, or overrides, the
 //! trait's). Found from the syntax tree alone; no tools.
 
@@ -48,6 +49,13 @@ pub fn has_default(text: &str, line: usize) -> bool {
 fn walk(node: Node, text: &str, out: &mut Vec<HierarchyItem>) {
     match node.kind() {
         "trait_item" => trait_items(node, text, out),
+        // Types: implementations of traits for them (and their own
+        // `impl` blocks, as Go to Implementation lists).
+        "struct_item" | "enum_item" | "union_item" => {
+            if let Some(name) = node.child_by_field_name("name") {
+                out.push(item(node, name, text, HierarchyKind::Type, ""));
+            }
+        }
         "impl_item" if node.child_by_field_name("trait").is_some() => impl_items(node, text, out),
         _ => {}
     }
@@ -252,6 +260,23 @@ impl From<u8> for Square {
         assert!(has_default(src, 2));
         assert!(has_default(src, 5));
         assert!(!has_default(src, 6));
+    }
+
+    #[test]
+    fn types_are_marked_for_their_implementations() {
+        let src = "#[derive(Debug)]\npub enum AppError {\n    NotFound,\n}\nstruct Unit;\nunion U { a: u8 }\n";
+        let found: Vec<(usize, String, HierarchyKind)> = find(src)
+            .into_iter()
+            .map(|i| (i.line, i.name, i.kind))
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                (1, "AppError".into(), HierarchyKind::Type),
+                (4, "Unit".into(), HierarchyKind::Type),
+                (5, "U".into(), HierarchyKind::Type),
+            ]
+        );
     }
 
     #[test]

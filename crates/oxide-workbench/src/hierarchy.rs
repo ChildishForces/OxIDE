@@ -307,6 +307,15 @@ impl Hierarchy {
                 continue;
             };
             let editor = *editor;
+            let item = d
+                .click
+                .filter(|c| c.0 == tag)
+                .map(|c| c.1)
+                .or_else(|| d.pending.iter().find(|p| p.0 == tag).map(|p| p.1));
+            let locations = match item {
+                Some(i) => elsewhere(&d.path, &d.items[i], locations),
+                None => locations,
+            };
             if let Some((_, i)) = d.click.take_if(|c| c.0 == tag) {
                 d.targets[i] = Some(locations.clone());
                 let click = click_on(&d.items[i], &locations);
@@ -485,7 +494,9 @@ fn shown(d: &Doc) -> Vec<(usize, usize, &'static Icon)> {
             HierarchyKind::Member { provided: true, .. } if found => {
                 oxide_ui::icons::gutter_overridden()
             }
-            HierarchyKind::Member { .. } | HierarchyKind::Interface if found => {
+            HierarchyKind::Member { .. } | HierarchyKind::Interface | HierarchyKind::Type
+                if found =>
+            {
                 oxide_ui::icons::gutter_implemented()
             }
             _ => continue,
@@ -493,6 +504,21 @@ fn shown(d: &Doc) -> Vec<(usize, usize, &'static Icon)> {
         out.push((item.line, i, icon));
     }
     out
+}
+
+/// A server's answer about `item` of `path`, without the item itself: a
+/// derive's generated impl may be placed on the type's own name
+/// (thiserror's `Display`), which isn't an implementation to go to.
+fn elsewhere(path: &Path, item: &HierarchyItem, locations: Vec<Location>) -> Vec<Location> {
+    if matches!(item.kind, HierarchyKind::Implementing { .. }) {
+        return locations;
+    }
+    locations
+        .into_iter()
+        .filter(|l| {
+            l.range.start.line as usize != item.line || uri_to_path(&l.uri).as_deref() != Some(path)
+        })
+        .collect()
 }
 
 /// Where an item's name is, as the server counts (line, UTF-16 column).
@@ -506,7 +532,9 @@ fn lsp_position(e: &mut EditorView, item: &HierarchyItem) -> (u32, u32) {
 /// A marker's tooltip: what it means, IntelliJ's words.
 pub fn describe(item: &HierarchyItem, overrides: bool) -> String {
     match item.kind {
-        HierarchyKind::Interface => format!("Has implementations of '{}'", item.name),
+        HierarchyKind::Interface | HierarchyKind::Type => {
+            format!("Has implementations of '{}'", item.name)
+        }
         HierarchyKind::Member {
             provided: true,
             what,
@@ -581,6 +609,37 @@ mod tests {
                 false
             ),
             "Is implemented: method 'fmt'"
+        );
+    }
+
+    #[test]
+    fn an_item_is_not_its_own_implementation() {
+        let mut ty = item(HierarchyKind::Type);
+        ty.line = 7;
+        let path = PathBuf::from("/p/src/error.rs");
+        let at = |file: &str, line: u32| Location {
+            uri: oxide_lsp::path_to_uri(Path::new(file)),
+            range: oxide_lsp::Range {
+                start: oxide_lsp::Position { line, character: 9 },
+                end: oxide_lsp::Position {
+                    line,
+                    character: 17,
+                },
+            },
+        };
+        let kept = elsewhere(
+            &path,
+            &ty,
+            vec![
+                at("/p/src/error.rs", 7),
+                at("/p/src/error.rs", 6),
+                at("/p/src/other.rs", 7),
+            ],
+        );
+        assert_eq!(kept.len(), 2);
+        assert!(
+            kept.iter()
+                .all(|l| l.range.start.line != 7 || l.uri.ends_with("other.rs"))
         );
     }
 

@@ -6666,6 +6666,18 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Checks:** fmt, all tests. Clippy has no new warnings (the two D-482 named remain).
 - **Revisit:** when tree-sitter-rust reads this syntax itself, go back to the crate. The changes are worth offering upstream, as a PR from Chris's account if he wants.
 
+### D-484 · Types get "Has implementations" too (user)
+
+- **What (Chris):** "AppError still doesn't have a Has implementations mark?" D-482 had left structs and enums out.
+- **Now:** a new `HierarchyKind::Type`, which Rust's finder gives each `struct`, `enum` and `union`.
+  - It's marked I↓ once the server's `textDocument/implementation` finds something: the same set ⌥⌘B lists, so derives and inherent `impl` blocks count, as in Go to Implementation.
+  - The tooltip says "Has implementations of 'AppError'". A click jumps there, or lists them.
+- **Its own name isn't an implementation:** for `#[derive(thiserror::Error)]`, rust-analyzer places the generated `Display` impl on the type's own name. So the list had "pub enum AppError {" in it. Answers about an interface, a member or a type now drop places on the item's own line in its own file (`hierarchy::elsewhere`). An item that only has that place isn't marked.
+- **Verified:**
+  - **Tests:** the finder's types (an enum after a derive, a unit struct, a union) and dropping the item's own place.
+  - **Snapshot:** a copy of the axum fixture's `error.rs`. `AppError` has I↓, and clicking it lists `#[derive(Debug, thiserror::Error)]` (error.rs:7) and `impl IntoResponse for AppError` (error.rs:15).
+  - **Checks:** fmt, clippy (no new warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
