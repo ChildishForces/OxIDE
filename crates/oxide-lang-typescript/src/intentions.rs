@@ -93,8 +93,7 @@ fn uses_this(n: Node, text: &str) -> bool {
 
 fn is_async(n: Node) -> bool {
     let mut c = n.walk();
-    let r = n.children(&mut c).any(|k| k.kind() == "async");
-    r
+    n.children(&mut c).any(|k| k.kind() == "async")
 }
 
 /// `const f = (a) => …;` → `function f(a) { … }`.
