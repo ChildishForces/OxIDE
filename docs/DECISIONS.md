@@ -7668,6 +7668,31 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - **A gotcha:** ruby-lsp refuses a project with a `Gemfile` and no `Gemfile.lock`, which my first sample lacked. Its message goes to the server's log, not a notification.
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-530 · Starlark (Bazel), reStructuredText, PowerShell, batch files
+
+- **What:** four more of PLAN.md §2.16 group 4, each a language crate with a crates.io grammar that depends only on `tree-sitter-language` (MIT). Each has our own file-type icon. There are no profiles.
+- **Starlark and Bazel** (`oxide-lang-starlark`, tree-sitter-starlark 1.3):
+  - **Query:** from OxIDE's Python one (Python's licence beside it), without what Starlark lacks (classes, `try`, imports). `load`, `native`, `attr` and `ctx` are keywords; Starlark's and Bazel's built-ins (`glob`, `select`, `rule`, `bazel_dep`, `use_extension`…) are built-in functions; rules are calls; keyword arguments (`name = …`) are parameters; docstrings are doc comments.
+  - **Files:** `.bzl`, `.bazel` (`BUILD.bazel`, `MODULE.bazel`, `WORKSPACE.bazel`), `.star`, `.sky`, and by name `BUILD`, `WORKSPACE`, `BUCK` and Tilt's `Tiltfile`.
+  - **Structure:** functions are symbols.
+  - **Server:** starpls (Apache) where it's on PATH (or `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`), rooted at the nearest `MODULE.bazel`/`WORKSPACE`/`REPO.bazel`. Missing, it says where to download it.
+- **reStructuredText** (`oxide-lang-rst`, tree-sitter-rst 0.2):
+  - **Query:** our own, since upstream ships none, in Markdown's markup colours: titles as headings, adornments, emphasis and strong, literals and literal blocks as code, directives and roles as keywords, links and targets, substitutions, fields, comments.
+  - **Injection:** `code-block`/`code`/`sourcecode` directives' content is highlighted in the language they name. The content is made of anonymous `text` tokens, so the injection takes the whole node (`include-children`); without it nothing was injected.
+  - **Structure:** section titles are symbols, and blocks and lists fold.
+  - **Server:** esbonio (Sphinx's server) where installed, as `esbonio server`. 2.x needs the subcommand, and the first run without it failed.
+- **PowerShell** (`oxide-lang-powershell`, tree-sitter-powershell 0.26):
+  - **Query and structure:** upstream's query as it is (its licence beside it). Functions are symbols; `#` and `<# #>` comments; `.ps1`, `.psm1`, `.psd1`, and `#!` `pwsh`; New ▸ PowerShell Script.
+  - **No server yet:** PowerShell Editor Services needs `pwsh` and a copy of its bundle, started by its own script with host arguments. Neither is on this Mac, so wiring it couldn't be checked; it waits for the Windows work.
+- **Batch files** (`oxide-lang-batch`, tree-sitter-batch 0.11): upstream's query; labels are symbols; `REM` comments; `.bat`, `.cmd`. No server.
+- **Verified:**
+  - **Tests:** each grammar and query loads; samples parse without errors; what each colours; symbols (Starlark's functions, rst's sections, PowerShell's functions, batch's labels).
+  - **Live** (`/tmp` projects; starpls 0.1.22 downloaded, esbonio 2.1.0 in a venv, both deleted after):
+    - **Starlark:** a `.bzl` and a `BUILD.bazel` highlighted as intended, with starpls running ("1 usage" over a macro).
+    - **reStructuredText:** markup, directives, links and targets coloured; the `code-block:: python` highlighted as Python; esbonio running; the section in the breadcrumbs.
+    - **PowerShell and batch:** highlighted as intended.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

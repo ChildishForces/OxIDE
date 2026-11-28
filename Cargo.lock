@@ -4704,6 +4704,7 @@ dependencies = [
  "oxide-agent-opencode",
  "oxide-editor",
  "oxide-lang-bash",
+ "oxide-lang-batch",
  "oxide-lang-c",
  "oxide-lang-config",
  "oxide-lang-csharp",
@@ -4725,12 +4726,15 @@ dependencies = [
  "oxide-lang-markdown",
  "oxide-lang-mermaid",
  "oxide-lang-nix",
+ "oxide-lang-powershell",
  "oxide-lang-proto",
  "oxide-lang-python",
+ "oxide-lang-rst",
  "oxide-lang-ruby",
  "oxide-lang-rust",
  "oxide-lang-shaders",
  "oxide-lang-sql",
+ "oxide-lang-starlark",
  "oxide-lang-swift",
  "oxide-lang-toml",
  "oxide-lang-typescript",
@@ -4800,6 +4804,17 @@ dependencies = [
  "oxide-workbench",
  "serde_json",
  "tree-sitter-bash",
+]
+
+[[package]]
+name = "oxide-lang-batch"
+version = "0.1.0"
+dependencies = [
+ "oxide-render",
+ "oxide-syntax",
+ "oxide-workbench",
+ "serde_json",
+ "tree-sitter-batch",
 ]
 
 [[package]]
@@ -5034,6 +5049,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxide-lang-powershell"
+version = "0.1.0"
+dependencies = [
+ "oxide-render",
+ "oxide-syntax",
+ "oxide-workbench",
+ "serde_json",
+ "tree-sitter-powershell",
+]
+
+[[package]]
 name = "oxide-lang-proto"
 version = "0.1.0"
 dependencies = [
@@ -5053,6 +5079,17 @@ dependencies = [
  "oxide-workbench",
  "serde_json",
  "tree-sitter-python",
+]
+
+[[package]]
+name = "oxide-lang-rst"
+version = "0.1.0"
+dependencies = [
+ "oxide-render",
+ "oxide-syntax",
+ "oxide-workbench",
+ "serde_json",
+ "tree-sitter-rst",
 ]
 
 [[package]]
@@ -5104,6 +5141,17 @@ dependencies = [
  "oxide-workbench",
  "serde_json",
  "tree-sitter-sequel",
+]
+
+[[package]]
+name = "oxide-lang-starlark"
+version = "0.1.0"
+dependencies = [
+ "oxide-render",
+ "oxide-syntax",
+ "oxide-workbench",
+ "serde_json",
+ "tree-sitter-starlark",
 ]
 
 [[package]]
@@ -7955,6 +8003,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-batch"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46fea9ee100103c3d5fc3c8243da6e8f95163657486040503b8514c9952b79da"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-c"
 version = "0.24.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8181,6 +8239,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-powershell"
+version = "0.26.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa49d15e5b291030a548447445e0547992eff1438e7cd9133bfec99a9ba962a9"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-properties"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8205,6 +8273,16 @@ name = "tree-sitter-python"
 version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6bf85fd39652e740bf60f46f4cda9492c3a9ad75880575bf14960f775cb74a1c"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-rst"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5dfcdcad099da73915f36bf5fa5be7e81d1e7ffaa38913d7189697cc6ea177d7"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -8245,6 +8323,16 @@ name = "tree-sitter-sequel"
 version = "0.3.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "711e236e1ae0708f911d8413c3b5656f522416cba683ea91589aebc49eda1b5a"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-starlark"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8934f282d085cc4b9ee28aa688aa3fbe8aa3766201c2a6252f411d45b4c3a721"
 dependencies = [
  "cc",
  "tree-sitter-language",
