@@ -46,21 +46,22 @@ pub fn find(language: &Language, text: &str, at: Range<usize>) -> Vec<Intention>
         }
         node = n.parent();
     }
+    crate::rewrites::find(tree.root_node(), here, text, at.start, &mut out);
     out
 }
 
-fn src<'a>(n: Node, text: &'a str) -> &'a str {
+pub(crate) fn src<'a>(n: Node, text: &'a str) -> &'a str {
     &text[n.byte_range()]
 }
 
-fn op<'a>(n: Node, text: &'a str) -> &'a str {
+pub(crate) fn op<'a>(n: Node, text: &'a str) -> &'a str {
     n.child_by_field_name("operator")
         .map_or("", |o| src(o, text))
 }
 
 /// A plain one-line string's quote and content (no prefix, not triple
 /// quoted, no interpolation).
-fn plain_string<'a>(n: Node, text: &'a str) -> Option<(char, &'a str)> {
+pub(crate) fn plain_string<'a>(n: Node, text: &'a str) -> Option<(char, &'a str)> {
     if n.kind() != "string" {
         return None;
     }
@@ -74,7 +75,7 @@ fn plain_string<'a>(n: Node, text: &'a str) -> Option<(char, &'a str)> {
 
 /// An expression as an f-string field: `str(x)` is `x`; `None` if it
 /// can't go in one (the quote, a backslash).
-fn field(n: Node, text: &str, quote: char) -> Option<String> {
+pub(crate) fn field(n: Node, text: &str, quote: char) -> Option<String> {
     let mut e = src(n, text);
     if n.kind() == "call"
         && n.child_by_field_name("function").map(|f| src(f, text)) == Some("str")

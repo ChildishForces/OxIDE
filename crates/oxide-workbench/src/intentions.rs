@@ -117,6 +117,11 @@ pub fn duplicate(id: &str, title: &str) -> bool {
             "replace '&&' with '||'",
             "replace '||' with '&&'",
         ]),
+        "to-template" => any(&["to template string"]),
+        "to-arrow" => any(&["to arrow function"]),
+        "to-function" => any(&["to named function", "to function declaration"]),
+        "optional-chain" => any(&["optional chain"]),
+        "require-to-import" => any(&["require to import"]),
         _ => false,
     }
 }
@@ -144,7 +149,11 @@ pub fn merge_hiding(
         .collect();
     let native: Vec<Intention> = native
         .into_iter()
-        .filter(|i| !server.iter().any(|a| duplicate(i.id, &a.title)))
+        .filter(|i| {
+            !server
+                .iter()
+                .any(|a| a.title.eq_ignore_ascii_case(&i.title) || duplicate(i.id, &a.title))
+        })
         .collect();
     let fixes = server.iter().take_while(|a| is_fix(a)).count();
     let mut out: Vec<Entry> = Vec::new();
@@ -529,6 +538,11 @@ mod tests {
         assert!(duplicate("flip-binary", "Swap operands to >"));
         assert!(duplicate("invert-ternary", "Invert conditional"));
         assert!(!duplicate("invert-if", "Replace if with match"));
+        assert!(duplicate("to-template", "Convert to template string"));
+        assert!(duplicate(
+            "optional-chain",
+            "Convert to optional chain expression"
+        ));
     }
 
     #[test]

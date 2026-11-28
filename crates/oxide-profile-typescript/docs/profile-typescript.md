@@ -121,6 +121,21 @@ Besides the TypeScript language server's quick fixes (such as adding a missing i
 - **Replace with template string** (`"a" + x` becomes `` `a${x}` ``);
 - **Split into separate declarations** (`let a = 1, b = 2;`).
 - **Replace 'forEach' with 'for…of'** and back, when it means the same (no `return` in the callback; no `break`, `continue`, `return` or `await` in the loop).
+- **Replace with 'for…of'** on an indexed `for` loop whose index only reads `xs[i]`;
+- **Replace 'if' with 'switch'** (each condition compares one value with `===`, `||` for several cases) and **Replace 'switch' with 'if'** (when no case falls through);
+- **Add braces to arrow function** and **Remove braces from arrow function** (`=> x` and `=> { return x; }`);
+- **Add braces** and **Remove braces** on an `if`, `else`, `for`, `while` or `do` body;
+- **Replace with string concatenation** (a template string, the reverse of the above);
+- **Expand shorthand property** (`{ a }` to `{ a: a }`) and **Use shorthand property**, in objects and destructuring;
+- **Convert to double quotes** and **Convert to single quotes**;
+- **Convert 'var' to 'const'**, or to `let` when it's assigned again, where block scope can't change what it means (at a function's or the file's top level, not used before its declaration);
+- **Split into declaration and assignment** and **Join declaration and assignment**;
+- **Convert to optional chain expression** (`a && a.b && a.b.c` to `a?.b?.c`) and **Replace with '??'** (`a != null ? a : b`, or both `null` and `undefined` tested with `===`);
+- **Introduce object destructuring** and **Introduce array destructuring** from neighbouring declarations that read one object's properties (`const a = o.a; const b = o.b;`) or one array's first elements;
+- **Convert require to import** for a top-level `require`;
+- in JSX, **Wrap attribute value in braces** and **Remove braces from attribute value**.
+
+The TypeScript 7 server offers no refactorings of its own yet, so Extract and Inline aren't available with it.
 
 {{action:editor.surroundWith}} offers if, if/else, while, do/while, for, try/catch, try/finally and a block; {{action:editor.unwrap}} removes an if, else, loop or try around the caret.
 

@@ -7354,6 +7354,49 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Live:** on an unresolved `Helper` in a Gradle project, ⌥Enter leads with "Import class 'demo.util.Helper'", its preview `import demo.util.Helper;`, under the red bulb. Choosing it wrote the import after `package demo;`.
   - **Checks:** fmt, clippy (zero warnings), all tests, the jar's sources hash included.
 
+### D-518 · Intentions' gaps (4): WebStorm's and PyCharm's small and medium rows (user)
+
+- **What (Chris):** "Yeah okay, bash on", to doing the small and medium rows of what was still missing from WebStorm's and PyCharm's catalogues (listed after D-517). That includes Python's def ↔ lambda, which L2 (D-510) named but didn't do.
+- **Where:** each language's `src/rewrites.rs`, beside `intentions.rs` (which calls it with the same tree). Syntax only; no tools.
+- **Python** (PyCharm's titles):
+  - **Convert function to lambda** (a `def` whose body is one `return`; not with decorators, annotations, `async` or a docstring) and **Convert lambda to function** (`f = lambda …: …`).
+  - **Convert to f-string** from `%` formatting: `%s`, `%r`, `%a`, `%d`/`%i`, the float and hex conversions, `%%`, widths, precision and the `-`, `0`, `+`, ` ` and `#` flags. `%5s` becomes `{x:>5}`, since `format` left-aligns strings. Not offered for `%(name)s`, `%c`, `*` widths, or a count that doesn't match.
+  - **Convert to double-quoted / single-quoted / triple-quoted string,** prefixes kept, escapes of the old quote dropped. Not offered when the content holds the new quote.
+  - **Convert 'import module' to 'from module import'** (every `module.name` becomes `name`) and back (every imported name becomes `module.name`). Not offered when the module is used bare, a name is already used or bound elsewhere in the file, or for aliases, `*` or relative imports.
+  - **Insert documentation string stub,** reStructuredText as PyCharm's default: `:param …:` for each parameter but `self`/`cls`, `:return:` if it returns a value. The caret lands on the summary line.
+  - **Remove redundant parentheses** around a condition, a returned or assigned value, or inside other parentheses. Not across lines, around `yield`, or around a walrus that needs them.
+  - **Convert static method to function:** a top-level class's `@staticmethod` moves after the class, dedented, and `Class.m`, `self.m` and `cls.m` call it directly, inside it too. Not offered when the module already has that name. The reverse (choosing a class to move a function into) isn't done.
+  - **Create function 'name'** and **Create class 'Name'** (capitalised) for a call to a name that nothing in the file binds, which isn't a builtin, with no `*` import. The stub goes before the top-level statement holding the call, its parameters named from the arguments.
+- **JavaScript and TypeScript** (WebStorm's titles, or tsserver's where it has the same):
+  - **Add / Remove braces from arrow function.**
+  - **Replace with string concatenation** (untagged template strings; the file's usual quote; `""` first when neither of the first two parts is a string).
+  - **Expand shorthand property / Use shorthand property,** in objects and patterns.
+  - **Convert to double / single quotes,** not in JSX attributes.
+  - **Add / Remove braces** on `if`, `else`, `for`, `while` and `do` bodies, from the statement's head. Not removed where an inner `if` would take the outer `else`, around a declaration, or around a multi-line statement.
+  - **Convert 'var' to 'const',** or `'let'` if assigned again. Only at a function's or the file's top level, and only when the name isn't used before the declaration or declared again, so block scope and the temporal dead zone change nothing.
+  - **Split into declaration and assignment** (a `const` becomes `let`) and **Join declaration and assignment.**
+  - **Replace with 'for…of'** on `for (let i = 0; i < xs.length; i++)` (or `++i`, `i += 1`), when `i` is only used to read `xs[i]`. The element is named from `xs` (`entries` → `entry`), else `item`.
+  - **Replace 'if' with 'switch'** (two or more `===` cases against one subject, `||` for several; no `break` in a branch; a branch declaring something gets braces) and **Replace 'switch' with 'if'** (no fallthrough, `default` last, the subject not a call).
+  - **Convert to optional chain expression** (`a && a.b && a.b[c]` → `a?.b?.[c]`).
+  - **Replace with '??'** for `a != null ? a : b`, `a == null ? b : a`, or both `null` and `undefined` tested strictly. Not for `a !== null` alone, which lets `undefined` through.
+  - **Introduce object / array destructuring** from a run of neighbouring declarations of one kind reading one object's properties or one array's numbered elements.
+  - **Convert require to import** at the top level: a default import, named ones (`b: c` → `b as c`), `require('m').x`, and a bare `require('m')`.
+  - **JSX:** **Wrap attribute value in braces** and **Remove braces from attribute value** (a plain string without escapes).
+- **Duplicates:** ⌥Enter now also drops OxIDE's row when the server's has the same title (case aside). `duplicate` gained generic phrases for template strings, arrow and named functions, optional chains and require → import.
+- **The test helper's caret** (TypeScript) is now the first `|` of an odd run, so `[`…`]` in the code (`a.b[c]`) isn't taken for a selection.
+- **Docs:** the JavaScript and TypeScript profile's page lists the new rows and says TypeScript 7 offers no Extract or Inline. Python has no user page of its own yet.
+- **Still not done:**
+  - **Large:** `.then()` → `async`/`await`; Extract and Inline under TypeScript 7.
+  - **Needs the type checker:** type annotations and hints.
+  - **Python's inspection fixes,** which would need OxIDE's own inspections or another server.
+  - **Smaller:** wrap in a JSX fragment, and moving a function into a class as a static method.
+- **Verified:**
+  - **Tests:** 8 new Python tests and 9 new TypeScript tests, covering each rewrite and the cases where it mustn't be offered: an annotated or decorated `def`, a `%(name)s`, a bare module use, a parameter shadowing an imported name, a walrus, a dangling `else`, `var` used before or inside a block, the index used alone or written, two subjects, fallthrough, `!== null` alone, an optional member, a nested `require`.
+  - **Live** (snapshots of the app built from this branch, `/tmp` project, no servers):
+    - **TypeScript:** ⌥Enter on an `if`/`else if` chain lists "Replace 'if' with 'switch'" and "Remove braces from 'if' statement", with the preview.
+    - **Python:** on a `def` it lists "Convert function to lambda", previewing `add = lambda a, b=1: a + b`, and "Insert documentation string stub".
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

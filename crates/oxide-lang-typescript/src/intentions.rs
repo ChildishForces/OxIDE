@@ -45,25 +45,26 @@ pub fn find(language: &Language, text: &str, at: Range<usize>) -> Vec<Intention>
         }
         node = n.parent();
     }
+    crate::rewrites::find(here, text, at.start, &mut out);
     out
 }
 
-fn src<'a>(n: Node, text: &'a str) -> &'a str {
+pub(crate) fn src<'a>(n: Node, text: &'a str) -> &'a str {
     &text[n.byte_range()]
 }
 
-fn op<'a>(n: Node, text: &'a str) -> &'a str {
+pub(crate) fn op<'a>(n: Node, text: &'a str) -> &'a str {
     n.child_by_field_name("operator")
         .map_or("", |o| src(o, text))
 }
 
-fn indent_of(text: &str, at: usize) -> &str {
+pub(crate) fn indent_of(text: &str, at: usize) -> &str {
     let s = text[..at].rfind('\n').map_or(0, |i| i + 1);
     let line = &text[s..];
     &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
 }
 
-fn unit(text: &str) -> &str {
+pub(crate) fn unit(text: &str) -> &str {
     text.lines()
         .map(|l| &l[..l.len() - l.trim_start_matches([' ', '\t']).len()])
         .find(|w| !w.is_empty())

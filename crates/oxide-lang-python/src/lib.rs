@@ -20,6 +20,7 @@ const INTENTIONS: &str = include_str!("../queries/intentions.scm");
 
 pub mod imports;
 pub mod intentions;
+mod rewrites;
 const EXTENSIONS: &[&str] = &["py", "pyi", "pyw"];
 
 pub struct Python;
@@ -532,5 +533,169 @@ mod intention_tests {
             apply(text, &found[0].edits),
             "for x in xs:\n    go(x)\n    more()\n"
         );
+    }
+
+    fn none(id: &str, src: &str) -> bool {
+        !at(src).iter().any(|x| x.0 == id)
+    }
+
+    #[test]
+    fn functions_and_lambdas() {
+        assert_eq!(
+            one("def-to-lambda", "d|ef add(a, b=1, *r):\n    return a + b\n"),
+            "add = lambda a, b=1, *r: a + b\n"
+        );
+        assert_eq!(
+            one("def-to-lambda", "def |f():\n    return 1\n"),
+            "f = lambda: 1\n"
+        );
+        assert!(none("def-to-lambda", "def |f(a: int):\n    return a\n"));
+        assert!(none(
+            "def-to-lambda",
+            "def |f(a):\n    x = a\n    return x\n"
+        ));
+        assert!(none("def-to-lambda", "@cache\ndef |f(a):\n    return a\n"));
+        assert_eq!(
+            one(
+                "lambda-to-def",
+                "class C:\n    f| = lambda self, a: a * 2\n"
+            ),
+            "class C:\n    def f(self, a):\n        return a * 2\n"
+        );
+        assert_eq!(
+            one("lambda-to-def", "g = lam|bda: 0\n"),
+            "def g():\n    return 0\n"
+        );
+    }
+
+    #[test]
+    fn percent_formatting_becomes_f_strings() {
+        assert_eq!(
+            one("to-fstring", "s = '%s is %.2f%%' |% (a, b)"),
+            "s = f'{a} is {b:.2f}%'"
+        );
+        assert_eq!(
+            one("to-fstring", "s = \"%-5s,%05d,%r,%x {\" |% (n, i, o, h)"),
+            "s = f\"{n:<5},{i:05d},{o!r},{h:x} {{\""
+        );
+        assert_eq!(one("to-fstring", "s = '%5s' |% name"), "s = f'{name:>5}'");
+        assert!(none("to-fstring", "s = '%s %s' |% (a,)"), "too few");
+        assert!(none("to-fstring", "s = '%(a)s' |% d"), "by name");
+    }
+
+    #[test]
+    fn quotes() {
+        assert_eq!(one("to-double-quotes", "s = 'it\\'s |x'"), "s = \"it's x\"");
+        assert_eq!(one("to-single-quotes", "s = f\"{a}|b\""), "s = f'{a}b'");
+        assert!(none("to-single-quotes", "s = \"it'|s\""));
+        assert_eq!(one("to-triple-quotes", "s = r'a|\\d'"), "s = r'''a\\d'''");
+        assert!(none("to-double-quotes", "s = '''a|'''"));
+    }
+
+    #[test]
+    fn import_forms() {
+        assert_eq!(
+            one(
+                "import-to-from",
+                "import o|s.path\nos.path.join(a, os.path.sep)\nos.path.join(b)\n"
+            ),
+            "from os.path import join, sep\njoin(a, sep)\njoin(b)\n"
+        );
+        assert!(
+            none("import-to-from", "import o|s\nos.path\nprint(os)\n"),
+            "a bare use"
+        );
+        assert!(
+            none("import-to-from", "import o|s\nos.path\npath = 1\n"),
+            "the name is taken"
+        );
+        assert_eq!(
+            one(
+                "from-to-import",
+                "from os.path import jo|in, sep\njoin(a, sep, sep=1)\nx.join\n"
+            ),
+            "import os.path\nos.path.join(a, os.path.sep, sep=1)\nx.join\n"
+        );
+        assert!(
+            none(
+                "from-to-import",
+                "from os import pa|th\ndef f(path):\n    path\n"
+            ),
+            "a parameter of that name"
+        );
+        assert!(none("from-to-import", "from os import pa|th as p\np\n"));
+    }
+
+    #[test]
+    fn docstring_stub() {
+        let text = "class C:\n    def m(self, a, *rest, k=1):\n        return a\n";
+        let found = (super::intentions().find)(text, 18..18);
+        let i = found.iter().find(|i| i.id == "docstring-stub").unwrap();
+        let after = apply(text, &i.edits);
+        assert_eq!(
+            after,
+            "class C:\n    def m(self, a, *rest, k=1):\n        \"\"\"\n        \n        :param a: \n        :param rest: \n        :param k: \n        :return: \n        \"\"\"\n        return a\n"
+        );
+        let c = i.caret.unwrap();
+        assert_eq!(&after[c - 12..c], "\"\"\"\n        ");
+        assert!(none(
+            "docstring-stub",
+            "def |f():\n    \"\"\"Doc.\"\"\"\n    pass\n"
+        ));
+        assert!(none("docstring-stub", "def |f(): pass\n"));
+    }
+
+    #[test]
+    fn redundant_parentheses() {
+        assert_eq!(
+            one("remove-parens", "if(|a and b):\n    pass\n"),
+            "if a and b:\n    pass\n"
+        );
+        assert_eq!(one("remove-parens", "x = (|y + 1)"), "x = y + 1");
+        assert_eq!(one("remove-parens", "x = f(((|y)))"), "x = f((y))");
+        assert!(none("remove-parens", "x = (|y := 1)"));
+        assert!(none("remove-parens", "x = (|a +\n     b)"));
+        assert!(none("remove-parens", "x = (|a) * b"));
+    }
+
+    #[test]
+    fn static_method_to_function() {
+        let src = "class C:\n    def a(self):\n        return self.m(1)\n\n    @staticmethod\n    def |m(x):\n        if x:\n            return C.m(x - 1)\n        return 0\n\n\nC.m(2)\n";
+        assert_eq!(
+            one("static-to-function", src),
+            "class C:\n    def a(self):\n        return m(1)\n\n\ndef m(x):\n    if x:\n        return m(x - 1)\n    return 0\n\n\nm(2)\n"
+        );
+        let src = "class C:\n    @staticmethod\n    def |m():\n        pass\n\n    x = 1\n\nprint(C.m())\n";
+        assert_eq!(
+            one("static-to-function", src),
+            "class C:\n    x = 1\n\n\ndef m():\n    pass\n\nprint(m())\n"
+        );
+        assert!(none(
+            "static-to-function",
+            "class C:\n    @staticmethod\n    def |m():\n        pass\n\ndef m():\n    pass\n"
+        ));
+    }
+
+    #[test]
+    fn create_from_usage() {
+        let text = "import os\n\ndef main():\n    x = 1\n    hel|per(x, os.sep, k=2, *a)\n";
+        assert_eq!(
+            one("create-function", text),
+            "import os\n\ndef helper(x, param, k, *args):\n    pass\n\n\ndef main():\n    x = 1\n    helper(x, os.sep, k=2, *a)\n"
+        );
+        assert_eq!(
+            one("create-class", "p = Po|int(1, y)\n"),
+            "class Point:\n    def __init__(self, param, y):\n        pass\n\n\np = Point(1, y)\n"
+        );
+        assert!(none(
+            "create-function",
+            "def helper():\n    pass\n\nhel|per()\n"
+        ));
+        assert!(none(
+            "create-function",
+            "from os import helper\nhel|per()\n"
+        ));
+        assert!(none("create-function", "from m import *\nhel|per()\n"));
+        assert!(none("create-function", "pri|nt(1)\n"));
     }
 }

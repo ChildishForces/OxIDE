@@ -21,6 +21,7 @@
 
 pub mod intentions;
 pub mod packages;
+mod rewrites;
 pub mod run;
 mod runnables;
 mod server;
@@ -727,12 +728,17 @@ mod intention_tests {
     /// The intentions at `|` (or the `[…]` selection) in `src`: (id, the
     /// text after applying it).
     fn at(ext: &str, src: &str) -> Vec<(&'static str, String)> {
-        // A selection first: `|` also appears in `||`.
-        let (text, range) = if let (Some(a), Some(b)) = (src.find('['), src.find(']')) {
-            (src.replacen('[', "", 1).replacen(']', "", 1), a..b - 1)
-        } else {
-            let i = src.find('|').unwrap();
-            (src.replacen('|', "", 1), i..i)
+        // The caret is the first `|` of an odd run (`||` is an operator,
+        // `|||` a caret before one); else `[…]` is the selection.
+        let b = src.as_bytes();
+        let caret = (0..b.len()).find(|&i| {
+            let run = b[i..].iter().take_while(|&&c| c == b'|').count();
+            run % 2 == 1 && (i == 0 || b[i - 1] != b'|')
+        });
+        let (text, range) = match (caret, src.find('['), src.find(']')) {
+            (Some(i), _, _) => (format!("{}{}", &src[..i], &src[i + 1..]), i..i),
+            (None, Some(a), Some(b)) => (src.replacen('[', "", 1).replacen(']', "", 1), a..b - 1),
+            _ => panic!("no caret in {src}"),
         };
         let all = super::intentions();
         let f = all.iter().find(|f| f.extensions.contains(&ext)).unwrap();
@@ -1095,6 +1101,277 @@ mod intention_tests {
         assert_eq!(
             one("js", "invert-ternary", "y = |c ? 1 : 2;"),
             "y = !c ? 2 : 1;"
+        );
+    }
+
+    fn none(ext: &str, id: &str, src: &str) -> bool {
+        !at(ext, src).iter().any(|x| x.0 == id)
+    }
+
+    #[test]
+    fn arrow_bodies_and_templates() {
+        assert_eq!(
+            one("ts", "arrow-add-braces", "const f = (a) =|> ({ a });"),
+            "const f = (a) => {\n  return { a };\n};"
+        );
+        assert_eq!(
+            one(
+                "ts",
+                "arrow-remove-braces",
+                "const f = x =|> {\n  return { x };\n};"
+            ),
+            "const f = x => ({ x });"
+        );
+        assert!(none(
+            "ts",
+            "arrow-remove-braces",
+            "const f = x =|> { go(x); };"
+        ));
+        assert_eq!(
+            one("js", "template-to-concat", "s = `a${x}b ${y + 1}\"|`;"),
+            "s = \"a\" + x + \"b \" + (y + 1) + \"\\\"\";"
+        );
+        assert_eq!(
+            one("js", "template-to-concat", "s = `${a}${|b}`;"),
+            "s = \"\" + a + b;"
+        );
+        assert!(none("js", "template-to-concat", "s = tag`a|${x}`;"));
+    }
+
+    #[test]
+    fn shorthand_and_quotes() {
+        assert_eq!(
+            one("ts", "expand-shorthand", "const o = { |a, b: 1 };"),
+            "const o = { a: a, b: 1 };"
+        );
+        assert_eq!(
+            one("ts", "use-shorthand", "const o = { a: |a };"),
+            "const o = { a };"
+        );
+        assert_eq!(
+            one("ts", "use-shorthand", "const { a: |a, b } = o;"),
+            "const { a, b } = o;"
+        );
+        assert_eq!(
+            one("js", "to-double-quotes", "s = 'it\\'s \"|x\"';"),
+            "s = \"it's \\\"x\\\"\";"
+        );
+        assert_eq!(one("js", "to-single-quotes", "s = \"|x\";"), "s = 'x';");
+        assert!(none("tsx", "to-single-quotes", "const e = <a b=\"|x\" />;"));
+    }
+
+    #[test]
+    fn statement_braces() {
+        assert_eq!(
+            one("js", "add-braces", "  i|f (a) go();"),
+            "  if (a) {\n    go();\n  }"
+        );
+        assert_eq!(
+            one("js", "add-braces", "if (a) {\n  x();\n} el|se go();"),
+            "if (a) {\n  x();\n} else {\n  go();\n}"
+        );
+        assert_eq!(
+            one("js", "remove-braces", "wh|ile (a) {\n  go();\n}"),
+            "while (a) go();"
+        );
+        assert!(
+            none(
+                "js",
+                "remove-braces",
+                "i|f (a) {\n  if (b) x();\n} else y();"
+            ),
+            "the else would move"
+        );
+        assert!(none("js", "remove-braces", "i|f (a) {\n  let x = 1;\n}"));
+    }
+
+    #[test]
+    fn var_and_declarations() {
+        assert_eq!(
+            one("js", "var-to-let", "v|ar a = 1, b = 2;\nuse(a, b);"),
+            "const a = 1, b = 2;\nuse(a, b);"
+        );
+        assert_eq!(
+            one(
+                "js",
+                "var-to-let",
+                "function f() {\n  v|ar n = 0;\n  n++;\n}"
+            ),
+            "function f() {\n  let n = 0;\n  n++;\n}"
+        );
+        assert!(
+            none("js", "var-to-let", "use(a);\nv|ar a = 1;"),
+            "used before"
+        );
+        assert!(
+            none("js", "var-to-let", "if (x) {\n  v|ar a = 1;\n}\nuse(a);"),
+            "in a block"
+        );
+        assert_eq!(
+            one("ts", "split-assignment", "  const |x: number = f();"),
+            "  let x: number;\n  x = f();"
+        );
+        assert_eq!(
+            one(
+                "ts",
+                "join-assignment",
+                "let |x: string;\nx = 'a';\nuse(x);"
+            ),
+            "let x: string = 'a';\nuse(x);"
+        );
+    }
+
+    #[test]
+    fn indexed_for_becomes_for_of() {
+        assert_eq!(
+            one(
+                "ts",
+                "indexed-for-to-for-of",
+                "f|or (let i = 0; i < this.items.length; i++) {\n  use(this.items[i], this.items[i].x);\n}"
+            ),
+            "for (const item of this.items) {\n  use(item, item.x);\n}"
+        );
+        assert_eq!(
+            one(
+                "js",
+                "indexed-for-to-for-of",
+                "f|or (let k = 0; k < entries.length; ++k) log(entries[k]);"
+            ),
+            "for (const entry of entries) log(entry);"
+        );
+        assert!(
+            none(
+                "js",
+                "indexed-for-to-for-of",
+                "f|or (let i = 0; i < xs.length; i++) log(i, xs[i]);"
+            ),
+            "the index itself"
+        );
+        assert!(
+            none(
+                "js",
+                "indexed-for-to-for-of",
+                "f|or (let i = 0; i < xs.length; i++) xs[i] = 0;"
+            ),
+            "written"
+        );
+    }
+
+    #[test]
+    fn if_and_switch() {
+        let src = "  i|f (k === 1) {\n    a();\n  } else if (k === 2 || k === 'x') {\n    if (y) {\n      b();\n    }\n    return;\n  } else {\n    c();\n  }";
+        assert_eq!(
+            one("ts", "if-to-switch", src),
+            "  switch (k) {\n    case 1:\n      a();\n      break;\n    case 2:\n    case 'x':\n      if (y) {\n        b();\n      }\n      return;\n    default:\n      c();\n  }"
+        );
+        assert!(
+            none(
+                "ts",
+                "if-to-switch",
+                "i|f (k === 1) a(); else if (j === 2) b();"
+            ),
+            "two subjects"
+        );
+        assert!(none("ts", "if-to-switch", "i|f (k === 1) a();"), "one case");
+        let src = "sw|itch (k) {\n  case 1:\n  case 2:\n    a();\n    break;\n  case 3:\n    return b();\n  default:\n    c();\n}";
+        assert_eq!(
+            one("ts", "switch-to-if", src),
+            "if (k === 1 || k === 2) {\n  a();\n} else if (k === 3) {\n  return b();\n} else {\n  c();\n}"
+        );
+        assert!(
+            none(
+                "ts",
+                "switch-to-if",
+                "sw|itch (k) {\n  case 1:\n    a();\n  case 2:\n    b();\n}"
+            ),
+            "falls through"
+        );
+    }
+
+    #[test]
+    fn chains_and_nullish() {
+        assert_eq!(
+            one(
+                "ts",
+                "optional-chain",
+                "x = a && a.b |&& a.b[c] && a.b[c]();"
+            ),
+            "x = a?.b?.[c]?.();"
+        );
+        assert!(none("ts", "optional-chain", "x = a |&& b.c;"));
+        assert_eq!(
+            one("ts", "to-nullish", "y = a != null |? a : b || c;"),
+            "y = a ?? (b || c);"
+        );
+        assert_eq!(
+            one(
+                "ts",
+                "to-nullish",
+                "y = a.b === null || a.b === undefined |? d : a.b;"
+            ),
+            "y = a.b ?? d;"
+        );
+        assert!(
+            none("ts", "to-nullish", "y = a !== null |? a : b;"),
+            "undefined isn't tested"
+        );
+    }
+
+    #[test]
+    fn destructuring() {
+        assert_eq!(
+            one(
+                "ts",
+                "object-destructuring",
+                "const a = o.a;\nconst |c = o.b;\nconst d = p.d;"
+            ),
+            "const { a, b: c } = o;\nconst d = p.d;"
+        );
+        assert_eq!(
+            one(
+                "js",
+                "array-destructuring",
+                "let |x = pt[0];\nlet z = pt[2];"
+            ),
+            "let [x, , z] = pt;"
+        );
+        assert!(none("ts", "object-destructuring", "const |a = o?.a;"));
+    }
+
+    #[test]
+    fn require_and_jsx() {
+        assert_eq!(
+            one("js", "require-to-import", "const x = req|uire('m');"),
+            "import x from 'm';"
+        );
+        assert_eq!(
+            one(
+                "js",
+                "require-to-import",
+                "const { a, b: c } = req|uire(\"n\");"
+            ),
+            "import { a, b as c } from \"n\";"
+        );
+        assert_eq!(
+            one("js", "require-to-import", "const y = req|uire('m').z"),
+            "import { z as y } from 'm'"
+        );
+        assert_eq!(
+            one("js", "require-to-import", "req|uire('side');"),
+            "import 'side';"
+        );
+        assert!(none(
+            "js",
+            "require-to-import",
+            "function f() {\n  const x = req|uire('m');\n}"
+        ));
+        assert_eq!(
+            one("tsx", "jsx-wrap-braces", "const e = <A b=\"|x\" />;"),
+            "const e = <A b={\"x\"} />;"
+        );
+        assert_eq!(
+            one("tsx", "jsx-remove-braces", "const e = <A c={'|y'} />;"),
+            "const e = <A c='y' />;"
         );
     }
 }
