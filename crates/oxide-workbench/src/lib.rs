@@ -5810,6 +5810,9 @@ impl Workbench {
         let Some(waker) = self.waker.clone() else {
             return;
         };
+        if let Some(f) = &plan.hosted_by {
+            self.analysis.ensure_server(f, &waker);
+        }
         self.debug.start(plan, spec, &waker);
         let tw = Action::new("toolwindow.debug");
         if let Some((a, w)) = self.find_tool_window(&tw)

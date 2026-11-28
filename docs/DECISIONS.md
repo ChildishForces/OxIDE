@@ -6154,6 +6154,62 @@ The fifth of ADR 0019's milestones.
 - the Application type and debugging (milestone 5);
 - Gradle runs still leave `JAVA_HOME` alone (its toolchains choose the compiler's JDK).
 
+### D-466 · JVM, milestone 5a: debugging with IntelliJ's debugger (user)
+
+The debugger part of ADR 0019's last milestone.
+
+**Chris chose IntelliJ Community's own debugger** over a standalone DAP adapter speaking JDWP: Java and Kotlin breakpoints, stepping, variables and evaluation behave as in IntelliJ.
+
+**Where it runs: in Java's language server process**
+- That process already has the project open: its modules, classes, sources and positions.
+- A second IntelliJ process would have to import and index the project again, and couldn't share the server's folders (one process per folder).
+- Once the project is ready, the wrapper (`servers/intellij-lsp/…/OxideDap.kt`) listens on a local port and writes `127.0.0.1:<port>` to `<system>/oxide-dap.port`. It deletes that file on start and on exit. Each connection is a DAP session (lsp4j's debug protocol).
+- **lsp4j's debug jars:** the platform has them, but a plugin's class loader can't see them, so OxIDE copies them from the user's platform download beside the plugin (`server.rs`). We don't ship them.
+
+**How a session goes**
+- **The program** always waits for the debugger (`-agentlib:jdwp=…server=y,suspend=y`), and the adapter only attaches. So plain JVMs, Gradle's forked test and `run` JVMs, and Surefire's forks all work the same way. (Launching is the Application type's job, next.)
+- **Attaching:**
+  - `attach` waits for `configurationDone`, so the breakpoints are in first, then for the JVM to listen.
+  - It then runs IntelliJ's Remote JVM Debug configuration through its debug runner and takes the `XDebugSession` it starts. The session's events become `stopped` (the reason: a step or pause asked for, else a breakpoint), `continued` and `terminated`.
+  - The wait polls with a connection closed before JDWP's handshake. The JVM keeps listening after one; it prints "Debugger failed to attach: handshake failed" once, in the build's output.
+- **Breakpoints** are IntelliJ's line breakpoints, of the type that takes the line (Java's, or the Kotlin plugin's for `.kt`), with conditions. OxIDE's set replaces any left in the project.
+- **Threads, frames and values:**
+  - **threads** are its execution stacks, named as the JVM names them;
+  - **frames** are named `Class.method`, and a library's source is copied out of its jar as Go to Declaration does;
+  - **variables** are its `XValue` tree as text, as IntelliJ's Variables view shows them (`{ArrayList@422} size = 1`). Its temporary "Collecting data…" is waited past.
+- **Evaluation** is its evaluator. **Stepping:** IntelliJ steps the current thread, so a step's thread is made current first.
+
+**Platform changes** (none name a language)
+- **`debugServer`:** a plan's `launch` with VS Code's `debugServer` attribute (a port or `host:port`) connects to an adapter that's already running (`DapClient::connect`, a TCP connection) instead of starting one. Closing the client closes the connection.
+- **`DebugPlan::hosted_by`:** a file whose language server hosts the adapter, started (`Analysis::ensure_server`) when the session starts. So debugging works with no Java file open.
+
+**The run types' plans** (`oxide-lang-java/src/run.rs`)
+- **Gradle:** a configuration that runs a test task or a JavaExec one (`run`, `…Run`) runs with `gradle/oxide-debug.gradle`. It adds the agent to every `JavaForkOptions` task on `-Doxide.debugPort`, and one test fork at a time. Other tasks are refused ("start no program to debug").
+- **Maven:** a configuration that runs tests gets `-Dmaven.surefire.debug=<agent>`. Other goals are refused.
+- **OxIDE chooses the port** (`free_port`). Surefire holds a fork's output, including the agent's "Listening…" line, back until the run ends, so the port can't be read from the output.
+- **When to attach:** `waits` is `jvm_starting`: the agent's line, Surefire's ` T E S T S` banner, or Gradle's `> Task :app:test`/`:run`. `launch` waits up to 5 minutes for the server's address (a first import takes a while) and attaches through `debugServer`.
+- **The adapter contribution:** language `jvm`, for `.java`, `.kt` and `.kts` breakpoints.
+
+**Measured**
+- **Driven over DAP** against the server, on the Maven sample (`shop.app.Main`, a breakpoint on line 8):
+  - the server ready 3.3 s after start (the project already imported);
+  - stopped 0.8 s after `attach`;
+  - then threads (`main`, …), the frame `Main.main`, locals (`args={String[0]@420} []`, `cart={Cart@421}`), a child (`items={ArrayList@422} size = 1`), `cart.size()` evaluated to 1, a step to line 9 or 10, and continue to the program's exit (`terminated`, exit 0).
+- **Headless OxIDE snapshots**, each started from the test's line in the gutter:
+  - **a JUnit test in the Maven sample:** stopped at `CartTest.adds:13`, with `this` and `cart` and their inline values;
+  - **a Gradle test** (`AppTest.fails:16`, "Test worker"): stepped to 17 and resumed to the end ("BUILD FAILED": the test fails on purpose); the session ended and no test JVM was left;
+  - **a Kotlin test** in a Kotlin Gradle build (`CartTest.adds:10` in `CartTest.kt`).
+- **Tests:**
+  - `DapClient::connect` against a local listener (an answer read, the connection closed on drop);
+  - `jvm_starting`'s lines;
+  - Gradle's and Maven's plans (the port, both init scripts, `hosted_by`, Surefire's option, refusals).
+
+**Not done**
+- the Application type (next);
+- exception breakpoints, log points, setting values, hot swap, smart step into;
+- several test JVMs in one run: only the first is attached to;
+- the debugger needs Java's server, so the platform download and a JDK 25+, even for Kotlin-only builds.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

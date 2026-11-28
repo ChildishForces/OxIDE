@@ -19,6 +19,9 @@
 //!   analysis, headless, behind OxIDE's plugin; its platform downloaded on
 //!   first use with the user's consent. Rooted at the nearest Gradle
 //!   settings, else the outermost `pom.xml`, else the repository.
+//! - **Debugging** (D-466): IntelliJ's own debugger, served by the same
+//!   process (its `oxide-dap.port`); the run types start the program
+//!   waiting for it (`run.rs`).
 
 pub mod jdks;
 pub mod run;
@@ -29,9 +32,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oxide_workbench::language::{
-    CommentContribution, FileIcon, GrammarContribution, Language, LanguageContributions,
-    LanguageServer, NewFileType, RunnablesContribution, ServerConfig, SymbolIcons, repository_root,
-    standard_semantic_capture,
+    CommentContribution, DebugAdapter, DebugTransport, FileIcon, GrammarContribution, Language,
+    LanguageContributions, LanguageServer, NewFileType, RunnablesContribution, ServerConfig,
+    SymbolIcons, repository_root, standard_semantic_capture,
 };
 use oxide_workbench::settings::{SettingDef, Settings};
 
@@ -122,6 +125,17 @@ impl Language for Java {
                 language: "jvm",
                 extensions: EXTENSIONS.to_vec(),
                 find: Arc::new(runnables::find),
+            }],
+            // IntelliJ's debugger, in the language server's process (D-466):
+            // a plan's `debugServer` says where; nothing is started here.
+            debug_adapters: vec![DebugAdapter {
+                language: "jvm",
+                extensions: vec!["java", "kt", "kts"],
+                adapter_id: "intellij",
+                command: |_| "oxide-intellij-lsp".into(),
+                args: Vec::new(),
+                transport: DebugTransport::Stdio,
+                launch: |_| serde_json::json!({}),
             }],
             config_types: vec![
                 run::config_type(Some(icon(include_bytes!("../icons/gradle.svg")))),

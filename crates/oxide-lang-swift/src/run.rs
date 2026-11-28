@@ -284,6 +284,7 @@ pub fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
                     env: Vec::new(),
                 }),
                 waits: None,
+                hosted_by: None,
                 launch: Box::new(move |_| {
                     let product = product.ok_or("Name the product to debug: run <product>")?;
                     let program = bin_path()?.join(&product);
@@ -311,6 +312,7 @@ pub fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
                     env: Vec::new(),
                 }),
                 waits: None,
+                hosted_by: None,
                 launch: Box::new(move |_| {
                     let bin = bin_path()?;
                     let bundle = std::fs::read_dir(&bin)
@@ -976,6 +978,7 @@ fn xcode_debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
             env: Vec::new(),
         }),
         waits: None,
+        hosted_by: None,
         launch: Box::new(move |stdout: &str| {
             let app = stdout
                 .lines()

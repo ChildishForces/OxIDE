@@ -29,7 +29,7 @@
 use std::path::{Path, PathBuf};
 
 use oxide_workbench::language::{Runnable, RunnableKind};
-use oxide_workbench::profile::RunConfig;
+use oxide_workbench::profile::{DebugPlan, RunConfig};
 use oxide_workbench::run_configs::{
     CWD, ConfigField, ConfigType, FieldKind, Values, folder, join_args, split_args,
 };
@@ -37,6 +37,8 @@ use oxide_workbench::test_runner::{TestEvent, TestFormat, TestOutput};
 
 /// The test listener's init script.
 const TESTS_SCRIPT: &str = include_str!("gradle/oxide-tests.gradle");
+/// Test and JavaExec JVMs waiting for a debugger (D-466).
+const DEBUG_SCRIPT: &str = include_str!("gradle/oxide-debug.gradle");
 
 const BUILD_FILES: &[&str] = &["build.gradle.kts", "build.gradle"];
 const SETTINGS_FILES: &[&str] = &["settings.gradle.kts", "settings.gradle"];
@@ -98,16 +100,160 @@ pub fn runs_tests(args: &[String]) -> bool {
 /// The test listener's script, written once (by content) to the temporary
 /// folder.
 fn tests_script() -> Result<PathBuf, String> {
+    script("oxide-tests", TESTS_SCRIPT)
+}
+
+/// An init script, written once (by content) to the temporary folder.
+fn script(name: &str, text: &str) -> Result<PathBuf, String> {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    TESTS_SCRIPT.hash(&mut h);
+    text.hash(&mut h);
     let dir = std::env::temp_dir().join("oxide-gradle");
-    let path = dir.join(format!("oxide-tests-{:016x}.gradle", h.finish()));
+    let path = dir.join(format!("{name}-{:016x}.gradle", h.finish()));
     if !path.is_file() {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        std::fs::write(&path, TESTS_SCRIPT).map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map_err(|e| e.to_string())?;
     }
     Ok(path)
+}
+
+// ------------------------------------------------------------ Debugging
+
+/// The JDWP agent's options for a JVM that waits for a debugger on `port`.
+pub fn jdwp_waits(port: u16) -> String {
+    format!("-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:{port}")
+}
+
+/// A port nothing listens on now, for a program to wait on. (Build tools
+/// don't say which port a JVM they fork took until it ends: Surefire holds
+/// its output back, so OxIDE chooses.)
+pub fn free_port() -> Result<u16, String> {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .map(|a| a.port())
+        .map_err(|e| format!("No free port: {e}"))
+}
+
+/// A line saying the JVM to debug is starting: the JDWP agent's, Surefire's
+/// ` T E S T S` banner, or Gradle starting a test or `run` task. The
+/// debugger then waits until the JVM listens.
+pub fn jvm_starting(line: &str) -> Option<String> {
+    let l = line.trim();
+    let gradle_task = l.strip_prefix("> Task ").is_some_and(|t| {
+        let name = t.split_whitespace().next().unwrap_or("");
+        let name = name.rsplit(':').next().unwrap_or(name);
+        name.ends_with("test") || name.ends_with("Test") || name == "run" || name.ends_with("Run")
+    });
+    (l.contains("Listening for transport dt_socket") || l.ends_with("T E S T S") || gradle_task)
+        .then(|| l.to_string())
+}
+
+/// How a waiting JVM is debugged (D-466): IntelliJ's debugger, in Java's
+/// language server for `root`, attaches to `port`. The server says where
+/// it listens once its project's open; that's waited for (a first import
+/// takes a while).
+pub fn attach_launch(root: &Path, port: u16) -> Result<serde_json::Value, String> {
+    if !crate::server::platform().ready() {
+        return Err(
+            "Java's debugger is IntelliJ Community's: open a Java file and allow its download first"
+                .into(),
+        );
+    }
+    let file = crate::server::debugger_address_file(root).ok_or("No data folder")?;
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    let addr = loop {
+        if let Ok(a) = std::fs::read_to_string(&file)
+            && !a.trim().is_empty()
+        {
+            break a.trim().to_string();
+        }
+        if std::time::Instant::now() > end {
+            return Err(
+                "Java's language server, which runs the debugger, didn't start (it needs a JDK 25 or newer)"
+                    .into(),
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    Ok(serde_json::json!({
+        "request": "attach",
+        "hostName": "127.0.0.1",
+        "port": port,
+        "debugServer": addr,
+    }))
+}
+
+/// A file of the project at `dir`, for its Java server (`hosted_by`): it
+/// needn't exist; the server's root is found from it as for any file.
+fn server_file(dir: &Path) -> PathBuf {
+    dir.join("OxIDE.java")
+}
+
+/// The project Java's server opens for a run in `dir` (its root, as a file
+/// there would have it).
+fn server_root(dir: &Path) -> PathBuf {
+    crate::java_root(&server_file(dir)).unwrap_or_else(|| dir.to_path_buf())
+}
+
+/// A plan whose program (`build`) starts a JVM waiting for the debugger
+/// on `port`.
+fn waiting_plan(build: RunConfig, dir: &Path, port: u16) -> DebugPlan {
+    let root = server_root(dir);
+    DebugPlan {
+        name: String::new(),
+        language: "jvm",
+        hosted_by: Some(server_file(dir)),
+        build: Some(build),
+        waits: Some(jvm_starting),
+        launch: Box::new(move |_: &str| attach_launch(&root, port)),
+    }
+}
+
+/// Whether Gradle's arguments run a JVM that can wait for the debugger: a
+/// test task, or a JavaExec one (`run`, `bootRun`).
+fn gradle_debuggable(args: &[String]) -> bool {
+    runs_tests(args)
+        || args.iter().any(|a| {
+            !a.starts_with('-')
+                && a.rsplit(':')
+                    .next()
+                    .is_some_and(|t| t == "run" || t.ends_with("Run"))
+        })
+}
+
+/// Debugging a Gradle configuration: its test or JavaExec JVM waits for the
+/// debugger (OxIDE's init script), and IntelliJ's attaches.
+fn gradle_debug(root: &Path, v: &Values) -> Result<DebugPlan, String> {
+    let mut args = split_args(v.get("args").map_or("", |a| a.as_str()));
+    if !gradle_debuggable(&args) {
+        return Err(
+            "Debugging runs a test task or `run`: these tasks start no program to debug".into(),
+        );
+    }
+    let cwd = folder(root, v.get(CWD));
+    let port = free_port()?;
+    let mut pre = vec![
+        "--console=plain".to_string(),
+        "--no-configuration-cache".into(),
+        format!("-Doxide.debugPort={port}"),
+        "--init-script".into(),
+        script("oxide-debug", DEBUG_SCRIPT)?
+            .to_string_lossy()
+            .into_owned(),
+    ];
+    if runs_tests(&args) {
+        pre.push("--init-script".into());
+        pre.push(tests_script()?.to_string_lossy().into_owned());
+    }
+    pre.append(&mut args);
+    let build = RunConfig {
+        name: "Gradle".into(),
+        program: program(&cwd),
+        args: pre,
+        cwd: cwd.clone(),
+        env: Vec::new(),
+    };
+    Ok(waiting_plan(build, &cwd, port))
 }
 
 /// A test's name in the tree as Gradle's filter takes it: `pkg.Class::m`
@@ -340,7 +486,7 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 env: Vec::new(),
             })
         }),
-        debug: None,
+        debug: Some(Box::new(gradle_debug)),
         runnables: Some((
             "jvm",
             Box::new(|file, r| {
@@ -632,6 +778,37 @@ fn maven_detect(root: &Path) -> Vec<(String, Values)> {
     ]
 }
 
+/// Debugging a Maven configuration: Surefire's test JVM waits for the
+/// debugger (`-Dmaven.surefire.debug`), and IntelliJ's attaches.
+fn maven_debug(root: &Path, v: &Values) -> Result<DebugPlan, String> {
+    let mut args = split_args(v.get("args").map_or("", |a| a.as_str()));
+    if !maven_runs_tests(&args) {
+        return Err("Debugging runs tests: these goals start no program to debug".into());
+    }
+    let cwd = folder(root, v.get(CWD));
+    let port = free_port()?;
+    let (program, mut pre, _) = maven(&cwd);
+    pre.extend([
+        "-B".to_string(),
+        format!("-Dmaven.surefire.debug={}", jdwp_waits(port)),
+        "-Dsurefire.reportFormat=plain".into(),
+        "-Dsurefire.useFile=false".into(),
+    ]);
+    pre.append(&mut args);
+    let env = java_home(&cwd)
+        .map(|h| ("JAVA_HOME".to_string(), h.to_string_lossy().into_owned()))
+        .into_iter()
+        .collect();
+    let build = RunConfig {
+        name: "Maven".into(),
+        program,
+        args: pre,
+        cwd: cwd.clone(),
+        env,
+    };
+    Ok(waiting_plan(build, &cwd, port))
+}
+
 /// The Maven type (D-465): goals and arguments, in the build's folder,
 /// non-interactive (`-B`), on the project's JDK.
 pub fn maven_type(icon: Option<oxide_render::Icon>) -> ConfigType {
@@ -682,7 +859,7 @@ pub fn maven_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 env,
             })
         }),
-        debug: None,
+        debug: Some(Box::new(maven_debug)),
         runnables: Some((
             "jvm",
             Box::new(|file, r| {
@@ -973,6 +1150,92 @@ mod tests {
         assert_eq!(found, ["mvn package", "mvn test"]);
         std::fs::write(dir.join("mvnw"), "").unwrap();
         assert_eq!(maven(&dir).2, "./mvnw", "the wrapper first");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// When the JVM to debug is starting, from each tool's output.
+    #[test]
+    fn jvm_starting_lines() {
+        for l in [
+            "Listening for transport dt_socket at address: 52345",
+            "[INFO]  T E S T S",
+            "> Task :app:test",
+            "> Task :test",
+            "> Task :app:run",
+            "> Task :integrationTest",
+        ] {
+            assert!(jvm_starting(l).is_some(), "{l}");
+        }
+        for l in [
+            "> Task :app:compileJava",
+            "[INFO] Running shop.CartTest",
+            "BUILD SUCCESSFUL",
+        ] {
+            assert!(jvm_starting(l).is_none(), "{l}");
+        }
+        assert!(jdwp_waits(5005).ends_with("suspend=y,address=127.0.0.1:5005"));
+        assert!(free_port().unwrap() > 0);
+    }
+
+    /// Debugging Gradle runs a test or JavaExec task with OxIDE's debug
+    /// script on a chosen port; Maven, Surefire's debug option; both started
+    /// waiting, with Java's server hosting the debugger.
+    #[test]
+    fn debug_plans() {
+        let dir = temp("debug");
+        std::fs::write(dir.join("settings.gradle.kts"), "").unwrap();
+        let gradle = |args: &str| {
+            gradle_debug(
+                &dir,
+                &Values::from([
+                    ("args".to_string(), args.to_string()),
+                    (CWD.to_string(), String::new()),
+                ]),
+            )
+        };
+        let plan = gradle(":app:test --tests 'demo.AppTest' --rerun").unwrap();
+        assert_eq!(plan.language, "jvm");
+        assert_eq!(plan.hosted_by, Some(dir.join("OxIDE.java")));
+        let build = plan.build.as_ref().unwrap();
+        let port = build
+            .args
+            .iter()
+            .find_map(|a| a.strip_prefix("-Doxide.debugPort="))
+            .expect("a port");
+        assert!(port.parse::<u16>().is_ok());
+        assert_eq!(
+            build.args.iter().filter(|a| *a == "--init-script").count(),
+            2,
+            "the debug script and the test listener"
+        );
+        assert!(build.args.ends_with(&[
+            ":app:test".into(),
+            "--tests".into(),
+            "demo.AppTest".into(),
+            "--rerun".into()
+        ]));
+        assert!(gradle(":app:run").is_ok());
+        assert!(gradle("build").is_err(), "nothing to debug");
+        std::fs::write(dir.join("pom.xml"), "<project/>").unwrap();
+        let maven = |args: &str| {
+            maven_debug(
+                &dir,
+                &Values::from([
+                    ("args".to_string(), args.to_string()),
+                    (CWD.to_string(), String::new()),
+                ]),
+            )
+        };
+        let plan = maven("test -Dtest=shop.CartTest#adds").unwrap();
+        let build = plan.build.as_ref().unwrap();
+        assert!(
+            build
+                .args
+                .iter()
+                .any(|a| a.starts_with("-Dmaven.surefire.debug=-agentlib:jdwp=")
+                    && a.contains("suspend=y"))
+        );
+        assert!(maven("compile").is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

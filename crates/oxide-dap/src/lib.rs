@@ -42,7 +42,11 @@ pub enum DapEvent {
 }
 
 pub struct DapClient {
-    child: Child,
+    /// The adapter's process; `None` for one that was already running
+    /// (`connect`).
+    child: Option<Child>,
+    /// A connection to close when the client goes (TCP).
+    conn: Option<std::net::TcpStream>,
     out: Sender<Value>,
     events: Receiver<DapEvent>,
     seq: u64,
@@ -166,7 +170,20 @@ impl DapClient {
         };
         let stream = std::net::TcpStream::connect(&addr)?;
         let reader = stream.try_clone()?;
-        Self::over(child, Box::new(stream), Box::new(reader), wake)
+        Self::over(Some(child), Box::new(stream), Box::new(reader), wake)
+    }
+
+    /// An adapter that's already running and listens at `addr`
+    /// (`host:port`): connected to, nothing started (DAP's `debugServer`,
+    /// D-466). Closing the client closes the connection, which ends the
+    /// adapter's session.
+    pub fn connect(addr: &str, wake: impl Fn() + Send + 'static) -> std::io::Result<Self> {
+        let stream = std::net::TcpStream::connect(addr)?;
+        let reader = stream.try_clone()?;
+        let keep = stream.try_clone()?;
+        let mut c = Self::over(None, Box::new(stream), Box::new(reader), wake)?;
+        c.conn = Some(keep);
+        Ok(c)
     }
 
     /// Start `program args…` as the adapter, over its standard input and
@@ -193,13 +210,13 @@ impl DapClient {
             .spawn()?;
         let stdin = child.stdin.take().expect("piped");
         let stdout = child.stdout.take().expect("piped");
-        Self::over(child, Box::new(stdin), Box::new(stdout), wake)
+        Self::over(Some(child), Box::new(stdin), Box::new(stdout), wake)
     }
 
     /// The client over a connection to `child`: a writer and a reader
     /// thread.
     fn over(
-        child: Child,
+        child: Option<Child>,
         writer: Box<dyn std::io::Write + Send>,
         reader: Box<dyn std::io::Read + Send>,
         wake: impl Fn() + Send + 'static,
@@ -239,6 +256,7 @@ impl DapClient {
             })?;
         Ok(Self {
             child,
+            conn: None,
             out,
             events,
             seq: 0,
@@ -285,8 +303,13 @@ impl DapClient {
 impl Drop for DapClient {
     fn drop(&mut self) {
         // The adapter usually exits after `disconnect`; make sure.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(c) = &mut self.child {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        if let Some(c) = &self.conn {
+            let _ = c.shutdown(std::net::Shutdown::Both);
+        }
     }
 }
 

@@ -545,6 +545,12 @@ impl Analysis {
         self.consent_known.insert(spec, allowed);
     }
 
+    /// Start the language server `path` would have (it need not exist),
+    /// if it isn't running: for a debugger it hosts (D-466).
+    pub fn ensure_server(&mut self, path: &Path, waker: &Waker) {
+        let _ = self.server_for(path, waker);
+    }
+
     fn server_for(&mut self, path: &Path, waker: &Waker) -> Option<usize> {
         let ext = crate::language::file_ext(path)?;
         let ext = ext.as_str();

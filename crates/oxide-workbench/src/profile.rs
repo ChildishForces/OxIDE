@@ -185,6 +185,11 @@ pub struct DebugPlan {
     /// called with. It runs on, its output in the Debug console, until the
     /// session ends; stopping the session ends it.
     pub waits: Option<WaitsFor>,
+    /// A file (it need not exist) whose language server hosts the adapter
+    /// (D-466: one that serves the debugger too, reached through
+    /// `debugServer`): its server is started, as opening the file would
+    /// start it, when the session starts.
+    pub hosted_by: Option<PathBuf>,
 }
 
 /// See [`DebugPlan::waits`].

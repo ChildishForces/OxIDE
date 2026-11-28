@@ -4,7 +4,8 @@
 // platform bundles. OxIDE starts it (`oxide-lang-java`'s server.rs) with a
 // config and system folder per project, the JDKs it found
 // (`oxide.jdks`) and the project's (`oxide.jdk`). Proven by the spike
-// (spikes/intellij-lsp-spike, D-461).
+// (spikes/intellij-lsp-spike, D-461). The same process serves the debugger
+// (OxideDap.kt, D-466).
 
 package oxide.lsp
 
@@ -171,6 +172,8 @@ class Server : LanguageServer, TextDocumentService, WorkspaceService, LanguageCl
             isAutoSaveIfInactive = false
             isSaveOnFrameDeactivation = false
         }
+        // An earlier process's debug adapter is gone.
+        java.nio.file.Files.deleteIfExists(dapPortFile())
         // Open the project on a worker; requests wait for it (and indexing).
         ApplicationManager.getApplication().executeOnPooledThread {
             try {
@@ -204,6 +207,8 @@ class Server : LanguageServer, TextDocumentService, WorkspaceService, LanguageCl
                 log("smart after ${System.currentTimeMillis() - t0} ms")
                 project = p
                 ready.complete(p)
+                // The debugger (D-466), now that the project's there.
+                try { startDebugAdapter(p) } catch (e: Throwable) { log("no debug adapter: $e") }
             } catch (e: Throwable) {
                 log("open failed: $e")
                 e.printStackTrace()
@@ -323,6 +328,7 @@ class Server : LanguageServer, TextDocumentService, WorkspaceService, LanguageCl
             val fdm = FileDocumentManager.getInstance()
             for (doc in fdm.unsavedDocuments) fdm.reloadFromDisk(doc)
         }
+        java.nio.file.Files.deleteIfExists(dapPortFile())
         done.countDown()
         ApplicationManager.getApplication().invokeLater { ApplicationManager.getApplication().exit(true, true, false) }
     }

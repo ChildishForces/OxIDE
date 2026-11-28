@@ -17,6 +17,11 @@
 //!   toolchain finds its own), and the project's (`oxide.jdk`, the JDK
 //!   setting).
 //!
+//! - **The debugger** (D-466): the same process serves IntelliJ's debugger
+//!   over DAP once the project's open, saying where in its system folder
+//!   ([`debugger_address_file`]); lsp4j's debug jars are copied from the
+//!   platform beside the plugin.
+//!
 //! Files only: nothing is run here (the workbench starts the command).
 
 use std::path::{Path, PathBuf};
@@ -29,6 +34,25 @@ use crate::jdks;
 
 /// The plugin, as `servers/intellij-lsp/build.sh` built it.
 const PLUGIN_JAR: &[u8] = include_bytes!("../../../servers/intellij-lsp/dist/oxide-lsp.jar");
+
+/// lsp4j's debug protocol, from the platform's `lib` (D-466).
+const DEBUG_JARS: &[&str] = &[
+    "intellij.libraries.eclipse.lsp4j.debug.jar",
+    "intellij.libraries.eclipse.lsp4j.jsonrpc.debug.jar",
+];
+
+/// Where the server for `root` says its debugger listens (D-466): a file
+/// in its system folder holding `127.0.0.1:<port>`, written once the
+/// project's open and indexed. `None` without the platform.
+pub fn debugger_address_file(root: &Path) -> Option<PathBuf> {
+    let ide = platform().dir()?;
+    let data = ide.parent()?.parent()?.to_path_buf();
+    Some(
+        Paths::new(&data, root)
+            .project
+            .join("system/oxide-dap.port"),
+    )
+}
 
 /// IntelliJ Community's build the plugin is built against.
 pub fn platform() -> ServerDownload {
@@ -161,6 +185,19 @@ pub fn command(
         std::fs::create_dir_all(jar.parent().unwrap_or(&paths.plugins))
             .map_err(|e| e.to_string())?;
         std::fs::write(&jar, PLUGIN_JAR).map_err(|e| e.to_string())?;
+    }
+    // The debugger's protocol library (D-466): in the platform, but not
+    // where a plugin sees it; copied beside the plugin.
+    for name in DEBUG_JARS {
+        let to = jar.with_file_name(name);
+        let from = ide.join("lib").join(name);
+        let same = std::fs::metadata(&to)
+            .ok()
+            .zip(std::fs::metadata(&from).ok())
+            .is_some_and(|(a, b)| a.len() == b.len());
+        if !same && from.is_file() {
+            std::fs::copy(&from, &to).map_err(|e| e.to_string())?;
+        }
     }
     let path = |d: &Path| d.to_string_lossy().replace('\\', "/");
     let properties = format!(

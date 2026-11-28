@@ -514,6 +514,7 @@ pub fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
             env: Vec::new(),
         }),
         waits: None,
+        hosted_by: None,
         launch: Box::new(move |stdout: &str| {
             let program = executable(stdout, test).ok_or("Cargo built no executable to debug")?;
             Ok(serde_json::json!({

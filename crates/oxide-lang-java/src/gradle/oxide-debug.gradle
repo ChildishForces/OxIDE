@@ -1,0 +1,12 @@
+// OxIDE's debugging (D-466): the JVMs of test and JavaExec tasks (`run`)
+// wait for a debugger on the port OxIDE chose (`-Doxide.debugPort`);
+// OxIDE attaches IntelliJ's debugger. One test JVM at a time.
+def port = System.getProperty('oxide.debugPort')
+allprojects {
+    tasks.withType(org.gradle.process.JavaForkOptions).configureEach {
+        jvmArgs "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:${port}"
+    }
+    tasks.withType(Test).configureEach {
+        maxParallelForks = 1
+    }
+}

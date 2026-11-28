@@ -259,3 +259,34 @@ fn error_texts() {
     );
     assert_eq!(error_text(Some("Failed"), &serde_json::json!({})), "Failed");
 }
+
+/// An adapter that's already running (D-466): connected to, its answers
+/// read, and the connection closed when the client goes (which ends the
+/// adapter's session).
+#[test]
+fn connects_to_a_running_adapter() {
+    use std::io::{BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut r = BufReader::new(stream.try_clone().unwrap());
+        let mut w = stream;
+        let req = oxide_lsp::read_message(&mut r).unwrap().unwrap();
+        assert_eq!(req["command"], "initialize");
+        let resp = serde_json::json!({
+            "seq": 1, "type": "response", "request_seq": req["seq"],
+            "command": "initialize", "success": true, "body": {}
+        });
+        oxide_lsp::write_message(&mut w, &resp).unwrap();
+        w.flush().unwrap();
+        // The client going closes the connection.
+        oxide_lsp::read_message(&mut r).ok().flatten().is_none()
+    });
+    let mut c = DapClient::connect(&addr, || {}).unwrap();
+    let seq = c.request("initialize", protocol::initialize("test"));
+    let got = c.wait(Duration::from_secs(5)).expect("an answer");
+    assert!(matches!(got, DapEvent::Response { seq: s, success: true, .. } if s == seq));
+    drop(c);
+    assert!(server.join().unwrap(), "closed");
+}

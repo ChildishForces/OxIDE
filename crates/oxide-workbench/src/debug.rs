@@ -1770,6 +1770,38 @@ impl Debug {
                     let mut merged = s.adapter.launch.clone();
                     crate::language::merge(&mut merged, &launch);
                     launch = merged;
+                    // An adapter that's already running (VS Code's
+                    // `debugServer`: a port, or `host:port`): connected
+                    // to, nothing started (D-466).
+                    let server = launch
+                        .as_object_mut()
+                        .and_then(|o| o.remove("debugServer"))
+                        .and_then(|v| match v {
+                            Value::Number(n) => n.as_u64().map(|p| format!("127.0.0.1:{p}")),
+                            Value::String(a) => Some(a),
+                            _ => None,
+                        });
+                    if let Some(addr) = server {
+                        let Some(w) = waker.cloned() else { continue };
+                        match DapClient::connect(&addr, move || w.wake()) {
+                            Ok(c) => {
+                                s.client = Some(c);
+                                s.phase = Phase::Starting;
+                                s.launch_args = Some(launch);
+                                let id = s.adapter.adapter_id;
+                                s.send("initialize", protocol::initialize(id), Pending::Initialize);
+                                s.say(&format!("Debugging with the debugger at {addr}"));
+                            }
+                            Err(e) => {
+                                let e = format!("Can't reach the debugger at {addr}: {e}");
+                                s.say(&e);
+                                s.phase = Phase::Ended;
+                                out.push(Effect::Notice(e));
+                                out.push(Effect::Ended);
+                            }
+                        }
+                        continue;
+                    }
                     let Some(path) = oxide_dap::find_adapter(&s.adapter.command) else {
                         let e = format!(
                             "Can't find the debugger `{}` (Settings ▸ Languages & Frameworks)",
