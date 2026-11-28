@@ -57,6 +57,9 @@ pub const TOGGLE_BREAKPOINT: Action = Action::new("debug.toggleBreakpoint");
 pub const EVALUATE: Action = Action::new("debug.evaluate");
 pub const RUN_TO_CURSOR: Action = Action::new("debug.runToCursor");
 pub const VIEW_BREAKPOINTS: Action = Action::new("debug.viewBreakpoints");
+/// Reload Changed Classes (hot swap, D-480): rebuild, then the program
+/// takes the changed code while it runs.
+pub const RELOAD_CLASSES: Action = Action::new("debug.reloadClasses");
 /// IntelliJ's Set Value (F2 in the Variables tree, D-476).
 pub const SET_VALUE: Action = Action::new("debug.setValue");
 
@@ -474,6 +477,8 @@ enum Pending {
     Watch(usize, u64),
     /// Evaluate Expression's answer.
     Evaluate,
+    /// Reload Changed Classes' answer (D-480).
+    Reload,
     /// A value set: the frame tree's row, for this refresh (D-476).
     SetVariable(usize, u64),
     /// A hovered expression's value (the expression).
@@ -535,6 +540,10 @@ pub struct Session {
     launch_args: Option<Value>,
     /// The adapter answered `launch` (or `attach`).
     launched: bool,
+    /// The plan's build for Reload Changed Classes, and its run while
+    /// it builds (D-480).
+    reload: Option<RunConfig>,
+    reloading: Option<Receiver<Result<(), String>>>,
     /// It can set variables' values (`supportsSetVariable`, D-476).
     can_set_values: bool,
     /// The frame's locals scope's reference (their parent, for Set Value).
@@ -620,6 +629,8 @@ impl Session {
             launch_args: None,
             launched: false,
             can_set_values: false,
+            reload: None,
+            reloading: None,
             locals_ref: 0,
             thread: None,
             threads: Vec::new(),
@@ -1658,6 +1669,7 @@ impl Debug {
     pub fn start(&mut self, plan: DebugPlan, adapter: AdapterSpec, waker: &Waker) {
         self.stop();
         let mut s = Session::new(plan.name.clone(), adapter);
+        s.reload = plan.reload.clone();
         let (tx, rx) = channel();
         let w = waker.clone();
         let build = plan.build.clone();
@@ -1976,6 +1988,55 @@ impl Debug {
         );
     }
 
+    /// Reload Changed Classes can run: a session with a reload build,
+    /// running or stopped, not already reloading (D-480).
+    pub fn can_reload(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| {
+            s.reload.is_some()
+                && s.reloading.is_none()
+                && matches!(s.phase, Phase::Running | Phase::Stopped)
+        })
+    }
+
+    /// Reload Changed Classes (D-480): the plan's build, on a worker (its
+    /// output in the Console); then the adapter asked to load what changed.
+    pub fn reload_classes(&mut self, waker: &Waker) {
+        if !self.can_reload() {
+            return;
+        }
+        let Some(s) = &mut self.session else { return };
+        let Some(b) = s.reload.clone() else { return };
+        s.say(&format!(
+            "Reloading changed classes: {} {}",
+            b.program,
+            b.args.join(" ")
+        ));
+        let (tx, rx) = channel();
+        let w = waker.clone();
+        let _ = std::thread::Builder::new()
+            .name("debug-reload".into())
+            .spawn(move || {
+                let out = std::process::Command::new(&b.program)
+                    .args(&b.args)
+                    .envs(b.env.iter().cloned())
+                    .current_dir(&b.cwd)
+                    .stdin(std::process::Stdio::null())
+                    .output();
+                let r = match out {
+                    Ok(o) if o.status.success() => Ok(()),
+                    Ok(o) => {
+                        let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
+                        text.push_str(&String::from_utf8_lossy(&o.stderr));
+                        Err(format!("The build failed:\n{}", text.trim_end()))
+                    }
+                    Err(e) => Err(format!("Can't run {}: {e}", b.program)),
+                };
+                let _ = tx.send(r);
+                w.wake();
+            });
+        s.reloading = Some(rx);
+    }
+
     /// Send the exception breakpoints again (one was turned on or off).
     pub fn exceptions_changed(&mut self) {
         if let Some(s) = &mut self.session
@@ -2141,6 +2202,22 @@ impl Debug {
                 }
             }
         }
+        // Reload Changed Classes' build (D-480).
+        if let Some(done) = s.reloading.as_ref().and_then(|r| r.try_recv().ok()) {
+            match done {
+                Ok(()) if s.phase != Phase::Ended => {
+                    s.send("reloadChangedClasses", json!({}), Pending::Reload);
+                }
+                Ok(()) => s.reloading = None,
+                Err(e) => {
+                    s.say(&e);
+                    s.reloading = None;
+                    out.push(Effect::Notice(
+                        "Reload Changed Classes: the build failed".into(),
+                    ));
+                }
+            }
+        }
         // The adapter.
         let events = s.client.as_ref().map(|c| c.poll()).unwrap_or_default();
         let files = self.breakpoints.files();
@@ -2208,6 +2285,10 @@ impl Debug {
                         let why = oxide_dap::protocol::error_text(message.as_deref(), &body);
                         if !matches!(what, Pending::Other) {
                             s.say(&format!("{command} failed: {why}"));
+                        }
+                        if matches!(what, Pending::Reload) {
+                            s.reloading = None;
+                            out.push(Effect::Notice(format!("Couldn't reload classes: {why}")));
                         }
                         if matches!(what, Pending::SetVariable(..)) {
                             out.push(Effect::Notice(format!("Couldn't set the value: {why}")));
@@ -2347,6 +2428,24 @@ impl Debug {
                             s.changed = true;
                         }
                         Pending::SetVariable(..) => {}
+                        Pending::Reload => {
+                            s.reloading = None;
+                            let n = body["reloaded"].as_u64().unwrap_or(0);
+                            for m in body["messages"].as_array().into_iter().flatten() {
+                                if let Some(m) = m.as_str() {
+                                    s.say(m);
+                                }
+                            }
+                            let failed = body["failed"].as_bool() == Some(true);
+                            let text = match (failed, n) {
+                                (true, _) => "Reload Changed Classes: some couldn't be reloaded (see the Console)".to_string(),
+                                (false, 0) => "Reload Changed Classes: nothing changed".to_string(),
+                                (false, 1) => "Reloaded 1 class".to_string(),
+                                (false, n) => format!("Reloaded {n} classes"),
+                            };
+                            s.say(&text);
+                            out.push(Effect::Notice(text));
+                        }
                         Pending::Evaluate => {
                             let mut v = protocol::evaluated(&body);
                             v.name = s

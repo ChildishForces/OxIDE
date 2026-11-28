@@ -1404,6 +1404,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (TOGGLE_MINIMAP, "Minimap"),
         (TOGGLE_COMPACT, "Compact Mode"),
         (debug::PAUSE, "Pause Program"),
+        (debug::RELOAD_CLASSES, "Reload Changed Classes"),
         (run::EDIT_CONFIGS, "Edit Configurations…"),
         (GIT_SHOW_DIFF, "Show Diff"),
         (GIT_FETCH, "Fetch"),
@@ -9020,6 +9021,7 @@ impl Workbench {
                             MenuItem::Separator,
                             MenuItem::Action(debug::RUN_TO_CURSOR),
                             MenuItem::Action(debug::EVALUATE),
+                            MenuItem::Action(debug::RELOAD_CLASSES),
                             MenuItem::Separator,
                             MenuItem::Action(debug::TOGGLE_BREAKPOINT),
                             MenuItem::Action(debug::VIEW_BREAKPOINTS),
@@ -12063,6 +12065,10 @@ impl Workbench {
             self.debug.push_request(r);
         } else if *action == debug::EVALUATE {
             self.show_evaluate(tree);
+        } else if *action == debug::RELOAD_CLASSES {
+            if let Some(w) = self.waker.clone() {
+                self.debug.reload_classes(&w);
+            }
         } else if *action == debug::RUN_TO_CURSOR {
             self.run_to_cursor(tree);
         } else if *action == debug::VIEW_BREAKPOINTS {
@@ -12332,6 +12338,7 @@ impl WindowDelegate for Workbench {
             || [debug::DEBUG, debug::DEBUG_CONTEXT].contains(action)
             || *action == debug::VIEW_BREAKPOINTS
             || ([debug::EVALUATE, debug::RUN_TO_CURSOR].contains(action) && self.debug.stopped())
+            || (*action == debug::RELOAD_CLASSES && self.debug.can_reload())
             || (*action == debug::TOGGLE_BREAKPOINT
                 && self
                     .editors

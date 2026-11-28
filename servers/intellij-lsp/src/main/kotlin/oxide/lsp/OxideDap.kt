@@ -769,6 +769,66 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
         }
     }
 
+    // ── Reloading changed classes (hot swap, D-480) ──────────────────────
+    /**
+     * The build's class folders under the project: Gradle's
+     * `build/classes/<language>/<source set>`, Maven's `target/classes` and
+     * `target/test-classes`.
+     */
+    private fun classFolders(): List<String> {
+        val roots = ReadAction.compute<List<Path>, Throwable> {
+            com.intellij.openapi.roots.ProjectRootManager.getInstance(project).contentRoots.map { it.toNioPath() }
+        }
+        val out = sortedSetOf<String>()
+        val skip = setOf(".git", ".gradle", ".idea", "node_modules", "src")
+        for (root in roots) {
+            Files.walk(root, 6).use { paths ->
+                paths.filter { Files.isDirectory(it) && it.none { part -> part.toString() in skip } }.forEach { d ->
+                    val parent = d.parent ?: return@forEach
+                    val grand = parent.parent
+                    val gradle = grand?.fileName?.toString() == "classes" && grand.parent?.fileName?.toString() == "build"
+                    val maven = parent.fileName?.toString() == "target" &&
+                        (d.fileName.toString() == "classes" || d.fileName.toString() == "test-classes")
+                    if (gradle || maven) out += d.toString()
+                }
+            }
+        }
+        return out.toList()
+    }
+
+    /**
+     * Reload the classes the build changed since the session began (or the
+     * last reload) into the running program, as IntelliJ's Reload Changed
+     * Classes does. OxIDE builds first. Answers how many, and IntelliJ's
+     * messages (a change the JVM can't take: a new method, a changed
+     * signature).
+     */
+    @org.eclipse.lsp4j.jsonrpc.services.JsonRequest("reloadChangedClasses")
+    fun reloadChangedClasses(args: Map<String, Any>?): CompletableFuture<Map<String, Any>> = async {
+        val s = session ?: fail("Not attached")
+        val ds = (s.debugProcess as? com.intellij.debugger.engine.JavaDebugProcess)?.debuggerSession
+            ?: fail("Not a Java session")
+        val messages = mutableListOf<String>()
+        var errors = 0
+        val progress = object : com.intellij.debugger.impl.HotSwapProgress(project) {
+            override fun addMessage(session: com.intellij.debugger.impl.DebuggerSession?, type: Int, text: String) {
+                if (type == com.intellij.util.ui.MessageCategory.ERROR) errors++
+                synchronized(messages) { messages += text }
+            }
+            override fun setText(text: String) {}
+            override fun setTitle(title: String) {}
+            override fun setFraction(fraction: Double) {}
+            override fun setDebuggerSession(session: com.intellij.debugger.impl.DebuggerSession?) {}
+        }
+        val folders = classFolders()
+        val changed = com.intellij.debugger.impl.HotSwapManager.scanForModifiedClasses(
+            listOf(ds), com.intellij.openapi.util.NotNullLazyValue.lazy { folders }, progress)
+        val n = changed[ds]?.size ?: 0
+        if (n > 0) com.intellij.debugger.impl.HotSwapManager.reloadModifiedClasses(changed, progress)
+        log("reload: $n classes from ${folders.size} folders; ${messages.joinToString(" | ")}")
+        mapOf("reloaded" to n, "messages" to messages.toList(), "failed" to (errors > 0))
+    }
+
     // ── Running ────────────────────────────────────────────────────────
     /** The session, with `thread`'s top frame current (IntelliJ steps the current thread). */
     private fun control(thread: Int?, why: String?, f: (XDebugSession) -> Unit): CompletableFuture<Void> {

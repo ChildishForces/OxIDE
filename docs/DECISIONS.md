@@ -6536,6 +6536,33 @@ The small debugger features left out of D-466.
 - JVMs running at the same time (parallel forks, or `maxParallelForks` above one): Gradle's is set to one and `--no-parallel` is added, but Maven's `forkCount` above one isn't changed.
 - Changes to a POM aren't imported again by Java's server (a new test dependency stays unresolved there until it reimports).
 
+### D-480 · Reload Changed Classes (hot swap) with IntelliJ's debugger (user)
+
+Chris asked for hot swap (with several test JVMs, D-479) once the small debugger features were done.
+
+**Platform** (none name a language)
+- **`DebugPlan::reload`:** a build that brings the program's code up to date while it runs.
+- **Reload Changed Classes** (`debug.reloadClasses`, in the Run menu, no key, as IntelliJ's) runs it on a worker, with its output in the Console. It's enabled while a session with a reload build runs or is stopped, and not already reloading.
+- **Then the adapter is asked:** the custom DAP request `reloadChangedClasses`, as DAP has no standard one. Its answer (`reloaded`, `messages`, `failed`) is said in the Console and as a notice. A failed build stops there.
+
+**Java**
+- **The reload build:** Gradle's `classes testClasses` (every project), or Maven's `compile test-compile` on the project's JDK. A program run from its source file has none.
+- **The adapter:** finds the build's class folders (`build/classes/<language>/<source set>`, `target/classes`, `target/test-classes`). IntelliJ's `HotSwapManager` scans them for classes changed since the session began or the last reload, and reloads them; its messages (a change the JVM can't take) come back.
+- **Why not IntelliJ's own Reload Changed Classes:** it relies on IntelliJ's compiler having built the classes. Here the build tool builds them, and the scan takes its output folders.
+
+**Verified** (headless OxIDE)
+- **Maven:**
+  - stopped in `Main` before `int n = cart.size()`;
+  - another process changed `Cart.size()` to return ten times the count;
+  - Reload Changed Classes: "Reloaded 4 classes" (Maven's compile rewrites every class file, so all four were redefined), then Resume;
+  - the program printed "items: 30", where it had printed "items: 3".
+- **Gradle:** stopped in a test; `App.getGreeting()` changed on disk; reloaded while Gradle's test build still ran. The adapter reloaded 1 class (Gradle compiles incrementally); the second build didn't block on the first.
+- **Tests:** the reload builds for Gradle and Maven, and none outside a build.
+
+**Not done**
+- IntelliJ's options for reloading (reload automatically after a build, ask about frames that need to be dropped);
+- dropping frames to re-enter a changed method.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

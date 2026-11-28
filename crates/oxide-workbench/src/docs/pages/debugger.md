@@ -100,6 +100,10 @@ To hear when the debugger stops at a breakpoint or exception, choose a sound for
 
 While the program is stopped, select a variable in the Variables tree and press {{action:debug.setValue}} to change its value: type the new one (an expression) over it in place and press Enter, or Escape to leave it. The program goes on with the new value. Not every debugger can set values; one that can't says so.
 
+## Reload changed code
+
+While a session runs, edit your code and choose **Reload Changed Classes** ({{action:debug.reloadClasses}}, in the Run menu): OxIDE builds the project again, and the running program takes the changed methods without restarting, where its language's debugger can (hot swap). A method running now goes on with its old code until it's called again. Changes a running program can't take (a new method or field, a changed signature) are reported in the Console. Only debuggers whose run configurations say how to rebuild offer it.
+
 ## Watches
 
 Type an expression in the field above the Variables tree ("Add a watch: an expression, then Enter") and press Enter to add a watch. Watches are listed first in their own colour and evaluated again at every stop and every change of frame; if one can't be evaluated, the error is shown as its value. Select a watch and press Delete to remove it. Watches are remembered with the project.

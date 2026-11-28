@@ -190,6 +190,10 @@ pub struct DebugPlan {
     /// `debugServer`): its server is started, as opening the file would
     /// start it, when the session starts.
     pub hosted_by: Option<PathBuf>,
+    /// A build that brings the program's code up to date while it runs,
+    /// for Reload Changed Classes (D-480): run, then the adapter asked to
+    /// load what changed (`reloadChangedClasses`, a custom request).
+    pub reload: Option<RunConfig>,
 }
 
 /// See [`DebugPlan::waits`].

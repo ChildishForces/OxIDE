@@ -394,6 +394,7 @@ fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
         build: None,
         waits: None,
         hosted_by: None,
+        reload: None,
         launch: Box::new(move |_| Ok(launch)),
     })
 }

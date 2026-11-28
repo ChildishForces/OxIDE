@@ -195,14 +195,49 @@ fn server_root(dir: &Path) -> PathBuf {
     crate::java_root(&server_file(dir)).unwrap_or_else(|| dir.to_path_buf())
 }
 
+/// The build Reload Changed Classes runs (D-480): the project's classes
+/// compiled again by its build tool (Gradle's `classes testClasses` in
+/// every project, Maven's `compile test-compile`); IntelliJ's debugger then
+/// loads the changed ones. None outside a build (a source file runs from
+/// memory).
+fn reload_build(dir: &Path) -> Option<RunConfig> {
+    let run = |program: String, args: Vec<String>, env: Vec<(String, String)>| RunConfig {
+        name: "Build".into(),
+        program,
+        args,
+        cwd: dir.to_path_buf(),
+        env,
+    };
+    if has(dir, SETTINGS_FILES) || has(dir, BUILD_FILES) {
+        let args = ["--console=plain", "-q", "classes", "testClasses"];
+        return Some(run(
+            program(dir),
+            args.map(String::from).to_vec(),
+            Vec::new(),
+        ));
+    }
+    if dir.join("pom.xml").is_file() {
+        let (mvn, mut args, _) = maven(dir);
+        args.extend(["-q", "-B", "compile", "test-compile"].map(String::from));
+        let env = java_home(dir)
+            .map(|h| ("JAVA_HOME".to_string(), h.to_string_lossy().into_owned()))
+            .into_iter()
+            .collect();
+        return Some(run(mvn, args, env));
+    }
+    None
+}
+
 /// A plan whose program (`build`) starts a JVM waiting for the debugger
 /// on `port`.
 fn waiting_plan(build: RunConfig, dir: &Path, port: u16) -> DebugPlan {
+    let reload = reload_build(dir);
     let root = server_root(dir);
     DebugPlan {
         name: String::new(),
         language: "jvm",
         hosted_by: Some(server_file(dir)),
+        reload,
         build: Some(build),
         waits: Some(jvm_starting),
         launch: Box::new(move |_: &str| attach_launch(&root, port)),
@@ -1556,8 +1591,17 @@ mod tests {
             "demo.AppTest".into(),
             "--rerun".into()
         ]));
+        // Reload Changed Classes builds the classes again (D-480).
+        let reload = plan.reload.as_ref().expect("a reload build");
+        assert!(
+            reload
+                .args
+                .ends_with(&["classes".into(), "testClasses".into()])
+        );
         assert!(gradle(":app:run").is_ok());
         assert!(gradle("build").is_err(), "nothing to debug");
+        // A Maven build now (the Gradle one gone).
+        std::fs::remove_file(dir.join("settings.gradle.kts")).unwrap();
         std::fs::write(dir.join("pom.xml"), "<project/>").unwrap();
         let maven = |args: &str| {
             maven_debug(
@@ -1578,6 +1622,15 @@ mod tests {
                     && a.contains("suspend=y"))
         );
         assert!(maven("compile").is_err());
+        assert!(
+            plan.reload
+                .as_ref()
+                .is_some_and(|r| r.args.ends_with(&["compile".into(), "test-compile".into()]))
+        );
+        assert!(
+            reload_build(&temp("plain")).is_none(),
+            "no build, no reload"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
