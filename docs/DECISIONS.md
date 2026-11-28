@@ -7536,6 +7536,40 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Live:** the same file's two unresolved imports were gone ("2 problems" before, none after).
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-524 · Python, milestone 4: the Python profile
+
+- **The last of D-521's milestones:** `oxide-profile-python`, PyCharm's project side.
+- **Detection:** `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `Pipfile`, `uv.lock` or `poetry.lock`. A file opens the nearest folder above it with one.
+- **The interpreter** (Settings ▸ Languages & Frameworks ▸ Python, a path; empty is Automatic):
+  - **Automatic:** the project's `.venv`/`venv`/`env`, else, in a Poetry project without one, Poetry's environment for it (`poetry env info --path`, on the read's worker).
+  - **Used by:** run configurations, tests and debugging (`oxide_lang_python::run::set_project_interpreter`, as TypeScript's runtime, D-372), and pyright (D-523).
+  - **When it changes:** the profile asks for Restart Language Servers (`take_actions`, as D-341), since pyright reads it when it starts. That covers a new `.venv` too.
+- **The Python Packages tool window** (right), in the Go Modules window's way (D-418). It's read from files on a worker, with no Python run (`env.rs`):
+  - **The environment:** `Python 3.13.1 (.venv)`, and what made it (`uv 0.5.1`, `virtualenv …`, `venv`) from `pyvenv.cfg`.
+  - **Dependencies,** by where they're declared: `project`, PEP 735 groups (`dev`), extras (`optional: docs`), Poetry's tables and groups, and each `requirements*.txt` at the root. Each shows the version installed, matched by PEP 503's normal name, or "not installed". Double-click opens the declaring file.
+  - **Installed:** every `.dist-info` in the environment's `site-packages`, with `METADATA`'s name and version.
+  - **Filter:** as Go's. Details are kept to versions, since the tree's detail column is as wide as its widest detail; a first layout put the groups there and cut the folders' names short.
+  - **Read again:** on start, when a project or lock file (or a `pyvenv.cfg`) changes, after a sync, and with Refresh.
+- **Sync Python Environment** (the window's ▶): `uv sync` (`uv.lock` or `[tool.uv]`), `poetry install` (`poetry.lock` or `[tool.poetry]`), else pip in the environment (`-r requirements.txt`, else `-e .`).
+- **Create Virtual Environment:** `uv venv` in a uv project, else `python3 -m venv .venv`.
+  - **Where they show:** both in the Build window's Sync tab with Stop.
+  - **Finding the tools:** uv and Poetry are found on PATH, then in `~/.local/bin` and `~/.cargo/bin` (their installers').
+- **Left out of the project view and search:** `.venv`, `venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.tox` and `.nox`.
+- **Docs:** the new page `profile-python` (the interpreter, the window, Sync and Create, the servers, running, tests, debugging); CLAUDE.md's layout.
+- **Not done:**
+  - **Pipenv's environments:** a `Pipfile` makes it a Python project, but Sync uses pip.
+  - **Conda environments.**
+  - **Adding or removing a package** from the window; editing `pyproject.toml` or running `uv add` does it.
+  - **A Settings browse button for the interpreter,** which is a text path.
+- **Verified:**
+  - **Tests:** names normalized; dependencies from every table and a requirements file (comments, `-r` and inline comments skipped); the managing tool; an environment's version, maker and packages (`METADATA` over the folder name), none without `pyvenv.cfg`; the window's rows (grouped, installed versions by normal name, "not installed", a dependency's file) and filtering.
+  - **Live** (a `/tmp` project):
+    - **Detection:** the profile was active ("Automatic (Python)"), with `.venv` and `.pytest_cache` excluded.
+    - **The window:** `Python 3.13.1 (.venv)`; Dependencies › project › requests, dev › pytest 9.2.0 and debugpy 1.8.22, requirements.txt › requests; and the 12 installed.
+    - **Sync:** in a pip project, it ran `.venv/bin/python -m pip install -r requirements.txt`, installed requests 2.34.2, and the window was read again and showed it.
+    - **Create:** in a project without an environment, it made `.venv` (`python3 -m venv`), and the window showed it.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

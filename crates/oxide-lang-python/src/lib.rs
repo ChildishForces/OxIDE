@@ -430,7 +430,7 @@ const SURROUND: &[oxide_workbench::language::SurroundTemplate] = {
 /// pyright uses the first `python` on PATH and can't find the packages the
 /// project installed.
 fn pyright_settings(root: &std::path::Path) -> Option<serde_json::Value> {
-    let python = run::venv_python(root)?;
+    let python = run::project_interpreter().or_else(|| run::venv_python(root))?;
     Some(serde_json::json!({ "python": { "pythonPath": python.to_string_lossy() } }))
 }
 

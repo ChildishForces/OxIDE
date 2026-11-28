@@ -4742,6 +4742,7 @@ dependencies = [
  "oxide-profile-go",
  "oxide-profile-gradle",
  "oxide-profile-maven",
+ "oxide-profile-python",
  "oxide-profile-rust",
  "oxide-profile-swift",
  "oxide-profile-typescript",
@@ -5234,6 +5235,18 @@ dependencies = [
  "oxide-workbench",
  "roxmltree",
  "zip",
+]
+
+[[package]]
+name = "oxide-profile-python"
+version = "0.1.0"
+dependencies = [
+ "oxide-lang-python",
+ "oxide-render",
+ "oxide-ui",
+ "oxide-workbench",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]

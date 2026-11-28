@@ -48,11 +48,33 @@ pub fn venv_python(dir: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// The project's interpreter, when the profile knows it (D-524): chosen in
+/// Settings, or Poetry's environment outside the project. Empty: found
+/// from the folder.
+static PROJECT_INTERPRETER: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+/// Set the project's interpreter (the Python profile, D-524); empty for
+/// the folder's own.
+pub fn set_project_interpreter(path: &str) {
+    if let Ok(mut p) = PROJECT_INTERPRETER.write() {
+        *p = path.to_string();
+    }
+}
+
+/// The project's interpreter, if the profile set one.
+pub fn project_interpreter() -> Option<PathBuf> {
+    let p = PROJECT_INTERPRETER.read().ok()?;
+    (!p.is_empty()).then(|| PathBuf::from(p.as_str()))
+}
+
 /// The interpreter to run with in `dir`: `chosen`, else the project's
-/// virtual environment's, else the system's.
+/// (D-524), else the folder's virtual environment's, else the system's.
 pub fn interpreter(dir: &Path, chosen: &str) -> String {
     if !chosen.is_empty() {
         return chosen.to_string();
+    }
+    if let Some(p) = project_interpreter() {
+        return p.to_string_lossy().into_owned();
     }
     venv_python(dir).map_or_else(
         || if cfg!(windows) { "python" } else { "python3" }.to_string(),
