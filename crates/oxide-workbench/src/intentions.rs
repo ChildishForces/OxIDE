@@ -317,6 +317,10 @@ impl Intentions {
 
     /// Keep the preview on the selected row: worked out, or asked of the
     /// server. Called each frame the list is up.
+    /// The preview of an action the server carries out when it's chosen.
+    pub const NO_PREVIEW: &str =
+        "*No preview: the language server makes this change when it runs.*";
+
     pub fn sync_preview(
         &mut self,
         tree: &mut WidgetTree,
@@ -357,6 +361,25 @@ impl Intentions {
         l.previewed = Some(row);
         if let Some(p) = l.preview.take() {
             tree.close_overlay(p);
+        }
+        // A command's change exists only once it runs (D-520): say so,
+        // rather than show nothing.
+        let runs = |a: &CodeAction| a.edit.is_none() && a.command().is_some();
+        if let Entry::Server(a) = &l.entries[row] {
+            let resolved = l.resolved.get(&row);
+            let command_only = match resolved {
+                Some(r) => runs(r),
+                None => runs(a) && a.raw.get("data").is_none(),
+            };
+            if command_only {
+                l.preview = Some(oxide_ui::kit::widgets::doc_popup::show_passive(
+                    tree,
+                    Self::NO_PREVIEW,
+                    Some(styler),
+                    l.popup,
+                ));
+                return;
+            }
         }
         let shown = match &l.entries[row] {
             Entry::Native(i) => Some((apply_native(&l.text, i), 0)),

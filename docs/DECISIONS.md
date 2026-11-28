@@ -7443,6 +7443,29 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - **Python** (pyright 1.1.414 from npm, Ruff 0.17.6 in the project's `.venv`): "2 problems" from Ruff. ⌥Enter on `import os` listed "Ruff (F401): Remove unused import: `os`" and "Disable for this line" under the red bulb, with a preview, then "Fix all" and "Organize imports". Choosing the first removed the import. Reformat Code then went to Ruff (pyright has no formatter): `y=[1,2]` became `y = [1, 2]`, with PEP 8's blank lines.
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-520 · Companion servers' gaps: indentation, rename after extraction, command previews
+
+- **What (Chris):** "Yes please fix remaining gaps", the three that D-519 listed.
+- **Indentation** (`oxide-lsp`):
+  - **Before:** OxIDE told no server a file's indentation. Reformat Code always sent `tabSize: 4`, and TypeScript 6's refactorings indented 4 spaces in 2-space files.
+  - **Now:** `LspClient::set_indent` keeps each document's tab size and spaces or tabs. The workbench sets them from the buffer's format (detected or configured, as the status bar shows) before `didOpen` and with each change, for main and companion servers.
+  - **Where it's used:** formatting requests send it. A `workspace/configuration` request for `formattingOptions` scoped to a document is answered with it, merged over any configured value; typescript-language-server asks that way for each file it formats edits in.
+- **Rename after extraction:**
+  - **The request:** typescript-language-server asks the client to start a rename where it put the extracted name, with a non-standard request (`_typescript.rename`).
+  - **Platform rule** (no tool named): a server request named `_<something>.rename` with a document and position becomes `LspEvent::RenameAt`, answered null.
+  - **What the workbench does:** after making the command's edits, it puts the caret there and starts the in-place rename (⇧F6's) after the next sync, so the main server (TypeScript 7) has the new text first.
+- **Previews of command-based actions:**
+  - **Before:** an action whose change exists only once its command runs (no edit, nothing to resolve, or resolved without one) showed an empty preview.
+  - **Now:** it says "No preview: the language server makes this change when it runs." It isn't resolved first when it carries no `data`, so there's one request less.
+- **Docs:** code actions (indentation, previews, rename after extraction), the JavaScript and TypeScript page, `core.md`.
+- **Verified:**
+  - **Tests:** a document's `formattingOptions` answered with its indentation (another document's with the configured value), and a `_server.rename` request decoded and answered.
+  - **Live** (TypeScript 7.0.2 + `@typescript/typescript6` + typescript-language-server, installed into `/tmp` and deleted after):
+    - **Indentation:** Extract to constant in a 2-space file wrote `  const newLocal = …` at 2 spaces, where D-519's run had 4.
+    - **Rename:** the rename field opened on `newLocal`, selected. Typing `total0` and Enter renamed both occurrences through TypeScript 7.
+    - **Preview:** with "Extract to constant in enclosing scope" selected, it showed the note.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

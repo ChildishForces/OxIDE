@@ -21,7 +21,9 @@ Some languages run a second server beside the main one, where it's installed: a 
 
 When something can be done at the caret, a **bulb** appears in the gutter on its line (red when there's a quick fix for a problem there), a moment after you stop typing or moving. Click it to open the same list.
 
-Beside the list, a **preview** shows the code the selected entry would leave, as IntelliJ does. It follows the selection as you move through the list; a change to other files says how many.
+Beside the list, a **preview** shows the code the selected entry would leave, as IntelliJ does. It follows the selection as you move through the list; a change to other files says how many. Some of the server's refactorings are worked out only when they run; their preview says so instead. When one of those names something new (an extracted constant, say), renaming it starts in place as soon as it's made.
+
+Servers are told each file's indentation (as the status bar shows it), so what they add, and Reformat Code, indents the way the file does.
 
 Each row has a badge for its kind:
 

@@ -296,7 +296,7 @@ fn program_name(command: &str) -> String {
 }
 
 /// The char at an LSP position (line, UTF-16 column) in `text`, clamped.
-fn char_at_utf16(text: &ropey::Rope, at: oxide_lsp::Position) -> usize {
+pub(crate) fn char_at_utf16(text: &ropey::Rope, at: oxide_lsp::Position) -> usize {
     let line = (at.line as usize).min(text.len_lines().saturating_sub(1));
     let start = text.line_to_char(line);
     let mut units = 0;
@@ -532,6 +532,10 @@ pub struct Analysis {
     pub applied_edits: Vec<oxide_lsp::WorkspaceEdit>,
     /// Why a command failed (the server's words).
     pub command_error: Option<String>,
+    /// A server asked for a rename to start here (D-520): the document's
+    /// URI and the place (LSP line, UTF-16 column), in the text after the
+    /// edits in `applied_edits`.
+    pub rename_at: Option<(String, (u32, u32))>,
 }
 
 /// Something to rename: editor, its chars, where it is (LSP), and the
@@ -624,6 +628,7 @@ impl Analysis {
             commands_pending: Vec::new(),
             applied_edits: Vec::new(),
             command_error: None,
+            rename_at: None,
         }
     }
 
@@ -958,6 +963,8 @@ impl Analysis {
             let spec = self.servers[server].spec;
             let language = self.specs[spec].language_for(path);
             if let Some(c) = &self.servers[server].client {
+                let indent = editor.buffer.format().indent;
+                c.set_indent(&uri, indent.width as u32, !indent.tabs);
                 c.did_open(&uri, language, 0, &editor.buffer.text());
             }
             let mut doc = Doc {
@@ -1004,6 +1011,9 @@ impl Analysis {
                 let Some(c) = &servers[d.server].client else {
                     return;
                 };
+                // The indentation may have been changed (the status bar).
+                let indent = editor.buffer.format().indent;
+                c.set_indent(&d.uri, indent.width as u32, !indent.tabs);
                 if c.wants_full_text() {
                     c.did_change_full(&d.uri, d.doc_version, &editor.buffer.text());
                 } else {
@@ -1109,6 +1119,8 @@ impl Analysis {
             }
             let language = self.specs[self.servers[server].spec].language_for(path);
             if let Some(c) = &self.servers[server].client {
+                let indent = editor.buffer.format().indent;
+                c.set_indent(&doc.uri, indent.width as u32, !indent.tabs);
                 c.did_open(&doc.uri, language, 0, &editor.buffer.text());
             }
             doc.companions.push(Doc {
@@ -2477,6 +2489,7 @@ impl Analysis {
             }
             LspEvent::CodeActions { id, actions } => self.actions_answered(tree, s, id, actions),
             LspEvent::ApplyEdit { edit } => self.applied_edits.push(edit),
+            LspEvent::RenameAt { uri, at } => self.rename_at = Some((uri, at)),
             LspEvent::CodeActionResolved { id, action }
                 if self
                     .preview_resolving

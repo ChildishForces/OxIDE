@@ -780,6 +780,7 @@ fn commands_run_and_their_edits_come_back() {
         full_sync: std::sync::atomic::AtomicBool::new(false),
         capabilities: Mutex::new(None),
         answered: std::sync::atomic::AtomicBool::new(false),
+        indents: Mutex::new(HashMap::new()),
     };
     let (reply, replies) = std::sync::mpsc::channel();
     let msg = json!({
@@ -797,4 +798,48 @@ fn commands_run_and_their_edits_come_back() {
     let answer = replies.try_recv().unwrap();
     assert_eq!(answer["id"], 7);
     assert_eq!(answer["result"]["applied"], true);
+}
+
+/// A document's indentation, for a server that asks for its
+/// `formattingOptions` (D-520); other sections and documents as before.
+#[test]
+fn documents_indentation_is_answered() {
+    let mut indents = HashMap::new();
+    indents.insert("file:///a.ts".to_string(), (2, true));
+    let config = json!({ "formattingOptions": { "trimTrailingWhitespace": true } });
+    let params = json!({ "items": [
+        { "section": "formattingOptions", "scopeUri": "file:///a.ts" },
+        { "section": "formattingOptions", "scopeUri": "file:///other.ts" },
+    ]});
+    let a = configuration_answer_with(&config, &params, &indents);
+    assert_eq!(
+        a[0],
+        json!({ "trimTrailingWhitespace": true, "tabSize": 2, "insertSpaces": true })
+    );
+    assert_eq!(a[1], config["formattingOptions"]);
+}
+
+/// A server's own "rename here" request (D-520) becomes an event.
+#[test]
+fn a_servers_rename_request_is_an_event() {
+    let shared = Shared {
+        pending: Mutex::new(HashMap::new()),
+        uris: Mutex::new(Vec::new()),
+        next_id: AtomicI64::new(1),
+        will_rename: std::sync::atomic::AtomicBool::new(false),
+        full_sync: std::sync::atomic::AtomicBool::new(false),
+        capabilities: Mutex::new(None),
+        answered: std::sync::atomic::AtomicBool::new(false),
+        indents: Mutex::new(HashMap::new()),
+    };
+    let (reply, replies) = std::sync::mpsc::channel();
+    let msg = json!({
+        "jsonrpc": "2.0", "id": 3, "method": "_server.rename",
+        "params": { "textDocument": { "uri": "file:///a.ts" }, "position": { "line": 1, "character": 8 } },
+    });
+    let event = handle(&msg, &shared, &reply, &Value::Null, &mut HashMap::new());
+    assert!(
+        matches!(event, Some(LspEvent::RenameAt { ref uri, at: (1, 8) }) if uri == "file:///a.ts")
+    );
+    assert_eq!(replies.try_recv().unwrap()["id"], 3, "answered");
 }

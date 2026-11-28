@@ -544,6 +544,10 @@ pub enum LspEvent {
     /// The server asks for an edit to be made (`workspace/applyEdit`):
     /// what a command it was asked to run does (D-519). Answered "applied".
     ApplyEdit { edit: WorkspaceEdit },
+    /// The server asks for a rename to start at `at` (LSP line, UTF-16
+    /// column) in `uri`: what it just named (an extracted constant) is
+    /// there (D-520).
+    RenameAt { uri: String, at: (u32, u32) },
     /// Inlay hints for `uri` at document `version`, for lines `lines`
     /// (the result of [`LspClient::inlay_hints`]).
     InlayHints {
@@ -654,6 +658,10 @@ struct Shared {
     /// says (D-463: a server that drops `initialized` sent early never
     /// imports its project).
     answered: std::sync::atomic::AtomicBool,
+    /// Each document's indentation, by URI (D-520): tab size and whether
+    /// it indents with spaces. Sent with formatting requests, and answered
+    /// when a server asks for a document's `formattingOptions`.
+    indents: Mutex<HashMap<String, (u32, bool)>>,
 }
 
 /// How to start a server: the program, its arguments, and environment
@@ -913,6 +921,7 @@ impl LspClient {
             full_sync: std::sync::atomic::AtomicBool::new(false),
             capabilities: Mutex::new(None),
             answered: std::sync::atomic::AtomicBool::new(false),
+            indents: Mutex::new(HashMap::new()),
         });
 
         // Writer: owns stdin, so callers never block on the pipe. Until the
@@ -1143,6 +1152,29 @@ impl LspClient {
     /// [`spawn_with`](Self::spawn_with) (D-456).
     pub fn send_notification(&self, method: &str, params: Value) {
         self.notify(method, params);
+    }
+
+    /// A document's indentation (D-520): `width` columns a level, with
+    /// spaces or tabs. Set it before opening the document, and again when
+    /// it changes.
+    pub fn set_indent(&self, uri: &str, width: u32, spaces: bool) {
+        self.shared
+            .indents
+            .lock()
+            .unwrap()
+            .insert(uri.to_string(), (width.max(1), spaces));
+    }
+
+    fn format_options(&self, uri: &str) -> Value {
+        let (tab, spaces) = self
+            .shared
+            .indents
+            .lock()
+            .unwrap()
+            .get(uri)
+            .copied()
+            .unwrap_or((4, true));
+        json!({ "tabSize": tab, "insertSpaces": spaces })
     }
 
     pub fn did_open(&self, uri: &str, language: &str, version: i64, text: &str) {
@@ -1425,7 +1457,7 @@ impl LspClient {
     /// if given. Answered as [`LspEvent::Formatted`].
     pub fn formatting(&self, uri: &str, range: Option<((u32, u32), (u32, u32))>) -> RequestId {
         let id = self.next_id(Pending::Formatting);
-        let options = json!({ "tabSize": 4, "insertSpaces": true });
+        let options = self.format_options(uri);
         let (method, params) = match range {
             Some((a, b)) => (
                 "textDocument/rangeFormatting",
@@ -1586,9 +1618,33 @@ fn full_sync(capabilities: &Value) -> bool {
 /// `config` (a top-level key, else a dotted path), or the whole of it when
 /// the section names none of it (rust-analyzer asks for `rust-analyzer`
 /// and is given its settings unwrapped; D-329).
+#[cfg(test)]
 fn configuration_answer(config: &Value, params: &Value) -> Value {
+    configuration_answer_with(config, params, &HashMap::new())
+}
+
+/// [`configuration_answer`], with documents' indentation for a section
+/// `formattingOptions` scoped to one (D-520): servers that format edits
+/// they make (refactorings) ask so.
+fn configuration_answer_with(
+    config: &Value,
+    params: &Value,
+    indents: &HashMap<String, (u32, bool)>,
+) -> Value {
     let items = params["items"].as_array().cloned().unwrap_or_default();
     let one = |item: &Value| match item["section"].as_str() {
+        Some("formattingOptions")
+            if let Some((tab, spaces)) = item["scopeUri"].as_str().and_then(|u| indents.get(u)) =>
+        {
+            let mut v = config
+                .get("formattingOptions")
+                .filter(|v| v.is_object())
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            v["tabSize"] = json!(tab);
+            v["insertSpaces"] = json!(spaces);
+            v
+        }
         Some(sec) if config.get(sec).is_some() => config[sec].clone(),
         Some(sec) if config.is_object() && sec.contains('.') => config
             .pointer(&format!("/{}", sec.replace('.', "/")))
@@ -1620,7 +1676,11 @@ fn handle(
                 // Each item's section from the settings when they have it
                 // (`yaml`, `http`; D-329), else the settings whole (a
                 // server whose settings are its own, rust-analyzer).
-                "workspace/configuration" => configuration_answer(config, &msg["params"]),
+                "workspace/configuration" => configuration_answer_with(
+                    config,
+                    &msg["params"],
+                    &shared.indents.lock().unwrap(),
+                ),
                 "workspace/applyEdit" => json!({ "applied": true }),
                 _ => Value::Null,
             };
@@ -1632,6 +1692,19 @@ fn handle(
                 "workspace/applyEdit" => Some(LspEvent::ApplyEdit {
                     edit: workspace_edit(&msg["params"]["edit"]),
                 }),
+                // A server's own request to start renaming at a place
+                // (`_<server>.rename` with a document and position, after a
+                // refactoring that names something; D-520).
+                m if m.starts_with('_') && m.ends_with(".rename") => {
+                    let p = &msg["params"];
+                    Some(LspEvent::RenameAt {
+                        uri: p["textDocument"]["uri"].as_str()?.to_string(),
+                        at: (
+                            p["position"]["line"].as_u64()? as u32,
+                            p["position"]["character"].as_u64()? as u32,
+                        ),
+                    })
+                }
                 _ => None,
             }
         }

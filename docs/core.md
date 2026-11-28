@@ -134,6 +134,8 @@ rust-analyzer runs out of process (D-065). `oxide-lsp::LspClient` keeps the UI t
   - **Missing:** a companion that isn't installed is skipped without a notice and not looked for again this run.
   - **Not asked:** completion, hover, navigation and everything else go to the main server only.
 - **Commands** (D-519): a code action with a command and no edit (typescript-language-server's refactorings) runs it with `workspace/executeCommand`; the server sends the edit back as `workspace/applyEdit`, answered "applied" and made by the workbench (`Analysis::applied_edits`). Diagnostics keep their `data` to send back with code action requests (Ruff keeps each problem's fix there).
+- **Indentation** (D-520): `LspClient::set_indent` keeps each document's (tab size, spaces), set from the buffer's format before `didOpen` and with each change. Formatting requests send it, and a `workspace/configuration` request for `formattingOptions` scoped to the document is answered with it (typescript-language-server formats the edits of its refactorings so).
+- **Rename requests** (D-520): a server's non-standard request `_<name>.rename` with a document and position (typescript-language-server's after an extraction) becomes `LspEvent::RenameAt`. The workbench applies the command's edits, puts the caret there and starts the in-place rename after the next sync, so the main server has the new text.
 - **Cancellation:** a newer completion cancels the older one (`$/cancelRequest`); a cancelled id is forgotten, so a late answer is dropped. A completion answer is used only if the caret and version are still the ones it was asked for.
 
 ## 5.3 The trigram index: `oxide-index` (ADR 0012)

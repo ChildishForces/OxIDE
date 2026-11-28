@@ -5782,6 +5782,19 @@ impl Workbench {
         for edit in std::mem::take(&mut self.analysis.applied_edits) {
             self.apply_edit(tree, &edit);
         }
+        // Then the rename a server asks for in what it made (D-520: the
+        // name of what was extracted), once the edit has reached it.
+        if let Some((uri, (line, character))) = self.analysis.rename_at.take()
+            && let Some((editor, _)) = self.analysis.open_doc(tree, &uri, None)
+            && let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
+        {
+            let rope = e.buffer.rope().clone();
+            let at = analysis::char_at_utf16(&rope, oxide_lsp::Position { line, character });
+            e.buffer.set_caret(at, false);
+            let f = tree.frame(editor);
+            tree.invalidate(f);
+            self.pending_rename = Some(editor);
+        }
         if let Some(msg) = self.analysis.command_error.take() {
             self.notice = Some(msg);
         }

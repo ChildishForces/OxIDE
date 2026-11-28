@@ -103,7 +103,7 @@ npm install -D @typescript/typescript6 typescript-language-server
 
 OxIDE then runs TypeScript 6 beside 7, through `typescript-language-server`, for the same files. {{action:editor.showIntentionActions}} lists both servers' actions, TypeScript 7's first, each title once: **Extract to constant**, **Extract to function**, **Move to a new file** and the rest come from TypeScript 6. Problems, completion and navigation still come from TypeScript 7 alone. Without both packages nothing changes and nothing is said.
 
-Refactorings that TypeScript 6 indents use 4 spaces, whatever the file uses: OxIDE doesn't tell servers the file's indentation yet.
+Extract to constant (or function) then starts a rename of what it made, in place: type its name and press Enter, or Escape to keep TypeScript's. A refactoring like that has no preview: TypeScript makes the change only when it runs, and the preview says so.
 
 If no server can be found, editing still works (highlighting, structure and folding), just without code insight. To get it, add TypeScript to your project's dependencies, or install TypeScript 7 globally, which needs nothing else. `typescript-language-server` is only needed for projects on TypeScript 6 or earlier. After installing, use {{action:ide.restartLanguageServers}}.
 
