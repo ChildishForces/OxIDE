@@ -841,6 +841,8 @@ fn unwraps(tree: &Tree, query: &Query, text: &str, at: Range<usize>) -> Vec<Inte
                             out.push_str(l);
                         }
                     }
+                    // Without whitespace a list's node may end with.
+                    out.truncate(out.trim_end().len());
                     out
                 }
                 _ => String::new(),

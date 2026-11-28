@@ -32,6 +32,8 @@ use oxide_workbench::language::{
 };
 
 const GO: &str = include_str!("../queries/go.scm");
+/// The shapes OxIDE's own intentions work on (D-511).
+const INTENTIONS: &str = include_str!("../queries/intentions.scm");
 /// Interfaces and what implements them (D-497).
 const HIERARCHY: &str = include_str!("../queries/hierarchy.scm");
 const GOMOD: &str = include_str!("../queries/gomod.scm");
@@ -126,23 +128,9 @@ impl Language for Go {
             hierarchy: vec![hierarchy()],
             // ⌥Enter without gopls's browsers and commands, which aren't
             // edits (D-504, D-506). OxIDE's own Go intentions come later.
-            intentions: vec![oxide_workbench::language::IntentionContribution {
-                extensions: vec!["go"],
-                find: std::sync::Arc::new(|_, _| Vec::new()),
-                hide_kinds: vec![
-                    "source.assembly",
-                    "source.doc",
-                    "source.freesymbols",
-                    "source.splitPackage",
-                    "source.toggleCompilerOptDetails",
-                    "source.addTest",
-                    "gopls.doc.features",
-                ],
-                surround: Vec::new(),
-                find_at: None,
-                hide_titles: Vec::new(),
-                unwrap: None,
-            }],
+            // OxIDE's own ⌥Enter intentions; gopls's browsers and commands
+            // kept out of the list (D-504, D-511).
+            intentions: intentions(),
             // New ▸ in the project view (D-426).
             new_files: vec![oxide_workbench::language::NewFileType {
                 title: "Go File",
@@ -437,6 +425,154 @@ mod hierarchy_tests {
                 (14, s("ID"), candidate("type"), vec![]),
                 (16, s("Area"), candidate("method"), vec![]),
             ]
+        );
+    }
+}
+
+/// How the language writes what the intentions engine writes (D-511).
+pub const INTENTION_SYNTAX: oxide_workbench::language::IntentionSyntax =
+    oxide_workbench::language::IntentionSyntax {
+        not: "!",
+        and: &["&&"],
+        or: &["||"],
+        write_and: "&&",
+        write_or: "||",
+        negated: &[("<", ">="), (">", "<="), ("==", "!=")],
+        flipped: &[("<", ">"), ("<=", ">="), ("==", "=="), ("!=", "!=")],
+        true_: "true",
+        false_: "false",
+        if_else: |c, t, e, ind, unit| {
+            format!("if {c} {{\n{ind}{unit}{t}\n{ind}}} else {{\n{ind}{unit}{e}\n{ind}}}")
+        },
+        return_stmt: |e| format!("return {e}"),
+        assign_stmt: |t, e| format!("{t} = {e}"),
+        ternary: None,
+    };
+
+/// Surround With's templates (⌥⌘T, D-511).
+const SURROUND: &[oxide_workbench::language::SurroundTemplate] = {
+    use oxide_workbench::language::SurroundTemplate as T;
+    &[
+        T {
+            title: "if",
+            head: "if $0 {",
+            tail: "}",
+        },
+        T {
+            title: "if / else",
+            head: "if $0 {",
+            tail: "} else {\n}",
+        },
+        T {
+            title: "for",
+            head: "for $0 {",
+            tail: "}",
+        },
+        T {
+            title: "{ }",
+            head: "{$0",
+            tail: "}",
+        },
+    ]
+};
+
+/// The language's own intentions (D-511).
+fn intentions() -> Vec<oxide_workbench::language::IntentionContribution> {
+    use oxide_workbench::language::IntentionContribution as I;
+    let lang: oxide_syntax::tree_sitter::Language = tree_sitter_go::LANGUAGE.into();
+    vec![I {
+        extensions: vec!["go"],
+        find: oxide_workbench::intentions_query::finder(lang.clone(), INTENTIONS, INTENTION_SYNTAX)
+            .expect("bundled intentions query compiles"),
+        hide_kinds: vec![
+            "source.assembly",
+            "source.doc",
+            "source.freesymbols",
+            "source.splitPackage",
+            "source.toggleCompilerOptDetails",
+            "source.addTest",
+            "gopls.doc.features",
+        ],
+        surround: SURROUND.to_vec(),
+        unwrap: Some(
+            oxide_workbench::intentions_query::unwrapper(lang, INTENTIONS)
+                .expect("bundled intentions query compiles"),
+        ),
+        find_at: None,
+        hide_titles: Vec::new(),
+    }]
+}
+
+#[cfg(test)]
+mod intention_tests {
+    use oxide_workbench::intentions_query::apply;
+
+    fn at(ext: &str, src: &str) -> Vec<(&'static str, String)> {
+        let i = src.find('|').unwrap();
+        let text = src.replacen('|', "", 1);
+        let all = super::intentions();
+        let f = all.iter().find(|f| f.extensions.contains(&ext)).unwrap();
+        (f.find)(&text, i..i)
+            .into_iter()
+            .map(|x| (x.id, apply(&text, &x.edits)))
+            .collect()
+    }
+
+    fn one(ext: &str, id: &str, src: &str) -> String {
+        let found = at(ext, src);
+        found
+            .iter()
+            .find(|(i, _)| *i == id)
+            .unwrap_or_else(|| panic!("no {id} in {found:?}"))
+            .1
+            .clone()
+    }
+
+    fn unwrap(ext: &str, src: &str) -> Vec<(String, String)> {
+        let i = src.find('|').unwrap();
+        let text = src.replacen('|', "", 1);
+        let all = super::intentions();
+        let f = all.iter().find(|f| f.extensions.contains(&ext)).unwrap();
+        (f.unwrap.as_ref().unwrap())(&text, i..i)
+            .into_iter()
+            .map(|x| (x.title, apply(&text, &x.edits)))
+            .collect()
+    }
+
+    #[test]
+    fn go_intentions() {
+        let src = "func f() {\n\ti|f a < b && !c {\n\t\tx()\n\t} else {\n\t\ty()\n\t}\n}\n";
+        assert_eq!(
+            one("go", "invert-if", src),
+            "func f() {\n\tif a >= b || c {\n\t\ty()\n\t} else {\n\t\tx()\n\t}\n}\n"
+        );
+        assert_eq!(
+            one(
+                "go",
+                "merge-ifs",
+                "func f() {\n\ti|f a {\n\t\tif b || c {\n\t\t\tgo1()\n\t\t}\n\t}\n}\n"
+            ),
+            "func f() {\n\tif a && (b || c) {\n\t\tgo1()\n\t}\n}\n"
+        );
+        let ids: Vec<_> = at(
+            "go",
+            "func f() {\n\ti|f x := g(); x {\n\t\tif b {\n\t\t\th()\n\t\t}\n\t}\n}\n",
+        )
+        .into_iter()
+        .map(|x| x.0)
+        .collect();
+        assert!(!ids.contains(&"merge-ifs"), "the initializer would be lost");
+        assert_eq!(one("go", "flip-binary", "var v = a <| b"), "var v = b > a");
+        assert_eq!(
+            one("go", "de-morgan", "var v = a |&& b"),
+            "var v = !(!a || !b)"
+        );
+        assert_eq!(
+            unwrap("go", "func f() {\n\tfor x {\n\t\tg|()\n\t}\n}\n")[0],
+            (
+                "Unwrap 'for...'".to_string(),
+                "func f() {\n\tg()\n}\n".to_string()
+            )
         );
     }
 }

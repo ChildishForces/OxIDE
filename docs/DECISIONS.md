@@ -7196,6 +7196,29 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Live** (snapshot): in a project without pyright, ⌥Enter on `helper` offers "Import 'helper' from app.util" with its preview.
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-511 · Go's, C#'s and C/C++'s intentions; Add #include (intentions plan, C5 to C7)
+
+- **Chunks C5, C6 and C7** of [`intentions-plan.md`](intentions-plan.md). Their servers already cover most of the catalogues (D-504); these fill the gaps and give Surround With and Unwrap.
+- **Go** (`queries/intentions.scm`):
+  - Ifs (their blocks' statement lists as branches), binary, `!`, booleans. No ternary in Go.
+  - **Ifs with an initializer aren't matched:** merging `if x := f(); x { … }` would lose it.
+  - The intentions gopls lacks are merge ifs, flip and De Morgan; its own invert if wins by dedupe. gopls's commands stay hidden (D-506).
+  - **Surround With:** if, if/else, for, a block. **Unwrap:** if, else, for.
+- **C#:**
+  - Ifs (else as a direct block), `?:`, binary, `!`, booleans by text.
+  - Calls, `new`, assignments, `++`/`--` and `await` count as effects; only `=` counts as the assignment that if ↔ ?: rewrites.
+  - **Surround With:** if, if/else, while, do/while, for, foreach, try/catch, try/finally, using, lock, a block. **Unwrap:** those statements.
+- **C and C++:**
+  - **Two queries:** C++'s conditions are `condition_clause`s and C's are parenthesized, so the two grammars get their own (`intentions-c.scm`).
+  - **Surround With:** if, if/else, while, do/while, for, a block. **Unwrap:** if, else, while, do, for.
+  - **Add #include <header>** (C++; `includes.rs`, CLion's): a `std::` name at the caret whose header isn't included (about 90 names). It goes after the last include, else after a header guard or `#pragma once`.
+  - **Why OxIDE's own include fix:** asked directly, Xcode's clangd offered no include fix for `std::vector` with `--header-insertion=never` or without it. So the flag OxIDE passes isn't the reason (D-504's open question).
+- **Engine:** unwrapped content loses trailing whitespace (Go's statement list ends with a newline).
+- **Docs:** the Go and .NET profiles' pages list their context actions, Surround With and Unwrap.
+- **Verified:**
+  - **Tests,** per language: invert if, if → ternary, ternary → if (C#, assignment and not `+=`), invert ternary, flip (not with calls), De Morgan, merge with `||` parenthesized (Go) and not with an initializer, unwrap. C and C++ run in `.c`, `.cpp` and `.h`. Add #include after an include and after a header guard, not when included or without `std::`.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

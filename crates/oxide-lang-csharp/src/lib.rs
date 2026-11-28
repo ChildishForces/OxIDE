@@ -39,6 +39,8 @@ use oxide_workbench::language::{
 };
 
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
+/// The shapes OxIDE's own intentions work on (D-511).
+const INTENTIONS: &str = include_str!("../queries/intentions.scm");
 /// What implements and overrides what (D-494).
 const HIERARCHY: &str = include_str!("../queries/hierarchy.scm");
 const EXTENSIONS: &[&str] = &["cs", "csx"];
@@ -252,6 +254,8 @@ impl Language for CSharp {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // OxIDE's own ⌥Enter intentions, Surround With, Unwrap (D-511).
+            intentions: intentions(),
             // The gutter's implements / implemented markers (D-494): up by
             // the base list's definitions, down by implementations.
             hierarchy: vec![hierarchy()],
@@ -443,6 +447,193 @@ class Plain {
                 (14, s("Square"), Type, vec![s("Base")]),
                 (15, s("Plain"), Type, vec![]),
             ]
+        );
+    }
+}
+
+/// How the language writes what the intentions engine writes (D-511).
+pub const INTENTION_SYNTAX: oxide_workbench::language::IntentionSyntax =
+    oxide_workbench::language::IntentionSyntax {
+        not: "!",
+        and: &["&&"],
+        or: &["||"],
+        write_and: "&&",
+        write_or: "||",
+        negated: &[("<", ">="), (">", "<="), ("==", "!=")],
+        flipped: &[("<", ">"), ("<=", ">="), ("==", "=="), ("!=", "!=")],
+        true_: "true",
+        false_: "false",
+        if_else: |c, t, e, ind, unit| {
+            format!("if ({c}) {{\n{ind}{unit}{t}\n{ind}}} else {{\n{ind}{unit}{e}\n{ind}}}")
+        },
+        return_stmt: |e| format!("return {e};"),
+        assign_stmt: |t, e| format!("{t} = {e};"),
+        ternary: Some(|c, a, b| format!("{c} ? {a} : {b}")),
+    };
+
+/// Surround With's templates (⌥⌘T, D-511).
+const SURROUND: &[oxide_workbench::language::SurroundTemplate] = {
+    use oxide_workbench::language::SurroundTemplate as T;
+    &[
+        T {
+            title: "if",
+            head: "if ($0) {",
+            tail: "}",
+        },
+        T {
+            title: "if / else",
+            head: "if ($0) {",
+            tail: "} else {\n}",
+        },
+        T {
+            title: "while",
+            head: "while ($0) {",
+            tail: "}",
+        },
+        T {
+            title: "do / while",
+            head: "do {",
+            tail: "} while ($0);",
+        },
+        T {
+            title: "for",
+            head: "for ($0) {",
+            tail: "}",
+        },
+        T {
+            title: "foreach",
+            head: "foreach (var $0 in ) {",
+            tail: "}",
+        },
+        T {
+            title: "try / catch",
+            head: "try {",
+            tail: "} catch ($0Exception e) {\n}",
+        },
+        T {
+            title: "try / finally",
+            head: "try {",
+            tail: "} finally {\n$0}",
+        },
+        T {
+            title: "using",
+            head: "using ($0) {",
+            tail: "}",
+        },
+        T {
+            title: "lock",
+            head: "lock ($0) {",
+            tail: "}",
+        },
+        T {
+            title: "{ }",
+            head: "{$0",
+            tail: "}",
+        },
+    ]
+};
+
+/// The language's own intentions (D-511).
+fn intentions() -> Vec<oxide_workbench::language::IntentionContribution> {
+    use oxide_workbench::language::IntentionContribution as I;
+    let lang: oxide_syntax::tree_sitter::Language = tree_sitter_c_sharp::LANGUAGE.into();
+    vec![I {
+        extensions: EXTENSIONS.to_vec(),
+        find: oxide_workbench::intentions_query::finder(lang.clone(), INTENTIONS, INTENTION_SYNTAX)
+            .expect("bundled intentions query compiles"),
+        hide_kinds: Vec::new(),
+        surround: SURROUND.to_vec(),
+        unwrap: Some(
+            oxide_workbench::intentions_query::unwrapper(lang, INTENTIONS)
+                .expect("bundled intentions query compiles"),
+        ),
+        find_at: None,
+        hide_titles: Vec::new(),
+    }]
+}
+
+#[cfg(test)]
+mod intention_tests {
+    use oxide_workbench::intentions_query::apply;
+
+    fn at(ext: &str, src: &str) -> Vec<(&'static str, String)> {
+        let i = src.find('|').unwrap();
+        let text = src.replacen('|', "", 1);
+        let all = super::intentions();
+        let f = all.iter().find(|f| f.extensions.contains(&ext)).unwrap();
+        (f.find)(&text, i..i)
+            .into_iter()
+            .map(|x| (x.id, apply(&text, &x.edits)))
+            .collect()
+    }
+
+    fn one(ext: &str, id: &str, src: &str) -> String {
+        let found = at(ext, src);
+        found
+            .iter()
+            .find(|(i, _)| *i == id)
+            .unwrap_or_else(|| panic!("no {id} in {found:?}"))
+            .1
+            .clone()
+    }
+
+    fn unwrap(ext: &str, src: &str) -> Vec<(String, String)> {
+        let i = src.find('|').unwrap();
+        let text = src.replacen('|', "", 1);
+        let all = super::intentions();
+        let f = all.iter().find(|f| f.extensions.contains(&ext)).unwrap();
+        (f.unwrap.as_ref().unwrap())(&text, i..i)
+            .into_iter()
+            .map(|x| (x.title, apply(&text, &x.edits)))
+            .collect()
+    }
+
+    #[test]
+    fn csharp_intentions() {
+        let src = "class C {\n    int F() {\n        i|f (a < b && !c) {\n            return 1;\n        } else {\n            return 2;\n        }\n    }\n}\n";
+        assert_eq!(
+            one("cs", "invert-if", src),
+            "class C {\n    int F() {\n        if (a >= b || c) {\n            return 2;\n        } else {\n            return 1;\n        }\n    }\n}\n"
+        );
+        assert_eq!(
+            one("cs", "if-to-ternary", src),
+            "class C {\n    int F() {\n        return a < b && !c ? 1 : 2;\n    }\n}\n"
+        );
+        assert_eq!(
+            one(
+                "cs",
+                "invert-ternary",
+                "class C { int y = a > b |? a : b; }"
+            ),
+            "class C { int y = a <= b ? b : a; }"
+        );
+        assert_eq!(
+            one("cs", "flip-binary", "class C { bool y = a <| b; }"),
+            "class C { bool y = b > a; }"
+        );
+        let ids: Vec<_> = at("cs", "class C { void F() { x += a <| b ? 1 : 2; } }")
+            .into_iter()
+            .map(|x| x.0)
+            .collect();
+        assert!(
+            !ids.contains(&"ternary-to-if"),
+            "+= isn't an assignment of the value"
+        );
+        assert_eq!(
+            one(
+                "cs",
+                "ternary-to-if",
+                "class C {\n    void F() {\n        x = c |? 1 : 2;\n    }\n}\n"
+            ),
+            "class C {\n    void F() {\n        if (c) {\n            x = 1;\n        } else {\n            x = 2;\n        }\n    }\n}\n"
+        );
+        assert_eq!(
+            unwrap(
+                "cs",
+                "class C { void F() {\n    using (r) {\n        g|();\n    }\n} }"
+            )[0]
+            .0,
+            "Unwrap 'using...'"
         );
     }
 }

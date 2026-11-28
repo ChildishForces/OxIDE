@@ -122,6 +122,10 @@ gopls runs for `.go` files, `go.mod` and `go.work`. Each file goes to the server
 
 OxIDE starts gopls with these settings: semantic tokens, placeholders in completions, and inlay hints for parameter names, the types of assigned variables and composite literal fields.
 
+### Context actions
+
+{{action:editor.showIntentionActions}} lists gopls's actions (add import, invert if, fill struct and switch, extract) with OxIDE's own: **Merge nested 'if's**, **Flip** a comparison's operands and **Apply De Morgan's law**. gopls's documentation, assembly and test-generation commands aren't listed there. {{action:editor.surroundWith}} offers if, if/else, for and a block; {{action:editor.unwrap}} removes an if, else or for around the caret.
+
 ## Running Go programs from the gutter
 
 A ▶ appears in the gutter beside:

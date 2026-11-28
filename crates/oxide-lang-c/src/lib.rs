@@ -17,6 +17,11 @@ use oxide_workbench::language::{
 
 const C: &str = include_str!("../queries/c.scm");
 const CPP: &str = include_str!("../queries/cpp.scm");
+/// The shapes OxIDE's own intentions work on (D-511).
+const INTENTIONS: &str = include_str!("../queries/intentions.scm");
+const INTENTIONS_C: &str = include_str!("../queries/intentions-c.scm");
+
+pub mod includes;
 /// C++'s class hierarchy (D-498).
 const HIERARCHY: &str = include_str!("../queries/hierarchy.scm");
 
@@ -68,6 +73,8 @@ impl Language for CFamily {
             .filter(|e| !HEADERS.contains(e))
             .collect();
         LanguageContributions {
+            // OxIDE's own ⌥Enter intentions, Surround With, Unwrap (D-511).
+            intentions: intentions(),
             // The gutter's implements / implemented markers, for C++ (C
             // has no classes; D-498).
             hierarchy: vec![hierarchy()],
@@ -305,5 +312,176 @@ double Square::area() const { return 1; }
                 (13, s("Plain"), Type, vec![]),
             ]
         );
+    }
+}
+
+/// How the language writes what the intentions engine writes (D-511).
+pub const INTENTION_SYNTAX: oxide_workbench::language::IntentionSyntax =
+    oxide_workbench::language::IntentionSyntax {
+        not: "!",
+        and: &["&&"],
+        or: &["||"],
+        write_and: "&&",
+        write_or: "||",
+        negated: &[("<", ">="), (">", "<="), ("==", "!=")],
+        flipped: &[("<", ">"), ("<=", ">="), ("==", "=="), ("!=", "!=")],
+        true_: "true",
+        false_: "false",
+        if_else: |c, t, e, ind, unit| {
+            format!("if ({c}) {{\n{ind}{unit}{t}\n{ind}}} else {{\n{ind}{unit}{e}\n{ind}}}")
+        },
+        return_stmt: |e| format!("return {e};"),
+        assign_stmt: |t, e| format!("{t} = {e};"),
+        ternary: Some(|c, a, b| format!("{c} ? {a} : {b}")),
+    };
+
+/// Surround With's templates (⌥⌘T, D-511).
+const SURROUND: &[oxide_workbench::language::SurroundTemplate] = {
+    use oxide_workbench::language::SurroundTemplate as T;
+    &[
+        T {
+            title: "if",
+            head: "if ($0) {",
+            tail: "}",
+        },
+        T {
+            title: "if / else",
+            head: "if ($0) {",
+            tail: "} else {\n}",
+        },
+        T {
+            title: "while",
+            head: "while ($0) {",
+            tail: "}",
+        },
+        T {
+            title: "do / while",
+            head: "do {",
+            tail: "} while ($0);",
+        },
+        T {
+            title: "for",
+            head: "for ($0) {",
+            tail: "}",
+        },
+        T {
+            title: "{ }",
+            head: "{$0",
+            tail: "}",
+        },
+    ]
+};
+
+/// The language's own intentions (D-511).
+fn intentions() -> Vec<oxide_workbench::language::IntentionContribution> {
+    use oxide_workbench::language::IntentionContribution as I;
+    [
+        (C_EXTENSIONS, tree_sitter_c::LANGUAGE, INTENTIONS_C),
+        (CPP_EXTENSIONS, tree_sitter_cpp::LANGUAGE, INTENTIONS),
+    ]
+    .into_iter()
+    .map(|(exts, lang, query)| {
+        let lang: oxide_syntax::tree_sitter::Language = lang.into();
+        I {
+            extensions: exts.to_vec(),
+            find: {
+                let shared = oxide_workbench::intentions_query::finder(
+                    lang.clone(),
+                    query,
+                    INTENTION_SYNTAX,
+                )
+                .expect("bundled intentions query compiles");
+                let cpp = exts.contains(&"cpp");
+                std::sync::Arc::new(move |text: &str, at: std::ops::Range<usize>| {
+                    let mut out = shared(text, at.clone());
+                    // C++'s standard library (clangd offers no include
+                    // here, D-504).
+                    if cpp {
+                        out.extend(includes::find(text, at));
+                    }
+                    out
+                })
+            },
+            hide_kinds: Vec::new(),
+            surround: SURROUND.to_vec(),
+            unwrap: Some(
+                oxide_workbench::intentions_query::unwrapper(lang, query)
+                    .expect("bundled intentions query compiles"),
+            ),
+            find_at: None,
+            hide_titles: Vec::new(),
+        }
+    })
+    .collect()
+}
+
+#[cfg(test)]
+mod intention_tests {
+    use oxide_workbench::intentions_query::apply;
+
+    fn at(ext: &str, src: &str) -> Vec<(&'static str, String)> {
+        let i = src.find('|').unwrap();
+        let text = src.replacen('|', "", 1);
+        let all = super::intentions();
+        let f = all.iter().find(|f| f.extensions.contains(&ext)).unwrap();
+        (f.find)(&text, i..i)
+            .into_iter()
+            .map(|x| (x.id, apply(&text, &x.edits)))
+            .collect()
+    }
+
+    fn one(ext: &str, id: &str, src: &str) -> String {
+        let found = at(ext, src);
+        found
+            .iter()
+            .find(|(i, _)| *i == id)
+            .unwrap_or_else(|| panic!("no {id} in {found:?}"))
+            .1
+            .clone()
+    }
+
+    fn unwrap(ext: &str, src: &str) -> Vec<(String, String)> {
+        let i = src.find('|').unwrap();
+        let text = src.replacen('|', "", 1);
+        let all = super::intentions();
+        let f = all.iter().find(|f| f.extensions.contains(&ext)).unwrap();
+        (f.unwrap.as_ref().unwrap())(&text, i..i)
+            .into_iter()
+            .map(|x| (x.title, apply(&text, &x.edits)))
+            .collect()
+    }
+
+    #[test]
+    fn c_and_cpp_intentions() {
+        for ext in ["c", "cpp", "h"] {
+            let src = "int f() {\n  i|f (a < b && !c) {\n    return 1;\n  } else {\n    return 2;\n  }\n}\n";
+            assert_eq!(
+                one(ext, "invert-if", src),
+                "int f() {\n  if (a >= b || c) {\n    return 2;\n  } else {\n    return 1;\n  }\n}\n",
+                "{ext}"
+            );
+            assert_eq!(
+                one(ext, "if-to-ternary", src),
+                "int f() {\n  return a < b && !c ? 1 : 2;\n}\n",
+                "{ext}"
+            );
+            assert_eq!(
+                one(ext, "invert-ternary", "int y = a > b |? a : b;"),
+                "int y = a <= b ? b : a;"
+            );
+            assert_eq!(
+                one(ext, "de-morgan", "int y = !(a |&& b);"),
+                "int y = !a || !b;"
+            );
+            let ids: Vec<_> = at(ext, "int y = f() <| g();")
+                .into_iter()
+                .map(|x| x.0)
+                .collect();
+            assert!(!ids.contains(&"flip-binary"), "calls keep their order");
+            assert_eq!(
+                unwrap(ext, "void f() {\n  while (x) {\n    g|();\n  }\n}\n")[0].1,
+                "void f() {\n  g();\n}\n"
+            );
+        }
     }
 }

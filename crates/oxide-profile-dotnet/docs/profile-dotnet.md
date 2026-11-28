@@ -104,6 +104,10 @@ C# files get the gutter's [implementation markers](doc:navigation#implementation
 - **`override` members** get an up arrow straight away. Other members get one once OxIDE finds the interface member they implement, by following the type's base list to its definitions (up to three levels).
 - An override of a method declared only on `object` (`ToString`, `Equals`) shows its up arrow, but there's nothing to go to: `object` isn't in the base list.
 
+### Context actions
+
+{{action:editor.showIntentionActions}} lists Roslyn's fixes and refactorings, and OxIDE's own where Roslyn has none: flipping a comparison's operands and De Morgan's law, merging nested ifs and turning a conditional expression into an if/else. {{action:editor.surroundWith}} offers if, if/else, while, do/while, for, foreach, try/catch, try/finally, using, lock and a block; {{action:editor.unwrap}} removes the statement around the caret, keeping its block.
+
 ## Running C# from the gutter
 
 A ▶ appears in the gutter beside:

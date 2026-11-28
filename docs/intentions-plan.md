@@ -197,9 +197,9 @@ Sizes: **S** ≈ under half a day, **M** ≈ a day, **L** ≈ several days.
 | C2 ✅ partly (D-510) | Python: catalogue | L (pyright offers nothing: A0) | PyCharm Community's intentions ported where they're syntax (convert dict literal ↔ `dict()`, flip comparison, quotes, `%` ↔ `format` ↔ f-string, type-annotation intentions…) | L2 |
 | C3 | Kotlin: catalogue | S–M | kotlin-lsp exposes IntelliJ's Kotlin intentions (A0): hide dialog halves, check its edits apply (no resolve), fill gaps against IntelliJ Community's list | P1, P2, A0 |
 | C4 | Rust: catalogue | M | intellij-rust's list against rust-analyzer's assists; native only where rust-analyzer lacks one | P2, A0 |
-| C5 | Go: catalogue | M–L | GoLand's list against gopls; native for the rest (invert if, `if err` helpers, struct tags, receiver conversions…) | P1, P2, A0 |
-| C6 | C#: catalogue | M | Rider's list against Roslyn's (most present); native for gaps | P1, P2, A0 |
-| C7 | C++: catalogue | L | CLion's list against clangd's tweaks; native for the syntax ones (flip, De Morgan, braces, split declarations, `#include` guards…) | P1, P2, A0 |
+| C5 ✅ (D-511) | Go: catalogue | M–L | GoLand's list against gopls; native for the rest (invert if, `if err` helpers, struct tags, receiver conversions…) | P1, P2, A0 |
+| C6 ✅ (D-511) | C#: catalogue | M | Rider's list against Roslyn's (most present); native for gaps | P1, P2, A0 |
+| C7 ✅ (D-511) | C++: catalogue | L | CLion's list against clangd's tweaks; native for the syntax ones (flip, De Morgan, braces, split declarations, `#include` guards…) | P1, P2, A0 |
 | C8 | Swift: catalogue | M | AppCode's list against sourcekit-lsp; native for the rest | P1, P2, A0 |
 | X1 | Plugins | S | `[language.intentions]` in `plugin.toml` (query, syntax table, Surround With templates), `docs/plugins.md` | P1, P3 |
 | — | Postfix completion | — | Separate plan if wanted | — |
