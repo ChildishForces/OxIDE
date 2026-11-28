@@ -7331,6 +7331,29 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Tests** for each, including where it isn't offered: a `return` in the callback, an index parameter, `break`, `for…in`, a numeric sum first, a quote inside, too few format arguments, a non-identifier key, a positional `dict(items)`.
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-517 · Intentions' gaps (3): live checks in every language; "Import class" for Java (user)
+
+- **Continues D-515 and D-516.**
+- **Live checks.** C#, Go, Swift, C++ and Kotlin had only unit tests in D-511 and D-512. Each now has a snapshot against its real server: ⌥Enter on a sample `if` / `&&`, the caret placed by keystrokes so hint rows can't throw it off.
+  - **C# (Roslyn):**
+    - *Roslyn's:* "Invert if", "Replace '&&' with '||'", "Split into nested 'if' statements", "Introduce local"…
+    - *OxIDE's:* "Flip '&&'" and "Replace 'if else' with '?:'". OxIDE's De Morgan is dropped as Roslyn's duplicate.
+  - **Go (gopls):** its "Invert 'if' condition" with OxIDE's flip and De Morgan, and no gopls commands.
+  - **C++ (clangd):** OxIDE's flip, De Morgan, invert if and if → ternary, since clangd offers none there.
+  - **Swift (sourcekit-lsp):** OxIDE's invert if and if → ternary, with the preview.
+  - **Kotlin (kotlin-lsp, downloaded again into `/tmp` and removed after):**
+    - *kotlin-lsp's:* "Replace '&&' with '||'", "Flip '&&'", "Split 'if' into two", "Expand boolean expression to 'if else'"…
+    - *OxIDE's:* "Invert 'if' condition", which kotlin-lsp offers only on the `if` keyword. OxIDE's flip and De Morgan are dropped as duplicates.
+- **Java's "Import class"** (`servers/intellij-lsp`):
+  - **Why it was missing:** logging every fix at the caret showed that IntelliJ, running headless, registers create-class, move-class and add-module-dependency fixes for an unresolved class, but no `ImportClassFix`.
+  - **What the server does now** (IntelliJ's title):
+    - For an unqualified reference that doesn't resolve, it lists "Import class 'q.Name'" for each class of that name accessible there, from IntelliJ's short-names index. It's preferred when there's just one.
+    - Each carries its edit: the import after the last import, else after the package statement.
+  - **Jar:** rebuilt, with its sources hash.
+- **Verified:**
+  - **Live:** on an unresolved `Helper` in a Gradle project, ⌥Enter leads with "Import class 'demo.util.Helper'", its preview `import demo.util.Helper;`, under the red bulb. Choosing it wrote the import after `package demo;`.
+  - **Checks:** fmt, clippy (zero warnings), all tests, the jar's sources hash included.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

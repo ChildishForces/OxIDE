@@ -634,10 +634,53 @@ class Server : LanguageServer, TextDocumentService, WorkspaceService, LanguageCl
         }
     }
 
+    /**
+     * "Import class" for the unresolved name at `offset` (D-517): IntelliJ
+     * doesn't register its import fix headless, so it's made here, one
+     * action a class of that name accessible from there, the import line
+     * after the file's imports (or its package).
+     */
+    private fun importsAt(p: Project, file: PsiFile, doc: Document, uri: String, offset: Int): List<CodeAction> =
+        readGivingWay { _ ->
+            val java = file as? com.intellij.psi.PsiJavaFile ?: return@readGivingWay emptyList()
+            val ref = com.intellij.psi.util.PsiTreeUtil.getParentOfType(
+                file.findElementAt(offset) ?: file.findElementAt(maxOf(0, offset - 1)),
+                com.intellij.psi.PsiJavaCodeReferenceElement::class.java,
+            ) ?: return@readGivingWay emptyList()
+            val name = ref.referenceName
+            if (name == null || ref.isQualified || ref.resolve() != null) return@readGivingWay emptyList()
+            val classes = com.intellij.psi.search.PsiShortNamesCache.getInstance(p)
+                .getClassesByName(name, com.intellij.psi.search.GlobalSearchScope.allScope(p))
+                .filter { c ->
+                    c.qualifiedName != null &&
+                        c.containingClass == null &&
+                        com.intellij.psi.util.PsiUtil.isAccessible(p, c, ref, null)
+                }
+                .sortedBy { it.qualifiedName }
+            val imports = java.importList?.allImportStatements.orEmpty()
+            val (at, before, after) = when {
+                imports.isNotEmpty() -> Triple(imports.last().textRange.endOffset, "\n", "")
+                java.packageStatement != null -> Triple(java.packageStatement!!.textRange.endOffset, "\n\n", "")
+                else -> Triple(0, "", "\n\n")
+            }
+            classes.map { c ->
+                val q = c.qualifiedName!!
+                CodeAction("Import class '$q'").apply {
+                    kind = CodeActionKind.QuickFix
+                    isPreferred = classes.size == 1
+                    edit = WorkspaceEdit(
+                        mapOf(uri to listOf(TextEdit(Range(pos(doc, at), pos(doc, at)), "${before}import $q;$after"))),
+                    )
+                }
+            }
+        }
+
     override fun codeAction(params: CodeActionParams): CompletableFuture<MutableList<Either<Command, CodeAction>>> = onProject { p ->
         val (file, doc) = psi(p, params.textDocument.uri) ?: return@onProject mutableListOf()
         val offset = ReadAction.compute<Int, Throwable> { offset(doc, params.range.start) }
         val found = withEditor(p, doc, offset) { editor -> actionsAt(p, file, doc, offset, editor) }
+        val imports = importsAt(p, file, doc, params.textDocument.uri, offset)
+            .map { Either.forRight<Command, CodeAction>(it) }
         found.map { f ->
             val data = com.google.gson.JsonObject().apply {
                 addProperty("uri", params.textDocument.uri)
@@ -648,7 +691,7 @@ class Server : LanguageServer, TextDocumentService, WorkspaceService, LanguageCl
                 kind = f.kind
                 this.data = data
             })
-        }.toMutableList()
+        }.toMutableList().let { (imports + it).toMutableList() }
     }
 
     /**
