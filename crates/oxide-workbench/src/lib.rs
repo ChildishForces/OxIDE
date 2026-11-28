@@ -5665,9 +5665,11 @@ impl Workbench {
             && let Some(c) = self.ctx_actions.take()
         {
             let hide = c.hide.clone();
+            let mut native = c.hints;
+            native.extend(c.native.unwrap_or_default());
             let entries = intentions::merge_hiding(
                 c.server.unwrap_or_default(),
-                c.native.unwrap_or_default(),
+                native,
                 &hide,
                 &c.hide_titles,
             );
@@ -5951,6 +5953,32 @@ impl Workbench {
         let bytes = rope.char_to_byte(sel.start)..rope.char_to_byte(sel.end);
         let version = e.buffer.version();
         let text = rope.to_string();
+        // The caret line's type hints the server can write in (D-533).
+        let caret_line = rope.char_to_line(sel.start) as u32;
+        let hints: Vec<language::Intention> = if matches!(what, Ask::Context { .. }) {
+            let byte = |p: oxide_lsp::Position| {
+                let at = e.buffer.char_at_utf16(p.line, p.character);
+                rope.char_to_byte(at.min(rope.len_chars()))
+            };
+            self.analysis
+                .hint_edits(editor, caret_line)
+                .into_iter()
+                .map(|(label, edits)| language::Intention {
+                    id: "insert-hint",
+                    title: format!(
+                        "Specify type explicitly: {}",
+                        label.trim_start_matches(':').trim()
+                    ),
+                    edits: edits
+                        .into_iter()
+                        .map(|(r, t)| (byte(r.start)..byte(r.end), t))
+                        .collect(),
+                    caret: None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.ctx_actions = Some(CtxActions {
             editor,
             version,
@@ -5958,6 +5986,7 @@ impl Workbench {
             path,
             server: (!asked).then(Vec::new),
             native: find.is_none().then(Vec::new),
+            hints,
             hide: finder
                 .as_ref()
                 .map(|f| f.hide_kinds.clone())
@@ -13599,6 +13628,9 @@ struct CtxActions {
     path: PathBuf,
     server: Option<Vec<oxide_lsp::CodeAction>>,
     native: Option<Vec<language::Intention>>,
+    /// Type hints on the caret's line the server can write in (D-533),
+    /// listed first.
+    hints: Vec<language::Intention>,
     hide: Vec<&'static str>,
     hide_titles: Vec<&'static str>,
     /// What to say when nothing's found.

@@ -108,6 +108,9 @@ pub struct InlayHint {
     pub kind: Option<u32>,
     pub padding_left: bool,
     pub padding_right: bool,
+    /// What writes the hint into the code, when the server says (a type
+    /// hint's annotation; D-533).
+    pub text_edits: Vec<(Range, String)>,
 }
 
 /// Decode a `textDocument/foldingRange` result: (start line, end line),
@@ -143,6 +146,16 @@ pub fn inlay_hints(v: &Value) -> Vec<InlayHint> {
                 kind: h["kind"].as_u64().map(|k| k as u32),
                 padding_left: h["paddingLeft"].as_bool().unwrap_or(false),
                 padding_right: h["paddingRight"].as_bool().unwrap_or(false),
+                text_edits: h["textEdits"].as_array().map_or_else(Vec::new, |a| {
+                    a.iter()
+                        .map(|e| {
+                            (
+                                range(&e["range"]),
+                                e["newText"].as_str().unwrap_or("").to_string(),
+                            )
+                        })
+                        .collect()
+                }),
             })
             .filter(|h| !h.label.is_empty())
             .collect()

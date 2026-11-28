@@ -37,6 +37,7 @@ pub fn find(root: Node, here: Node, text: &str, at: usize, out: &mut Vec<Intenti
                 def_to_lambda(n, text, at, out);
                 docstring(n, text, at, out);
                 static_to_function(root, n, text, at, out);
+                function_to_static(root, n, text, at, out);
             }
             "expression_statement" => lambda_to_def(n, text, at, out),
             "binary_operator" if op(n, text) == "%" => percent_to_fstring(n, text, out),
@@ -970,4 +971,113 @@ fn create_from_usage(root: Node, call: Node, text: &str, at: usize, out: &mut Ve
         edits: vec![(at..at, stub)],
         caret: Some(at + caret),
     });
+}
+
+/// A module-level function → a `@staticmethod` of a top-level class in the
+/// file (D-533, the reverse of [`static_to_function`]): one choice a class.
+/// Calls of it in the file become `Class.f(…)`.
+fn function_to_static(root: Node, f: Node, text: &str, at: usize, out: &mut Vec<Intention>) {
+    let (Some(name), Some(body)) = (f.child_by_field_name("name"), f.child_by_field_name("body"))
+    else {
+        return;
+    };
+    let outer = f
+        .parent()
+        .filter(|p| p.kind() == "decorated_definition")
+        .unwrap_or(f);
+    if at >= body.start_byte()
+        || outer.id() != f.id()
+        || f.parent().is_none_or(|p| p.kind() != "module")
+    {
+        return;
+    }
+    let fname = src(name, text);
+    // The function's whole lines, and the blank lines after it.
+    let start = text[..f.start_byte()].rfind('\n').map_or(0, |i| i + 1);
+    let mut end = text[f.end_byte()..]
+        .find('\n')
+        .map_or(text.len(), |i| f.end_byte() + i + 1);
+    while let Some(l) = text[end..]
+        .split_inclusive('\n')
+        .next()
+        .filter(|l| l.trim().is_empty())
+    {
+        end += l.len();
+    }
+    // Calls of it elsewhere in the file (its own recursion too).
+    let calls: Vec<std::ops::Range<usize>> = all(root)
+        .into_iter()
+        .filter(|c| {
+            c.kind() == "call"
+                && c.child_by_field_name("function")
+                    .is_some_and(|g| g.kind() == "identifier" && src(g, text) == fname)
+        })
+        .filter_map(|c| c.child_by_field_name("function").map(|g| g.byte_range()))
+        .collect();
+    let u = unit(text);
+    for class in named(root) {
+        let c = if class.kind() == "decorated_definition" {
+            class.child_by_field_name("definition").unwrap_or(class)
+        } else {
+            class
+        };
+        if c.kind() != "class_definition" {
+            continue;
+        }
+        let (Some(cname), Some(cbody)) =
+            (c.child_by_field_name("name"), c.child_by_field_name("body"))
+        else {
+            continue;
+        };
+        let cname = src(cname, text);
+        // The method: the function a level in, its calls qualified.
+        let fr = f.byte_range();
+        let mut ftext = text[fr.clone()].to_string();
+        for r in calls
+            .iter()
+            .rev()
+            .filter(|r| r.start >= fr.start && r.end <= fr.end)
+        {
+            ftext.replace_range(
+                r.start - fr.start..r.end - fr.start,
+                &format!("{cname}.{fname}"),
+            );
+        }
+        let method: Vec<String> = ftext
+            .lines()
+            .map(|l| {
+                if l.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!("{u}{l}")
+                }
+            })
+            .collect();
+        let insert = cbody.end_byte();
+        let mut edits = vec![
+            (start..end, String::new()),
+            (
+                insert..insert,
+                format!("\n\n{u}@staticmethod\n{}", method.join("\n")),
+            ),
+        ];
+        edits.extend(
+            calls
+                .iter()
+                .filter(|r| r.start < fr.start || r.end > fr.end)
+                .map(|r| (r.clone(), format!("{cname}.{fname}"))),
+        );
+        edits.sort_by_key(|e| e.0.start);
+        // The class before or after the function: the edits mustn't overlap.
+        let overlaps = edits.windows(2).any(|w| w[0].0.end > w[1].0.start);
+        if overlaps {
+            continue;
+        }
+        out.push(Intention {
+            id: "function-to-static",
+            title: format!("Move to class '{cname}' as static method"),
+            edits,
+            caret: None,
+        });
+    }
 }

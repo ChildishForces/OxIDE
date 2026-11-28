@@ -1404,6 +1404,22 @@ mod intention_tests {
     }
 
     #[test]
+    fn jsx_wraps_in_a_fragment() {
+        assert_eq!(
+            one("tsx", "wrap-fragment", "const e = <|A b={1} />;"),
+            "const e = <><A b={1} /></>;"
+        );
+        assert_eq!(
+            one(
+                "tsx",
+                "wrap-fragment",
+                "  return (\n    <|div>\n      hi\n    </div>\n  );"
+            ),
+            "  return (\n    <>\n      <div>\n        hi\n      </div>\n    </>\n  );"
+        );
+    }
+
+    #[test]
     fn require_and_jsx() {
         assert_eq!(
             one("js", "require-to-import", "const x = req|uire('m');"),

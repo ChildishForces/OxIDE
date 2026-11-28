@@ -177,6 +177,9 @@ pub struct SemanticUpdate {
     pub ms: f32,
 }
 
+/// What writes an inlay hint into the code (D-533).
+pub type HintEdits = Vec<(oxide_lsp::Range, String)>;
+
 struct Doc {
     server: usize,
     uri: String,
@@ -202,6 +205,9 @@ struct Doc {
     hints: Option<RequestId>,
     /// The hints shown: for which document version and lines.
     hints_for: Option<(i64, (u32, u32))>,
+    /// The hints shown that can be written into the code (D-533): their
+    /// line, label and edits.
+    hint_edits: Vec<(u32, String, HintEdits)>,
     /// A folding ranges request in flight, and the version the editor has
     /// them for (D-214).
     folds: Option<RequestId>,
@@ -983,6 +989,7 @@ impl Analysis {
                 saved: editor.buffer.saved_hash(),
                 hints: None,
                 hints_for: None,
+                hint_edits: Vec::new(),
                 folds: None,
                 folds_for: None,
                 companions: Vec::new(),
@@ -1139,6 +1146,7 @@ impl Analysis {
                 saved: doc.saved,
                 hints: None,
                 hints_for: None,
+                hint_edits: Vec::new(),
                 folds: None,
                 folds_for: None,
                 companions: Vec::new(),
@@ -1747,6 +1755,22 @@ impl Analysis {
         self.aliases.get(&editor).copied().unwrap_or(editor)
     }
 
+    /// The type hints on `line` that the server can write into the code
+    /// (D-533): their labels and edits, for the text the editor shows.
+    pub fn hint_edits(&self, editor: WidgetId, line: u32) -> Vec<(String, HintEdits)> {
+        self.docs
+            .get(&self.primary(editor))
+            .filter(|d| d.hints_for.is_some_and(|(v, _)| v == d.doc_version))
+            .map(|d| {
+                d.hint_edits
+                    .iter()
+                    .filter(|(l, ..)| *l == line)
+                    .map(|(_, label, edits)| (label.clone(), edits.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// The language (LSP language id) of the editor's document.
     pub fn language_of(&self, editor: WidgetId) -> Option<&str> {
         let doc = self.docs.get(&self.primary(editor))?;
@@ -2150,6 +2174,11 @@ impl Analysis {
                     return;
                 }
                 doc.hints_for = Some((version, lines));
+                doc.hint_edits = hints
+                    .iter()
+                    .filter(|h| !h.text_edits.is_empty() && h.kind != Some(2))
+                    .map(|h| (h.position.line, h.label.clone(), h.text_edits.clone()))
+                    .collect();
                 let b = &e.buffer;
                 let inlays = hints
                     .into_iter()

@@ -843,3 +843,24 @@ fn a_servers_rename_request_is_an_event() {
     );
     assert_eq!(replies.try_recv().unwrap()["id"], 3, "answered");
 }
+
+/// A type hint's edit is kept (D-533): what writes it into the code.
+#[test]
+fn inlay_hints_keep_their_edits() {
+    let hints = inlay_hints(&json!([
+        {
+            "position": { "line": 1, "character": 13 },
+            "label": [{ "value": ": " }, { "value": "Vec<String>" }],
+            "kind": 1,
+            "textEdits": [{
+                "range": { "start": { "line": 1, "character": 13 }, "end": { "line": 1, "character": 13 } },
+                "newText": ": Vec<String>"
+            }]
+        },
+        { "position": { "line": 2, "character": 4 }, "label": "n:", "kind": 2 }
+    ]));
+    assert_eq!(hints[0].label, ": Vec<String>");
+    assert_eq!(hints[0].text_edits.len(), 1);
+    assert_eq!(hints[0].text_edits[0].1, ": Vec<String>");
+    assert!(hints[1].text_edits.is_empty());
+}

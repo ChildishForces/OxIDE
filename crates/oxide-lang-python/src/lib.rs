@@ -780,6 +780,19 @@ mod intention_tests {
     }
 
     #[test]
+    fn function_to_static_method() {
+        let src = "class C:\n    x = 1\n\n\ndef h|elper(a):\n    return helper(a - 1) if a else 0\n\n\nprint(helper(2))\n";
+        assert_eq!(
+            one("function-to-static", src),
+            "class C:\n    x = 1\n\n    @staticmethod\n    def helper(a):\n        return C.helper(a - 1) if a else 0\n\n\nprint(C.helper(2))\n"
+        );
+        assert!(
+            none("function-to-static", "def h|elper():\n    pass\n"),
+            "no class"
+        );
+    }
+
+    #[test]
     fn create_from_usage() {
         let text = "import os\n\ndef main():\n    x = 1\n    hel|per(x, os.sep, k=2, *a)\n";
         assert_eq!(

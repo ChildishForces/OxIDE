@@ -122,6 +122,14 @@ pub fn duplicate(id: &str, title: &str) -> bool {
         "to-function" => any(&["to named function", "to function declaration"]),
         "optional-chain" => any(&["optional chain"]),
         "require-to-import" => any(&["require to import"]),
+        // A type hint written in (D-533), when the server has its own.
+        "insert-hint" => any(&[
+            "explicit type",
+            "specify type",
+            "type annotation",
+            "annotate",
+            "add type",
+        ]),
         _ => false,
     }
 }
@@ -567,6 +575,12 @@ mod tests {
             "optional-chain",
             "Convert to optional chain expression"
         ));
+        assert!(duplicate(
+            "insert-hint",
+            "Insert explicit type `Vec<String>`"
+        ));
+        assert!(duplicate("insert-hint", "Add type annotation"));
+        assert!(!duplicate("insert-hint", "Inline variable"));
     }
 
     #[test]

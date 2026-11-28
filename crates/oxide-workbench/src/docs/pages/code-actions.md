@@ -14,7 +14,7 @@ Press {{action:editor.showIntentionActions}} (**Code** menu, or **Show Context A
 A list opens under the caret, with what the language server offers and what OxIDE itself can do there:
 
 - **Quick fixes** come first: fixes for a problem on those lines, the server's preferred fix leading.
-- **Then OxIDE's own intentions**, where the file's language has them: small rewrites such as **Invert 'if' condition**, **Merge nested 'if's**, **Invert conditional expression**, **Replace '?:' with 'if else'**, **Flip** a comparison's operands and **Apply De Morgan's law**. Where the server already offers the same thing, only the server's is listed.
+- **Then OxIDE's own intentions**, where the file's language has them: small rewrites such as **Invert 'if' condition**, **Merge nested 'if's**, **Invert conditional expression**, **Replace '?:' with 'if else'**, **Flip** a comparison's operands and **Apply De Morgan's law**. Where the server already offers the same thing, only the server's is listed. Where the language server shows a type as an inlay hint and says how to write it into the code, **Specify type explicitly** writes it in.
 - **Then everything else**, in the server's order: refactorings (extract, inline, rewrite), source actions (such as organising imports) and generators (code the server can write for you).
 
 Some languages run a second server beside the main one, where it's installed: a linter's, say, or an older version's for what the newer one can't do yet. Its problems show with the main server's, its actions join the list (each title once, the main server's first), and {{action:editor.reformatCode}} uses it when the main server can't format. The language's page says which.

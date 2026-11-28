@@ -7763,6 +7763,27 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - **SVG:** a 16 px icon drawn larger beside its XML.
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-533 · Type annotations from inlay hints; Wrap in fragment; move a Python function into a class
+
+- **What:** three of the code-sense leftovers D-518 and D-527 listed.
+- **Specify type explicitly** (platform):
+  - **Where the edit comes from:** a type hint whose server says how to write it into the code (LSP's `InlayHint.textEdits`). `oxide-lsp` now keeps those edits, and the analysis keeps them per document for the hints on screen.
+  - **At ⌥Enter:** with the caret on such a hint's line, "Specify type explicitly: T" comes first among OxIDE's rows, with the preview, for whichever server sends the edits. It steps aside when the server offers its own (`duplicate`: "explicit type", "specify type", "type annotation"…). rust-analyzer does, as "Insert explicit type `T`", so in Rust only its row shows.
+  - **Who sends the edits:** rust-analyzer does. Others weren't checked; basedpyright is said to. The row appears wherever the edits come.
+- **Wrap in fragment** (JavaScript/TypeScript, JSX): from an element's opening tag, `<>…</>` around it, a multi-line element's lines a level in.
+- **Move to class 'C' as static method** (Python, the reverse of D-518's Convert static method to function): one row for each top-level class in the file.
+  - **What it does:** the module-level function moves to the end of the class with `@staticmethod`, a level in, and its blank lines go with it. Calls of it in the file (its own recursion too) become `C.f(…)`.
+  - **Not offered** for a decorated function or one in a class.
+- **Verified:**
+  - **Tests:**
+    - hints' edits decoded and parameter hints left without;
+    - `duplicate` for the server's own;
+    - a fragment around a one-line and a multi-line element;
+    - a function moved into a class with its calls and recursion qualified, and none without a class.
+  - **Live** (a `cargo new` project in `/tmp` with rust-analyzer): ⌥Enter on `let names = vec![…]` listed "Specify type explicitly: Vec<String>" from the hint's edit, previewing `let names: Vec<String> = …`, beside rust-analyzer's own "Insert explicit type". After the duplicate rule, only rust-analyzer's showed.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+- **Left of the leftovers:** `.then()` chains → `async`/`await`.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -77,6 +77,9 @@ pub fn find(here: Node, text: &str, at: usize, out: &mut Vec<Intention>) {
             }
             "ternary_expression" if first("ternary") => nullish(n, text, out),
             "jsx_attribute" if first("jsx") => jsx_attribute(n, text, out),
+            "jsx_element" | "jsx_self_closing_element" if first("fragment") => {
+                wrap_in_fragment(n, text, at, out);
+            }
             _ => {}
         }
         node = n.parent();
@@ -1384,4 +1387,42 @@ fn jsx_attribute(a: Node, text: &str, out: &mut Vec<Intention>) {
         }
         _ => {}
     }
+}
+
+/// `<A />` → `<><A /></>`, from the element's opening tag (D-533).
+fn wrap_in_fragment(e: Node, text: &str, at: usize, out: &mut Vec<Intention>) {
+    let head = if e.kind() == "jsx_element" {
+        e.child_by_field_name("open_tag").unwrap_or(e)
+    } else {
+        e
+    };
+    if at > head.end_byte() {
+        return;
+    }
+    let indent = indent_of(text, e.start_byte());
+    let body = src(e, text);
+    let wrapped = if body.contains('\n') {
+        // Its lines one level in, between the fragment's.
+        let u = unit(text);
+        let inner: Vec<String> = body
+            .lines()
+            .enumerate()
+            .map(|(i, l)| {
+                if i == 0 {
+                    format!("{indent}{u}{l}")
+                } else {
+                    format!("{u}{l}")
+                }
+            })
+            .collect();
+        format!("<>\n{}\n{indent}</>", inner.join("\n"))
+    } else {
+        format!("<>{body}</>")
+    };
+    out.push(Intention {
+        id: "wrap-fragment",
+        title: "Wrap in fragment".into(),
+        edits: vec![(e.byte_range(), wrapped)],
+        caret: None,
+    });
 }
