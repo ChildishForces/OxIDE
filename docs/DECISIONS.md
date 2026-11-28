@@ -7303,6 +7303,18 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - **On an unresolved `Helper`:** "Create local variable / field / parameter / class / inner class 'Helper'" and "Rename reference". Choosing "Create field 'Helper' in 'A'" wrote `private Helper Helper;` with IntelliJ's import of `demo.util.Helper`.
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-515 · Intentions' gaps (1): preview debounce, Remove, the red bulb (user)
+
+- **What (Chris):** "Can we get those last gaps?", after D-514's list. This entry covers the three platform gaps; the rest follow.
+- **Preview debounce:** a server row that has to be resolved for its preview is asked only once it has stayed selected for 150 ms (`SETTLE`, a timed wake), so arrowing through the list doesn't ask for every row passed.
+- **Remove:** beside each "Unwrap '…'" (not an else branch), IntelliJ's "Remove '…'" deletes the statement, body and all, and its lines when it's alone on them.
+- **The red bulb:** IntelliJ's `codeInsight/quickfixBulb` (Apache-2.0, from the same source as `intentionBulb`, which matched byte for byte), shown when the server offers a quick fix at the caret.
+- **Also fixed:** `oxide-lang-typescript`'s test of package scripts' order failed when the crate was tested on its own. It relies on serde_json's `preserve_order`, which another crate in the workspace happened to switch on. The crate now asks for it.
+- **Verified:**
+  - **Tests:** TypeScript's unwrap test lists Unwrap and Remove for an if inside a while, and checks each Remove's result (the lines gone) and no Remove for an else. Swift's test follows the new order. The TypeScript crate's tests pass alone.
+  - **Snapshot:** the bulb is red on a Rust line with rust-analyzer's import fix.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

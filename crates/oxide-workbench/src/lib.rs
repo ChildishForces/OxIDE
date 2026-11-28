@@ -1111,7 +1111,7 @@ pub struct Workbench {
     /// Each editor's run icons, and what its gutter shows was made from:
     /// the run markers' key and the hierarchy's generation.
     run_gutter: std::collections::HashMap<WidgetId, Vec<(usize, oxide_render::Icon)>>,
-    gutter_keys: std::collections::HashMap<WidgetId, (Option<u64>, u64, Option<usize>)>,
+    gutter_keys: std::collections::HashMap<WidgetId, GutterKey>,
     /// Clicks on hierarchy markers: (editor, line, the icon's rect).
     /// (editor, line, which of the line's hierarchy markers, its rect).
     hierarchy_clicks: Vec<(WidgetId, usize, usize, oxide_render::Rect)>,
@@ -5686,7 +5686,7 @@ impl Workbench {
         if self.intentions.is_open() {
             let styler = self.syntax.code_styler();
             self.intentions
-                .sync_preview(tree, &mut self.analysis, &styler);
+                .sync_preview(tree, &mut self.analysis, &styler, self.waker.as_ref());
         }
         match self.intentions.chosen(tree) {
             Some(intentions::Chosen::Server(editor, action)) => match &action.edit {
@@ -6751,7 +6751,7 @@ impl Workbench {
             let key = (
                 self.markers.get(editor).map(|m| m.0),
                 self.hierarchy.generation(*editor),
-                self.bulb.line_in(*editor),
+                self.bulb.line_in(*editor).map(|l| (l, self.bulb.fix)),
             );
             if self.gutter_keys.get(editor) == Some(&key) {
                 continue;
@@ -6768,7 +6768,12 @@ impl Workbench {
             // Then the bulb, last on its line.
             if let Some(line) = self.bulb.line_in(*editor) {
                 let nth = gutter.iter().filter(|m| m.0 == line).count();
-                gutter.push((line, oxide_ui::icons::intention_bulb().clone()));
+                let bulb = if self.bulb.fix {
+                    oxide_ui::icons::quickfix_bulb()
+                } else {
+                    oxide_ui::icons::intention_bulb()
+                };
+                gutter.push((line, bulb.clone()));
                 tips.push(((line, nth), "Show Context Actions (⌥↩)".into()));
             }
             gutter.sort_by_key(|m| m.0);
@@ -13443,6 +13448,10 @@ struct CtxActions {
     /// What to say when nothing's found.
     empty: &'static str,
 }
+
+/// What an editor's gutter icons were made from: the run markers' key,
+/// the hierarchy's generation, the bulb's line and whether it's red.
+type GutterKey = (Option<u64>, u64, Option<(usize, bool)>);
 
 /// A gutter icon clicked (D-493, D-508).
 enum GutterIcon {

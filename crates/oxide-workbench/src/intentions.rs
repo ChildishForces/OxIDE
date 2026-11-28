@@ -68,6 +68,10 @@ struct List {
     chosen: Rc<Cell<Option<usize>>>,
     /// The row previewed, and its popup.
     previewed: Option<usize>,
+    /// A server row selected that needs resolving for its preview, and
+    /// since when (asked once it's stayed `SETTLE`: arrowing through the
+    /// list doesn't ask for every row passed, D-515).
+    settling: Option<(usize, std::time::Instant)>,
     preview: Option<WidgetId>,
     /// Server actions resolved for their previews, by row.
     resolved: HashMap<usize, CodeAction>,
@@ -157,7 +161,7 @@ pub fn merge_hiding(
 fn badge(e: &Entry) -> Option<(char, Color)> {
     let a = match e {
         // Surround With's and Unwrap's lists have none (IntelliJ's).
-        Entry::Native(i) if matches!(i.id, "surround" | "unwrap") => return None,
+        Entry::Native(i) if matches!(i.id, "surround" | "unwrap" | "remove") => return None,
         Entry::Native(_) => return Some(('R', oxide_ui::theme::NOTICE.get())),
         Entry::Server(a) => a,
     };
@@ -172,6 +176,10 @@ fn badge(e: &Entry) -> Option<(char, Color)> {
         ('+', oxide_ui::theme::POSITIVE.get())
     })
 }
+
+/// How long a server row stays selected before it's resolved for its
+/// preview (D-515).
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// At most this many lines of preview.
 const PREVIEW_LINES: usize = 16;
@@ -292,6 +300,7 @@ impl Intentions {
             entries,
             chosen,
             previewed: None,
+            settling: None,
             preview: None,
             resolved: HashMap::new(),
         });
@@ -304,10 +313,22 @@ impl Intentions {
         tree: &mut WidgetTree,
         analysis: &mut Analysis,
         styler: &CodeStyler,
+        waker: Option<&oxide_ui::Waker>,
     ) {
         let Some(l) = self.list.as_mut() else {
             return;
         };
+        // A row that has stayed selected long enough: ask now.
+        if let Some((row, since)) = l.settling
+            && since.elapsed() >= SETTLE
+        {
+            l.settling = None;
+            if let Some(Entry::Server(a)) = l.entries.get(row)
+                && l.previewed == Some(row)
+            {
+                analysis.resolve_for_preview(l.editor, a, row as u64);
+            }
+        }
         if let Some((tag, a)) = analysis.preview_resolved.take() {
             let row = tag as usize;
             l.resolved.insert(row, a);
@@ -338,7 +359,22 @@ impl Intentions {
                     // no preview (asking again would loop).
                     None if resolved.is_some() => None,
                     None => {
-                        analysis.resolve_for_preview(l.editor, a, row as u64);
+                        // Asked once the selection settles here.
+                        l.settling = Some((row, std::time::Instant::now()));
+                        match waker {
+                            Some(w) => {
+                                let w = w.clone();
+                                std::thread::spawn(move || {
+                                    std::thread::sleep(SETTLE);
+                                    w.wake();
+                                });
+                            }
+                            // Tests: at once.
+                            None => {
+                                l.settling = None;
+                                analysis.resolve_for_preview(l.editor, a, row as u64);
+                            }
+                        }
                         None
                     }
                 }

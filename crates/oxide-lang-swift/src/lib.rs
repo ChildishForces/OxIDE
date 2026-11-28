@@ -911,6 +911,7 @@ mod intention_tests {
             (u[0].1.as_str(), u[0].2.as_str()),
             ("Unwrap 'if...'", "for x in xs {\n    g(x)\n}\n")
         );
-        assert_eq!(u[1].1, "Unwrap 'for...'");
+        assert_eq!(u[1].1, "Remove 'if...'");
+        assert_eq!(u[2].1, "Unwrap 'for...'");
     }
 }

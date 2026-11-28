@@ -154,6 +154,8 @@ icon!(general_settings, "generalSettings.svg");
 // Options) and `codeInsight/intentionBulb` (Show Quick Fixes).
 icon!(general_show, "generalShow.svg");
 icon!(intention_bulb, "intentionBulb.svg");
+// The bulb when a quick fix is there (D-515): `codeInsight/quickfixBulb`.
+icon!(quickfix_bulb, "quickfixBulb.svg");
 icon!(test_passed, "testPassed.svg");
 icon!(test_failed, "testFailed.svg");
 icon!(test_error, "testError.svg");

@@ -17,7 +17,7 @@ A list opens under the caret, with what the language server offers and what OxID
 - **Then OxIDE's own intentions**, where the file's language has them: small rewrites such as **Invert 'if' condition**, **Merge nested 'if's**, **Invert conditional expression**, **Replace '?:' with 'if else'**, **Flip** a comparison's operands and **Apply De Morgan's law**. Where the server already offers the same thing, only the server's is listed.
 - **Then everything else**, in the server's order: refactorings (extract, inline, rewrite), source actions (such as organising imports) and generators (code the server can write for you).
 
-When something can be done at the caret, a **bulb** appears in the gutter on its line, a moment after you stop typing or moving. Click it to open the same list.
+When something can be done at the caret, a **bulb** appears in the gutter on its line (red when there's a quick fix for a problem there), a moment after you stop typing or moving. Click it to open the same list.
 
 Beside the list, a **preview** shows the code the selected entry would leave, as IntelliJ does. It follows the selection as you move through the list; a change to other files says how many.
 
@@ -36,7 +36,7 @@ Choose one with the arrow keys and press Enter. Its change is applied as one und
 
 {{action:editor.surroundWith}} (**Code ▸ Surround With…**) puts the selected lines, or the caret's line without a selection, inside a statement: an `if`, an `if`/`else`, a loop, a `try`… The choices depend on the file's language. The lines are indented one level inside, and the caret goes where you type next (the condition, say).
 
-{{action:editor.unwrap}} (**Code ▸ Unwrap/Remove…**) does the reverse: it lists the statements around the caret, innermost first, and removes the one you choose, keeping what was in its block one level less indented. With the caret in an `else` branch, it's the `else` branch that's kept.
+{{action:editor.unwrap}} (**Code ▸ Unwrap/Remove…**) does the reverse: it lists the statements around the caret, innermost first. **Unwrap** removes the statement but keeps what was in its block, one level less indented; **Remove** deletes it, block and all. With the caret in an `else` branch, Unwrap keeps the `else` branch.
 
 Both lists show a preview of the result beside them, as context actions do.
 

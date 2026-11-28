@@ -880,7 +880,7 @@ fn unwraps(tree: &Tree, query: &Query, text: &str, at: Range<usize>) -> Vec<Inte
     };
     found
         .into_iter()
-        .map(|(stmt, body, word, _)| {
+        .flat_map(|(stmt, body, word, _)| {
             let mut c = body.walk();
             let kids: Vec<Node> = body.named_children(&mut c).collect();
             let content = match (kids.first(), kids.last()) {
@@ -902,12 +902,36 @@ fn unwraps(tree: &Tree, query: &Query, text: &str, at: Range<usize>) -> Vec<Inte
                 }
                 _ => String::new(),
             };
-            Intention {
+            let unwrap = Intention {
                 id: "unwrap",
                 title: format!("Unwrap '{word}...'"),
                 edits: vec![(stmt.byte_range(), content)],
                 caret: Some(stmt.start_byte()),
-            }
+            };
+            // IntelliJ's "Remove": the statement gone, body and all (not
+            // an else branch, which is its if's). Alone on its lines,
+            // they go too.
+            let remove = (word != "else").then(|| {
+                let line_start = text[..stmt.start_byte()].rfind('\n').map_or(0, |i| i + 1);
+                let alone_before = text[line_start..stmt.start_byte()].trim().is_empty();
+                let rest = &text[stmt.end_byte()..];
+                let eol = rest
+                    .find('\n')
+                    .map_or(text.len(), |i| stmt.end_byte() + i + 1);
+                let alone_after = text[stmt.end_byte()..eol].trim().is_empty();
+                let range = if alone_before && alone_after {
+                    line_start..eol
+                } else {
+                    stmt.byte_range()
+                };
+                Intention {
+                    id: "remove",
+                    title: format!("Remove '{word}...'"),
+                    caret: Some(range.start),
+                    edits: vec![(range, String::new())],
+                }
+            });
+            std::iter::once(unwrap).chain(remove)
         })
         .collect()
 }

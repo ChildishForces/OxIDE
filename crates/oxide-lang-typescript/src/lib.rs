@@ -908,8 +908,13 @@ mod intention_tests {
         let text = "function f() {\n  while (x) {\n    if (a) {\n      go();\n      // why\n      more();\n    } else {\n      no();\n    }\n  }\n}\n";
         let at = text.find("go").unwrap();
         let found = unwrap(text, at..at);
-        let titles: Vec<_> = found.iter().map(|i| i.title.as_str()).collect();
+        let titles: Vec<_> = found
+            .iter()
+            .filter(|i| i.id == "unwrap")
+            .map(|i| i.title.as_str())
+            .collect();
         assert_eq!(titles, ["Unwrap 'if...'", "Unwrap 'while...'"]);
+        let found: Vec<_> = found.into_iter().filter(|i| i.id == "unwrap").collect();
         assert_eq!(
             apply(text, &found[0].edits),
             "function f() {\n  while (x) {\n    go();\n    // why\n    more();\n  }\n}\n"
@@ -918,9 +923,29 @@ mod intention_tests {
             apply(text, &found[1].edits),
             "function f() {\n  if (a) {\n    go();\n    // why\n    more();\n  } else {\n    no();\n  }\n}\n"
         );
+        // IntelliJ's Remove beside each Unwrap: the statement and its
+        // lines gone.
+        let at = text.find("go").unwrap();
+        let found = unwrap(text, at..at);
+        let titles: Vec<_> = found.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Unwrap 'if...'",
+                "Remove 'if...'",
+                "Unwrap 'while...'",
+                "Remove 'while...'"
+            ]
+        );
+        assert_eq!(apply(text, &found[3].edits), "function f() {\n}\n");
+        assert_eq!(
+            apply(text, &found[1].edits),
+            "function f() {\n  while (x) {\n  }\n}\n"
+        );
         let at = text.find("no()").unwrap();
         let found = unwrap(text, at..at);
         assert_eq!(found[0].title, "Unwrap 'else...'");
+        assert!(!found.iter().any(|i| i.title == "Remove 'else...'"));
         assert_eq!(
             apply(text, &found[0].edits),
             "function f() {\n  while (x) {\n    no();\n  }\n}\n"

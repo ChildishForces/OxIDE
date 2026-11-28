@@ -33,6 +33,8 @@ pub struct Bulb {
     asked: Option<At>,
     native: Option<bool>,
     server: Option<bool>,
+    /// The server offers a quick fix here: the red bulb (D-515).
+    pub fix: bool,
     /// The bulb shown: editor and line.
     pub shown: Option<(WidgetId, usize)>,
     timer_due: Option<Instant>,
@@ -47,6 +49,7 @@ impl Default for Bulb {
             asked: None,
             native: None,
             server: None,
+            fix: false,
             shown: None,
             timer_due: None,
             found: mpsc::channel(),
@@ -85,6 +88,7 @@ impl Bulb {
             self.asked = None;
             self.native = None;
             self.server = None;
+            self.fix = false;
             self.shown = None;
             let due = now + PAUSE;
             if let Some(w) = waker
@@ -112,7 +116,12 @@ impl Bulb {
             && self.asked == Some((ed, version, caret))
         {
             let hide = finder.map(|f| f.hide_kinds.as_slice()).unwrap_or(&[]);
-            self.server = Some(!crate::intentions::merge(actions, Vec::new(), hide).is_empty());
+            let entries = crate::intentions::merge(actions, Vec::new(), hide);
+            self.fix = entries.iter().any(|e| {
+                matches!(e, crate::intentions::Entry::Server(a)
+                    if a.kind.as_deref().is_some_and(|k| k.starts_with("quickfix")))
+            });
+            self.server = Some(!entries.is_empty());
         }
         // Rested: ask.
         if self.asked.is_none() && !list_open {
