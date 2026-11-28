@@ -6720,6 +6720,19 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Snapshot:** a copy of the axum fixture's `error.rs`. `AppError` has I↓, and clicking it lists `#[derive(Debug, thiserror::Error)]` (error.rs:7) and `impl IntoResponse for AppError` (error.rs:15).
   - **Checks:** fmt, clippy (no new warnings), all tests.
 
+### D-490 · A plan for hierarchy markers in every major language (user)
+
+- **What (Chris):** "I'd like that same kind of feature for all of the major languages … please create a specific markdown document first detailing the work required and split it up into manageable chunks."
+- **The plan:** [`hierarchy-markers-plan.md`](hierarchy-markers-plan.md). It was surveyed from each language crate's server, grammar and symbols, and from `oxide-lsp`'s capabilities.
+- **Platform first:**
+  - **P1:** finders become tree-sitter queries (`queries/hierarchy.scm`), so plugins get them through their manifest.
+  - **P2:** the "up" end is found by strategy: `Declaration` as rust-analyzer's, `SupersByName` (definition on the supertypes as written, then the member by name) or `Implementation` both ways (gopls). The "down" end uses `Implementation`, or `References` filtered for servers without it (pyright).
+  - **P3:** requests are limited to what's on screen, as code vision is.
+- **Then each language:** TypeScript/JavaScript, C#, Kotlin, Swift, Go, C++, Python and Java. Java's server (`servers/intellij-lsp`) first needs `implementation` and `declaration` handlers. Plugins come after the languages; Vue/Svelte/Astro are optional.
+- **Out of scope:** C, Lua, Proto and GraphQL. Groovy is deferred: it has no server.
+- **Unknowns, settled at each chunk's start:** what kotlin-lsp, sourcekit-lsp and TS 7's native server answer.
+- **Approved** by Chris as written; no code yet.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
