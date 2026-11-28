@@ -84,6 +84,7 @@ impl Language for Bash {
                 init_options: None,
                 settings: json!({ "bashIde": {} }),
                 on_start: None,
+                watch_files: false,
                 download: None,
                 env: Vec::new(),
                 reports_status: false,

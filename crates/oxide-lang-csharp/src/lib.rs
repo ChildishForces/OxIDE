@@ -274,6 +274,7 @@ impl Language for CSharp {
                 init_for: None,
                 install_hint: Some(INSTALL),
                 on_start: Some(open_at),
+                watch_files: false,
                 download: None,
                 env: Vec::new(),
                 init_options: None,

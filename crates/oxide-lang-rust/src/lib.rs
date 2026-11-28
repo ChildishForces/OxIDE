@@ -85,6 +85,7 @@ impl Language for Rust {
                 init_options: None,
                 // Its `experimental/serverStatus` says when it's loaded.
                 on_start: None,
+                watch_files: false,
                 download: None,
                 env: Vec::new(),
                 reports_status: true,

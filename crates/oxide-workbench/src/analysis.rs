@@ -1260,6 +1260,26 @@ impl Analysis {
         sent
     }
 
+    /// Files other apps changed on disk (the watcher's batch, D-117): told
+    /// to running servers that ask for them (`LanguageServer::watch_files`,
+    /// D-468), those in each one's project.
+    pub fn files_changed(&self, paths: &[PathBuf]) {
+        for server in &self.servers {
+            let Some(c) = &server.client else { continue };
+            if !self.specs.get(server.spec).is_some_and(|s| s.watch_files) {
+                continue;
+            }
+            let changes: Vec<(String, bool)> = paths
+                .iter()
+                .filter(|p| p.starts_with(&server.root))
+                .map(|p| (path_to_uri(p), !p.exists()))
+                .collect();
+            if !changes.is_empty() {
+                c.did_change_files(&changes);
+            }
+        }
+    }
+
     /// Files or folders moved, (from, to) (D-248): told to every running
     /// server whose project held them.
     /// Also the files themselves, created where they went and deleted

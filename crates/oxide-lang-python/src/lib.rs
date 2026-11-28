@@ -65,6 +65,7 @@ impl Language for Python {
                 init_options: None,
                 settings: serde_json::json!({ "python": { "analysis": { "autoSearchPaths": true, "useLibraryCodeForTypes": true, "diagnosticMode": "openFilesOnly" } } }),
                 on_start: None,
+                watch_files: false,
                 download: None,
                 env: Vec::new(),
                 reports_status: false,

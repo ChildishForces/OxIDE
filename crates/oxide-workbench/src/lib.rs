@@ -8683,6 +8683,7 @@ impl Workbench {
             self.apply_rescan(tree, files_tree, files);
         }
         self.reload_changed(tree, &paths);
+        self.analysis.files_changed(&paths);
         if let Some(w) = &self.waker {
             for (t, _) in &mut self.tasks {
                 t.files_changed(&paths, w);

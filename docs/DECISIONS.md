@@ -6341,6 +6341,54 @@ The last of ADR 0019's milestones.
 - **Not seen on screen:** the tables with long keys are in the Documentation window, which snapshot input can't reach (D-469); the tests lay the tables out directly.
 - **Checks:** fmt, clippy, all tests, `kit-spike --verify-partial` (0 differing pixels).
 
+### D-468 · Java's server sees files changed on disk
+
+**The problem**
+- Headless, IntelliJ runs no file watcher, so Java's server (D-463) saw only the documents OxIDE opened.
+- Files created, changed or deleted by other apps (git, a code generator, a build) were missed until the server's own refresh found them, and sometimes not even then.
+- **What it broke:** D-467 found it through a Kotlin file whose breakpoints never hit. Here it showed in diagnostics: a class made in a new file stayed "Cannot resolve symbol", and a deleted class stayed resolvable, across restarts.
+
+**Platform: `LanguageServer::watch_files`** (opt-in; `oxide-lsp`'s `did_change_files`)
+- **What it does:** a server that asks for it gets the project watcher's batches (D-117; excluded folders already left out) as `workspace/didChangeWatchedFiles`. Each path is changed (2), or deleted (3) if it's gone, without registering. Only Java's server asks.
+- **Why not the standard route:** that's to declare `didChangeWatchedFiles` with dynamic registration and match servers' globs. It would change how rust-analyzer, gopls and the TypeScript servers watch files (rust-analyzer stops watching itself when the client offers to), and I can't verify all of them here.
+- **Revisit:** if another server needs watching, do the standard route.
+
+**The wrapper** (`servers/intellij-lsp`)
+- **A change while it runs:**
+  - those files are refreshed (a deleted one's folder);
+  - a document that holds unsaved text from OxIDE is left alone, unless the disk now has the same text (OxIDE saved it), in which case it's saved as is;
+  - files that exist are indexed again, with the stub index brought up to date for them once indexing allows;
+  - then `workspace/diagnostic/refresh`, so OxIDE pulls diagnostics again with no edit.
+- **Changes while no server ran:** on exit the server writes `<system>/oxide-last-exit`. On the next start it reconciles: files on disk modified since then, and files IntelliJ lists that are gone, go the same way. Build output and tools' folders are skipped, and nothing happens on a first run (the import indexes everything).
+- **The debugger** keeps its per-breakpoint-file reindex (D-467).
+
+**What didn't work, on the way**
+- `VfsUtil.markDirtyAndRefresh` on the content roots at startup didn't notice a file deleted while the server was stopped. A root's `refresh` alone rescans only what's dirty.
+- A refresh alone didn't index a file IntelliJ's own startup refresh had found, and an explicit reindex didn't help when the file was already in its VFS.
+- **A permanent listener on all VFS changes broke live creations.** A create event carries no file object, and I was dropping caches from the request queue. Removed.
+- **Several confusing results came from one cause:** `ensureUpToDate` throws `IndexNotReadyException` while IntelliJ is still indexing after an import, and the request queue swallowed it silently. It now runs in `runReadActionInSmartMode`, and the handler logs any failure.
+- Some state left by those experimental builds behaved differently from a clean one. The results below are all from a clean server state.
+
+**Verified** (a Gradle Java sample: `App.java` calls `Helper.help()`; `Helper.java` is created and deleted by another process)
+- **Headless OxIDE runs, two rounds**, each right both times:
+
+  | Case | Expect | Diagnostics |
+  |---|---|---|
+  | created while stopped | no error | 0 ("reconciled … 1 changed") |
+  | deleted while stopped | the error | 1 |
+  | created while running | the error clears, no keystroke | 1, then 0 |
+  | deleted while running | the error appears | 0, then 1 |
+
+- **The first import:** a file created during it (when the failure above showed) cleared the error.
+- **Timing:** reconcile took 30–60 ms with a change, 2–3 ms without (a small sample).
+- **The debugger:** a Kotlin file made after the import (`Fifth.kt`) stopped at its breakpoint.
+- **Tests:** the notification's parameters.
+
+**Not done**
+- other servers' file watching (see above);
+- a server that crashes writes no exit time, so its next start skips the reconcile;
+- large projects: the reconcile walks the project on disk at start; not measured beyond the sample.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

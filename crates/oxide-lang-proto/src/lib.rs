@@ -54,6 +54,7 @@ impl Language for Proto {
                 init_options: None,
                 settings: serde_json::json!({}),
                 on_start: None,
+                watch_files: false,
                 download: None,
                 env: Vec::new(),
                 reports_status: false,

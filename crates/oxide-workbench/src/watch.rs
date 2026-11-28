@@ -9,8 +9,9 @@
 //! UI thread only swaps them in. Paths in excluded folders (build output,
 //! `.git`) are ignored.
 //!
-//! Language servers aren't told: rust-analyzer watches the disk itself
-//! when the client doesn't offer to.
+//! Language servers aren't told, unless they ask
+//! (`LanguageServer::watch_files`, D-468): rust-analyzer watches the disk
+//! itself when the client doesn't offer to.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};

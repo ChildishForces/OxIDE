@@ -159,6 +159,8 @@ impl Language for Java {
                     "it runs on a JDK 25 or newer: install one (with Homebrew: brew install openjdk), then reopen the file",
                 ),
                 on_start: None,
+                // Headless, IntelliJ runs no file watcher (D-468).
+                watch_files: true,
                 download: Some(server::platform()),
                 env: Vec::new(),
                 init_options: None,

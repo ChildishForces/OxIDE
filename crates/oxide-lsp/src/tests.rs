@@ -737,3 +737,19 @@ fn capabilities_offer_unless_absent_or_false() {
     assert!(!offers(&json!(false)));
     assert!(!offers(&Value::Null));
 }
+
+/// Files changed on disk (D-468): changed, or deleted where gone.
+#[test]
+fn file_changes_are_changed_or_deleted() {
+    let v = file_changes_json(&[
+        ("file:///a.java".into(), false),
+        ("file:///b.java".into(), true),
+    ]);
+    assert_eq!(
+        v,
+        json!({ "changes": [
+            { "uri": "file:///a.java", "type": 2 },
+            { "uri": "file:///b.java", "type": 3 },
+        ] })
+    );
+}

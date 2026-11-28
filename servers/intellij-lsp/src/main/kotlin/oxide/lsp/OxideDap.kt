@@ -353,7 +353,7 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
         // indexed again, now.
         if (file != null) {
             com.intellij.util.indexing.FileBasedIndex.getInstance().requestReindex(file)
-            ReadAction.run<Throwable> {
+            com.intellij.openapi.project.DumbService.getInstance(project).runReadActionInSmartMode {
                 com.intellij.util.indexing.FileBasedIndex.getInstance().ensureUpToDate(
                     com.intellij.psi.stubs.StubUpdatingIndex.INDEX_ID, project,
                     com.intellij.psi.search.GlobalSearchScope.fileScope(project, file))

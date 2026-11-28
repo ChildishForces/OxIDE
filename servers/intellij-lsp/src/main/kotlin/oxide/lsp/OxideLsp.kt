@@ -121,6 +121,14 @@ class SyncWatch : com.intellij.openapi.externalSystem.model.task.ExternalSystemT
     fun summary(): String = synchronized(lock) { "$started sync(s): $results" }
 }
 
+/**
+ * The project's files (or just `paths`) read again from disk, and those
+ * that changed indexed again at once (D-468). Headless, IntelliJ runs no
+ * file watcher; and a refresh alone left a file made while no server ran
+ * out of the indexes (its classes not found). Each root's own refresh:
+ * `VfsUtil.markDirtyAndRefresh` missed a file deleted meanwhile. Returns
+ * how many files were indexed again.
+ */
 fun uriToPath(uri: String): Path = Paths.get(URI(uri))
 fun pathToUri(p: String): String = Paths.get(p).toUri().toString().replace("file:///", "file:///")
 
@@ -207,6 +215,10 @@ class Server : LanguageServer, TextDocumentService, WorkspaceService, LanguageCl
                 log("smart after ${System.currentTimeMillis() - t0} ms")
                 project = p
                 ready.complete(p)
+                // What changed on disk while no server ran (D-468).
+                queue.execute {
+                    try { reconcile(p) } catch (e: Throwable) { log("reconcile failed: $e") }
+                }
                 // The debugger (D-466), now that the project's there.
                 try { startDebugAdapter(p) } catch (e: Throwable) { log("no debug adapter: $e") }
             } catch (e: Throwable) {
@@ -329,6 +341,8 @@ class Server : LanguageServer, TextDocumentService, WorkspaceService, LanguageCl
             for (doc in fdm.unsavedDocuments) fdm.reloadFromDisk(doc)
         }
         java.nio.file.Files.deleteIfExists(dapPortFile())
+        // In step with the disk until now (OxIDE's watcher told us since).
+        runCatching { java.nio.file.Files.writeString(lastExitFile(), System.currentTimeMillis().toString()) }
         done.countDown()
         ApplicationManager.getApplication().invokeLater { ApplicationManager.getApplication().exit(true, true, false) }
     }
@@ -362,7 +376,107 @@ class Server : LanguageServer, TextDocumentService, WorkspaceService, LanguageCl
     override fun didClose(params: DidCloseTextDocumentParams) {}
     override fun didSave(params: DidSaveTextDocumentParams) {}
     override fun didChangeConfiguration(params: DidChangeConfigurationParams) {}
-    override fun didChangeWatchedFiles(params: DidChangeWatchedFilesParams) {}
+    private fun lastExitFile(): Path = Paths.get(com.intellij.openapi.application.PathManager.getSystemPath(), "oxide-last-exit")
+
+    /**
+     * Files changed while no server ran (D-468), found and handled as
+     * OxIDE's watcher's are: on disk and modified since the last exit
+     * (IntelliJ's own startup refresh may know a new file without indexing
+     * it), or known to IntelliJ and gone from disk. Build output and tools'
+     * folders are skipped. Nothing on a first run (the import indexes it
+     * all) or after one that didn't exit.
+     */
+    private fun reconcile(p: Project) {
+        val since = runCatching { java.nio.file.Files.readString(lastExitFile()).trim().toLong() }.getOrNull() ?: return
+        val t0 = System.currentTimeMillis()
+        val skip = setOf(".git", ".gradle", ".idea", ".kotlin", "build", "target", "out", "node_modules")
+        val roots = ReadAction.compute<List<VirtualFile>, Throwable> { ProjectRootManager.getInstance(p).contentRoots.toList() }
+            .let { all -> all.filter { r -> all.none { o -> o != r && com.intellij.openapi.vfs.VfsUtilCore.isAncestor(o, r, true) } } }
+        val changed = mutableListOf<Path>()
+        for (root in roots) {
+            val dir = root.toNioPath()
+            java.nio.file.Files.walkFileTree(dir, object : java.nio.file.SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(d: Path, a: java.nio.file.attribute.BasicFileAttributes) =
+                    if (d != dir && d.fileName.toString() in skip) java.nio.file.FileVisitResult.SKIP_SUBTREE
+                    else java.nio.file.FileVisitResult.CONTINUE
+                override fun visitFile(f: Path, a: java.nio.file.attribute.BasicFileAttributes): java.nio.file.FileVisitResult {
+                    if (a.lastModifiedTime().toMillis() > since) changed.add(f)
+                    return java.nio.file.FileVisitResult.CONTINUE
+                }
+                override fun visitFileFailed(f: Path, e: java.io.IOException) = java.nio.file.FileVisitResult.CONTINUE
+            })
+            ReadAction.run<Throwable> {
+                com.intellij.openapi.vfs.VfsUtilCore.visitChildrenRecursively(root, object : com.intellij.openapi.vfs.VirtualFileVisitor<Any>() {
+                    override fun visitFile(f: VirtualFile): Boolean {
+                        if (f.isDirectory) return f == root || f.name !in skip
+                        if (!java.nio.file.Files.exists(f.toNioPath())) changed.add(f.toNioPath())
+                        return true
+                    }
+                })
+            }
+        }
+        if (changed.isNotEmpty()) refreshFiles(changed.distinct())
+        log("reconciled with disk in ${System.currentTimeMillis() - t0} ms: ${changed.size} changed")
+    }
+
+    /**
+     * Files changed on disk (D-468: OxIDE's watcher; headless, IntelliJ
+     * runs none). Refreshed, and those that exist indexed again (a refresh
+     * alone left a new Kotlin file out of the indexes). A document holding
+     * text the client sent and didn't save keeps it, unless the disk now
+     * has the same text (the client saved it): then it's saved as is.
+     */
+    override fun didChangeWatchedFiles(params: DidChangeWatchedFilesParams) {
+        val paths = params.changes.mapNotNull { runCatching { uriToPath(it.uri) }.getOrNull() }
+        queue.execute {
+            try {
+                refreshFiles(paths)
+            } catch (e: Throwable) {
+                log("files changed: failed: $e")
+                e.printStackTrace()
+            }
+        }
+    }
+
+    private fun refreshFiles(paths: List<Path>) {
+        if (paths.isEmpty()) return
+        ready.get()
+        val fdm = FileDocumentManager.getInstance()
+        val lfs = LocalFileSystem.getInstance()
+        val refresh = mutableListOf<Path>()
+        for (path in paths) {
+            val known = lfs.findFileByNioFile(path)
+            val doc = known?.let { ReadAction.compute<Document?, Throwable> { fdm.getCachedDocument(it) } }
+            if (doc != null && fdm.isDocumentUnsaved(doc)) {
+                val disk = runCatching { java.nio.file.Files.readString(path) }.getOrNull()?.replace("\r\n", "\n")
+                if (disk != doc.text) continue
+                ApplicationManager.getApplication().invokeAndWait { fdm.saveDocument(doc) }
+            }
+            // A deleted file: its folder, which no longer lists it.
+            val target: Path = if (java.nio.file.Files.exists(path)) path else (path.parent ?: continue)
+            refresh.add(target)
+        }
+        lfs.refreshNioFiles(refresh, false, true, null)
+        // Indexed again now (a refresh alone left a new file out of the
+        // indexes), so what the open files see is current; then the client
+        // pulls their diagnostics again.
+        val p = ready.get()
+        val index = com.intellij.util.indexing.FileBasedIndex.getInstance()
+        val files = refresh.mapNotNull { lfs.findFileByNioFile(it) }.filter { !it.isDirectory }
+        for (vf in files) index.requestReindex(vf)
+        // Once indexing's done (it may still run after an import: the
+        // update throws meanwhile).
+        if (files.isNotEmpty()) {
+            DumbService.getInstance(p).runReadActionInSmartMode {
+                index.ensureUpToDate(
+                    com.intellij.psi.stubs.StubUpdatingIndex.INDEX_ID, p,
+                    com.intellij.psi.search.GlobalSearchScope.filesScope(p, files))
+            }
+        }
+        DumbService.getInstance(p).waitForSmartMode()
+        client.refreshDiagnostics()
+        log("files changed: ${paths.size}, refreshed ${refresh.size}, indexed again ${files.size}")
+    }
 
     /** Requests and edits run one at a time, in the order they came (LSP's). */
     private val queue = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "oxide-lsp-requests") }

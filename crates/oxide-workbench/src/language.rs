@@ -574,6 +574,11 @@ pub struct LanguageServer {
     /// that loads nothing until it's told what to (D-456: Roslyn's, which
     /// is sent the solution or projects to open).
     pub on_start: Option<OnStart>,
+    /// Told of the project's files that changed on disk (each as changed,
+    /// or deleted if it's gone; `workspace/didChangeWatchedFiles`, without
+    /// registering for them): for a server that doesn't watch the disk
+    /// itself (D-468). Excluded folders aren't reported.
+    pub watch_files: bool,
     /// Downloaded on first use, with the user's consent (D-463): a server
     /// that's no program on the machine but an archive OxIDE fetches into
     /// its cache (IntelliJ's platform for Java, kotlin-lsp). `launch_for`
@@ -1002,6 +1007,7 @@ mod tests {
             install_hint: None,
             init_options: None,
             on_start: None,
+            watch_files: false,
             download: None,
             env: Vec::new(),
             reports_status: false,

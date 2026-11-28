@@ -648,6 +648,16 @@ pub struct LspClient {
 }
 
 /// `FileRename`s: `oldUri`, `newUri`.
+/// `didChangeWatchedFiles`' parameters: each file changed (2), or deleted
+/// (3) where it's gone.
+fn file_changes_json(changes: &[(String, bool)]) -> Value {
+    let changes: Vec<Value> = changes
+        .iter()
+        .map(|(uri, gone)| json!({ "uri": uri, "type": if *gone { 3 } else { 2 } }))
+        .collect();
+    json!({ "changes": changes })
+}
+
 fn rename_files_json(files: &[(String, String)]) -> Value {
     Value::Array(
         files
@@ -1368,6 +1378,15 @@ impl LspClient {
         self.notify(
             "workspace/didChangeWatchedFiles",
             json!({ "changes": changes }),
+        );
+    }
+
+    /// Files changed on disk (D-468), by URI: changed, or deleted where
+    /// `gone`. For a server that doesn't watch the disk itself.
+    pub fn did_change_files(&self, changes: &[(String, bool)]) {
+        self.notify(
+            "workspace/didChangeWatchedFiles",
+            file_changes_json(changes),
         );
     }
 

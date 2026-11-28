@@ -149,6 +149,7 @@ impl Language for Toml {
                     "formatter": {},
                 } }),
                 on_start: None,
+                watch_files: false,
                 download: None,
                 env: Vec::new(),
                 reports_status: false,
