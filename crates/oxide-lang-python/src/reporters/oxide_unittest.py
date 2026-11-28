@@ -16,7 +16,13 @@ import unittest
 _out = sys.stdout
 
 
+# Quiet when debugging (OxIDE sets it to 0): the events go nowhere.
+_quiet = os.environ.get("OXIDE_TEST_EVENTS") == "0"
+
+
 def _emit(event):
+    if _quiet:
+        return
     _out.write("\n##oxide-test " + json.dumps(event) + "\n")
     _out.flush()
 

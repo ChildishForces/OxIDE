@@ -7502,6 +7502,29 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - **A script:** Run Context on `if __name__ == "__main__":` in `app.py` ran `.venv/bin/python app.py`, printing `hello from True` (the venv's interpreter).
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-522 · Python, milestone 3: debugging with debugpy
+
+- **The adapter:** debugpy (Microsoft, MIT; what VS Code's Python debugger runs), `python -m debugpy.adapter` over standard input and output.
+- **Platform:** `DebugPlan::adapter`, an adapter command (a program and its arguments) for one session, in place of the language's. debugpy has to run on the project's interpreter, which the language's adapter (a command from settings) can't know. Every other plan sets `None`.
+- **Plans** (`run.rs`): both Python types debug what they run. The same command is read back into debugpy's `launch`:
+  - interpreter options as `pythonArgs` (`-X dev`, `-W error`);
+  - then `-m module` as `module`, or a script as `program`, in the same folder;
+  - the arguments, and the environment;
+  - `python` is the interpreter;
+  - `console: internalConsole` (output through the debugger, no terminal asked for), `justMyCode` on (as PyCharm's default), and return values shown.
+- **Tests:** debugged as they run (pytest with OxIDE's plugin, or OxIDE's unittest runner), with `OXIDE_TEST_EVENTS=0`. The reporters stay quiet, since a debug session's console doesn't feed the test runner.
+- **Exception breakpoints:** debugpy's "uncaught" (on) and "raised" (off), in View Breakpoints as "Python: …".
+- **Where debugpy comes from:** the project's environment.
+  - **Missing from a virtual environment** (no `debugpy` in its `site-packages`): debugging says how to get it, `uv add --dev debugpy` or `pip install debugpy`.
+  - **A system Python:** it's tried, since debugpy may be installed for the user.
+  - **Not done, and Chris's call:** OxIDE offering to download debugpy itself, as PyCharm and VS Code bundle theirs. There's a universal wheel on PyPI (`py2.py3-none-any`, 5.4 MB), and the servers' consent and download support could fetch it.
+- **Verified:**
+  - **Tests:** debugpy's launch for a script with options and arguments, and for the tests' pytest module; the adapter command; refused, with how to get it, where a virtual environment lacks debugpy, and accepted once it's there.
+  - **Live** (debugpy 1.8.22 in a `/tmp` project's `.venv`):
+    - **A script:** a breakpoint in `main()` and Debug Context on `if __name__ == "__main__":` stopped on it. Frames `main:6` and `<module>:11`, `greeting = 'hello'` in Variables and inline in the editor.
+    - **A test:** Debug Context on a pytest test stopped at its breakpoint in `test_add:7`, pytest's frames hidden by `justMyCode`.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

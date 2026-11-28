@@ -430,6 +430,7 @@ fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
                 waits: None,
                 hosted_by: None,
                 reload: None,
+                adapter: None,
                 launch: Box::new(move |stdout: &str| {
                     let target = stdout
                         .lines()
@@ -466,6 +467,7 @@ fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
                 waits: Some(host_process),
                 hosted_by: None,
                 reload: None,
+                adapter: None,
                 launch: Box::new(|pid: &str| {
                     let pid: u32 = pid.parse().map_err(|_| "No test host to attach to")?;
                     Ok(serde_json::json!({ "request": "attach", "processId": pid }))

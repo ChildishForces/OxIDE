@@ -159,6 +159,29 @@ impl Language for Python {
                 run::script_type(Some(icon())),
                 run::tests_type(Some(icon())),
             ],
+            // debugpy (D-522), from the project's environment: each plan
+            // names its interpreter (`DebugPlan::adapter`).
+            debug_adapters: vec![oxide_workbench::language::DebugAdapter {
+                language: "python",
+                extensions: vec!["py"],
+                adapter_id: "debugpy",
+                command: |_| if cfg!(windows) { "python" } else { "python3" }.into(),
+                args: vec!["-m", "debugpy.adapter"],
+                transport: oxide_workbench::language::DebugTransport::Stdio,
+                exception_filters: vec![
+                    oxide_workbench::language::ExceptionFilter {
+                        id: "uncaught",
+                        label: "Python: uncaught exceptions",
+                        default: true,
+                    },
+                    oxide_workbench::language::ExceptionFilter {
+                        id: "raised",
+                        label: "Python: raised exceptions",
+                        default: false,
+                    },
+                ],
+                launch: |_| serde_json::json!({}),
+            }],
             ..Default::default()
         }
     }

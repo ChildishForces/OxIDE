@@ -194,6 +194,10 @@ pub struct DebugPlan {
     /// for Reload Changed Classes (D-480): run, then the adapter asked to
     /// load what changed (`reloadChangedClasses`, a custom request).
     pub reload: Option<RunConfig>,
+    /// The adapter to start (a program and its arguments) in place of the
+    /// language's, when it depends on the project (D-522: the project's
+    /// Python, with `-m debugpy.adapter`).
+    pub adapter: Option<(String, Vec<String>)>,
 }
 
 /// See [`DebugPlan::waits`].

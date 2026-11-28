@@ -23,7 +23,7 @@
 use std::path::{Path, PathBuf};
 
 use oxide_workbench::language::RunnableKind;
-use oxide_workbench::profile::RunConfig;
+use oxide_workbench::profile::{DebugPlan, RunConfig};
 use oxide_workbench::run_configs::{
     CWD, ConfigField, ConfigType, FieldKind, Values, folder, split_args,
 };
@@ -217,28 +217,8 @@ pub fn script_type(icon: Option<oxide_render::Icon>) -> ConfigType {
             ),
             cwd_field(),
         ],
-        command: Box::new(|root, v| {
-            let cwd = folder(root, v.get(CWD));
-            let target = get(v, "target");
-            if target.is_empty() {
-                return Err("No script or module to run".into());
-            }
-            let mut args = split_args(get(v, "options"));
-            if get(v, "kind") == "module" {
-                args.extend(["-m".to_string(), target.to_string()]);
-            } else {
-                args.push(target.to_string());
-            }
-            args.extend(split_args(get(v, "args")));
-            Ok(RunConfig {
-                name: String::new(),
-                program: interpreter(&cwd, get(v, INTERPRETER)),
-                args,
-                cwd,
-                env: vec![("PYTHONUNBUFFERED".into(), "1".into())],
-            })
-        }),
-        debug: None,
+        command: Box::new(script_command),
+        debug: Some(Box::new(|root, v| debug_plan(script_command(root, v)?))),
         runnables: Some((
             "python",
             Box::new(|file, r| {
@@ -267,6 +247,29 @@ pub fn script_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         test_id: None,
         destination: None,
     }
+}
+
+/// The Python type's command: the interpreter running a script or module.
+fn script_command(root: &Path, v: &Values) -> Result<RunConfig, String> {
+    let cwd = folder(root, v.get(CWD));
+    let target = get(v, "target");
+    if target.is_empty() {
+        return Err("No script or module to run".into());
+    }
+    let mut args = split_args(get(v, "options"));
+    if get(v, "kind") == "module" {
+        args.extend(["-m".to_string(), target.to_string()]);
+    } else {
+        args.push(target.to_string());
+    }
+    args.extend(split_args(get(v, "args")));
+    Ok(RunConfig {
+        name: String::new(),
+        program: interpreter(&cwd, get(v, INTERPRETER)),
+        args,
+        cwd,
+        env: vec![("PYTHONUNBUFFERED".into(), "1".into())],
+    })
 }
 
 /// The test names to run: each line of `tests` under `target` (or alone
@@ -369,7 +372,9 @@ pub fn tests_type(icon: Option<oxide_render::Icon>) -> ConfigType {
             cwd_field(),
         ],
         command: Box::new(|root, v| test_command(&folder(root, v.get(CWD)), v)),
-        debug: None,
+        debug: Some(Box::new(|root, v| {
+            debug_plan(test_command(&folder(root, v.get(CWD)), v)?)
+        })),
         runnables: Some((
             "python",
             Box::new(|file, r| {
@@ -467,6 +472,87 @@ fn detect(root: &Path) -> Vec<(String, Values)> {
             (CWD.to_string(), String::new()),
         ]),
     )]
+}
+
+/// Whether the interpreter's virtual environment has debugpy; `None` when
+/// it isn't one (a system Python: it may, or may not).
+fn has_debugpy(interpreter: &str) -> Option<bool> {
+    let env = Path::new(interpreter).parent()?.parent()?;
+    if !env.join("pyvenv.cfg").is_file() {
+        return None;
+    }
+    let windows = env.join("Lib/site-packages/debugpy").is_dir();
+    let unix = std::fs::read_dir(env.join("lib")).is_ok_and(|d| {
+        d.flatten()
+            .any(|e| e.path().join("site-packages/debugpy").is_dir())
+    });
+    Some(windows || unix)
+}
+
+/// Debugging a command (D-522): debugpy's adapter on the same interpreter,
+/// launching what the command runs (a script or `-m module`, its options
+/// and arguments) in the same folder and environment. Test reporters stay
+/// quiet: a debug session's output isn't the test runner's.
+fn debug_plan(c: RunConfig) -> Result<DebugPlan, String> {
+    if has_debugpy(&c.program) == Some(false) {
+        return Err("Debugging needs debugpy in the project's environment: \
+                    `uv add --dev debugpy`, or `pip install debugpy` in it"
+            .into());
+    }
+    let mut python_args = Vec::new();
+    let mut i = 0;
+    while i < c.args.len() && c.args[i].starts_with('-') && c.args[i] != "-m" {
+        python_args.push(c.args[i].clone());
+        // `-X dev`, `-W error`: the option's value.
+        if matches!(c.args[i].as_str(), "-X" | "-W" | "-Q") && i + 1 < c.args.len() {
+            python_args.push(c.args[i + 1].clone());
+            i += 1;
+        }
+        i += 1;
+    }
+    let mut launch = serde_json::json!({
+        "request": "launch",
+        "python": [c.program],
+        "pythonArgs": python_args,
+        "cwd": c.cwd,
+        "console": "internalConsole",
+        "justMyCode": true,
+        "showReturnValue": true,
+    });
+    let rest: Vec<String> = match c.args.get(i).map(String::as_str) {
+        Some("-m") => {
+            let module = c.args.get(i + 1).ok_or("No module to debug")?;
+            launch["module"] = module.clone().into();
+            c.args[i + 2..].to_vec()
+        }
+        Some(script) => {
+            launch["program"] = c.cwd.join(script).to_string_lossy().into_owned().into();
+            c.args[i + 1..].to_vec()
+        }
+        None => return Err("No script or module to debug".into()),
+    };
+    // OxIDE's pytest plugin stays loaded (its names), but quiet.
+    launch["args"] = rest.into();
+    let mut env: serde_json::Map<String, serde_json::Value> = c
+        .env
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone().into()))
+        .collect();
+    env.insert("OXIDE_TEST_EVENTS".into(), "0".into());
+    launch["env"] = env.into();
+    Ok(DebugPlan {
+        name: String::new(),
+        language: "python",
+        build: None,
+        waits: None,
+        hosted_by: None,
+        reload: None,
+        adapter: Some((
+            c.program,
+            vec!["-m".to_string(), "debugpy.adapter".to_string()],
+        )),
+        launch: Box::new(move |_| Ok(launch)),
+    })
 }
 
 /// Reads OxIDE's reporters' `##oxide-test` lines; anything else is the
@@ -620,6 +706,57 @@ mod tests {
             (s.command)(&dir, &m).unwrap().args,
             ["-m", "http.server", "8000"]
         );
+    }
+
+    /// debugpy's launch from each command (D-522): a script with options,
+    /// a module, the tests' pytest; refused where the project's environment
+    /// lacks debugpy.
+    #[test]
+    fn debugging_launches_what_runs() {
+        let launch = |c: RunConfig| {
+            let plan = debug_plan(c).unwrap();
+            assert_eq!(plan.adapter.as_ref().unwrap().1, ["-m", "debugpy.adapter"]);
+            (plan.launch)("").unwrap()
+        };
+        let c = |args: &[&str]| RunConfig {
+            name: String::new(),
+            program: "python3".into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            cwd: PathBuf::from("/p/app"),
+            env: vec![("PYTHONUNBUFFERED".into(), "1".into())],
+        };
+        let l = launch(c(&["-X", "dev", "serve.py", "--port", "8000"]));
+        assert_eq!(l["program"], "/p/app/serve.py");
+        assert_eq!(l["pythonArgs"], serde_json::json!(["-X", "dev"]));
+        assert_eq!(l["args"], serde_json::json!(["--port", "8000"]));
+        assert_eq!(l["python"], serde_json::json!(["python3"]));
+        assert_eq!(l["console"], "internalConsole");
+        assert_eq!(l["env"]["OXIDE_TEST_EVENTS"], "0");
+        let l = launch(c(&[
+            "-m",
+            "pytest",
+            "-p",
+            "oxide_pytest",
+            "tests/t.py::test_a",
+        ]));
+        assert_eq!(l["module"], "pytest");
+        assert_eq!(
+            l["args"],
+            serde_json::json!(["-p", "oxide_pytest", "tests/t.py::test_a"])
+        );
+        // A virtual environment without debugpy: how to get it.
+        let dir = scratch("debugpy");
+        let bin = dir.join(if cfg!(windows) { "Scripts" } else { "bin" });
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(dir.join("pyvenv.cfg"), "").unwrap();
+        let py = bin.join("python").to_string_lossy().into_owned();
+        let mut no = c(&["a.py"]);
+        no.program = py.clone();
+        assert!(debug_plan(no).err().unwrap().contains("debugpy"));
+        std::fs::create_dir_all(dir.join("lib/python3.13/site-packages/debugpy")).unwrap();
+        let mut yes = c(&["a.py"]);
+        yes.program = py;
+        assert!(debug_plan(yes).is_ok());
     }
 
     #[test]

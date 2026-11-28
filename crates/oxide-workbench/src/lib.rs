@@ -6053,9 +6053,17 @@ impl Workbench {
             self.notice = Some(format!("No debugger for {}", plan.language));
             return;
         };
+        // The plan's own adapter command, where it depends on the project
+        // (D-522: its Python's debugpy), else the language's.
+        let (command, args) = plan.adapter.clone().unwrap_or_else(|| {
+            (
+                (a.command)(&self.settings),
+                a.args.iter().map(|s| s.to_string()).collect(),
+            )
+        });
         let spec = debug::AdapterSpec {
-            command: (a.command)(&self.settings),
-            args: a.args.iter().map(|s| s.to_string()).collect(),
+            command,
+            args,
             transport: a.transport,
             adapter_id: a.adapter_id,
             launch: (a.launch)(&self.settings),

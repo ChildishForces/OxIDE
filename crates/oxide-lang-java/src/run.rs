@@ -238,6 +238,7 @@ fn waiting_plan(build: RunConfig, dir: &Path, port: u16) -> DebugPlan {
         language: "jvm",
         hosted_by: Some(server_file(dir)),
         reload,
+        adapter: None,
         build: Some(build),
         waits: Some(jvm_starting),
         launch: Box::new(move |_: &str| attach_launch(&root, port)),
