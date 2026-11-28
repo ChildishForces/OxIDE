@@ -99,8 +99,43 @@ pub struct LanguageDef {
     /// An SVG for its files in the Project view and tabs.
     #[serde(default)]
     pub icon: Option<String>,
+    /// What implements and overrides what, for the gutter's markers
+    /// (D-501): a `hierarchy.scm` query and how its server is asked.
+    #[serde(default)]
+    pub hierarchy: Option<HierarchyDef>,
     #[serde(default)]
     pub server: Option<ServerDef>,
+}
+
+/// `[language.hierarchy]` (D-501): the query (captures as
+/// `oxide_workbench::hierarchy_query` documents) and, optionally, how the
+/// other ends are found.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct HierarchyDef {
+    pub query: String,
+    /// `supers` (default: the supertypes' definitions, then a member by
+    /// name), `declaration` or `implementation`.
+    #[serde(default)]
+    pub up: Option<HierarchyUp>,
+    /// `implementation` (default) or `references`.
+    #[serde(default)]
+    pub down: Option<HierarchyDown>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum HierarchyUp {
+    Supers,
+    Declaration,
+    Implementation,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum HierarchyDown {
+    Implementation,
+    References,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -251,6 +286,30 @@ settings = { enable_snippets = true }
         assert_eq!(l.symbols[0].suffix, "()");
         assert_eq!(l.server.as_ref().unwrap().command, "zls");
         assert_eq!(l.block_comment.as_ref().unwrap()[1], "*/");
+    }
+
+    #[test]
+    fn a_hierarchy_reads_and_its_strategies_are_checked() {
+        let base = "id = \"x\"\nname = \"X\"\nversion = \"1\"\n[[language]]\nid = \"x\"\nname = \"X\"\nextensions = [\"x\"]\ngrammar = \"g.wasm\"\nhighlights = \"h.scm\"\n";
+        let m = Manifest::parse(&format!(
+            "{base}[language.hierarchy]\nquery = \"queries/hierarchy.scm\"\nup = \"implementation\"\ndown = \"references\"\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            m.languages[0].hierarchy,
+            Some(HierarchyDef {
+                query: "queries/hierarchy.scm".into(),
+                up: Some(HierarchyUp::Implementation),
+                down: Some(HierarchyDown::References),
+            })
+        );
+        assert!(
+            Manifest::parse(&format!(
+                "{base}[language.hierarchy]\nquery = \"q.scm\"\nup = \"super\"\n"
+            ))
+            .is_err(),
+            "a misspelled strategy"
+        );
     }
 
     #[test]

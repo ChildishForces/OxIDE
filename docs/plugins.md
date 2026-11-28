@@ -64,6 +64,11 @@ fold_runs = ["comment"]           # kinds whose runs of lines fold together
 symbols = [{ kind = "function_declaration", suffix = "()" }]  # breadcrumbs, Structure
 injection_names = ["zig"]         # names in code fences and injections; default: id and extensions
 
+[language.hierarchy]              # the gutter's implements / implemented markers
+query = "queries/hierarchy.scm"
+up = "supers"                     # or "declaration", "implementation"
+down = "implementation"           # or "references"
+
 [language.server]
 command = "zls"                   # looked up on PATH and the usual install folders
 args = []
@@ -90,6 +95,37 @@ Most published queries are written for Neovim. Set `query_style = "neovim"` for 
 - **`#lua-match?`:** translated to a regex `#match?`.
 
 With either style, `@spell`, `@nospell`, `@conceal` and captures starting with `_` are ignored.
+
+#### Implementation markers
+
+`[language.hierarchy]` gives the language the gutter's implements / implemented markers (I↑, O↑, I↓, O↓), as built-in languages have. `query` is a tree-sitter query with these captures (OxIDE's own rule: the first pattern that captures a node wins; `query_style` doesn't apply):
+
+| Capture | Is |
+|---|---|
+| `@interface` | an interface (a trait, a protocol): marked when implemented |
+| `@type` | a type (a class, a struct): marked when implemented or subclassed |
+| `@implementation` | a block implementing its `@super`s, not marked itself (an `impl Trait for T`, an extension) |
+| `@name` | the name of what the pattern captures |
+| `@super` | a supertype as written in it (`Base`, `pkg.Iface`, `Base<T>`); several may be captured, across patterns |
+| `@member` | an interface's required member; in a type with supertypes, a member that may implement one |
+| `@member.provided` | an interface's member with a default |
+| `@member.overriding` | a member that certainly implements or overrides one (an `override` keyword) |
+| `@member.overridable` | a type's member that subtypes may override |
+| `@member.abstract` | a type's member without a body, which subtypes implement |
+| `@member.candidate` | something that may implement an interface's wherever it is (implicit interfaces), found by `up` alone |
+
+A member belongs to the innermost interface, type or implementation around it. `(#set! what "property")` in a member's pattern says what it is in its tooltip (default `method`); put it inside the pattern's outer parentheses. Captures starting with `_` are the pattern's own, for predicates (`(#eq? @_a "Override")`).
+
+How the server is asked:
+- **`up`**, for a member that implements or overrides one:
+  - `supers` (the default): the definitions of its type's supertypes, then a member of the same name there, up to three levels;
+  - `declaration`: the server's declaration goes there;
+  - `implementation`: the server answers implementation both ways (a concrete member gives what it implements).
+- **`down`**, for what implements an interface, type or member:
+  - `implementation` (the default): the server's implementation;
+  - `references`: references to the type, kept where they're a supertype as written, for servers without implementation.
+
+The query and grammar load when the first file of the language is shown. If the query doesn't compile, the plugin's error is printed and the language has no markers.
 
 #### The language server
 

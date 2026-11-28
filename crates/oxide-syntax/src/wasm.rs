@@ -23,8 +23,9 @@ pub fn load_wasm_language(name: &str, bytes: &[u8]) -> Result<Language, String> 
         .map_err(|e| format!("can't load the {name} grammar: {e}"))
 }
 
-/// A parser for `language`, with a WASM store if it needs one.
-pub(crate) fn parser_for(language: &Language) -> Parser {
+/// A parser for `language`, with a WASM store if it needs one: every
+/// parser comes from here (a plugin's grammar needs the store).
+pub fn parser_for(language: &Language) -> Parser {
     let mut parser = Parser::new();
     if language.is_wasm()
         && let Ok(store) = WasmStore::new(engine())

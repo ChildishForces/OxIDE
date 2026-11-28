@@ -171,3 +171,38 @@ fn a_component_inspects_and_acts() {
         1
     );
 }
+
+/// A plugin's `[language.hierarchy]` (D-501): its query on the plugin's
+/// WASM grammar becomes the language's hierarchy finder, loaded on first
+/// use, with the strategies it names.
+#[test]
+fn a_language_pack_gives_hierarchy_markers() {
+    let mut lang = zig();
+    let dir = std::env::temp_dir().join(format!("oxide-hierarchy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let query = dir.join("hierarchy.scm");
+    std::fs::write(
+        &query,
+        "(variable_declaration (identifier) @name (struct_declaration)) @type\n\
+         (struct_declaration (function_declaration name: (identifier) @name) @member.overridable)\n",
+    )
+    .unwrap();
+    lang.def.hierarchy = Some(manifest::HierarchyDef {
+        query: query.to_string_lossy().into_owned(),
+        up: None,
+        down: Some(manifest::HierarchyDown::References),
+    });
+    let c = lang.contributions();
+    let h = &c.hierarchy[0];
+    assert_eq!(h.extensions, vec!["zig", "zon"]);
+    assert_eq!(h.down, oxide_workbench::language::DownStrategy::References);
+    assert_eq!(h.up, oxide_workbench::language::UpStrategy::SupersByName);
+    let found: Vec<(usize, String)> = (h.find)(
+        "const Shape = struct {\n    fn area(self: Shape) f64 {\n        return 0;\n    }\n};\n",
+    )
+    .into_iter()
+    .map(|i| (i.line, i.name))
+    .collect();
+    assert_eq!(found, vec![(0, "Shape".into()), (1, "area".into())]);
+    std::fs::remove_dir_all(&dir).ok();
+}

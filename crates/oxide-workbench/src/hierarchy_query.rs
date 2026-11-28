@@ -30,7 +30,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use oxide_syntax::tree_sitter::{Language, Node, Parser, Query, QueryCursor};
+use oxide_syntax::tree_sitter::{Language, Node, Query, QueryCursor};
 use streaming_iterator::StreamingIterator;
 
 use crate::language::{FindHierarchy, HierarchyItem, HierarchyKind, SuperName};
@@ -164,10 +164,8 @@ fn super_name(text: &str, node: Node) -> Option<SuperName> {
 }
 
 fn find(language: &Language, query: &Query, text: &str) -> Vec<HierarchyItem> {
-    let mut parser = Parser::new();
-    if parser.set_language(language).is_err() {
-        return Vec::new();
-    }
+    // A plugin's grammar (WASM) needs its parser's store.
+    let mut parser = oxide_syntax::parser_for(language);
     let Some(tree) = parser.parse(text, None) else {
         return Vec::new();
     };

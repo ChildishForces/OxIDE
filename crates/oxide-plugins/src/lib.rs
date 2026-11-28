@@ -240,6 +240,52 @@ impl PluginLanguage {
 }
 
 impl PluginLanguage {
+    /// Its hierarchy finder, from `[language.hierarchy]` (D-501): the
+    /// grammar and query are loaded on first use, so a plugin costs
+    /// nothing at startup. A query that doesn't load finds nothing (and
+    /// says why once).
+    fn hierarchy(
+        self: &Arc<Self>,
+        h: &manifest::HierarchyDef,
+    ) -> oxide_workbench::language::HierarchyContribution {
+        use oxide_workbench::language::{DownStrategy, FindHierarchy, UpStrategy};
+        let me = self.clone();
+        let rel = h.query.clone();
+        let cell: Arc<std::sync::OnceLock<Option<FindHierarchy>>> = Arc::default();
+        let find: FindHierarchy = Arc::new(move |text: &str| {
+            let f = cell.get_or_init(|| {
+                let load = || -> Result<FindHierarchy, String> {
+                    let wasm = std::fs::read(me.dir.join(&me.def.grammar))
+                        .map_err(|e| format!("{}: {e}", me.def.grammar))?;
+                    let language = oxide_syntax::load_wasm_language(me.grammar_name(), &wasm)?;
+                    let query = std::fs::read_to_string(me.dir.join(&rel))
+                        .map_err(|e| format!("{rel}: {e}"))?;
+                    oxide_workbench::hierarchy_query::finder(language, &query)
+                };
+                load()
+                    .map_err(|e| eprintln!("plugin {}: {e}", me.plugin))
+                    .ok()
+            });
+            f.as_ref().map(|f| f(text)).unwrap_or_default()
+        });
+        oxide_workbench::language::HierarchyContribution {
+            extensions: leak_all(&self.def.extensions),
+            find,
+            has_default: None,
+            up: match h.up {
+                Some(manifest::HierarchyUp::Declaration) => UpStrategy::Declaration,
+                Some(manifest::HierarchyUp::Implementation) => UpStrategy::Implementation,
+                Some(manifest::HierarchyUp::Supers) | None => UpStrategy::SupersByName,
+            },
+            down: match h.down {
+                Some(manifest::HierarchyDown::References) => DownStrategy::References,
+                Some(manifest::HierarchyDown::Implementation) | None => {
+                    DownStrategy::Implementation
+                }
+            },
+        }
+    }
+
     /// Its language server, which runs only once the user allows it
     /// (ADR 0018 §6): the consent is keyed by the plugin's id and version.
     fn server(
@@ -302,6 +348,12 @@ impl Language for PluginLanguage {
             dir: self.dir.clone(),
             def: d.clone(),
         });
+        let hierarchy = d
+            .hierarchy
+            .as_ref()
+            .map(|h| me.hierarchy(h))
+            .into_iter()
+            .collect();
         let grammar = GrammarContribution {
             names,
             extensions: extensions.clone(),
@@ -316,6 +368,7 @@ impl Language for PluginLanguage {
         });
         LanguageContributions {
             grammars: vec![grammar],
+            hierarchy,
             language_servers: d
                 .server
                 .as_ref()

@@ -12,7 +12,7 @@
 mod inject;
 pub mod neovim;
 mod wasm;
-pub use wasm::load_wasm_language;
+pub use wasm::{load_wasm_language, parser_for};
 mod service;
 
 /// Drop `value` on a background thread: for syntax trees, whose freeing

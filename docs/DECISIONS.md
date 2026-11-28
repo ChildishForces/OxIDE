@@ -6987,6 +6987,19 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - **Clicks and ⌘U:** clicking `Base`'s I↓ goes straight to `Square` (its one implementation). ⌘U from inside `Square.area` opens `Base.java` at `area`.
   - **Checks:** fmt, clippy (no new warnings), all tests.
 
+### D-501 · Hierarchy markers for plugins' languages
+
+- **Chunk X1** of [`hierarchy-markers-plan.md`](hierarchy-markers-plan.md).
+- **The manifest:** `[language.hierarchy]` in `plugin.toml`, with `query` (a `hierarchy.scm` with the captures `hierarchy_query` documents), optional `up` (`supers`, `declaration`, `implementation`) and optional `down` (`implementation`, `references`). Misspelled values are errors, as unknown keys are.
+- **Loading** (`PluginLanguage::hierarchy`): the WASM grammar and the query load the first time a file of the language is shown, so a plugin adds nothing at startup. If they don't load, the plugin's error is printed once and the language has no markers.
+- **Platform, found here:** the hierarchy engine made its parser with `Parser::new()`, which can't run a WASM grammar: it needs a store, and it would have found nothing, silently. `oxide_syntax::parser_for` (the one every parser comes from) is now public, and the engine uses it.
+- **No WIT change:** a hierarchy is data (a query), not code.
+- **The example Zig plugin** gets no hierarchy: Zig has no interfaces or inheritance.
+- **Docs:** `docs/plugins.md`'s manifest example and a section on the captures and strategies.
+- **Verified:**
+  - **Tests:** the manifest reads `[language.hierarchy]` and rejects a misspelled strategy; the Zig plugin's WASM grammar with a test query finds a struct and its method, with the named strategies.
+  - **Checks:** fmt, clippy (no new warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
