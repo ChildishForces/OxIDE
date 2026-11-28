@@ -124,6 +124,21 @@ impl Language for Go {
         LanguageContributions {
             // The gutter's implements / implemented markers (D-497).
             hierarchy: vec![hierarchy()],
+            // ⌥Enter without gopls's browsers and commands, which aren't
+            // edits (D-504, D-506). OxIDE's own Go intentions come later.
+            intentions: vec![oxide_workbench::language::IntentionContribution {
+                extensions: vec!["go"],
+                find: std::sync::Arc::new(|_, _| Vec::new()),
+                hide_kinds: vec![
+                    "source.assembly",
+                    "source.doc",
+                    "source.freesymbols",
+                    "source.splitPackage",
+                    "source.toggleCompilerOptDetails",
+                    "source.addTest",
+                    "gopls.doc.features",
+                ],
+            }],
             // New ▸ in the project view (D-426).
             new_files: vec![oxide_workbench::language::NewFileType {
                 title: "Go File",

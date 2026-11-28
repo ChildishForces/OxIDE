@@ -451,6 +451,9 @@ pub type FindIntentions =
 pub struct IntentionContribution {
     pub extensions: Vec<&'static str>,
     pub find: FindIntentions,
+    /// Code action kinds of the language's server to keep out of ⌥Enter
+    /// (prefixes: a browser or command that isn't an edit, D-504).
+    pub hide_kinds: Vec<&'static str>,
 }
 
 /// How a language writes what the intentions engine writes (D-505).

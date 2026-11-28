@@ -7086,6 +7086,28 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - De Morgan, including inside a not, under `&&`/`||` parents, and on a selection.
   - **Checks:** fmt, clippy (no new warnings), all tests.
 
+### D-506 · ⌥Enter lists OxIDE's intentions with the server's, with a preview (intentions plan, P2)
+
+- **Chunk P2** of [`intentions-plan.md`](intentions-plan.md).
+- **Asking:** ⌥Enter asks the server as before. It also runs the file's language's intention finder on a worker, on the text and selection then. The list shows once both have answered, and not if the text changed meanwhile. A file with intentions but no server still gets a list.
+- **Merging** (`intentions::merge`):
+  - **Order:** the server's quick fixes first (preferred leading), then OxIDE's intentions (badge `R`), then the server's other actions in its order.
+  - **Dedupe:** OxIDE's intention is dropped when the server offers the same (`duplicate`: titles such as "Invert if", "Apply De Morgan's law", "Swap operands"), so rust-analyzer's and gopls's own are the ones listed.
+  - **Hiding:** a language can hide its server's action kinds (`IntentionContribution::hide_kinds`). Go hides gopls's browsers and commands (assembly, documentation, add test, split package, compiler details, feature docs), found in A0.
+- **Preview** (Chris: "now"):
+  - **What:** beside the list, the changed lines as they'd be, highlighted as code, dedented, tabs as spaces, at most 16 lines. "+N other files" when an edit reaches further.
+  - **How:** OxIDE's intentions and server actions carrying their edit are worked out at once. Others are resolved for the preview (`Analysis::resolve_for_preview`, its own request, the previous one cancelled when the selection moves), and the resolved action is the one applied.
+  - **Not done:** a debounce. Holding an arrow key resolves each row it passes, each cancelling the one before.
+- **Applying** OxIDE's intention: its byte ranges become the buffer's chars, applied as one undo step with the caret kept, only if the text is the version it was found for.
+- **Also:** hover documentation is closed and held off while the list is open. In testing, the mouse resting where it clicked opened `if`'s documentation over the list.
+- **Verified:**
+  - **Tests:** merge order, dedupe and hidden kinds; the titles that count as the same; the preview's span, dedent, deletion, tabs and length limit.
+  - **Live** (snapshots):
+    - **TypeScript, no server installed:** ⌥Enter on `if` lists "Invert 'if' condition" with its preview. Choosing it writes `if (a >= b || b <= 0)` with the branches swapped to the file. On `&&` there are three entries, and moving down switches the preview to De Morgan's result.
+    - **Rust (rust-analyzer):** its "Invert if", "Replace if with match" and "Convert to guarded return" are listed, not OxIDE's. "Replace if with match" previews its `match` after being resolved for the preview.
+    - **Go (gopls):** only "Invert 'if' condition", where A0 found eight entries.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

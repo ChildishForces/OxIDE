@@ -307,6 +307,7 @@ fn intentions() -> Vec<oxide_workbench::language::IntentionContribution> {
         extensions: exts.to_vec(),
         find: oxide_workbench::intentions_query::finder(lang.into(), INTENTIONS, INTENTION_SYNTAX)
             .expect("bundled intentions query compiles"),
+        hide_kinds: Vec::new(),
     })
     .collect()
 }

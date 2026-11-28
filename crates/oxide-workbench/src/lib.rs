@@ -958,6 +958,14 @@ pub struct Workbench {
     intentions: intentions::Intentions,
     /// ⌥Enter in this editor, asked after the frame's edits are sent.
     pending_actions: Option<WidgetId>,
+    /// Languages' own intentions (D-505), and the ⌥Enter request being
+    /// answered by the server and by them (D-506).
+    intention_finders: Vec<language::IntentionContribution>,
+    ctx_actions: Option<CtxActions>,
+    native_found: (
+        std::sync::mpsc::Sender<NativeFound>,
+        std::sync::mpsc::Receiver<NativeFound>,
+    ),
     /// In-place rename (D-097).
     rename: rename::Rename,
     /// ⇧F6 in this editor, asked after the frame's edits are sent.
@@ -2110,6 +2118,9 @@ impl Workbench {
             pending_goto: None,
             intentions: intentions::Intentions::default(),
             pending_actions: None,
+            intention_finders: Vec::new(),
+            ctx_actions: None,
+            native_found: std::sync::mpsc::channel(),
             rename: rename::Rename::default(),
             pending_rename: None,
             pending_format: None,
@@ -2680,10 +2691,9 @@ impl Workbench {
         {
             self.notice = Some("No language server for this file".into());
         }
-        if let Some(editor) = self.pending_actions.take()
-            && !self.analysis.code_actions(tree, editor)
-        {
-            self.notice = Some("No language server for this file".into());
+        if let Some(editor) = self.pending_actions.take() {
+            let asked = self.analysis.code_actions(tree, editor);
+            self.ask_intentions(tree, editor, asked);
         }
         if let Some(editor) = self.pending_rename.take()
             && !self.analysis.prepare_rename(tree, editor)
@@ -5620,26 +5630,80 @@ impl Workbench {
     /// ⌥Enter: list the actions that came back, and apply the chosen one
     /// (once its edit is known).
     fn run_intentions(&mut self, tree: &mut WidgetTree) {
-        if let Some((editor, actions)) = self.analysis.actions_result.take() {
-            let actions = intentions::order(actions);
-            if actions.is_empty() {
-                self.notice = Some("No context actions here".into());
-            } else {
-                let anchor = tree
-                    .get_mut_quiet::<EditorView>(editor)
-                    .map(|e| e.caret_rect)
-                    .unwrap_or_default();
-                // It replaces whatever popup was up (IntelliJ's).
-                self.analysis.completion.close(tree);
-                self.params.close(tree);
-                self.intentions.show(tree, editor, actions, anchor);
+        // The server's answer and the language's own, for the request.
+        if let Some((editor, actions)) = self.analysis.actions_result.take()
+            && let Some(c) = self.ctx_actions.as_mut()
+            && c.editor == editor
+        {
+            c.server = Some(actions);
+        }
+        while let Ok((editor, version, found)) = self.native_found.1.try_recv() {
+            if let Some(c) = self.ctx_actions.as_mut()
+                && (c.editor, c.version) == (editor, version)
+            {
+                c.native = Some(found);
             }
         }
-        if let Some((editor, action)) = self.intentions.chosen(tree) {
-            match &action.edit {
+        if self
+            .ctx_actions
+            .as_ref()
+            .is_some_and(|c| c.server.is_some() && c.native.is_some())
+            && let Some(c) = self.ctx_actions.take()
+        {
+            let hide = c.hide.clone();
+            let entries = intentions::merge(
+                c.server.unwrap_or_default(),
+                c.native.unwrap_or_default(),
+                &hide,
+            );
+            let current = tree
+                .get_mut_quiet::<EditorView>(c.editor)
+                .filter(|e| e.buffer.version() == c.version)
+                .map(|e| e.caret_rect);
+            match current {
+                // Typed meanwhile: what was found is out of date.
+                None => {}
+                Some(_) if entries.is_empty() => {
+                    self.notice = Some("No context actions here".into());
+                }
+                Some(anchor) => {
+                    // It replaces whatever popup was up (IntelliJ's).
+                    self.analysis.completion.close(tree);
+                    self.params.close(tree);
+                    let uri = self.analysis.uri_of(c.editor);
+                    let lang = language::file_ext(&c.path).unwrap_or_default();
+                    self.intentions.show(
+                        tree, c.editor, c.version, c.text, uri, lang, entries, anchor,
+                    );
+                }
+            }
+        }
+        if self.intentions.is_open() {
+            let styler = self.syntax.code_styler();
+            self.intentions
+                .sync_preview(tree, &mut self.analysis, &styler);
+        }
+        match self.intentions.chosen(tree) {
+            Some(intentions::Chosen::Server(editor, action)) => match &action.edit {
                 Some(edit) => self.apply_edit(tree, edit),
                 None => self.analysis.resolve_code_action(tree, editor, &action),
+            },
+            Some(intentions::Chosen::Native(editor, version, i)) => {
+                let rects = match tree.get_mut_quiet::<EditorView>(editor) {
+                    Some(e) if e.buffer.version() == version => {
+                        let edits = intentions::char_edits(&e.buffer.rope(), &i);
+                        e.apply_edits_keeping_caret(edits)
+                    }
+                    _ => {
+                        self.notice = Some(format!("The file changed: “{}” not applied", i.title));
+                        Vec::new()
+                    }
+                };
+                for r in rects {
+                    tree.invalidate(r);
+                }
             }
+            None => {}
         }
         // Rename: edit the name in place, then rename it everywhere.
         if let Some(target) = self.analysis.rename_target.take() {
@@ -5758,6 +5822,65 @@ impl Workbench {
 
     /// Languages' hierarchy finders, for the gutter's implements /
     /// implemented markers (D-482).
+    /// Languages' own ⌥Enter intentions (D-505).
+    pub fn set_intentions(&mut self, finders: Vec<language::IntentionContribution>) {
+        self.intention_finders = finders;
+    }
+
+    /// ⌥Enter asked of the server (`asked`) and of the file's language's
+    /// own intentions, found on a worker (D-506); the list shows once both
+    /// have answered.
+    fn ask_intentions(&mut self, tree: &mut WidgetTree, editor: WidgetId, asked: bool) {
+        let Some(path) = self.path_of(editor) else {
+            return;
+        };
+        let ext = language::file_ext(&path).unwrap_or_default();
+        let finder = self
+            .intention_finders
+            .iter()
+            .find(|f| f.extensions.contains(&ext.as_str()))
+            .cloned();
+        if finder.is_none() && !asked {
+            self.notice = Some("No language server for this file".into());
+            return;
+        }
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return;
+        };
+        let rope = e.buffer.rope().clone();
+        let sel = e.buffer.sel.range();
+        let bytes = rope.char_to_byte(sel.start)..rope.char_to_byte(sel.end);
+        let version = e.buffer.version();
+        let text = rope.to_string();
+        self.ctx_actions = Some(CtxActions {
+            editor,
+            version,
+            text: text.clone(),
+            path,
+            server: (!asked).then(Vec::new),
+            native: finder.is_none().then(Vec::new),
+            hide: finder
+                .as_ref()
+                .map(|f| f.hide_kinds.clone())
+                .unwrap_or_default(),
+        });
+        if let Some(f) = finder {
+            let tx = self.native_found.0.clone();
+            let work = move || {
+                let _ = tx.send((editor, version, (f.find)(&text, bytes)));
+            };
+            match self.waker.clone() {
+                Some(w) => {
+                    std::thread::spawn(move || {
+                        work();
+                        w.wake();
+                    });
+                }
+                None => work(),
+            }
+        }
+    }
+
     pub fn set_hierarchy(&mut self, finders: Vec<language::HierarchyContribution>) {
         self.hierarchy.set_finders(finders);
     }
@@ -7846,9 +7969,12 @@ impl Workbench {
                 None => oxide_text::read_text(p).ok().map(|(t, _)| t),
             }
         };
-        if let Some(msg) = self
-            .hover
-            .run(tree, &mut self.analysis, &styler, active, &text_of)
+        // Not over ⌥Enter's list (the mouse rests where it clicked).
+        if self.intentions.is_open() {
+            self.hover.close(tree);
+        } else if let Some(msg) =
+            self.hover
+                .run(tree, &mut self.analysis, &styler, active, &text_of)
         {
             self.notice = Some(msg);
         }
@@ -13182,6 +13308,23 @@ impl WindowDelegate for Workbench {
         step.done("wake: search, navigation, intentions, hover, status");
     }
 }
+
+/// An ⌥Enter request being answered (D-506): the text it was asked for,
+/// and the server's and the language's own answers once they've come
+/// (`Some(vec![])` for one that won't).
+struct CtxActions {
+    editor: WidgetId,
+    version: u64,
+    text: String,
+    path: PathBuf,
+    server: Option<Vec<oxide_lsp::CodeAction>>,
+    native: Option<Vec<language::Intention>>,
+    hide: Vec<&'static str>,
+}
+
+/// OxIDE's own intentions found on a worker: (editor, buffer version,
+/// what was found).
+type NativeFound = (WidgetId, u64, Vec<language::Intention>);
 
 /// The LSP request for a go-to action.
 fn goto_kind(action: &Action) -> Option<oxide_lsp::Goto> {

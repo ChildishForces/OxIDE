@@ -11,10 +11,13 @@ The language server knows what can be fixed, rewritten or generated at any place
 
 Press {{action:editor.showIntentionActions}} (**Code** menu, or **Show Context Actions** at the top of the editor's right-click menu) to see what you can do at the caret, or with the selection.
 
-A list opens under the caret:
+A list opens under the caret, with what the language server offers and what OxIDE itself can do there:
 
 - **Quick fixes** come first: fixes for a problem on those lines, the server's preferred fix leading.
+- **Then OxIDE's own intentions**, where the file's language has them: small rewrites such as **Invert 'if' condition**, **Merge nested 'if's**, **Invert conditional expression**, **Replace '?:' with 'if else'**, **Flip** a comparison's operands and **Apply De Morgan's law**. Where the server already offers the same thing, only the server's is listed.
 - **Then everything else**, in the server's order: refactorings (extract, inline, rewrite), source actions (such as organising imports) and generators (code the server can write for you).
+
+Beside the list, a **preview** shows the code the selected entry would leave, as IntelliJ does. It follows the selection as you move through the list; a change to other files says how many.
 
 Each row has a badge for its kind:
 

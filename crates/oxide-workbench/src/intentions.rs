@@ -1,23 +1,77 @@
-//! ⌥Enter (D-095): IntelliJ's context actions at the caret, from the
-//! language server's code actions.
+//! ⌥Enter (D-095, D-506): IntelliJ's context actions at the caret, from
+//! the language server's code actions and OxIDE's own intentions (D-505).
 //!
-//! Order: quick fixes (for a problem) first, the server's preferred ones
-//! leading, then refactorings and source actions in the server's order.
-//! Ones the server marks disabled aren't listed.
+//! **Order:** quick fixes (for a problem) first, the server's preferred
+//! ones leading; then OxIDE's intentions; then the server's refactorings
+//! and source actions in its order. Left out:
+//! - actions the server marks disabled;
+//! - kinds the language hides (`IntentionContribution::hide_kinds`);
+//! - OxIDE's intentions the server already offers (by title, `duplicate`).
 //!
-//! Choosing one applies its edit. The server may send that edit only when
-//! asked (`codeAction/resolve`).
+//! **Preview** (IntelliJ's): beside the list, the code the selected entry
+//! would leave, the changed lines highlighted as code.
+//! - **OxIDE's** entries are worked out here.
+//! - **A server's with its edit** too.
+//! - **Others** are resolved for the preview (`Analysis::resolve_for_preview`),
+//!   the previous request cancelled when the selection moves on.
+//!
+//! **Choosing** applies the edit: OxIDE's at once; a server's resolved
+//! first if it has to be (and wasn't for its preview).
 
 use std::cell::Cell;
+use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 
-use oxide_lsp::CodeAction;
+use oxide_lsp::{CodeAction, FileChange};
 use oxide_render::{Color, Rect};
-use oxide_ui::kit::widgets::{Popup, PopupItem, PopupList};
+use oxide_ui::kit::widgets::{CodeStyler, Popup, PopupItem, PopupList};
 use oxide_ui::kit::{OverlayOptions, WidgetId, WidgetTree};
 
-/// The open list: popup, editor, actions shown, the one chosen.
-type List = (WidgetId, WidgetId, Vec<CodeAction>, Rc<Cell<Option<usize>>>);
+use crate::analysis::Analysis;
+use crate::language::Intention;
+
+/// One row of the list.
+#[derive(Clone, Debug)]
+pub enum Entry {
+    Server(CodeAction),
+    Native(Intention),
+}
+
+impl Entry {
+    pub fn title(&self) -> &str {
+        match self {
+            Entry::Server(a) => &a.title,
+            Entry::Native(i) => &i.title,
+        }
+    }
+}
+
+/// What was chosen: a server's action, or OxIDE's intention with the
+/// text version it was found for.
+pub enum Chosen {
+    Server(WidgetId, CodeAction),
+    Native(WidgetId, u64, Intention),
+}
+
+struct List {
+    popup: WidgetId,
+    list: WidgetId,
+    editor: WidgetId,
+    /// The buffer version and text the list was made for.
+    version: u64,
+    text: String,
+    uri: Option<String>,
+    /// The file's language, for highlighting the preview.
+    lang: String,
+    entries: Vec<Entry>,
+    chosen: Rc<Cell<Option<usize>>>,
+    /// The row previewed, and its popup.
+    previewed: Option<usize>,
+    preview: Option<WidgetId>,
+    /// Server actions resolved for their previews, by row.
+    resolved: HashMap<usize, CodeAction>,
+}
 
 #[derive(Default)]
 pub struct Intentions {
@@ -28,7 +82,7 @@ fn is_fix(a: &CodeAction) -> bool {
     a.kind.as_deref().is_some_and(|k| k.starts_with("quickfix"))
 }
 
-/// The actions to list, in order.
+/// The server's actions to list, in order.
 pub fn order(mut actions: Vec<CodeAction>) -> Vec<CodeAction> {
     actions.retain(|a| a.disabled.is_none());
     // Stable: the server's order within each group.
@@ -36,9 +90,59 @@ pub fn order(mut actions: Vec<CodeAction>) -> Vec<CodeAction> {
     actions
 }
 
-/// A badge: fixes red (IntelliJ's red bulb), refactorings amber, source
-/// actions blue, others (generators: no kind) green.
-fn badge(a: &CodeAction) -> (char, Color) {
+/// Whether a server's action titled `title` does what OxIDE's intention
+/// `id` does (servers name them alike: "Invert if", "Invert 'if'
+/// condition", "Apply De Morgan's law").
+pub fn duplicate(id: &str, title: &str) -> bool {
+    let t = title.to_lowercase();
+    let any = |words: &[&str]| words.iter().any(|w| t.contains(w));
+    match id {
+        "invert-if" => any(&["invert if", "invert 'if'"]),
+        "invert-ternary" => any(&["invert conditional", "invert '?:'", "invert ternary"]),
+        "ternary-to-if" => any(&[
+            "conditional expression with statements",
+            "'?:' with 'if",
+            "expand ternary",
+            "ternary to if",
+        ]),
+        "merge-ifs" => any(&["merge nested", "merge 'if'"]),
+        "flip-binary" => any(&["flip", "swap operands"]),
+        "de-morgan" => any(&["de morgan", "de morgan's"]),
+        _ => false,
+    }
+}
+
+/// The rows: the server's (without hidden kinds) and OxIDE's (without
+/// those the server offers too), in ⌥Enter's order.
+pub fn merge(server: Vec<CodeAction>, native: Vec<Intention>, hide: &[&str]) -> Vec<Entry> {
+    let server: Vec<CodeAction> = order(server)
+        .into_iter()
+        .filter(|a| {
+            let k = a.kind.as_deref().unwrap_or("");
+            !hide.iter().any(|h| k.starts_with(h))
+        })
+        .collect();
+    let native: Vec<Intention> = native
+        .into_iter()
+        .filter(|i| !server.iter().any(|a| duplicate(i.id, &a.title)))
+        .collect();
+    let fixes = server.iter().take_while(|a| is_fix(a)).count();
+    let mut out: Vec<Entry> = Vec::new();
+    let mut server = server.into_iter();
+    out.extend(server.by_ref().take(fixes).map(Entry::Server));
+    out.extend(native.into_iter().map(Entry::Native));
+    out.extend(server.map(Entry::Server));
+    out
+}
+
+/// A badge: fixes red (IntelliJ's red bulb), refactorings (OxIDE's
+/// intentions among them) amber, source actions blue, others (generators:
+/// no kind) green.
+fn badge(e: &Entry) -> (char, Color) {
+    let a = match e {
+        Entry::Native(_) => return ('R', oxide_ui::theme::NOTICE.get()),
+        Entry::Server(a) => a,
+    };
     let kind = a.kind.as_deref().unwrap_or("");
     if is_fix(a) {
         ('!', oxide_ui::theme::ERROR.get())
@@ -51,21 +155,98 @@ fn badge(a: &CodeAction) -> (char, Color) {
     }
 }
 
+/// At most this many lines of preview.
+const PREVIEW_LINES: usize = 16;
+
+/// The preview of `old` becoming `new`: the lines that changed, as they'd
+/// be, common indent removed (a deletion: the lines either side). `None`
+/// if nothing changed.
+pub fn preview(old: &str, new: &str) -> Option<String> {
+    let a: Vec<&str> = old.split('\n').collect();
+    let b: Vec<&str> = new.split('\n').collect();
+    let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    if head == a.len() && head == b.len() {
+        return None;
+    }
+    let tail = a[head..]
+        .iter()
+        .rev()
+        .zip(b[head..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    let (mut from, mut to) = (head, b.len() - tail);
+    if from == to {
+        // Only removed: the lines around where they were.
+        from = from.saturating_sub(1);
+        to = (to + 1).min(b.len());
+    }
+    // Tabs as spaces: the popup draws no tabs.
+    let expanded: Vec<String> = b[from..to]
+        .iter()
+        .map(|l| l.replace('\t', "    "))
+        .collect();
+    let mut lines: Vec<&str> = expanded.iter().map(String::as_str).collect();
+    let more = lines.len() > PREVIEW_LINES;
+    lines.truncate(PREVIEW_LINES);
+    let indent = lines
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.len() - l.trim_start().len())
+        .min()
+        .unwrap_or(0);
+    let mut out: Vec<String> = lines
+        .iter()
+        .map(|l| l.get(indent..).unwrap_or(l.trim_start()).to_string())
+        .collect();
+    if more {
+        out.push("…".into());
+    }
+    Some(out.join("\n"))
+}
+
+/// `text` with OxIDE's byte-range edits applied.
+fn apply_native(text: &str, i: &Intention) -> String {
+    crate::intentions_query::apply(text, &i.edits)
+}
+
+/// `text` (the file `uri`) with a server's edit applied, and how many
+/// other files it changes; `None` without an edit.
+fn apply_server(text: &str, uri: Option<&str>, a: &CodeAction) -> Option<(String, usize)> {
+    let edit = a.edit.as_ref()?;
+    let mut here = None;
+    let mut others = 0;
+    for c in &edit.changes {
+        match c {
+            FileChange::Edit { uri: u, edits, .. } if Some(u.as_str()) == uri => {
+                here = Some(crate::workspace_edit::apply_to_text(text, edits));
+            }
+            _ => others += 1,
+        }
+    }
+    Some((here.unwrap_or_else(|| text.to_string()), others))
+}
+
 impl Intentions {
-    /// List `actions` (already ordered) under the caret.
+    /// List `entries` (already merged) under the caret, for the text
+    /// they were found in.
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         tree: &mut WidgetTree,
         editor: WidgetId,
-        actions: Vec<CodeAction>,
+        version: u64,
+        text: String,
+        uri: Option<String>,
+        lang: String,
+        entries: Vec<Entry>,
         anchor: Rect,
     ) {
         self.close(tree);
-        let items = actions
+        let items = entries
             .iter()
-            .map(|a| PopupItem {
-                label: a.title.clone(),
-                badge: Some(badge(a)),
+            .map(|e| PopupItem {
+                label: e.title().to_string(),
+                badge: Some(badge(e)),
                 ..Default::default()
             })
             .collect();
@@ -81,31 +262,131 @@ impl Intentions {
         let c = chosen.clone();
         let mut list = PopupList::new(items, 0).on_accept(move |_, i| c.set(Some(i)));
         list.overlay = Some(popup);
-        tree.add_child(popup, list);
-        self.list = Some((popup, editor, actions, chosen));
+        let list = tree.add_child(popup, list);
+        self.list = Some(List {
+            popup,
+            list,
+            editor,
+            version,
+            text,
+            uri,
+            lang,
+            entries,
+            chosen,
+            previewed: None,
+            preview: None,
+            resolved: HashMap::new(),
+        });
     }
 
-    /// The action chosen, once (closing the list), with its editor.
-    pub fn chosen(&mut self, tree: &mut WidgetTree) -> Option<(WidgetId, CodeAction)> {
-        let (popup, editor, actions, chosen) = self.list.as_ref()?;
-        if let Some(i) = chosen.get() {
-            let picked = actions.get(i).cloned().map(|a| (*editor, a));
-            let popup = *popup;
-            self.list = None;
-            tree.close_overlay(popup);
+    /// Keep the preview on the selected row: worked out, or asked of the
+    /// server. Called each frame the list is up.
+    pub fn sync_preview(
+        &mut self,
+        tree: &mut WidgetTree,
+        analysis: &mut Analysis,
+        styler: &CodeStyler,
+    ) {
+        let Some(l) = self.list.as_mut() else {
+            return;
+        };
+        if let Some((tag, a)) = analysis.preview_resolved.take() {
+            let row = tag as usize;
+            l.resolved.insert(row, a);
+            if l.previewed == Some(row) {
+                l.previewed = None; // shown again, now with its edit
+            }
+        }
+        let Some(row) = tree
+            .get_mut_quiet::<PopupList>(l.list)
+            .and_then(|p| p.selected_item())
+        else {
+            return;
+        };
+        if l.previewed == Some(row) {
+            return;
+        }
+        l.previewed = Some(row);
+        if let Some(p) = l.preview.take() {
+            tree.close_overlay(p);
+        }
+        let shown = match &l.entries[row] {
+            Entry::Native(i) => Some((apply_native(&l.text, i), 0)),
+            Entry::Server(a) => {
+                let a = l.resolved.get(&row).unwrap_or(a);
+                match apply_server(&l.text, l.uri.as_deref(), a) {
+                    Some(s) => Some(s),
+                    None => {
+                        analysis.resolve_for_preview(l.editor, a, row as u64);
+                        None
+                    }
+                }
+            }
+        };
+        let Some((new, others)) = shown else {
+            return;
+        };
+        let mut md = match preview(&l.text, &new) {
+            Some(code) => format!("```{}\n{code}\n```", l.lang),
+            None if others > 0 => String::new(),
+            None => return,
+        };
+        if others > 0 {
+            let files = if others == 1 { "file" } else { "files" };
+            md.push_str(&format!("\n\n+{others} other {files}"));
+        }
+        l.preview = Some(oxide_ui::kit::widgets::doc_popup::show_passive(
+            tree,
+            &md,
+            Some(styler),
+            l.popup,
+        ));
+    }
+
+    /// The entry chosen, once (closing the list).
+    pub fn chosen(&mut self, tree: &mut WidgetTree) -> Option<Chosen> {
+        let l = self.list.as_ref()?;
+        if let Some(i) = l.chosen.get() {
+            let picked = l.entries.get(i).map(|e| match e {
+                Entry::Native(n) => Chosen::Native(l.editor, l.version, n.clone()),
+                Entry::Server(a) => {
+                    Chosen::Server(l.editor, l.resolved.get(&i).unwrap_or(a).clone())
+                }
+            });
+            self.close(tree);
             return picked;
         }
-        if !tree.is_overlay(*popup) {
-            self.list = None; // dismissed
+        if !tree.is_overlay(l.popup) {
+            self.close(tree); // dismissed
         }
         None
     }
 
     pub fn close(&mut self, tree: &mut WidgetTree) {
-        if let Some((popup, ..)) = self.list.take() {
-            tree.close_overlay(popup);
+        if let Some(l) = self.list.take() {
+            tree.close_overlay(l.popup);
+            if let Some(p) = l.preview {
+                tree.close_overlay(p);
+            }
         }
     }
+
+    pub fn is_open(&self) -> bool {
+        self.list.is_some()
+    }
+}
+
+/// OxIDE's intention's byte-range edits as char ranges of `text`'s rope.
+pub fn char_edits(rope: &oxide_syntax::Rope, i: &Intention) -> Vec<(Range<usize>, String)> {
+    i.edits
+        .iter()
+        .map(|(r, t)| {
+            (
+                rope.byte_to_char(r.start)..rope.byte_to_char(r.end),
+                t.clone(),
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -123,6 +404,14 @@ mod tests {
         }
     }
 
+    fn native(id: &'static str, title: &str) -> Intention {
+        Intention {
+            id,
+            title: title.into(),
+            edits: Vec::new(),
+        }
+    }
+
     #[test]
     fn fixes_first_preferred_leading_disabled_dropped() {
         let ordered = order(vec![
@@ -134,7 +423,77 @@ mod tests {
         ]);
         let titles: Vec<_> = ordered.iter().map(|a| a.title.as_str()).collect();
         assert_eq!(titles, ["Import", "Qualify", "Extract", "Inline"]);
-        assert_eq!(badge(&ordered[0]).0, '!');
-        assert_eq!(badge(&ordered[2]).0, 'R');
+        assert_eq!(badge(&Entry::Server(ordered[0].clone())).0, '!');
+        assert_eq!(badge(&Entry::Server(ordered[2].clone())).0, 'R');
+    }
+
+    #[test]
+    fn oxides_come_after_fixes_unless_the_server_has_them_and_hidden_kinds_go() {
+        let rows = merge(
+            vec![
+                action("Extract variable", "refactor.extract", false, false),
+                action("Add import", "quickfix", false, false),
+                action(
+                    "Invert 'if' condition",
+                    "refactor.rewrite.invertIf",
+                    false,
+                    false,
+                ),
+                action("Browse assembly", "source.assembly", false, false),
+            ],
+            vec![
+                native("invert-if", "Invert 'if' condition"),
+                native("de-morgan", "Apply De Morgan's law"),
+            ],
+            &["source.assembly"],
+        );
+        let titles: Vec<_> = rows.iter().map(|e| e.title()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Add import",
+                "Apply De Morgan's law",
+                "Extract variable",
+                "Invert 'if' condition"
+            ]
+        );
+        assert!(matches!(rows[3], Entry::Server(_)), "the server's kept");
+    }
+
+    #[test]
+    fn titles_say_what_servers_offer() {
+        assert!(duplicate("invert-if", "Invert if"));
+        assert!(duplicate("invert-if", "Invert 'if' condition"));
+        assert!(duplicate(
+            "de-morgan",
+            "Apply De Morgan's law, converting …"
+        ));
+        assert!(duplicate("flip-binary", "Swap operands to >"));
+        assert!(duplicate("invert-ternary", "Invert conditional"));
+        assert!(!duplicate("invert-if", "Replace if with match"));
+    }
+
+    #[test]
+    fn previews_show_the_changed_lines_dedented() {
+        let old = "fn f() {\n    if a {\n        x();\n    } else {\n        y();\n    }\n}\n";
+        let new = "fn f() {\n    if !a {\n        y();\n    } else {\n        x();\n    }\n}\n";
+        assert_eq!(
+            preview(old, new).unwrap(),
+            "if !a {\n    y();\n} else {\n    x();"
+        );
+        assert_eq!(
+            preview("a\nb\nc\n", "a\nc\n").unwrap(),
+            "a\nc",
+            "around a deletion"
+        );
+        assert_eq!(preview("same", "same"), None);
+        assert_eq!(
+            preview("\tif a {\n\t\tx()\n", "\tif !a {\n\t\tx()\n").unwrap(),
+            "if !a {"
+        );
+        assert_eq!(preview("a\n", "\tb\n\t\tc\n").unwrap(), "b\n    c");
+        let long_old = "x\n".repeat(40);
+        let long_new = "y\n".repeat(40);
+        assert!(preview(&long_old, &long_new).unwrap().ends_with('…'));
     }
 }

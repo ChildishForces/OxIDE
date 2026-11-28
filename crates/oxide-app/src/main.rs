@@ -459,6 +459,7 @@ fn main() {
     wb.set_excluded(excluded.clone());
     wb.set_run_markers(run_markers);
     wb.set_hierarchy(std::mem::take(&mut languages.hierarchy));
+    wb.set_intentions(std::mem::take(&mut languages.intentions));
     wb.set_debugging(std::mem::take(&mut languages.debug_adapters));
     wb.set_run_config_types(config_types);
     wb.set_grammars(languages.grammars);

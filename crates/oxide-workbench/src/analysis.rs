@@ -421,6 +421,10 @@ pub struct Analysis {
     action_resolving: Option<(usize, RequestId, WidgetId, u64)>,
     /// The resolved action, if nothing changed meanwhile.
     pub action_resolved: Option<CodeAction>,
+    /// A code action resolved for ⌥Enter's preview (D-506): server, id,
+    /// the row's tag; and the answer, by tag.
+    preview_resolving: Option<(usize, RequestId, u64)>,
+    pub preview_resolved: Option<(u64, CodeAction)>,
     /// A prepareRename in flight: server, id, editor, version, caret.
     rename_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
     /// What can be renamed there, for the text on screen.
@@ -530,6 +534,8 @@ impl Analysis {
             actions_result: None,
             action_resolving: None,
             action_resolved: None,
+            preview_resolving: None,
+            preview_resolved: None,
             rename_pending: None,
             rename_target: None,
             renaming: None,
@@ -1395,6 +1401,25 @@ impl Analysis {
         self.action_resolving = Some((doc.server, id, editor, e.buffer.version()));
     }
 
+    /// Resolve `action` for ⌥Enter's preview of row `tag` (D-506): the
+    /// previous one, if still unanswered, is cancelled. The answer lands
+    /// in `preview_resolved`.
+    pub fn resolve_for_preview(&mut self, editor: WidgetId, action: &CodeAction, tag: u64) {
+        if let Some((s, id, _)) = self.preview_resolving.take()
+            && let Some(c) = &self.servers[s].client
+        {
+            c.cancel(id);
+        }
+        let Some(doc) = self.docs.get(&self.primary(editor)) else {
+            return;
+        };
+        let Some(c) = &self.servers[doc.server].client else {
+            return;
+        };
+        let id = c.resolve_code_action(&action.raw);
+        self.preview_resolving = Some((doc.server, id, tag));
+    }
+
     /// The open editor showing `uri`, and whether its text is still what
     /// the server computed an edit for (`version`, if the server said;
     /// either way nothing typed since the last sync).
@@ -2131,6 +2156,16 @@ impl Analysis {
                     && e.buffer.caret() == caret
                 {
                     self.actions_result = Some((editor, actions));
+                }
+            }
+            LspEvent::CodeActionResolved { id, action }
+                if self
+                    .preview_resolving
+                    .is_some_and(|(srv, r, _)| srv == s && r == id) =>
+            {
+                let (_, _, tag) = self.preview_resolving.take().unwrap();
+                if let Some(a) = action {
+                    self.preview_resolved = Some((tag, a));
                 }
             }
             LspEvent::CodeActionResolved { id, action } => {
