@@ -454,7 +454,13 @@ pub struct EditorView {
     /// numbers' size (measured with the text's, `measure_cell`).
     annotation_chars: usize,
     number_cw: f32,
-    annotation_t: f32,
+    /// Its move (D-487): how open it was when the move began, and how far
+    /// through the move it is (0 to 1, linear in time). Each move eases out
+    /// from where it was to where it's going, opening or closing, so it
+    /// settles gently at either end; reversed midway, a new move starts
+    /// from where it is.
+    annotation_from: f32,
+    annotation_p: f32,
     annotation_open: bool,
     annotation_clicks: Vec<usize>,
     style: TextStyle,
@@ -1846,7 +1852,8 @@ impl EditorView {
             annotation_full: 0.0,
             annotation_chars: 0,
             number_cw: 0.0,
-            annotation_t: 0.0,
+            annotation_from: 0.0,
+            annotation_p: 1.0,
             annotation_open: false,
             annotation_clicks: Vec::new(),
             sticky_drawn: Vec::new(),
@@ -2224,6 +2231,8 @@ impl EditorView {
     /// column slides open or closed (D-475). Hidden, the labels stay until
     /// it has closed.
     pub fn set_annotations(&mut self, annotations: Option<Vec<Option<String>>>) -> bool {
+        let was_open = self.annotation_open;
+        let at = self.annotation_openness();
         match annotations {
             Some(a) => {
                 if self.annotation_open && self.annotations.as_ref() == Some(&a) {
@@ -2246,11 +2255,24 @@ impl EditorView {
                 self.annotation_open = false;
             }
         }
+        // A new move when the way it's going changed: from where it is.
+        if self.annotation_open != was_open {
+            self.annotation_from = at;
+            self.annotation_p = 0.0;
+        }
         if theme::motion::instant() {
-            self.annotation_t = if self.annotation_open { 1.0 } else { 0.0 };
+            self.annotation_p = 1.0;
         }
         self.sync_annotation_w();
         true
+    }
+
+    /// How open the blame column is (0 to 1): this move's ease-out from
+    /// where it began to where it's going.
+    fn annotation_openness(&self) -> f32 {
+        let target = if self.annotation_open { 1.0 } else { 0.0 };
+        let e = theme::motion::EASE_REVEAL.at(self.annotation_p);
+        self.annotation_from + (target - self.annotation_from) * e
     }
 
     /// The hints over lines (D-481): each line and its pieces (none yet:
@@ -2422,9 +2444,9 @@ impl EditorView {
             self.annotation_full =
                 (self.annotation_chars as f32 * self.number_char_w() + 16.0).ceil();
         }
-        let eased = theme::motion::EASE_REVEAL.at(self.annotation_t);
-        self.annotation_w = (self.annotation_full * eased).round();
-        if !self.annotation_open && self.annotation_t <= 0.0 {
+        let open = self.annotation_openness();
+        self.annotation_w = (self.annotation_full * open).round();
+        if !self.annotation_open && self.annotation_p >= 1.0 {
             self.annotations = None;
             self.annotation_full = 0.0;
             self.annotation_chars = 0;
@@ -2433,9 +2455,9 @@ impl EditorView {
     }
 
     /// How opaque the blame labels are: as far as the column is open,
-    /// on the same curve, so they fade with the slide (D-484).
+    /// so they fade with the slide (D-484).
     fn annotation_alpha(&self) -> f32 {
-        theme::motion::EASE_REVEAL.at(self.annotation_t)
+        self.annotation_openness()
     }
 
     /// Where the blame labels start (window px): carried by the column's
@@ -2456,19 +2478,17 @@ impl EditorView {
     /// A frame of the blame column opening or closing: the whole editor
     /// repainted (its text moves). Whether it's still moving.
     fn step_annotations(&mut self, cx: &mut EventCx, dt: f32) -> bool {
-        let target = if self.annotation_open { 1.0 } else { 0.0 };
-        if self.annotation_t == target {
+        if self.annotation_p >= 1.0 {
             return false;
         }
-        let step = dt / BLAME_SLIDE;
-        self.annotation_t = if self.annotation_t < target {
-            (self.annotation_t + step).min(target)
-        } else {
-            (self.annotation_t - step).max(target)
-        };
+        // A move takes the slide's time for the whole way, less for part
+        // of it (reversed midway), but not under a quarter.
+        let target = if self.annotation_open { 1.0 } else { 0.0 };
+        let span = (target - self.annotation_from).abs().max(0.25);
+        self.annotation_p = (self.annotation_p + dt / (BLAME_SLIDE * span)).min(1.0);
         self.sync_annotation_w();
         cx.set_needs_display();
-        self.annotation_t != target
+        self.annotation_p < 1.0
     }
 
     /// Breakpoints to show (D-167). Returns the rows to repaint.
@@ -6752,6 +6772,8 @@ mod tests {
         tree.update(BLAME_SLIDE * 0.3);
         let (w, _, alpha, _) = state(&mut tree);
         assert!(w > 0.0 && w < full, "sliding: {w}");
+        // Easing out: most of the way open a third of the way in (D-487).
+        assert!(w > 0.7 * full, "fast, then settling: {w} of {full}");
         // The text fades with the slide, on its curve, and rides in with
         // the column's edge (D-484).
         assert!(
@@ -6774,6 +6796,21 @@ mod tests {
         tree.update(BLAME_SLIDE * 0.3);
         let (w, _, alpha, kept) = state(&mut tree);
         assert!(w > 0.0 && alpha < 1.0 && kept, "{w} {alpha}");
+        // Closing eases out too (D-487): most of the way shut a third of
+        // the way in, settling gently into its edge, not the opening's
+        // curve backwards (an ease-in that slammed shut).
+        assert!(w < 0.3 * full, "fast, then settling: {w} of {full}");
+        // Reversed midway: on from where it is, no jump.
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.set_annotations(Some(labels.clone()));
+        assert_eq!(e.annotation_w, w, "no jump when it turns round");
+        tree.start_animation(id);
+        while tree.update(1.0 / 120.0) {}
+        assert_eq!(state(&mut tree).0, full, "open again");
+        tree.get_mut_quiet::<EditorView>(id)
+            .unwrap()
+            .set_annotations(None);
+        tree.start_animation(id);
         while tree.update(1.0 / 120.0) {}
         assert_eq!(state(&mut tree), (0.0, 0.0, 0.0, false));
         // Instant motion (the verifiers'): at once.

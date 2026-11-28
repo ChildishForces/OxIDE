@@ -6691,6 +6691,15 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
 - **The fix:** `KitWindow::paint` ends by asking for a frame at once (`redraw_at(now)`, the timed redraw's path, its first step one display frame) while `WidgetTree::wants_frame()`, any widget animating. The next `update` drops widgets that stopped, so it can't keep frames going. Secondary windows' animations step on the main window's frames, so they're unchanged.
 - **Verified:** a tree test (an animation started outside an event wants frames until its widget is done); fmt, clippy, all tests, every binary rebuilt, `kit-spike` and `ui-spike --verify-partial` (0 differing pixels; `editor-spike` at its earlier `*/` step). **Not seen live:** the broken path needs a real click on a hint in a live window, which I didn't drive.
 
+### D-487 · Blame's column eases out closing too (user)
+
+- **What (Chris):** "The opening is fine, but the dismissal is still not ease-out-like."
+- **The cause:** closing ran the opening's curve backwards (progress falling linearly through the same out-quint), which is an ease-in: it lingered open, then slammed shut. A third of the way in it was still 99.8% open.
+- **Now:** each move eases out from where the column is to where it's going (`annotation_from`, `annotation_p`; openness `from + (to − from) · EASE_REVEAL(p)`): fast at first, settling gently into place, open or shut. Turned round midway, a new move starts from where it is (no jump), taking the slide's time in proportion to the distance left, at least a quarter of it. The labels' fade and position still follow the openness.
+- **Verified:**
+  - **Test:** a third of the way in, more than 70% open when opening and under 30% when closing; turned round mid-close with no jump, then open again and shut.
+  - **Checks:** fmt, clippy, all tests, `kit-spike` and `ui-spike --verify-partial`.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
