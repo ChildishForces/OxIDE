@@ -231,6 +231,10 @@ class Server : LanguageServer, TextDocumentService, WorkspaceService, LanguageCl
             setTextDocumentSync(TextDocumentSyncKind.Full)
             completionProvider = CompletionOptions(false, listOf("."))
             setDefinitionProvider(true)
+            // OxIDE's gutter markers (D-500): what implements or overrides
+            // what, and what a method overrides.
+            setImplementationProvider(true)
+            setDeclarationProvider(true)
             setHoverProvider(true)
             diagnosticProvider = DiagnosticRegistrationOptions(false, false)
         }
@@ -648,6 +652,45 @@ class Server : LanguageServer, TextDocumentService, WorkspaceService, LanguageCl
             }
         }
         Either.forLeft(listOfNotNull(loc).toMutableList())
+    }
+
+    /** Where `el`'s name is (or the element, without a name). */
+    private fun locationOf(el: com.intellij.psi.PsiElement): Location? {
+        val nav = el.navigationElement
+        val vf = nav.containingFile?.virtualFile ?: return null
+        val d = FileDocumentManager.getInstance().getDocument(vf) ?: return null
+        val start = (nav as? com.intellij.psi.PsiNameIdentifierOwner)?.nameIdentifier?.textOffset ?: nav.textOffset
+        return Location(fileUri(vf, d), Range(pos(d, start), pos(d, start)))
+    }
+
+    /**
+     * What implements or overrides the class or method at the position:
+     * IntelliJ's Go to Implementation search (subclasses and implementing
+     * classes, overriding methods), in the project and its libraries.
+     */
+    override fun implementation(params: ImplementationParams): CompletableFuture<Either<MutableList<out Location>, MutableList<out LocationLink>>> = onProject { p ->
+        val el = target(p, params.textDocument.uri, params.position)
+            ?: return@onProject Either.forLeft(mutableListOf<Location>())
+        val found = readGivingWay {
+            com.intellij.psi.search.searches.DefinitionsScopedSearch
+                .search(el, com.intellij.psi.search.GlobalSearchScope.allScope(p))
+                .findAll()
+                .filter { it != el }
+                .mapNotNull { locationOf(it) }
+        }
+        Either.forLeft(found.toMutableList())
+    }
+
+    /**
+     * What the method at the position overrides or implements (its super
+     * methods), else nothing: Go to Super Method.
+     */
+    override fun declaration(params: DeclarationParams): CompletableFuture<Either<MutableList<out Location>, MutableList<out LocationLink>>> = onProject { p ->
+        val el = target(p, params.textDocument.uri, params.position)
+        val found = (el as? com.intellij.psi.PsiMethod)?.let { m ->
+            readGivingWay { m.findSuperMethods().mapNotNull { locationOf(it) } }
+        } ?: emptyList()
+        Either.forLeft(found.toMutableList())
     }
 
     override fun hover(params: HoverParams): CompletableFuture<Hover?> = onProject { p ->

@@ -39,6 +39,8 @@ use oxide_workbench::language::{
 use oxide_workbench::settings::{SettingDef, Settings};
 
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
+/// What implements and overrides what (D-500).
+const HIERARCHY: &str = include_str!("../queries/hierarchy.scm");
 const EXTENSIONS: &[&str] = &["java"];
 
 /// The JDK setting: `auto` or a JDK's home.
@@ -97,6 +99,8 @@ impl Language for Java {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // The gutter's implements / implemented markers (D-500).
+            hierarchy: vec![hierarchy()],
             grammars: vec![GrammarContribution {
                 names: vec!["java"],
                 extensions: EXTENSIONS.to_vec(),
@@ -264,3 +268,113 @@ fn grammar() -> Result<oxide_syntax::Grammar, String> {
 
 #[cfg(test)]
 mod tests;
+
+/// Java's hierarchy finder (D-500): up by the server's declaration (our
+/// IntelliJ server's super methods, exact), down by its implementation
+/// search.
+fn hierarchy() -> oxide_workbench::language::HierarchyContribution {
+    oxide_workbench::language::HierarchyContribution::from_query(
+        EXTENSIONS.to_vec(),
+        tree_sitter_java::LANGUAGE.into(),
+        HIERARCHY,
+    )
+    .expect("the bundled hierarchy query compiles")
+    .up(oxide_workbench::language::UpStrategy::Declaration)
+}
+
+#[cfg(test)]
+mod hierarchy_tests {
+    use oxide_workbench::language::HierarchyKind::{self, *};
+
+    #[test]
+    fn interfaces_classes_records_and_enums() {
+        let src = "\
+interface Shape extends Named, java.io.Serializable {
+  double area();
+  default String name() { return \"\"; }
+}
+abstract class Base<T> extends Parent<T> implements Shape, Comparable<Base<T>> {
+  public abstract double area();
+  @Override public String name() { return \"b\"; }
+  @java.lang.Override public String toString() { return \"\"; }
+  void plain() {}
+}
+record R(int x) implements Shape { public double area() { return 1; } }
+enum E implements Shape { A; public double area() { return 0; } }
+";
+        let found: Vec<(usize, String, HierarchyKind, Vec<String>)> =
+            (super::hierarchy().find)(src)
+                .into_iter()
+                .map(|i| {
+                    (
+                        i.line,
+                        i.name,
+                        i.kind,
+                        i.supers.into_iter().map(|s| s.name).collect(),
+                    )
+                })
+                .collect();
+        let s = |x: &str| x.to_string();
+        let shape = vec![s("Named"), s("Serializable")];
+        let base = vec![s("Parent"), s("Shape"), s("Comparable")];
+        let candidate = Implementing {
+            what: "method",
+            certain: false,
+        };
+        let certain = Implementing {
+            what: "method",
+            certain: true,
+        };
+        let overridable = Member {
+            provided: true,
+            what: "method",
+        };
+        assert_eq!(
+            found,
+            vec![
+                (0, s("Shape"), Interface, shape.clone()),
+                (
+                    1,
+                    s("area"),
+                    Member {
+                        provided: false,
+                        what: "method"
+                    },
+                    shape.clone()
+                ),
+                (
+                    2,
+                    s("name"),
+                    Member {
+                        provided: true,
+                        what: "method"
+                    },
+                    shape.clone()
+                ),
+                (4, s("Base"), Type, base.clone()),
+                (5, s("area"), candidate, base.clone()),
+                (
+                    5,
+                    s("area"),
+                    Member {
+                        provided: false,
+                        what: "method"
+                    },
+                    base.clone()
+                ),
+                (6, s("name"), certain, base.clone()),
+                (6, s("name"), overridable, base.clone()),
+                (7, s("toString"), certain, base.clone()),
+                (7, s("toString"), overridable, base.clone()),
+                (8, s("plain"), candidate, base.clone()),
+                (8, s("plain"), overridable, base.clone()),
+                (10, s("R"), Type, vec![s("Shape")]),
+                (10, s("area"), candidate, vec![s("Shape")]),
+                (10, s("area"), overridable, vec![s("Shape")]),
+                (11, s("E"), Type, vec![s("Shape")]),
+                (11, s("area"), candidate, vec![s("Shape")]),
+                (11, s("area"), overridable, vec![s("Shape")]),
+            ]
+        );
+    }
+}

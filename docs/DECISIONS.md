@@ -6963,6 +6963,30 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - **Clicks:** clicking `Base`'s marker lists `Square` and `Circle`.
   - **Checks:** fmt, clippy (no new warnings), all tests.
 
+### D-500 · Hierarchy markers for Java: implementation and super methods in OxIDE's Java server
+
+- **Chunks L8 and L9** of [`hierarchy-markers-plan.md`](hierarchy-markers-plan.md).
+- **The server** (`servers/intellij-lsp`, ADR 0019) now answers two more requests:
+  - **`textDocument/implementation`:** IntelliJ's `DefinitionsScopedSearch`, the search behind its own Go to Implementation (subclasses, implementing classes, overriding methods), in the project and its libraries;
+  - **`textDocument/declaration`:** a method's super methods (`PsiMethod.findSuperMethods`), which is Go to Super Method;
+  - **How they run:** both read in smart mode, giving way to writes (`readGivingWay`), and answer at the name of what they find.
+  - **Rebuilt** `dist/oxide-lsp.jar` and `SOURCES.sha256` with `build.sh`, against the IntelliJ Community 2026.3.0.1 OxIDE downloaded (with Chris's approval, into a throwaway state folder), kotlinc 2.4.10 and Homebrew's OpenJDK 27.
+- **Query** (`oxide-lang-java/queries/hierarchy.scm`):
+  - **Containers:** interfaces (with the interfaces they extend) are `@interface`; classes, records and enums (superclass and interfaces) are `@type`.
+  - **Members:**
+    - `@Override` (or `@java.lang.Override`) → certain;
+    - interface methods with a body (`default`) → provided;
+    - `abstract` methods → abstract;
+    - other class and enum methods → overridable, and candidates when their type has supertypes.
+- **Strategies:** up by **declaration** (exact, like rust-analyzer's, now that our server answers it), down by implementation.
+- **Verified:**
+  - **Tests:** the query on an interface extending a qualified one, a default method, an abstract generic class with a generic superclass and interfaces, `@Override` plain and qualified, a record and an enum implementing an interface. The jar's sources-hash test passes with the rebuilt jar.
+  - **Live, against the rebuilt server** (on OpenJDK 27), on a Gradle Java project in `/tmp` (the `java` plugin, offline):
+    - **`Base.java`:** `Base` gets I↓. `Base.area` (abstract) shows I↑ to `Shape.area` and I↓ together. `Base.name` gets I↑ to `Named.name`, found by IntelliJ's super-method search.
+    - **`Square.java`:** `area` (`@Override`) gets I↑; `describe` (no `@Override`) gets O↑, overriding `Shape`'s default.
+    - **Clicks and ⌘U:** clicking `Base`'s I↓ goes straight to `Square` (its one implementation). ⌘U from inside `Square.area` opens `Base.java` at `area`.
+  - **Checks:** fmt, clippy (no new warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
