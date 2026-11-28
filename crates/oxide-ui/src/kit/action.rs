@@ -144,7 +144,7 @@ pub mod actions {
     pub const GOTO_DECLARATION: Action = Action::new("editor.gotoDeclaration");
     pub const GOTO_IMPLEMENTATION: Action = Action::new("editor.gotoImplementation");
     pub const GOTO_TYPE_DECLARATION: Action = Action::new("editor.gotoTypeDeclaration");
-    /// What the member at the caret implements or overrides (D-475).
+    /// What the member at the caret implements or overrides (D-482).
     pub const GOTO_SUPER_METHOD: Action = Action::new("editor.gotoSuperMethod");
     pub const NAVIGATE_BACK: Action = Action::new("ide.back");
     pub const NAVIGATE_FORWARD: Action = Action::new("ide.forward");

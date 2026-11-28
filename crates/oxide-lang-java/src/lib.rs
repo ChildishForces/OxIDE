@@ -32,9 +32,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oxide_workbench::language::{
-    CommentContribution, DebugAdapter, DebugTransport, FileIcon, GrammarContribution, Language,
-    LanguageContributions, LanguageServer, NewFileType, RunnablesContribution, ServerConfig,
-    SymbolIcons, repository_root, standard_semantic_capture,
+    CommentContribution, DebugAdapter, DebugTransport, ExceptionFilter, FileIcon,
+    GrammarContribution, Language, LanguageContributions, LanguageServer, NewFileType,
+    RunnablesContribution, ServerConfig, SymbolIcons, repository_root, standard_semantic_capture,
 };
 use oxide_workbench::settings::{SettingDef, Settings};
 
@@ -135,6 +135,11 @@ impl Language for Java {
                 command: |_| "oxide-intellij-lsp".into(),
                 args: Vec::new(),
                 transport: DebugTransport::Stdio,
+                // IntelliJ's "Any exception" breakpoint, uncaught and caught.
+                exception_filters: vec![
+                    ExceptionFilter { id: "uncaught", label: "Java: uncaught exceptions", default: false },
+                    ExceptionFilter { id: "caught", label: "Java: caught exceptions", default: false },
+                ],
                 launch: |_| serde_json::json!({}),
             }],
             config_types: vec![
@@ -159,7 +164,9 @@ impl Language for Java {
                     "it runs on a JDK 25 or newer: install one (with Homebrew: brew install openjdk), then reopen the file",
                 ),
                 on_start: None,
-                // Headless, IntelliJ runs no file watcher (D-468).
+                // Without a JDK 25+, JetBrains Runtime (D-477).
+                runtime_download: Some(server::runtime_download),
+                // Headless, IntelliJ runs no file watcher (D-478).
                 watch_files: true,
                 download: Some(server::platform()),
                 env: Vec::new(),

@@ -387,13 +387,18 @@ pub struct Analysis {
     next_tag: u64,
     /// Their answers: (tag, locations).
     pub lookup_results: Vec<(u64, Vec<Location>)>,
-    /// Background go-to requests (the gutter's hierarchy markers, D-475):
+    /// Background go-to requests (the gutter's hierarchy markers, D-482):
     /// (server, id, tag); their answers (an empty list if it failed).
     asks_pending: Vec<(usize, RequestId, u64)>,
     pub ask_results: Vec<(u64, Vec<Location>)>,
     /// Bumped when what servers know of the project may have changed: one
-    /// finished loading, or a file was saved (D-475).
+    /// finished loading, or a file was saved (D-482).
     pub project_generation: u64,
+    /// Usages counted for hints over declarations (D-481): (server, id,
+    /// tag) in flight, and their answers, (tag, the count or `None` when
+    /// the server failed, so it's unknown rather than none).
+    usages_pending: Vec<(usize, RequestId, u64)>,
+    pub usage_results: Vec<(u64, Option<usize>)>,
     /// A hover request in flight: server, id, editor, version, char.
     hover_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
     /// Its answer, for the text on screen: (editor, char, Markdown, the
@@ -445,7 +450,8 @@ pub struct Analysis {
     consent_known: HashMap<usize, bool>,
     /// Servers' downloads (D-463), and the answers about them.
     downloads: crate::downloads::Downloads,
-    download_known: HashMap<usize, bool>,
+    /// Downloads answered about, by server and the download's consent key.
+    download_known: HashMap<(usize, String), bool>,
     /// Failed downloads already said (each once).
     download_failed: std::collections::HashSet<usize>,
     /// Plugins' inspections' problems, by editor (D-380): shown with the
@@ -510,6 +516,8 @@ impl Analysis {
             asks_pending: Vec::new(),
             ask_results: Vec::new(),
             project_generation: 0,
+            usages_pending: Vec::new(),
+            usage_results: Vec::new(),
             actions_pending: None,
             actions_result: None,
             action_resolving: None,
@@ -548,7 +556,8 @@ impl Analysis {
             let (_, ask) = self.consent_pending.remove(i);
             let _ = crate::consent::remember(&ask.consent, &ask.command, allowed);
             if ask.download.is_some() {
-                self.download_known.insert(spec, allowed);
+                self.download_known
+                    .insert((spec, ask.consent.key.clone()), allowed);
                 return;
             }
         }
@@ -634,11 +643,14 @@ impl Analysis {
                 }
             }
         }
-        // A server that's a download (D-463): asked about, fetched once,
-        // then started on the wake after it's ready.
-        if let Some(d) = &s.download
-            && !d.ready()
-        {
+        // A server that's a download (D-463), and a runtime it runs on
+        // when the machine has none (D-477): each asked about, fetched
+        // once, in turn; started on the wake after they're ready.
+        let mut needed: Vec<crate::language::ServerDownload> = s.download.iter().cloned().collect();
+        if let Some(runtime) = s.runtime_download.and_then(|f| f()) {
+            needed.push(runtime);
+        }
+        for d in needed.iter().filter(|d| !d.ready()) {
             use crate::consent::{self, Answer};
             use crate::downloads::Status;
             let language = {
@@ -655,14 +667,15 @@ impl Analysis {
                 who: format!("{language}'s language server"),
                 key: format!("download:{}", d.folder),
             };
-            let answer = match self.download_known.get(&spec) {
+            let known = (spec, key.key.clone());
+            let answer = match self.download_known.get(&known) {
                 Some(true) => Answer::Allowed,
                 Some(false) => Answer::Denied,
                 None if self.consent_pending.iter().any(|(p, _)| *p == spec) => return None,
                 None => {
                     let a = consent::answer(&key, &url);
                     if a != Answer::Unknown {
-                        self.download_known.insert(spec, a == Answer::Allowed);
+                        self.download_known.insert(known, a == Answer::Allowed);
                     }
                     a
                 }
@@ -691,7 +704,10 @@ impl Analysis {
                     ));
                     return None;
                 }
-                Answer::Denied => refused = true,
+                Answer::Denied => {
+                    refused = true;
+                    break;
+                }
                 Answer::Allowed => match self.downloads.status(d) {
                     None => {
                         self.downloads.start(d, waker);
@@ -710,6 +726,7 @@ impl Analysis {
                                 .push(format!("{language}'s language server: {e}"));
                         }
                         missing = true;
+                        break;
                     }
                 },
             }
@@ -1273,7 +1290,7 @@ impl Analysis {
 
     /// Files other apps changed on disk (the watcher's batch, D-117): told
     /// to running servers that ask for them (`LanguageServer::watch_files`,
-    /// D-468), those in each one's project.
+    /// D-478), those in each one's project.
     pub fn files_changed(&self, paths: &[PathBuf]) {
         for server in &self.servers {
             let Some(c) = &server.client else { continue };
@@ -1413,6 +1430,37 @@ impl Analysis {
         Some(tag)
     }
 
+    /// Count the usages of the symbol at `at` (line, UTF-16 column) in
+    /// `editor`'s document (D-481): its references, not its declaration.
+    /// Only once its server has loaded the project (before, the answer
+    /// would be short). Returns a tag; the count lands in `usage_results`.
+    pub fn count_usages(&mut self, editor: WidgetId, at: (u32, u32)) -> Option<u64> {
+        let doc = self.docs.get(&self.primary(editor))?;
+        let server = &self.servers[doc.server];
+        if !server.quiescent {
+            return None;
+        }
+        let c = server.client.as_ref()?;
+        let id = c.goto(Goto::References, &doc.uri, at);
+        let tag = self.next_tag;
+        self.next_tag += 1;
+        self.usages_pending.push((doc.server, id, tag));
+        Some(tag)
+    }
+
+    /// Whether `editor`'s server can count usages now (D-481).
+    pub fn counts_usages(&self, editor: WidgetId) -> bool {
+        self.docs.get(&self.primary(editor)).is_some_and(|d| {
+            let s = &self.servers[d.server];
+            s.quiescent && s.client.is_some()
+        })
+    }
+
+    /// How many usage counts are in flight.
+    pub fn usages_in_flight(&self) -> usize {
+        self.usages_pending.len()
+    }
+
     /// Docs for char `at` in `editor` (hover, Quick Documentation); the
     /// answer lands in `hover_result`. False if no server serves it.
     pub fn hover(&mut self, tree: &mut WidgetTree, editor: WidgetId, at: usize) -> bool {
@@ -1458,7 +1506,7 @@ impl Analysis {
 
     /// Ask `editor`'s server where the symbol at `at` (line, UTF-16
     /// column) is defined, implemented or declared, in the background
-    /// (D-475). Call after `sync`. Returns a tag; the answer lands in
+    /// (D-482). Call after `sync`. Returns a tag; the answer lands in
     /// `ask_results`. `None` if no server serves it.
     pub fn ask(&mut self, editor: WidgetId, kind: Goto, at: (u32, u32)) -> Option<u64> {
         let doc = self.docs.get(&self.primary(editor))?;
@@ -1948,6 +1996,27 @@ impl Analysis {
             }
             LspEvent::Locations { id, locations, .. }
                 if self
+                    .usages_pending
+                    .iter()
+                    .any(|&(srv, r, _)| srv == s && r == id) =>
+            {
+                let i = self
+                    .usages_pending
+                    .iter()
+                    .position(|&(srv, r, _)| srv == s && r == id)
+                    .unwrap();
+                let (_, _, tag) = self.usages_pending.remove(i);
+                // One per place (a macro can report a place twice).
+                let mut places: Vec<_> = locations
+                    .iter()
+                    .map(|l| (l.uri.clone(), l.range.start.line, l.range.start.character))
+                    .collect();
+                places.sort();
+                places.dedup();
+                self.usage_results.push((tag, Some(places.len())));
+            }
+            LspEvent::Locations { id, locations, .. }
+                if self
                     .lookups_pending
                     .iter()
                     .any(|&(srv, r, _)| srv == s && r == id) =>
@@ -2119,6 +2188,20 @@ impl Analysis {
                     self.symbol_requests.remove(i);
                     self.symbol_results.push((s, id, symbols));
                 }
+            }
+            LspEvent::RequestFailed { id, .. }
+                if self
+                    .usages_pending
+                    .iter()
+                    .any(|&(srv, r, _)| srv == s && r == id) =>
+            {
+                let i = self
+                    .usages_pending
+                    .iter()
+                    .position(|&(srv, r, _)| srv == s && r == id)
+                    .unwrap();
+                let (_, _, tag) = self.usages_pending.remove(i);
+                self.usage_results.push((tag, None));
             }
             LspEvent::RequestFailed { id, message } => {
                 if let Some(i) = self.asks_pending.iter().position(|a| (a.0, a.1) == (s, id)) {

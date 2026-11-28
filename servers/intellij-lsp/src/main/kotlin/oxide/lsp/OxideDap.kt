@@ -93,6 +93,36 @@ fun startDebugAdapter(project: Project) {
     log("debug adapter on ${socket.localPort}")
 }
 
+/**
+ * DAP's log message (`count is {count}`, braces around expressions) as a
+ * Java expression IntelliJ evaluates and logs: `"count is " + (count)`.
+ */
+fun logExpression(message: String): String {
+    val parts = mutableListOf<String>()
+    val text = StringBuilder()
+    var i = 0
+    fun flush() {
+        if (text.isNotEmpty()) {
+            parts += "\"" + text.toString().replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+            text.clear()
+        }
+    }
+    while (i < message.length) {
+        val c = message[i]
+        val close = if (c == '{') message.indexOf('}', i + 1) else -1
+        if (close > i + 1) {
+            flush()
+            parts += "(" + message.substring(i + 1, close) + ")"
+            i = close + 1
+        } else {
+            text.append(c)
+            i++
+        }
+    }
+    flush()
+    return if (parts.isEmpty()) "\"\"" else (listOf("\"\"") + parts).joinToString(" + ")
+}
+
 private fun <T> fail(msg: String): T =
     throw ResponseErrorException(ResponseError(ResponseErrorCode.InternalError, msg, null))
 
@@ -135,6 +165,7 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
         }
         log("debug session closed")
         closed = true
+        com.intellij.openapi.util.Disposer.dispose(disposable)
         session?.let { s -> ApplicationManager.getApplication().invokeLater { s.stop() } }
         clearBreakpoints()
         pool.shutdown()
@@ -159,6 +190,13 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
             supportsConditionalBreakpoints = true
             supportsEvaluateForHovers = true
             supportsTerminateRequest = true
+            supportsSetVariable = true
+            supportsLogPoints = true
+            supportsHitConditionalBreakpoints = true
+            exceptionBreakpointFilters = arrayOf(
+                ExceptionBreakpointsFilter().apply { filter = "uncaught"; label = "Uncaught exceptions" },
+                ExceptionBreakpointsFilter().apply { filter = "caught"; label = "Caught exceptions" },
+            )
         })
     }
 
@@ -192,21 +230,24 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
             try {
                 check(refreshed)
                 breakpointQueue.submit {}.get()
-                awaitListening(host, port)
-                val s = connect(host, port)
-                session = s
-                s.addSessionListener(Listener(s))
-                // What IntelliJ says about a breakpoint it couldn't place.
-                project.messageBus.connect(project).subscribe(
+                // What IntelliJ says about breakpoints: a log point's
+                // message, one it couldn't place. For this session only.
+                project.messageBus.connect(disposable).subscribe(
                     com.intellij.xdebugger.breakpoints.XBreakpointListener.TOPIC,
                     object : com.intellij.xdebugger.breakpoints.XBreakpointListener<com.intellij.xdebugger.breakpoints.XBreakpoint<*>> {
+                        override fun breakpointLogMessage(b: com.intellij.xdebugger.breakpoints.XBreakpoint<*>, session: XDebugSession, message: String) {
+                            client.output(OutputEventArguments().apply {
+                                category = OutputEventArgumentsCategory.CONSOLE
+                                output = if (message.endsWith("\n")) message else message + "\n"
+                            })
+                        }
                         override fun breakpointPresentationUpdated(b: com.intellij.xdebugger.breakpoints.XBreakpoint<*>, session: XDebugSession?) {
                             val msg = (b as? com.intellij.xdebugger.impl.breakpoints.XBreakpointBase<*, *, *>)?.errorMessage
                             if (!msg.isNullOrBlank() && b is XLineBreakpoint<*>) log("breakpoint ${b.shortFilePath}:${b.line + 1}: $msg")
                         }
                     })
+                attachTo(host, port)
                 attached.complete(null)
-                log("attached to $host:$port")
             } catch (e: Throwable) {
                 log("attach failed: $e")
                 attached.completeExceptionally(ResponseErrorException(ResponseError(
@@ -217,6 +258,17 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
     }
 
     @Volatile private var closed = false
+    /** What lives as long as this connection (its listeners). */
+    private val disposable = com.intellij.openapi.util.Disposer.newDisposable("oxide-dap-session")
+
+    /** Wait for the program on `port`, attach, and follow its session. */
+    private fun attachTo(host: String, port: Int) {
+        awaitListening(host, port)
+        val s = connect(host, port)
+        session = s
+        s.addSessionListener(Listener(s))
+        log("attached to $host:$port")
+    }
 
     /**
      * Until the program listens (it may still be starting: a build tool
@@ -273,8 +325,13 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
             pool.execute {
                 forget()
                 val stack = s.suspendContext?.activeExecutionStack
+                // An exception breakpoint's stop: the exception's class.
+                val thrown = ((s.suspendContext as? com.intellij.debugger.engine.SuspendContextImpl)?.eventSet
+                    ?.firstOrNull { it is com.sun.jdi.event.ExceptionEvent } as? com.sun.jdi.event.ExceptionEvent)
+                    ?.let { runCatching { it.exception().referenceType().name() }.getOrNull() }
                 client.stopped(StoppedEventArguments().apply {
-                    reason = this@DapSession.reason
+                    reason = if (thrown != null) "exception" else this@DapSession.reason
+                    if (thrown != null) { description = thrown; text = thrown }
                     threadId = stack?.let { threadId(it) }
                     allThreadsStopped = true
                 })
@@ -289,10 +346,29 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
             }
         }
 
+        /**
+         * The JVM went. A build tool may start another on the same port
+         * (Maven's next module's tests, Gradle's next test task): it's
+         * waited for and attached to, in the same session (D-479). The
+         * session ends when OxIDE closes it (the build ended, or Stop).
+         */
         override fun sessionStopped() {
             pool.execute {
-                client.exited(ExitedEventArguments().apply { exitCode = 0 })
-                client.terminated(TerminatedEventArguments())
+                if (closed) return@execute
+                val (host, port) = target ?: return@execute
+                forget()
+                client.output(OutputEventArguments().apply {
+                    category = OutputEventArgumentsCategory.CONSOLE
+                    output = "The program's JVM ended; the debugger waits for the next one on port $port\n"
+                })
+                try {
+                    attachTo(host, port)
+                } catch (e: Throwable) {
+                    if (!closed) {
+                        client.exited(ExitedEventArguments().apply { exitCode = 0 })
+                        client.terminated(TerminatedEventArguments())
+                    }
+                }
             }
         }
     }
@@ -375,6 +451,18 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
                         @Suppress("UNCHECKED_CAST")
                         addLine(type as XLineBreakpointType<XBreakpointProperties<*>>, file, line).also { bp ->
                             sb.condition?.takeIf { it.isNotBlank() }?.let { bp.conditionExpression = XExpressionImpl.fromText(it) }
+                            // A log point: its message, as an expression; it doesn't stop.
+                            sb.logMessage?.takeIf { it.isNotBlank() }?.let {
+                                bp.logExpressionObject = XExpressionImpl.fromText(logExpression(it))
+                                bp.suspendPolicy = com.intellij.xdebugger.breakpoints.SuspendPolicy.NONE
+                            }
+                            // A hit count: IntelliJ's pass count.
+                            sb.hitCondition?.trim()?.toIntOrNull()?.takeIf { it > 0 }?.let { n ->
+                                (bp.properties as? org.jetbrains.java.debugger.breakpoints.properties.JavaBreakpointProperties<*>)?.apply {
+                                    setCOUNT_FILTER_ENABLED(true)
+                                    setCOUNT_FILTER(n)
+                                }
+                            }
                         }
                     } else null
                     out[i] = Breakpoint().apply {
@@ -389,8 +477,60 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
         return SetBreakpointsResponse().apply { breakpoints = out.requireNoNulls() }
     }
 
+    /**
+     * IntelliJ's "Any exception" breakpoint (Java's default exception
+     * breakpoint), on for the filters asked for: uncaught, caught.
+     */
     override fun setExceptionBreakpoints(args: SetExceptionBreakpointsArguments?): CompletableFuture<SetExceptionBreakpointsResponse> =
-        CompletableFuture.completedFuture(SetExceptionBreakpointsResponse())
+        CompletableFuture.supplyAsync({
+            val filters = args?.filters?.toSet() ?: emptySet()
+            onEdt {
+                WriteAction.run<Throwable> {
+                    val type = XDebuggerUtil.getInstance()
+                        .findBreakpointType(com.intellij.debugger.ui.breakpoints.JavaExceptionBreakpointType::class.java)
+                    val m = XDebuggerManager.getInstance(project).breakpointManager
+                    for (b in m.getDefaultBreakpoints(type)) {
+                        val p = b.properties ?: continue
+                        p.NOTIFY_UNCAUGHT = "uncaught" in filters
+                        p.NOTIFY_CAUGHT = "caught" in filters
+                        b.isEnabled = filters.isNotEmpty()
+                        (b as? com.intellij.xdebugger.impl.breakpoints.XBreakpointBase<*, *, *>)?.fireBreakpointChanged()
+                    }
+                }
+            }
+            log("exception breakpoints: $filters")
+            SetExceptionBreakpointsResponse()
+        }, breakpointQueue)
+
+    // ── Setting values ─────────────────────────────────────────────────
+    override fun setVariable(args: SetVariableArguments): CompletableFuture<SetVariableResponse> = async {
+        val parent = refs[args.variablesReference] ?: fail("No such variables")
+        val child = children(parent).firstOrNull { it.first == args.name }?.second as? XValue
+            ?: fail("No variable ${args.name}")
+        // Its presentation first: a value knows whether it can be set once
+        // it's been computed.
+        present(child)
+        val modifier = runCatching { child.modifierAsync.get(5, TimeUnit.SECONDS) }.getOrNull()
+            ?: child.modifier ?: fail("${args.name} can't be set")
+        val done = CompletableFuture<Unit>()
+        modifier.setValue(XExpressionImpl.fromText(args.value), object : com.intellij.xdebugger.frame.XValueModifier.XModificationCallback {
+            override fun valueModified() { done.complete(Unit) }
+            override fun errorOccurred(errorMessage: String) { done.completeExceptionally(Exception(errorMessage)) }
+        })
+        try {
+            done.get(30, TimeUnit.SECONDS)
+        } catch (e: java.util.concurrent.ExecutionException) {
+            fail(e.cause?.message ?: "Couldn't set it")
+        }
+        // Its value now, read again.
+        val now = children(parent).firstOrNull { it.first == args.name }?.second as? XValue ?: child
+        val (v, t) = javaStyle(present(now))
+        SetVariableResponse().apply {
+            value = v
+            type = t
+            variablesReference = if (present(now).hasChildren) next.getAndIncrement().also { refs[it] = now } else 0
+        }
+    }
 
     // ── Threads and frames ─────────────────────────────────────────────
     private fun threadId(stack: XExecutionStack): Int {
@@ -627,6 +767,66 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
             type = t
             variablesReference = if (shown.hasChildren) next.getAndIncrement().also { refs[it] = value } else 0
         }
+    }
+
+    // ── Reloading changed classes (hot swap, D-480) ──────────────────────
+    /**
+     * The build's class folders under the project: Gradle's
+     * `build/classes/<language>/<source set>`, Maven's `target/classes` and
+     * `target/test-classes`.
+     */
+    private fun classFolders(): List<String> {
+        val roots = ReadAction.compute<List<Path>, Throwable> {
+            com.intellij.openapi.roots.ProjectRootManager.getInstance(project).contentRoots.map { it.toNioPath() }
+        }
+        val out = sortedSetOf<String>()
+        val skip = setOf(".git", ".gradle", ".idea", "node_modules", "src")
+        for (root in roots) {
+            Files.walk(root, 6).use { paths ->
+                paths.filter { Files.isDirectory(it) && it.none { part -> part.toString() in skip } }.forEach { d ->
+                    val parent = d.parent ?: return@forEach
+                    val grand = parent.parent
+                    val gradle = grand?.fileName?.toString() == "classes" && grand.parent?.fileName?.toString() == "build"
+                    val maven = parent.fileName?.toString() == "target" &&
+                        (d.fileName.toString() == "classes" || d.fileName.toString() == "test-classes")
+                    if (gradle || maven) out += d.toString()
+                }
+            }
+        }
+        return out.toList()
+    }
+
+    /**
+     * Reload the classes the build changed since the session began (or the
+     * last reload) into the running program, as IntelliJ's Reload Changed
+     * Classes does. OxIDE builds first. Answers how many, and IntelliJ's
+     * messages (a change the JVM can't take: a new method, a changed
+     * signature).
+     */
+    @org.eclipse.lsp4j.jsonrpc.services.JsonRequest("reloadChangedClasses")
+    fun reloadChangedClasses(args: Map<String, Any>?): CompletableFuture<Map<String, Any>> = async {
+        val s = session ?: fail("Not attached")
+        val ds = (s.debugProcess as? com.intellij.debugger.engine.JavaDebugProcess)?.debuggerSession
+            ?: fail("Not a Java session")
+        val messages = mutableListOf<String>()
+        var errors = 0
+        val progress = object : com.intellij.debugger.impl.HotSwapProgress(project) {
+            override fun addMessage(session: com.intellij.debugger.impl.DebuggerSession?, type: Int, text: String) {
+                if (type == com.intellij.util.ui.MessageCategory.ERROR) errors++
+                synchronized(messages) { messages += text }
+            }
+            override fun setText(text: String) {}
+            override fun setTitle(title: String) {}
+            override fun setFraction(fraction: Double) {}
+            override fun setDebuggerSession(session: com.intellij.debugger.impl.DebuggerSession?) {}
+        }
+        val folders = classFolders()
+        val changed = com.intellij.debugger.impl.HotSwapManager.scanForModifiedClasses(
+            listOf(ds), com.intellij.openapi.util.NotNullLazyValue.lazy { folders }, progress)
+        val n = changed[ds]?.size ?: 0
+        if (n > 0) com.intellij.debugger.impl.HotSwapManager.reloadModifiedClasses(changed, progress)
+        log("reload: $n classes from ${folders.size} folders; ${messages.joinToString(" | ")}")
+        mapOf("reloaded" to n, "messages" to messages.toList(), "failed" to (errors > 0))
     }
 
     // ── Running ────────────────────────────────────────────────────────

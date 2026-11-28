@@ -91,6 +91,7 @@ impl Language for Kotlin {
                 init_for: None,
                 install_hint: None,
                 on_start: None,
+                runtime_download: None,
                 watch_files: false,
                 download: Some(server::download()),
                 env: vec![("IJ_JAVA_OPTIONS", server::JAVA_OPTIONS)],

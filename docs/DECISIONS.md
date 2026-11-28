@@ -6341,7 +6341,7 @@ The last of ADR 0019's milestones.
 - **Not seen on screen:** the tables with long keys are in the Documentation window, which snapshot input can't reach (D-469); the tests lay the tables out directly.
 - **Checks:** fmt, clippy, all tests, `kit-spike --verify-partial` (0 differing pixels).
 
-### D-468 · Java's server sees files changed on disk
+### D-478 · Java's server sees files changed on disk (committed as D-468, then D-475: numbers already taken)
 
 **The problem**
 - Headless, IntelliJ runs no file watcher, so Java's server (D-463) saw only the documents OxIDE opened.
@@ -6439,7 +6439,160 @@ The last of ADR 0019's milestones.
     - The app with a stand-in agent: a session working shows "Working" in Agent Sessions and a spinner on its tab. A session asking "Which layout?" shows "Needs input" in orange and an orange dot on its tab.
   - **Checks:** fmt, clippy, all tests, `kit-spike` and `ui-spike --verify-partial` (0 differing pixels).
 
-### D-475 · Implements / implemented markers in the gutter, and Go to Super Method (⌘U)
+### D-476 · Exception breakpoints, Set Value, log points and hit counts with IntelliJ's debugger
+
+The small debugger features left out of D-466.
+
+**Exception breakpoints** (platform: none name a language)
+- **The contribution:** an adapter contribution lists its exception breakpoints (`DebugAdapter::exception_filters`, `ExceptionFilter`: DAP's `exceptionBreakpointFilters`, each with an id, a label and its default).
+- **The model:** `Breakpoints::exceptions` holds them on or off. They're saved as the workspace's `debug.exceptions` (by `adapter/filter`), and kept while an adapter isn't contributed.
+- **View Breakpoints** lists them after the line breakpoints, each with a checkbox.
+- **The session** sends `setExceptionBreakpoints` after the line breakpoints, and again when one is turned on or off (`Debug::exceptions_changed`).
+- **Why a contribution and not the initialize answer:** the filters are known from the contribution before any session, so they can be set first.
+- **Java's** are "uncaught exceptions" and "caught exceptions", both off by default. The wrapper sets IntelliJ's default "Any exception" breakpoint from them (`NOTIFY_UNCAUGHT`, `NOTIFY_CAUGHT`). A stop there is reported as `exception`, with the exception's class, and IntelliJ shows the exception first in the Variables tree.
+
+**Set Value**
+- **The UI:** IntelliJ's F2 in the Variables tree (`debug.setValue`) opens an `InlineEdit` over the value; the tree remembers where each drawn row's value starts. Enter sends `setVariable` to the row's parent (`parent_ref`: the row one level out above it, else the locals scope), when the adapter says `supportsSetVariable`. The answer updates the row.
+- **The adapter:** uses IntelliJ's `XValueModifier`. A value knows whether it can be set only once its presentation has been computed, so it's presented first; until then it said "can't be set".
+
+**Log points and hit counts** (OxIDE already had them; the adapter now takes them)
+- **Log points:** a log message's `{expression}`s become a Java expression IntelliJ evaluates and logs (`"added " + (i)`). The breakpoint doesn't suspend, and IntelliJ's log lines come back as `output` events.
+- **Hit counts:** a hit count is IntelliJ's pass count.
+
+**Verified** (headless OxIDE on the Maven sample's `Main`)
+- **Log points:** a log point in a loop printed "added 0, size 0" to "added 2, size 2".
+- **Set Value:** at a breakpoint, F2 on `n`, typed `42`, Enter; the program printed "items: 42".
+- **Caught exceptions on:** it stopped in `Integer.parseInt:529` (the JDK's source, read-only), with the `NumberFormatException` first among the variables.
+- **Uncaught only:** it passed the caught one and stopped at the `throw` on line 14.
+- **View Breakpoints:** both rows, as saved.
+- **Tests:** the rows, toggling them, saving and loading them; Set Value's parent.
+
+**How this was built:** another session was committing to `phase-4` at the same time, with unfinished changes in shared files. This work was built and checked in a separate worktree (`git worktree --detach`, its own target folder), and committed by staging only its own hunks.
+
+**Renumbered:** "Java's server sees files changed on disk" was committed as D-468, a number another entry already had. It's D-475 now, in its entry and in the code's comments.
+
+### D-475 · Blame's labels smaller and white; its column slides open and closed (user)
+
+- **What (Chris):** "make the text in git blame in the gutter smaller (same as line number) and white, not gray", "revealed with an animation (slide out, and text fade in, then reverse for hide)".
+- **Labels:** in the line numbers' style (the editor's font, 2 px smaller, D-242), centred in the row as the numbers are, in `theme::TEXT` (the editor's text colour) instead of `TEXT_MUTED`. The column's width is the widest label's characters at a character's width in that size, measured by shaping (`measure_cell`, beside `char_w`). Scaling the text's width down was a little short of the font's rounded advances, and cut the widest label's last letter ("Chri").
+- **Animation (`EditorView::step_annotations`, motion token `BLAME`, 220 ms, in `CATALOGUE`):** shown, the column's width eases from 0 to full (`EASE_RESPOND`, the text moving right with it) and the labels fade in (`EASE_FADE`) over the last 55% of it. Hidden, the reverse: the labels fade, then the column closes, and they're dropped only once it's shut. `set_annotations` sets where it's going; the workbench starts the editor's animation (`tree.start_animation`). `motion::instant()` makes it immediate. The editor repaints whole each frame of it, as its text moves.
+- **Verified:**
+  - **Test:** closed at first; 30% in, part open with the labels not yet showing; then fully open and opaque. Closing, the labels stay while it shuts, then go. Instant motion opens and shuts it at once.
+  - **Snapshots:** a temporary repository with two authors: the labels white in the numbers' size, "Chris" whole; and closed again after a second toggle. A snapshot is taken after its wait, so it shows where each animation ends, not its frames; the test covers those.
+  - **Checks:** fmt, clippy, all tests, `kit-spike` and `ui-spike --verify-partial` (0 differing pixels). `editor-spike --verify-partial` still fails at its "`*/` recolours" syntax step, as since D-468, before any annotation step.
+
+### D-477 · JetBrains Runtime for Java's server when there's no JDK 25 (user)
+
+**The problem:** IntelliJ's platform needs Java 25 or newer. Without one installed, Java's language server (D-463) and its debugger (D-466) didn't start.
+
+**Chris chose:** offer to download JetBrains Runtime, only when no JDK 25+ is found. An installed one is still preferred. The other options were always downloading it, or leaving it as it was.
+
+**The build:**
+- JBR 25.0.5.1 b635.102 (2026-11-22), the line IntelliJ 2026.3 bundles.
+- Its plain build: no JCEF, since the server is headless.
+- For macOS, Linux and Windows on arm64 and x64; about 80–104 MB each.
+- Pinned with JetBrains' SHA-512 checksums.
+
+**Platform** (none name a language)
+- **`LanguageServer::runtime_download`:** a download a server runs on when the machine has no runtime for it (`None` when there's one). `Analysis::server_for` now takes a server's downloads in turn: its own, then its runtime. Each is asked about, fetched and remembered under its own consent key (`download_known` by server and key, no longer by server).
+- **`DownloadFile::sha256` is now `checksum`:** SHA-256, or SHA-512 when it's 128 digits (`downloads::digest`). JetBrains publishes only SHA-512s, and downloading every platform's archive to compute SHA-256s would have been 600 MB for nothing.
+
+**Java** (`server.rs`)
+- **When it's offered:** `runtime_download` gives JBR only when no JDK 25+ is found.
+- **Using it:** the server runs on the project's JDK if it's 25+, else the newest 25+ found, else the downloaded JBR (`jdk_at` finds macOS's `Contents/Home`).
+
+**Verified**
+- **The macOS arm64 archive:** it matched the pinned SHA-512; one top folder with `Contents/Home`; `release` says 25.0.5.1; `java -version` is JBR 25.0.5.1.
+- **The server on that JBR:** driven over LSP and DAP on the Maven sample: the project opened and indexed, a breakpoint stopped, variables, evaluation, a step.
+- **Tests:** SHA-512 digests; the workspace's tests pass.
+- **Not tried:** the consent dialog and download inside OxIDE on a machine without a JDK 25. This one has JDK 27, so the runtime isn't offered here. That path is the same code as the platform's download (D-463), now in a loop.
+
+**Renumbered:** "Java's server sees files changed on disk" became D-475 in D-476, a number another entry took at the same time. It's D-478 now.
+
+**Also tried, and reverted:** attaching with IntelliJ's own polling (`DefaultDebugEnvironment` with a poll timeout) instead of probing the port, which prints "Debugger failed to attach: handshake failed" once in the program's output.
+- IntelliJ polled ("Debugger is waiting for application to start"), connected once the JVM listened, and then neither the attach nor the program went on.
+- The probe stays, and the line with it.
+
+### D-479 · Debugging several test JVMs in one run; a session ends with its program
+
+**The case:** a run that starts several JVMs: Maven's tests across modules (from the build's root, or `-pl … -am`), several Gradle test tasks. They start one after another, each waiting on the same port (OxIDE's, D-466). Before this, only the first was debugged: the session ended with it, and the next JVM waited forever.
+
+**How it works now**
+- **The adapter:** when IntelliJ's session ends (the JVM went), the same DAP session waits for the next JVM on the port and attaches to it, saying so in the Console. It ends only when OxIDE closes it.
+- **The breakpoint listener** now lives as long as the DAP connection; it used to be tied to the project's lifetime, so each session left one behind.
+- **OxIDE ends the session when the waiting program, the build tool, exits** (platform, `debug.rs`): "The program ended". That covers one JVM or several.
+  - **What's watched:** the process's exit, every 300 ms, not the end of its output. Maven's forked test JVM kept the output pipe open after Maven exited, so the end of output never came.
+  - A program that ends before the debugger attached still ends the session with its own message (D-467).
+- **Gradle debug runs add `--no-parallel`,** so projects' test tasks run one at a time and don't both wait on one port.
+- **Why not child sessions:** they can't overlap here (one port, one JVM at a time), so the Debug window shows one program at a time. Debug-window child sessions would be needed only for JVMs running at once, which these runs don't start.
+
+**Verified** (headless OxIDE on the two-module Maven sample, a configuration `test -Dtest=CartTest#adds,MainTest` with a breakpoint in each module's test)
+- It stopped in `core`'s `CartTest`; Resume; it stopped at `MainTest.appCart:12` in `app`'s JVM. The adapter logged two attaches.
+- Resume; Maven printed BUILD SUCCESS, and the session ended ("The program ended", the toolbar off).
+- A single Gradle test: stopped, resumed, and the session ended with Gradle.
+- The workspace's tests pass.
+
+**Not done**
+- JVMs running at the same time (parallel forks, or `maxParallelForks` above one): Gradle's is set to one and `--no-parallel` is added, but Maven's `forkCount` above one isn't changed.
+- Changes to a POM aren't imported again by Java's server (a new test dependency stays unresolved there until it reimports).
+
+### D-480 · Reload Changed Classes (hot swap) with IntelliJ's debugger (user)
+
+Chris asked for hot swap (with several test JVMs, D-479) once the small debugger features were done.
+
+**Platform** (none name a language)
+- **`DebugPlan::reload`:** a build that brings the program's code up to date while it runs.
+- **Reload Changed Classes** (`debug.reloadClasses`, in the Run menu, no key, as IntelliJ's) runs it on a worker, with its output in the Console. It's enabled while a session with a reload build runs or is stopped, and not already reloading.
+- **Then the adapter is asked:** the custom DAP request `reloadChangedClasses`, as DAP has no standard one. Its answer (`reloaded`, `messages`, `failed`) is said in the Console and as a notice. A failed build stops there.
+
+**Java**
+- **The reload build:** Gradle's `classes testClasses` (every project), or Maven's `compile test-compile` on the project's JDK. A program run from its source file has none.
+- **The adapter:** finds the build's class folders (`build/classes/<language>/<source set>`, `target/classes`, `target/test-classes`). IntelliJ's `HotSwapManager` scans them for classes changed since the session began or the last reload, and reloads them; its messages (a change the JVM can't take) come back.
+- **Why not IntelliJ's own Reload Changed Classes:** it relies on IntelliJ's compiler having built the classes. Here the build tool builds them, and the scan takes its output folders.
+
+**Verified** (headless OxIDE)
+- **Maven:**
+  - stopped in `Main` before `int n = cart.size()`;
+  - another process changed `Cart.size()` to return ten times the count;
+  - Reload Changed Classes: "Reloaded 4 classes" (Maven's compile rewrites every class file, so all four were redefined), then Resume;
+  - the program printed "items: 30", where it had printed "items: 3".
+- **Gradle:** stopped in a test; `App.getGreeting()` changed on disk; reloaded while Gradle's test build still ran. The adapter reloaded 1 class (Gradle compiles incrementally); the second build didn't block on the first.
+- **Tests:** the reload builds for Gradle and Maven, and none outside a build.
+
+**Not done**
+- IntelliJ's options for reloading (reload automatically after a build, ask about frames that need to be dropped);
+- dropping frames to re-enter a changed method.
+
+### D-481 · Usages and authors over declarations (IntelliJ's code vision) (user)
+
+(Written as D-476, which another session's entry had taken meanwhile.)
+
+- **What (Chris):** "can we have the 'x usages, (person icon) Contributor' that we get in IntelliJ?" **Asked:**
+  - **Where:** above each declaration, as IntelliJ's default, rather than at the line's end. Chosen: above, though the editor had no non-text rows.
+  - **Which declarations, and where counts come from:** the Structure window's, counted by the language server.
+- **The row map (`oxide-text`):** `Region::above`, rows before a line's text. `Folded::row(line)` stays the text's row; `hint_at(row)` names a hint row's line; `above(line)`. Regions on one line merge their `above`, and a hidden line's hints go with it. The buffer's Up and Down go over hint rows, Up from a hinted first line to the text's start.
+- **The editor:** `set_line_hints(Vec<(line, Vec<HintPart>)>)` keeps them by markers, as a row each (none yet: an empty row). The draw loop leaves hint rows out of the text's and draws the pieces from the line's indent, in the line numbers' size, muted, the hovered one in the text's colour, an icon before its text. Each piece's x range is kept for the mouse: a hand over a piece, a click the owner's (`take_hint_clicks`), and the rest of a hint row takes no click.
+- **Symbols (`oxide-syntax`):** `head_line` (taking in attribute-, annotation- or decorator-like sibling nodes just before, where a grammar has them apart, as Rust's `#[…]`), `end_line`, and `name_start` (an `Option`: a variant's node starts with its name, which was first taken for "no name").
+- **Counting (`Analysis::count_usages`):** `textDocument/references` without the declaration, its places deduplicated, tagged like definition lookups. A failure is unknown, not none. Only once the server is quiescent.
+- **`code_vision.rs`:**
+  - **Declarations:** read again when the text version or the parse changes (`Syntax::parses`, new), each keyed by its path of labels and order among namesakes, so known counts survive edits.
+  - **Counting:** within 40 lines of the view, four in flight, after 700 ms of rest (a timed redraw, no polling).
+  - **Authors:** from blame through the file's hunks, most lines wins, "+N" others. Blame is asked once a session per file shown.
+  - **Rebuilt:** only when what the hints show changes.
+  - **Clicks:** usages place the caret on the name and run Find Usages; the author annotates the file.
+- **Icon:** IntelliJ's `general/user` (Apache-2.0, credited in `icons/README.md`) as `generalUser.svg`.
+- **Settings:** **Editor ▸ Inlay Hints ▸ Show usages over declarations** and **Show authors over declarations**, on.
+- **Verified:**
+  - **Tests:** `Folded` (hint rows with a fold and a wrapped line, a hidden line's hint, `hint_at`, `above`). Moves over hint rows. The editor: rows, the hint's indent, a click on the author's piece reported with no caret move, Down over it, a line typed above carrying it along. The Rust grammar's `head_line`, `end_line` and `name_start` (attributes, a variant, an `impl`). The author and label rules. The docs tests under `OXIDE_VERIFY_LAYOUT=panic`.
+  - **Snapshots:** the axum fixture with two authors, after rust-analyzer loads. Over `AppError` (above its `#[derive]`): "9 usages 👤 Ann Lee". Its variants: "4 usages" and "2 usages" (missing until the variant fix). `into_response`: "no usages" (rust-analyzer finds no direct references to a trait impl's method). `AppResult`: "10 usages". `impl IntoResponse for AppError`: only the author.
+  - **Checks:** fmt, clippy, all tests, `kit-spike` and `ui-spike --verify-partial` (0 differing pixels). `editor-spike --verify-partial` fails at its earlier "`*/` recolours" step, as before.
+- **Not done:**
+  - Blame isn't asked again after a commit or checkout in a session, so authors can be stale until the file is shown in a new one.
+  - Clicking the author annotates the main group's active file.
+  - IntelliJ's other code vision entries (implementations, inheritors, related problems) aren't here.
+  - Not measured on a big file.
+
+### D-482 · Implements / implemented markers in the gutter, and Go to Super Method (⌘U)
 
 - **What (Chris):** "implement things like 'implements method' and 'has implementations', etc icons and actions in editor gutter for Rust."
 - **Platform, not Rust:** a language contributes `HierarchyContribution` (`language.rs`):

@@ -136,6 +136,7 @@ impl Language for Json {
                     "http": { "proxyStrictSSL": true },
                 }),
                 on_start: None,
+                runtime_download: None,
                 watch_files: false,
                 download: None,
                 env: Vec::new(),

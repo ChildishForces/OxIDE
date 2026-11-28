@@ -24,6 +24,20 @@ pub mod snippet;
 pub use inlay::Inlay;
 pub use oxide_render::SpanStyle;
 
+/// A piece of the hints over a line (D-481), as IntelliJ's code vision
+/// over a declaration: "3 usages", an author with a person icon. Shown on
+/// a row of their own before the line's text; a click on one is the
+/// owner's (`take_hint_clicks`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HintPart {
+    pub text: String,
+    pub icon: Option<oxide_render::Icon>,
+}
+
+/// Between hint pieces on their row, and from an icon to its text.
+const HINT_GAP: f32 = 14.0;
+const HINT_ICON: f32 = 12.0;
+
 /// ⌘-hover link underline (Darcula's hyperlink blue).
 const LINK: theme::Token = theme::EDITOR_LINK;
 /// Snippet tab stops: the current one and the others.
@@ -227,6 +241,10 @@ const GUTTER_FADE: f32 = theme::motion::GUTTER.as_secs_f32();
 /// How long a number's breakpoint dot takes to show or go: three quarters
 /// of the markers' (D-243).
 const DOT_FADE: f32 = theme::motion::GUTTER_DOT.as_secs_f32();
+/// How long the blame column takes to open or close (D-475).
+const BLAME_SLIDE: f32 = theme::motion::BLAME.as_secs_f32();
+/// The part of its opening over which its labels fade in (the end).
+const BLAME_TEXT_FROM: f32 = 0.45;
 
 /// At most this many sticky headers (RustRover's default).
 const MAX_STICKY: usize = 5;
@@ -301,7 +319,7 @@ pub struct EditorView {
     /// yet taken by the owner.
     markers: Vec<(usize, oxide_render::Icon)>,
     marker_clicks: Vec<usize>,
-    /// Tooltips for some of them, by line (D-475).
+    /// Tooltips for some of them, by line (D-482).
     marker_tips: Vec<(usize, String)>,
     /// A right-click in the text, for the owner's context menu (D-244):
     /// where (window px).
@@ -337,6 +355,15 @@ pub struct EditorView {
     /// for the text version and folds they were worked out for.
     folds: Vec<usize>,
     fold_generation: u64,
+    /// The hints over lines (D-481): each line's marker (its start, so
+    /// they follow edits) and pieces; bumped when they change; each hinted
+    /// line's pieces' x ranges from where they start, as last drawn (for
+    /// the mouse); the piece under the mouse; pieces clicked since asked.
+    line_hints: Vec<(usize, Vec<HintPart>)>,
+    hint_generation: u64,
+    hint_spans: std::cell::RefCell<HashMap<usize, Vec<(f32, f32)>>>,
+    hint_hover: Option<(usize, usize)>,
+    hint_clicks: Vec<(usize, usize)>,
     /// Collapsed folds shown as one labelled row instead of their first
     /// line ("⋯ 23 unchanged lines" in a diff, D-297), by fold marker.
     fold_labels: HashMap<usize, String>,
@@ -421,6 +448,16 @@ pub struct EditorView {
     execution_line: Option<usize>,
     debug_values: Vec<(usize, String)>,
     annotation_w: f32,
+    /// The blame column at its full width, how far it's open (0 to 1,
+    /// linear in time), and whether it's opening (D-475): it slides open
+    /// and its labels fade in over the end, then the reverse.
+    annotation_full: f32,
+    /// Its widest label's characters, and a character's width in the
+    /// numbers' size (measured with the text's, `measure_cell`).
+    annotation_chars: usize,
+    number_cw: f32,
+    annotation_t: f32,
+    annotation_open: bool,
     annotation_clicks: Vec<usize>,
     style: TextStyle,
     pub scroll_y: f32,
@@ -531,7 +568,7 @@ impl EditorView {
     fn folded(&self) -> std::cell::Ref<'_, oxide_text::Folded> {
         let key = (
             self.buffer.version(),
-            self.fold_generation + (self.wrap_generation << 32),
+            self.fold_generation + (self.wrap_generation << 32) + (self.hint_generation << 48),
             self.doc_cols(),
         );
         if self.folded_cache.borrow().0 != key {
@@ -547,6 +584,7 @@ impl EditorView {
                         hide: last - first,
                         extra: 0,
                         opaque: false,
+                        above: 0,
                     })
                 })
                 .collect();
@@ -558,7 +596,18 @@ impl EditorView {
                     hide: d.last - d.first,
                     extra: d.rows.len().saturating_sub(1),
                     opaque: true,
+                    above: 0,
                 });
+            }
+            // Hints over lines: a row before each one's text (D-481).
+            for (m, _) in &self.line_hints {
+                if let Some(r) = self.buffer.marker(*m) {
+                    regions.push(oxide_text::Region {
+                        line: self.buffer.char_to_line_col(r.start).0,
+                        above: 1,
+                        ..oxide_text::Region::default()
+                    });
+                }
             }
             // Soft wrap: a line's later rows (D-217).
             if let Some(w) = &self.wrap {
@@ -567,6 +616,7 @@ impl EditorView {
                     hide: 0,
                     extra,
                     opaque: false,
+                    above: 0,
                 }));
             }
             let mut folded = oxide_text::Folded::from_regions(regions);
@@ -1548,7 +1598,7 @@ impl EditorView {
             .collect()
     }
 
-    /// Tooltips for gutter icons, by line (D-475): shown when the mouse
+    /// Tooltips for gutter icons, by line (D-482): shown when the mouse
     /// rests on the icon.
     pub fn set_gutter_marker_tips(&mut self, tips: Vec<(usize, String)>) {
         self.marker_tips = tips;
@@ -1667,6 +1717,7 @@ impl EditorView {
             .any(|(l, _)| contains(&self.marker_rect(*l), pos))
             || self.change_at(pos).is_some()
             || self.number_line(pos).is_some()
+            || self.hint_part_at(pos).is_some()
         {
             CursorIcon::Pointer
         } else if contains(&self.text_rect(), pos) {
@@ -1745,6 +1796,11 @@ impl EditorView {
             column_mode: false,
             column_block: None,
             folds: Vec::new(),
+            line_hints: Vec::new(),
+            hint_generation: 0,
+            hint_spans: Default::default(),
+            hint_hover: None,
+            hint_clicks: Vec::new(),
             fold_generation: 0,
             fold_labels: HashMap::new(),
             stripe_marks: Vec::new(),
@@ -1789,6 +1845,11 @@ impl EditorView {
             execution_line: None,
             debug_values: Vec::new(),
             annotation_w: 0.0,
+            annotation_full: 0.0,
+            annotation_chars: 0,
+            number_cw: 0.0,
+            annotation_t: 0.0,
+            annotation_open: false,
             annotation_clicks: Vec::new(),
             sticky_drawn: Vec::new(),
             center_caret: false,
@@ -2160,30 +2221,251 @@ impl EditorView {
     }
 
     /// Blame annotations (D-156): a label per line, or `None` to hide the
-    /// column. Returns whether anything changed (repaint the editor: the
-    /// gutter's width changes).
+    /// column. Returns whether anything changed: repaint the editor (the
+    /// gutter's width changes), and `tree.start_animation` it, as the
+    /// column slides open or closed (D-475). Hidden, the labels stay until
+    /// it has closed.
     pub fn set_annotations(&mut self, annotations: Option<Vec<Option<String>>>) -> bool {
-        if annotations == self.annotations {
-            return false;
+        match annotations {
+            Some(a) => {
+                if self.annotation_open && self.annotations.as_ref() == Some(&a) {
+                    return false;
+                }
+                // In the line numbers' size (D-475): measured in it.
+                self.annotation_chars = a
+                    .iter()
+                    .flatten()
+                    .map(|l| l.chars().count())
+                    .max()
+                    .unwrap_or(0);
+                self.annotations = Some(a);
+                self.annotation_open = true;
+            }
+            None => {
+                if !self.annotation_open {
+                    return false;
+                }
+                self.annotation_open = false;
+            }
         }
-        let widest = annotations
-            .iter()
-            .flatten()
-            .flatten()
-            .map(|a| a.chars().count())
-            .max()
-            .unwrap_or(0);
-        self.annotation_w = if annotations.is_some() {
-            widest as f32 * self.char_w + 16.0
-        } else {
-            0.0
-        };
-        self.annotations = annotations;
+        if theme::motion::instant() {
+            self.annotation_t = if self.annotation_open { 1.0 } else { 0.0 };
+        }
+        self.sync_annotation_w();
         true
     }
 
+    /// The hints over lines (D-481): each line and its pieces (none yet:
+    /// an empty row, kept for them), replacing any before. Lines not
+    /// given have none. Returns whether they
+    /// changed: repaint the editor then (rows move).
+    pub fn set_line_hints(&mut self, hints: Vec<(usize, Vec<HintPart>)>) -> bool {
+        let now: Vec<(usize, &Vec<HintPart>)> = self
+            .line_hints
+            .iter()
+            .filter_map(|(m, p)| Some((self.hint_line(*m)?, p)))
+            .collect();
+        if now.len() == hints.len()
+            && now
+                .iter()
+                .zip(&hints)
+                .all(|(a, b)| a.0 == b.0 && *a.1 == b.1)
+        {
+            return false;
+        }
+        for (m, _) in std::mem::take(&mut self.line_hints) {
+            self.buffer.remove_marker(m);
+        }
+        let n = self.buffer.line_count();
+        for (line, parts) in hints {
+            // No pieces yet keeps the row (its counts on the way), so the
+            // text doesn't jump when they come.
+            if line >= n {
+                continue;
+            }
+            let at = self.buffer.rope().line_to_char(line);
+            let m = self.buffer.add_marker(at..at);
+            self.line_hints.push((m, parts));
+        }
+        self.hint_generation += 1;
+        self.hint_spans.borrow_mut().clear();
+        self.hint_hover = None;
+        true
+    }
+
+    /// The line a hint marker is on now.
+    fn hint_line(&self, marker: usize) -> Option<usize> {
+        let r = self.buffer.marker(marker)?;
+        Some(self.buffer.char_to_line_col(r.start).0)
+    }
+
+    /// The hints' pieces clicked since last asked: (line, piece).
+    pub fn take_hint_clicks(&mut self) -> Vec<(usize, usize)> {
+        std::mem::take(&mut self.hint_clicks)
+    }
+
+    /// The hint piece under `pos`, if any: (line, piece).
+    fn hint_part_at(&self, pos: (f32, f32)) -> Option<(usize, usize)> {
+        if self.line_hints.is_empty() || !contains(&self.text_rect(), pos) {
+            return None;
+        }
+        let row = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
+        let (line, ..) = self.folded().hint_at(row)?;
+        let x = pos.0 - self.hint_x(line);
+        let spans = self.hint_spans.borrow();
+        let i = spans
+            .get(&line)?
+            .iter()
+            .position(|(a, b)| x >= *a && x < *b)?;
+        Some((line, i))
+    }
+
+    /// Where a line's hints start (window px): under its text's indent.
+    fn hint_x(&self, line: usize) -> f32 {
+        let lead = self
+            .buffer
+            .rope()
+            .line(line)
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .count();
+        self.text_x() + self.display_col(line, lead) as f32 * self.char_w
+    }
+
+    /// The hints over lines on `rows` (row, line) (D-481): their pieces in
+    /// the line numbers' size, muted (the hovered one in the text's
+    /// colour), each icon before its text, from the line's indent.
+    fn draw_hints(&mut self, cx: &mut DrawCx, rows: &[(usize, usize)], clip: Rect) {
+        if rows.is_empty() {
+            return;
+        }
+        let s = cx.scale;
+        let style = self.number_style();
+        let parts_of: HashMap<usize, Vec<HintPart>> = self
+            .line_hints
+            .iter()
+            .filter_map(|(m, p)| Some((self.hint_line(*m)?, p.clone())))
+            .collect();
+        cx.scene.push_clip(clip);
+        for &(row, line) in rows {
+            let y = self.bounds.y + row as f32 * self.line_h - self.scroll_y;
+            if !cx.scene.shows(Rect::new(clip.x, y, clip.w, self.line_h)) {
+                continue;
+            }
+            let Some(parts) = parts_of.get(&line) else {
+                continue;
+            };
+            let x0 = self.hint_x(line);
+            let mut x = 0.0;
+            let mut spans = Vec::with_capacity(parts.len());
+            for (i, part) in parts.iter().enumerate() {
+                let start = x;
+                let color = if self.hint_hover == Some((line, i)) {
+                    theme::TEXT.get()
+                } else {
+                    theme::TEXT_MUTED.get()
+                };
+                if let Some(icon) = &part.icon {
+                    let iy = ((y + (self.line_h - HINT_ICON) / 2.0) * s).round() / s;
+                    cx.text
+                        .paint_icon(cx.scene, icon, (x0 + x, iy), HINT_ICON, 0.8);
+                    x += HINT_ICON + 3.0;
+                }
+                let l = cx.text.shape_line(&part.text, &[], color, &style, s);
+                let ly = ((y + (self.line_h - l.height / s) / 2.0) * s).round() / s;
+                cx.text.paint_line(cx.scene, &l, (x0 + x, ly));
+                x += l.width / s;
+                spans.push((start, x));
+                x += HINT_GAP;
+            }
+            self.hint_spans.borrow_mut().insert(line, spans);
+        }
+        cx.scene.pop_clip();
+    }
+
+    /// Whether `pos` is on a hint row (D-481), in the text's area.
+    fn on_hint_row(&self, pos: (f32, f32)) -> bool {
+        if self.line_hints.is_empty() || !contains(&self.text_rect(), pos) {
+            return false;
+        }
+        let row = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
+        self.folded().hint_at(row).is_some()
+    }
+
+    /// The hint row's rect over `line`.
+    fn hint_row_rect(&self, line: usize) -> Rect {
+        let row = self.row_of(line).saturating_sub(1);
+        let y = self.bounds.y + row as f32 * self.line_h - self.scroll_y;
+        let t = self.text_rect();
+        Rect::new(t.x, y, t.w, self.line_h)
+    }
+
+    /// The mouse over a hint piece (or off them): it brightens, the hand
+    /// shows.
+    fn set_hint_hover(&mut self, cx: &mut EventCx, pos: Option<(f32, f32)>) {
+        let over = pos.and_then(|p| self.hint_part_at(p));
+        if over == self.hint_hover {
+            return;
+        }
+        for (line, _) in [self.hint_hover, over].into_iter().flatten() {
+            cx.set_needs_display_in(self.hint_row_rect(line));
+        }
+        self.hint_hover = over;
+    }
+
     pub fn annotations_shown(&self) -> bool {
-        self.annotations.is_some()
+        self.annotation_open
+    }
+
+    /// The blame column's width as far as it's open; closed, its labels
+    /// go.
+    fn sync_annotation_w(&mut self) {
+        if self.annotations.is_some() {
+            self.annotation_full =
+                (self.annotation_chars as f32 * self.number_char_w() + 16.0).ceil();
+        }
+        let eased = theme::motion::EASE_RESPOND.at(self.annotation_t);
+        self.annotation_w = (self.annotation_full * eased).round();
+        if !self.annotation_open && self.annotation_t <= 0.0 {
+            self.annotations = None;
+            self.annotation_full = 0.0;
+            self.annotation_chars = 0;
+            self.annotation_w = 0.0;
+        }
+    }
+
+    /// How opaque the blame labels are: fading in over the end of the
+    /// column's opening (out over the start of its closing).
+    fn annotation_alpha(&self) -> f32 {
+        let t = ((self.annotation_t - BLAME_TEXT_FROM) / (1.0 - BLAME_TEXT_FROM)).clamp(0.0, 1.0);
+        theme::motion::EASE_FADE.at(t)
+    }
+
+    /// A character's width in the line numbers' size: as shaped once
+    /// measured, else scaled from the text's.
+    fn number_char_w(&self) -> f32 {
+        if self.number_cw > 0.0 {
+            return self.number_cw;
+        }
+        self.char_w * self.number_style().size / self.style.size.max(1.0)
+    }
+
+    /// A frame of the blame column opening or closing: the whole editor
+    /// repainted (its text moves). Whether it's still moving.
+    fn step_annotations(&mut self, cx: &mut EventCx, dt: f32) -> bool {
+        let target = if self.annotation_open { 1.0 } else { 0.0 };
+        if self.annotation_t == target {
+            return false;
+        }
+        let step = dt / BLAME_SLIDE;
+        self.annotation_t = if self.annotation_t < target {
+            (self.annotation_t + step).min(target)
+        } else {
+            (self.annotation_t - step).max(target)
+        };
+        self.sync_annotation_w();
+        cx.set_needs_display();
+        self.annotation_t != target
     }
 
     /// Breakpoints to show (D-167). Returns the rows to repaint.
@@ -4115,6 +4397,17 @@ impl EditorView {
             self.cache_scale = scale;
             let m = text.shape_line("0000000000", &[], theme::TEXT.get(), &self.style, scale);
             self.char_w = m.width / scale / 10.0;
+            // The numbers' size, as shaped (its advances round to device
+            // pixels apart from the text's): the blame column's measure.
+            let n = text.shape_line(
+                "0000000000",
+                &[],
+                theme::TEXT.get(),
+                &self.number_style(),
+                scale,
+            );
+            self.number_cw = n.width / scale / 10.0;
+            self.sync_annotation_w();
         }
     }
 }
@@ -4234,10 +4527,17 @@ impl Widget for EditorView {
         // The rows in view and the lines on them (folds skip lines, D-212).
         let first = (self.scroll_y / self.line_h) as usize;
         let last = (((self.scroll_y + bounds.h) / self.line_h) as usize + 1).min(self.row_count());
+        // Hint rows (D-481) aren't the text's: drawn on their own below.
+        let mut hint_rows: Vec<(usize, usize)> = Vec::new();
         let shown: Vec<(usize, usize, usize)> = (first..last.max(first))
-            .map(|row| {
-                let (line, sub) = self.folded().locate(row);
-                (row, line, sub)
+            .filter_map(|row| {
+                let f = self.folded();
+                if let Some((line, ..)) = f.hint_at(row) {
+                    hint_rows.push((row, line));
+                    return None;
+                }
+                let (line, sub) = f.locate(row);
+                Some((row, line, sub))
             })
             .collect();
         // Pull styles for exactly the lines being repainted (D-366: not
@@ -4330,6 +4630,7 @@ impl Widget for EditorView {
             }
         }
 
+        self.draw_hints(cx, &hint_rows, text_clip);
         for &(row, line, sub) in &shown {
             let y = bounds.y + row as f32 * self.line_h - self.scroll_y;
             // A labelled fold (D-297): one quiet row across the text, its
@@ -4438,17 +4739,24 @@ impl Widget for EditorView {
                 }
             }
             // Its blame annotation (D-156), first in the gutter.
-            if let Some(Some(label)) = self.annotations.as_ref().and_then(|a| a.get(line)) {
+            // In the line numbers' size, in the text's colour (D-475),
+            // fading in as the column opens.
+            let alpha = self.annotation_alpha();
+            if alpha > 0.0
+                && let Some(Some(label)) = self.annotations.as_ref().and_then(|a| a.get(line))
+            {
+                let style = self.number_style();
                 let a = cx
                     .text
-                    .shape_line(label, &[], theme::TEXT_MUTED.get(), &self.style, s);
+                    .shape_line(label, &[], theme::TEXT.with_alpha(alpha), &style, s);
                 cx.scene.push_clip(Rect::new(
                     bounds.x,
                     y,
                     (self.annotation_w - 8.0).max(0.0),
                     self.line_h,
                 ));
-                cx.text.paint_line(cx.scene, &a, (bounds.x + 8.0, y));
+                let ay = ((y + (self.line_h - a.height / s) / 2.0) * s).round() / s;
+                cx.text.paint_line(cx.scene, &a, (bounds.x + 8.0, ay));
                 cx.scene.pop_clip();
             }
             // A breakpoint, in place of its number, right-aligned to where
@@ -5155,6 +5463,15 @@ impl Widget for EditorView {
             // or a rendered one (D-215).
             Event::MouseDown { pos, .. } if self.fold_click(*pos) => true,
             Event::MouseDown { pos, .. } if self.doc_click(*pos) => true,
+            // A hint's piece over a line (D-481): the owner's; elsewhere on
+            // a hint row, nothing (no caret goes there).
+            Event::MouseDown { pos, .. } if self.hint_part_at(*pos).is_some() => {
+                if let Some(h) = self.hint_part_at(*pos) {
+                    self.hint_clicks.push(h);
+                }
+                true
+            }
+            Event::MouseDown { pos, .. } if self.on_hint_row(*pos) => true,
             // The minimap: grab the slider where pressed, or centre it on
             // the press, then follow the mouse (D-147).
             Event::MouseDown { pos, .. }
@@ -5390,6 +5707,7 @@ impl Widget for EditorView {
             }
             Event::MouseMoved { pos } => {
                 self.mouse = Some(*pos);
+                self.set_hint_hover(cx, Some(*pos));
                 let in_gutter = contains(&self.content_rect(), *pos)
                     && pos.0 < self.bounds.x + self.gutter_width();
                 self.set_gutter_hover(cx, in_gutter);
@@ -5461,6 +5779,7 @@ impl Widget for EditorView {
             }
             Event::MouseExited => {
                 self.mouse = None;
+                self.set_hint_hover(cx, None);
                 self.set_gutter_hover(cx, false);
                 self.set_number_hover(cx, None);
                 self.hover = None;
@@ -5642,7 +5961,8 @@ impl Widget for EditorView {
             self.scroll_damage(cx, before);
         }
         let fading = self.step_gutter_fades(cx, dt);
-        self.momentum.velocity != 0.0 || fading
+        let sliding = self.step_annotations(cx, dt);
+        self.momentum.velocity != 0.0 || fading || sliding
     }
 
     fn accepts_focus(&self) -> bool {
@@ -6175,6 +6495,63 @@ mod tests {
         (tree, id)
     }
 
+    /// Hints over lines (D-481): a row before each hinted line's text,
+    /// drawn from its indent; its row stays its text's; a click on a piece
+    /// is the owner's and moves no caret; Down goes over it; edits above
+    /// carry it along.
+    #[test]
+    fn hints_take_a_row_over_their_line() {
+        let (mut tree, id) = in_tree("use x;\n\n    fn a() {}\nfn b() {}\n");
+        let mut text = oxide_render::TextSystem::new();
+        {
+            let e = tree.get_mut::<EditorView>(id).unwrap();
+            let part = |t: &str| HintPart {
+                text: t.into(),
+                icon: None,
+            };
+            assert!(e.set_line_hints(vec![
+                (2, vec![part("3 usages"), part("Ann Lee")]),
+                (3, vec![part("no usages")]),
+            ]));
+            assert!(
+                !e.set_line_hints(vec![
+                    (2, vec![part("3 usages"), part("Ann Lee")]),
+                    (3, vec![part("no usages")]),
+                ]),
+                "the same again"
+            );
+            assert_eq!(e.row_count(), 7, "five lines and two hint rows");
+            assert_eq!((e.row_of(2), e.row_of(3)), (3, 5));
+        }
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.invalidate_all();
+        tree.paint(&mut scene, &mut text);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let spans = e.hint_spans.borrow().get(&2).cloned().unwrap();
+        assert_eq!(spans.len(), 2);
+        let (x, row_y) = (e.hint_x(2), e.bounds.y + 2.0 * e.line_h - e.scroll_y);
+        assert!(x > e.text_x() + 3.0 * e.char_w, "from the line's indent");
+        let on = (x + spans[1].0 + 2.0, row_y + e.line_h / 2.0);
+        let caret = e.buffer.caret();
+        tree.mouse_down(on, winit::event::MouseButton::Left, 1);
+        tree.mouse_up(on, winit::event::MouseButton::Left);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.take_hint_clicks(), [(2, 1)], "the author's piece");
+        assert_eq!(e.buffer.caret(), caret, "no caret moved");
+        // Down from line 1 goes over the hint row to line 2.
+        let at = e.buffer.rope().line_to_char(1);
+        e.buffer.set_caret(at, false);
+        tree.perform_action(&oxide_ui::kit::actions::MOVE_DOWN);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.buffer.char_to_line_col(e.buffer.caret()).0, 2);
+        // A line typed above: the hints move with their lines.
+        e.buffer.set_caret(0, false);
+        e.buffer.insert("// new\n");
+        assert_eq!(e.row_of(3), 4, "line 3 (was 2) under its hint row");
+        assert_eq!(e.folded().hint_at(3).map(|h| h.0), Some(3));
+    }
+
     /// With a scroll sink (D-300), up and down scrolling goes to it, not
     /// the view; without a track there's no room kept for one.
     #[test]
@@ -6320,6 +6697,73 @@ mod tests {
         assert_eq!(fade(&mut tree), 0.0);
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
         assert!(e.dot_fades.is_empty(), "forgotten once gone");
+    }
+
+    /// Blame's column (D-475): it slides open, its labels fading in over
+    /// the end, and closes the same way back, the labels kept until it
+    /// has. Its labels are the line numbers' size, in the text's colour.
+    #[test]
+    fn the_blame_column_slides_open_and_closed() {
+        let (mut tree, id) = in_tree("a\nb\nc\n");
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        let state = |tree: &mut oxide_ui::kit::WidgetTree| {
+            let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+            (
+                e.annotation_w,
+                e.annotation_full,
+                e.annotation_alpha(),
+                e.annotations.is_some(),
+            )
+        };
+        let labels = vec![
+            Some("Chris  2d".to_string()),
+            None,
+            Some("Ann  3w".to_string()),
+        ];
+        {
+            let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+            assert!(e.set_annotations(Some(labels.clone())));
+            assert!(e.annotations_shown());
+            assert!(!e.set_annotations(Some(labels.clone())), "the same again");
+        }
+        tree.start_animation(id);
+        let (w, full, alpha, _) = state(&mut tree);
+        assert_eq!((w, alpha), (0.0, 0.0), "closed at first");
+        // Measured in the numbers' size: narrower than in the text's.
+        let char_w = tree.get_mut_quiet::<EditorView>(id).unwrap().char_w;
+        assert!(full < 9.0 * char_w + 16.0, "{full}");
+        tree.update(BLAME_SLIDE * 0.3);
+        let (w, _, alpha, _) = state(&mut tree);
+        assert!(w > 0.0 && w < full, "sliding: {w}");
+        assert_eq!(alpha, 0.0, "the text waits for the end");
+        while tree.update(1.0 / 120.0) {}
+        let (w, _, alpha, _) = state(&mut tree);
+        assert_eq!((w, alpha), (full, 1.0));
+        // Closing: the text goes first, the labels stay until it's shut.
+        assert!(
+            tree.get_mut_quiet::<EditorView>(id)
+                .unwrap()
+                .set_annotations(None)
+        );
+        tree.start_animation(id);
+        tree.update(BLAME_SLIDE * 0.3);
+        let (w, _, alpha, kept) = state(&mut tree);
+        assert!(w > 0.0 && alpha < 1.0 && kept, "{w} {alpha}");
+        while tree.update(1.0 / 120.0) {}
+        assert_eq!(state(&mut tree), (0.0, 0.0, 0.0, false));
+        // Instant motion (the verifiers'): at once.
+        theme::motion::set_instant(true);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.set_annotations(Some(labels));
+        let open = (e.annotation_w, e.annotation_alpha());
+        e.set_annotations(None);
+        let shut = e.annotations.is_none();
+        theme::motion::set_instant(false);
+        assert_eq!(open, (full, 1.0));
+        assert!(shut);
     }
 
     /// A selection's corners (D-245): rounded where its outline turns

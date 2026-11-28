@@ -12,11 +12,11 @@ use oxide_workbench::language::{DownloadFile, ServerDownload};
 
 /// kotlin-lsp 271.2085.0 for each platform (from its release's checksums).
 pub fn download() -> ServerDownload {
-    let file = |os, arch, name: &'static str, sha256, bytes| DownloadFile {
+    let file = |os, arch, name: &'static str, checksum, bytes| DownloadFile {
         os,
         arch,
         url: name,
-        sha256,
+        checksum,
         bytes,
     };
     ServerDownload {

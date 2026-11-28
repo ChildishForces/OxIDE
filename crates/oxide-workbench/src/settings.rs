@@ -697,6 +697,20 @@ pub fn platform() -> Vec<SettingDef> {
             true,
         )
         .help("Types and parameter names from the language server, shown in the code."),
+        SettingDef::bool(
+            "editor.code_vision.usages",
+            "Show usages over declarations",
+            "Editor/Inlay Hints",
+            true,
+        )
+        .help("How many places use each declaration (\"3 usages\"), on a line over it, as the language server counts them. Click it to find them."),
+        SettingDef::bool(
+            "editor.code_vision.authors",
+            "Show authors over declarations",
+            "Editor/Inlay Hints",
+            true,
+        )
+        .help("Who wrote most of each declaration, from Git's blame, and how many others changed it (\"Ann Lee +2\"). Click it to annotate the file."),
         SettingDef::choice(
             "editor.indent.kind",
             "Indent with",

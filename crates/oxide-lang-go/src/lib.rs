@@ -176,6 +176,7 @@ impl Language for Go {
                     },
                 } }),
                 on_start: None,
+                runtime_download: None,
                 watch_files: false,
                 download: None,
                 env: Vec::new(),
@@ -208,6 +209,7 @@ impl Language for Go {
                 command: |_| dlv(),
                 args: vec!["dap", "--listen=127.0.0.1:0"],
                 transport: DebugTransport::Listens,
+                exception_filters: Vec::new(),
                 launch: |_| serde_json::json!({}),
             }],
             ..Default::default()

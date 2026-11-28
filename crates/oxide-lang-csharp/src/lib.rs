@@ -274,6 +274,7 @@ impl Language for CSharp {
                 init_for: None,
                 install_hint: Some(INSTALL),
                 on_start: Some(open_at),
+                runtime_download: None,
                 watch_files: false,
                 download: None,
                 env: Vec::new(),
@@ -309,6 +310,7 @@ impl Language for CSharp {
                 command: |_| netcoredbg(),
                 args: vec!["--interpreter=vscode"],
                 transport: DebugTransport::Stdio,
+                exception_filters: Vec::new(),
                 launch: |_| serde_json::json!({ "justMyCode": true }),
             }],
             ..Default::default()

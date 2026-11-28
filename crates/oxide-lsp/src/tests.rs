@@ -738,7 +738,7 @@ fn capabilities_offer_unless_absent_or_false() {
     assert!(!offers(&Value::Null));
 }
 
-/// Files changed on disk (D-468): changed, or deleted where gone.
+/// Files changed on disk (D-478): changed, or deleted where gone.
 #[test]
 fn file_changes_are_changed_or_deleted() {
     let v = file_changes_json(&[

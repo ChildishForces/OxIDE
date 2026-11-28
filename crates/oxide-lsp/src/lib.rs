@@ -404,7 +404,7 @@ pub enum Goto {
     Implementation,
     TypeDefinition,
     /// Its declaration: for an implementation's member, the interface's
-    /// (D-475).
+    /// (D-482).
     Declaration,
     /// Usages, without the declaration (IntelliJ's Find Usages).
     References,
@@ -1385,7 +1385,7 @@ impl LspClient {
         );
     }
 
-    /// Files changed on disk (D-468), by URI: changed, or deleted where
+    /// Files changed on disk (D-478), by URI: changed, or deleted where
     /// `gone`. For a server that doesn't watch the disk itself.
     pub fn did_change_files(&self, changes: &[(String, bool)]) {
         self.notify(

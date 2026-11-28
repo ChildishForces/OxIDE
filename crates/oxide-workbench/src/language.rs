@@ -73,7 +73,7 @@ pub struct LanguageContributions {
     pub language_servers: Vec<LanguageServer>,
     /// Where files of these extensions can be run (D-142).
     pub runnables: Vec<RunnablesContribution>,
-    /// What implements what, for the gutter's markers (D-475).
+    /// What implements what, for the gutter's markers (D-482).
     pub hierarchy: Vec<HierarchyContribution>,
     /// Settings it declares, and how they configure its server (D-160).
     pub settings: Vec<crate::settings::SettingDef>,
@@ -244,8 +244,23 @@ pub struct DebugAdapter {
     /// How OxIDE talks to it: standard input and output, or TCP where it
     /// says it listens (D-416).
     pub transport: DebugTransport,
+    /// Its exception breakpoints (DAP's `exceptionBreakpointFilters`, D-476):
+    /// offered in View Breakpoints, sent with `setExceptionBreakpoints`.
+    pub exception_filters: Vec<ExceptionFilter>,
     /// The language's part of `launch` (merged under the profile's).
     pub launch: fn(&crate::settings::Settings) -> serde_json::Value,
+}
+
+/// An adapter's exception breakpoint (D-476): stop when an exception it
+/// names is thrown.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExceptionFilter {
+    /// The filter's id in `setExceptionBreakpoints`.
+    pub id: &'static str,
+    /// Its row in View Breakpoints ("Java: uncaught exceptions").
+    pub label: &'static str,
+    /// On until the user says otherwise.
+    pub default: bool,
 }
 
 /// How settings configure a language server (its command, its settings):
@@ -323,7 +338,7 @@ pub enum RunnableKind {
 /// Plain text in, so it may run on a worker thread (D-205).
 pub type FindRunnables = std::sync::Arc<dyn Fn(&Path, &str) -> Vec<Runnable> + Send + Sync>;
 
-/// A place in a file's type hierarchy (D-475): the gutter marks it with
+/// A place in a file's type hierarchy (D-482): the gutter marks it with
 /// IntelliJ's implements / implemented icons, and the language server
 /// says where the other end is.
 #[derive(Clone, Debug, PartialEq)]
@@ -363,7 +378,7 @@ pub type FindHierarchy = std::sync::Arc<dyn Fn(&str) -> Vec<HierarchyItem> + Sen
 /// sources of any age (a standard library's).
 pub type HasDefault = std::sync::Arc<dyn Fn(&str, usize) -> bool + Send + Sync>;
 
-/// A language's hierarchy items, for files of `extensions` (D-475).
+/// A language's hierarchy items, for files of `extensions` (D-482).
 #[derive(Clone)]
 pub struct HierarchyContribution {
     pub extensions: Vec<&'static str>,
@@ -624,10 +639,15 @@ pub struct LanguageServer {
     /// that loads nothing until it's told what to (D-456: Roslyn's, which
     /// is sent the solution or projects to open).
     pub on_start: Option<OnStart>,
+    /// A download it runs on when the machine has no runtime for it
+    /// (D-477: JetBrains Runtime for Java's server, without a JDK 25):
+    /// `None` when there's one; asked about and fetched like `download`,
+    /// after it.
+    pub runtime_download: Option<fn() -> Option<ServerDownload>>,
     /// Told of the project's files that changed on disk (each as changed,
     /// or deleted if it's gone; `workspace/didChangeWatchedFiles`, without
     /// registering for them): for a server that doesn't watch the disk
-    /// itself (D-468). Excluded folders aren't reported.
+    /// itself (D-478). Excluded folders aren't reported.
     pub watch_files: bool,
     /// Downloaded on first use, with the user's consent (D-463): a server
     /// that's no program on the machine but an archive OxIDE fetches into
@@ -723,7 +743,9 @@ pub struct DownloadFile {
     /// `std::env::consts::ARCH` (`aarch64`, `x86_64`) or `any`.
     pub arch: &'static str,
     pub url: &'static str,
-    pub sha256: &'static str,
+    /// Its digest in hex: SHA-256, or SHA-512 (128 digits; JetBrains
+    /// Runtime's are, D-477).
+    pub checksum: &'static str,
     /// Its size, said in the question.
     pub bytes: u64,
 }
@@ -1058,6 +1080,7 @@ mod tests {
             install_hint: None,
             init_options: None,
             on_start: None,
+            runtime_download: None,
             watch_files: false,
             download: None,
             env: Vec::new(),

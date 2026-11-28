@@ -206,6 +206,9 @@ pub struct Syntax {
     next_id: u64,
     /// The last background parse time, for diagnostics.
     pub last_parse_ms: Option<f32>,
+    /// Background parses adopted so far: what's worked out from trees
+    /// (hints over declarations, D-481) keys on it.
+    pub parses: u64,
     /// The last semantic tokens round trip, likewise.
     pub last_semantic_ms: Option<f32>,
 }
@@ -246,6 +249,7 @@ impl Syntax {
             docs: HashMap::new(),
             next_id: 1,
             last_parse_ms: None,
+            parses: 0,
             last_semantic_ms: None,
         }
     }
@@ -544,6 +548,7 @@ impl Syntax {
             };
             if syntax.borrow_mut().parsed(p.version, p.tree, p.injections) {
                 self.last_parse_ms = Some(p.ms);
+                self.parses += 1;
                 // Repaint the visible rows whose styles changed (the
                 // parse's own changed rows can miss some).
                 if let Some(e) = tree.get_mut_quiet::<EditorView>(editor_id) {

@@ -1,4 +1,4 @@
-//! The gutter's hierarchy markers (D-475), IntelliJ's: what implements
+//! The gutter's hierarchy markers (D-482), IntelliJ's: what implements
 //! what. A language finds a file's interfaces, their members and the
 //! members of implementations (`HierarchyContribution`, from the syntax
 //! alone); the file's language server says where the other end is:

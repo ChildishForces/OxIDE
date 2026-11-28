@@ -29,6 +29,9 @@ pub const FADE: Duration = ms(150);
 pub const SLIDE: Duration = ms(150);
 /// The editor's fold markers showing and going (D-242).
 pub const GUTTER: Duration = ms(120);
+/// The editor's blame column sliding open (its labels fading in over the
+/// end) and closed again (D-475).
+pub const BLAME: Duration = ms(220);
 /// A line number's breakpoint dot (D-243): three quarters of `GUTTER`.
 pub const GUTTER_DOT: Duration = ms(90);
 /// A progress bar's fill moving to a new value (D-406).
@@ -246,6 +249,13 @@ pub const CATALOGUE: &[Token] = &[
         group: "Transitions",
         use_: "The editor's fold markers",
         easing: Some(Easing::Linear),
+    },
+    Token {
+        name: "BLAME",
+        value: BLAME,
+        group: "Transitions",
+        use_: "The editor's blame column opening and closing",
+        easing: Some(EASE_RESPOND),
     },
     Token {
         name: "GUTTER_DOT",

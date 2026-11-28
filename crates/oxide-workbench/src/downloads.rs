@@ -118,8 +118,8 @@ fn fetch(
         let _ = std::fs::remove_file(&archive);
         return Err(format!("downloading {} failed: {}", file.url, err.trim()));
     }
-    let digest = sha256(&archive)?;
-    if !digest.eq_ignore_ascii_case(file.sha256) {
+    let digest = digest(&archive, file.checksum.len() == 128)?;
+    if !digest.eq_ignore_ascii_case(file.checksum) {
         let _ = std::fs::remove_file(&archive);
         return Err(format!(
             "{} didn't match its checksum (got {digest})",
@@ -138,23 +138,34 @@ fn fetch(
     let _ = std::fs::remove_dir_all(dir);
     std::fs::rename(&top, dir).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_dir_all(&staging);
-    std::fs::write(dir.join(".complete"), file.sha256).map_err(|e| e.to_string())
+    std::fs::write(dir.join(".complete"), file.checksum).map_err(|e| e.to_string())
 }
 
 /// The file's SHA-256, in lower-case hex.
 pub fn sha256(path: &Path) -> Result<String, String> {
+    digest(path, false)
+}
+
+/// The file's SHA-256, or SHA-512 if `long`, in lower-case hex.
+pub fn digest(path: &Path, long: bool) -> Result<String, String> {
     use sha2::Digest;
-    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut h = sha2::Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
+    fn hash<D: sha2::Digest>(mut h: D, f: &mut std::fs::File) -> Result<String, String> {
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            h.update(&buf[..n]);
         }
-        h.update(&buf[..n]);
+        Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
     }
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    if long {
+        hash(sha2::Sha512::new(), &mut f)
+    } else {
+        hash(sha2::Sha256::new(), &mut f)
+    }
 }
 
 /// Unpack `archive` (named by `url`'s ending) into `into`, keeping Unix
@@ -275,7 +286,7 @@ mod tests {
                 os: "any",
                 arch: "any",
                 url,
-                sha256: leak(sha.to_string()),
+                checksum: leak(sha.to_string()),
                 bytes: 0,
             }],
             prune: vec!["docs"],
@@ -310,19 +321,33 @@ mod tests {
                     os: "plan9",
                     arch: "any",
                     url: "a",
-                    sha256: "",
+                    checksum: "",
                     bytes: 0,
                 },
                 DownloadFile {
                     os: "any",
                     arch: "any",
                     url: "b",
-                    sha256: "",
+                    checksum: "",
                     bytes: 0,
                 },
             ],
             prune: Vec::new(),
         };
         assert_eq!(d.file().unwrap().url, "b");
+    }
+
+    /// SHA-512 too (JetBrains Runtime's checksums, D-477).
+    #[test]
+    fn sha512_digests() {
+        let dir = temp("sha512");
+        let empty = dir.join("empty");
+        std::fs::write(&empty, b"").unwrap();
+        assert_eq!(
+            digest(&empty, true).unwrap(),
+            "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce\
+             47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

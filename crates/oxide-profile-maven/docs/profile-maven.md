@@ -53,4 +53,4 @@ A ▶ beside a `main` method makes an **Application** configuration (see [Runnin
 
 ## Debugging
 
-A Maven configuration that runs tests, or an Application, can be debugged, with IntelliJ Community's debugger as for Gradle builds (see [Java, Kotlin and Gradle](doc:profile-gradle#debugging)): Surefire's test JVM waits for the debugger on a free port (`-Dmaven.surefire.debug`), and OxIDE attaches once Surefire starts it. Debug a test from the gutter's ▶, or the configuration with the Debug button.
+A Maven configuration that runs tests, or an Application, can be debugged, with IntelliJ Community's debugger as for Gradle builds (see [Java, Kotlin and Gradle](doc:profile-gradle#debugging)): Surefire's test JVM waits for the debugger on a free port (`-Dmaven.surefire.debug`), and OxIDE attaches once Surefire starts it. When the run starts several test JVMs one after another (each module's tests, with `-am` or from the build's root), the debugger attaches to each in turn, and the session ends when Maven does. Debug a test from the gutter's ▶, or the configuration with the Debug button.

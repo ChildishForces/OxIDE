@@ -57,6 +57,29 @@ pub const TOGGLE_BREAKPOINT: Action = Action::new("debug.toggleBreakpoint");
 pub const EVALUATE: Action = Action::new("debug.evaluate");
 pub const RUN_TO_CURSOR: Action = Action::new("debug.runToCursor");
 pub const VIEW_BREAKPOINTS: Action = Action::new("debug.viewBreakpoints");
+/// Reload Changed Classes (hot swap, D-480): rebuild, then the program
+/// takes the changed code while it runs.
+pub const RELOAD_CLASSES: Action = Action::new("debug.reloadClasses");
+/// IntelliJ's Set Value (F2 in the Variables tree, D-476).
+pub const SET_VALUE: Action = Action::new("debug.setValue");
+
+/// How Set Value's editor ended: `Some(Some(text))` on Enter,
+/// `Some(None)` on Escape, `None` while it's open.
+type EditOutcome = Rc<RefCell<Option<Option<String>>>>;
+
+/// The reference of the variables row `i` is in (D-476): the row above it
+/// one level out, or for a top-level row the locals scope's.
+fn parent_ref(rows: &[VarRow], i: usize, locals: i64) -> i64 {
+    let Some(row) = rows.get(i) else { return 0 };
+    if row.depth == 0 {
+        return locals;
+    }
+    rows[..i]
+        .iter()
+        .rev()
+        .find(|r| r.depth + 1 == row.depth)
+        .map_or(0, |r| r.var.variables_reference)
+}
 
 // ── Breakpoints ─────────────────────────────────────────────────────────
 
@@ -92,13 +115,96 @@ impl Breakpoint {
     }
 }
 
+/// An adapter's exception breakpoint, on or off (D-476).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExceptionBreakpoint {
+    /// The adapter's `adapterID`.
+    pub adapter: &'static str,
+    pub filter: &'static str,
+    pub label: &'static str,
+    pub enabled: bool,
+}
+
+impl ExceptionBreakpoint {
+    fn key(&self) -> String {
+        format!("{}/{}", self.adapter, self.filter)
+    }
+}
+
 #[derive(Default)]
 pub struct Breakpoints {
     pub list: Vec<Breakpoint>,
     next: u64,
+    /// The adapters' exception breakpoints (D-476).
+    pub exceptions: Vec<ExceptionBreakpoint>,
+    /// Their saved states, by `adapter/filter` (kept for adapters not
+    /// contributed now).
+    saved_exceptions: std::collections::BTreeMap<String, bool>,
 }
 
 impl Breakpoints {
+    /// The exception breakpoints the adapters offer, each on or off as
+    /// saved, else as the adapter says.
+    pub fn set_exception_filters(&mut self, adapters: &[crate::language::DebugAdapter]) {
+        self.exceptions = adapters
+            .iter()
+            .flat_map(|a| {
+                a.exception_filters.iter().map(|f| ExceptionBreakpoint {
+                    adapter: a.adapter_id,
+                    filter: f.id,
+                    label: f.label,
+                    enabled: f.default,
+                })
+            })
+            .collect();
+        self.apply_saved_exceptions();
+    }
+
+    fn apply_saved_exceptions(&mut self) {
+        for e in &mut self.exceptions {
+            if let Some(on) = self.saved_exceptions.get(&e.key()) {
+                e.enabled = *on;
+            }
+        }
+    }
+
+    /// Turn an exception breakpoint on or off.
+    pub fn set_exception(&mut self, index: usize, on: bool) {
+        if let Some(e) = self.exceptions.get_mut(index) {
+            e.enabled = on;
+            self.saved_exceptions.insert(e.key(), on);
+        }
+    }
+
+    /// The filters on for `adapter`, for `setExceptionBreakpoints`.
+    pub fn exception_filters(&self, adapter: &str) -> Vec<String> {
+        self.exceptions
+            .iter()
+            .filter(|e| e.adapter == adapter && e.enabled)
+            .map(|e| e.filter.to_string())
+            .collect()
+    }
+
+    /// For the workspace state.
+    pub fn exceptions_json(&self) -> Value {
+        let mut all = self.saved_exceptions.clone();
+        for e in &self.exceptions {
+            all.insert(e.key(), e.enabled);
+        }
+        json!(all)
+    }
+
+    /// From the workspace state.
+    pub fn load_exceptions(&mut self, v: &Value) {
+        self.saved_exceptions = v
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_bool()?)))
+            .collect();
+        self.apply_saved_exceptions();
+    }
+
     /// Add one at `line` of `path`, or remove the one there. Returns
     /// whether it was added.
     pub fn toggle(&mut self, path: &Path, line: usize) -> bool {
@@ -277,6 +383,7 @@ fn start_host(
     waker: &Waker,
 ) -> Result<std::sync::Arc<std::sync::Mutex<std::process::Child>>, String> {
     use std::io::BufRead;
+    let exit_tx = tx.clone();
     let mut cmd = std::process::Command::new(&b.program);
     cmd.args(&b.args)
         .envs(b.env.iter().cloned())
@@ -329,7 +436,27 @@ fn start_host(
             w.wake();
         })
         .map_err(|e| e.to_string())?;
-    Ok(std::sync::Arc::new(std::sync::Mutex::new(child)))
+    let child = std::sync::Arc::new(std::sync::Mutex::new(child));
+    // Its exit, seen from the process: its output may stay open after it
+    // ends (a test JVM it forked holds the pipe; D-479).
+    let (watched, tx, w) = (child.clone(), exit_tx, waker.clone());
+    let _ = std::thread::Builder::new()
+        .name("debug-host-exit".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let done = watched
+                    .lock()
+                    .map(|mut c| !matches!(c.try_wait(), Ok(None)))
+                    .unwrap_or(true);
+                if done {
+                    let _ = tx.send(BuildMsg::HostEnded);
+                    w.wake();
+                    return;
+                }
+            }
+        });
+    Ok(child)
 }
 
 /// What a request was for, to handle its reply.
@@ -350,6 +477,10 @@ enum Pending {
     Watch(usize, u64),
     /// Evaluate Expression's answer.
     Evaluate,
+    /// Reload Changed Classes' answer (D-480).
+    Reload,
+    /// A value set: the frame tree's row, for this refresh (D-476).
+    SetVariable(usize, u64),
     /// A hovered expression's value (the expression).
     Hover(String),
     Other,
@@ -390,6 +521,8 @@ pub struct AdapterSpec {
     pub transport: oxide_dap::Transport,
     pub adapter_id: &'static str,
     pub launch: Value,
+    /// It has exception breakpoints to send (D-476).
+    pub offers_exceptions: bool,
 }
 
 pub struct Session {
@@ -407,6 +540,14 @@ pub struct Session {
     launch_args: Option<Value>,
     /// The adapter answered `launch` (or `attach`).
     launched: bool,
+    /// The plan's build for Reload Changed Classes, and its run while
+    /// it builds (D-480).
+    reload: Option<RunConfig>,
+    reloading: Option<Receiver<Result<(), String>>>,
+    /// It can set variables' values (`supportsSetVariable`, D-476).
+    can_set_values: bool,
+    /// The frame's locals scope's reference (their parent, for Set Value).
+    locals_ref: i64,
     pub thread: Option<i64>,
     /// The program's threads (the Frames' picker).
     pub threads: Vec<protocol::Thread>,
@@ -439,6 +580,8 @@ pub enum Effect {
     ShowBreakpoints,
     /// A hovered expression's value arrived: show it.
     HoverValue,
+    /// Edit the frame tree's row's value in place, there (D-476).
+    EditValue(usize, Rect),
     /// The program stopped (a temporary breakpoint's work is done).
     Stopped,
     Notice(String),
@@ -485,6 +628,10 @@ impl Session {
             pending: HashMap::new(),
             launch_args: None,
             launched: false,
+            can_set_values: false,
+            reload: None,
+            reloading: None,
+            locals_ref: 0,
             thread: None,
             threads: Vec::new(),
             frames: Vec::new(),
@@ -591,7 +738,7 @@ impl Session {
 const ROW: f32 = 22.0;
 
 /// What the window's controls (and the workbench's actions) ask for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Request {
     Resume,
     Pause,
@@ -613,6 +760,8 @@ pub enum Request {
     RunToCursor,
     ShowEvaluate,
     ShowBreakpoints,
+    /// Set Value on the frame tree's row, its value's place (D-476).
+    SetValue(usize, Rect),
 }
 
 type Requests = Rc<RefCell<Vec<Request>>>;
@@ -637,6 +786,9 @@ struct Vars {
     selected: Option<usize>,
     message: String,
     requests: Requests,
+    /// Where each drawn row's value starts (x, from the row's left edge),
+    /// for Set Value's editor.
+    value_x: std::collections::HashMap<usize, f32>,
 }
 
 /// A frame as IntelliJ shows it: the function's own name (with its line,
@@ -948,6 +1100,12 @@ impl Widget for Vars {
             cx.text
                 .paint_line(cx.scene, &l, (x + 18.0, y + (ROW - l.height / s) / 2.0));
             cx.scene.pop_clip();
+            if value_at < ty_at {
+                let before =
+                    cx.text
+                        .shape_line(&text[..value_at], &[], theme::UI_TEXT.get(), &style, s);
+                self.value_x.insert(i, x + 18.0 + before.width / s - b.x);
+            }
         }
     }
 
@@ -998,6 +1156,11 @@ impl Widget for Vars {
             && i < self.watches
         {
             self.requests.borrow_mut().push(Request::RemoveWatch(i));
+        } else if *action == SET_VALUE && self.tree == VarTree::Frame && i >= self.watches {
+            let b = cx.bounds();
+            let x = self.value_x.get(&i).copied().unwrap_or(120.0);
+            let at = Rect::new(b.x + x - 2.0, b.y + i as f32 * ROW, 1.0, ROW);
+            self.requests.borrow_mut().push(Request::SetValue(i, at));
         } else {
             return false;
         }
@@ -1015,6 +1178,15 @@ impl Widget for Vars {
         .contains(action)
             || ((*action == actions::DELETE_BACKWARD || *action == actions::DELETE_FORWARD)
                 && self.selected.is_some_and(|i| i < self.watches))
+            || (*action == SET_VALUE
+                && self.tree == VarTree::Frame
+                && self.selected.is_some_and(|i| {
+                    i >= self.watches
+                        && self
+                            .rows
+                            .get(i)
+                            .is_some_and(|r| r.depth > 0 || !r.var.value.is_empty())
+                }))
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
@@ -1160,6 +1332,8 @@ pub struct Debug {
     shown_tools: Vec<bool>,
     shown_threads: Vec<String>,
     eval: Option<EvalPopup>,
+    /// Set Value's editor: its overlay, the row, and how it ended (D-476).
+    editing: Option<(WidgetId, usize, EditOutcome)>,
     hover: Option<HoverPopup>,
     /// The empty state (D-239), and its links clicked.
     empty: Rc<RefCell<Option<WidgetId>>>,
@@ -1453,6 +1627,7 @@ impl Debug {
                     doc,
                     Vars {
                         tree: VarTree::Frame,
+                        value_x: Default::default(),
                         watches: 0,
                         rows: Vec::new(),
                         selected: None,
@@ -1494,6 +1669,7 @@ impl Debug {
     pub fn start(&mut self, plan: DebugPlan, adapter: AdapterSpec, waker: &Waker) {
         self.stop();
         let mut s = Session::new(plan.name.clone(), adapter);
+        s.reload = plan.reload.clone();
         let (tx, rx) = channel();
         let w = waker.clone();
         let build = plan.build.clone();
@@ -1705,6 +1881,13 @@ impl Debug {
             }
             Request::RunToCursor => out.push(Effect::RunToCursor),
             Request::ShowEvaluate => out.push(Effect::ShowEvaluate),
+            Request::SetValue(i, at) => {
+                if s.phase == Phase::Stopped && s.can_set_values {
+                    out.push(Effect::EditValue(i, at));
+                } else if s.phase == Phase::Stopped {
+                    out.push(Effect::Notice("This debugger can't set values".into()));
+                }
+            }
             Request::ShowBreakpoints => out.push(Effect::ShowBreakpoints),
             _ => {}
         }
@@ -1724,6 +1907,147 @@ impl Debug {
                 "evaluate",
                 protocol::evaluate(expr, frame, protocol::EvalContext::Hover),
                 Pending::Hover(expr.to_string()),
+            );
+        }
+    }
+
+    /// Set Value (D-476): edit the frame tree's row `i`'s value in place,
+    /// at `at`.
+    pub fn edit_value(&mut self, tree: &mut WidgetTree, i: usize, at: Rect) {
+        self.cancel_edit(tree);
+        let Some(s) = &mut self.session else { return };
+        let Some(row) = s.rows(VarTree::Frame).get(i).cloned() else {
+            return;
+        };
+        let outcome: EditOutcome = Rc::default();
+        let o = outcome.clone();
+        let edit = oxide_ui::kit::widgets::InlineEdit::new(
+            &row.var.value,
+            theme::UI_FONT,
+            12.0,
+            ROW - 2.0,
+        )
+        .min_width(120.0)
+        .on_done(move |_, v| *o.borrow_mut() = Some(v.map(str::to_string)));
+        let overlay = tree.show_overlay(
+            edit,
+            at,
+            OverlayOptions {
+                placement: Placement::At,
+                gap: 0.0,
+                takes_keys_first: true,
+                dismiss_on_outside_click: true,
+            },
+        );
+        tree.set_focus(Some(overlay));
+        self.editing = Some((overlay, i, outcome));
+    }
+
+    fn cancel_edit(&mut self, tree: &mut WidgetTree) {
+        if let Some((overlay, ..)) = self.editing.take() {
+            tree.close_overlay(overlay);
+        }
+    }
+
+    /// Each frame: Set Value's editor, once it ended: the value sent
+    /// (`setVariable`, to the row's parent: the row above it one level
+    /// out, else the locals scope).
+    pub fn poll_edit(&mut self, tree: &mut WidgetTree) {
+        let Some((overlay, i, outcome)) = &self.editing else {
+            return;
+        };
+        let ended = outcome.borrow_mut().take();
+        if ended.is_none() && tree.is_overlay(*overlay) {
+            return;
+        }
+        let (overlay, i) = (*overlay, *i);
+        self.editing = None;
+        tree.close_overlay(overlay);
+        if let Some(v) = self.ids.borrow().as_ref().map(|ids| ids.vars) {
+            tree.set_focus(Some(v));
+        }
+        let Some(value) = ended.flatten() else { return };
+        let Some(s) = &mut self.session else { return };
+        if s.phase != Phase::Stopped {
+            return;
+        }
+        let locals = s.locals_ref;
+        let refresh = s.refresh;
+        let rows = s.rows(VarTree::Frame);
+        let Some(row) = rows.get(i).cloned() else {
+            return;
+        };
+        let parent = parent_ref(rows, i, locals);
+        if parent == 0 {
+            return;
+        }
+        s.send(
+            "setVariable",
+            json!({ "variablesReference": parent, "name": row.var.name, "value": value }),
+            Pending::SetVariable(i, refresh),
+        );
+    }
+
+    /// Reload Changed Classes can run: a session with a reload build,
+    /// running or stopped, not already reloading (D-480).
+    pub fn can_reload(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| {
+            s.reload.is_some()
+                && s.reloading.is_none()
+                && matches!(s.phase, Phase::Running | Phase::Stopped)
+        })
+    }
+
+    /// Reload Changed Classes (D-480): the plan's build, on a worker (its
+    /// output in the Console); then the adapter asked to load what changed.
+    pub fn reload_classes(&mut self, waker: &Waker) {
+        if !self.can_reload() {
+            return;
+        }
+        let Some(s) = &mut self.session else { return };
+        let Some(b) = s.reload.clone() else { return };
+        s.say(&format!(
+            "Reloading changed classes: {} {}",
+            b.program,
+            b.args.join(" ")
+        ));
+        let (tx, rx) = channel();
+        let w = waker.clone();
+        let _ = std::thread::Builder::new()
+            .name("debug-reload".into())
+            .spawn(move || {
+                let out = std::process::Command::new(&b.program)
+                    .args(&b.args)
+                    .envs(b.env.iter().cloned())
+                    .current_dir(&b.cwd)
+                    .stdin(std::process::Stdio::null())
+                    .output();
+                let r = match out {
+                    Ok(o) if o.status.success() => Ok(()),
+                    Ok(o) => {
+                        let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
+                        text.push_str(&String::from_utf8_lossy(&o.stderr));
+                        Err(format!("The build failed:\n{}", text.trim_end()))
+                    }
+                    Err(e) => Err(format!("Can't run {}: {e}", b.program)),
+                };
+                let _ = tx.send(r);
+                w.wake();
+            });
+        s.reloading = Some(rx);
+    }
+
+    /// Send the exception breakpoints again (one was turned on or off).
+    pub fn exceptions_changed(&mut self) {
+        if let Some(s) = &mut self.session
+            && s.adapter.offers_exceptions
+            && matches!(s.phase, Phase::Running | Phase::Stopped)
+        {
+            let filters = self.breakpoints.exception_filters(s.adapter.adapter_id);
+            s.send(
+                "setExceptionBreakpoints",
+                json!({ "filters": filters }),
+                Pending::Other,
             );
         }
     }
@@ -1771,7 +2095,23 @@ impl Debug {
                     out.push(Effect::Notice(e));
                     out.push(Effect::Ended);
                 }
+                // The program that waited ended after the debugger reached
+                // it: the session's over (an adapter that follows the
+                // programs it starts, one after another, waits for more
+                // until told; D-479).
+                BuildMsg::HostEnded if s.phase != Phase::Ended => {
+                    s.say("The program ended");
+                    s.send("disconnect", json!({}), Pending::Other);
+                    s.phase = Phase::Ended;
+                    s.client = None;
+                    s.build = None;
+                    s.resumed();
+                    out.push(Effect::Resumed);
+                    out.push(Effect::Ended);
+                }
                 BuildMsg::HostEnded => {}
+                // Already ended (its exit was seen first).
+                BuildMsg::Done(Err(_)) if s.phase == Phase::Ended => {}
                 BuildMsg::Done(Err(e)) => {
                     s.say(&e);
                     s.phase = Phase::Ended;
@@ -1862,6 +2202,22 @@ impl Debug {
                 }
             }
         }
+        // Reload Changed Classes' build (D-480).
+        if let Some(done) = s.reloading.as_ref().and_then(|r| r.try_recv().ok()) {
+            match done {
+                Ok(()) if s.phase != Phase::Ended => {
+                    s.send("reloadChangedClasses", json!({}), Pending::Reload);
+                }
+                Ok(()) => s.reloading = None,
+                Err(e) => {
+                    s.say(&e);
+                    s.reloading = None;
+                    out.push(Effect::Notice(
+                        "Reload Changed Classes: the build failed".into(),
+                    ));
+                }
+            }
+        }
         // The adapter.
         let events = s.client.as_ref().map(|c| c.poll()).unwrap_or_default();
         let files = self.breakpoints.files();
@@ -1872,6 +2228,11 @@ impl Debug {
                 (p, ids, bps)
             })
             .collect();
+        let exception_filters = self
+            .session
+            .as_ref()
+            .filter(|s| s.adapter.offers_exceptions)
+            .map(|s| self.breakpoints.exception_filters(s.adapter.adapter_id));
         let Some(s) = &mut self.session else {
             return out;
         };
@@ -1925,6 +2286,13 @@ impl Debug {
                         if !matches!(what, Pending::Other) {
                             s.say(&format!("{command} failed: {why}"));
                         }
+                        if matches!(what, Pending::Reload) {
+                            s.reloading = None;
+                            out.push(Effect::Notice(format!("Couldn't reload classes: {why}")));
+                        }
+                        if matches!(what, Pending::SetVariable(..)) {
+                            out.push(Effect::Notice(format!("Couldn't set the value: {why}")));
+                        }
                         if matches!(what, Pending::Launch) {
                             s.phase = Phase::Ended;
                             s.end_host();
@@ -1937,6 +2305,7 @@ impl Debug {
                     }
                     match what {
                         Pending::Initialize => {
+                            s.can_set_values = body["supportsSetVariable"].as_bool() == Some(true);
                             let mut args = s.launch_args.take().unwrap_or(json!({}));
                             // `"request": "attach"`: to a running program
                             // (D-458), as DAP's launch configurations say.
@@ -1997,6 +2366,7 @@ impl Debug {
                             );
                             s.changed = true;
                             if let Some(sc) = scopes.get(locals) {
+                                s.locals_ref = sc.variables_reference;
                                 s.send(
                                     "variables",
                                     json!({ "variablesReference": sc.variables_reference }),
@@ -2042,6 +2412,40 @@ impl Debug {
                             s.vars[i] = VarRow::top(v);
                             s.changed = true;
                         }
+                        Pending::SetVariable(i, r) if r == s.refresh => {
+                            let rows = s.rows(VarTree::Frame);
+                            if let Some(row) = rows.get_mut(i) {
+                                if let Some(v) = body["value"].as_str() {
+                                    row.var.value = v.to_string();
+                                }
+                                if let Some(t) = body["type"].as_str() {
+                                    row.var.ty = Some(t.to_string());
+                                }
+                                if let Some(n) = body["variablesReference"].as_i64() {
+                                    row.var.variables_reference = n;
+                                }
+                            }
+                            s.changed = true;
+                        }
+                        Pending::SetVariable(..) => {}
+                        Pending::Reload => {
+                            s.reloading = None;
+                            let n = body["reloaded"].as_u64().unwrap_or(0);
+                            for m in body["messages"].as_array().into_iter().flatten() {
+                                if let Some(m) = m.as_str() {
+                                    s.say(m);
+                                }
+                            }
+                            let failed = body["failed"].as_bool() == Some(true);
+                            let text = match (failed, n) {
+                                (true, _) => "Reload Changed Classes: some couldn't be reloaded (see the Console)".to_string(),
+                                (false, 0) => "Reload Changed Classes: nothing changed".to_string(),
+                                (false, 1) => "Reloaded 1 class".to_string(),
+                                (false, n) => format!("Reloaded {n} classes"),
+                            };
+                            s.say(&text);
+                            out.push(Effect::Notice(text));
+                        }
                         Pending::Evaluate => {
                             let mut v = protocol::evaluated(&body);
                             v.name = s
@@ -2071,6 +2475,13 @@ impl Debug {
                                 "setBreakpoints",
                                 protocol::set_breakpoints(p, bps),
                                 Pending::SetBreakpoints(ids.clone()),
+                            );
+                        }
+                        if let Some(f) = &exception_filters {
+                            s.send(
+                                "setExceptionBreakpoints",
+                                json!({ "filters": f }),
+                                Pending::Other,
                             );
                         }
                         s.send("configurationDone", json!({}), Pending::ConfigurationDone);
@@ -2395,6 +2806,7 @@ impl Debug {
             doc,
             Vars {
                 tree: kind,
+                value_x: Default::default(),
                 watches: 0,
                 rows: Vec::new(),
                 selected: None,
@@ -2753,5 +3165,26 @@ mod tests {
         assert_eq!(b.marks(p)[0].kind, BreakpointKind::Conditional);
         b.list[0].enabled = false;
         assert!(b.source(p).1.is_empty(), "disabled ones aren't sent");
+    }
+
+    /// Set Value's target is the row's parent: the row one level out above
+    /// it, or the locals scope for a top-level one (D-476).
+    #[test]
+    fn a_value_is_set_in_its_parent() {
+        let row = |depth, r| VarRow {
+            depth,
+            var: Variable {
+                name: "v".into(),
+                value: "1".into(),
+                ty: None,
+                variables_reference: r,
+            },
+            expanded: false,
+        };
+        let rows = [row(0, 0), row(0, 7), row(1, 9), row(2, 0), row(1, 0)];
+        assert_eq!(parent_ref(&rows, 0, 3), 3, "a local");
+        assert_eq!(parent_ref(&rows, 2, 3), 7);
+        assert_eq!(parent_ref(&rows, 3, 3), 9);
+        assert_eq!(parent_ref(&rows, 4, 3), 7, "past a deeper row");
     }
 }

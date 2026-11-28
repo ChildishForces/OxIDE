@@ -25,6 +25,7 @@ mod branch_widget;
 mod branches;
 mod breadcrumbs;
 mod build;
+mod code_vision;
 mod commit;
 mod completion;
 pub mod consent;
@@ -1067,6 +1068,10 @@ pub struct Workbench {
     /// `HEAD` line's commit, the commits) (D-156).
     annotate: std::collections::HashMap<WidgetId, PathBuf>,
     blames: std::collections::HashMap<PathBuf, (Vec<usize>, Vec<oxide_git::Commit>)>,
+    /// Bumped as blame lands (hints over declarations show authors, D-481).
+    blame_gen: u64,
+    /// Hints over declarations: usages and authors (D-481).
+    code_vision: code_vision::CodeVision,
     /// The Branches popup (D-318), when open, and what it remembers.
     branches_popup: Option<branches::popup::BranchesPopup>,
     branch_memory: branches::model::Memory,
@@ -1088,7 +1093,7 @@ pub struct Workbench {
     resolution: Option<Resolution>,
     diff_wanted: Vec<(PathBuf, Option<String>, String)>,
     run_markers: Vec<(Vec<&'static str>, profile::RunMarkers)>,
-    /// What implements what, in the gutter (D-475).
+    /// What implements what, in the gutter (D-482).
     hierarchy: hierarchy::Hierarchy,
     /// Each editor's run icons, and what its gutter shows was made from:
     /// the run markers' key and the hierarchy's generation.
@@ -1386,6 +1391,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         ("alt+f8", debug::EVALUATE, "Evaluate Expression…"),
         ("alt+f9", debug::RUN_TO_CURSOR, "Run to Cursor"),
         ("cmd+shift+f8", debug::VIEW_BREAKPOINTS, "View Breakpoints…"),
+        ("f2", debug::SET_VALUE, "Set Value…"),
         ("cmd+l", GOTO_LINE, "Line/Column…"),
         (
             "cmd+enter",
@@ -1414,6 +1420,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (TOGGLE_MINIMAP, "Minimap"),
         (TOGGLE_COMPACT, "Compact Mode"),
         (debug::PAUSE, "Pause Program"),
+        (debug::RELOAD_CLASSES, "Reload Changed Classes"),
         (run::EDIT_CONFIGS, "Edit Configurations…"),
         (GIT_SHOW_DIFF, "Show Diff"),
         (GIT_FETCH, "Fetch"),
@@ -2147,6 +2154,8 @@ impl Workbench {
             log_asked: false,
             annotate: std::collections::HashMap::new(),
             blames: std::collections::HashMap::new(),
+            blame_gen: 0,
+            code_vision: Default::default(),
             branches_popup: None,
             branch_memory: Default::default(),
             name_dialog: None,
@@ -5745,13 +5754,14 @@ impl Workbench {
     }
 
     /// Languages' hierarchy finders, for the gutter's implements /
-    /// implemented markers (D-475).
+    /// implemented markers (D-482).
     pub fn set_hierarchy(&mut self, finders: Vec<language::HierarchyContribution>) {
         self.hierarchy.set_finders(finders);
     }
 
     /// Languages' debug adapters (D-167).
     pub fn set_debugging(&mut self, adapters: Vec<language::DebugAdapter>) {
+        self.debug.breakpoints.set_exception_filters(&adapters);
         self.debug_adapters = adapters;
     }
 
@@ -5829,6 +5839,7 @@ impl Workbench {
             transport: a.transport,
             adapter_id: a.adapter_id,
             launch: (a.launch)(&self.settings),
+            offers_exceptions: !a.exception_filters.is_empty(),
         };
         let Some(waker) = self.waker.clone() else {
             return;
@@ -6354,6 +6365,7 @@ impl Workbench {
         for ask in self.bp_ui.poll(tree, &mut self.debug.breakpoints, &root) {
             match ask {
                 debug_breakpoints::Ask::Changed(p) => self.debug.breakpoints_changed(&p),
+                debug_breakpoints::Ask::Exceptions => self.debug.exceptions_changed(),
                 debug_breakpoints::Ask::GoTo(p, l) => self.jump(tree, &p, Some((l as u32, 0))),
             }
         }
@@ -6362,6 +6374,7 @@ impl Workbench {
         for r in requests {
             effects.extend(self.debug.act(r));
         }
+        self.debug.poll_edit(tree);
         effects.extend(self.debug.poll(self.waker.as_ref()));
         let mut here: Option<(PathBuf, usize)> = self
             .debug
@@ -6381,6 +6394,7 @@ impl Workbench {
                 debug::Effect::RunToCursor => self.run_to_cursor(tree),
                 debug::Effect::ShowEvaluate => self.show_evaluate(tree),
                 debug::Effect::ShowBreakpoints => self.show_breakpoints(tree),
+                debug::Effect::EditValue(i, at) => self.debug.edit_value(tree, i, at),
                 debug::Effect::HoverValue => {
                     if let Some((editor, word, anchor)) = self.debug_hover.take() {
                         self.debug.show_hover(tree, anchor, editor, word);
@@ -6493,7 +6507,7 @@ impl Workbench {
         self.debug.run_to(&path, line);
     }
 
-    /// The gutter's hierarchy markers (D-475): found and asked about in
+    /// The gutter's hierarchy markers (D-482): found and asked about in
     /// the background, shown with the run markers (a line's ▶ first), and
     /// clicks on them.
     fn run_hierarchy(&mut self, tree: &mut WidgetTree) {
@@ -6688,7 +6702,7 @@ impl Workbench {
                     continue;
                 };
                 for (line, rect) in clicks.into_iter().zip(rects) {
-                    // An implements / implemented marker (D-475).
+                    // An implements / implemented marker (D-482).
                     if self.hierarchy.marks(*editor, line)
                         && !self
                             .run_gutter
@@ -8518,6 +8532,7 @@ impl Workbench {
         ws.run = self.run_configs.local_json();
         ws.debug = serde_json::json!({
             "breakpoints": self.debug.breakpoints.to_json(&self.root_dir),
+            "exceptions": self.debug.breakpoints.exceptions_json(),
             "watches": self.debug.watches,
         });
         // Folds, per file still there (D-214); the most recent 300.
@@ -8618,6 +8633,9 @@ impl Workbench {
         self.debug
             .breakpoints
             .load(&ws.debug["breakpoints"], &self.root_dir);
+        self.debug
+            .breakpoints
+            .load_exceptions(&ws.debug["exceptions"]);
         self.debug.watches = ws.debug["watches"]
             .as_array()
             .map(|a| {
@@ -9129,6 +9147,7 @@ impl Workbench {
                             MenuItem::Separator,
                             MenuItem::Action(debug::RUN_TO_CURSOR),
                             MenuItem::Action(debug::EVALUATE),
+                            MenuItem::Action(debug::RELOAD_CLASSES),
                             MenuItem::Separator,
                             MenuItem::Action(debug::TOGGLE_BREAKPOINT),
                             MenuItem::Action(debug::VIEW_BREAKPOINTS),
@@ -9752,6 +9771,83 @@ impl Workbench {
         }
     }
 
+    /// Hints over declarations (D-481): brought up to date for the editors
+    /// shown, and their clicks acted on (usages found, the file
+    /// annotated).
+    fn run_code_vision(&mut self, tree: &mut WidgetTree) {
+        let shown: Vec<(WidgetId, WidgetId, PathBuf)> = std::iter::once(&self.editors)
+            .chain(self.other_groups.iter())
+            .filter_map(|g| g.active())
+            .map(|d| {
+                let primary = self.primaries.get(&d.path).copied().unwrap_or(d.editor);
+                (d.editor, primary, d.path.clone())
+            })
+            .filter(|(e, ..)| tree.get_mut_quiet::<EditorView>(*e).is_some())
+            .collect();
+        let shows = (
+            self.settings.bool("editor.code_vision.usages"),
+            self.settings.bool("editor.code_vision.authors"),
+        );
+        let (blames, hunks, blame_gen) = (&self.blames, &self.git.hunks, self.blame_gen);
+        // What a file's authors depend on: its blame and its hunks
+        // against HEAD (lines changed since have none).
+        let blame_of = |editor: WidgetId, _: &PathBuf| {
+            let h = hunks.get(&editor);
+            let sig = h.map_or(0, |h| {
+                h.iter().fold(h.len() as u64, |a, x| {
+                    a.wrapping_mul(31)
+                        .wrapping_add(x.marker.lines.start as u64 * 7 + x.marker.lines.end as u64)
+                })
+            });
+            blame_gen.wrapping_mul(1_000_003).wrapping_add(sig)
+        };
+        let authors = |editor: WidgetId, path: &PathBuf, n: usize| -> Vec<Option<String>> {
+            let Some((lines, commits)) = blames.get(path) else {
+                return Vec::new();
+            };
+            let h = hunks.get(&editor).cloned().unwrap_or_default();
+            git::head_lines(&h, n)
+                .into_iter()
+                .map(|h| {
+                    let c = *lines.get(h?)?;
+                    Some(commits.get(c)?.author.clone())
+                })
+                .collect()
+        };
+        let (next, ask) = self.code_vision.sync(
+            tree,
+            &self.syntax,
+            &mut self.analysis,
+            &shown,
+            shows,
+            &blame_of,
+            &authors,
+        );
+        for path in ask {
+            self.git.blame(&path);
+        }
+        if let Some(at) = next {
+            tree.invalidate_at(code_vision::wake_rect(), at);
+        }
+        for click in self.code_vision.clicks(tree, &shown) {
+            match click {
+                code_vision::Click::Usages(editor, at) => {
+                    if let Some(e) = tree.get_mut::<EditorView>(editor) {
+                        e.buffer.set_caret(at, false);
+                    }
+                    tree.set_focus(Some(editor));
+                    self.perform_action_without_cx(tree, &actions::FIND_USAGES);
+                }
+                code_vision::Click::Annotate(editor) => {
+                    tree.set_focus(Some(editor));
+                    if !self.annotate.contains_key(&editor) {
+                        self.toggle_annotate(tree);
+                    }
+                }
+            }
+        }
+    }
+
     /// The status bar's buttons and popups (D-146), and Go to Line.
     fn run_status(&mut self, tree: &mut WidgetTree) {
         use oxide_text::{Indent, LineEnding};
@@ -9890,6 +9986,7 @@ impl Workbench {
                 git::Done::Blame { path, result } => match result {
                     Ok(b) => {
                         self.blames.insert(path.clone(), b);
+                        self.blame_gen += 1;
                         let editors: Vec<WidgetId> = self
                             .annotate
                             .iter()
@@ -10470,11 +10567,13 @@ impl Workbench {
         };
         let (editor, path) = (d.editor, d.path.clone());
         if self.annotate.remove(&editor).is_some() {
+            // The column slides closed (D-475).
             if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
                 && e.set_annotations(None)
             {
                 let f = tree.frame(editor);
                 tree.invalidate(f);
+                tree.start_animation(editor);
             }
             return;
         }
@@ -10509,6 +10608,8 @@ impl Workbench {
         if e.set_annotations(Some(labels)) {
             let f = tree.frame(editor);
             tree.invalidate(f);
+            // It slides open (D-475).
+            tree.start_animation(editor);
         }
     }
 
@@ -12168,6 +12269,10 @@ impl Workbench {
             self.debug.push_request(r);
         } else if *action == debug::EVALUATE {
             self.show_evaluate(tree);
+        } else if *action == debug::RELOAD_CLASSES {
+            if let Some(w) = self.waker.clone() {
+                self.debug.reload_classes(&w);
+            }
         } else if *action == debug::RUN_TO_CURSOR {
             self.run_to_cursor(tree);
         } else if *action == debug::VIEW_BREAKPOINTS {
@@ -12340,7 +12445,7 @@ impl Workbench {
             })
         {
             // Inside an implementing member: what its marker goes to
-            // (D-475).
+            // (D-482).
             self.hierarchy_clicks.push((d.editor, line, rect));
         } else if let Some(kind) = goto_kind(action) {
             let Some(d) = self.editors.active() else {
@@ -12448,6 +12553,7 @@ impl WindowDelegate for Workbench {
             || [debug::DEBUG, debug::DEBUG_CONTEXT].contains(action)
             || *action == debug::VIEW_BREAKPOINTS
             || ([debug::EVALUATE, debug::RUN_TO_CURSOR].contains(action) && self.debug.stopped())
+            || (*action == debug::RELOAD_CLASSES && self.debug.can_reload())
             || (*action == debug::TOGGLE_BREAKPOINT
                 && self
                     .editors
@@ -12812,6 +12918,8 @@ impl WindowDelegate for Workbench {
         step.done("run_title_widget");
         self.run_crumbs(tree);
         step.done("run_crumbs");
+        self.run_code_vision(tree);
+        step.done("run_code_vision");
         self.run_status(tree);
         step.done("run_status");
         self.sync_minimap(tree);
@@ -13045,7 +13153,7 @@ impl WindowDelegate for Workbench {
         step.done("wake: syntax.poll");
         self.run_search(tree);
         self.run_navigation(tree);
-        // The servers' answers just polled (D-475).
+        // The servers' answers just polled (D-482).
         self.run_hierarchy(tree);
         self.run_intentions(tree);
         self.run_hover(tree, false);

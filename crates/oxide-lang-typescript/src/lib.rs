@@ -198,6 +198,7 @@ impl Language for TypeScript {
                 init_options: Some(serde_json::json!({})),
                 settings: serde_json::json!({}),
                 on_start: None,
+                runtime_download: None,
                 watch_files: false,
                 download: None,
                 env: Vec::new(),

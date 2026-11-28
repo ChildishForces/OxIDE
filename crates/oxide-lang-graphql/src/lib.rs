@@ -55,6 +55,7 @@ impl Language for GraphQl {
                 init_options: None,
                 settings: serde_json::json!({}),
                 on_start: None,
+                runtime_download: None,
                 watch_files: false,
                 download: None,
                 env: Vec::new(),

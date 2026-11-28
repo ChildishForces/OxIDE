@@ -582,6 +582,15 @@ pub struct Symbol {
     /// Where it starts: its line, and its byte (to ask for its children).
     pub line: usize,
     pub start: usize,
+    /// Its first line with the attributes, annotations or decorators
+    /// written just before it as nodes of their own (D-481): where hints
+    /// over it go, below its doc comment.
+    pub head_line: usize,
+    /// Its last line.
+    pub end_line: usize,
+    /// Where its name starts (byte), if it has a `name` field: what to
+    /// ask a language server about it.
+    pub name_start: Option<usize>,
     /// Who can see it, where the language says (D-233).
     pub visibility: Option<Visibility>,
 }
@@ -721,8 +730,30 @@ fn symbol(grammar: &Grammar, n: Node, rope: &Rope) -> Option<Symbol> {
         parent_kind: parent_symbol_kind(grammar, n),
         line: n.start_position().row,
         start: n.start_byte(),
+        head_line: head_line(n),
+        end_line: n.end_position().row,
+        name_start: n.child_by_field_name("name").map(|c| c.start_byte()),
         visibility: visibility(grammar, n, kind, rope),
     })
+}
+
+/// `n`'s first line, taking in the attribute-like nodes just before it
+/// (an attribute, annotation or decorator that's a sibling rather than a
+/// child, each ending on the line before or the same one).
+fn head_line(n: Node) -> usize {
+    let mut top = n.start_position().row;
+    let mut prev = n.prev_named_sibling();
+    while let Some(p) = prev {
+        let kind = p.kind();
+        let attribute =
+            kind.contains("attribute") || kind.contains("annotation") || kind.contains("decorator");
+        if !attribute || p.end_position().row + 1 < top {
+            break;
+        }
+        top = p.start_position().row;
+        prev = p.prev_named_sibling();
+    }
+    top
 }
 
 /// The symbols around byte `at` (D-143), outermost first. The label is

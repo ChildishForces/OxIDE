@@ -108,6 +108,14 @@ Inlay hints are small grey labels the language server adds to the code: the type
 
 Turn them off in **Settings ▸ Editor ▸ Inlay Hints ▸ Show inlay hints**. A language may have settings of its own for which kinds of hints show.
 
+## Usages and authors over declarations
+
+Over each function, type, field and other declaration the Structure window lists, a line shows how many places use it ("3 usages", as the language server counts them) and who wrote most of it, from Git's blame ("Ann Lee +2" when two others changed it too). Click the usages to find them, or the author to annotate the file with blame.
+
+Usages are counted for what's on screen once the language server has loaded the project, and again a moment after you stop typing. The caret goes over these lines; they aren't text.
+
+Turn either off in **Settings ▸ Editor ▸ Inlay Hints**: **Show usages over declarations** and **Show authors over declarations**.
+
 ## Breadcrumbs
 
 The left of the status bar shows where you are: the project, the folders and the file, then the code around the caret (the function inside the type inside the module, for example). Click a crumb to list what's inside it and jump there. See [Breadcrumbs](doc:navigation).

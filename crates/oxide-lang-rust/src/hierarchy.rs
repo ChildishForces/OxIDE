@@ -1,4 +1,4 @@
-//! A Rust file's place in the trait hierarchy (D-475), for the gutter's
+//! A Rust file's place in the trait hierarchy (D-482), for the gutter's
 //! implements / implemented markers: each trait and trait item (whose
 //! implementations the server finds), and each item of an
 //! `impl Trait for Type` block (which implements, or overrides, the

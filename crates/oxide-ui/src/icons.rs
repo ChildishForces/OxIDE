@@ -20,6 +20,8 @@ macro_rules! icon {
 
 icon!(folder, "folder.svg");
 icon!(module, "module.svg");
+// A person: a declaration's author in its hints (D-481).
+icon!(general_user, "generalUser.svg");
 // Folders' kinds (D-382): sources, tests, resources, generated, excluded.
 icon!(source_root, "sourceRoot.svg");
 icon!(test_root, "testRoot.svg");
@@ -163,7 +165,7 @@ icon!(general_expand_all, "generalExpandAll.svg");
 icon!(general_collapse_all, "generalCollapseAll.svg");
 icon!(gutter_run_success, "gutterRunSuccess.svg");
 icon!(gutter_run_error, "gutterRunError.svg");
-// What implements what (D-475): IntelliJ's `gutter/implementingMethod`,
+// What implements what (D-482): IntelliJ's `gutter/implementingMethod`,
 // `implementedMethod`, `overridingMethod` and `overridenMethod`.
 icon!(gutter_implementing, "gutterImplementing.svg");
 icon!(gutter_implemented, "gutterImplemented.svg");
