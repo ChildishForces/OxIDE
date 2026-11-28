@@ -23,6 +23,8 @@ use oxide_workbench::language::{
 };
 
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
+/// What implements and overrides what (D-495).
+const HIERARCHY: &str = include_str!("../queries/hierarchy.scm");
 const EXTENSIONS: &[&str] = &["kt", "kts"];
 
 fn icon(svg: &'static [u8]) -> oxide_render::Icon {
@@ -42,6 +44,8 @@ impl Language for Kotlin {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // The gutter's implements / implemented markers (D-495).
+            hierarchy: vec![hierarchy()],
             grammars: vec![GrammarContribution {
                 names: vec!["kotlin", "kt", "kts"],
                 extensions: EXTENSIONS.to_vec(),
@@ -173,3 +177,193 @@ fn grammar() -> Result<oxide_syntax::Grammar, String> {
 
 #[cfg(test)]
 mod tests;
+
+/// Kotlin's hierarchy finder (D-495): up by the supertypes' definitions
+/// and a member by name, down by implementations (the defaults).
+fn hierarchy() -> oxide_workbench::language::HierarchyContribution {
+    oxide_workbench::language::HierarchyContribution::from_query(
+        EXTENSIONS.to_vec(),
+        tree_sitter_kotlin_ng::LANGUAGE.into(),
+        HIERARCHY,
+    )
+    .expect("the bundled hierarchy query compiles")
+}
+
+#[cfg(test)]
+mod hierarchy_tests {
+    use oxide_workbench::language::HierarchyKind::{self, *};
+
+    fn found(src: &str) -> Vec<(usize, String, HierarchyKind, Vec<String>)> {
+        (super::hierarchy().find)(src)
+            .into_iter()
+            .map(|i| {
+                (
+                    i.line,
+                    i.name,
+                    i.kind,
+                    i.supers.into_iter().map(|s| s.name).collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn abstract_or_open_overrides_go_both_ways() {
+        let src = "abstract class B : S {\n    abstract override fun area(): Double\n    open override fun name() = \"\"\n}\n";
+        let kinds: Vec<(usize, HierarchyKind)> = (super::hierarchy().find)(src)
+            .into_iter()
+            .map(|i| (i.line, i.kind))
+            .collect();
+        let certain = Implementing {
+            what: "method",
+            certain: true,
+        };
+        assert_eq!(
+            kinds,
+            vec![
+                (0, Type),
+                (1, certain),
+                (
+                    1,
+                    Member {
+                        provided: false,
+                        what: "method"
+                    }
+                ),
+                (2, certain),
+                (
+                    2,
+                    Member {
+                        provided: true,
+                        what: "method"
+                    }
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn interfaces_classes_objects_and_overrides() {
+        let src = "\
+interface Named : Base {
+    fun name(): String
+    val label: String
+    fun d() = 1
+}
+
+abstract class Base(x: Int) : Shape, a.Named, Comparable<Base> {
+    abstract fun area(): Double
+    open fun describe() = \"\"
+    override fun name() = \"b\"
+    fun plain() {}
+    open val p: Int = 1
+}
+
+class Square : Base(1) {
+    override fun area() = 1.0
+}
+
+object O : Named {
+    override fun name() = \"o\"
+}
+";
+        let s = |x: &str| x.to_string();
+        let base = vec![s("Shape"), s("Named"), s("Comparable")];
+        let certain = Implementing {
+            what: "method",
+            certain: true,
+        };
+        assert_eq!(
+            found(src),
+            vec![
+                (0, s("Named"), Interface, vec![s("Base")]),
+                (
+                    1,
+                    s("name"),
+                    Member {
+                        provided: false,
+                        what: "method"
+                    },
+                    vec![s("Base")]
+                ),
+                (
+                    2,
+                    s("label"),
+                    Member {
+                        provided: false,
+                        what: "property"
+                    },
+                    vec![s("Base")]
+                ),
+                (
+                    3,
+                    s("d"),
+                    Member {
+                        provided: true,
+                        what: "method"
+                    },
+                    vec![s("Base")]
+                ),
+                (6, s("Base"), Type, base.clone()),
+                (
+                    7,
+                    s("area"),
+                    Implementing {
+                        what: "method",
+                        certain: false
+                    },
+                    base.clone()
+                ),
+                (
+                    7,
+                    s("area"),
+                    Member {
+                        provided: false,
+                        what: "method"
+                    },
+                    base.clone()
+                ),
+                (
+                    8,
+                    s("describe"),
+                    Implementing {
+                        what: "method",
+                        certain: false
+                    },
+                    base.clone()
+                ),
+                (
+                    8,
+                    s("describe"),
+                    Member {
+                        provided: true,
+                        what: "method"
+                    },
+                    base.clone()
+                ),
+                (9, s("name"), certain, base.clone()),
+                (
+                    11,
+                    s("p"),
+                    Implementing {
+                        what: "property",
+                        certain: false
+                    },
+                    base.clone()
+                ),
+                (
+                    11,
+                    s("p"),
+                    Member {
+                        provided: true,
+                        what: "property"
+                    },
+                    base.clone()
+                ),
+                (14, s("Square"), Type, vec![s("Base")]),
+                (15, s("area"), certain, vec![s("Base")]),
+                (19, s("name"), certain, vec![s("Named")]),
+            ]
+        );
+    }
+}

@@ -19,7 +19,9 @@
 //! Captures starting with `_` are a pattern's own (for predicates such as
 //! `(#eq? @_m "open")`) and otherwise ignored.
 //!
-//! `(#set! what "type")` on a member's pattern says what it is in words
+//! `(#set! what "type")` on a member's pattern (inside its outer
+//! parentheses: wrap a top-level pattern in a group, `((…) @member (#set!
+//! …))`, or it's ignored) says what it is in words
 //! (default "method"). Several patterns may capture the same node: the
 //! first pattern wins, as in highlights, and containers' `@super`s merge.
 //! A member belongs to the innermost container around it.
@@ -76,6 +78,8 @@ enum Member {
 }
 
 struct FoundContainer {
+    /// The pattern that said what it is: the lowest wins.
+    pattern: usize,
     kind: Container,
     range: std::ops::Range<usize>,
     name: Option<NamePos>,
@@ -87,6 +91,9 @@ struct FoundMember {
     /// The pattern that found it: the lowest wins.
     pattern: usize,
     kind: Member,
+    /// Also captured `@member.overriding` (`abstract override`, `open
+    /// override`): it implements one *and* may be implemented below.
+    overriding: bool,
     range: std::ops::Range<usize>,
     name: NamePos,
     end_line: usize,
@@ -202,6 +209,12 @@ fn find(language: &Language, query: &Query, text: &str) -> Vec<HierarchyItem> {
             match by_node.get(&node.id()) {
                 Some(&i) => {
                     let c = &mut containers[i];
+                    // What it is: the first pattern's say (an interface
+                    // before the generic class pattern that also matches).
+                    if m.pattern_index < c.pattern {
+                        c.pattern = m.pattern_index;
+                        c.kind = kind;
+                    }
                     for s in supers {
                         if !c.supers.contains(&s) {
                             c.supers.push(s);
@@ -214,6 +227,7 @@ fn find(language: &Language, query: &Query, text: &str) -> Vec<HierarchyItem> {
                 None => {
                     by_node.insert(node.id(), containers.len());
                     containers.push(FoundContainer {
+                        pattern: m.pattern_index,
                         kind,
                         range: node.byte_range(),
                         name: name.map(|n| name_at(text, n)),
@@ -240,12 +254,27 @@ fn find(language: &Language, query: &Query, text: &str) -> Vec<HierarchyItem> {
         let found = FoundMember {
             pattern: m.pattern_index,
             kind,
+            overriding: kind == Member::Overriding,
             range: node.byte_range(),
             name: name_at(text, name),
             end_line: node.end_position().row,
             what,
         };
         match member_nodes.get(&node.id()) {
+            // Up and down combine: overriding, and abstract or open.
+            Some(&i)
+                if (members[i].kind == Member::Overriding)
+                    != (found.kind == Member::Overriding)
+                    && [members[i].kind, found.kind]
+                        .iter()
+                        .any(|k| matches!(k, Member::Abstract | Member::Overridable)) =>
+            {
+                let old = &mut members[i];
+                old.overriding = true;
+                if found.kind != Member::Overriding {
+                    old.kind = found.kind;
+                }
+            }
             Some(&i) if members[i].pattern <= found.pattern => {}
             Some(&i) => members[i] = found,
             None => {
@@ -329,14 +358,17 @@ fn items(containers: Vec<FoundContainer>, members: Vec<FoundMember>) -> Vec<Hier
         };
         let what = m.what;
         let has_supers = !c.supers.is_empty();
-        match (c.kind, m.kind) {
-            (_, Member::Overriding) => push(
+        if m.overriding {
+            push(
                 HierarchyKind::Implementing {
                     what,
                     certain: true,
                 },
                 &first_super,
-            ),
+            );
+        }
+        match (c.kind, m.kind) {
+            (_, Member::Overriding) => {}
             (Container::Interface, Member::Required | Member::Overridable | Member::Abstract) => {
                 push(
                     HierarchyKind::Member {
@@ -354,7 +386,7 @@ fn items(containers: Vec<FoundContainer>, members: Vec<FoundMember>) -> Vec<Hier
                 &owner_name,
             ),
             (_, Member::Overridable | Member::Abstract) => {
-                if has_supers {
+                if has_supers && !m.overriding {
                     push(
                         HierarchyKind::Implementing {
                             what,

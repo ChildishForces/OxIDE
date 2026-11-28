@@ -6845,6 +6845,34 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - **Clicks and ⌘U:** clicking `IShape`'s marker lists `Circle`, `Base` and `Square`. ⌘U from inside `Square.Area` goes to `Base.Area`.
   - **Checks:** fmt, clippy (no new warnings), all tests.
 
+### D-495 · Hierarchy markers for Kotlin; a server's finished import counts as a project change
+
+- **Chunk L3** of [`hierarchy-markers-plan.md`](hierarchy-markers-plan.md).
+- **Query** (`oxide-lang-kotlin/queries/hierarchy.scm`):
+  - **Containers:** interfaces (`class_declaration`s with `interface`, before the generic class pattern) are `@interface`; classes are `@type`; objects are `@implementation` (they implement, but nothing derives from them).
+  - **Supertypes:** delegation specifiers, an interface by name or a superclass by its constructor call.
+  - **Members:**
+    - `override` → certain;
+    - interface members (a body is a default);
+    - `abstract` and `open` functions and properties.
+  - **No candidates:** in Kotlin a member implements one only with `override`.
+  - **Strategies:** the defaults.
+- **Platform, found here:**
+  - **Up and down combine on one member.** `abstract override fun area()` implements `Shape.area` *and* is implemented by `Square.area`, but the engine kept one kind per member, so `Square.area` showed O↑. An `@member.overriding` capture now combines with `@member.abstract`/`@member.overridable` on the same node: an I↑ and an I↓ (or O↓). This also gives TypeScript's `override` methods their O↓ when overridden in turn.
+  - **Containers keep the lowest pattern's kind,** as members already did (an interface also matches the class pattern).
+  - **`#set!` placement:** a `(#set! …)` after a top-level pattern isn't attached to it; patterns needing one are wrapped in a group (noted in the engine's docs).
+  - **A server's finished import counts as a project change.** kotlin-lsp doesn't report when it's idle, so it counts as ready at once. The first round (and code vision's usage counts) then asked before its Gradle import was done, got nothing, and never asked again. Now `project_generation` also moves when a server's last work-done progress ends, which starts a new round.
+- **Docs:** the generated languages reference page now says which languages have implementation markers. So later languages need no page of their own for it.
+- **Verified:**
+  - **Tests:** the query (interfaces with bases and defaults, an abstract class with abstract, open, override and plain members, an open property, a subclass, an object), and `abstract override` / `open override` going both ways. Earlier languages' tests pass; TypeScript's now expects an override's O↓.
+  - **Asked kotlin-lsp directly:** it offers definition, implementation, references and type hierarchy, but not declaration.
+  - **Live, against kotlin-lsp 271.2085.0**, downloaded by OxIDE itself into a throwaway state folder (`OXIDE_STATE_DIR`, consent pre-answered there, with Chris's approval), on a Gradle project in `/tmp` (Kotlin plugin 2.4.10 from the local Gradle cache):
+    - **Down:** `Named`, `Shape`, their members and `Base` get I↓; `Base.describe` O↓.
+    - **Up:** `Base.area` shows I↑ and I↓. `Base.name` gets I↑ to `Named.name`, two levels up. `Square.area` gets I↑ and `Square.describe` O↑. `Circle`'s overrides get I↑.
+    - **Clicks and ⌘U:** clicking `Shape`'s marker lists `Base`, `Circle` and `Square`. ⌘U from `Square.area` goes to `Base.area`.
+    - Before the import fix, the same run had no ↓ markers and "no usages" everywhere.
+  - **Checks:** fmt, clippy (no new warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

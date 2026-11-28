@@ -572,6 +572,8 @@ export class Square extends ns.Base {
                         },
                         vec![s("Base")]
                     ),
+                    // An override may be overridden in turn.
+                    (10, s("describe"), s("Square"), OVERRIDABLE, vec![s("Base")]),
                     (11, s("area"), s("Base"), CANDIDATE, vec![s("Base")]),
                     (11, s("area"), s("Square"), OVERRIDABLE, vec![s("Base")]),
                 ],

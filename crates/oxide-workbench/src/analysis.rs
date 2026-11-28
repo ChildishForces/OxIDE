@@ -1684,6 +1684,11 @@ impl Analysis {
                 match (at, done) {
                     (Some(i), true) => {
                         server.work.remove(i);
+                        // Its last task done (an import, indexing): what it
+                        // knows of the project may have changed (D-495).
+                        if server.work.is_empty() {
+                            self.project_generation += 1;
+                        }
                     }
                     (_, true) => {}
                     (at, false) => {

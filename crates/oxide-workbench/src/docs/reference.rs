@@ -205,6 +205,10 @@ pub fn languages(languages: &[&dyn Language]) -> DocPage {
         if !c.runnables.is_empty() {
             body += "- **Run markers:** ▶ in the gutter beside what can run.\n";
         }
+        if !c.hierarchy.is_empty() {
+            body += "- **Implementation markers:** what implements and overrides what, in the \
+                     gutter (see [implementation markers](doc:navigation#implementation-markers-in-the-gutter)).\n";
+        }
         if !c.previews.is_empty() {
             body += "- **Preview:** beside the editor (see [previews](doc:file-previews)).\n";
         }
