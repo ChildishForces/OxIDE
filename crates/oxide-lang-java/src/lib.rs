@@ -41,6 +41,8 @@ use oxide_workbench::settings::{SettingDef, Settings};
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
 /// What implements and overrides what (D-500).
 const HIERARCHY: &str = include_str!("../queries/hierarchy.scm");
+/// The shapes OxIDE's own intentions work on (D-514).
+const INTENTIONS: &str = include_str!("../queries/intentions.scm");
 const EXTENSIONS: &[&str] = &["java"];
 
 /// The JDK setting: `auto` or a JDK's home.
@@ -101,6 +103,9 @@ impl Language for Java {
         LanguageContributions {
             // The gutter's implements / implemented markers (D-500).
             hierarchy: vec![hierarchy()],
+            // OxIDE's own ⌥Enter intentions, Surround With, Unwrap (D-514);
+            // the server's are IntelliJ's.
+            intentions: vec![intentions()],
             grammars: vec![GrammarContribution {
                 names: vec!["java"],
                 extensions: EXTENSIONS.to_vec(),
@@ -375,6 +380,169 @@ enum E implements Shape { A; public double area() { return 0; } }
                 (11, s("area"), candidate, vec![s("Shape")]),
                 (11, s("area"), overridable, vec![s("Shape")]),
             ]
+        );
+    }
+}
+
+/// How Java writes what the intentions engine writes (D-514).
+pub const INTENTION_SYNTAX: oxide_workbench::language::IntentionSyntax =
+    oxide_workbench::language::IntentionSyntax {
+        not: "!",
+        and: &["&&"],
+        or: &["||"],
+        write_and: "&&",
+        write_or: "||",
+        negated: &[("<", ">="), (">", "<="), ("==", "!=")],
+        flipped: &[("<", ">"), ("<=", ">="), ("==", "=="), ("!=", "!=")],
+        true_: "true",
+        false_: "false",
+        if_else: "if ($c) {\n$i$u$t\n$i} else {\n$i$u$e\n$i}",
+        return_stmt: "return $x;",
+        assign_stmt: "$v = $x;",
+        ternary: Some("$c ? $a : $b"),
+    };
+
+/// Surround With's templates (⌥⌘T, D-514), IntelliJ's.
+const SURROUND: &[oxide_workbench::language::SurroundTemplate] = {
+    use oxide_workbench::language::SurroundTemplate as T;
+    &[
+        T {
+            title: "if",
+            head: "if ($0) {",
+            tail: "}",
+        },
+        T {
+            title: "if / else",
+            head: "if ($0) {",
+            tail: "} else {\n}",
+        },
+        T {
+            title: "while",
+            head: "while ($0) {",
+            tail: "}",
+        },
+        T {
+            title: "do / while",
+            head: "do {",
+            tail: "} while ($0);",
+        },
+        T {
+            title: "for",
+            head: "for ($0) {",
+            tail: "}",
+        },
+        T {
+            title: "try / catch",
+            head: "try {",
+            tail: "} catch ($0Exception e) {\n}",
+        },
+        T {
+            title: "try / finally",
+            head: "try {",
+            tail: "} finally {\n$0}",
+        },
+        T {
+            title: "try / catch / finally",
+            head: "try {",
+            tail: "} catch ($0Exception e) {\n} finally {\n}",
+        },
+        T {
+            title: "synchronized",
+            head: "synchronized ($0) {",
+            tail: "}",
+        },
+        T {
+            title: "Runnable",
+            head: "Runnable r = () -> {$0",
+            tail: "};",
+        },
+        T {
+            title: "{ }",
+            head: "{$0",
+            tail: "}",
+        },
+    ]
+};
+
+/// Java's own intentions (D-514).
+fn intentions() -> oxide_workbench::language::IntentionContribution {
+    let lang: oxide_syntax::tree_sitter::Language = tree_sitter_java::LANGUAGE.into();
+    oxide_workbench::language::IntentionContribution {
+        extensions: EXTENSIONS.to_vec(),
+        find: oxide_workbench::intentions_query::finder(lang.clone(), INTENTIONS, INTENTION_SYNTAX)
+            .expect("bundled intentions query compiles"),
+        hide_kinds: Vec::new(),
+        surround: SURROUND.to_vec(),
+        unwrap: Some(
+            oxide_workbench::intentions_query::unwrapper(lang, INTENTIONS)
+                .expect("bundled intentions query compiles"),
+        ),
+        find_at: None,
+        hide_titles: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod intention_tests {
+    use oxide_workbench::intentions_query::apply;
+
+    fn found(src: &str, unwrap: bool) -> Vec<(&'static str, String, String)> {
+        let i = src.find('|').unwrap();
+        let text = src.replacen('|', "", 1);
+        let f = super::intentions();
+        let list = if unwrap {
+            (f.unwrap.as_ref().unwrap())(&text, i..i)
+        } else {
+            (f.find)(&text, i..i)
+        };
+        list.into_iter()
+            .map(|x| (x.id, x.title, apply(&text, &x.edits)))
+            .collect()
+    }
+
+    fn one(id: &str, src: &str) -> String {
+        let f = found(src, false);
+        f.iter()
+            .find(|x| x.0 == id)
+            .unwrap_or_else(|| panic!("no {id} in {f:?}"))
+            .2
+            .clone()
+    }
+
+    #[test]
+    fn java_intentions() {
+        let src = "class C {\n  int f() {\n    i|f (a < b && !c) {\n      return 1;\n    } else {\n      return 2;\n    }\n  }\n}\n";
+        assert_eq!(
+            one("invert-if", src),
+            "class C {\n  int f() {\n    if (a >= b || c) {\n      return 2;\n    } else {\n      return 1;\n    }\n  }\n}\n"
+        );
+        assert_eq!(
+            one("if-to-ternary", src),
+            "class C {\n  int f() {\n    return a < b && !c ? 1 : 2;\n  }\n}\n"
+        );
+        assert_eq!(
+            one("invert-ternary", "class C { int y = a > b |? a : b; }"),
+            "class C { int y = a <= b ? b : a; }"
+        );
+        assert_eq!(
+            one("de-morgan", "class C { boolean y = !(a |&& b); }"),
+            "class C { boolean y = !a || !b; }"
+        );
+        let f = found("class C { boolean y = f() <| g(); }", false);
+        assert!(
+            !f.iter().any(|x| x.0 == "flip-binary"),
+            "calls keep their order"
+        );
+        let u = found(
+            "class C { void f() {\n  synchronized (x) {\n    g|();\n  }\n} }",
+            true,
+        );
+        assert_eq!(
+            (u[0].1.as_str(), u[0].2.as_str()),
+            (
+                "Unwrap 'synchronized...'",
+                "class C { void f() {\n  g();\n} }"
+            )
         );
     }
 }

@@ -235,6 +235,12 @@ class Server : LanguageServer, TextDocumentService, WorkspaceService, LanguageCl
             // what, and what a method overrides.
             setImplementationProvider(true)
             setDeclarationProvider(true)
+            // IntelliJ's intentions and quick fixes at ⌥Enter (D-514), their
+            // edits worked out on a copy when chosen.
+            codeActionProvider = Either.forRight(
+                CodeActionOptions(listOf(CodeActionKind.QuickFix, CodeActionKind.RefactorRewrite))
+                    .apply { resolveProvider = true },
+            )
             setHoverProvider(true)
             diagnosticProvider = DiagnosticRegistrationOptions(false, false)
         }
@@ -533,22 +539,7 @@ class Server : LanguageServer, TextDocumentService, WorkspaceService, LanguageCl
     override fun diagnostic(params: DocumentDiagnosticParams): CompletableFuture<DocumentDiagnosticReport> = onProject { p ->
         val t0 = System.currentTimeMillis()
         val (file, doc) = psi(p, params.textDocument.uri) ?: return@onProject DocumentDiagnosticReport(RelatedFullDocumentDiagnosticReport(emptyList()))
-        val infos: List<HighlightInfo> = readGivingWay { indicator ->
-            run {
-                var found: List<HighlightInfo> = emptyList()
-                // The passes run inside a highlighting session, as the
-                // daemon's and the test fixtures' do.
-                com.intellij.codeInsight.daemon.impl.HighlightingSessionImpl.runInsideHighlightingSession(
-                    file,
-                    com.intellij.openapi.editor.colors.EditorColorsManager.getInstance().globalScheme,
-                    com.intellij.openapi.util.ProperTextRange(0, doc.textLength),
-                    false,
-                ) { _ ->
-                    found = (DaemonCodeAnalyzer.getInstance(p) as DaemonCodeAnalyzerImpl).runMainPasses(file, doc, indicator)
-                }
-                found
-            }
-        }
+        val infos = highlightInfos(p, file, doc)
         for (h in infos) log("  info ${h.severity} ${h.startOffset}-${h.endOffset} ${h.description} [${h.inspectionToolId}]")
         val items = ReadAction.compute<List<Diagnostic>, Throwable> {
             infos.filter { it.severity.myVal >= HighlightSeverity.WEAK_WARNING.myVal && it.description != null }.map { h ->
@@ -567,6 +558,158 @@ class Server : LanguageServer, TextDocumentService, WorkspaceService, LanguageCl
         }
         log("diagnostics: ${items.size} in ${System.currentTimeMillis() - t0} ms")
         DocumentDiagnosticReport(RelatedFullDocumentDiagnosticReport(items))
+    }
+
+    /** The file's highlighting: its problems and their quick fixes. */
+    private fun highlightInfos(p: Project, file: PsiFile, doc: Document): List<HighlightInfo> =
+        readGivingWay { indicator ->
+            var found: List<HighlightInfo> = emptyList()
+            // The passes run inside a highlighting session, as the
+            // daemon's and the test fixtures' do.
+            com.intellij.codeInsight.daemon.impl.HighlightingSessionImpl.runInsideHighlightingSession(
+                file,
+                com.intellij.openapi.editor.colors.EditorColorsManager.getInstance().globalScheme,
+                com.intellij.openapi.util.ProperTextRange(0, doc.textLength),
+                false,
+            ) { _ ->
+                found = (DaemonCodeAnalyzer.getInstance(p) as DaemonCodeAnalyzerImpl).runMainPasses(file, doc, indicator)
+            }
+            found
+        }
+
+    // ── Code actions: IntelliJ's intentions and quick fixes (D-514) ─────
+
+    /** An action at the caret: its title, LSP kind and IntelliJ action. */
+    private class Found(val title: String, val kind: String, val action: com.intellij.codeInsight.intention.IntentionAction)
+
+    /**
+     * `f` with a headless editor on `doc`, its caret at `offset` (made and
+     * released on the EDT, as editors must be).
+     */
+    private fun <T> withEditor(p: Project, doc: Document, offset: Int, f: (com.intellij.openapi.editor.Editor) -> T): T {
+        var editor: com.intellij.openapi.editor.Editor? = null
+        ApplicationManager.getApplication().invokeAndWait {
+            editor = EditorFactory.getInstance().createEditor(doc, p).also { it.caretModel.moveToOffset(offset) }
+        }
+        try {
+            return f(editor!!)
+        } finally {
+            ApplicationManager.getApplication().invokeAndWait { EditorFactory.getInstance().releaseEditor(editor!!) }
+        }
+    }
+
+    /**
+     * IntelliJ's actions at `offset`: the quick fixes of the problems
+     * there, then the intentions available, as its ⌥Enter lists them.
+     */
+    private fun actionsAt(p: Project, file: PsiFile, doc: Document, offset: Int, editor: com.intellij.openapi.editor.Editor): List<Found> {
+        val infos = highlightInfos(p, file, doc)
+        // Fixes computed lazily (an unresolved name's imports): now, for
+        // the problems at the caret.
+        val updater = p.getService(com.intellij.codeInsight.quickfix.LazyQuickFixUpdater::class.java)
+        for (h in infos) {
+            if (offset < h.startOffset || offset > h.endOffset || !h.hasLazyQuickFixes()) continue
+            runCatching { updater.waitQuickFixesSynchronously(h, p, doc) }
+                .onFailure { log("lazy fixes: ${it.javaClass.simpleName}: ${it.message}") }
+        }
+        return readGivingWay { _ ->
+            val out = mutableListOf<Found>()
+            val seen = HashSet<String>()
+            fun add(d: HighlightInfo.IntentionActionDescriptor, kind: String) {
+                val a = d.action
+                // Availability first: some fixes set their text there.
+                if (!runCatching { a.isAvailable(p, editor, file) }.getOrDefault(false)) return
+                val title = runCatching { a.text }.getOrNull() ?: return
+                if (title.isBlank() || title.startsWith("(not initialized)") || !seen.add(title)) return
+                out += Found(title, kind, a)
+            }
+            for (h in infos) {
+                if (offset < h.startOffset || offset > h.endOffset) continue
+                h.findRegisteredQuickFix<Any?> { d, _ -> add(d, CodeActionKind.QuickFix); null }
+            }
+            val info = com.intellij.codeInsight.daemon.impl.ShowIntentionsPass.getActionsToShow(editor, file)
+            for (d in info.errorFixesToShow + info.inspectionFixesToShow) add(d, CodeActionKind.QuickFix)
+            for (d in info.intentionsToShow) add(d, CodeActionKind.RefactorRewrite)
+            out
+        }
+    }
+
+    override fun codeAction(params: CodeActionParams): CompletableFuture<MutableList<Either<Command, CodeAction>>> = onProject { p ->
+        val (file, doc) = psi(p, params.textDocument.uri) ?: return@onProject mutableListOf()
+        val offset = ReadAction.compute<Int, Throwable> { offset(doc, params.range.start) }
+        val found = withEditor(p, doc, offset) { editor -> actionsAt(p, file, doc, offset, editor) }
+        found.map { f ->
+            val data = com.google.gson.JsonObject().apply {
+                addProperty("uri", params.textDocument.uri)
+                addProperty("offset", offset)
+                addProperty("title", f.title)
+            }
+            Either.forRight<Command, CodeAction>(CodeAction(f.title).apply {
+                kind = f.kind
+                this.data = data
+            })
+        }.toMutableList()
+    }
+
+    /**
+     * The chosen action's edit: IntelliJ's preview of it (run on a
+     * non-physical copy, so nothing here changes), as one edit of the
+     * span that differs. An action without a preview gets no edit.
+     */
+    override fun resolveCodeAction(unresolved: CodeAction): CompletableFuture<CodeAction> = onProject { p ->
+        val data = (unresolved.data as? com.google.gson.JsonObject)
+            ?: com.google.gson.JsonParser.parseString(unresolved.data.toString()).asJsonObject
+        val uri = data.get("uri").asString
+        val offset = data.get("offset").asInt
+        val title = data.get("title").asString
+        val (file, doc) = psi(p, uri) ?: return@onProject unresolved
+        val newText: String? = withEditor(p, doc, offset) { editor ->
+            val f = actionsAt(p, file, doc, offset, editor).firstOrNull { it.title == title }
+            if (f == null) {
+                log("resolve: '$title' no longer offered at $offset")
+                return@withEditor null
+            }
+            readGivingWay { _ ->
+                val info = com.intellij.codeInsight.intention.impl.preview.IntentionPreviewComputable(p, f.action, file, editor, offset).call()
+                when (info) {
+                    // The whole file as the action leaves it.
+                    is com.intellij.codeInsight.intention.impl.preview.IntentionPreviewDiffResult -> info.newText
+                    // An action's own preview: its snippet before and
+                    // after, this file's (no other file named), put back
+                    // where it is nearest the caret.
+                    is com.intellij.codeInsight.intention.preview.IntentionPreviewInfo.CustomDiff -> {
+                        val text = doc.text
+                        val before = info.originalText()
+                        if (info.fileName() != null || before.isEmpty()) {
+                            null
+                        } else {
+                            var best = -1
+                            var at = text.indexOf(before)
+                            while (at >= 0) {
+                                if (best < 0 || kotlin.math.abs(at - offset) < kotlin.math.abs(best - offset)) best = at
+                                at = text.indexOf(before, at + 1)
+                            }
+                            if (best < 0) null
+                            else text.substring(0, best) + info.modifiedText() + text.substring(best + before.length)
+                        }
+                    }
+                    else -> {
+                        log("resolve: '$title' has no preview (${info.javaClass.simpleName})")
+                        null
+                    }
+                }
+            }
+        }
+        if (newText != null) {
+            val old = ReadAction.compute<String, Throwable> { doc.text }
+            var a = 0
+            while (a < old.length && a < newText.length && old[a] == newText[a]) a++
+            var b = 0
+            while (b < old.length - a && b < newText.length - a && old[old.length - 1 - b] == newText[newText.length - 1 - b]) b++
+            val range = ReadAction.compute<Range, Throwable> { Range(pos(doc, a), pos(doc, old.length - b)) }
+            unresolved.edit = WorkspaceEdit(mapOf(uri to listOf(TextEdit(range, newText.substring(a, newText.length - b)))))
+        }
+        unresolved
     }
 
     // ── Completion (a headless editor, as IntelliJ's tests do) ─────────

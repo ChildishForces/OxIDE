@@ -331,9 +331,12 @@ impl Intentions {
         let shown = match &l.entries[row] {
             Entry::Native(i) => Some((apply_native(&l.text, i), 0)),
             Entry::Server(a) => {
-                let a = l.resolved.get(&row).unwrap_or(a);
-                match apply_server(&l.text, l.uri.as_deref(), a) {
+                let resolved = l.resolved.get(&row);
+                match apply_server(&l.text, l.uri.as_deref(), resolved.unwrap_or(a)) {
                     Some(s) => Some(s),
+                    // Asked once: a resolved action without an edit has
+                    // no preview (asking again would loop).
+                    None if resolved.is_some() => None,
                     None => {
                         analysis.resolve_for_preview(l.editor, a, row as u64);
                         None

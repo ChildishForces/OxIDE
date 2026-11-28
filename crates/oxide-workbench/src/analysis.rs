@@ -1510,7 +1510,12 @@ impl Analysis {
     pub fn counts_usages(&self, editor: WidgetId) -> bool {
         self.docs.get(&self.primary(editor)).is_some_and(|d| {
             let s = &self.servers[d.server];
-            s.quiescent && s.client.is_some()
+            // Only a server offering references (OxIDE's Java server
+            // doesn't, and refused every request, D-514).
+            s.quiescent
+                && s.client
+                    .as_ref()
+                    .is_some_and(|c| c.supports("referencesProvider"))
         })
     }
 

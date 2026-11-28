@@ -7270,6 +7270,39 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Tests:** the example Zig plugin's WASM grammar with a test query and `and`/`or`: invert if negates `a < b` to `a >= b` and swaps the branches; Unwrap finds the if; the surround template is carried. All languages' intention tests pass on templates.
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-514 · IntelliJ's intentions and quick fixes for Java, through OxIDE's Java server (intentions plan, J1)
+
+- **Chunk J1** of [`intentions-plan.md`](intentions-plan.md): Java's catalogue is IntelliJ's own.
+- **The server** (`servers/intellij-lsp`) now answers `textDocument/codeAction` and `codeAction/resolve`:
+  - **Listing, at the caret** (a headless editor made and released on the EDT):
+    1. the file's highlighting is computed as for diagnostics;
+    2. the problems there have their lazily computed fixes worked out (`LazyQuickFixUpdater.waitQuickFixesSynchronously`: unresolved names' create-from-usage fixes);
+    3. their registered fixes are added, then `ShowIntentionsPass.getActionsToShow`'s error fixes, inspection fixes and intentions.
+    - Each is checked with `isAvailable` before its title is read (some fixes set their text there); "(not initialized)" titles are dropped.
+    - Fixes are `quickfix`, intentions `refactor.rewrite`. The data is the file, offset and title.
+  - **Resolving:**
+    1. the action is found again by title and run through IntelliJ's preview (`IntentionPreviewComputable`), on a non-physical copy, so nothing on the server changes and no dialog can open;
+    2. the result is a whole-file diff (`IntentionPreviewDiffResult.newText`), or an action's own `CustomDiff`, whose original snippet is put back where it's nearest the caret;
+    3. it's sent as one edit of the span that differs.
+    - An action without a preview gets no edit ("made no change").
+  - **Rebuilt** `dist/oxide-lsp.jar` and `SOURCES.sha256` against the IntelliJ Community 2026.3.0.1 OxIDE downloaded (into `/tmp`, approved, removed after), with kotlinc 2.4.10 and OpenJDK 27.
+- **Java's own query** (`oxide-lang-java/queries/intentions.scm`):
+  - **The shared intentions,** for when the server isn't running. With it running, dedupe keeps IntelliJ's.
+  - **Surround With:** IntelliJ's if, if/else, while, do/while, for, try/catch, try/finally, try/catch/finally, synchronized, Runnable, block.
+  - **Unwrap:** if, else, while, do, for, for-each, try, synchronized.
+- **Client fix (D-506's preview):** a server action resolved without an edit was resolved again every frame, an endless loop. The server's log showed it here. It's now asked once and simply has no preview.
+- **Older fix (D-481's code vision):** usage counts were asked of servers that don't offer references; OxIDE's Java server refused each. Only servers offering `referencesProvider` are asked now.
+- **Not done:**
+  - IntelliJ's **"Import class"** fix wasn't offered for an unresolved class in testing; the create-from-usage fixes were. Its availability check fails headless here, and the cause isn't found yet.
+  - Intention options (IntelliJ's sub-menus, such as "Suppress for…") aren't listed.
+- **Verified:**
+  - **Tests:** Java's query (invert, if → ternary, invert ternary, De Morgan, calls not flipped, unwrap synchronized); the jar's sources-hash test; all others.
+  - **Live, against the rebuilt server** on a Gradle Java project in `/tmp`:
+    - **On an `if`:** ⌥Enter lists IntelliJ's "Invert 'if' condition", "Replace 'if else' with '?:'" and "Remove braces from 'if' statement" (OxIDE's equivalents deduped). Choosing the first rewrote the file to `if (a >= b)` with the branches swapped.
+    - **"Introduce local variable"** previews its result beside the list.
+    - **On an unresolved `Helper`:** "Create local variable / field / parameter / class / inner class 'Helper'" and "Rename reference". Choosing "Create field 'Helper' in 'A'" wrote `private Helper Helper;` with IntelliJ's import of `demo.util.Helper`.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

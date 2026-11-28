@@ -293,16 +293,16 @@ impl PluginLanguage {
         d: &manifest::IntentionsDef,
     ) -> oxide_workbench::language::IntentionContribution {
         use oxide_workbench::language::{FindIntentions, IntentionSyntax, SurroundTemplate};
-        let pairs =
-            |v: &Option<Vec<[String; 2]>>, dflt: &'static [(&'static str, &'static str)]| match v {
-                Some(v) => &*Box::leak(
-                    v.iter()
-                        .map(|[a, b]| (leak(a), leak(b)))
-                        .collect::<Vec<_>>()
-                        .into_boxed_slice(),
-                ),
-                None => dflt,
-            };
+        let pairs = |v: &Option<Vec<[String; 2]>>,
+                     dflt: &'static [(&'static str, &'static str)]| match v {
+            Some(v) => &*Box::leak(
+                v.iter()
+                    .map(|[a, b]| (leak(a), leak(b)))
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            ),
+            None => dflt,
+        };
         let words = |v: &Option<Vec<String>>, dflt: &'static [&'static str]| match v {
             Some(v) => &*Box::leak(leak_all(v).into_boxed_slice()),
             None => dflt,
