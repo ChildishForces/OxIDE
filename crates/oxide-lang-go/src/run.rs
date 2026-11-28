@@ -396,6 +396,7 @@ fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
         hosted_by: None,
         reload: None,
         adapter: None,
+        download: None,
         launch: Box::new(move |_| Ok(launch)),
     })
 }

@@ -918,6 +918,12 @@ pub struct Workbench {
     /// Asking whether a plugin may run its language server (D-379): the
     /// server's spec, the dialog, and the answer.
     consent_dialog: Option<ConsentDialog>,
+    /// A configuration waiting for its debugger's download (D-525): its
+    /// name and the download; the question's dialog and answer while it's
+    /// asked; the downloads.
+    debug_waiting: Option<(String, language::ServerDownload)>,
+    debug_consent: Option<(WidgetId, Rc<std::cell::Cell<Option<usize>>>)>,
+    debug_downloads: downloads::Downloads,
     /// What the project's folders are (D-382): excluded names, profiles'
     /// kinds, the user's marks.
     folders: folders::Folders,
@@ -2103,6 +2109,9 @@ impl Workbench {
             project_dialog: None,
             close_asked: false,
             consent_dialog: None,
+            debug_waiting: None,
+            debug_consent: None,
+            debug_downloads: Default::default(),
             folders: Default::default(),
             plugin_manager: None,
             diagrams: None,
@@ -6025,6 +6034,90 @@ impl Workbench {
         }
     }
 
+    /// A debugger's download (D-525), for the configuration waiting on it:
+    /// asked about once (the answer kept, as servers' are), fetched into
+    /// OxIDE's downloads, then the configuration debugged.
+    fn debugger_download(&mut self, tree: &mut WidgetTree) {
+        use downloads::Status;
+        let Some((name, d)) = self.debug_waiting.clone() else {
+            return;
+        };
+        let url = d.file().map_or("", |f| f.url).to_string();
+        let key = language::Consent {
+            who: "OxIDE's debugger".into(),
+            key: format!("download:{}", d.folder),
+        };
+        if let Some((overlay, choice)) = &self.debug_consent {
+            let Some(c) = choice.take() else { return };
+            tree.close_overlay(*overlay);
+            self.debug_consent = None;
+            let _ = consent::remember(&key, &url, c == 1);
+            if c != 1 {
+                self.debug_waiting = None;
+                return;
+            }
+        }
+        match consent::answer(&key, &url) {
+            consent::Answer::Denied => {
+                self.debug_waiting = None;
+                self.notice = Some(format!(
+                    "Debugging needs {}, which you chose not to download",
+                    d.what
+                ));
+            }
+            consent::Answer::Unknown => {
+                let host = url
+                    .split("://")
+                    .nth(1)
+                    .and_then(|r| r.split('/').next())
+                    .unwrap_or("")
+                    .to_string();
+                let bytes = d.file().map_or(0, |f| f.bytes);
+                let lines = [
+                    format!(
+                        "Debugging \u{201c}{name}\u{201d} needs {}. OxIDE downloads it ({}) from {host}, checks it, and keeps it in its own folder for next time.",
+                        d.what,
+                        analysis::size_text(bytes)
+                    ),
+                    "Nothing is installed elsewhere. OxIDE remembers your answer until a newer version is needed."
+                        .to_string(),
+                ];
+                let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+                let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show(
+                    tree,
+                    &format!("Download {}?", d.what),
+                    &refs,
+                    &["Not Now", "Download"],
+                    1,
+                    0,
+                );
+                self.debug_consent = Some((overlay, choice));
+            }
+            consent::Answer::Allowed => match self.debug_downloads.status(&d) {
+                None => {
+                    if let Some(w) = self.waker.clone() {
+                        self.debug_downloads.start(&d, &w);
+                        self.notice = Some(format!(
+                            "Downloading {} ({}) to debug with…",
+                            d.what,
+                            analysis::size_text(d.file().map_or(0, |f| f.bytes))
+                        ));
+                    }
+                }
+                Some(Status::Running(_)) => {}
+                Some(Status::Done) => {
+                    self.debug_waiting = None;
+                    self.notice = Some(format!("Downloaded {}", d.what));
+                    self.debug_configuration(tree, &name);
+                }
+                Some(Status::Failed(e)) => {
+                    self.debug_waiting = None;
+                    self.notice = Some(format!("Couldn't download {}: {e}", d.what));
+                }
+            },
+        }
+    }
+
     /// Debug a configuration: its type's plan under its language's adapter.
     fn debug_configuration(&mut self, tree: &mut WidgetTree, name: &str) {
         let Some(c) = self.run_configs.get(name).cloned() else {
@@ -6038,6 +6131,12 @@ impl Workbench {
                 return;
             }
         };
+        // A debugger to download first (D-525): asked about, fetched, then
+        // this configuration debugged again (`debugger_download`).
+        if let Some(d) = plan.download.clone().filter(|d| !d.ready()) {
+            self.debug_waiting = Some((c.name.clone(), d));
+            return;
+        }
         // The configuration's adapter, else the language's first.
         let want = c
             .values
@@ -13063,6 +13162,7 @@ impl WindowDelegate for Workbench {
             self.consent_dialog = None;
             self.analysis.consent_answered(spec, c == 1);
         }
+        self.debugger_download(tree);
         // Restart OxIDE (Settings ▸ Plugins, D-381): saved, then this
         // project again in a new instance.
         if std::mem::take(&mut self.restart_asked) {

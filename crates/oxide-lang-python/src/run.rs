@@ -496,6 +496,23 @@ fn detect(root: &Path) -> Vec<(String, Values)> {
     )]
 }
 
+/// debugpy, for projects whose environment hasn't got it (D-525): PyPI's
+/// universal wheel (MIT; pure Python, without the optional speed-ups).
+pub fn debugpy_download() -> oxide_workbench::language::ServerDownload {
+    oxide_workbench::language::ServerDownload {
+        what: "debugpy 1.8.22",
+        folder: "debugpy-1.8.22",
+        files: vec![oxide_workbench::language::DownloadFile {
+            os: "any",
+            arch: "any",
+            url: "https://files.pythonhosted.org/packages/56/3d/c7dc9f35bc9e22cdb53679f844bee40fd5cff871862f60595869a433400d/debugpy-1.8.22-py2.py3-none-any.whl",
+            checksum: "a9e9d3550e15ca479c59333e90845029190531f0cacfedab3b815a57bd913947",
+            bytes: 5_374_857,
+        }],
+        prune: Vec::new(),
+    }
+}
+
 /// Whether the interpreter's virtual environment has debugpy; `None` when
 /// it isn't one (a system Python: it may, or may not).
 fn has_debugpy(interpreter: &str) -> Option<bool> {
@@ -516,11 +533,19 @@ fn has_debugpy(interpreter: &str) -> Option<bool> {
 /// and arguments) in the same folder and environment. Test reporters stay
 /// quiet: a debug session's output isn't the test runner's.
 fn debug_plan(c: RunConfig) -> Result<DebugPlan, String> {
-    if has_debugpy(&c.program) == Some(false) {
-        return Err("Debugging needs debugpy in the project's environment: \
-                    `uv add --dev debugpy`, or `pip install debugpy` in it"
-            .into());
-    }
+    // The environment's own debugpy, else OxIDE's (D-525), downloaded once
+    // and run by its path, as VS Code runs the one it bundles; it puts
+    // itself into the program it launches.
+    let (adapter_args, download) = if has_debugpy(&c.program) == Some(true) {
+        (vec!["-m".to_string(), "debugpy.adapter".to_string()], None)
+    } else {
+        let d = debugpy_download();
+        let dir = d.dir().ok_or("There's no data folder to keep debugpy in")?;
+        (
+            vec![dir.join("debugpy/adapter").to_string_lossy().into_owned()],
+            Some(d),
+        )
+    };
     let mut python_args = Vec::new();
     let mut i = 0;
     while i < c.args.len() && c.args[i].starts_with('-') && c.args[i] != "-m" {
@@ -569,10 +594,8 @@ fn debug_plan(c: RunConfig) -> Result<DebugPlan, String> {
         waits: None,
         hosted_by: None,
         reload: None,
-        adapter: Some((
-            c.program,
-            vec!["-m".to_string(), "debugpy.adapter".to_string()],
-        )),
+        adapter: Some((c.program, adapter_args)),
+        download,
         launch: Box::new(move |_| Ok(launch)),
     })
 }
@@ -737,7 +760,6 @@ mod tests {
     fn debugging_launches_what_runs() {
         let launch = |c: RunConfig| {
             let plan = debug_plan(c).unwrap();
-            assert_eq!(plan.adapter.as_ref().unwrap().1, ["-m", "debugpy.adapter"]);
             (plan.launch)("").unwrap()
         };
         let c = |args: &[&str]| RunConfig {
@@ -766,7 +788,7 @@ mod tests {
             l["args"],
             serde_json::json!(["-p", "oxide_pytest", "tests/t.py::test_a"])
         );
-        // A virtual environment without debugpy: how to get it.
+        // A virtual environment without debugpy: OxIDE's, downloaded.
         let dir = scratch("debugpy");
         let bin = dir.join(if cfg!(windows) { "Scripts" } else { "bin" });
         std::fs::create_dir_all(&bin).unwrap();
@@ -774,11 +796,15 @@ mod tests {
         let py = bin.join("python").to_string_lossy().into_owned();
         let mut no = c(&["a.py"]);
         no.program = py.clone();
-        assert!(debug_plan(no).err().unwrap().contains("debugpy"));
+        let plan = debug_plan(no).unwrap();
+        assert_eq!(plan.download.as_ref().unwrap().folder, "debugpy-1.8.22");
+        assert!(plan.adapter.as_ref().unwrap().1[0].ends_with("debugpy/adapter"));
         std::fs::create_dir_all(dir.join("lib/python3.13/site-packages/debugpy")).unwrap();
         let mut yes = c(&["a.py"]);
         yes.program = py;
-        assert!(debug_plan(yes).is_ok());
+        let plan = debug_plan(yes).unwrap();
+        assert!(plan.download.is_none(), "the environment's own");
+        assert_eq!(plan.adapter.unwrap().1, ["-m", "debugpy.adapter"]);
     }
 
     #[test]

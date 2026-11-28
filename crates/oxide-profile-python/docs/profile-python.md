@@ -81,6 +81,6 @@ Results show in the test runner as tests run: passed, failed (with the failure a
 
 ## Debugging with debugpy
 
-Debugging uses debugpy, Microsoft's Python debugger, through the project's interpreter: the debugger stops at breakpoints, steps, and shows threads, frames and variables, with values inline in the editor. Only your code is stepped into. View Breakpoints offers stopping on uncaught exceptions (on) and on raised exceptions (off).
+Debugging uses debugpy, Microsoft's Python debugger, with the project's interpreter: the debugger stops at breakpoints, steps, and shows threads, frames and variables, with values inline in the editor. Only your code is stepped into. View Breakpoints offers stopping on uncaught exceptions (on) and on raised exceptions (off).
 
-debugpy has to be installed in the project's environment. If it isn't, debugging says how to add it: `uv add --dev debugpy`, or `pip install debugpy` in the environment.
+Debugging uses the project environment's debugpy when it has one. If it doesn't, OxIDE asks once to download debugpy from PyPI (about 5 MB), checks it, keeps it in its own folder, and uses it for every project without its own. Nothing is installed into your environment.

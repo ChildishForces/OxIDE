@@ -198,6 +198,12 @@ pub struct DebugPlan {
     /// language's, when it depends on the project (D-522: the project's
     /// Python, with `-m debugpy.adapter`).
     pub adapter: Option<(String, Vec<String>)>,
+    /// What the session needs downloaded first (D-525: a debugger that
+    /// isn't installed, as the IDEs bundle theirs): asked about once and
+    /// fetched as servers' downloads are, then the configuration is debugged
+    /// again. `adapter` and `launch` may name its folder
+    /// (`ServerDownload::dir`).
+    pub download: Option<crate::language::ServerDownload>,
 }
 
 /// See [`DebugPlan::waits`].

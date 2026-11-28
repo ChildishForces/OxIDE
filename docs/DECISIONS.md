@@ -7570,6 +7570,24 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - **Create:** in a project without an environment, it made `.venv` (`python3 -m venv`), and the window showed it.
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-525 · Debuggers OxIDE downloads; debugpy when the project has none (user)
+
+- **What (Chris):** asked whether OxIDE should offer to download the debuggers the JetBrains IDEs bundle (debugpy; js-debug for JavaScript and TypeScript) rather than have users install them. Chris chose: offer downloads, asking first, as for Java's and Kotlin's servers (D-463).
+- **Platform:**
+  - **The download:** `DebugPlan::download`, what a session needs fetched first. Its `adapter` and `launch` may name its folder (`ServerDownload::dir`).
+  - **How the workbench handles it:** debugging a configuration whose download isn't ready holds it (`debug_waiting`) and asks with the servers' dialog ("Download debugpy 1.8.22?": what, size, host). The answer is kept in `consent.json` by the download's folder, as servers' are. The workbench then fetches with the same `Downloads` (checksum, unpacked, marked complete), says when it's done, and debugs the configuration again.
+  - **Answered no:** debugging says so, until the answer is changed.
+  - **Every other plan:** `None`.
+- **debugpy:** the environment's own when it has one (`python -m debugpy.adapter`). Otherwise OxIDE's: PyPI's universal wheel 1.8.22 (MIT, 5.4 MB, SHA-256 checked) unpacked into OxIDE's downloads and run by path (`python …/debugpy/adapter`), as VS Code runs its bundled copy. The adapter puts itself into the program it launches, so nothing goes into the project's environment. This replaces D-522's message about installing it.
+- **Next:** js-debug for JavaScript and TypeScript (D-526). It needs DAP's `startDebugging`, since it debugs each process in a child session.
+- **Verified:**
+  - **Tests:** the plan uses the environment's debugpy when it's there, and otherwise names the download and runs the adapter from its folder.
+  - **Live** (a `/tmp` project whose `.venv` has no debugpy, with a `/tmp` state folder):
+    - **The question:** Debug Context on `if __name__ == "__main__":` asked "Download debugpy 1.8.22?" (5 MB from files.pythonhosted.org).
+    - **Download:** downloaded, checked and unpacked (`debugpy/`, its `.dist-info`), and the answer was kept.
+    - **The session:** stopped at the breakpoint in `main` with `x = 41`, frames `main:3` and `<module>:7`.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
