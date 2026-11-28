@@ -23,6 +23,8 @@ use oxide_workbench::language::{
 };
 
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
+/// The shapes OxIDE's own intentions work on (D-512).
+const INTENTIONS: &str = include_str!("../queries/intentions.scm");
 /// What implements and overrides what (D-495).
 const HIERARCHY: &str = include_str!("../queries/hierarchy.scm");
 const EXTENSIONS: &[&str] = &["kt", "kts"];
@@ -44,6 +46,8 @@ impl Language for Kotlin {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // OxIDE's own ⌥Enter intentions, Surround With, Unwrap (D-512).
+            intentions: intentions(),
             // The gutter's implements / implemented markers (D-495).
             hierarchy: vec![hierarchy()],
             grammars: vec![GrammarContribution {
@@ -365,5 +369,152 @@ object O : Named {
                 (19, s("name"), certain, vec![s("Named")]),
             ]
         );
+    }
+}
+
+/// How the language writes what the intentions engine writes (D-512).
+pub const INTENTION_SYNTAX: oxide_workbench::language::IntentionSyntax =
+    oxide_workbench::language::IntentionSyntax {
+        not: "!",
+        and: &["&&"],
+        or: &["||"],
+        write_and: "&&",
+        write_or: "||",
+        negated: &[("<", ">="), (">", "<="), ("==", "!="), ("===", "!==")],
+        flipped: &[
+            ("<", ">"),
+            ("<=", ">="),
+            ("==", "=="),
+            ("!=", "!="),
+            ("===", "==="),
+            ("!==", "!=="),
+        ],
+        true_: "true",
+        false_: "false",
+        if_else: |c, t, e, ind, unit| {
+            format!("if ({c}) {{\n{ind}{unit}{t}\n{ind}}} else {{\n{ind}{unit}{e}\n{ind}}}")
+        },
+        return_stmt: |e| format!("return {e}"),
+        assign_stmt: |t, e| format!("{t} = {e}"),
+        ternary: None,
+    };
+
+/// Surround With's templates (⌥⌘T, D-512).
+const SURROUND: &[oxide_workbench::language::SurroundTemplate] = {
+    use oxide_workbench::language::SurroundTemplate as T;
+    &[
+        T {
+            title: "if",
+            head: "if ($0) {",
+            tail: "}",
+        },
+        T {
+            title: "if / else",
+            head: "if ($0) {",
+            tail: "} else {\n}",
+        },
+        T {
+            title: "while",
+            head: "while ($0) {",
+            tail: "}",
+        },
+        T {
+            title: "do / while",
+            head: "do {",
+            tail: "} while ($0)",
+        },
+        T {
+            title: "for",
+            head: "for ($0 in ) {",
+            tail: "}",
+        },
+        T {
+            title: "try / catch",
+            head: "try {",
+            tail: "} catch ($0e: Exception) {\n}",
+        },
+        T {
+            title: "try / finally",
+            head: "try {",
+            tail: "} finally {\n$0}",
+        },
+        T {
+            title: "run { }",
+            head: "run {$0",
+            tail: "}",
+        },
+    ]
+};
+
+/// The language's own intentions (D-512).
+fn intentions() -> Vec<oxide_workbench::language::IntentionContribution> {
+    let lang: oxide_syntax::tree_sitter::Language = tree_sitter_kotlin_ng::LANGUAGE.into();
+    vec![oxide_workbench::language::IntentionContribution {
+        extensions: EXTENSIONS.to_vec(),
+        find: oxide_workbench::intentions_query::finder(lang.clone(), INTENTIONS, INTENTION_SYNTAX)
+            .expect("bundled intentions query compiles"),
+        hide_kinds: Vec::new(),
+        surround: SURROUND.to_vec(),
+        unwrap: Some(
+            oxide_workbench::intentions_query::unwrapper(lang, INTENTIONS)
+                .expect("bundled intentions query compiles"),
+        ),
+        find_at: None,
+        hide_titles: vec![
+            // A dialog's other button offered as an action (D-504).
+            " → Cancel",
+        ],
+    }]
+}
+
+#[cfg(test)]
+mod intention_tests {
+    use oxide_workbench::intentions_query::apply;
+
+    fn found(src: &str, unwrap: bool) -> Vec<(&'static str, String, String)> {
+        let i = src.find('|').unwrap();
+        let text = src.replacen('|', "", 1);
+        let all = super::intentions();
+        let f = &all[0];
+        let list = if unwrap {
+            (f.unwrap.as_ref().unwrap())(&text, i..i)
+        } else {
+            (f.find)(&text, i..i)
+        };
+        list.into_iter()
+            .map(|x| (x.id, x.title, apply(&text, &x.edits)))
+            .collect()
+    }
+
+    fn one(id: &str, src: &str) -> String {
+        let f = found(src, false);
+        f.iter()
+            .find(|x| x.0 == id)
+            .unwrap_or_else(|| panic!("no {id} in {f:?}"))
+            .2
+            .clone()
+    }
+
+    fn ids(src: &str) -> Vec<&'static str> {
+        found(src, false).into_iter().map(|x| x.0).collect()
+    }
+
+    #[test]
+    fn kotlin_intentions() {
+        let src = "fun f(): Int {\n    i|f (a < b && !c) {\n        go()\n    } else {\n        stop()\n    }\n}\n";
+        assert_eq!(
+            one("invert-if", src),
+            "fun f(): Int {\n    if (a >= b || c) {\n        stop()\n    } else {\n        go()\n    }\n}\n"
+        );
+        assert_eq!(one("flip-binary", "val y = a <| b"), "val y = b > a");
+        assert_eq!(one("de-morgan", "val y = a |&& b"), "val y = !(!a || !b)");
+        assert!(!ids("val y = f() <| g()").contains(&"flip-binary"));
+        assert!(
+            one("invert-if", "i|f (true) {\n    a()\n} else {\n    b()\n}\n")
+                .starts_with("if (false)")
+        );
+        let u = found("fun f() {\n    while (x) {\n        g|()\n    }\n}\n", true);
+        assert_eq!(u[0].2, "fun f() {\n    g()\n}\n");
+        assert_eq!(super::intentions()[0].hide_titles, vec![" → Cancel"]);
     }
 }

@@ -79,20 +79,57 @@ pub fn finder(
     query: &str,
     syntax: IntentionSyntax,
 ) -> Result<FindIntentions, String> {
-    let query = Query::new(&language, query).map_err(|e| format!("intentions query: {e}"))?;
+    let query = lazy(language.clone(), query);
+    Ok(Arc::new(move |text: &str, at: Range<usize>| {
+        let Some(query) = query.get() else {
+            return Vec::new();
+        };
+        let mut parser = oxide_syntax::parser_for(&language);
+        let Some(tree) = parser.parse(text, None) else {
+            return Vec::new();
+        };
+        find(&tree, query, &syntax, text, at)
+    }))
+}
+
+/// A query compiled on first use, on the worker that uses it (a big
+/// grammar's takes a long while: Swift's 0.5 s, which startup can't,
+/// D-512); a failure is said once and gives `None`.
+struct Lazy {
+    language: Language,
+    source: String,
+    cell: std::sync::OnceLock<Option<Query>>,
+}
+
+impl Lazy {
+    fn get(&self) -> Option<&Query> {
+        self.cell
+            .get_or_init(|| {
+                compile(&self.language, &self.source)
+                    .map_err(|e| eprintln!("{e}"))
+                    .ok()
+            })
+            .as_ref()
+    }
+}
+
+fn lazy(language: Language, source: &str) -> Arc<Lazy> {
+    Arc::new(Lazy {
+        language,
+        source: source.to_string(),
+        cell: std::sync::OnceLock::new(),
+    })
+}
+
+/// `source` compiled on `language`, its captures checked.
+pub fn compile(language: &Language, source: &str) -> Result<Query, String> {
+    let query = Query::new(language, source).map_err(|e| format!("intentions query: {e}"))?;
     for name in query.capture_names() {
         if !CAPTURES.contains(name) && !name.starts_with('_') {
             return Err(format!("intentions query: unknown capture @{name}"));
         }
     }
-    let query = Arc::new(query);
-    Ok(Arc::new(move |text: &str, at: Range<usize>| {
-        let mut parser = oxide_syntax::parser_for(&language);
-        let Some(tree) = parser.parse(text, None) else {
-            return Vec::new();
-        };
-        find(&tree, &query, &syntax, text, at)
-    }))
+    Ok(query)
 }
 
 /// A shape found, by its parts.
@@ -746,14 +783,16 @@ pub fn surround(
 /// `(#set! title "else")` names what's unwrapped (default: the
 /// statement's first word).
 pub fn unwrapper(language: Language, query: &str) -> Result<FindIntentions, String> {
-    let query = Query::new(&language, query).map_err(|e| format!("intentions query: {e}"))?;
-    let query = Arc::new(query);
+    let query = lazy(language.clone(), query);
     Ok(Arc::new(move |text: &str, at: Range<usize>| {
+        let Some(query) = query.get() else {
+            return Vec::new();
+        };
         let mut parser = oxide_syntax::parser_for(&language);
         let Some(tree) = parser.parse(text, None) else {
             return Vec::new();
         };
-        unwraps(&tree, &query, text, at)
+        unwraps(&tree, query, text, at)
     }))
 }
 

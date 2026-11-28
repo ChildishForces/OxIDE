@@ -117,8 +117,9 @@ impl Language for Rust {
                 extensions: vec!["rs"],
                 find: std::sync::Arc::new(runnables::find),
             }],
-            // rust-analyzer's assists cover these (D-504).
-            intentions: Vec::new(),
+            // rust-analyzer's assists are its ⌥Enter intentions (D-504);
+            // OxIDE's Surround With and Unwrap (D-512).
+            intentions: intentions(),
             // rust-analyzer's declaration goes from an impl's item to the
             // trait's (D-482); implementation, down.
             hierarchy: vec![oxide_workbench::language::HierarchyContribution {
@@ -225,6 +226,8 @@ pub fn workspace_root(file: &Path) -> Option<PathBuf> {
 /// header of `queries/highlights.scm`; MIT, licence alongside).
 pub const RUST_HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
 pub const RUST_INJECTIONS: &str = include_str!("../queries/injections.scm");
+/// The shapes OxIDE's own intentions work on (D-512).
+const INTENTIONS: &str = include_str!("../queries/intentions.scm");
 
 /// rust-analyzer's semantic token types (beyond LSP's standard ones) as
 /// highlight captures. Punctuation and operator subtypes keep the
@@ -744,5 +747,110 @@ mod grammar_tests {
         ] {
             assert!(!errors(src), "{src}");
         }
+    }
+}
+
+/// Surround With's templates (⌥⌘T, D-512).
+const SURROUND: &[oxide_workbench::language::SurroundTemplate] = {
+    use oxide_workbench::language::SurroundTemplate as T;
+    &[
+        T {
+            title: "if",
+            head: "if $0 {",
+            tail: "}",
+        },
+        T {
+            title: "if / else",
+            head: "if $0 {",
+            tail: "} else {\n}",
+        },
+        T {
+            title: "while",
+            head: "while $0 {",
+            tail: "}",
+        },
+        T {
+            title: "for",
+            head: "for $0 in  {",
+            tail: "}",
+        },
+        T {
+            title: "loop",
+            head: "loop {$0",
+            tail: "}",
+        },
+        T {
+            title: "{ }",
+            head: "{$0",
+            tail: "}",
+        },
+        T {
+            title: "unsafe { }",
+            head: "unsafe {$0",
+            tail: "}",
+        },
+    ]
+};
+
+/// The language's own intentions (D-512).
+fn intentions() -> Vec<oxide_workbench::language::IntentionContribution> {
+    let lang: oxide_syntax::tree_sitter::Language = crate::LANGUAGE.into();
+    vec![oxide_workbench::language::IntentionContribution {
+        extensions: vec!["rs"],
+        find: std::sync::Arc::new(|_: &str, _: std::ops::Range<usize>| Vec::new()),
+        hide_kinds: Vec::new(),
+        surround: SURROUND.to_vec(),
+        unwrap: Some(
+            oxide_workbench::intentions_query::unwrapper(lang, INTENTIONS)
+                .expect("bundled intentions query compiles"),
+        ),
+        find_at: None,
+        hide_titles: Vec::new(),
+    }]
+}
+
+#[cfg(test)]
+mod intention_tests {
+    use oxide_workbench::intentions_query::apply;
+
+    fn found(src: &str, unwrap: bool) -> Vec<(&'static str, String, String)> {
+        let i = src.find('|').unwrap();
+        let text = src.replacen('|', "", 1);
+        let all = super::intentions();
+        let f = &all[0];
+        let list = if unwrap {
+            (f.unwrap.as_ref().unwrap())(&text, i..i)
+        } else {
+            (f.find)(&text, i..i)
+        };
+        list.into_iter()
+            .map(|x| (x.id, x.title, apply(&text, &x.edits)))
+            .collect()
+    }
+
+    fn ids(src: &str) -> Vec<&'static str> {
+        found(src, false).into_iter().map(|x| x.0).collect()
+    }
+
+    #[test]
+    fn rust_surround_and_unwrap() {
+        assert!(
+            ids("fn f() { i|f a { x() } else { y() } }").is_empty(),
+            "rust-analyzer's"
+        );
+        let u = found(
+            "fn f() {\n    if a {\n        x();\n    } else {\n        y|();\n        z\n    }\n}\n",
+            true,
+        );
+        assert_eq!(u[0].1, "Unwrap 'else...'");
+        assert_eq!(u[0].2, "fn f() {\n    y();\n    z\n}\n");
+        let c = &super::intentions()[0];
+        let text = "fn f() {\n    go();\n}\n";
+        let s = oxide_workbench::intentions_query::surround(text, 13..13, &c.surround);
+        let l = s.iter().find(|i| i.title == "loop").unwrap();
+        assert_eq!(
+            apply(text, &l.edits),
+            "fn f() {\n    loop {\n        go();\n    }\n}\n"
+        );
     }
 }

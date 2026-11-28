@@ -7219,6 +7219,42 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Tests,** per language: invert if, if → ternary, ternary → if (C#, assignment and not `+=`), invert ternary, flip (not with calls), De Morgan, merge with `||` parenthesized (Go) and not with an initializer, unwrap. C and C++ run in `.c`, `.cpp` and `.h`. Add #include after an include and after a header guard, not when included or without `std::`.
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-512 · Swift's, Kotlin's and Rust's intentions; queries compile when first used (intentions plan, C3, C4, C8)
+
+- **Chunks C3, C4 and C8** of [`intentions-plan.md`](intentions-plan.md).
+- **Swift** (`queries/intentions.scm`):
+  - **Ifs:** the shared intentions and if ↔ ?:, only on an `if` with one plain condition (the condition its first child, right before the branch), so `if a, b` and `if let` are left alone. Branches are `statements`, inside the braces.
+  - **Grammar quirks handled:**
+    - tree-sitter-swift reads `a < b && c` as `a < (b && c)`: the engine's precedence check (D-510) leaves such trees alone, and negation wraps them whole;
+    - it reads `!(x)` as a call of `!`: the query makes that a not with parentheses, and keeps it out of side effects;
+    - returns are `control_transfer_statement`s starting with `return`; only `=` counts as an assignment.
+  - **Surround With:** if, if/else, while, repeat/while, for, do/catch. **Unwrap:** if, else, while, repeat, for, do.
+- **Kotlin:**
+  - kotlin-lsp's IntelliJ intentions are Kotlin's catalogue (D-504). OxIDE's shared ones show only where it offers none (dedupe), or when it isn't running.
+  - Its dialog halves ("… → Cancel") are hidden (`hide_titles`).
+  - tree-sitter-kotlin-ng reads `true`/`false` as identifiers, so they're matched by text.
+  - **Surround With:** if, if/else, while, do/while, for, try/catch, try/finally, `run { }`. **Unwrap:** if, else, while, do, for, try.
+- **Rust:** rust-analyzer's assists are its intentions, so it has none of OxIDE's. **Surround With:** if, if/else, while, for, loop, block, `unsafe`. **Unwrap:** if, else, while, for, loop, unsafe.
+- **Queries compile when first used** (`intentions_query`, `hierarchy_query`): on the worker that first runs them, not when the languages load at startup. Measured, compiling eagerly took:
+
+  | Language | Time |
+  |---|---|
+  | Swift | 508 ms |
+  | C# | 72 ms |
+  | TypeScript (3 grammars) | 40 ms |
+  | Kotlin | 32 ms |
+  | C and C++ | 28 ms |
+  | Rust, Go | under 3 ms |
+
+  Swift's contributions now take 76 µs at startup. A query that doesn't compile says why once and finds nothing; each language's tests run its queries, so a broken one fails them.
+- **Docs:** the Swift and Rust profiles' pages.
+- **Verified:**
+  - **Tests:**
+    - **Swift:** invert, if → ternary, invert ternary, flip, De Morgan inside `!( … )`, the misparsed `a < b && c` left alone and negated whole, `if a, b` / `if let` / `+=` left alone, unwrap if and for.
+    - **Kotlin:** invert, flip, De Morgan, calls not flipped, `true` → `false`, unwrap, the hidden title.
+    - **Rust:** no own intentions, unwrap else (keeping a tail expression), surround loop.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

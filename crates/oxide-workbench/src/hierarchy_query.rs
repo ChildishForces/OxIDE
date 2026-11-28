@@ -38,15 +38,33 @@ use crate::language::{FindHierarchy, HierarchyItem, HierarchyKind, SuperName};
 /// The finder for `query` on `language`: an error if the query doesn't
 /// compile or names an unknown capture.
 pub fn finder(language: Language, query: &str) -> Result<FindHierarchy, String> {
-    let query = Query::new(&language, query).map_err(|e| format!("hierarchy query: {e}"))?;
+    // Compiled on first use, on the worker that uses it: a big grammar's
+    // query takes a long while (Swift's, D-512), which startup can't.
+    let source = query.to_string();
+    let cell: Arc<std::sync::OnceLock<Option<Query>>> = Arc::default();
+    Ok(Arc::new(move |text: &str| {
+        let query = cell.get_or_init(|| {
+            compile(&language, &source)
+                .map_err(|e| eprintln!("{e}"))
+                .ok()
+        });
+        match query {
+            Some(q) => find(&language, q, text),
+            None => Vec::new(),
+        }
+    }))
+}
+
+/// `source` compiled on `language`, its captures checked.
+pub fn compile(language: &Language, source: &str) -> Result<Query, String> {
+    let query = Query::new(language, source).map_err(|e| format!("hierarchy query: {e}"))?;
     for name in query.capture_names() {
         // `@_name`s are a pattern's own, for its predicates.
         if !CAPTURES.contains(name) && !name.starts_with('_') {
             return Err(format!("hierarchy query: unknown capture @{name}"));
         }
     }
-    let query = Arc::new(query);
-    Ok(Arc::new(move |text: &str| find(&language, &query, text)))
+    Ok(query)
 }
 
 const CAPTURES: &[&str] = &[

@@ -47,6 +47,10 @@ OxIDE also configures rust-analyzer in these ways:
 - its experimental diagnostics are off;
 - workspace symbol search covers every symbol, functions as well as types, so the Symbols tab of [Search Everywhere](doc:search-everywhere) finds functions too.
 
+### Context actions, Surround With and Unwrap
+
+{{action:editor.showIntentionActions}} lists rust-analyzer's assists (invert if, imports, missing match arms, extract and many more). {{action:editor.surroundWith}} puts the selected lines in an if, if/else, while, for, loop, block or `unsafe` block; {{action:editor.unwrap}} removes an if, else, loop or `unsafe` block around the caret, keeping its contents.
+
 ## Clippy on save
 
 After every save, autosaves included, rust-analyzer runs `cargo clippy` over the workspace. Its warnings and errors appear in the editor and in the [Problems](doc:problems) tool window, and they stay attached to the right code while you keep editing. The check's progress shows among the background tasks.

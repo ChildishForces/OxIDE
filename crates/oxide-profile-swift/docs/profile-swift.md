@@ -73,6 +73,10 @@ When the profile is on:
 - `Package.swift` and `Package.resolved` get their own icons. Swift files (`.swift`, `.swiftinterface`) get the Swift icon in every project.
 - Next to a `Package.swift`, the `Sources` folder is marked as sources and `Tests` as test sources.
 
+## Context actions
+
+{{action:editor.showIntentionActions}} lists sourcekit-lsp's refactorings with OxIDE's own: **Invert 'if' condition**, **Merge nested 'if's**, **Replace 'if else' with '?:'** and back, **Invert conditional expression**, **Flip** a comparison's operands and **Apply De Morgan's law**. They apply to an `if` with one plain condition (not `if let` or several conditions). {{action:editor.surroundWith}} offers if, if/else, while, repeat/while, for and do/catch; {{action:editor.unwrap}} removes the statement around the caret, keeping its body.
+
 ## Xcode workspaces and projects
 
 An Xcode workspace or project in the folder is a **container**: a context to build, run and get code insight from. Only one container is active at a time. If the folder holds several, OxIDE picks one automatically. It prefers a workspace to a project and a container nearer the top of the folder to a deeper one, and breaks ties by name.

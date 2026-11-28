@@ -40,6 +40,8 @@ const PAGE: &str = "Languages & Frameworks/Swift";
 pub const TOOLCHAIN: &str = "swift.toolchain";
 
 pub const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
+/// The shapes OxIDE's own intentions work on (D-512).
+const INTENTIONS: &str = include_str!("../queries/intentions.scm");
 /// What implements and overrides what (D-496).
 const HIERARCHY: &str = include_str!("../queries/hierarchy.scm");
 
@@ -54,6 +56,8 @@ impl Language for Swift {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // OxIDE's own ⌥Enter intentions, Surround With, Unwrap (D-512).
+            intentions: intentions(),
             // The gutter's implements / implemented markers (D-496).
             hierarchy: vec![hierarchy()],
             // New ▸ in the project view (D-426).
@@ -748,5 +752,167 @@ extension Square: CustomStringConvertible {
                 ),
             ]
         );
+    }
+}
+
+/// How the language writes what the intentions engine writes (D-512).
+pub const INTENTION_SYNTAX: oxide_workbench::language::IntentionSyntax =
+    oxide_workbench::language::IntentionSyntax {
+        not: "!",
+        and: &["&&"],
+        or: &["||"],
+        write_and: "&&",
+        write_or: "||",
+        negated: &[("<", ">="), (">", "<="), ("==", "!="), ("===", "!==")],
+        flipped: &[
+            ("<", ">"),
+            ("<=", ">="),
+            ("==", "=="),
+            ("!=", "!="),
+            ("===", "==="),
+            ("!==", "!=="),
+        ],
+        true_: "true",
+        false_: "false",
+        if_else: |c, t, e, ind, unit| {
+            format!("if {c} {{\n{ind}{unit}{t}\n{ind}}} else {{\n{ind}{unit}{e}\n{ind}}}")
+        },
+        return_stmt: |e| format!("return {e}"),
+        assign_stmt: |t, e| format!("{t} = {e}"),
+        ternary: Some(|c, a, b| format!("{c} ? {a} : {b}")),
+    };
+
+/// Surround With's templates (⌥⌘T, D-512).
+const SURROUND: &[oxide_workbench::language::SurroundTemplate] = {
+    use oxide_workbench::language::SurroundTemplate as T;
+    &[
+        T {
+            title: "if",
+            head: "if $0 {",
+            tail: "}",
+        },
+        T {
+            title: "if / else",
+            head: "if $0 {",
+            tail: "} else {\n}",
+        },
+        T {
+            title: "while",
+            head: "while $0 {",
+            tail: "}",
+        },
+        T {
+            title: "repeat / while",
+            head: "repeat {",
+            tail: "} while $0",
+        },
+        T {
+            title: "for",
+            head: "for $0 in  {",
+            tail: "}",
+        },
+        T {
+            title: "do / catch",
+            head: "do {",
+            tail: "} catch {\n$0}",
+        },
+    ]
+};
+
+/// The language's own intentions (D-512).
+fn intentions() -> Vec<oxide_workbench::language::IntentionContribution> {
+    let lang: oxide_syntax::tree_sitter::Language = tree_sitter_swift::LANGUAGE.into();
+    vec![oxide_workbench::language::IntentionContribution {
+        extensions: vec!["swift"],
+        find: oxide_workbench::intentions_query::finder(lang.clone(), INTENTIONS, INTENTION_SYNTAX)
+            .expect("bundled intentions query compiles"),
+        hide_kinds: Vec::new(),
+        surround: SURROUND.to_vec(),
+        unwrap: Some(
+            oxide_workbench::intentions_query::unwrapper(lang, INTENTIONS)
+                .expect("bundled intentions query compiles"),
+        ),
+        find_at: None,
+        hide_titles: Vec::new(),
+    }]
+}
+
+#[cfg(test)]
+mod intention_tests {
+    use oxide_workbench::intentions_query::apply;
+
+    fn found(src: &str, unwrap: bool) -> Vec<(&'static str, String, String)> {
+        let i = src.find('|').unwrap();
+        let text = src.replacen('|', "", 1);
+        let all = super::intentions();
+        let f = &all[0];
+        let list = if unwrap {
+            (f.unwrap.as_ref().unwrap())(&text, i..i)
+        } else {
+            (f.find)(&text, i..i)
+        };
+        list.into_iter()
+            .map(|x| (x.id, x.title, apply(&text, &x.edits)))
+            .collect()
+    }
+
+    fn one(id: &str, src: &str) -> String {
+        let f = found(src, false);
+        f.iter()
+            .find(|x| x.0 == id)
+            .unwrap_or_else(|| panic!("no {id} in {f:?}"))
+            .2
+            .clone()
+    }
+
+    fn ids(src: &str) -> Vec<&'static str> {
+        found(src, false).into_iter().map(|x| x.0).collect()
+    }
+
+    #[test]
+    fn swift_intentions() {
+        let src = "func f() -> Int {\n    i|f a > b {\n        return 1\n    } else {\n        return 2\n    }\n}\n";
+        assert_eq!(
+            one("invert-if", src),
+            "func f() -> Int {\n    if a <= b {\n        return 2\n    } else {\n        return 1\n    }\n}\n"
+        );
+        assert_eq!(
+            one("if-to-ternary", src),
+            "func f() -> Int {\n    return a > b ? 1 : 2\n}\n"
+        );
+        assert_eq!(
+            one("invert-ternary", "let y = a > b |? a : b"),
+            "let y = a <= b ? b : a"
+        );
+        assert_eq!(one("flip-binary", "let y = a <| b"), "let y = b > a");
+        assert_eq!(one("de-morgan", "let y = !(a |&& b)"), "let y = !a || !b");
+        // tree-sitter-swift reads `a < b && c` as `a < (b && c)`: left
+        // alone, and negated whole.
+        assert!(!ids("let y = a < b |&& c").contains(&"de-morgan"));
+        assert!(
+            one(
+                "invert-if",
+                "i|f a < b && c {\n    x()\n} else {\n    y()\n}\n"
+            )
+            .starts_with("if !(a < b && c) {")
+        );
+        assert!(
+            !ids("i|f a, b {\n    x()\n} else {\n    y()\n}\n").contains(&"invert-if"),
+            "two conditions"
+        );
+        assert!(
+            !ids("i|f let x = y {\n    x()\n} else {\n    y()\n}\n").contains(&"invert-if"),
+            "if let"
+        );
+        assert!(
+            !ids("func f() {\n    x += c |? 1 : 2\n}\n").contains(&"ternary-to-if"),
+            "+="
+        );
+        let u = found("for x in xs {\n    if x {\n        g|(x)\n    }\n}\n", true);
+        assert_eq!(
+            (u[0].1.as_str(), u[0].2.as_str()),
+            ("Unwrap 'if...'", "for x in xs {\n    g(x)\n}\n")
+        );
+        assert_eq!(u[1].1, "Unwrap 'for...'");
     }
 }
