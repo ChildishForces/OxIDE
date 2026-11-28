@@ -3,18 +3,22 @@
 //! after it; a rendered doc comment hides its lines too and shows its
 //! rendering instead, on as many rows as that takes. Both are an entry: a
 //! line that takes `1 + extra` rows and hides the `hide` lines after it.
+//! A line can also have rows of its own before its text (`above`): hints
+//! shown over a declaration (D-481), rows no caret goes to.
 //! Lookups are binary searches, so thousands of entries (Collapse All in
 //! a big file) stay cheap per drawn row.
 
 /// A line shown on `1 + extra` rows that hides the `hide` lines after it.
 /// `opaque`: its lines aren't text to edit (a rendered doc comment), so
-/// carets go round it.
+/// carets go round it. `above`: rows before its text, for hints over it
+/// (D-481); its row (`Folded::row`) is still its text's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Region {
     pub line: usize,
     pub hide: usize,
     pub extra: usize,
     pub opaque: bool,
+    pub above: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -39,8 +43,7 @@ impl Folded {
                 .map(|(a, b)| Region {
                     line: a - 1,
                     hide: b - a + 1,
-                    extra: 0,
-                    opaque: false,
+                    ..Region::default()
                 })
                 .collect(),
         )
@@ -59,6 +62,10 @@ impl Folded {
                     if r.line == last.line && !last.opaque && !r.opaque {
                         last.extra = last.extra.max(r.extra);
                     }
+                    // Hints over a line stay with it (a hidden line's go).
+                    if r.line == last.line {
+                        last.above = last.above.max(r.above);
+                    }
                     last.hide = last.hide.max(r.line + r.hide - last.line);
                 }
                 _ => merged.push(r),
@@ -68,7 +75,7 @@ impl Folded {
         let mut d = 0isize;
         for r in &merged {
             before.push(d);
-            d += r.extra as isize - r.hide as isize;
+            d += r.above as isize + r.extra as isize - r.hide as isize;
         }
         Self {
             regions: merged,
@@ -111,7 +118,10 @@ impl Folded {
 
     fn total(&self) -> isize {
         match self.regions.last() {
-            Some(r) => self.before[self.before.len() - 1] + r.extra as isize - r.hide as isize,
+            Some(r) => {
+                self.before[self.before.len() - 1] + r.above as isize + r.extra as isize
+                    - r.hide as isize
+            }
             None => 0,
         }
     }
@@ -138,16 +148,33 @@ impl Folded {
         let r = self.regions[k];
         let d = self.before[k];
         let row = if line <= r.line + r.hide {
-            r.line as isize + d
+            r.line as isize + d + r.above as isize
         } else {
-            line as isize + d + r.extra as isize - r.hide as isize
+            line as isize + d + r.above as isize + r.extra as isize - r.hide as isize
         };
         row.max(0) as usize
     }
 
-    /// The line shown on `row`, and which of its rows it is (past the
-    /// last, counting on).
-    pub fn locate(&self, row: usize) -> (usize, usize) {
+    /// The line whose hint row `row` is (D-481), and which of its rows
+    /// above it (0 the first) and how many it has.
+    pub fn hint_at(&self, row: usize) -> Option<(usize, usize, usize)> {
+        let k = self.region_at_row(row)?;
+        let r = self.regions[k];
+        let sub = row as isize - (r.line as isize + self.before[k]);
+        (sub >= 0 && (sub as usize) < r.above).then_some((r.line, sub as usize, r.above))
+    }
+
+    /// How many hint rows `line` has over it (D-481).
+    pub fn above(&self, line: usize) -> usize {
+        match self.at(line) {
+            Some(k) if self.regions[k].line == line => self.regions[k].above,
+            _ => 0,
+        }
+    }
+
+    /// The last region whose first row (its hints', if any) is at or
+    /// before `row`.
+    fn region_at_row(&self, row: usize) -> Option<usize> {
         let start = |k: usize| self.regions[k].line as isize + self.before[k];
         let (mut lo, mut hi) = (0, self.regions.len());
         while lo < hi {
@@ -158,15 +185,25 @@ impl Folded {
                 hi = mid;
             }
         }
-        let Some(k) = lo.checked_sub(1) else {
+        lo.checked_sub(1)
+    }
+
+    /// The line shown on `row`, and which of its rows it is (past the
+    /// last, counting on). A hint row (`hint_at`) answers its line's first
+    /// row: ask `hint_at` first where they differ.
+    pub fn locate(&self, row: usize) -> (usize, usize) {
+        let Some(k) = self.region_at_row(row) else {
             return (row, 0);
         };
         let r = self.regions[k];
-        let sub = row as isize - start(k);
-        if sub <= r.extra as isize {
+        let sub = row as isize - (r.line as isize + self.before[k]) - r.above as isize;
+        if sub < 0 {
+            (r.line, 0)
+        } else if sub <= r.extra as isize {
             (r.line, sub as usize)
         } else {
-            let line = row as isize - (self.before[k] + r.extra as isize - r.hide as isize);
+            let line = row as isize
+                - (self.before[k] + r.above as isize + r.extra as isize - r.hide as isize);
             (line.max(0) as usize, 0)
         }
     }
@@ -218,12 +255,14 @@ mod tests {
                 hide: 3,
                 extra: 1,
                 opaque: true,
+                above: 0,
             },
             Region {
                 line: 8,
                 hide: 2,
                 extra: 0,
                 opaque: false,
+                above: 0,
             },
         ]);
         let rows: Vec<usize> = (0..12).map(|l| f.row(l)).collect();
@@ -246,6 +285,80 @@ mod tests {
         assert_eq!(f.opaque(4), Some((2, 5)));
         assert_eq!(f.opaque(8), None, "a fold isn't opaque");
         assert_eq!(f.hidden(2), None, "its first line is shown (rendered)");
+    }
+
+    /// Hint rows over lines (D-481): before their line's text, its row
+    /// still its text's; with a fold and a wrapped line; a hidden line's
+    /// hints go with it.
+    #[test]
+    fn hint_rows_come_before_their_line() {
+        let f = Folded::from_regions(vec![
+            Region {
+                line: 0,
+                above: 1,
+                ..Region::default()
+            },
+            // Line 3 wraps onto a second row and has a hint over it.
+            Region {
+                line: 3,
+                extra: 1,
+                ..Region::default()
+            },
+            Region {
+                line: 3,
+                above: 1,
+                ..Region::default()
+            },
+            // A fold hiding 6-7 after line 5; a hint over hidden line 7.
+            Region {
+                line: 5,
+                hide: 2,
+                ..Region::default()
+            },
+            Region {
+                line: 7,
+                above: 1,
+                ..Region::default()
+            },
+            Region {
+                line: 9,
+                above: 2,
+                ..Region::default()
+            },
+        ]);
+        let rows: Vec<usize> = (0..11).map(|l| f.row(l)).collect();
+        // Row 0 the hint, 1 line 0, 2-3 lines 1-2, 4 hint, 5-6 line 3,
+        // 7 line 4, 8 line 5 (6-7 hidden), 9 line 8, 10-11 hints, 12 line
+        // 9, 13 line 10.
+        assert_eq!(rows, [1, 2, 3, 5, 7, 8, 8, 8, 9, 12, 13]);
+        let at: Vec<(usize, usize)> = (0..14).map(|r| f.locate(r)).collect();
+        assert_eq!(
+            at,
+            [
+                (0, 0),
+                (0, 0),
+                (1, 0),
+                (2, 0),
+                (3, 0),
+                (3, 0),
+                (3, 1),
+                (4, 0),
+                (5, 0),
+                (8, 0),
+                (9, 0),
+                (9, 0),
+                (9, 0),
+                (10, 0)
+            ]
+        );
+        let hints: Vec<Option<(usize, usize, usize)>> = (0..14).map(|r| f.hint_at(r)).collect();
+        assert_eq!(hints[0], Some((0, 0, 1)));
+        assert_eq!(hints[4], Some((3, 0, 1)));
+        assert_eq!((hints[10], hints[11]), (Some((9, 0, 2)), Some((9, 1, 2))));
+        let rows_with: Vec<usize> = (0..14).filter(|&r| hints[r].is_some()).collect();
+        assert_eq!(rows_with, [0, 4, 10, 11]);
+        assert_eq!(f.rows(11), 14);
+        assert_eq!((f.above(3), f.above(7), f.above(4)), (1, 0, 0));
     }
 }
 

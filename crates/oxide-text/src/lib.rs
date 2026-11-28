@@ -1289,6 +1289,19 @@ impl Buffer {
             if target > last {
                 return this.len_chars();
             }
+            // Over hint rows (D-481): no caret stops there, so on past them
+            // the way it was going.
+            let mut target = target;
+            if let Some((_, k, above)) = this.folded.hint_at(target as usize) {
+                target = if target > row {
+                    target + (above - k) as isize
+                } else {
+                    target - (k as isize + 1)
+                };
+                if target < 0 {
+                    return 0;
+                }
+            }
             let (mut line, mut sub) = this.folded.locate(target as usize);
             // Past a rendered doc comment, the way it was going (D-215).
             if let Some((a, b)) = this.folded.opaque(line) {
@@ -2477,6 +2490,7 @@ mod tests {
             hide: 1,
             extra: 1,
             opaque: true,
+            above: 0,
         }]);
         b.move_caret(Motion::Down, false);
         assert_eq!(b.char_to_line_col(b.caret()).0, 3, "down: past it");
@@ -2487,6 +2501,38 @@ mod tests {
         assert_eq!(b.char_to_line_col(b.caret()), (3, 0), "right: across it");
         b.move_caret(Motion::Left, false);
         assert_eq!(b.char_to_line_col(b.caret()), (0, 1), "left: back across");
+    }
+
+    /// Hint rows over a line (D-481): Up and Down go over them, keeping
+    /// the column; Up from a hinted first line goes to the text's start.
+    #[test]
+    fn moves_go_over_hint_rows() {
+        let mut b = buf("fn a\nfn bb\nfn c\n", 4);
+        b.folded = Folded::from_regions(vec![
+            Region {
+                line: 0,
+                above: 1,
+                ..Region::default()
+            },
+            Region {
+                line: 1,
+                above: 2,
+                ..Region::default()
+            },
+        ]);
+        b.move_caret(Motion::Down, false);
+        assert_eq!(
+            b.char_to_line_col(b.caret()),
+            (1, 4),
+            "down past two hint rows"
+        );
+        b.move_caret(Motion::Down, false);
+        assert_eq!(b.char_to_line_col(b.caret()), (2, 4));
+        b.move_caret(Motion::Up, false);
+        b.move_caret(Motion::Up, false);
+        assert_eq!(b.char_to_line_col(b.caret()), (0, 4), "up past them");
+        b.move_caret(Motion::Up, false);
+        assert_eq!(b.caret(), 0, "up over the first line's hint: its start");
     }
 
     #[test]

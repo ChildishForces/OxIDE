@@ -480,6 +480,42 @@ mod highlight_tests {
         assert_eq!(vis(Some(variant[0].start)), [("a".into(), None)]);
     }
 
+    /// Where hints over a symbol go (D-481): above its attributes (their
+    /// own nodes in Rust), below its doc comment; its last line; its name,
+    /// even where the node starts with it (a variant), and none for an
+    /// `impl`.
+    #[test]
+    fn symbols_know_their_head_end_and_name() {
+        let src = "/// Docs.\n#[derive(Debug)]\n#[allow(dead_code)]\npub enum E {\n    #[error(\"a\")]\n    A,\n    B,\n}\n\nimpl E {}\n";
+        let rope = oxide_syntax::Rope::from_str(src);
+        let doc = SyntaxDoc::new(
+            std::sync::Arc::new(rust_grammar().unwrap()),
+            &oxide_syntax::Languages::none(),
+            &rope,
+        );
+        let top = doc.symbol_children(&rope, None);
+        let e = &top[0];
+        assert_eq!(
+            (e.head_line, e.line, e.end_line),
+            (1, 3, 7),
+            "below the doc comment"
+        );
+        assert_eq!(e.name_start, Some(src.find("E {").unwrap()));
+        let vs = doc.symbol_children(&rope, Some(e.start));
+        assert_eq!(
+            (vs[0].head_line, vs[0].line),
+            (4, 5),
+            "the variant's attribute"
+        );
+        assert_eq!(
+            vs[0].name_start,
+            Some(vs[0].start),
+            "a name where the node starts"
+        );
+        assert_eq!((vs[1].head_line, vs[1].line), (6, 6));
+        assert_eq!(top[1].name_start, None, "an impl has no name");
+    }
+
     /// Breadcrumb popups (D-145): a file's top-level symbols, a symbol's
     /// members (not their members), each with the Rust icon for it.
     #[test]

@@ -24,6 +24,20 @@ pub mod snippet;
 pub use inlay::Inlay;
 pub use oxide_render::SpanStyle;
 
+/// A piece of the hints over a line (D-481), as IntelliJ's code vision
+/// over a declaration: "3 usages", an author with a person icon. Shown on
+/// a row of their own before the line's text; a click on one is the
+/// owner's (`take_hint_clicks`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HintPart {
+    pub text: String,
+    pub icon: Option<oxide_render::Icon>,
+}
+
+/// Between hint pieces on their row, and from an icon to its text.
+const HINT_GAP: f32 = 14.0;
+const HINT_ICON: f32 = 12.0;
+
 /// ⌘-hover link underline (Darcula's hyperlink blue).
 const LINK: theme::Token = theme::EDITOR_LINK;
 /// Snippet tab stops: the current one and the others.
@@ -339,6 +353,15 @@ pub struct EditorView {
     /// for the text version and folds they were worked out for.
     folds: Vec<usize>,
     fold_generation: u64,
+    /// The hints over lines (D-481): each line's marker (its start, so
+    /// they follow edits) and pieces; bumped when they change; each hinted
+    /// line's pieces' x ranges from where they start, as last drawn (for
+    /// the mouse); the piece under the mouse; pieces clicked since asked.
+    line_hints: Vec<(usize, Vec<HintPart>)>,
+    hint_generation: u64,
+    hint_spans: std::cell::RefCell<HashMap<usize, Vec<(f32, f32)>>>,
+    hint_hover: Option<(usize, usize)>,
+    hint_clicks: Vec<(usize, usize)>,
     /// Collapsed folds shown as one labelled row instead of their first
     /// line ("⋯ 23 unchanged lines" in a diff, D-297), by fold marker.
     fold_labels: HashMap<usize, String>,
@@ -543,7 +566,7 @@ impl EditorView {
     fn folded(&self) -> std::cell::Ref<'_, oxide_text::Folded> {
         let key = (
             self.buffer.version(),
-            self.fold_generation + (self.wrap_generation << 32),
+            self.fold_generation + (self.wrap_generation << 32) + (self.hint_generation << 48),
             self.doc_cols(),
         );
         if self.folded_cache.borrow().0 != key {
@@ -559,6 +582,7 @@ impl EditorView {
                         hide: last - first,
                         extra: 0,
                         opaque: false,
+                        above: 0,
                     })
                 })
                 .collect();
@@ -570,7 +594,18 @@ impl EditorView {
                     hide: d.last - d.first,
                     extra: d.rows.len().saturating_sub(1),
                     opaque: true,
+                    above: 0,
                 });
+            }
+            // Hints over lines: a row before each one's text (D-481).
+            for (m, _) in &self.line_hints {
+                if let Some(r) = self.buffer.marker(*m) {
+                    regions.push(oxide_text::Region {
+                        line: self.buffer.char_to_line_col(r.start).0,
+                        above: 1,
+                        ..oxide_text::Region::default()
+                    });
+                }
             }
             // Soft wrap: a line's later rows (D-217).
             if let Some(w) = &self.wrap {
@@ -579,6 +614,7 @@ impl EditorView {
                     hide: 0,
                     extra,
                     opaque: false,
+                    above: 0,
                 }));
             }
             let mut folded = oxide_text::Folded::from_regions(regions);
@@ -1673,6 +1709,7 @@ impl EditorView {
             .any(|(l, _)| contains(&self.marker_rect(*l), pos))
             || self.change_at(pos).is_some()
             || self.number_line(pos).is_some()
+            || self.hint_part_at(pos).is_some()
         {
             CursorIcon::Pointer
         } else if contains(&self.text_rect(), pos) {
@@ -1751,6 +1788,11 @@ impl EditorView {
             column_mode: false,
             column_block: None,
             folds: Vec::new(),
+            line_hints: Vec::new(),
+            hint_generation: 0,
+            hint_spans: Default::default(),
+            hint_hover: None,
+            hint_clicks: Vec::new(),
             fold_generation: 0,
             fold_labels: HashMap::new(),
             stripe_marks: Vec::new(),
@@ -2202,6 +2244,164 @@ impl EditorView {
         }
         self.sync_annotation_w();
         true
+    }
+
+    /// The hints over lines (D-481): each line and its pieces (none yet:
+    /// an empty row, kept for them), replacing any before. Lines not
+    /// given have none. Returns whether they
+    /// changed: repaint the editor then (rows move).
+    pub fn set_line_hints(&mut self, hints: Vec<(usize, Vec<HintPart>)>) -> bool {
+        let now: Vec<(usize, &Vec<HintPart>)> = self
+            .line_hints
+            .iter()
+            .filter_map(|(m, p)| Some((self.hint_line(*m)?, p)))
+            .collect();
+        if now.len() == hints.len()
+            && now
+                .iter()
+                .zip(&hints)
+                .all(|(a, b)| a.0 == b.0 && *a.1 == b.1)
+        {
+            return false;
+        }
+        for (m, _) in std::mem::take(&mut self.line_hints) {
+            self.buffer.remove_marker(m);
+        }
+        let n = self.buffer.line_count();
+        for (line, parts) in hints {
+            // No pieces yet keeps the row (its counts on the way), so the
+            // text doesn't jump when they come.
+            if line >= n {
+                continue;
+            }
+            let at = self.buffer.rope().line_to_char(line);
+            let m = self.buffer.add_marker(at..at);
+            self.line_hints.push((m, parts));
+        }
+        self.hint_generation += 1;
+        self.hint_spans.borrow_mut().clear();
+        self.hint_hover = None;
+        true
+    }
+
+    /// The line a hint marker is on now.
+    fn hint_line(&self, marker: usize) -> Option<usize> {
+        let r = self.buffer.marker(marker)?;
+        Some(self.buffer.char_to_line_col(r.start).0)
+    }
+
+    /// The hints' pieces clicked since last asked: (line, piece).
+    pub fn take_hint_clicks(&mut self) -> Vec<(usize, usize)> {
+        std::mem::take(&mut self.hint_clicks)
+    }
+
+    /// The hint piece under `pos`, if any: (line, piece).
+    fn hint_part_at(&self, pos: (f32, f32)) -> Option<(usize, usize)> {
+        if self.line_hints.is_empty() || !contains(&self.text_rect(), pos) {
+            return None;
+        }
+        let row = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
+        let (line, ..) = self.folded().hint_at(row)?;
+        let x = pos.0 - self.hint_x(line);
+        let spans = self.hint_spans.borrow();
+        let i = spans
+            .get(&line)?
+            .iter()
+            .position(|(a, b)| x >= *a && x < *b)?;
+        Some((line, i))
+    }
+
+    /// Where a line's hints start (window px): under its text's indent.
+    fn hint_x(&self, line: usize) -> f32 {
+        let lead = self
+            .buffer
+            .rope()
+            .line(line)
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .count();
+        self.text_x() + self.display_col(line, lead) as f32 * self.char_w
+    }
+
+    /// The hints over lines on `rows` (row, line) (D-481): their pieces in
+    /// the line numbers' size, muted (the hovered one in the text's
+    /// colour), each icon before its text, from the line's indent.
+    fn draw_hints(&mut self, cx: &mut DrawCx, rows: &[(usize, usize)], clip: Rect) {
+        if rows.is_empty() {
+            return;
+        }
+        let s = cx.scale;
+        let style = self.number_style();
+        let parts_of: HashMap<usize, Vec<HintPart>> = self
+            .line_hints
+            .iter()
+            .filter_map(|(m, p)| Some((self.hint_line(*m)?, p.clone())))
+            .collect();
+        cx.scene.push_clip(clip);
+        for &(row, line) in rows {
+            let y = self.bounds.y + row as f32 * self.line_h - self.scroll_y;
+            if !cx.scene.shows(Rect::new(clip.x, y, clip.w, self.line_h)) {
+                continue;
+            }
+            let Some(parts) = parts_of.get(&line) else {
+                continue;
+            };
+            let x0 = self.hint_x(line);
+            let mut x = 0.0;
+            let mut spans = Vec::with_capacity(parts.len());
+            for (i, part) in parts.iter().enumerate() {
+                let start = x;
+                let color = if self.hint_hover == Some((line, i)) {
+                    theme::TEXT.get()
+                } else {
+                    theme::TEXT_MUTED.get()
+                };
+                if let Some(icon) = &part.icon {
+                    let iy = ((y + (self.line_h - HINT_ICON) / 2.0) * s).round() / s;
+                    cx.text
+                        .paint_icon(cx.scene, icon, (x0 + x, iy), HINT_ICON, 0.8);
+                    x += HINT_ICON + 3.0;
+                }
+                let l = cx.text.shape_line(&part.text, &[], color, &style, s);
+                let ly = ((y + (self.line_h - l.height / s) / 2.0) * s).round() / s;
+                cx.text.paint_line(cx.scene, &l, (x0 + x, ly));
+                x += l.width / s;
+                spans.push((start, x));
+                x += HINT_GAP;
+            }
+            self.hint_spans.borrow_mut().insert(line, spans);
+        }
+        cx.scene.pop_clip();
+    }
+
+    /// Whether `pos` is on a hint row (D-481), in the text's area.
+    fn on_hint_row(&self, pos: (f32, f32)) -> bool {
+        if self.line_hints.is_empty() || !contains(&self.text_rect(), pos) {
+            return false;
+        }
+        let row = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
+        self.folded().hint_at(row).is_some()
+    }
+
+    /// The hint row's rect over `line`.
+    fn hint_row_rect(&self, line: usize) -> Rect {
+        let row = self.row_of(line).saturating_sub(1);
+        let y = self.bounds.y + row as f32 * self.line_h - self.scroll_y;
+        let t = self.text_rect();
+        Rect::new(t.x, y, t.w, self.line_h)
+    }
+
+    /// The mouse over a hint piece (or off them): it brightens, the hand
+    /// shows.
+    fn set_hint_hover(&mut self, cx: &mut EventCx, pos: Option<(f32, f32)>) {
+        let over = pos.and_then(|p| self.hint_part_at(p));
+        if over == self.hint_hover {
+            return;
+        }
+        for (line, _) in [self.hint_hover, over].into_iter().flatten() {
+            cx.set_needs_display_in(self.hint_row_rect(line));
+        }
+        self.hint_hover = over;
     }
 
     pub fn annotations_shown(&self) -> bool {
@@ -4306,10 +4506,17 @@ impl Widget for EditorView {
         // The rows in view and the lines on them (folds skip lines, D-212).
         let first = (self.scroll_y / self.line_h) as usize;
         let last = (((self.scroll_y + bounds.h) / self.line_h) as usize + 1).min(self.row_count());
+        // Hint rows (D-481) aren't the text's: drawn on their own below.
+        let mut hint_rows: Vec<(usize, usize)> = Vec::new();
         let shown: Vec<(usize, usize, usize)> = (first..last.max(first))
-            .map(|row| {
-                let (line, sub) = self.folded().locate(row);
-                (row, line, sub)
+            .filter_map(|row| {
+                let f = self.folded();
+                if let Some((line, ..)) = f.hint_at(row) {
+                    hint_rows.push((row, line));
+                    return None;
+                }
+                let (line, sub) = f.locate(row);
+                Some((row, line, sub))
             })
             .collect();
         // Pull styles for exactly the lines being repainted (D-366: not
@@ -4402,6 +4609,7 @@ impl Widget for EditorView {
             }
         }
 
+        self.draw_hints(cx, &hint_rows, text_clip);
         for &(row, line, sub) in &shown {
             let y = bounds.y + row as f32 * self.line_h - self.scroll_y;
             // A labelled fold (D-297): one quiet row across the text, its
@@ -5234,6 +5442,15 @@ impl Widget for EditorView {
             // or a rendered one (D-215).
             Event::MouseDown { pos, .. } if self.fold_click(*pos) => true,
             Event::MouseDown { pos, .. } if self.doc_click(*pos) => true,
+            // A hint's piece over a line (D-481): the owner's; elsewhere on
+            // a hint row, nothing (no caret goes there).
+            Event::MouseDown { pos, .. } if self.hint_part_at(*pos).is_some() => {
+                if let Some(h) = self.hint_part_at(*pos) {
+                    self.hint_clicks.push(h);
+                }
+                true
+            }
+            Event::MouseDown { pos, .. } if self.on_hint_row(*pos) => true,
             // The minimap: grab the slider where pressed, or centre it on
             // the press, then follow the mouse (D-147).
             Event::MouseDown { pos, .. }
@@ -5469,6 +5686,7 @@ impl Widget for EditorView {
             }
             Event::MouseMoved { pos } => {
                 self.mouse = Some(*pos);
+                self.set_hint_hover(cx, Some(*pos));
                 let in_gutter = contains(&self.content_rect(), *pos)
                     && pos.0 < self.bounds.x + self.gutter_width();
                 self.set_gutter_hover(cx, in_gutter);
@@ -5540,6 +5758,7 @@ impl Widget for EditorView {
             }
             Event::MouseExited => {
                 self.mouse = None;
+                self.set_hint_hover(cx, None);
                 self.set_gutter_hover(cx, false);
                 self.set_number_hover(cx, None);
                 self.hover = None;
@@ -6253,6 +6472,63 @@ mod tests {
         tree.layout((800.0, 600.0), 1.0, &mut oxide_render::TextSystem::new());
         tree.set_focus(Some(id));
         (tree, id)
+    }
+
+    /// Hints over lines (D-481): a row before each hinted line's text,
+    /// drawn from its indent; its row stays its text's; a click on a piece
+    /// is the owner's and moves no caret; Down goes over it; edits above
+    /// carry it along.
+    #[test]
+    fn hints_take_a_row_over_their_line() {
+        let (mut tree, id) = in_tree("use x;\n\n    fn a() {}\nfn b() {}\n");
+        let mut text = oxide_render::TextSystem::new();
+        {
+            let e = tree.get_mut::<EditorView>(id).unwrap();
+            let part = |t: &str| HintPart {
+                text: t.into(),
+                icon: None,
+            };
+            assert!(e.set_line_hints(vec![
+                (2, vec![part("3 usages"), part("Ann Lee")]),
+                (3, vec![part("no usages")]),
+            ]));
+            assert!(
+                !e.set_line_hints(vec![
+                    (2, vec![part("3 usages"), part("Ann Lee")]),
+                    (3, vec![part("no usages")]),
+                ]),
+                "the same again"
+            );
+            assert_eq!(e.row_count(), 7, "five lines and two hint rows");
+            assert_eq!((e.row_of(2), e.row_of(3)), (3, 5));
+        }
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.invalidate_all();
+        tree.paint(&mut scene, &mut text);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let spans = e.hint_spans.borrow().get(&2).cloned().unwrap();
+        assert_eq!(spans.len(), 2);
+        let (x, row_y) = (e.hint_x(2), e.bounds.y + 2.0 * e.line_h - e.scroll_y);
+        assert!(x > e.text_x() + 3.0 * e.char_w, "from the line's indent");
+        let on = (x + spans[1].0 + 2.0, row_y + e.line_h / 2.0);
+        let caret = e.buffer.caret();
+        tree.mouse_down(on, winit::event::MouseButton::Left, 1);
+        tree.mouse_up(on, winit::event::MouseButton::Left);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.take_hint_clicks(), [(2, 1)], "the author's piece");
+        assert_eq!(e.buffer.caret(), caret, "no caret moved");
+        // Down from line 1 goes over the hint row to line 2.
+        let at = e.buffer.rope().line_to_char(1);
+        e.buffer.set_caret(at, false);
+        tree.perform_action(&oxide_ui::kit::actions::MOVE_DOWN);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.buffer.char_to_line_col(e.buffer.caret()).0, 2);
+        // A line typed above: the hints move with their lines.
+        e.buffer.set_caret(0, false);
+        e.buffer.insert("// new\n");
+        assert_eq!(e.row_of(3), 4, "line 3 (was 2) under its hint row");
+        assert_eq!(e.folded().hint_at(3).map(|h| h.0), Some(3));
     }
 
     /// With a scroll sink (D-300), up and down scrolling goes to it, not

@@ -6563,6 +6563,35 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
 - IntelliJ's options for reloading (reload automatically after a build, ask about frames that need to be dropped);
 - dropping frames to re-enter a changed method.
 
+### D-481 · Usages and authors over declarations (IntelliJ's code vision) (user)
+
+(Written as D-476, which another session's entry had taken meanwhile.)
+
+- **What (Chris):** "can we have the 'x usages, (person icon) Contributor' that we get in IntelliJ?" **Asked:**
+  - **Where:** above each declaration, as IntelliJ's default, rather than at the line's end. Chosen: above, though the editor had no non-text rows.
+  - **Which declarations, and where counts come from:** the Structure window's, counted by the language server.
+- **The row map (`oxide-text`):** `Region::above`, rows before a line's text. `Folded::row(line)` stays the text's row; `hint_at(row)` names a hint row's line; `above(line)`. Regions on one line merge their `above`, and a hidden line's hints go with it. The buffer's Up and Down go over hint rows, Up from a hinted first line to the text's start.
+- **The editor:** `set_line_hints(Vec<(line, Vec<HintPart>)>)` keeps them by markers, as a row each (none yet: an empty row). The draw loop leaves hint rows out of the text's and draws the pieces from the line's indent, in the line numbers' size, muted, the hovered one in the text's colour, an icon before its text. Each piece's x range is kept for the mouse: a hand over a piece, a click the owner's (`take_hint_clicks`), and the rest of a hint row takes no click.
+- **Symbols (`oxide-syntax`):** `head_line` (taking in attribute-, annotation- or decorator-like sibling nodes just before, where a grammar has them apart, as Rust's `#[…]`), `end_line`, and `name_start` (an `Option`: a variant's node starts with its name, which was first taken for "no name").
+- **Counting (`Analysis::count_usages`):** `textDocument/references` without the declaration, its places deduplicated, tagged like definition lookups. A failure is unknown, not none. Only once the server is quiescent.
+- **`code_vision.rs`:**
+  - **Declarations:** read again when the text version or the parse changes (`Syntax::parses`, new), each keyed by its path of labels and order among namesakes, so known counts survive edits.
+  - **Counting:** within 40 lines of the view, four in flight, after 700 ms of rest (a timed redraw, no polling).
+  - **Authors:** from blame through the file's hunks, most lines wins, "+N" others. Blame is asked once a session per file shown.
+  - **Rebuilt:** only when what the hints show changes.
+  - **Clicks:** usages place the caret on the name and run Find Usages; the author annotates the file.
+- **Icon:** IntelliJ's `general/user` (Apache-2.0, credited in `icons/README.md`) as `generalUser.svg`.
+- **Settings:** **Editor ▸ Inlay Hints ▸ Show usages over declarations** and **Show authors over declarations**, on.
+- **Verified:**
+  - **Tests:** `Folded` (hint rows with a fold and a wrapped line, a hidden line's hint, `hint_at`, `above`). Moves over hint rows. The editor: rows, the hint's indent, a click on the author's piece reported with no caret move, Down over it, a line typed above carrying it along. The Rust grammar's `head_line`, `end_line` and `name_start` (attributes, a variant, an `impl`). The author and label rules. The docs tests under `OXIDE_VERIFY_LAYOUT=panic`.
+  - **Snapshots:** the axum fixture with two authors, after rust-analyzer loads. Over `AppError` (above its `#[derive]`): "9 usages 👤 Ann Lee". Its variants: "4 usages" and "2 usages" (missing until the variant fix). `into_response`: "no usages" (rust-analyzer finds no direct references to a trait impl's method). `AppResult`: "10 usages". `impl IntoResponse for AppError`: only the author.
+  - **Checks:** fmt, clippy, all tests, `kit-spike` and `ui-spike --verify-partial` (0 differing pixels). `editor-spike --verify-partial` fails at its earlier "`*/` recolours" step, as before.
+- **Not done:**
+  - Blame isn't asked again after a commit or checkout in a session, so authors can be stale until the file is shown in a new one.
+  - Clicking the author annotates the main group's active file.
+  - IntelliJ's other code vision entries (implementations, inheritors, related problems) aren't here.
+  - Not measured on a big file.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

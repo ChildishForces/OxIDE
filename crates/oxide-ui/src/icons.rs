@@ -20,6 +20,8 @@ macro_rules! icon {
 
 icon!(folder, "folder.svg");
 icon!(module, "module.svg");
+// A person: a declaration's author in its hints (D-481).
+icon!(general_user, "generalUser.svg");
 // Folders' kinds (D-382): sources, tests, resources, generated, excluded.
 icon!(source_root, "sourceRoot.svg");
 icon!(test_root, "testRoot.svg");

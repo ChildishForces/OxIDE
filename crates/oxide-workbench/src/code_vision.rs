@@ -1,0 +1,384 @@
+//! Code vision (D-481): IntelliJ's hints over declarations, on a line of
+//! their own above each one the Structure window lists: how many places
+//! use it ("3 usages", the language server's references) and who wrote
+//! most of it (Git's blame, "Ann Lee +2" when others changed it too).
+//!
+//! Every declaration gets its row at once, empty until its counts come, so
+//! the text doesn't jump as they do. Usages are counted only for the
+//! declarations in view (and a screen around them), a few at a time, once
+//! the server has loaded the project and the text has rested after an
+//! edit; known counts stay shown, by declaration, while new ones come.
+//! Nothing here runs per frame beyond comparing keys: declarations are
+//! read again when the text or its parse changes, and hints rebuilt when
+//! something they show does.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use oxide_editor::{EditorView, HintPart};
+use oxide_render::Rect;
+use oxide_ui::kit::{WidgetId, WidgetTree};
+
+use crate::analysis::Analysis;
+use crate::syntax::Syntax;
+
+/// How long the text rests after an edit before usages are counted again.
+const SETTLE: Duration = Duration::from_millis(700);
+/// At most this many counts in flight at once (each is a references
+/// search, which can be slow on a big project).
+const IN_FLIGHT: usize = 4;
+/// Declarations this many lines beyond the view are counted too.
+const MARGIN: usize = 40;
+/// How deep into declarations (a method in an `impl` in a module).
+const MAX_DEPTH: usize = 4;
+const MAX_DECLS: usize = 2_000;
+
+/// A declaration: where its hints go, where its name is (to ask the
+/// server), its lines (for blame), and a key that survives edits around it.
+#[derive(Clone, Debug, PartialEq)]
+struct Decl {
+    head: usize,
+    name_at: Option<(u32, u32)>,
+    name_char: usize,
+    lines: (usize, usize),
+    key: String,
+}
+
+/// One editor's state.
+#[derive(Default)]
+struct Vision {
+    /// The text version and parse its declarations were read at.
+    read: Option<(u64, u64)>,
+    decls: Vec<Decl>,
+    /// Usages counted, by declaration key, and the text version each was
+    /// counted at.
+    counts: HashMap<String, (usize, u64)>,
+    /// Counts in flight: tag to key and version.
+    pending: HashMap<u64, (String, u64)>,
+    /// When the text last changed (counting waits for it to rest).
+    changed_at: Option<(u64, Instant)>,
+    /// The hints as last given to the editor.
+    shown: Vec<(usize, Vec<HintPart>)>,
+    /// Bumped when a count lands; what the hints were built from.
+    counts_rev: u64,
+    built: Option<Built>,
+}
+
+/// What a set of hints was built from: rebuilt only when it changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Built {
+    read: (u64, u64),
+    counts_rev: u64,
+    blame: u64,
+    shows: (bool, bool),
+}
+
+/// An editor's lines' authors (`None` where unknown): (editor, its
+/// path, its line count).
+pub type LineAuthors<'a> = dyn Fn(WidgetId, &PathBuf, usize) -> Vec<Option<String>> + 'a;
+
+/// What a click on a hint asks for.
+pub enum Click {
+    /// Find the usages of the declaration whose name is at this char.
+    Usages(WidgetId, usize),
+    /// Annotate the file with blame.
+    Annotate(WidgetId),
+}
+
+#[derive(Default)]
+pub struct CodeVision {
+    per: HashMap<WidgetId, Vision>,
+    /// Paths whose blame has been asked for.
+    blame_asked: std::collections::HashSet<PathBuf>,
+}
+
+/// Who wrote most of a range of lines and how many others did: from a
+/// file's blame (each line's commit's author, `None` for lines changed
+/// since `HEAD`).
+pub fn author(authors: &[Option<&str>]) -> Option<(String, usize)> {
+    let mut by: Vec<(&str, usize)> = Vec::new();
+    for a in authors.iter().flatten() {
+        match by.iter_mut().find(|(n, _)| n == a) {
+            Some(e) => e.1 += 1,
+            None => by.push((a, 1)),
+        }
+    }
+    // Most lines first; the first met wins a tie.
+    let (top, _) = *by
+        .iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then(std::cmp::Ordering::Greater))?;
+    Some((top.to_string(), by.len() - 1))
+}
+
+/// "3 usages", "1 usage", "no usages".
+pub fn usages_label(n: usize) -> String {
+    match n {
+        0 => "no usages".into(),
+        1 => "1 usage".into(),
+        n => format!("{n} usages"),
+    }
+}
+
+impl CodeVision {
+    /// Bring the hints up to date for the editors shown: `(editor, its
+    /// parse's editor, path)`. `blame_of` says, for an editor, what its
+    /// file's blame and hunks are at (a number that changes when they do);
+    /// `authors` gives its lines' authors (`None` where unknown), asked
+    /// only when hints are rebuilt. Returns when to come back (counting
+    /// waits for the text to rest), and the files whose blame to ask for.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync(
+        &mut self,
+        tree: &mut WidgetTree,
+        syntax: &Syntax,
+        analysis: &mut Analysis,
+        shown: &[(WidgetId, WidgetId, PathBuf)],
+        (show_usages, show_authors): (bool, bool),
+        blame_of: &dyn Fn(WidgetId, &PathBuf) -> u64,
+        authors: &LineAuthors<'_>,
+    ) -> (Option<Instant>, Vec<PathBuf>) {
+        let mut ask_blame = Vec::new();
+        // Answers first, wherever they're for.
+        let results = std::mem::take(&mut analysis.usage_results);
+        for (tag, n) in results {
+            for v in self.per.values_mut() {
+                if let Some((key, version)) = v.pending.remove(&tag) {
+                    if let Some(n) = n {
+                        v.counts.insert(key, (n, version));
+                        v.counts_rev += 1;
+                    }
+                    break;
+                }
+            }
+        }
+        self.per.retain(|e, _| {
+            shown.iter().any(|s| s.0 == *e) || tree.get_mut_quiet::<EditorView>(*e).is_some()
+        });
+        let mut next: Option<Instant> = None;
+        let now = Instant::now();
+        for (editor, primary, path) in shown {
+            let v = self.per.entry(*editor).or_default();
+            let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) else {
+                continue;
+            };
+            if !show_usages && !show_authors {
+                if !v.shown.is_empty() {
+                    v.shown.clear();
+                    v.built = None;
+                    if e.set_line_hints(Vec::new()) {
+                        let f = tree.frame(*editor);
+                        tree.invalidate(f);
+                    }
+                }
+                continue;
+            }
+            // Declarations, read again when the text or its parse changed.
+            let version = e.buffer.version();
+            let key = (version, syntax.parses);
+            if v.read != Some(key) {
+                v.read = Some(key);
+                v.decls = decls(syntax, *primary, e);
+                if v.changed_at.is_none_or(|(at, _)| at != version) {
+                    v.changed_at = Some((version, now));
+                }
+            }
+            // Its blame, asked for once a session.
+            if show_authors && self.blame_asked.insert(path.clone()) {
+                ask_blame.push(path.clone());
+            }
+            // Usages: once the text has rested, those in view not counted
+            // at this version, a few at a time.
+            let rested = v.changed_at.is_none_or(|(_, at)| now >= at + SETTLE);
+            if show_usages && !rested {
+                let at = v.changed_at.map_or(now, |(_, at)| at + SETTLE);
+                next = Some(next.map_or(at, |n: Instant| n.min(at)));
+            }
+            if show_usages && rested && analysis.counts_usages(*editor) {
+                let lines = e.visible_lines();
+                let near = lines.start.saturating_sub(MARGIN)..lines.end + MARGIN;
+                let asked: Vec<String> = v.pending.values().map(|(k, _)| k.clone()).collect();
+                for d in &v.decls {
+                    if analysis.usages_in_flight() >= IN_FLIGHT {
+                        break;
+                    }
+                    let Some(at) = d.name_at else {
+                        continue;
+                    };
+                    if !near.contains(&d.head)
+                        || asked.contains(&d.key)
+                        || v.counts.get(&d.key).is_some_and(|(_, at)| *at == version)
+                    {
+                        continue;
+                    }
+                    if let Some(tag) = analysis.count_usages(*editor, at) {
+                        v.pending.insert(tag, (d.key.clone(), version));
+                    }
+                }
+            }
+            // The hints, from what's known: only when that changed.
+            let built = Built {
+                read: key,
+                counts_rev: v.counts_rev,
+                blame: if show_authors {
+                    blame_of(*editor, path)
+                } else {
+                    0
+                },
+                shows: (show_usages, show_authors),
+            };
+            if v.built == Some(built) {
+                continue;
+            }
+            v.built = Some(built);
+            let line_authors = if show_authors {
+                authors(*editor, path, e.buffer.line_count())
+            } else {
+                Vec::new()
+            };
+            let user = oxide_ui::icons::general_user();
+            let hints: Vec<(usize, Vec<HintPart>)> = v
+                .decls
+                .iter()
+                .map(|d| {
+                    let mut parts = Vec::new();
+                    if show_usages
+                        && d.name_at.is_some()
+                        && let Some((n, _)) = v.counts.get(&d.key)
+                    {
+                        parts.push(HintPart {
+                            text: usages_label(*n),
+                            icon: None,
+                        });
+                    }
+                    if show_authors {
+                        let names: Vec<Option<&str>> = (d.lines.0..=d.lines.1)
+                            .map(|l| line_authors.get(l).and_then(|a| a.as_deref()))
+                            .collect();
+                        if let Some((who, others)) = author(&names) {
+                            parts.push(HintPart {
+                                text: if others > 0 {
+                                    format!("{who} +{others}")
+                                } else {
+                                    who
+                                },
+                                icon: Some(user.clone()),
+                            });
+                        }
+                    }
+                    (d.head, parts)
+                })
+                .collect();
+            if hints != v.shown {
+                v.shown = hints.clone();
+                if e.set_line_hints(hints) {
+                    let f = tree.frame(*editor);
+                    tree.invalidate(f);
+                }
+            }
+        }
+        (next, ask_blame)
+    }
+
+    /// The hints clicked in the editors shown, as what they ask for.
+    pub fn clicks(
+        &mut self,
+        tree: &mut WidgetTree,
+        shown: &[(WidgetId, WidgetId, PathBuf)],
+    ) -> Vec<Click> {
+        let mut out = Vec::new();
+        for (editor, ..) in shown {
+            let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) else {
+                continue;
+            };
+            for (line, part) in e.take_hint_clicks() {
+                let Some(v) = self.per.get(editor) else {
+                    continue;
+                };
+                let Some(parts) = v.shown.iter().find(|(l, _)| *l == line).map(|(_, p)| p) else {
+                    continue;
+                };
+                let Some(p) = parts.get(part) else {
+                    continue;
+                };
+                if p.icon.is_some() {
+                    out.push(Click::Annotate(*editor));
+                } else if let Some(d) = v.decls.iter().find(|d| d.head == line)
+                    && d.name_at.is_some()
+                {
+                    out.push(Click::Usages(*editor, d.name_char));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The declarations in `e`'s text (as Structure lists them), in order.
+fn decls(syntax: &Syntax, primary: WidgetId, e: &EditorView) -> Vec<Decl> {
+    let rope = e.buffer.rope().clone();
+    let mut out = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut queue = std::collections::VecDeque::from([(None::<usize>, 0usize, String::new())]);
+    while let Some((parent, depth, prefix)) = queue.pop_front() {
+        if depth >= MAX_DEPTH {
+            continue;
+        }
+        for sym in syntax.symbol_children(primary, &rope, parent) {
+            if out.len() >= MAX_DECLS {
+                break;
+            }
+            let path = format!("{prefix}/{}", sym.label);
+            // Two of the same name (overloads): told apart by their order.
+            let n = seen.entry(path.clone()).or_default();
+            let key = format!("{path}#{n}");
+            *n += 1;
+            let name_char =
+                rope.byte_to_char(sym.name_start.unwrap_or(sym.start).min(rope.len_bytes()));
+            let name_at = sym.name_start.map(|_| e.buffer.utf16_position(name_char));
+            out.push(Decl {
+                head: sym.head_line,
+                name_at,
+                name_char,
+                lines: (sym.head_line, sym.end_line),
+                key,
+            });
+            queue.push_back((Some(sym.start), depth + 1, path));
+        }
+    }
+    // One row per line: the first declaration on it (a one-line `struct`
+    // with fields on the same line).
+    out.sort_by_key(|d| d.head);
+    out.dedup_by_key(|d| d.head);
+    out
+}
+
+/// A rect the host repaints at a time, to come back then (no polling).
+pub fn wake_rect() -> Rect {
+    Rect::new(0.0, 0.0, 1.0, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Who wrote most of a declaration, and how many others did; lines
+    /// changed since HEAD don't count; a tie goes to the first met.
+    #[test]
+    fn the_author_is_who_wrote_most() {
+        assert_eq!(
+            author(&[Some("Ann"), Some("Bo"), Some("Ann"), None]),
+            Some(("Ann".into(), 1))
+        );
+        assert_eq!(
+            author(&[Some("Bo"), Some("Ann")]),
+            Some(("Bo".into(), 1)),
+            "a tie: the first"
+        );
+        assert_eq!(author(&[Some("Ann")]), Some(("Ann".into(), 0)));
+        assert_eq!(author(&[None, None]), None, "all changed since HEAD");
+        assert_eq!(usages_label(0), "no usages");
+        assert_eq!(usages_label(1), "1 usage");
+        assert_eq!(usages_label(12), "12 usages");
+    }
+}

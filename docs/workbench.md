@@ -109,6 +109,17 @@ IntelliJ's rendered view of doc comments: a doc comment's Markdown shown formatt
 - **Carets** don't go into it: Up and Down go over it, Left and Right across; ⌃⌥Q on the item's line below it (or in a raw one) toggles it; a caret that ends up inside it some other way shows it as text. A click on it follows a link (web links open in the browser), nothing else.
 - **How:** a rendered doc comment is an opaque region of the row map (`oxide_text::Region`: its lines shown as its rendering's rows), so drawing, hit-testing, scrolling and the minimap follow; `oxide_ui::kit::widgets::render_rows` turns Markdown into rows (the hover popup's parser).
 
+## Hints over declarations: code vision (D-481)
+
+IntelliJ's code vision: a line over each declaration the Structure window lists, "3 usages" and "👤 Ann Lee +2". **Settings ▸ Editor ▸ Inlay Hints ▸ Show usages over declarations** and **Show authors over declarations** (`editor.code_vision.usages`, `.authors`, on).
+- **Where:** over the declaration's first line, taking in attributes, annotations or decorators that are nodes of their own before it (`Symbol::head_line`), so below its doc comment; from its indent.
+- **Rows:** a region of the row map can have rows before its line's text (`Region::above`; `Folded::hint_at` says which rows are hints, and `row(line)` is still the text's). The editor leaves them out of the text's rows, draws its `HintPart`s there (the line numbers' size, muted, the hovered one in the text's colour) and keeps where each was drawn for the mouse; Up and Down go over them (`Buffer::move_caret`); a click on a piece is the owner's (`take_hint_clicks`), and elsewhere on the row does nothing. Hints are kept by markers, so they move with edits until rebuilt. `EditorView::set_line_hints` replaces them.
+- **Usages** (`code_vision.rs`): the server's references (`Analysis::count_usages`, `includeDeclaration: false`, one per place), asked only for declarations within 40 lines of the view, four at a time, once the server is quiescent and the text has rested 700 ms after an edit (a timed redraw comes back then; no polling). A failed request is unknown, not "no usages". Counts are kept by declaration (its path of labels and its order among namesakes), so they stay shown through edits until counted again.
+- **Authors:** each declaration's lines' authors from blame through the file's hunks against `HEAD` (lines changed since don't count); whoever wrote most, "+N" for the others. Blame is asked once a session per file shown.
+- **Rows don't jump:** every declaration gets its row when declarations are read (when the text or its parse changes), empty until its pieces come.
+- **Clicks:** usages put the caret on the name and Find Usages; the author annotates the file with blame.
+- **Cost:** per frame, a key comparison per editor shown; declarations are read again on a new text version or parse (`Syntax::parses`), hints rebuilt when what they show changes.
+
 ## Soft wrap (D-217)
 
 View ▸ Soft-Wrap (IntelliJ's EditorToggleUseSoftWraps) wraps long lines at the editor's width; files matching `editor.soft_wrap_files` (`*.md; *.txt; *.rst; *.adoc` by default) open wrapped.

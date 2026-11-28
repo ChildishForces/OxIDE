@@ -387,6 +387,11 @@ pub struct Analysis {
     next_tag: u64,
     /// Their answers: (tag, locations).
     pub lookup_results: Vec<(u64, Vec<Location>)>,
+    /// Usages counted for hints over declarations (D-481): (server, id,
+    /// tag) in flight, and their answers, (tag, the count or `None` when
+    /// the server failed, so it's unknown rather than none).
+    usages_pending: Vec<(usize, RequestId, u64)>,
+    pub usage_results: Vec<(u64, Option<usize>)>,
     /// A hover request in flight: server, id, editor, version, char.
     hover_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
     /// Its answer, for the text on screen: (editor, char, Markdown, the
@@ -501,6 +506,8 @@ impl Analysis {
             lookups_pending: Vec::new(),
             next_tag: 1,
             lookup_results: Vec::new(),
+            usages_pending: Vec::new(),
+            usage_results: Vec::new(),
             actions_pending: None,
             actions_result: None,
             action_resolving: None,
@@ -1412,6 +1419,37 @@ impl Analysis {
         Some(tag)
     }
 
+    /// Count the usages of the symbol at `at` (line, UTF-16 column) in
+    /// `editor`'s document (D-481): its references, not its declaration.
+    /// Only once its server has loaded the project (before, the answer
+    /// would be short). Returns a tag; the count lands in `usage_results`.
+    pub fn count_usages(&mut self, editor: WidgetId, at: (u32, u32)) -> Option<u64> {
+        let doc = self.docs.get(&self.primary(editor))?;
+        let server = &self.servers[doc.server];
+        if !server.quiescent {
+            return None;
+        }
+        let c = server.client.as_ref()?;
+        let id = c.goto(Goto::References, &doc.uri, at);
+        let tag = self.next_tag;
+        self.next_tag += 1;
+        self.usages_pending.push((doc.server, id, tag));
+        Some(tag)
+    }
+
+    /// Whether `editor`'s server can count usages now (D-481).
+    pub fn counts_usages(&self, editor: WidgetId) -> bool {
+        self.docs.get(&self.primary(editor)).is_some_and(|d| {
+            let s = &self.servers[d.server];
+            s.quiescent && s.client.is_some()
+        })
+    }
+
+    /// How many usage counts are in flight.
+    pub fn usages_in_flight(&self) -> usize {
+        self.usages_pending.len()
+    }
+
     /// Docs for char `at` in `editor` (hover, Quick Documentation); the
     /// answer lands in `hover_result`. False if no server serves it.
     pub fn hover(&mut self, tree: &mut WidgetTree, editor: WidgetId, at: usize) -> bool {
@@ -1911,6 +1949,27 @@ impl Analysis {
             }
             LspEvent::Locations { id, locations, .. }
                 if self
+                    .usages_pending
+                    .iter()
+                    .any(|&(srv, r, _)| srv == s && r == id) =>
+            {
+                let i = self
+                    .usages_pending
+                    .iter()
+                    .position(|&(srv, r, _)| srv == s && r == id)
+                    .unwrap();
+                let (_, _, tag) = self.usages_pending.remove(i);
+                // One per place (a macro can report a place twice).
+                let mut places: Vec<_> = locations
+                    .iter()
+                    .map(|l| (l.uri.clone(), l.range.start.line, l.range.start.character))
+                    .collect();
+                places.sort();
+                places.dedup();
+                self.usage_results.push((tag, Some(places.len())));
+            }
+            LspEvent::Locations { id, locations, .. }
+                if self
                     .lookups_pending
                     .iter()
                     .any(|&(srv, r, _)| srv == s && r == id) =>
@@ -2068,6 +2127,20 @@ impl Analysis {
                     self.symbol_requests.remove(i);
                     self.symbol_results.push((s, id, symbols));
                 }
+            }
+            LspEvent::RequestFailed { id, .. }
+                if self
+                    .usages_pending
+                    .iter()
+                    .any(|&(srv, r, _)| srv == s && r == id) =>
+            {
+                let i = self
+                    .usages_pending
+                    .iter()
+                    .position(|&(srv, r, _)| srv == s && r == id)
+                    .unwrap();
+                let (_, _, tag) = self.usages_pending.remove(i);
+                self.usage_results.push((tag, None));
             }
             LspEvent::RequestFailed { id, message } => {
                 // A file rename's edits (D-248): none, then.

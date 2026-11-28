@@ -20,7 +20,7 @@ and so on, `run/testPassed`, `testFailed`, `testError`, `testIgnored`,
 `run/restartFailedTests` as `runRestartFailedTests.svg`, `general/expandAll` and
 `collapseAll` as `generalExpandAll.svg` and `generalCollapseAll.svg`, and
 `gutter/runSuccess` and `runError` as `gutterRunSuccess.svg` and
-`gutterRunError.svg` (the test runner, D-185); `inline/matchCase`, `exactWords`, `regex`, `newLine`, `searchHistory`, `preserveCase`, `inlineClose` and `browse` as `inlineMatchCase.svg`, `inlineWords.svg` and so on, and `general/filter`, `pin` and `pinSelected` as `generalFilter.svg`, `generalPin.svg` and `generalPinSelected.svg` (find and replace, D-191); `general/show` as `generalShow.svg` and `codeInsight/intentionBulb` as `intentionBulb.svg` (the Problems window's toolbar, D-445); and
+`gutterRunError.svg` (the test runner, D-185); `inline/matchCase`, `exactWords`, `regex`, `newLine`, `searchHistory`, `preserveCase`, `inlineClose` and `browse` as `inlineMatchCase.svg`, `inlineWords.svg` and so on, and `general/filter`, `pin` and `pinSelected` as `generalFilter.svg`, `generalPin.svg` and `generalPinSelected.svg` (find and replace, D-191); `general/show` as `generalShow.svg` and `codeInsight/intentionBulb` as `intentionBulb.svg` (the Problems window's toolbar, D-445); `general/user` as `generalUser.svg` (a declaration's author over it, D-481); and
 the Terminal plugin's `plugins/terminal/resources/icons/expui/toolwindow/terminal`
 as `toolWindowTerminal.svg`; the 20×20 `toolwindows/build` and `structure` as `toolWindowBuild.svg` and `toolWindowStructure.svg`, D-447, replacing OxIDE's own drawings). Licensed under the Apache License 2.0 (`LICENSE.txt`), with
 IntelliJ's `NOTICE.txt`.
