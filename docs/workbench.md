@@ -118,7 +118,7 @@ IntelliJ's code vision: a line over each declaration the Structure window lists,
 - **Usages** (`code_vision.rs`): the server's references (`Analysis::count_usages`, `includeDeclaration: false`, one per place), asked only for declarations within 40 lines of the view, four at a time, once the server is quiescent and the text has rested 700 ms after an edit (a timed redraw comes back then; no polling). A failed request is unknown, not "no usages". Counts are kept by declaration (its path of labels and its order among namesakes), so they stay shown through edits until counted again.
 - **Authors:** each declaration's lines' authors from blame through the file's hunks against `HEAD` (lines changed since don't count); whoever wrote most, "+N" for the others. Blame is asked once a session per file shown.
 - **Rows don't jump:** every declaration gets its row when declarations are read (when the text or its parse changes), empty until its pieces come.
-- **Clicks:** usages put the caret on the name and Find Usages; the author annotates the file with blame.
+- **Clicks:** usages put the caret on the name and Find Usages; the author shows blame in the editor clicked, and again hides it (D-484). Resting the mouse on a hint row asks for no docs, and ⌘ there makes no link (it isn't the line under it).
 - **Cost:** per frame, a key comparison per editor shown; declarations are read again on a new text version or parse (`Syntax::parses`), hints rebuilt when what they show changes.
 
 ## Soft wrap (D-217)

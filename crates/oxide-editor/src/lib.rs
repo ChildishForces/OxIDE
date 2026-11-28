@@ -243,8 +243,6 @@ const GUTTER_FADE: f32 = theme::motion::GUTTER.as_secs_f32();
 const DOT_FADE: f32 = theme::motion::GUTTER_DOT.as_secs_f32();
 /// How long the blame column takes to open or close (D-475).
 const BLAME_SLIDE: f32 = theme::motion::BLAME.as_secs_f32();
-/// The part of its opening over which its labels fade in (the end).
-const BLAME_TEXT_FROM: f32 = 0.45;
 
 /// At most this many sticky headers (RustRover's default).
 const MAX_STICKY: usize = 5;
@@ -2434,11 +2432,16 @@ impl EditorView {
         }
     }
 
-    /// How opaque the blame labels are: fading in over the end of the
-    /// column's opening (out over the start of its closing).
+    /// How opaque the blame labels are: as far as the column is open,
+    /// on the same curve, so they fade with the slide (D-484).
     fn annotation_alpha(&self) -> f32 {
-        let t = ((self.annotation_t - BLAME_TEXT_FROM) / (1.0 - BLAME_TEXT_FROM)).clamp(0.0, 1.0);
-        theme::motion::EASE_FADE.at(t)
+        theme::motion::EASE_RESPOND.at(self.annotation_t)
+    }
+
+    /// Where the blame labels start (window px): carried by the column's
+    /// edge as it slides, so they come in from the left with it (D-484).
+    fn annotation_text_x(&self) -> f32 {
+        self.bounds.x + 8.0 + (self.annotation_w - self.annotation_full)
     }
 
     /// A character's width in the line numbers' size: as shaped once
@@ -4740,7 +4743,7 @@ impl Widget for EditorView {
             }
             // Its blame annotation (D-156), first in the gutter.
             // In the line numbers' size, in the text's colour (D-475),
-            // fading in as the column opens.
+            // sliding in with the column and fading as it does (D-484).
             let alpha = self.annotation_alpha();
             if alpha > 0.0
                 && let Some(Some(label)) = self.annotations.as_ref().and_then(|a| a.get(line))
@@ -4756,7 +4759,8 @@ impl Widget for EditorView {
                     self.line_h,
                 ));
                 let ay = ((y + (self.line_h - a.height / s) / 2.0) * s).round() / s;
-                cx.text.paint_line(cx.scene, &a, (bounds.x + 8.0, ay));
+                cx.text
+                    .paint_line(cx.scene, &a, (self.annotation_text_x(), ay));
                 cx.scene.pop_clip();
             }
             // A breakpoint, in place of its number, right-aligned to where
@@ -5736,10 +5740,13 @@ impl Widget for EditorView {
                         cx.set_needs_display_in(self.minimap_rect());
                     }
                 }
-                // Hover docs: a new word starts the rest timer.
-                let word = (pos.0 >= self.text_x() && contains(&self.text_rect(), *pos))
-                    .then(|| self.hit(pos.0, pos.1, cx.scale()))
-                    .and_then(|at| self.word_at(at));
+                // Hover docs: a new word starts the rest timer. Not on a
+                // hint row (D-484): it isn't the line under it.
+                let word = (pos.0 >= self.text_x()
+                    && contains(&self.text_rect(), *pos)
+                    && !self.on_hint_row(*pos))
+                .then(|| self.hit(pos.0, pos.1, cx.scale()))
+                .and_then(|at| self.word_at(at));
                 if word.as_ref() != self.hover_word.as_ref().map(|(w, _)| w) {
                     let now = Instant::now();
                     self.hover_asked = None;
@@ -5752,7 +5759,7 @@ impl Widget for EditorView {
                 }
                 // ⌘ over a word: a candidate; it's underlined once it
                 // resolves (not words in comments, strings, prose).
-                self.link_candidate = if cx.modifiers().super_key() {
+                self.link_candidate = if cx.modifiers().super_key() && !self.on_hint_row(*pos) {
                     self.link_at(*pos, cx.scale())
                 } else {
                     None
@@ -6538,6 +6545,12 @@ mod tests {
         tree.mouse_up(on, winit::event::MouseButton::Left);
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
         assert_eq!(e.take_hint_clicks(), [(2, 1)], "the author's piece");
+        // Resting on the hint row asks for no docs: it isn't the line
+        // under it (D-484).
+        let rest = (x + 0.5 * e.char_w, row_y + e.line_h / 2.0);
+        tree.mouse_moved(rest);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.hovered_word(), None);
         assert_eq!(e.buffer.caret(), caret, "no caret moved");
         // Down from line 1 goes over the hint row to line 2.
         let at = e.buffer.rope().line_to_char(1);
@@ -6699,9 +6712,10 @@ mod tests {
         assert!(e.dot_fades.is_empty(), "forgotten once gone");
     }
 
-    /// Blame's column (D-475): it slides open, its labels fading in over
-    /// the end, and closes the same way back, the labels kept until it
-    /// has. Its labels are the line numbers' size, in the text's colour.
+    /// Blame's column (D-475): it slides open, its labels riding in with
+    /// its edge and fading as it goes (D-484), and closes the same way
+    /// back, the labels kept until it has. Its labels are the line
+    /// numbers' size, in the text's colour.
     #[test]
     fn the_blame_column_slides_open_and_closed() {
         let (mut tree, id) = in_tree("a\nb\nc\n");
@@ -6738,7 +6752,15 @@ mod tests {
         tree.update(BLAME_SLIDE * 0.3);
         let (w, _, alpha, _) = state(&mut tree);
         assert!(w > 0.0 && w < full, "sliding: {w}");
-        assert_eq!(alpha, 0.0, "the text waits for the end");
+        // The text fades with the slide, on its curve, and rides in with
+        // the column's edge (D-484).
+        assert!(
+            (alpha - w / full).abs() < 0.02,
+            "in concert: {alpha} vs {}",
+            w / full
+        );
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.annotation_text_x(), e.bounds.x + 8.0 - (full - w));
         while tree.update(1.0 / 120.0) {}
         let (w, _, alpha, _) = state(&mut tree);
         assert_eq!((w, alpha), (full, 1.0));

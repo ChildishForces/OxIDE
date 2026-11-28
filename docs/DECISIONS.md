@@ -6666,6 +6666,17 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Checks:** fmt, all tests. Clippy has no new warnings (the two D-482 named remain).
 - **Revisit:** when tree-sitter-rust reads this syntax itself, go back to the crate. The changes are worth offering upstream, as a PR from Chris's account if he wants.
 
+### D-484 · Blame's labels slide in with its column; the author toggles blame (user)
+
+- **What (Chris):** "When git blame is open, pressing the person's name again should close it. Also the fade in of the text should happen in concert with the slide, not before/after. And it should be part of the slide."
+- **The labels:** fade on the column's own curve (`EASE_RESPOND` of its progress, D-475's fade over the last 55% gone) and are drawn from the column's moving edge (`annotation_text_x`: 8 px in, less what's still to open), so they come in from the left with it and go back out the same way.
+- **The author's hint (D-481):** toggles blame in the editor clicked (`toggle_annotate_of`, whichever group it's in; it had only opened it, and in the main group's active file).
+- **Found on the way:** resting the mouse on a hint row asked for the docs of the line under it (a `Debug` popup over the derive in the snapshot): a hint row isn't text, so it no longer starts hover docs or a ⌘-link.
+- **Verified:**
+  - **Tests:** the blame test: 30% open, the labels' opacity matches the column's openness, and they start at the moving edge. The hints test: resting on a hint row over text asks for no docs; it failed with the check turned off.
+  - **Snapshots:** the author clicked once (blame open, the hint moved right with the text), then again where it moved to (closed).
+  - **Checks:** fmt, clippy, all tests, `kit-spike` and `ui-spike --verify-partial` (0 differing pixels).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
