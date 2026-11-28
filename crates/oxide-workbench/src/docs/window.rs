@@ -107,12 +107,12 @@ struct Open {
     /// The page's outline at the right (D-470): its column (shown when
     /// the page has two sections or more and there's room), its list,
     /// each item and its section's anchor, the one being read, and the
-    /// scroll offset and page that was worked out for.
+    /// scroll offset, page and page height that was worked out for.
     outline: WidgetId,
     outline_list: WidgetId,
     outline_items: Vec<(WidgetId, String)>,
     outline_active: Option<usize>,
-    outline_at: Option<(f32, WidgetId)>,
+    outline_at: Option<(f32, WidgetId, f32)>,
     stage: WidgetId,
 }
 
@@ -293,9 +293,22 @@ impl DocsWindow {
         let searched = q != o.query;
         o.query = q;
         // The outline: shown with room, its section being read marked.
-        follow_outline(tree, o);
+        // Shown or hidden just now, the page is laid out again narrower or
+        // wider and its headings move: a section to scroll to waits for
+        // that layout.
+        let relaid = follow_outline(tree, o);
+        if relaid && o.anchor.is_some() {
+            main.invalidate_at(Rect::new(0.0, 0.0, 1.0, 1.0), Instant::now() + ANCHOR_WAIT);
+        }
+        let Some(tree) = main.window_tree(win) else {
+            return perform;
+        };
+        let Some(o) = &mut self.open else {
+            return perform;
+        };
         // A section to scroll to, once the page is laid out.
-        if let Some((anchor, tries)) = o.anchor.take()
+        if !relaid
+            && let Some((anchor, tries)) = o.anchor.take()
             && let Some(body) = o.body
         {
             let top = tree
@@ -309,6 +322,10 @@ impl DocsWindow {
                     }
                     let f = tree.frame(o.scroll);
                     tree.invalidate(f);
+                    // The outline marks the section scrolled to now, not
+                    // on whatever next brings a frame.
+                    o.outline_at = None;
+                    follow_outline(tree, o);
                 }
                 None if tries > 0 => {
                     o.anchor = Some((anchor, tries - 1));
@@ -846,10 +863,11 @@ fn fill_outline(tree: &mut WidgetTree, o: &mut Open, sections: &[(String, u8, St
 /// its item for the section being read marked (the last whose heading is
 /// above the top of the view, give or take; the last of all once the page
 /// is scrolled to its end). Worked out only when the page scrolled or
-/// changed.
-fn follow_outline(tree: &mut WidgetTree, o: &mut Open) {
+/// changed. Whether it was shown or hidden just now (the page will be laid
+/// out again at another width).
+fn follow_outline(tree: &mut WidgetTree, o: &mut Open) -> bool {
     if o.outline_items.len() < 2 {
-        return;
+        return false;
     }
     let room = tree.frame(o.stage).w - OUTLINE >= OUTLINE_ROOM;
     if tree.is_hidden(o.outline) == room {
@@ -858,25 +876,29 @@ fn follow_outline(tree: &mut WidgetTree, o: &mut Open) {
         let f = tree.frame(o.stage);
         tree.invalidate(f);
         o.outline_at = None;
+        return true;
     }
     let Some(body) = o.body else {
-        return;
+        return false;
     };
     if !room {
-        return;
+        return false;
     }
     let Some((offset, at_end)) = tree
         .get_mut_quiet::<ScrollView>(o.scroll)
         .map(|s| (s.offset().1, s.is_at_end()))
     else {
-        return;
+        return false;
     };
-    if o.outline_at == Some((offset, body)) {
-        return;
+    // Keyed by the page's height too: a page laid out again (its width
+    // settled) moves its headings without scrolling.
+    let key = (offset, body, tree.frame(body).h);
+    if o.outline_at == Some(key) {
+        return false;
     }
     let base = tree.frame(body).y - tree.frame(o.content).y;
     let Some(doc) = tree.get_mut_quiet::<DocPopup>(body) else {
-        return;
+        return false;
     };
     let tops: Vec<Option<f32>> = o
         .outline_items
@@ -885,9 +907,9 @@ fn follow_outline(tree: &mut WidgetTree, o: &mut Open) {
         .collect();
     // Not laid out yet: try again next time.
     if tops.iter().all(Option::is_none) {
-        return;
+        return false;
     }
-    o.outline_at = Some((offset, body));
+    o.outline_at = Some(key);
     let reading = if at_end && offset > 0.0 {
         tops.iter().rposition(Option::is_some)
     } else {
@@ -896,7 +918,7 @@ fn follow_outline(tree: &mut WidgetTree, o: &mut Open) {
     }
     .unwrap_or(0);
     if o.outline_active == Some(reading) {
-        return;
+        return false;
     }
     for (n, (id, _)) in o.outline_items.iter().enumerate() {
         let on = n == reading;
@@ -912,6 +934,7 @@ fn follow_outline(tree: &mut WidgetTree, o: &mut Open) {
     o.outline_active = Some(reading);
     let id = o.outline_items[reading].0;
     tree.reveal(id);
+    false
 }
 
 fn set_link_enabled(tree: &mut WidgetTree, id: WidgetId, on: bool) {

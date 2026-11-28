@@ -927,21 +927,69 @@ fn lay_out_table_holding(
     scale: f32,
     look: TableLook,
 ) -> (TableLaid, Option<f32>) {
-    let (cols, rows, laid) = lay_out_table(text, cells, aligns, head, width, scale, look);
+    let (cols, rows, laid, natural) = lay_out_table(text, cells, aligns, head, width, scale, look);
     let total: f32 = cols.last().map_or(0.0, |c| c.0 + c.1);
-    // Its columns at their natural widths (the ceiled sum fits, so the
-    // unceiled one did): any width at least that lays it out the same.
-    // Shrunk columns hold only at this width (`None`).
-    let holds = (total <= width).then_some(total);
+    // Its columns at their natural widths: any width at least that lays
+    // it out the same. Squeezed columns fill this width only (`None`):
+    // taken for wider ones, a table laid out while measured at a popup's
+    // width stayed that narrow (D-473).
+    let holds = natural.then_some(total);
     ((Rc::new(cols), Rc::new(rows), Rc::new(laid)), holds)
+}
+
+/// Column widths that fill `width` (D-473): each column its goal up to
+/// one cap, the same for all, and at least its min. Columns that want
+/// less than the cap keep all they want; only the longest are held to it
+/// and wrap. Whole px; what rounding leaves over goes a px each to the
+/// held columns, so the table is exactly `width` wide (unless the mins
+/// alone are wider, when it's theirs).
+fn fill_columns(mins: &[f32], goals: &[f32], width: f32) -> Vec<f32> {
+    let at = |cap: f32| -> Vec<f32> {
+        mins.iter()
+            .zip(goals)
+            .map(|(m, g)| g.min(cap).max(*m).floor())
+            .collect()
+    };
+    let room = width.floor();
+    let (mut lo, mut hi) = (0.0f32, goals.iter().copied().fold(0.0, f32::max));
+    for _ in 0..40 {
+        let mid = (lo + hi) / 2.0;
+        if at(mid).iter().sum::<f32>() <= room {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let mut widths = at(lo);
+    let mut left = room - widths.iter().sum::<f32>();
+    // The held columns, widest goal first, take a px each.
+    let mut held: Vec<usize> = (0..widths.len())
+        .filter(|&i| goals[i] > widths[i])
+        .collect();
+    held.sort_by(|&a, &b| goals[b].total_cmp(&goals[a]));
+    while left >= 1.0 && !held.is_empty() {
+        for &i in &held {
+            if left < 1.0 {
+                break;
+            }
+            if widths[i] < goals[i] {
+                widths[i] += 1.0;
+                left -= 1.0;
+            }
+        }
+        held.retain(|&i| widths[i] < goals[i]);
+    }
+    widths
 }
 
 /// A table laid out in `width` (D-269): columns as wide as their widest
 /// cell if they all fit, else each as wide as its longest word if that
 /// fits (D-472), else at least `CELL_MIN` (words breaking), and the rest
-/// of the room shared out by how much more each wants, its cells wrapping. Returns
-/// the columns' (left, width), the rows' tops (and the bottom), and each
-/// cell's text where it goes (aligned as its column says).
+/// of the room filled up to one cap (`fill_columns`, D-473): the longest
+/// columns wrap, the short ones keep their width. Returns
+/// the columns' (left, width), the rows' tops (and the bottom), each
+/// cell's text where it goes (aligned as its column says), and whether
+/// the columns are at their natural widths.
 #[allow(clippy::type_complexity)]
 fn lay_out_table(
     text: &mut oxide_render::TextSystem,
@@ -951,7 +999,7 @@ fn lay_out_table(
     width: f32,
     scale: f32,
     look: TableLook,
-) -> (Vec<(f32, f32)>, Vec<f32>, Vec<(f32, f32, ShapedLine)>) {
+) -> (Vec<(f32, f32)>, Vec<f32>, Vec<(f32, f32, ShapedLine)>, bool) {
     let _ = head;
     let pad = look.pad;
     let ncols = cells.iter().map(Vec::len).max().unwrap_or(0);
@@ -971,14 +1019,14 @@ fn lay_out_table(
     }
     // Whole px each, and they must still fit once rounded up.
     let total: f32 = natural.iter().map(|w| w.ceil()).sum();
-    let widths: Vec<f32> = if total <= width || ncols == 0 {
+    let fits = total <= width || ncols == 0;
+    let widths: Vec<f32> = if fits {
         natural.iter().map(|w| w.ceil()).collect()
     } else {
         // Every column as wide as its longest word if they all fit that
-        // way (no word broken), the rest shared by how much more each
-        // wants. Else words break where they must: each column at least
-        // `CELL_MIN` (or its longest word if less), the rest shared by
-        // how far each is from its longest word, so few words break.
+        // way (no word broken), the rest filled up to a cap. Else words
+        // break where they must: each column at least `CELL_MIN` (or its
+        // longest word if less), filled towards its longest word.
         let whole = words.iter().sum::<f32>() <= width;
         let mins: Vec<f32> = if whole {
             words.clone()
@@ -992,20 +1040,7 @@ fn lay_out_table(
             .zip(&mins)
             .map(|(g, m)| g.ceil().max(*m))
             .collect();
-        let spare = (width - mins.iter().sum::<f32>()).max(0.0);
-        let wants: f32 = goals.iter().zip(&mins).map(|(n, m)| n - m).sum();
-        goals
-            .iter()
-            .zip(&mins)
-            .map(|(n, m)| {
-                (m + if wants > 0.0 {
-                    spare * (n - m) / wants
-                } else {
-                    0.0
-                })
-                .floor()
-            })
-            .collect()
+        fill_columns(&mins, &goals, width)
     };
     let mut cols = Vec::with_capacity(ncols);
     let mut x = 0.0;
@@ -1038,7 +1073,7 @@ fn lay_out_table(
         y += h + 2.0 * pad.1;
         tops.push(y);
     }
-    (cols, tops, laid)
+    (cols, tops, laid, fits)
 }
 
 pub struct DocPopup {
@@ -1229,6 +1264,12 @@ impl DocPopup {
     /// (D-431). Anchors are the heading's words in lower case joined by
     /// `-` ([`anchor`]).
     pub fn heading_top(&self, anchor: &str) -> Option<f32> {
+        // Only once laid out at the width it's drawn at: laid out while
+        // measured at another width, its headings aren't where they'll be
+        // (a `#section` link scrolled short of its heading, D-473).
+        if self.bounds.w <= 0.0 || self.max_w < self.bounds.w - 1.0 || self.max_w > self.bounds.w {
+            return None;
+        }
         let mut seen = std::collections::HashSet::new();
         self.laid.iter().find_map(|l| match l {
             Laid::Text { y, block, .. } if seen.insert(*block) => match self.blocks.get(*block) {
@@ -2883,6 +2924,43 @@ mod tests {
         assert_eq!(w - dw, 3.0 * 2.0 * 4.0);
         assert_eq!(h - dh, 3.0 * 2.0 * 3.0);
         assert!(DocPopup::embedded("", None).dense().table_look().radius < TABLE.radius);
+    }
+
+    /// Squeezed, the long column wraps and the short ones keep their
+    /// width (D-473): the .NET page's table, at the widths a page has.
+    /// The table fills the room exactly.
+    #[test]
+    fn a_squeezed_table_wraps_its_long_column() {
+        let md = "| Row | What it shows |\n|---|---|\n| A project | Its name, with what it is (`program`, `library` or `tests`) and its framework (`net11.0`, or several, such as `net8.0;net10.0`) on the right |\n| Packages | The project's NuGet packages, with a count |\n| A package | Its name and version. A version set centrally (`Directory.Packages.props`) or with `VersionOverride` is shown too |";
+        let mut text = oxide_render::TextSystem::new();
+        // (Under about 310 px, `Directory.Packages.props` alone takes the
+        // second column's least width, and words stay whole first.)
+        for w in [340.0, 420.0, 560.0, 700.0, 780.0] {
+            let mut p = DocPopup::embedded(md, None);
+            p.max_w = w;
+            p.lay_out(&mut text, 2.0);
+            let Some(Laid::Table { cols, cells, .. }) = p.laid.first() else {
+                panic!("a table");
+            };
+            let first: Vec<_> = cells.iter().filter(|(x, ..)| *x < cols[1].0).collect();
+            for (_, _, l) in &first {
+                assert_eq!(l.row_count(), 1, "at {w}: {cols:?}");
+            }
+            let tw = cols.last().map_or(0.0, |c| c.0 + c.1);
+            assert_eq!(tw, w, "at {w}: fills the room");
+        }
+        // One laid out narrow first (a popup's width, while measured),
+        // then wide: it fills the wide room, not the narrow one's.
+        let mut p = DocPopup::embedded(md, None);
+        for w in [560.0, 700.0] {
+            p.max_w = w;
+            p.laid.clear();
+            p.lay_out(&mut text, 2.0);
+        }
+        let Some(Laid::Table { cols, .. }) = p.laid.first() else {
+            panic!("a table");
+        };
+        assert_eq!(cols.last().map_or(0.0, |c| c.0 + c.1), 700.0);
     }
 
     /// Words stay whole where they can (D-472): squeezed, a column keeps

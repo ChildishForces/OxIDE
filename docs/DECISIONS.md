@@ -6389,6 +6389,35 @@ The last of ADR 0019's milestones.
 - a server that crashes writes no exit time, so its next start skips the reconcile;
 - large projects: the reconcile walks the project on disk at start; not measured beyond the sample.
 
+### D-473 · Squeezed tables fill their room, wrapping the long column; `#section` jumps land after the outline settles (user)
+
+- **What (Chris):** in "The .NET tool window" section, the table broke "A project" and "A package" onto two lines. "I think the table should be allowed to take up the full width of the container if necessary, but line breaking should be preferred for the obviously longer column."
+
+**Column widths: water-filling (`fill_columns`)**
+- **Before:** room past each column's minimum was shared in proportion to how much more each wanted. "A project" wanted a few px more than its longest word and got a sliver of that, so it wrapped, while the description took nearly all the room.
+- **Now:** one cap is found (a binary search) such that every column gets what it wants up to the cap, but never less than its minimum, and the widths add up to the room. A column wanting less than the cap keeps all it wants; only the longest are held to it and wrap. What whole-px rounding leaves over goes a px each to the held columns, widest first, so a squeezed table is exactly as wide as its room. A table that fits at its natural width is unchanged; it doesn't stretch.
+- D-472's order still holds: words whole first. Under about 310 px, the .NET table's description needs its whole width for `Directory.Packages.props`, and "A project" wraps then.
+
+**A table stuck at a popup's width**
+- **The cause:** a laid-out table was kept for any width at least as wide as itself, which is right only when its columns are at their natural widths. While measuring, the Documentation page's body is laid out once at a popup's 560 px. Once squeezed tables filled their room exactly, that layout counted as "holding" and was reused at the real width (the table 560 px wide in a 653 px column).
+- **The fix:** `lay_out_table` says whether its columns are at their natural widths, and only then is the layout kept.
+
+**Jumps to a section, and the outline (D-470)**
+- **Seen in the snapshot:** the page opened on `#the-net-tool-window` scrolled about 34 px short of the heading, and the outline marked the section before it.
+- **The cause:** a fresh window hasn't been laid out when the page is shown, so the outline starts hidden (no room measured) and the page is 780 px wide. The jump used that layout's headings. Then the outline appeared, the page narrowed, and its text reflowed.
+- **The fixes:**
+  - `poll` holds a pending jump while the outline has just been shown or hidden (`follow_outline` says so) and tries again next frame.
+  - The marker is keyed by the page's height too, so a reflow works it out again. It's also worked out again right after a jump, rather than whenever something next brings a frame.
+  - `DocPopup::heading_top` answers only once laid out at the width it's drawn at.
+
+**Verified**
+- **Tests:**
+  - The .NET table at 340 to 780 px: the first column's cells are one line each, and the table is exactly the room's width.
+  - Laid out at 560 px, then 700: 700 px wide (560 before the fix).
+  - The outline test: opening a fresh window on the Git page's third section marks that section. With the hold turned off it marked the one before it.
+- **Snapshot:** the Documentation window opened on the .NET section (the start page changed for the shot, then reverted). The heading is at the top and marked in the outline, the table is the column's full width, and "A project" and "A package" are on one line.
+- **Checks:** fmt, clippy, all tests, the docs tests under `OXIDE_VERIFY_LAYOUT=panic`, `kit-spike --verify-partial` (0 differing pixels).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

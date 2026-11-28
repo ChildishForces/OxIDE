@@ -14546,6 +14546,24 @@ mod tests {
         let (_, items) = wb.docs_window.outline(&mut tree);
         let marked: Vec<_> = items.iter().filter(|i| i.2).map(|i| i.0.as_str()).collect();
         assert_eq!(marked, [items[2].0.as_str()]);
+        // Opened on a section before the window was ever laid out (the
+        // outline shown only then, the page narrowing): it lands on the
+        // section and marks it (D-473).
+        let target = wb.docs_window.outline(&mut tree).1[2].0.clone();
+        wb.docs_window
+            .tree(&mut tree)
+            .unwrap()
+            .perform_action(&Action::new("editor.closeTab"));
+        wb.docs_window.poll(&mut tree);
+        wb.show_docs(&mut tree, Some(&format!("git#{target}")));
+        wb.docs_window.poll(&mut tree);
+        for _ in 0..3 {
+            frame(&mut tree, &mut wb, 1240.0);
+        }
+        let (shown, items) = wb.docs_window.outline(&mut tree);
+        assert!(shown);
+        let marked: Vec<_> = items.iter().filter(|i| i.2).map(|i| i.0.as_str()).collect();
+        assert_eq!(marked, [target.as_str()]);
         // Narrow: no room beside the page, so no outline.
         frame(&mut tree, &mut wb, 800.0);
         assert!(!wb.docs_window.outline(&mut tree).0);
