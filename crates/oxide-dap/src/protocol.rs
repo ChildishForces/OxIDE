@@ -19,6 +19,8 @@ pub fn initialize(adapter_id: &str) -> Value {
         "supportsVariableType": true,
         "supportsVariablePaging": false,
         "supportsRunInTerminalRequest": false,
+        // A session per process the adapter debugs (js-debug, D-526).
+        "supportsStartDebuggingRequest": true,
         "locale": "en",
     })
 }

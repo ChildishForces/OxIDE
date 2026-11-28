@@ -536,6 +536,10 @@ pub struct Session {
     host: Option<std::sync::Arc<std::sync::Mutex<std::process::Child>>>,
     adapter: AdapterSpec,
     client: Option<DapClient>,
+    /// Sessions the current one was started from (DAP's `startDebugging`,
+    /// D-526: js-debug's for the program, the current one being a process
+    /// it debugs): kept open, for further processes and the end.
+    parents: Vec<DapClient>,
     pending: HashMap<u64, Pending>,
     launch_args: Option<Value>,
     /// The adapter answered `launch` (or `attach`).
@@ -625,6 +629,7 @@ impl Session {
             host: None,
             adapter,
             client: None,
+            parents: Vec::new(),
             pending: HashMap::new(),
             launch_args: None,
             launched: false,
@@ -704,6 +709,46 @@ impl Session {
             .skip(self.watch_count)
             .filter(|r| r.depth == 0 && !(r.var.value.is_empty() && r.var.ty.is_none()))
             .map(|r| &r.var)
+    }
+
+    /// Follow a process the adapter debugs in a session of its own (DAP's
+    /// `startDebugging`, D-526): connected to where the adapter listens,
+    /// initialized and launched (or attached) with the configuration it
+    /// gave; the current session kept as a parent. The window shows the
+    /// newest.
+    fn follow(&mut self, addr: &str, args: &Value, waker: &Waker) -> Result<(), String> {
+        let w = waker.clone();
+        let child = DapClient::connect(addr, move || w.wake())
+            .map_err(|e| format!("Can't reach the debugger at {addr}: {e}"))?;
+        if let Some(old) = self.client.replace(child) {
+            self.parents.push(old);
+        }
+        self.pending.clear();
+        let mut config = args["configuration"].clone();
+        if let Some(o) = config.as_object_mut() {
+            o.insert(
+                "request".into(),
+                args.get("request")
+                    .cloned()
+                    .unwrap_or_else(|| "launch".into()),
+            );
+        }
+        self.launch_args = Some(config);
+        self.launched = false;
+        self.thread = None;
+        self.threads.clear();
+        self.frames.clear();
+        self.changed = true;
+        let id = self.adapter.adapter_id;
+        self.send("initialize", protocol::initialize(id), Pending::Initialize);
+        Ok(())
+    }
+
+    /// End the sessions the current one came from.
+    fn end_parents(&mut self) {
+        for mut p in self.parents.drain(..) {
+            p.request("disconnect", json!({ "terminateDebuggee": true }));
+        }
     }
 
     fn send(&mut self, command: &str, args: Value, what: Pending) {
@@ -1760,6 +1805,7 @@ impl Debug {
             s.phase = Phase::Ended;
             s.say("Stopped");
             s.client = None;
+            s.end_parents();
             s.build = None;
             s.end_host();
         }
@@ -2531,16 +2577,34 @@ impl Debug {
                         s.phase = Phase::Ended;
                         s.send("disconnect", json!({}), Pending::Other);
                         s.client = None;
+                        s.end_parents();
                         s.resumed();
                         out.push(Effect::Resumed);
                         out.push(Effect::Ended);
                     }
                     _ => {}
                 },
-                DapEvent::Request { seq, command, .. } => {
-                    // Nothing asked for is supported (e.g. runInTerminal).
+                DapEvent::Request {
+                    seq,
+                    command,
+                    arguments,
+                } => {
+                    // A process to debug in a session of its own (D-526);
+                    // nothing else asked for is supported (runInTerminal).
+                    let addr = s
+                        .client
+                        .as_ref()
+                        .and_then(|c| c.address())
+                        .map(str::to_string);
+                    let ok = command == "startDebugging" && addr.is_some() && waker.is_some();
                     if let Some(c) = &mut s.client {
-                        c.respond(seq, &command, false, Value::Null);
+                        c.respond(seq, &command, ok, json!({}));
+                    }
+                    if ok
+                        && let (Some(addr), Some(w)) = (addr, waker)
+                        && let Err(e) = s.follow(&addr, &arguments, w)
+                    {
+                        s.say(&e);
                     }
                 }
                 DapEvent::Closed => {
@@ -2552,6 +2616,53 @@ impl Debug {
                         out.push(Effect::Ended);
                     }
                 }
+            }
+        }
+        // The sessions the current one came from (D-526): more processes
+        // to follow, their output, and the end of the whole.
+        let from_parents: Vec<(usize, DapEvent)> = s
+            .parents
+            .iter()
+            .enumerate()
+            .flat_map(|(i, p)| p.poll().into_iter().map(move |e| (i, e)))
+            .collect();
+        for (i, ev) in from_parents {
+            match ev {
+                DapEvent::Request {
+                    seq,
+                    command,
+                    arguments,
+                } => {
+                    let addr = s.parents[i].address().map(str::to_string);
+                    let ok = command == "startDebugging" && addr.is_some() && waker.is_some();
+                    s.parents[i].respond(seq, &command, ok, json!({}));
+                    if ok
+                        && let (Some(addr), Some(w)) = (addr, waker)
+                        && let Err(e) = s.follow(&addr, &arguments, w)
+                    {
+                        s.say(&e);
+                    }
+                }
+                DapEvent::Event { event, body } if event == "output" => {
+                    let (category, text) = protocol::output(&body);
+                    if category != "telemetry" {
+                        s.console.push_str(&text);
+                        s.changed = true;
+                    }
+                }
+                // The first session's end is the program's.
+                DapEvent::Event { event, .. } if event == "terminated" && i == 0 => {
+                    if s.phase != Phase::Ended {
+                        s.phase = Phase::Ended;
+                        s.client = None;
+                        s.end_parents();
+                        s.resumed();
+                        out.push(Effect::Resumed);
+                        out.push(Effect::Ended);
+                    }
+                    break;
+                }
+                _ => {}
             }
         }
         for (id, v) in verified {

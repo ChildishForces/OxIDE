@@ -277,6 +277,29 @@ impl Language for TypeScript {
                 run::script_type(None),
                 run::file_type(None),
             ],
+            // js-debug (D-526), downloaded once (D-525): its server on Node,
+            // reached over TCP; each plan names it.
+            debug_adapters: vec![oxide_workbench::language::DebugAdapter {
+                language: "typescript",
+                extensions: all.clone(),
+                adapter_id: "pwa-node",
+                command: |_| "node".into(),
+                args: Vec::new(),
+                transport: oxide_workbench::language::DebugTransport::Listens,
+                exception_filters: vec![
+                    oxide_workbench::language::ExceptionFilter {
+                        id: "uncaught",
+                        label: "JavaScript: uncaught exceptions",
+                        default: false,
+                    },
+                    oxide_workbench::language::ExceptionFilter {
+                        id: "all",
+                        label: "JavaScript: caught exceptions",
+                        default: false,
+                    },
+                ],
+                launch: |_| serde_json::json!({}),
+            }],
             comments: vec![CommentContribution {
                 extensions: all,
                 line: Some("//"),

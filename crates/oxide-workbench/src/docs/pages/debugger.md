@@ -49,7 +49,7 @@ Changes apply as you make them. **Done** closes the popup; **More** opens View B
 
 ### Exception breakpoints
 
-A language's debugger may offer to stop wherever an exception is thrown, such as uncaught exceptions only, or caught ones too. They're listed in View Breakpoints after the line breakpoints, each with a checkbox. They're off until you turn them on, are remembered with the project, and apply at once to a session that's running. When one stops the program, the exception is shown first in the Variables tree.
+A language's debugger may offer to stop wherever an exception is thrown, such as uncaught exceptions only, or caught ones too. They're listed in View Breakpoints after the line breakpoints, each with a checkbox. Each starts as its debugger suggests (most off; Python's uncaught exceptions on), is remembered with the project, and apply at once to a session that's running. When one stops the program, the exception is shown first in the Variables tree.
 
 ## The Debug tool window
 

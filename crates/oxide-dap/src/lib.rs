@@ -50,6 +50,9 @@ pub struct DapClient {
     out: Sender<Value>,
     events: Receiver<DapEvent>,
     seq: u64,
+    /// Where it listens, for an adapter reached over TCP: another session
+    /// connects there (DAP's `startDebugging`, D-526).
+    address: Option<String>,
 }
 
 /// Where `name` is: as given if it's a path; else, on macOS, Xcode's
@@ -170,7 +173,14 @@ impl DapClient {
         };
         let stream = std::net::TcpStream::connect(&addr)?;
         let reader = stream.try_clone()?;
-        Self::over(Some(child), Box::new(stream), Box::new(reader), wake)
+        let mut c = Self::over(Some(child), Box::new(stream), Box::new(reader), wake)?;
+        c.address = Some(addr);
+        Ok(c)
+    }
+
+    /// Where it listens, if it's reached over TCP.
+    pub fn address(&self) -> Option<&str> {
+        self.address.as_deref()
     }
 
     /// An adapter that's already running and listens at `addr`
@@ -183,6 +193,7 @@ impl DapClient {
         let keep = stream.try_clone()?;
         let mut c = Self::over(None, Box::new(stream), Box::new(reader), wake)?;
         c.conn = Some(keep);
+        c.address = Some(addr.to_string());
         Ok(c)
     }
 
@@ -260,6 +271,7 @@ impl DapClient {
             out,
             events,
             seq: 0,
+            address: None,
         })
     }
 

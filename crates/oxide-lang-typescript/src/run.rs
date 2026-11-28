@@ -29,7 +29,7 @@
 use std::path::{Path, PathBuf};
 
 use oxide_workbench::language::RunnableKind;
-use oxide_workbench::profile::RunConfig;
+use oxide_workbench::profile::{DebugPlan, RunConfig};
 use oxide_workbench::run_configs::{
     CWD, ConfigField, ConfigType, FieldKind, Values, folder, split_args,
 };
@@ -243,7 +243,10 @@ pub fn file_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 env: Vec::new(),
             })
         }),
-        debug: None,
+        // js-debug (D-526): what it runs, debugged.
+        debug: Some(Box::new(|root, v| {
+            debug_plan((file_type(None).command)(root, v)?)
+        })),
         runnables: None,
         upgrade: None,
         detect: None,
@@ -329,7 +332,10 @@ pub fn script_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 env: Vec::new(),
             })
         }),
-        debug: None,
+        // js-debug (D-526): what it runs, debugged.
+        debug: Some(Box::new(|root, v| {
+            debug_plan((script_type(None).command)(root, v)?)
+        })),
         runnables: None,
         upgrade: None,
         detect: Some(detect_scripts),
@@ -693,7 +699,10 @@ pub fn tests_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 env: vec![("FORCE_COLOR".into(), "0".into())],
             })
         }),
-        debug: None,
+        // js-debug (D-526): what it runs, debugged.
+        debug: Some(Box::new(|root, v| {
+            debug_plan((tests_type(None).command)(root, v)?)
+        })),
         runnables: Some((
             "typescript",
             Box::new(|file, r| {
@@ -761,6 +770,82 @@ pub fn tests_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         }),
         destination: None,
     }
+}
+
+// ── Debugging (D-526) ──────────────────────────────────────────────────
+
+/// js-debug (Microsoft's JavaScript debugger, MIT; what VS Code runs), its
+/// standalone DAP server, downloaded once (D-525).
+pub fn js_debug_download() -> oxide_workbench::language::ServerDownload {
+    oxide_workbench::language::ServerDownload {
+        what: "js-debug 1.140.1",
+        folder: "js-debug-1.140.1",
+        files: vec![oxide_workbench::language::DownloadFile {
+            os: "any",
+            arch: "any",
+            url: "https://github.com/microsoft/vscode-js-debug/releases/download/v1.140.1/js-debug-dap-v1.140.1.tar.gz",
+            checksum: "c72fab31bcbfdce6ad1f42adfd28eff8d4681dd3b03b5e2e6f9e72e6f9927faf",
+            bytes: 1_249_566,
+        }],
+        prune: Vec::new(),
+    }
+}
+
+/// Debugging a command: js-debug's server on Node, launching the same
+/// command (`runtimeExecutable`, `runtimeArgs`) in the same folder and
+/// environment. Its bootloader (in `NODE_OPTIONS`) attaches to every Node
+/// process the command starts, a package manager's script or a test
+/// runner's workers included, each a session of its own (DAP's
+/// `startDebugging`). Node only: js-debug doesn't debug Bun or Deno.
+fn debug_plan(c: RunConfig) -> Result<DebugPlan, String> {
+    let engine = Path::new(&c.program)
+        .file_name()
+        .map_or(String::new(), |n| n.to_string_lossy().into_owned());
+    if engine.starts_with("bun") || engine.starts_with("deno") {
+        return Err("Debugging runs on Node: js-debug doesn't debug Bun or Deno".into());
+    }
+    let d = js_debug_download();
+    let server = d
+        .dir()
+        .ok_or("There's no data folder to keep js-debug in")?
+        .join("src/dapDebugServer.js");
+    let env: serde_json::Map<String, serde_json::Value> = c
+        .env
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone().into()))
+        .collect();
+    let launch = serde_json::json!({
+        "type": "pwa-node",
+        "request": "launch",
+        "name": engine,
+        "runtimeExecutable": c.program,
+        "runtimeArgs": c.args,
+        "cwd": c.cwd,
+        "env": env,
+        "console": "internalConsole",
+        "outputCapture": "std",
+        "autoAttachChildProcesses": true,
+        "sourceMaps": true,
+        "skipFiles": ["<node_internals>/**"],
+    });
+    Ok(DebugPlan {
+        name: String::new(),
+        language: "typescript",
+        build: None,
+        waits: None,
+        hosted_by: None,
+        reload: None,
+        adapter: Some((
+            program("node", &c.cwd),
+            vec![
+                server.to_string_lossy().into_owned(),
+                "0".into(),
+                "127.0.0.1".into(),
+            ],
+        )),
+        download: Some(d),
+        launch: Box::new(move |_| Ok(launch)),
+    })
 }
 
 // ── Reading test output ────────────────────────────────────────────────
@@ -1035,6 +1120,42 @@ mod tests {
 
     /// OxIDE's reporters' lines (Jest's, Vitest's, node:test's, as they
     /// print them), other output left alone.
+    /// js-debug's launch (D-526): the command as it runs, on its server
+    /// from the download; Bun and Deno refused.
+    #[test]
+    fn debugging_launches_the_command_under_js_debug() {
+        let c = RunConfig {
+            name: String::new(),
+            program: "/p/node_modules/.bin/vitest".into(),
+            args: vec!["run".into(), "src/a.test.ts".into()],
+            cwd: PathBuf::from("/p"),
+            env: vec![("FORCE_COLOR".into(), "0".into())],
+        };
+        let plan = debug_plan(c).unwrap();
+        assert_eq!(plan.language, "typescript");
+        assert_eq!(plan.download.as_ref().unwrap().folder, "js-debug-1.140.1");
+        let (_, args) = plan.adapter.clone().unwrap();
+        assert!(args[0].ends_with("src/dapDebugServer.js"));
+        assert_eq!(args[1..], ["0", "127.0.0.1"]);
+        let l = (plan.launch)("").unwrap();
+        assert_eq!(l["type"], "pwa-node");
+        assert_eq!(l["runtimeExecutable"], "/p/node_modules/.bin/vitest");
+        assert_eq!(
+            l["runtimeArgs"],
+            serde_json::json!(["run", "src/a.test.ts"])
+        );
+        assert_eq!(l["env"]["FORCE_COLOR"], "0");
+        assert_eq!(l["autoAttachChildProcesses"], true);
+        let bun = RunConfig {
+            name: String::new(),
+            program: "bun".into(),
+            args: vec!["test".into()],
+            cwd: PathBuf::from("/p"),
+            env: Vec::new(),
+        };
+        assert!(debug_plan(bun).is_err());
+    }
+
     #[test]
     fn reporter_lines_are_events() {
         let out = r#"

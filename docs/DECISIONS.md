@@ -7588,6 +7588,34 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - **The session:** stopped at the breakpoint in `main` with `x = 41`, frames `main:3` and `<module>:7`.
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-526 · Debugging JavaScript and TypeScript with js-debug; child debug sessions
+
+- **The adapter:** js-debug (Microsoft, MIT; what VS Code runs), its standalone DAP server (`node src/dapDebugServer.js 0 127.0.0.1`, which prints where it listens), downloaded as D-525 allows. It's 1.140.1's `js-debug-dap` tarball from GitHub releases, 1.2 MB, SHA-256 checked.
+- **Plans** (`oxide-lang-typescript/src/run.rs`): all three types debug the command they run (JavaScript File, Package Script, JavaScript Tests). The command becomes a `pwa-node` launch:
+  - `runtimeExecutable` and `runtimeArgs`, the folder and the environment;
+  - `console: internalConsole`, `outputCapture: std`;
+  - source maps on, Node's internals skipped.
+- **Why the command as it is:** js-debug's bootloader (`NODE_OPTIONS`) attaches to every Node process the command starts, so `npm run`, Jest's and Vitest's workers and `node --test` need nothing special.
+- **Not on Bun or Deno:** refused, since js-debug doesn't support them.
+- **Exception breakpoints:** uncaught and caught, both off at first.
+- **Platform: `startDebugging`** (DAP's request for a child session). js-debug debugs each process in a session of its own, so this was the missing piece.
+  - **The client:** it now offers `supportsStartDebuggingRequest`, and `DapClient` keeps the address of a TCP adapter.
+  - **On the request:** the session answers it and connects again to the same address. It initializes and launches (or attaches) the child with the configuration given (`__pendingTargetId`), through the same path as the first launch: breakpoints, exception breakpoints, `configurationDone`. The window follows the newest child.
+  - **The session before:** kept in `Session::parents`, polled for further children, its output, and its end. The first session's `terminated` ends the whole; Stop and a child's end disconnect them all.
+- **Docs:** the JavaScript and TypeScript page's Debugging section (was "can't be debugged yet").
+- **Not done:**
+  - Bun and Deno.
+  - Attaching to a running Node (`--inspect`).
+  - Browsers (js-debug's Chrome target).
+  - Showing several processes at once: the window shows the newest, and a breakpoint hit in an older process isn't shown.
+- **Verified:**
+  - **Tests:** a test runner's command as js-debug's launch (executable, arguments, environment, children followed), its server from the download; Bun refused.
+  - **Live** (a `/tmp` project, Node 24, with a `/tmp` state folder):
+    - **Download:** js-debug was downloaded, checked and unpacked.
+    - **JavaScript:** Debug Context on a `node:test` test stopped at its breakpoint in the child session ("math.test.js [75702]") with `a = 40`.
+    - **TypeScript:** in a TypeScript test it stopped in `twice:6` with `n = 21` and `doubled = 42`, inline and in Variables, the return value shown.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

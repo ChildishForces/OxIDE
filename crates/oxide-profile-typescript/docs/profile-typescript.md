@@ -237,7 +237,13 @@ Deno's own `Deno.test` calls don't get a ▶, though a JavaScript Tests configur
 
 ## Debugging JavaScript and TypeScript
 
-The JavaScript and TypeScript run configurations can run but not debug: OxIDE doesn't yet support Node's, Bun's or Deno's debuggers. See [Debugger](doc:debugger) for the languages that can be debugged.
+Every JavaScript and TypeScript run configuration on Node can be debugged: a file, a package script, or tests (Jest, Vitest or `node:test`). Press {{action:debug.debugContext}} with the caret on a ▶'s line, or choose Debug for a configuration. The debugger stops at breakpoints in JavaScript and TypeScript files (Node runs TypeScript by stripping its types, so lines match), steps, and shows the call stack and variables, with values inline in the editor. View Breakpoints offers stopping on uncaught and on caught exceptions.
+
+OxIDE debugs with js-debug, Microsoft's JavaScript debugger (the one VS Code uses). The first time you debug, OxIDE asks to download it (about 1 MB) from GitHub, checks it, and keeps it in its own folder. It runs on Node.
+
+js-debug follows every Node process the configuration starts: the script a package manager runs, or a test runner's workers. The Debug window shows the newest one.
+
+Bun and Deno can't be debugged yet: js-debug doesn't support them. See [Debugger](doc:debugger) for the other languages.
 
 ## New JavaScript and TypeScript projects
 
@@ -252,7 +258,7 @@ The package name comes from the folder's name. The templates only write files: n
 
 ## Not supported yet
 
-- Debugging (see above).
+- Debugging on Bun or Deno (see above).
 - Code coverage and watch mode for tests.
 - Yarn Plug'n'Play projects.
 - A tool window for `package.json` scripts: use the detected Package Script configurations instead.
