@@ -6418,6 +6418,27 @@ The last of ADR 0019's milestones.
 - **Snapshot:** the Documentation window opened on the .NET section (the start page changed for the shot, then reverted). The heading is at the top and marked in the outline, the table is the column's full width, and "A project" and "A package" are on one line.
 - **Checks:** fmt, clippy, all tests, the docs tests under `OXIDE_VERIFY_LAYOUT=panic`, `kit-spike --verify-partial` (0 differing pixels).
 
+### D-474 · A chat's tab shows when it needs you; Agent Sessions shows each session's state (user)
+
+- **What (Chris):** "a 'needs' input state to chat tabs in tab lists, so we can show that we need interaction. Also let's please show the state of a chat in the Agent Sessions tree."
+- **The state (`agents::ChatState`):**
+  - **Needs input:** a question (D-322) or a plan to review (D-323) waits, or the log holds a permission request or question unanswered during a turn. One left from a replayed session doesn't count. Waiting for you wins over working, since the agent's turn is still under way while it asks. The log is scanned only when its version moves on (`Chat::unanswered`).
+  - **Starting:** `session/new` or `session/load` under way.
+  - **Working:** a turn under way.
+  - **Idle:** otherwise.
+- **Tabs (platform):** `TabItem::needs_input`: a still 8 px dot in a new colour, `theme::ATTENTION` (`ui.attention`: `#e8913a` dark, `#d9731c` light, an orange near the warning's), in the spinner's room and instead of it. Nothing redraws on a timer for it, as idle must stay near 0% CPU. Its accessible label adds "(needs input)". The editor area carries it as `EditorDoc::needs_input`, from `Agents::tab_states` (now with a third value).
+- **Agent Sessions:** an open session's row has its state beside its time: "Starting" and "Working" muted, "Needs input" in `ATTENTION`. Closed and idle sessions show nothing there. A new `TreeView::set_node_detail_colors` colours single cells over their column's. The tree is rebuilt only when a state changes (`Agents::shown_states`).
+- **Kitchen sink:** the Tabs page's states include a tab needing input (README.md), with the code for it, and a do.
+- **Asked, not decided:** the colour (orange, near the warning's) and the dot (still, where the spinner goes) are my choices; easy to change.
+- **Verified:**
+  - **Tests:**
+    - A tab needing input while also working: the spinner's room, one dot in the attention colour inside it, and no timer.
+    - End to end with a stand-in agent asking a question: the tab's state is (not working, needs input), the session's is Needs input, and once answered and the turn done, both are idle.
+  - **Snapshots:**
+    - The kitchen sink's tabs, with the dot on README.md.
+    - The app with a stand-in agent: a session working shows "Working" in Agent Sessions and a spinner on its tab. A session asking "Which layout?" shows "Needs input" in orange and an orange dot on its tab.
+  - **Checks:** fmt, clippy, all tests, `kit-spike` and `ui-spike --verify-partial` (0 differing pixels).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

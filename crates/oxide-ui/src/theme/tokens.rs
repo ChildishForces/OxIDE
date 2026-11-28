@@ -143,6 +143,9 @@ tokens! {
     ERROR_TEXT = "ui.error_text";
     SUCCESS = "ui.success";
     WARNING = "ui.warning";
+    /// Something waits for you (D-474): a chat's tab's dot and its state
+    /// in a list while its agent needs an answer.
+    ATTENTION = "ui.attention";
     /// Orange and blue status marks (intentions, keymap conflicts).
     NOTICE = "ui.notice";
     INFO = "ui.info";

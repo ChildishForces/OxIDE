@@ -64,6 +64,8 @@ const ANIM_FRAME: std::time::Duration = crate::theme::motion::FRAME;
 /// The spinner: dots, and how long each step shows.
 /// The spinner's redraws while it shows: 60 a second, only its rect.
 const SPIN_FRAME: std::time::Duration = crate::theme::motion::FRAME_60;
+/// A tab waiting for you: its dot's size (D-474).
+const NEEDS_DOT: f32 = 8.0;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TabItem {
@@ -73,6 +75,9 @@ pub struct TabItem {
     pub icon: Option<oxide_render::Icon>,
     /// Something is running for it: a spinner before the close button.
     pub working: bool,
+    /// It waits for you (an agent's question, D-474): a dot in the
+    /// attention colour where the spinner goes, instead of it.
+    pub needs_input: bool,
     /// The title's colour, if not the default (a file's VCS status).
     pub color: Option<crate::theme::Paint>,
     /// Shown when the mouse rests on it (a file's full path, D-230).
@@ -744,6 +749,7 @@ impl TabBar {
         let width_changes = self.tabs.get(i).is_none_or(|t| {
             t.title != item.title
                 || t.working != item.working
+                || t.needs_input != item.needs_input
                 || t.icon.is_some() != item.icon.is_some()
         });
         if let Some(t) = self.tabs.get_mut(i) {
@@ -935,7 +941,11 @@ impl TabBar {
                 }
             };
             let icon = if tab.icon.is_some() { ICON + GAP } else { 0.0 };
-            let spinner = if tab.working { SPINNER + 4.0 } else { 0.0 };
+            let spinner = if tab.working || tab.needs_input {
+                SPINNER + 4.0
+            } else {
+                0.0
+            };
             // The close button's room, beyond the pad a tab without one
             // ends with (shown as much as `reveal` says, D-437).
             let room = if self.on_close.is_some() && !tab.fixed {
@@ -1156,7 +1166,14 @@ impl Widget for TabBar {
                     alpha,
                 );
             }
-            if self.tabs[i].working {
+            if self.tabs[i].needs_input {
+                // Still: nothing to redraw until it's answered.
+                let sr = self.spinner_rect(i);
+                let d = NEEDS_DOT;
+                let dot = Rect::new(sr.x + (sr.w - d) / 2.0, sr.y + (sr.h - d) / 2.0, d, d);
+                cx.scene
+                    .quad(Quad::fill(dot, theme::ATTENTION.get()).rounded(d / 2.0));
+            } else if self.tabs[i].working {
                 let sr = self.spinner_rect(i);
                 draw_spinner(cx, sr, self.epoch);
             }
@@ -1402,7 +1419,11 @@ impl Widget for TabBar {
         cx.node.set_role(accesskit::Role::TabList);
         for (i, tab) in self.tabs.iter().enumerate() {
             let mut n = accesskit::Node::new(accesskit::Role::Tab);
-            n.set_label(tab.title.as_str());
+            if tab.needs_input {
+                n.set_label(format!("{} (needs input)", tab.title));
+            } else {
+                n.set_label(tab.title.as_str());
+            }
             if self.selected == Some(i) {
                 n.set_selected(true);
             }
@@ -1865,6 +1886,40 @@ mod tests {
         let sel = b.tab_rect(0);
         assert_eq!(b.set_focused(true), vec![sel]);
         assert!(b.set_focused(true).is_empty());
+    }
+
+    /// A tab that waits for you (D-474): the spinner's room, a still dot
+    /// in the attention colour there instead of the spinner (nothing
+    /// redrawn on a timer), even while it's also working.
+    #[test]
+    fn a_tab_needing_input_shows_a_still_dot() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (mut tree, id, mut text) = bar(log);
+        let before = tree.get_mut_quiet::<TabBar>(id).unwrap().tab_rect(1).w;
+        let item = TabItem {
+            title: "lib.rs".into(),
+            working: true,
+            needs_input: true,
+            ..Default::default()
+        };
+        tree.get_mut::<TabBar>(id).unwrap().set_tab(1, item);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+        assert_eq!(b.tab_rect(1).w, before + SPINNER + 4.0);
+        let s = b.spinner_rect(1);
+        let attention = theme::ATTENTION.get();
+        let dots: Vec<_> = scene
+            .quads()
+            .filter(|q| q.background == attention)
+            .collect();
+        assert_eq!(dots.len(), 1, "one dot");
+        let d = dots[0].bounds;
+        assert!(
+            d.x >= s.x && d.x + d.w <= s.x + s.w,
+            "where the spinner goes"
+        );
+        assert_eq!(tree.next_timer(), None, "nothing on a timer");
     }
 
     /// A bar that stays grey (the Terminal's, D-451) ignores the focus.

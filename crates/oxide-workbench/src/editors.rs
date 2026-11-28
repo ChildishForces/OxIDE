@@ -29,6 +29,9 @@ pub struct Document {
     pub icon: Option<oxide_render::Icon>,
     /// Something runs for it: a spinner on its tab (an agent working).
     pub working: bool,
+    /// It waits for you: a dot on its tab instead (an agent's question,
+    /// D-474).
+    pub needs_input: bool,
 }
 
 /// How a previewed file's tab shows it (D-316), as IntelliJ's.
@@ -599,6 +602,7 @@ impl EditorArea {
             preview,
             icon: None,
             working: false,
+            needs_input: false,
         });
         let i = self.docs.len() - 1;
         self.refresh_tabs(tree);
@@ -619,6 +623,7 @@ impl EditorArea {
             preview: None,
             icon: None,
             working: false,
+            needs_input: false,
         });
         let i = self.docs.len() - 1;
         self.refresh_tabs(tree);
@@ -922,6 +927,7 @@ impl EditorArea {
                     modified,
                     icon: Some(icon),
                     working: d.working,
+                    needs_input: d.needs_input,
                     color: self.colors.borrow().get(&d.path).copied(),
                     tooltip: Some(shown_path(&d.path)),
                     fixed: false,

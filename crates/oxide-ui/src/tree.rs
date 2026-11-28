@@ -583,6 +583,8 @@ pub struct TreeView {
     /// The detail columns' colours (muted where not given; D-264).
     detail_colors: Vec<Option<crate::theme::Paint>>,
     detail_widths: Vec<f32>,
+    /// Single cells' colours over their columns' (D-474).
+    node_detail_colors: Vec<Option<Vec<Option<crate::theme::Paint>>>>,
     /// Checkable (D-436): a box before each row's icon, and the nodes
     /// checked.
     checks: Option<std::collections::HashSet<u32>>,
@@ -713,6 +715,7 @@ impl TreeView {
             node_details: Vec::new(),
             detail_colors: Vec::new(),
             detail_widths: Vec::new(),
+            node_detail_colors: Vec::new(),
             checks: None,
         };
         view.root_path = shown_path(&view.tree.root);
@@ -1092,6 +1095,16 @@ impl TreeView {
     /// lines in green and removed in red (D-264).
     pub fn set_detail_colors(&mut self, colors: Vec<Option<crate::theme::Paint>>) {
         self.detail_colors = colors;
+    }
+
+    /// Colours for single cells, by node then column (`None`: the
+    /// column's): a session's state in a list, coloured when it needs you
+    /// (D-474).
+    pub fn set_node_detail_colors(
+        &mut self,
+        colors: Vec<Option<Vec<Option<crate::theme::Paint>>>>,
+    ) {
+        self.node_detail_colors = colors;
     }
 
     /// The rows' detail columns, by node.
@@ -2104,11 +2117,12 @@ impl Widget for TreeView {
                 let mut col_x = dl;
                 for (k, text) in cols.iter().enumerate() {
                     let w = self.detail_widths.get(k).copied().unwrap_or(0.0);
-                    let color = self
-                        .detail_colors
-                        .get(k)
-                        .copied()
-                        .flatten()
+                    let own = self
+                        .node_detail_colors
+                        .get(id as usize)
+                        .and_then(|c| c.as_ref()?.get(k).copied().flatten());
+                    let color = own
+                        .or_else(|| self.detail_colors.get(k).copied().flatten())
                         .map_or(theme::TEXT_MUTED.get(), |p| p.get());
                     // Right-aligned: the rest, then its lead 2 px before
                     // it (D-437).

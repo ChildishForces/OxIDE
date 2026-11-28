@@ -34,6 +34,8 @@ A new session opens as a chat tab in the editor area. The tab is titled after th
 
 The window lists the project's sessions, newest first, each with its agent's icon and how long ago it was used (such as "2m" or "4w"). Double-click a session to open it again: its conversation is loaded back from the agent, with a placeholder showing while it loads. Right-click a session for **Rename…** and **Delete…** (deleting asks first).
 
+An open session also shows what it's doing: **Starting** while the agent starts or loads it, **Working** while the agent works, and **Needs input**, in orange, while it waits for you to answer a question, review a plan or allow something. Its tab says the same: a spinner while the agent works, and an orange dot in its place while it needs you.
+
 Sessions are remembered for the project in OxIDE's own state, never in the project folder.
 
 ## Chatting with an agent

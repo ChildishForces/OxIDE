@@ -6925,14 +6925,16 @@ impl Workbench {
         for effect in self.agents.poll(tree, wake) {
             self.agent_effect(tree, effect);
         }
-        // Chats' tabs spin while their agent works.
+        // Chats' tabs spin while their agent works, and show a dot while
+        // it waits for you (D-474).
         let mut changed = false;
-        for (container, working) in self.agents.tab_states() {
+        for (container, working, needs_input) in self.agents.tab_states() {
             for g in std::iter::once(&mut self.editors).chain(self.other_groups.iter_mut()) {
                 if let Some(d) = g.docs.iter_mut().find(|d| d.editor == container)
-                    && d.working != working
+                    && (d.working, d.needs_input) != (working, needs_input)
                 {
                     d.working = working;
+                    d.needs_input = needs_input;
                     changed = true;
                 }
             }

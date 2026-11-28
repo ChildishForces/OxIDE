@@ -361,9 +361,9 @@ pub fn stories() -> Vec<Story> {
             group: "Navigation",
             name: "Tabs",
             icon: icons::tool_window_project,
-            lead: "Tab bars: open documents in the editor, views in a tool window. Icons, modified and working marks, close buttons; drag to reorder.",
+            lead: "Tab bars: open documents in the editor, views in a tool window. Icons, modified and working marks, a dot when one waits for you, close buttons; drag to reorder.",
             api: "kit::widgets::TabBar",
-            refs: &["D-358", "D-369"],
+            refs: &["D-358", "D-369", "D-474"],
             knobs: &[
                 Knob::Choice("Size", &["Editor", "Tool window"], 0),
                 Knob::Choice("Tabs", &["3", "6"], 1),
@@ -375,6 +375,7 @@ pub fn stories() -> Vec<Story> {
             gallery: Some(tabs),
             dos: &[
                 "Show a modified mark on unsaved documents and a working one while something runs in them.",
+                "Show the needs-input dot only while something waits for an answer from the user.",
                 "Let tabs be reordered and closed with the middle button.",
             ],
             donts: &[
@@ -1451,7 +1452,10 @@ fn tab_items(count: usize, states: bool) -> Vec<TabItem> {
             working: states,
             ..tab("config.yaml")
         },
-        tab("README.md"),
+        TabItem {
+            needs_input: states,
+            ..tab("README.md")
+        },
         TabItem {
             color: states.then(|| theme::ERROR_TEXT.into()),
             ..tab("broken.json")
@@ -1517,7 +1521,7 @@ fn code_tabs(k: &Knobs) -> String {
     }
     s += "\n    .on_select(|cx, i| { /* show tab i */ })\n    .on_close(|cx, i| { /* close it */ })\n    .on_reorder(|cx, from, to| { /* move it */ });\nbar.set_tabs(\n    vec![\n        TabItem { title: \"package.json\".into(), ..Default::default() },";
     if k.on("States") {
-        s += "\n        TabItem { title: \"settings.toml\".into(), modified: true, ..Default::default() },\n        TabItem { title: \"config.yaml\".into(), working: true, ..Default::default() },";
+        s += "\n        TabItem { title: \"settings.toml\".into(), modified: true, ..Default::default() },\n        TabItem { title: \"config.yaml\".into(), working: true, ..Default::default() },\n        // Waits for you (D-474): a still dot where the spinner goes.\n        TabItem { title: \"README.md\".into(), needs_input: true, ..Default::default() },";
     }
     s + "\n    ],\n    Some(0),\n);"
 }

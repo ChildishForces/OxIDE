@@ -676,6 +676,61 @@ enum ChatClick {
     Accept,
 }
 
+impl Chat {
+    /// What it's doing (D-474). Waiting for you wins over working: the
+    /// agent's turn is still under way while it asks.
+    fn state(&mut self) -> ChatState {
+        if self.unanswered.0 != self.log.version {
+            let waiting = self.log.entries.iter().rev().any(|e| {
+                matches!(
+                    e,
+                    Entry::Permission { answered: None, .. }
+                        | Entry::Question { answered: None, .. }
+                )
+            });
+            self.unanswered = (self.log.version, waiting);
+        }
+        // A request in the log counts only during a turn: one left from a
+        // replayed session waits for nothing.
+        let asks = !self.asks.is_empty()
+            || !self.plans.is_empty()
+            || (self.unanswered.1 && self.turn.is_some());
+        if asks {
+            ChatState::NeedsInput
+        } else if self.opening.is_some() {
+            ChatState::Starting
+        } else if self.turn.is_some() {
+            ChatState::Working
+        } else {
+            ChatState::Idle
+        }
+    }
+}
+
+/// What a chat is doing (D-474): shown on its tab (a spinner, or a dot
+/// when it waits for you) and beside its session in Agent Sessions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatState {
+    Idle,
+    /// The agent starting the session, or loading it.
+    Starting,
+    Working,
+    /// A question, a plan to review or a permission waits for you.
+    NeedsInput,
+}
+
+impl ChatState {
+    /// As Agent Sessions shows it ("" when idle).
+    fn label(self) -> &'static str {
+        match self {
+            ChatState::Idle => "",
+            ChatState::Starting => "Starting",
+            ChatState::Working => "Working",
+            ChatState::NeedsInput => "Needs input",
+        }
+    }
+}
+
 /// An open session.
 struct Chat {
     record: Record,
@@ -769,6 +824,9 @@ struct Chat {
     /// and its questions; the first shown as a card in the slot above the
     /// composer.
     asks: Vec<(Value, Vec<question::Question>)>,
+    /// Whether the log holds a request still unanswered, and the log's
+    /// version that was found at (scanned again only when it moves on).
+    unanswered: (u64, bool),
     card: Option<question::QuestionCard>,
     /// Plans waiting for review (D-323), oldest first, shown in the same
     /// slot once no question is.
@@ -875,6 +933,8 @@ pub struct Agents {
     panel_clicks: Rc<RefCell<Vec<PanelClick>>>,
     /// The panel shows what's current.
     panel_dirty: bool,
+    /// Each open chat's session and state, as Agent Sessions shows them.
+    shown_states: Vec<(String, ChatState)>,
     /// Which agents are on (Settings ▸ Tools ▸ AI Agents, D-261).
     enabled: Vec<bool>,
     /// Agents are asked to put decisions to you as questions (D-322).
@@ -954,6 +1014,7 @@ impl Agents {
             records,
             store,
             panel_dirty: true,
+            shown_states: Vec::new(),
             ask_questions: true,
             ..Default::default()
         }
@@ -1107,11 +1168,18 @@ impl Agents {
         self.branch = branch;
     }
 
-    /// Each chat's tab and whether its agent is working (its spinner).
-    pub fn tab_states(&self) -> Vec<(WidgetId, bool)> {
-        self.chats
-            .iter()
-            .map(|c| (c.container, c.turn.is_some() || c.opening.is_some()))
+    /// Each chat's tab, whether its agent is working (its spinner), and
+    /// whether it waits for you (a dot instead, D-474).
+    pub fn tab_states(&mut self) -> Vec<(WidgetId, bool, bool)> {
+        (0..self.chats.len())
+            .map(|i| {
+                let state = self.chats[i].state();
+                (
+                    self.chats[i].container,
+                    matches!(state, ChatState::Starting | ChatState::Working),
+                    state == ChatState::NeedsInput,
+                )
+            })
             .collect()
     }
 
@@ -1573,6 +1641,7 @@ impl Agents {
             log_area: w.log_area,
             skeleton: w.skeleton,
             asks: Vec::new(),
+            unanswered: (u64::MAX, false),
             card: None,
             plans: Vec::new(),
             plan_card: None,
@@ -1790,6 +1859,14 @@ impl Agents {
                     title,
                 });
             }
+        }
+        // Agent Sessions shows each open session's state (D-474).
+        let states: Vec<(String, ChatState)> = (0..self.chats.len())
+            .map(|i| (self.chats[i].record.id.clone(), self.chats[i].state()))
+            .collect();
+        if states != self.shown_states {
+            self.shown_states = states;
+            self.panel_dirty = true;
         }
         self.sync_panel(tree);
         out
@@ -3912,6 +3989,7 @@ impl Agents {
             unloaded: false,
         }];
         let mut details = vec![None];
+        let mut colors = vec![None];
         let mut icons = vec![None];
         for r in &records {
             nodes.push(Node {
@@ -3923,7 +4001,18 @@ impl Agents {
                 kind: None,
                 unloaded: false,
             });
-            details.push(Some(vec![ago(r.updated)]));
+            // Its state while it's open (D-474): the attention colour
+            // when it waits for you.
+            let state = self
+                .shown_states
+                .iter()
+                .find(|(id, _)| !id.is_empty() && *id == r.id)
+                .map_or(ChatState::Idle, |(_, s)| *s);
+            details.push(Some(vec![state.label().to_string(), ago(r.updated)]));
+            colors.push(
+                (state == ChatState::NeedsInput)
+                    .then(|| vec![Some(oxide_ui::theme::ATTENTION.into()), None]),
+            );
             icons.push(
                 self.agents
                     .iter()
@@ -3939,6 +4028,7 @@ impl Agents {
             v.set_root_detail("Opened as project".into());
             v.set_node_icons(icons);
             v.set_node_details(details);
+            v.set_node_detail_colors(colors);
             v.expand_all();
         }
         tree.set_needs_layout();
@@ -5735,6 +5825,14 @@ done"#,
         assert!(
             matches!(c.log.entries.last(), Some(Entry::Question { answered: None, title, .. }) if title == "Which layout?")
         );
+        // Waiting for an answer (D-474): its tab shows a dot, not the
+        // spinner, and Agent Sessions says so.
+        let container = agents.chats[0].container;
+        assert_eq!(agents.tab_states(), [(container, false, true)]);
+        assert_eq!(agents.chats[0].state(), ChatState::NeedsInput);
+        agents.poll(&mut tree, Some(wake.clone()));
+        assert_eq!(agents.shown_states[0].1, ChatState::NeedsInput);
+        let c = &agents.chats[0];
         let body = c.card.as_ref().unwrap().body();
         assert_eq!(tree.focused(), Some(body), "the keys on the card");
         // Enter picks the highlighted option (List); again, submits.
@@ -5763,6 +5861,10 @@ done"#,
         );
         // Next time: Escape skips (the agent goes on without an answer).
         until(&mut agents, &mut tree, &|a| a.chats[0].turn.is_none());
+        // Answered and done: idle, no dot, nothing beside it.
+        assert_eq!(agents.tab_states(), [(container, false, false)]);
+        agents.poll(&mut tree, Some(wake.clone()));
+        assert_eq!(agents.shown_states[0].1, ChatState::Idle);
         ask(&mut agents, &mut tree);
         tree.perform_action(&oxide_ui::kit::actions::CANCEL);
         until(&mut agents, &mut tree, &|_| {
