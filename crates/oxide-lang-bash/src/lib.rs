@@ -93,6 +93,7 @@ impl Language for Bash {
                 semantic_capture: standard_semantic_capture,
                 consent: None,
                 companion: None,
+                settings_for: None,
             }],
             // By name, and scripts without an extension by their `#!`.
             file_types: vec![

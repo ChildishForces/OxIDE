@@ -112,6 +112,7 @@ impl Language for Rust {
                 semantic_capture,
                 consent: None,
                 companion: None,
+                settings_for: None,
             }],
             runnables: vec![RunnablesContribution {
                 language: "rust",

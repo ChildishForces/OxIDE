@@ -856,6 +856,10 @@ pub struct LanguageServer {
     /// files (D-519): a linter's (Ruff beside a type checker), or an older
     /// version's for what the newer lacks. `None`: the main server.
     pub companion: Option<Companion>,
+    /// Settings for a server rooted at a folder, merged over `settings`
+    /// (D-523: the project's Python interpreter, for pyright to find its
+    /// packages). `None` from it: `settings` alone.
+    pub settings_for: Option<fn(&Path) -> Option<serde_json::Value>>,
 }
 
 /// What a companion server ([`LanguageServer::companion`]) is asked for.
@@ -993,6 +997,16 @@ pub fn init_options_at(
         })),
         Some(Err(why)) => Err(why),
     }
+}
+
+/// A server's settings for a root: its own, with `settings_for`'s over
+/// them (D-523).
+pub fn settings_at(s: &LanguageServer, root: &Path) -> serde_json::Value {
+    let mut settings = s.settings.clone();
+    if let Some(more) = s.settings_for.and_then(|f| f(root)) {
+        merge(&mut settings, &more);
+    }
+    settings
 }
 
 pub fn server_command(s: &LanguageServer, root: &Path) -> oxide_lsp::ServerCommand {
@@ -1284,6 +1298,7 @@ mod tests {
             semantic_capture: standard_semantic_capture,
             consent: None,
             companion: None,
+            settings_for: None,
         }];
         tune_servers(
             &mut s,

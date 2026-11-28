@@ -111,6 +111,7 @@ impl Language for Shaders {
                     semantic_capture: standard_semantic_capture,
                     consent: None,
                     companion: None,
+                    settings_for: None,
                 },
                 LanguageServer {
                     language_id: "glsl",
@@ -138,6 +139,7 @@ impl Language for Shaders {
                     semantic_capture: standard_semantic_capture,
                     consent: None,
                     companion: None,
+                    settings_for: None,
                 },
             ],
             comments: vec![CommentContribution {

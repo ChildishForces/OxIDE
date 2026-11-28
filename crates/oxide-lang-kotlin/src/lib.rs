@@ -110,6 +110,7 @@ impl Language for Kotlin {
                 semantic_capture: standard_semantic_capture,
                 consent: None,
                 companion: None,
+                settings_for: None,
             }],
             // Run by Java's build tools' types (`jvm`).
             runnables: vec![RunnablesContribution {

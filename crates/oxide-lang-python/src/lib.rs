@@ -98,6 +98,8 @@ impl Language for Python {
                     semantic_capture: standard_semantic_capture,
                     consent: None,
                     companion: None,
+                    // The project's interpreter, so pyright finds its packages (D-523).
+                    settings_for: Some(pyright_settings),
                 },
                 LanguageServer {
                     // Ruff beside pyright (D-519): lint problems with their
@@ -128,6 +130,7 @@ impl Language for Python {
                     semantic_capture: standard_semantic_capture,
                     consent: None,
                     companion: Some(Companion { diagnostics: true }),
+                    settings_for: None,
                 },
             ],
             comments: vec![CommentContribution {
@@ -421,6 +424,15 @@ const SURROUND: &[oxide_workbench::language::SurroundTemplate] = {
         },
     ]
 };
+
+/// pyright's settings for a project: its virtual environment's
+/// interpreter (D-523), as VS Code tells it the selected one. Without it,
+/// pyright uses the first `python` on PATH and can't find the packages the
+/// project installed.
+fn pyright_settings(root: &std::path::Path) -> Option<serde_json::Value> {
+    let python = run::venv_python(root)?;
+    Some(serde_json::json!({ "python": { "pythonPath": python.to_string_lossy() } }))
+}
 
 /// `command` from the project's virtual environment (`.venv`, `venv` or
 /// `env`, at the root or a folder above it); `None`: looked for as usual.
@@ -814,5 +826,35 @@ mod intention_tests {
         assert!(servers[0].companion.is_none());
         assert_eq!(servers[1].command, "ruff");
         assert!(servers[1].companion.is_some_and(|c| c.diagnostics));
+    }
+
+    /// pyright is told the project's interpreter (D-523), merged over the
+    /// language's settings; nothing without a virtual environment.
+    #[test]
+    fn pyright_gets_the_projects_interpreter() {
+        let dir = std::env::temp_dir().join("oxide-python-pyright");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let servers =
+            &<super::Python as oxide_workbench::language::Language>::contributions(&super::Python)
+                .language_servers;
+        let at = |d: &std::path::Path| oxide_workbench::language::settings_at(&servers[0], d);
+        assert!(at(&dir)["python"].get("pythonPath").is_none());
+        let bin = dir
+            .join(".venv")
+            .join(if cfg!(windows) { "Scripts" } else { "bin" });
+        std::fs::create_dir_all(&bin).unwrap();
+        let py = bin.join(if cfg!(windows) {
+            "python.exe"
+        } else {
+            "python"
+        });
+        std::fs::write(&py, "").unwrap();
+        let s = at(&dir);
+        assert_eq!(s["python"]["pythonPath"], py.to_string_lossy().as_ref());
+        assert_eq!(
+            s["python"]["analysis"]["diagnosticMode"], "openFilesOnly",
+            "the language's own kept"
+        );
     }
 }

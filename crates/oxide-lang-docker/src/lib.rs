@@ -71,6 +71,7 @@ impl Language for Docker {
                 semantic_capture: standard_semantic_capture,
                 consent: None,
                 companion: None,
+                settings_for: None,
             }],
             comments: vec![CommentContribution {
                 extensions: EXTENSIONS.to_vec(),

@@ -420,6 +420,7 @@ impl PluginLanguage {
                 key: format!("{}@{}", self.plugin, self.plugin_version),
             }),
             companion: None,
+            settings_for: None,
         }
     }
 }

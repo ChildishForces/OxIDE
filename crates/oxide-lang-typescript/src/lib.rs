@@ -215,6 +215,7 @@ impl Language for TypeScript {
                     semantic_capture: standard_semantic_capture,
                     consent: None,
                     companion: None,
+                    settings_for: None,
                 },
                 LanguageServer {
                     // TypeScript 6 beside 7 (D-519): its refactorings and fixes
@@ -249,6 +250,7 @@ impl Language for TypeScript {
                     semantic_capture: standard_semantic_capture,
                     consent: None,
                     companion: Some(Companion { diagnostics: false }),
+                    settings_for: None,
                 },
             ],
             symbol_icons: ["JavaScript", "TypeScript", "TSX"]

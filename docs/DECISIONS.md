@@ -7525,6 +7525,17 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - **A test:** Debug Context on a pytest test stopped at its breakpoint in `test_add:7`, pytest's frames hidden by `justMyCode`.
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-523 · pyright is told the project's interpreter
+
+- **Found** while planning the Python profile: in a project whose `.venv` has `pytest` and `debugpy`, pyright marked `import pytest` and `import debugpy` unresolved. Without being told an interpreter, pyright asks the first `python` on PATH for its search paths, so no project's installed packages were known. VS Code avoids this by passing its selected interpreter.
+- **Platform:** `LanguageServer::settings_for(root)`, settings for a server rooted at a folder, merged over `settings` (`language::settings_at`) when the server starts and restarts. Every other server sets `None`.
+- **Python:** pyright's `python.pythonPath` is the project's virtual environment's interpreter (`.venv`, `venv` or `env` at the root or above, as run configurations choose it, D-521). Without one, nothing changes.
+- **Next:** the profile (D-524) will let a project choose its interpreter (and find Poetry's environments outside it); pyright then gets that one.
+- **Verified:**
+  - **Test:** the setting with a `.venv`, none without, and the language's own settings kept.
+  - **Live:** the same file's two unresolved imports were gone ("2 problems" before, none after).
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

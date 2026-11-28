@@ -854,13 +854,15 @@ impl Analysis {
                 .push(format!("{}: {why}", program_name(&s.command)));
         }
         let client = match &init {
-            Ok(init) if !(refused || missing) => {
-                LspClient::spawn_with(&cmd, &root, s.settings.clone(), init.clone(), move || {
-                    w.wake()
-                })
-                .ok()
-                .inspect(|c| crate::language::send_on_start(s, c, &root))
-            }
+            Ok(init) if !(refused || missing) => LspClient::spawn_with(
+                &cmd,
+                &root,
+                crate::language::settings_at(s, &root),
+                init.clone(),
+                move || w.wake(),
+            )
+            .ok()
+            .inspect(|c| crate::language::send_on_start(s, c, &root)),
             _ => None,
         };
         // A companion that isn't there: an optional extra, not a problem.
@@ -2817,7 +2819,7 @@ impl Analysis {
             Ok(init) => LspClient::spawn_with(
                 &crate::language::server_command(spec, &server.root),
                 &server.root,
-                spec.settings.clone(),
+                crate::language::settings_at(spec, &server.root),
                 init.clone(),
                 move || w.wake(),
             )
