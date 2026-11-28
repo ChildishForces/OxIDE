@@ -43,9 +43,13 @@ The **Gradle** run configuration type runs any tasks and arguments with the buil
 
 `--rerun` runs the tests even when Gradle thinks they're up to date. A run of a test task reports each test to the test runner as it finishes, through OxIDE's init script: the tree shows each class, its methods, and a parameterized test's cases under its method, with their times and failures. Rerunning chosen tests replaces any `--tests` with theirs. When a Gradle build opens, OxIDE also suggests `gradle build`, `gradle test` and, where a build applies the `application` plugin, `gradle run`. See [Run configurations](doc:run-configurations) and [Tests](doc:tests).
 
+## Running a main class
+
+A ▶ beside a `main` method or a Kotlin `fun main` that isn't in a project with the `application` plugin makes an **Application** configuration, as in IntelliJ. It has the main class (a Kotlin file's `main` is its file's class, `MainKt`), program arguments, VM options and a working directory. In a Gradle build it runs through Gradle: OxIDE's init script adds a task to the project that compiles it and runs the class on its runtime classpath, on the project's Java toolchain. A Java file outside any build runs from its source (`java Hello.java`). The ▶'s Debug debugs it the same way.
+
 ## Debugging
 
-Java and Kotlin are debugged with IntelliJ Community's own debugger, which runs in Java's language server (see below), so breakpoints, stepping, variables and evaluation work as in IntelliJ. Click a line number to set a breakpoint, then debug a test from the gutter's ▶ (Debug), or debug a Gradle configuration with {{action:debug.debugContext}} or the Debug button. A configuration that runs a test task or `run` can be debugged: OxIDE starts its JVM waiting for the debugger on a free port, through an init script, and attaches once Gradle forks it. Test tasks run one JVM at a time while debugging. The first time, the debugger waits for Java's language server to open the project. See [Debugging](doc:debugger).
+Java and Kotlin are debugged with IntelliJ Community's own debugger, which runs in Java's language server (see below), so breakpoints, stepping, variables and evaluation work as in IntelliJ. Click a line number to set a breakpoint, then debug a test from the gutter's ▶ (Debug), or debug a Gradle configuration with {{action:debug.debugContext}} or the Debug button. A configuration that runs a test task, `run` or an Application can be debugged: OxIDE starts its JVM waiting for the debugger on a free port, through an init script, and attaches once Gradle forks it. Test tasks run one JVM at a time while debugging. The first time, the debugger waits for Java's language server to open the project. See [Debugging](doc:debugger).
 
 ## The JDK
 

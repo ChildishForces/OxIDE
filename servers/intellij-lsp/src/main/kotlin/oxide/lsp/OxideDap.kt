@@ -102,6 +102,12 @@ private data class Shown(val value: String, val type: String?, val hasChildren: 
 class DapSession(private val project: Project) : IDebugProtocolServer {
     private lateinit var client: IDebugProtocolClient
     private val pool = Executors.newCachedThreadPool { r -> java.lang.Thread(r, "oxide-dap").apply { isDaemon = true } }
+    /**
+     * Breakpoint changes, in order. `configurationDone` comes right after
+     * the `setBreakpoints` requests, before they're answered: attaching
+     * waits for this queue, so the breakpoints are in first.
+     */
+    private val breakpointQueue = Executors.newSingleThreadExecutor { r -> java.lang.Thread(r, "oxide-dap-breakpoints").apply { isDaemon = true } }
     @Volatile private var session: XDebugSession? = null
     @Volatile private var target: Pair<String, Int>? = null
     @Volatile private var configured = false
@@ -132,6 +138,7 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
         session?.let { s -> ApplicationManager.getApplication().invokeLater { s.stop() } }
         clearBreakpoints()
         pool.shutdown()
+        breakpointQueue.shutdown()
     }
 
     private fun <T> async(f: () -> T): CompletableFuture<T> = CompletableFuture.supplyAsync({
@@ -183,10 +190,21 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
         connecting = true
         pool.execute {
             try {
+                check(refreshed)
+                breakpointQueue.submit {}.get()
                 awaitListening(host, port)
                 val s = connect(host, port)
                 session = s
                 s.addSessionListener(Listener(s))
+                // What IntelliJ says about a breakpoint it couldn't place.
+                project.messageBus.connect(project).subscribe(
+                    com.intellij.xdebugger.breakpoints.XBreakpointListener.TOPIC,
+                    object : com.intellij.xdebugger.breakpoints.XBreakpointListener<com.intellij.xdebugger.breakpoints.XBreakpoint<*>> {
+                        override fun breakpointPresentationUpdated(b: com.intellij.xdebugger.breakpoints.XBreakpoint<*>, session: XDebugSession?) {
+                            val msg = (b as? com.intellij.xdebugger.impl.breakpoints.XBreakpointBase<*, *, *>)?.errorMessage
+                            if (!msg.isNullOrBlank() && b is XLineBreakpoint<*>) log("breakpoint ${b.shortFilePath}:${b.line + 1}: $msg")
+                        }
+                    })
                 attached.complete(null)
                 log("attached to $host:$port")
             } catch (e: Throwable) {
@@ -305,9 +323,43 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
         XDebuggerManager.getInstance(project).breakpointManager
             .addLineBreakpoint(type, file.url, line, type.createBreakpointProperties(file, line))
 
-    override fun setBreakpoints(args: SetBreakpointsArguments): CompletableFuture<SetBreakpointsResponse> = async {
+    /**
+     * The project's files as they are on disk, indexed: files the build or
+     * another server made since are found (a breakpoint's file, the classes
+     * a position maps to). Once a session.
+     */
+    private val refreshed by lazy {
+        val roots = ReadAction.compute<Array<VirtualFile>, Throwable> {
+            com.intellij.openapi.roots.ProjectRootManager.getInstance(project).contentRoots
+        }
+        com.intellij.openapi.vfs.VfsUtil.markDirtyAndRefresh(false, true, true, *roots)
+        com.intellij.openapi.project.DumbService.getInstance(project).waitForSmartMode()
+        true
+    }
+
+    override fun setBreakpoints(args: SetBreakpointsArguments): CompletableFuture<SetBreakpointsResponse> = CompletableFuture.supplyAsync({
+        try { placeBreakpoints(args) } catch (e: ResponseErrorException) { throw e } catch (e: Throwable) {
+            log("setBreakpoints failed: $e"); fail(e.message ?: e.toString())
+        }
+    }, breakpointQueue)
+
+    private fun placeBreakpoints(args: SetBreakpointsArguments): SetBreakpointsResponse {
         val path = args.source.path ?: fail("No file")
+        check(refreshed)
         val file = LocalFileSystem.getInstance().refreshAndFindFileByPath(path)
+        // A file made while the server wasn't watching (no file watcher
+        // runs headless) is in the VFS once refreshed, but not in the
+        // indexes a position's classes come from (a Kotlin file's facade):
+        // indexed again, now.
+        if (file != null) {
+            com.intellij.util.indexing.FileBasedIndex.getInstance().requestReindex(file)
+            ReadAction.run<Throwable> {
+                com.intellij.util.indexing.FileBasedIndex.getInstance().ensureUpToDate(
+                    com.intellij.psi.stubs.StubUpdatingIndex.INDEX_ID, project,
+                    com.intellij.psi.search.GlobalSearchScope.fileScope(project, file))
+            }
+        }
+        com.intellij.openapi.project.DumbService.getInstance(project).waitForSmartMode()
         val wanted = args.breakpoints ?: emptyArray()
         val out = arrayOfNulls<Breakpoint>(wanted.size)
         onEdt {
@@ -333,7 +385,8 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
                 }
             }
         }
-        SetBreakpointsResponse().apply { breakpoints = out.requireNoNulls() }
+        log("breakpoints in ${file?.name}: ${out.joinToString { "${it?.line}${if (it?.isVerified == true) "" else " (not placed)"}" }}")
+        return SetBreakpointsResponse().apply { breakpoints = out.requireNoNulls() }
     }
 
     override fun setExceptionBreakpoints(args: SetExceptionBreakpointsArguments?): CompletableFuture<SetExceptionBreakpointsResponse> =

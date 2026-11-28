@@ -262,6 +262,8 @@ pub enum Phase {
 enum BuildMsg {
     Line(String),
     Done(Result<Value, String>),
+    /// A waiting program's output ended: it exited (D-466).
+    HostEnded,
 }
 
 /// Start a plan's program that waits for the debugger (D-458): its
@@ -321,8 +323,10 @@ fn start_host(
                 let _ = tx.send(BuildMsg::Done(Err(
                     "It ended before it was ready to be debugged".into(),
                 )));
-                w.wake();
+            } else {
+                let _ = tx.send(BuildMsg::HostEnded);
             }
+            w.wake();
         })
         .map_err(|e| e.to_string())?;
     Ok(std::sync::Arc::new(std::sync::Mutex::new(child)))
@@ -401,6 +405,8 @@ pub struct Session {
     client: Option<DapClient>,
     pending: HashMap<u64, Pending>,
     launch_args: Option<Value>,
+    /// The adapter answered `launch` (or `attach`).
+    launched: bool,
     pub thread: Option<i64>,
     /// The program's threads (the Frames' picker).
     pub threads: Vec<protocol::Thread>,
@@ -478,6 +484,7 @@ impl Session {
             client: None,
             pending: HashMap::new(),
             launch_args: None,
+            launched: false,
             thread: None,
             threads: Vec::new(),
             frames: Vec::new(),
@@ -1753,6 +1760,18 @@ impl Debug {
         for m in msgs {
             match m {
                 BuildMsg::Line(l) => s.say(&l),
+                // Ended before the debugger reached it (a program that
+                // didn't wait): nothing will (D-466).
+                BuildMsg::HostEnded if !s.launched && s.phase != Phase::Ended => {
+                    let e = "The program ended before the debugger attached".to_string();
+                    s.say(&e);
+                    s.phase = Phase::Ended;
+                    s.client = None;
+                    s.build = None;
+                    out.push(Effect::Notice(e));
+                    out.push(Effect::Ended);
+                }
+                BuildMsg::HostEnded => {}
                 BuildMsg::Done(Err(e)) => {
                     s.say(&e);
                     s.phase = Phase::Ended;
@@ -2041,7 +2060,8 @@ impl Debug {
                             out.push(Effect::HoverValue);
                         }
                         Pending::Scopes(_) | Pending::Variables(..) | Pending::Watch(..) => {}
-                        Pending::Launch | Pending::ConfigurationDone | Pending::Other => {}
+                        Pending::Launch => s.launched = true,
+                        Pending::ConfigurationDone | Pending::Other => {}
                     }
                 }
                 DapEvent::Event { event, body } => match event.as_str() {

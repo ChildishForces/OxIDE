@@ -140,6 +140,7 @@ impl Language for Java {
             config_types: vec![
                 run::config_type(Some(icon(include_bytes!("../icons/gradle.svg")))),
                 run::maven_type(Some(icon(include_bytes!("../icons/maven.svg")))),
+                run::application_type(Some(icon(include_bytes!("../icons/application.svg")))),
             ],
             language_servers: vec![LanguageServer {
                 language_id: "java",

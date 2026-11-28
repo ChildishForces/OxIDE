@@ -46,6 +46,10 @@ The **Maven** run configuration type runs any goals and arguments, in batch mode
 
 A run that runs tests (`test`, or a phase after it, without `-DskipTests`) reports each test to the test runner through Surefire's plain report: the tree shows each class, its methods and a parameterized test's cases (`[1]`, `[2]`), with their times and failures, as each class finishes. Rerunning chosen tests replaces any `-Dtest` with theirs. When a Maven build opens, OxIDE also suggests `mvn package` and `mvn test`. See [Run configurations](doc:run-configurations) and [Tests](doc:tests).
 
+## Running a main class
+
+A ▶ beside a `main` method makes an **Application** configuration (see [Running a main class](doc:profile-gradle#running-a-main-class)). In a Maven build, it compiles the module and what it needs and asks Maven for its runtime classpath (`compile dependency:build-classpath`), then runs the class with the project's JDK.
+
 ## Debugging
 
-A Maven configuration that runs tests can be debugged, with IntelliJ Community's debugger as for Gradle builds (see [Java, Kotlin and Gradle](doc:profile-gradle#debugging)): Surefire's test JVM waits for the debugger on a free port (`-Dmaven.surefire.debug`), and OxIDE attaches once Surefire starts it. Debug a test from the gutter's ▶, or the configuration with the Debug button.
+A Maven configuration that runs tests, or an Application, can be debugged, with IntelliJ Community's debugger as for Gradle builds (see [Java, Kotlin and Gradle](doc:profile-gradle#debugging)): Surefire's test JVM waits for the debugger on a free port (`-Dmaven.surefire.debug`), and OxIDE attaches once Surefire starts it. Debug a test from the gutter's ▶, or the configuration with the Debug button.

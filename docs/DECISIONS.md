@@ -6210,6 +6210,52 @@ The debugger part of ADR 0019's last milestone.
 - several test JVMs in one run: only the first is attached to;
 - the debugger needs Java's server, so the platform download and a JDK 25+, even for Kotlin-only builds.
 
+### D-467 · JVM, milestone 5b: the Application run type; files made while IntelliJ wasn't watching
+
+The last of ADR 0019's milestones.
+
+**The Application type** (`oxide-lang-java/src/run.rs`), IntelliJ's
+- **Fields:** main class, module (a Gradle project path or a Maven module folder), source file (for a program outside a build), program arguments, VM options and working directory.
+- **The gutter's ▶** on a `main` makes one, unless the Gradle type takes it (a project with the `application` plugin keeps `:app:run`).
+- **The main class** comes from where the `main` is (`main_class`): the enclosing types, joined with `$`, in the file's package.
+  - A Kotlin top-level `main` is its file's class (`MainKt`), or the class its `@file:JvmName` names.
+  - An object's or companion's `@JvmStatic main` is its class's.
+  - A Java compact source file's is the file's name.
+- **How it runs:** by the build tool, so the classes are built first, as IntelliJ's "delegate to the build tool". It's one command each (no "before launch" step in the platform).
+  - **Gradle:** `gradle/oxide-run.gradle` registers `oxideRun` in the project, a JavaExec task on the main source set's runtime classpath, on the Java toolchain. It gets the main class, arguments and JVM options as JSON system properties, with `-q` unless debugging.
+  - **Maven:** `exec:exec` can't do it: with `-am` it runs on the upstream modules too. So `maven/OxideRun.java` runs with Java's source launcher. It runs `compile dependency:build-classpath` (`-pl module -am`, the classpath into a temporary file), then `java -cp <module>/target/classes:<classpath> Main` with its input and output, and passes on the exit code. It works the same on every OS, and Java is there by definition.
+  - **Outside a build:** `java File.java` (Java's source launcher).
+- **Debugging:** the same command with the JDWP agent: Gradle's through the debug script (D-466), the others in the VM options. Then D-466's attach.
+
+**Fixes found on the way**
+- **JVM options were set, not added:** the run script set `jvmArgs`, which replaced the debug script's agent, so the program didn't wait. It adds them now.
+- **A program that doesn't wait no longer hangs the session:** if the waiting program ends before the adapter has answered `launch`/`attach`, the session ends with "The program ended before the debugger attached" (`BuildMsg::HostEnded`, platform). Closing the connection also ends the adapter's wait.
+- **The breakpoints race:** OxIDE sends `configurationDone` right after its `setBreakpoints` requests, before they're answered. The adapter could attach before the breakpoints were in, and a short program finished first. Breakpoint changes now run on one queue, and attaching waits for it. (The DAP test driver waited for each answer, which hid this.)
+- **Files made while IntelliJ wasn't watching:**
+  - **The symptom:** a Kotlin file created after the server imported the project was in its file system once refreshed, but not in its indexes, even after restarts, so its facade class (`ThirdKt`) wasn't found and its breakpoints never hit.
+  - **The cause:** headless, no file watcher runs.
+  - **The fix:** before breakpoints and attaching, the adapter refreshes the project's content roots from disk once a session, and reindexes each breakpoint's file synchronously (`requestReindex`, then `ensureUpToDate` of the stub index for that file).
+  - **Confirmed:** IntelliJ's `findClass("demo.ThirdKt")` was false before and true after.
+
+**Verified**
+- **Tests:**
+  - main classes (Java nested, a compact source file, Kotlin top-level, `@file:JvmName`, an object, a companion);
+  - the commands for Gradle (the task, arguments as JSON, `-q`, the debug port), Maven (the launcher, `-pl app -am`, `build-classpath`, the agent, the main class last) and a single file;
+  - the ▶'s values.
+- **Headless snapshots, run:**
+  - `shop.app.Main` in the two-module Maven sample ("items: 1", exit 0);
+  - a Kotlin `main` in a Gradle build without the `application` plugin ("kotlin items: 1");
+  - `Hello.java` outside any build ("hello, single file").
+- **Headless snapshots, debugged:**
+  - the Maven `main` stopped at `Main.main:8` with `args` and `cart`;
+  - Kotlin `main`s stopped at `MainKt.main:5`, `ThirdKt.main:4` and `FourthKt.main:4`. The last two were made after the import; `Fourth.kt` stopped on its first try with the fix.
+
+**Not done**
+- the IntelliJ server's other features still don't see files changed outside it until it refreshes. The LSP side sees documents as they're opened, but references to new files may miss. **Worth a look:** a file watcher, or a refresh when OxIDE's watcher reports changes.
+- an Application in test sources (main source set only);
+- Spring Boot and other application types;
+- JUnit runs without a build tool.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -809,6 +809,344 @@ fn maven_debug(root: &Path, v: &Values) -> Result<DebugPlan, String> {
     Ok(waiting_plan(build, &cwd, port))
 }
 
+// ---------------------------------------------------------- Application
+
+/// Application runs in Gradle builds (D-467): `oxideRun`, a JavaExec task.
+const RUN_SCRIPT: &str = include_str!("gradle/oxide-run.gradle");
+/// Application runs in Maven builds: builds, then runs (Java's source
+/// launcher runs it).
+const MAVEN_LAUNCHER: &str = include_str!("maven/OxideRun.java");
+
+/// A file written once (by content) to the temporary folder's `dir`.
+fn temp_file(dir: &str, stem: &str, ext: &str, text: &str) -> Result<PathBuf, String> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    let dir = std::env::temp_dir()
+        .join(dir)
+        .join(format!("{stem}-{:016x}", h.finish()));
+    let path = dir.join(format!("{stem}.{ext}"));
+    if !path.is_file() {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    }
+    Ok(path)
+}
+
+/// The `java` of the project's JDK, else the one on the `PATH`.
+fn java(dir: &Path) -> String {
+    java_home(dir)
+        .map(|h| {
+            h.join(if cfg!(windows) {
+                "bin/java.exe"
+            } else {
+                "bin/java"
+            })
+        })
+        .filter(|j| j.is_file())
+        .map_or_else(|| "java".into(), |j| j.to_string_lossy().into_owned())
+}
+
+/// A list as JSON, for the run script's properties.
+fn json_list(items: &[String]) -> String {
+    serde_json::Value::from(items.to_vec()).to_string()
+}
+
+/// The class a `main` at `line` (0-based) of `text` runs from: the types
+/// around it (nested ones joined with `$`), in the file's package. A
+/// Kotlin top-level `main` is the file's class (`AppKt`, or its
+/// `@file:JvmName`); a Java compact source file's, the file's name.
+pub fn main_class(file: &Path, text: &str, line: usize) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let package = lines.iter().find_map(|l| {
+        let rest = l.trim().strip_prefix("package ")?;
+        Some(rest.trim_end_matches(';').trim().to_string())
+    });
+    let kotlin = file.extension().is_some_and(|e| e == "kt");
+    let stem = file.file_stem()?.to_string_lossy().into_owned();
+    // The enclosing type declarations, innermost first.
+    let mut types: Vec<String> = Vec::new();
+    let mut limit = indent(lines.get(line)?);
+    for l in lines[..line].iter().rev() {
+        if l.trim().is_empty() || indent(l) >= limit {
+            continue;
+        }
+        let words: Vec<&str> = l
+            .split(|c: char| c.is_whitespace() || c == '{' || c == '(' || c == ':' || c == '<')
+            .filter(|w| !w.is_empty())
+            .collect();
+        let named = words.windows(2).find_map(|w| {
+            matches!(w[0], "class" | "interface" | "enum" | "record" | "object")
+                .then(|| w[1].to_string())
+        });
+        if let Some(n) = named {
+            types.push(n);
+        } else if words.contains(&"companion") {
+            // A companion's main is its class's: the next type out.
+        } else {
+            continue;
+        }
+        limit = indent(l);
+        if limit == 0 {
+            break;
+        }
+    }
+    let class = if types.is_empty() {
+        if kotlin {
+            lines
+                .iter()
+                .find_map(|l| {
+                    let rest = l.trim().strip_prefix("@file:JvmName(\"")?;
+                    Some(rest.split('"').next()?.to_string())
+                })
+                .unwrap_or_else(|| {
+                    let mut c = stem.chars();
+                    let first = c.next().map(|f| f.to_uppercase().collect::<String>());
+                    format!("{}{}Kt", first.unwrap_or_default(), c.as_str())
+                })
+        } else {
+            stem
+        }
+    } else {
+        types.reverse();
+        types.join("$")
+    };
+    Some(match package {
+        Some(p) if !p.is_empty() => format!("{p}.{class}"),
+        _ => class,
+    })
+}
+
+/// The command for an Application configuration (`debug`: the port its
+/// JVM waits on for the debugger).
+fn application(root: &Path, v: &Values, debug: Option<u16>) -> Result<RunConfig, String> {
+    let get = |k: &str| v.get(k).map_or("", |s| s.trim());
+    let cwd = folder(root, v.get(CWD));
+    let main = get("mainClass").to_string();
+    let module = get("module").to_string();
+    let args = split_args(get("args"));
+    let mut vm = split_args(get("vmOptions"));
+    let source = Some(get("source"))
+        .filter(|s| !s.is_empty())
+        .map(|s| root.join(s));
+    let run = |program: String, args: Vec<String>, env: Vec<(String, String)>| RunConfig {
+        name: String::new(),
+        program,
+        args,
+        cwd: cwd.clone(),
+        env,
+    };
+    let jdk_env = || -> Vec<(String, String)> {
+        java_home(&cwd)
+            .map(|h| ("JAVA_HOME".to_string(), h.to_string_lossy().into_owned()))
+            .into_iter()
+            .collect()
+    };
+    if has(&cwd, SETTINGS_FILES) || has(&cwd, BUILD_FILES) {
+        if main.is_empty() {
+            return Err("No main class".into());
+        }
+        let project = if module.is_empty() {
+            ":".to_string()
+        } else {
+            module.clone()
+        };
+        let task = if project == ":" {
+            ":oxideRun".to_string()
+        } else {
+            format!("{project}:oxideRun")
+        };
+        let mut a = vec!["--console=plain".to_string()];
+        if debug.is_none() {
+            a.push("-q".into());
+        }
+        a.extend([
+            "--no-configuration-cache".into(),
+            "--init-script".into(),
+            script("oxide-run", RUN_SCRIPT)?
+                .to_string_lossy()
+                .into_owned(),
+        ]);
+        if let Some(port) = debug {
+            a.extend([
+                "--init-script".into(),
+                script("oxide-debug", DEBUG_SCRIPT)?
+                    .to_string_lossy()
+                    .into_owned(),
+                format!("-Doxide.debugPort={port}"),
+            ]);
+        }
+        a.extend([
+            format!("-Doxide.project={project}"),
+            format!("-Doxide.mainClass={main}"),
+            format!("-Doxide.args={}", json_list(&args)),
+            format!("-Doxide.jvmArgs={}", json_list(&vm)),
+            format!("-Doxide.workingDir={}", cwd.to_string_lossy()),
+            task,
+        ]);
+        return Ok(run(program(&cwd), a, Vec::new()));
+    }
+    if let Some(p) = debug {
+        vm.push(jdwp_waits(p));
+    }
+    let java = java(&cwd);
+    if cwd.join("pom.xml").is_file() {
+        if main.is_empty() {
+            return Err("No main class".into());
+        }
+        let launcher = temp_file("oxide-maven", "OxideRun", "java", MAVEN_LAUNCHER)?;
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (&cwd, &module).hash(&mut h);
+            h.finish()
+        };
+        let cp_file = std::env::temp_dir()
+            .join("oxide-maven")
+            .join(format!("classpath-{key:016x}.txt"));
+        let module_dir = if module.is_empty() {
+            cwd.clone()
+        } else {
+            cwd.join(&module)
+        };
+        let (mvn, mut a, _) = maven(&cwd);
+        a.extend([
+            "-q".to_string(),
+            "-B".into(),
+            "compile".into(),
+            "dependency:build-classpath".into(),
+            format!("-Dmdep.outputFile={}", cp_file.to_string_lossy()),
+            "-Dmdep.includeScope=runtime".into(),
+        ]);
+        if !module.is_empty() {
+            a.extend(["-pl".into(), module.clone(), "-am".into()]);
+        }
+        let mut all = vec![
+            launcher.to_string_lossy().into_owned(),
+            cp_file.to_string_lossy().into_owned(),
+            module_dir
+                .join("target/classes")
+                .to_string_lossy()
+                .into_owned(),
+            mvn,
+        ];
+        all.append(&mut a);
+        all.push("--".into());
+        all.push(java.clone());
+        all.extend(vm);
+        all.extend(["-cp".into(), "@CP@".into(), main]);
+        all.extend(args);
+        return Ok(run(java, all, jdk_env()));
+    }
+    // A program outside a build: its source file (Java's source launcher),
+    // else its class in the folder.
+    let mut a = vm;
+    match source {
+        Some(src) => a.push(src.to_string_lossy().into_owned()),
+        None if !main.is_empty() => {
+            a.extend(["-cp".into(), cwd.to_string_lossy().into_owned(), main]);
+        }
+        None => return Err("No main class or source file".into()),
+    }
+    a.extend(args);
+    Ok(run(java, a, jdk_env()))
+}
+
+/// An Application configuration for a `main` in `file`: in its Gradle
+/// project or Maven module, else run from its source.
+fn application_run(file: &Path, r: &Runnable) -> Option<(String, Values)> {
+    if !matches!(r.kind, RunnableKind::Main) {
+        return None;
+    }
+    let text = std::fs::read_to_string(file).ok()?;
+    let main = main_class(file, &text, r.line)?;
+    let short = main.rsplit(['.', '$']).next().unwrap_or(&main).to_string();
+    let mut v = Values::from([("mainClass".to_string(), main)]);
+    if let Some(root) = gradle_root(file) {
+        let project = project_path(&root, file);
+        v.insert(
+            "module".into(),
+            if project.is_empty() {
+                ":".into()
+            } else {
+                project
+            },
+        );
+        v.insert(CWD.into(), root.to_string_lossy().into_owned());
+    } else if let (Some(root), Some(module)) = (maven_root(file), maven_module(file)) {
+        let rel = module
+            .strip_prefix(&root)
+            .ok()?
+            .to_string_lossy()
+            .replace('\\', "/");
+        v.insert("module".into(), rel);
+        v.insert(CWD.into(), root.to_string_lossy().into_owned());
+    } else {
+        v.insert("source".into(), file.to_string_lossy().into_owned());
+        let dir = file.parent()?.to_string_lossy().into_owned();
+        v.insert(CWD.into(), dir);
+    }
+    Some((short, v))
+}
+
+/// The Application type (D-467), IntelliJ's: a main class with its
+/// arguments and VM options, built and run by the project's build tool (a
+/// Gradle JavaExec task; Maven's compile and classpath, then `java`), or a
+/// program outside a build run from its source.
+pub fn application_type(icon: Option<oxide_render::Icon>) -> ConfigType {
+    let field = |key: &'static str, title: &'static str, placeholder: &'static str| ConfigField {
+        key,
+        title,
+        kind: FieldKind::Text,
+        default: "",
+        placeholder,
+        help: "",
+    };
+    ConfigType {
+        id: "application",
+        name: "Application",
+        icon,
+        fields: vec![
+            field("mainClass", "Main class", "demo.App"),
+            field(
+                "module",
+                "Module",
+                "Gradle project (:app) or Maven module (app); empty: the root",
+            ),
+            field(
+                "source",
+                "Source file",
+                "A program outside a build: its .java file",
+            ),
+            field("args", "Program arguments", ""),
+            field("vmOptions", "VM options", "-Xmx512m -Dkey=value"),
+            ConfigField {
+                key: CWD,
+                title: "Working directory",
+                kind: FieldKind::Text,
+                default: "",
+                placeholder: "Project root",
+                help: "",
+            },
+        ],
+        command: Box::new(|root, v| application(root, v, None)),
+        debug: Some(Box::new(|root, v| {
+            let port = free_port()?;
+            let build = application(root, v, Some(port))?;
+            let cwd = build.cwd.clone();
+            Ok(waiting_plan(build, &cwd, port))
+        })),
+        runnables: Some(("jvm", Box::new(application_run))),
+        detect: None,
+        tests: None,
+        for_tests: None,
+        test_id: None,
+        upgrade: None,
+        destination: None,
+    }
+}
+
 /// The Maven type (D-465): goals and arguments, in the build's folder,
 /// non-interactive (`-B`), on the project's JDK.
 pub fn maven_type(icon: Option<oxide_render::Icon>) -> ConfigType {
@@ -1237,5 +1575,131 @@ mod tests {
         );
         assert!(maven("compile").is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A `main`'s class, from where it is in its file.
+    #[test]
+    fn main_classes() {
+        let java = "package demo;\n\npublic class App {\n    public static void main(String[] a) {}\n\n    static class Inner {\n        public static void main(String[] a) {}\n    }\n}\n";
+        assert_eq!(
+            main_class(Path::new("App.java"), java, 3).as_deref(),
+            Some("demo.App")
+        );
+        assert_eq!(
+            main_class(Path::new("App.java"), java, 6).as_deref(),
+            Some("demo.App$Inner")
+        );
+        let compact = "void main() {\n    IO.println(1);\n}\n";
+        assert_eq!(
+            main_class(Path::new("Hi.java"), compact, 0).as_deref(),
+            Some("Hi")
+        );
+        let kt = "package demo\n\nfun main() {\n}\n";
+        assert_eq!(
+            main_class(Path::new("main.kt"), kt, 2).as_deref(),
+            Some("demo.MainKt")
+        );
+        let named = "@file:JvmName(\"Tool\")\npackage demo\n\nfun main() {}\n";
+        assert_eq!(
+            main_class(Path::new("t.kt"), named, 3).as_deref(),
+            Some("demo.Tool")
+        );
+        let object = "package demo\n\nobject Runner {\n    @JvmStatic\n    fun main(args: Array<String>) {}\n}\n";
+        assert_eq!(
+            main_class(Path::new("R.kt"), object, 4).as_deref(),
+            Some("demo.Runner")
+        );
+        let companion = "class Svc {\n    companion object {\n        @JvmStatic fun main(args: Array<String>) {}\n    }\n}\n";
+        assert_eq!(
+            main_class(Path::new("Svc.kt"), companion, 2).as_deref(),
+            Some("Svc")
+        );
+    }
+
+    /// An Application runs with its build tool, else from its source.
+    #[test]
+    fn application_commands() {
+        let dir = temp("application");
+        let values = |pairs: &[(&str, &str)]| -> Values {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        // Gradle: the run script's JavaExec task in the project.
+        std::fs::write(dir.join("settings.gradle.kts"), "").unwrap();
+        std::fs::create_dir_all(dir.join("app/src/main/java/demo")).unwrap();
+        std::fs::write(dir.join("app/build.gradle.kts"), "plugins { java }\n").unwrap();
+        let main = dir.join("app/src/main/java/demo/App.java");
+        std::fs::write(
+            &main,
+            "package demo;\nclass App {\n    public static void main(String[] a) {}\n}\n",
+        )
+        .unwrap();
+        let (name, v) = application_run(
+            &main,
+            &Runnable {
+                line: 2,
+                kind: RunnableKind::Main,
+            },
+        )
+        .unwrap();
+        assert_eq!(name, "App");
+        assert_eq!(v["mainClass"], "demo.App");
+        assert_eq!(v["module"], ":app");
+        let mut v = v;
+        v.insert("args".into(), "one 'two words'".into());
+        let c = application(&dir, &v, None).unwrap();
+        assert_eq!(c.args.last().unwrap(), ":app:oxideRun");
+        assert!(c.args.contains(&"-q".to_string()));
+        assert!(
+            c.args
+                .contains(&r#"-Doxide.args=["one","two words"]"#.to_string())
+        );
+        let d = application(&dir, &v, Some(5005)).unwrap();
+        assert!(d.args.contains(&"-Doxide.debugPort=5005".to_string()));
+        assert!(
+            !d.args.contains(&"-q".to_string()),
+            "Gradle says when the task starts"
+        );
+        // Maven: the launcher builds, then runs `java` on the classpath.
+        let m = temp("application-maven");
+        std::fs::write(m.join("pom.xml"), "<project/>").unwrap();
+        let mv = values(&[("mainClass", "shop.app.Main"), ("module", "app"), (CWD, "")]);
+        let c = application(&m, &mv, Some(5006)).unwrap();
+        assert!(c.args[0].ends_with("OxideRun.java"));
+        assert!(c.args[2].ends_with("app/target/classes"));
+        let sep = c.args.iter().position(|a| a == "--").unwrap();
+        assert!(c.args[..sep].contains(&"dependency:build-classpath".to_string()));
+        assert!(c.args[..sep].windows(3).any(|w| w == ["-pl", "app", "-am"]));
+        assert!(
+            c.args[sep..]
+                .iter()
+                .any(|a| a.contains("address=127.0.0.1:5006"))
+        );
+        assert_eq!(c.args.last().unwrap(), "shop.app.Main");
+        // Outside a build: Java's source launcher.
+        let s = temp("application-single");
+        let hello = s.join("Hello.java");
+        std::fs::write(
+            &hello,
+            "class Hello {\n    public static void main(String[] a) {}\n}\n",
+        )
+        .unwrap();
+        let (_, v) = application_run(
+            &hello,
+            &Runnable {
+                line: 1,
+                kind: RunnableKind::Main,
+            },
+        )
+        .unwrap();
+        assert_eq!(v["source"], hello.to_string_lossy());
+        let c = application(&s, &v, None).unwrap();
+        assert_eq!(c.args, [hello.to_string_lossy().into_owned()]);
+        assert!(application(&s, &values(&[]), None).is_err());
+        for d in [dir, m, s] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
     }
 }

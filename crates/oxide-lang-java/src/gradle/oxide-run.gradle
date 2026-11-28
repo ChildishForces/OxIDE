@@ -1,0 +1,21 @@
+// OxIDE's Application runs (D-467): `oxideRun`, a JavaExec task in the
+// project asked for (`-Doxide.project`), on its main source set's runtime
+// classpath (compiled first), with the main class, arguments and JVM
+// options OxIDE passes (JSON lists). The Java toolchain's launcher, as for
+// any JavaExec task.
+def target = System.getProperty('oxide.project') ?: ':'
+def json = new groovy.json.JsonSlurper()
+allprojects { p ->
+    if (p.path != target) return
+    p.plugins.withId('java') {
+        p.tasks.register('oxideRun', JavaExec) {
+            classpath = p.sourceSets.main.runtimeClasspath
+            mainClass = System.getProperty('oxide.mainClass')
+            args = json.parseText(System.getProperty('oxide.args') ?: '[]')
+            // Added to, not set: the debug script's agent stays.
+            jvmArgs(json.parseText(System.getProperty('oxide.jvmArgs') ?: '[]'))
+            workingDir = System.getProperty('oxide.workingDir') ?: p.rootDir
+            standardInput = System.in
+        }
+    }
+}
