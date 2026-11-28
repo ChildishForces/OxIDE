@@ -7000,6 +7000,19 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Tests:** the manifest reads `[language.hierarchy]` and rejects a misspelled strategy; the Zig plugin's WASM grammar with a test query finds a struct and its method, with the named strategies.
   - **Checks:** fmt, clippy (no new warnings), all tests.
 
+### D-502 · Hierarchy markers: the plan done; Vue, Svelte and Astro deferred
+
+- [`hierarchy-markers-plan.md`](hierarchy-markers-plan.md) is done:
+  - **Platform:** P1 to P4 (D-491, D-493).
+  - **Languages:** JavaScript, TypeScript and TSX (D-492), C# (D-494), Kotlin (D-495), Swift (D-496), Go (D-497), C++ (D-498), Python (D-499) and Java with its server (D-500), as well as Rust (D-482).
+  - **Plugins:** D-501.
+- **Deferred: X2, markers in Vue, Svelte and Astro script blocks:**
+  - **Value:** component scripts rarely define class or interface hierarchies (the components are the units), so the markers would seldom show.
+  - **Verifying it** would need Volar and the Svelte and Astro servers installed. Volar can't load TypeScript 7 (it has no `lib/typescript.js`), and Chris's rule is the project's TypeScript, then 7; another version would have to be asked about.
+  - **How, when wanted:** a finder for those extensions that runs the TypeScript query over each `<script>` block's text and shifts the positions. No platform change is needed.
+- **Groovy** stays without markers until it has a language server.
+- **Revisit:** X2 if Vue, Svelte or Astro projects with class hierarchies come up.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
