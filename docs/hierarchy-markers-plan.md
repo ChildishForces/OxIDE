@@ -98,7 +98,7 @@ Sizes: **S** ≈ under half a day, **M** ≈ a day, **L** ≈ several days.
 | P2 ✅ (D-491) | Up/down strategies | M | `SupersByName` (definition → finder on the target → member by name, 3 levels, cached by location), `Implementation` used both ways, `References` filtering, candidates shown only once resolved. Capability checks. Rust stays on `Declaration` | P1 |
 | P3 ✅ (D-491) | Asking about what's on screen | S–M | Window around the view, 4 in flight, cancelling, a timed redraw (no polling). Measured before and after on a big file | P1 |
 | L1 ✅ (D-492) | TypeScript / JavaScript / TSX | M | Classes, abstract classes, interfaces, `extends`/`implements`, object-literal-free. `SupersByName` + `Implementation`. Check the TS 7 native server too. JS: classes only | P1–P3 |
-| L2 | C# | M | `override` certain. Interface members implicit (candidates). Abstract, virtual, interfaces down through Roslyn `implementation` | P1–P3 |
+| L2 ✅ (D-494) | C# | M | `override` certain. Interface members implicit (candidates). Abstract, virtual, interfaces down through Roslyn `implementation` | P1–P3 |
 | L3 | Kotlin | M | `override` certain; `open`/`abstract`/interface down. **First check** kotlin-lsp's `implementation`; if missing, use `References` | P1–P3 |
 | L4 | Swift | M | Classes (`override`), protocols (implicit conformance), extensions adding conformance. Check sourcekit-lsp's `implementation` on protocol requirements | P1–P3 |
 | L5 | Go | M | Interfaces and their methods down; concrete methods up, both via gopls `implementation`. Every method is a candidate, so P3's budget matters most here | P1–P3 |

@@ -16,6 +16,9 @@
 //! | `@member.overridable` | a type's member subtypes may override (`open`, `virtual`); also a candidate if its type has supertypes |
 //! | `@member.abstract` | a type's member without a body, which subtypes implement (an abstract class's); also a candidate if its type has supertypes |
 //!
+//! Captures starting with `_` are a pattern's own (for predicates such as
+//! `(#eq? @_m "open")`) and otherwise ignored.
+//!
 //! `(#set! what "type")` on a member's pattern says what it is in words
 //! (default "method"). Several patterns may capture the same node: the
 //! first pattern wins, as in highlights, and containers' `@super`s merge.
@@ -34,7 +37,8 @@ use crate::language::{FindHierarchy, HierarchyItem, HierarchyKind, SuperName};
 pub fn finder(language: Language, query: &str) -> Result<FindHierarchy, String> {
     let query = Query::new(&language, query).map_err(|e| format!("hierarchy query: {e}"))?;
     for name in query.capture_names() {
-        if !CAPTURES.contains(name) {
+        // `@_name`s are a pattern's own, for its predicates.
+        if !CAPTURES.contains(name) && !name.starts_with('_') {
             return Err(format!("hierarchy query: unknown capture @{name}"));
         }
     }
@@ -80,6 +84,8 @@ struct FoundContainer {
 }
 
 struct FoundMember {
+    /// The pattern that found it: the lowest wins.
+    pattern: usize,
     kind: Member,
     range: std::ops::Range<usize>,
     name: NamePos,
@@ -159,7 +165,7 @@ fn find(language: &Language, query: &Query, text: &str) -> Vec<HierarchyItem> {
     let mut containers: Vec<FoundContainer> = Vec::new();
     let mut by_node: HashMap<usize, usize> = HashMap::new();
     let mut members: Vec<FoundMember> = Vec::new();
-    let mut member_nodes: std::collections::HashSet<usize> = Default::default();
+    let mut member_nodes: HashMap<usize, usize> = HashMap::new();
     let mut cursor = QueryCursor::new();
     let mut matches = cursor.matches(query, tree.root_node(), text.as_bytes());
     while let Some(m) = matches.next() {
@@ -177,6 +183,7 @@ fn find(language: &Language, query: &Query, text: &str) -> Vec<HierarchyItem> {
             match names[c.index as usize] {
                 "name" => name = Some(c.node),
                 "super" => supers.push(c.node),
+                other if other.starts_with('_') => {}
                 other => main = Some((other, c.node)),
             }
         }
@@ -228,17 +235,24 @@ fn find(language: &Language, query: &Query, text: &str) -> Vec<HierarchyItem> {
         let Some(name) = name else {
             continue;
         };
-        // The first pattern to capture a member wins.
-        if !member_nodes.insert(node.id()) {
-            continue;
-        }
-        members.push(FoundMember {
+        // The first pattern (in the query) to capture a member wins,
+        // whatever order the matches come in.
+        let found = FoundMember {
+            pattern: m.pattern_index,
             kind,
             range: node.byte_range(),
             name: name_at(text, name),
             end_line: node.end_position().row,
             what,
-        });
+        };
+        match member_nodes.get(&node.id()) {
+            Some(&i) if members[i].pattern <= found.pattern => {}
+            Some(&i) => members[i] = found,
+            None => {
+                member_nodes.insert(node.id(), members.len());
+                members.push(found);
+            }
+        }
     }
     items(containers, members)
 }

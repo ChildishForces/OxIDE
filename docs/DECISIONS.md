@@ -6821,6 +6821,30 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - `editor-spike --verify-partial` still fails at its `*/` recolours step, which comes before any gutter steps, as D-481 recorded.
   - **Checks:** fmt, clippy (no new warnings), all tests.
 
+### D-494 · Hierarchy markers for C# (user)
+
+- **What (Chris):** "just go until all languages are done": chunk L2 of [`hierarchy-markers-plan.md`](hierarchy-markers-plan.md). Downloads for checking Kotlin, Python and Java live were approved at the same time (to `/tmp`, removed afterwards).
+- **Query** (`oxide-lang-csharp/queries/hierarchy.scm`):
+  - **Containers:** interfaces are `@interface`; classes, structs and records are `@type`. Their base lists (a base class and interfaces alike) are supertypes.
+  - **Interface members:** methods (with a default body: provided), properties and events.
+  - **Type members:**
+    - `override` → certain;
+    - `abstract` → `@member.abstract`;
+    - `virtual` → `@member.overridable`;
+    - any other method or property → a candidate implementing an interface's (implicit in C#).
+  - **Strategies:** the defaults: up by the base list's definitions and a member by name (Roslyn's LSP has no "go to base"), down by implementations.
+- **Platform, found here:**
+  - **"The first pattern wins" really means the first in the query now.** The engine kept whichever match came first. C#'s interface-member patterns and its general member patterns start at different nodes, so match order isn't pattern order. Members keep the lowest pattern index.
+  - **Captures starting with `_`** (for predicates) are allowed and ignored.
+- **Known gap:** an `override` of a method only `object` declares (`ToString`) shows I↑ with nothing to go to, as `object` isn't in the base list.
+- **Verified:**
+  - **Tests:** the query on an interface with bases, a default method, properties, an abstract class with abstract, virtual, override and plain members, a static method, a record and a class without bases.
+  - **Live, against Roslyn's server** (`roslyn-language-server` from `~/.dotnet/tools`), on a `dotnet new console` project in `/tmp`:
+    - **Down:** `INamed`, `IShape`, their members and `Base` get I↓; `Base.Describe` O↓.
+    - **Up:** `Base.Area` (abstract) shows I↑ and I↓ side by side. `Base.Name` gets I↑ to `INamed.Name`, two levels up. `Square.Area` gets I↑ and `Square.Describe` O↑.
+    - **Clicks and ⌘U:** clicking `IShape`'s marker lists `Circle`, `Base` and `Square`. ⌘U from inside `Square.Area` goes to `Base.Area`.
+  - **Checks:** fmt, clippy (no new warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

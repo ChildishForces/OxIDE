@@ -39,6 +39,8 @@ use oxide_workbench::language::{
 };
 
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
+/// What implements and overrides what (D-494).
+const HIERARCHY: &str = include_str!("../queries/hierarchy.scm");
 const EXTENSIONS: &[&str] = &["cs", "csx"];
 /// How to install Roslyn's server, said when it isn't found.
 const INSTALL: &str = "dotnet tool install -g roslyn-language-server --prerelease --add-source https://pkgs.dev.azure.com/azure-public/vside/_packaging/vs-impl/nuget/v3/index.json";
@@ -250,6 +252,9 @@ impl Language for CSharp {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // The gutter's implements / implemented markers (D-494): up by
+            // the base list's definitions, down by implementations.
+            hierarchy: vec![hierarchy()],
             grammars: vec![GrammarContribution {
                 names: vec!["csharp", "c#", "cs"],
                 extensions: EXTENSIONS.to_vec(),
@@ -358,3 +363,86 @@ fn grammar() -> Result<oxide_syntax::Grammar, String> {
 
 #[cfg(test)]
 mod tests;
+
+/// C#'s hierarchy finder (D-494).
+fn hierarchy() -> oxide_workbench::language::HierarchyContribution {
+    oxide_workbench::language::HierarchyContribution::from_query(
+        EXTENSIONS.to_vec(),
+        tree_sitter_c_sharp::LANGUAGE.into(),
+        HIERARCHY,
+    )
+    .expect("the bundled hierarchy query compiles")
+}
+
+#[cfg(test)]
+mod hierarchy_tests {
+    use oxide_workbench::language::HierarchyKind::{self, *};
+
+    fn found(src: &str) -> Vec<(usize, String, HierarchyKind, Vec<String>)> {
+        (super::hierarchy().find)(src)
+            .into_iter()
+            .map(|i| {
+                (
+                    i.line,
+                    i.name,
+                    i.kind,
+                    i.supers.into_iter().map(|s| s.name).collect(),
+                )
+            })
+            .collect()
+    }
+
+    const fn member(provided: bool, what: &'static str) -> HierarchyKind {
+        Member { provided, what }
+    }
+    const fn up(certain: bool, what: &'static str) -> HierarchyKind {
+        Implementing { what, certain }
+    }
+
+    #[test]
+    fn interfaces_classes_and_their_members() {
+        let src = "\
+namespace N;
+public interface IShape : INamed, IComparable<IShape> {
+    double Area();
+    string Name => \"x\";
+    double Side { get; }
+    void Describe() {}
+}
+public abstract class Base : Ns.IShape {
+    public abstract double Area();
+    public virtual string Describe() => \"\";
+    public override string ToString() => \"\";
+    public double Side { get; }
+    static void Helper() {}
+}
+public record Square(double S) : Base;
+class Plain {
+    void F() {}
+}
+";
+        let s = |x: &str| x.to_string();
+        let shape = vec![s("INamed"), s("IComparable")];
+        let base = vec![s("IShape")];
+        assert_eq!(
+            found(src),
+            vec![
+                (1, s("IShape"), Interface, shape.clone()),
+                (2, s("Area"), member(false, "method"), shape.clone()),
+                (3, s("Name"), member(false, "property"), shape.clone()),
+                (4, s("Side"), member(false, "property"), shape.clone()),
+                (5, s("Describe"), member(true, "method"), shape.clone()),
+                (7, s("Base"), Type, base.clone()),
+                (8, s("Area"), up(false, "method"), base.clone()),
+                (8, s("Area"), member(false, "method"), base.clone()),
+                (9, s("Describe"), up(false, "method"), base.clone()),
+                (9, s("Describe"), member(true, "method"), base.clone()),
+                (10, s("ToString"), up(true, "method"), base.clone()),
+                (11, s("Side"), up(false, "property"), base.clone()),
+                (12, s("Helper"), up(false, "method"), base.clone()),
+                (14, s("Square"), Type, vec![s("Base")]),
+                (15, s("Plain"), Type, vec![]),
+            ]
+        );
+    }
+}

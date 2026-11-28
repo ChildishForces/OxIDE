@@ -95,6 +95,15 @@ If you already have Visual Studio Code's C# extension, OxIDE uses the server tha
 
 The server loads nothing until it's told what to, so OxIDE tells it: the solution in the server's folder, or else the projects in it. Projects should be restored (built once, or restored with {{action:dotnet.restore}}) for the server to know their packages.
 
+### Implementation markers
+
+C# files get the gutter's [implementation markers](doc:navigation#implementation-markers-in-the-gutter):
+
+- **Interfaces** and their members, and **classes, structs and records**, get a down arrow once something implements or derives from them.
+- **Abstract members** get a down arrow when implemented; **virtual** ones when overridden.
+- **`override` members** get an up arrow straight away. Other members get one once OxIDE finds the interface member they implement, by following the type's base list to its definitions (up to three levels).
+- An override of a method declared only on `object` (`ToString`, `Equals`) shows its up arrow, but there's nothing to go to: `object` isn't in the base list.
+
 ## Running C# from the gutter
 
 A ▶ appears in the gutter beside:
