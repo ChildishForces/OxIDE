@@ -1,10 +1,6 @@
 # Intentions and code-sense conveniences for every major language: work plan (D-503)
 
-**Status:** approved with Chris's choices (D-503, 2026-11-28):
-- **full per-language catalogues;**
-- **preview now;**
-- **Surround With, Unwrap and the bulb with the platform;**
-- **downloads into `/tmp` as before.**
+**Status:** done (D-505 to D-514), apart from what each decision lists as not done. Approved with Chris's choices (D-503, 2026-11-28): full per-language catalogues, preview now, Surround With / Unwrap / bulb with the platform, downloads into `/tmp`.
 
 Each chunk becomes its own piece of work, with its own decision entry and commit. Tick chunks off in the tables as they land.
 
