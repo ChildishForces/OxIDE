@@ -6700,6 +6700,14 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Test:** a third of the way in, more than 70% open when opening and under 30% when closing; turned round mid-close with no jump, then open again and shut.
   - **Checks:** fmt, clippy, all tests, `kit-spike` and `ui-spike --verify-partial`.
 
+### D-488 · Authors over declarations show from startup, and after `HEAD` moves (user)
+
+- **What (Chris):** "when I first load the app, the contributor doesn't appear until first opening git blame?"
+- **The cause:** a file restored at startup is shown before Git's reader has started (the repository still opening). The hints asked for its blame then, and `Git::blame` dropped the request with nowhere to send it, but the file was marked as asked, so it never was. Opening blame asked again, which is why the authors then came.
+- **The fix:** `Git::blame` says whether it sent the request; one that wasn't sent is forgotten (`CodeVision::blame_not_asked`) and asked again on a later frame.
+- **And `HEAD` moving** (a commit, checkout or pull): the reader, which already noticed, now says so (`Done::HeadMoved`), and every shown file's blame is asked again (`CodeVision::head_moved`). D-481's "authors can be stale until shown in a new session" is gone.
+- **Verified:** two snapshots sharing a state folder: one opening `error.rs`, then a start with it restored and no input. With the fix: "9 usages 👤 Ann Lee" and the rest. With the retry turned off: the usages only, no authors, as reported. fmt, clippy, all tests, `kit-spike` and `ui-spike --verify-partial`.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

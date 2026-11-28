@@ -89,7 +89,8 @@ pub enum Click {
 #[derive(Default)]
 pub struct CodeVision {
     per: HashMap<WidgetId, Vision>,
-    /// Paths whose blame has been asked for.
+    /// Paths whose blame has been asked for (forgotten if Git couldn't
+    /// take it, and all of them when `HEAD` moves, D-488).
     blame_asked: std::collections::HashSet<PathBuf>,
 }
 
@@ -121,6 +122,17 @@ pub fn usages_label(n: usize) -> String {
 }
 
 impl CodeVision {
+    /// A file's blame wasn't asked for after all (Git not ready yet): ask
+    /// again next time (D-488).
+    pub fn blame_not_asked(&mut self, path: &PathBuf) {
+        self.blame_asked.remove(path);
+    }
+
+    /// `HEAD` moved: every file's blame is asked for again (D-488).
+    pub fn head_moved(&mut self) {
+        self.blame_asked.clear();
+    }
+
     /// Bring the hints up to date for the editors shown: `(editor, its
     /// parse's editor, path)`. `blame_of` says, for an editor, what its
     /// file's blame and hunks are at (a number that changes when they do);

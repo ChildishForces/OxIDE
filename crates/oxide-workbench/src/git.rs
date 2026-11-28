@@ -96,6 +96,9 @@ pub enum Done {
     CommitFiles(String, Vec<(char, PathBuf)>),
     /// The repository's worktrees (D-428).
     Worktrees(Result<Vec<oxide_git::worktree::Listed>, String>),
+    /// `HEAD` moved (a commit, a checkout, a pull): what was worked out
+    /// at the old one (blame) is out of date (D-488).
+    HeadMoved,
     /// A file's blame at `HEAD`: each `HEAD` line's commit (an index into
     /// `commits`).
     Blame {
@@ -292,6 +295,9 @@ impl Git {
                         if now != head_id {
                             heads.clear();
                             head_id = now;
+                            if done.send(Done::HeadMoved).is_err() {
+                                return;
+                            }
                         }
                         let st = repo.status();
                         let br = repo.branches().unwrap_or_default();
@@ -501,9 +507,12 @@ impl Git {
     }
 
     /// Ask for `path`'s blame at `HEAD`.
-    pub fn blame(&mut self, path: &Path) {
-        if let Some(tx) = &self.jobs {
-            let _ = tx.send(Job::Blame(path.to_path_buf()));
+    /// Ask for `path`'s blame. False if it couldn't be asked yet (the
+    /// reader not started: the repository still opening, D-488).
+    pub fn blame(&mut self, path: &Path) -> bool {
+        match &self.jobs {
+            Some(tx) => tx.send(Job::Blame(path.to_path_buf())).is_ok(),
+            None => false,
         }
     }
 

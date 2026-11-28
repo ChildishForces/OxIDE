@@ -9824,7 +9824,9 @@ impl Workbench {
             &authors,
         );
         for path in ask {
-            self.git.blame(&path);
+            if !self.git.blame(&path) {
+                self.code_vision.blame_not_asked(&path);
+            }
         }
         if let Some(at) = next {
             tree.invalidate_at(code_vision::wake_rect(), at);
@@ -9984,6 +9986,9 @@ impl Workbench {
                 },
                 git::Done::CommitFiles(id, files) => self.git_log.set_details(tree, &id, files),
                 git::Done::Worktrees(l) => self.git_log.set_worktrees(tree, l),
+                // Blame worked out at the old HEAD is out of date: the hints'
+                // authors ask again (D-488).
+                git::Done::HeadMoved => self.code_vision.head_moved(),
                 git::Done::Blame { path, result } => match result {
                     Ok(b) => {
                         self.blames.insert(path.clone(), b);
