@@ -53,6 +53,9 @@ pub struct Panel {
     pressed: Option<((f32, f32), bool)>,
     /// Drops its lowest-weight children when they don't fit (D-422).
     drops: bool,
+    /// The mouse goes through it, but not its children, to what's under
+    /// it: a row of buttons laid over a scrolling log (D-468).
+    passes: bool,
 }
 
 /// A panel's drag (window px).
@@ -84,6 +87,7 @@ impl Panel {
             on_drag: None,
             pressed: None,
             drops: false,
+            passes: false,
         }
     }
 
@@ -133,6 +137,13 @@ impl Panel {
     /// direction (D-422): `tree.set_drop_weight`. They're shown whole or
     /// not at all (they don't shrink). Give it a size that doesn't come
     /// from its children (`weighted_row` does).
+    /// The mouse goes through where it has no children, to what's under
+    /// it (D-468): controls laid over content that scrolls.
+    pub fn pass_through(mut self) -> Self {
+        self.passes = true;
+        self
+    }
+
     pub fn drops_by_weight(mut self) -> Self {
         self.drops = true;
         self
@@ -238,6 +249,10 @@ impl Widget for Panel {
 
     fn drops_by_weight(&self) -> bool {
         self.drops
+    }
+
+    fn hit_testable(&self) -> bool {
+        !self.passes
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {

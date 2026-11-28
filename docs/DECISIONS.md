@@ -6256,6 +6256,27 @@ The last of ADR 0019's milestones.
 - Spring Boot and other application types;
 - JUnit runs without a build tool.
 
+### D-468 · Chat messages no longer cut off at their foot; the log fades out under Jump to Latest (user)
+
+- **What (Chris):** "Occasionally chat messages are cut off. Can we avoid that?" And: the gap between the composer and the chat log, where Jump to Latest appears, should be a faded gradient rather than a solid colour.
+
+**The cut-off**
+- **The cause:** an embedded `DocPopup` (every chat message) was measured at the width layout offered, often fractional (234.7 px), but layout rounds frames to whole px, so its frame could come out up to a px narrower (234). `draw` wrapped the text again to the frame's width; a line that fitted at 234.7 then wrapped, so the text was a line taller than the height it had been given, and its last line was clipped.
+- **The fix:** in place, it measures at the width rounded down to a whole px, and `draw` keeps the measured lines for a frame from that width to a px wider (rounding can only make it that much wider), wrapping again only when the width really changed.
+- **Reproduced first:** a test lays one out at fractional widths, 200 to 420 px in 0.3 px steps, 0.7 px from the left. It failed before the fix (at 235.4: 132 px of text in a 116 px frame).
+
+**The fade**
+- **`ScrollView::fade_bottom(h, colour)`:** content fades out into the colour over the bottom `h` px. Each device pixel's row is a quad, eased (smoothstep), solid over the last quarter, on a layer of its own so it covers the content's text. The band is left out of blits and repainted with each scroll, like the top hairline (D-433). The chat uses 44 px of `theme::BG`, and the log's document has 44 px of padding at its end, so at the end nothing is faded.
+- **The pills and Jump to Latest** moved from the dock (under the log, on a solid background) into a row laid over the log's foot: the log and that row share a column (`log_area`), and the row is pulled up by its height and 6 px under it with a negative margin, so it takes no room. (D-265 kept it off the log because the log is blitted as it scrolls; the band isn't blitted now.) It sits above the queued prompts now, not below them.
+- **Absolute positioning didn't work for this:** a `bottom` inset on an absolutely positioned child in a nested panel was resolved against the window's height, not the parent's, so the row landed below the window. The negative margin avoided it. The kit's absolute layout isn't fixed here. **Worth a look** if something else needs a bottom inset.
+- **`Panel::pass_through()`:** the mouse goes through the panel but not its children. `hit_node` doesn't return a widget whose `hit_testable` is false (it only skipped such overlays before), though its children can still be hit. So a trackpad scroll beside Jump to Latest still scrolls the log, and a click on it is still its.
+
+**Verified**
+- **Tests:** the cut-off test above; a `ScrollView` test (the band is out of the blit's rect, a button over it is hit, a scroll beside it reaches the view and scrolls it 30 px).
+- **Snapshots:** a stand-in `claude-agent-acp` on `PATH` replying with 14 paragraphs. At the end, nothing is faded. For the faded state the log was kept from following its end and Jump to Latest forced on (both temporary, reverted). The 11th paragraph fades out behind Jump to Latest above the composer.
+- **Not verified live:** the snapshot's `scroll:` step never reached the tree in the chat (`WidgetTree::scroll` wasn't called), so scrolling up was simulated as above rather than driven.
+- **Checks:** fmt, clippy, all tests, `ui-spike` and `kit-spike --verify-partial` (0 differing pixels). `editor-spike --verify-partial` fails at "`*/` recolours the rows below it (0 rows)", a syntax step. The working tree also held another session's uncommitted changes to every language crate and `oxide-lsp`. Turning off the hit-test change doesn't change the failure, and nothing here touches syntax or the editor.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

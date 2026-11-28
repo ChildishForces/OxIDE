@@ -577,7 +577,9 @@ pub trait Widget: Any {
     }
 
     /// Whether the mouse can hit it: an overlay that's only a picture of
-    /// what's under it (an expansion, D-230) lets the mouse through.
+    /// what's under it (an expansion, D-230) lets the mouse through; in
+    /// the tree, the mouse goes through it but can hit its children
+    /// (`Panel::pass_through`, D-468).
     fn hit_testable(&self) -> bool {
         true
     }

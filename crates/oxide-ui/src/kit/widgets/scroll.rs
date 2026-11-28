@@ -42,6 +42,11 @@ pub struct ScrollView {
     /// Its colour: the shell's (a tool window's), or another where that
     /// doesn't show (a popup's border, D-450).
     hairline_color: crate::theme::Paint,
+    /// Content fading out into this colour over its bottom this many px
+    /// (a chat's log under the controls laid over its foot). The band
+    /// isn't blitted (the fade would ride along) but repainted with each
+    /// scroll.
+    bottom_fade: Option<(f32, crate::theme::Paint)>,
 }
 
 impl Default for ScrollView {
@@ -65,6 +70,7 @@ impl ScrollView {
             keep_from_end: None,
             top_hairline: false,
             hairline_color: crate::theme::SHELL.into(),
+            bottom_fade: None,
             style: Style {
                 // Column: the document's height is the main axis, where it
                 // keeps its natural size (a row would stretch it to fit).
@@ -153,6 +159,23 @@ impl ScrollView {
         self.hairline_color = color.into();
     }
 
+    /// Content fades out into `color` over the bottom `height` px (a
+    /// chat's log under the controls over its foot). Leave the document
+    /// that much padding at its end, so its last line clears the fade.
+    pub fn fade_bottom(mut self, height: f32, color: impl Into<crate::theme::Paint>) -> Self {
+        self.bottom_fade = Some((height, color.into()));
+        self
+    }
+
+    /// The fade's band, from a device pixel's edge to the bottom.
+    fn fade_rect(&self) -> Option<Rect> {
+        let (h, _) = self.bottom_fade?;
+        let b = self.bounds;
+        let s = self.scale.max(1.0);
+        let top = ((b.y + b.h - h) * s).round() / s;
+        Some(Rect::new(b.x, top, b.w, b.y + b.h - top))
+    }
+
     /// The hairline's row: the top device pixel.
     fn hairline_rect(&self) -> Rect {
         let b = self.bounds;
@@ -183,6 +206,8 @@ impl ScrollView {
         } else {
             0.0
         };
+        // The fade's band stays put too.
+        let bottom = self.fade_rect().map_or(bottom, |f| bottom.max(f.h));
         // The hairline's row stays put (D-433).
         let top = if self.top_hairline {
             1.0 / self.scale.max(1.0)
@@ -241,6 +266,9 @@ impl ScrollView {
         if self.top_hairline && dy != 0.0 {
             cx.set_needs_display_in(self.hairline_rect());
         }
+        if let Some(f) = self.fade_rect() {
+            cx.set_needs_display_in(f);
+        }
         cx.accessibility_changed();
     }
 }
@@ -289,6 +317,26 @@ impl Widget for ScrollView {
                 self.hairline_rect(),
                 self.hairline_color.get(),
             ));
+        }
+        // The fade: a row a device pixel tall at a time, eased in, solid
+        // for its last quarter; on a layer of its own, over the content's
+        // text (a layer draws its quads under its glyphs).
+        if let (Some(f), Some((_, color))) = (self.fade_rect(), self.bottom_fade)
+            && cx.scene.shows(f)
+        {
+            cx.scene.push_layer();
+            let c = color.get();
+            let s = self.scale.max(1.0);
+            let rows = (f.h * s).round().max(1.0) as usize;
+            for k in 0..rows {
+                let t = ((k as f32 + 0.5) / rows as f32 / 0.75).min(1.0);
+                let a = t * t * (3.0 - 2.0 * t);
+                let y = f.y + k as f32 / s;
+                cx.scene.quad(oxide_render::Quad::fill(
+                    Rect::new(f.x, y, f.w, 1.0 / s),
+                    c.with_alpha(c.a * a),
+                ));
+            }
         }
         let g = self.geometry();
         self.bars.draw(cx.scene, &g);
@@ -509,6 +557,71 @@ mod tests {
         let mut scene = oxide_render::Scene::new(1.0);
         tree.paint(&mut scene, &mut text);
         (tree, scroll, rows, field)
+    }
+
+    /// A fading foot (D-468): its band is kept out of the blit and
+    /// repainted with each scroll; a pass-through row laid over it lets a
+    /// scroll through to the view, and a click to its button.
+    #[test]
+    fn a_fading_foot_never_rides_a_blit_and_controls_over_it_pass_scrolls() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style {
+            flex_direction: taffy::FlexDirection::Column,
+            ..Default::default()
+        }));
+        tree.set_root(root);
+        let scroll = tree.add_child(root, ScrollView::new().fade_bottom(40.0, crate::theme::BG));
+        let doc = tree.add_child(
+            scroll,
+            Panel::new(Style {
+                flex_direction: taffy::FlexDirection::Column,
+                flex_shrink: 0.0,
+                ..Default::default()
+            }),
+        );
+        for _ in 0..30 {
+            tree.add_child(doc, boxed(40.0));
+        }
+        let strip = tree.add_child(
+            root,
+            Panel::new(Style {
+                position: taffy::Position::Absolute,
+                inset: taffy::Rect {
+                    left: LengthPercentageAuto::length(0.0),
+                    right: LengthPercentageAuto::length(0.0),
+                    top: LengthPercentageAuto::auto(),
+                    bottom: LengthPercentageAuto::length(4.0),
+                },
+                justify_content: taffy::JustifyContent::FLEX_END,
+                ..Default::default()
+            })
+            .pass_through(),
+        );
+        let button = tree.add_child(
+            strip,
+            Panel::new(Style {
+                size: taffy::Size {
+                    width: Dimension::length(80.0),
+                    height: Dimension::length(24.0),
+                },
+                ..Default::default()
+            }),
+        );
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((400.0, 300.0), 2.0, &mut text);
+        let mut scene = oxide_render::Scene::new(2.0);
+        tree.paint(&mut scene, &mut text);
+        let v = tree.get_mut_quiet::<ScrollView>(scroll).unwrap();
+        let (content, fade) = (v.content_rect(), v.fade_rect().unwrap());
+        assert_eq!(fade, Rect::new(0.0, 260.0, 400.0, 40.0));
+        assert!(content.y + content.h <= fade.y, "the band isn't blitted");
+        // Beside the button, a scroll goes through to the view.
+        let b = tree.frame(button);
+        assert_eq!(tree.hit_test((b.x + 10.0, b.y + 10.0)), Some(button));
+        assert_ne!(tree.hit_test((20.0, b.y + 10.0)), Some(strip));
+        assert!(tree.scroll((20.0, b.y + 10.0), 0.0, 30.0, true));
+        let v = tree.get_mut_quiet::<ScrollView>(scroll).unwrap();
+        assert_eq!(v.offset().1, 30.0);
     }
 
     /// The top hairline (D-433): its device pixel's row is kept out of the

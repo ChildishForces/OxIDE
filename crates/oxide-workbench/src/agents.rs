@@ -740,6 +740,9 @@ struct Chat {
     review: WidgetId,
     changes_menu: WidgetId,
     scroll: WidgetId,
+    /// The log and, laid over its faded foot, the pills and Jump to
+    /// Latest (D-468).
+    log_area: WidgetId,
     /// Above and below the composer while the chat is empty (centring it).
     spaces: [WidgetId; 2],
     context_row: WidgetId,
@@ -1567,6 +1570,7 @@ impl Agents {
             review: w.review,
             changes_menu: w.changes_menu,
             scroll: w.scroll,
+            log_area: w.log_area,
             skeleton: w.skeleton,
             asks: Vec::new(),
             card: None,
@@ -3235,6 +3239,7 @@ impl Agents {
         if tree.is_hidden(c.skeleton) == c.loading {
             tree.set_hidden(c.skeleton, !c.loading);
             tree.set_hidden(c.scroll, c.loading || empty);
+            tree.set_hidden(c.log_area, c.loading || empty);
             let f = tree.frame(c.container);
             tree.invalidate(f);
             tree.set_needs_layout();
@@ -3246,6 +3251,7 @@ impl Agents {
                     tree.set_hidden(w, empty);
                 }
                 tree.set_hidden(c.scroll, empty || c.loading);
+                tree.set_hidden(c.log_area, empty || c.loading);
                 for w in [c.spaces[0], c.spaces[1], c.context_row] {
                     tree.set_hidden(w, !empty);
                 }
@@ -4290,6 +4296,12 @@ const PROMPT_QUEUE: &str = "Queue a follow-up: it's sent when the agent is done"
 /// OpenIDEA's); the composer below keeps to it too (D-271).
 const LOG_WIDTH: f32 = 960.0;
 
+/// How far the log fades out into the background at its foot, under the
+/// pills and Jump to Latest (D-468), and their row's room under them.
+const LOG_FADE: f32 = 44.0;
+const LOG_FADE_FOOT: f32 = 6.0;
+const LOG_PILLS_H: f32 = 24.0;
+
 /// The chat's header and the Changes sidebar's title row: one height, so
 /// their hairlines line up (D-303).
 const HEADER_H: f32 = 36.0;
@@ -4318,6 +4330,7 @@ struct ChatWidgets {
     review: WidgetId,
     changes_menu: WidgetId,
     scroll: WidgetId,
+    log_area: WidgetId,
     skeleton: WidgetId,
     question_slot: WidgetId,
     spaces: [WidgetId; 2],
@@ -4397,15 +4410,38 @@ fn chat_widgets(
     );
     tree.set_hidden(review, true);
     tree.set_hidden(changes_menu, true);
-    // The transcript.
-    let scroll = tree.add_child(conv, ScrollView::new().follows_end());
+    // The transcript, fading out at its foot under the pills and Jump to
+    // Latest laid over it (D-468).
+    let log_area = tree.add_child(
+        conv,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Column,
+            flex_grow: 1.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::auto(),
+            },
+            min_size: oxide_ui::kit::taffy::Size {
+                width: LengthPercentageAuto::length(0.0),
+                height: LengthPercentageAuto::length(0.0),
+            },
+            ..Default::default()
+        }),
+    );
+    let scroll = tree.add_child(
+        log_area,
+        ScrollView::new()
+            .follows_end()
+            .fade_bottom(LOG_FADE, theme::BG),
+    );
     let doc_style = Style {
         flex_direction: FlexDirection::Column,
         padding: oxide_ui::kit::taffy::Rect {
             left: pad(30.0),
             right: pad(30.0),
             top: pad(8.0),
-            bottom: pad(16.0),
+            // Its end clear of the fade (D-468).
+            bottom: pad(LOG_FADE),
         },
         gap: oxide_ui::kit::taffy::Size {
             width: pad(0.0),
@@ -4508,26 +4544,53 @@ fn chat_widgets(
         }),
     );
     tree.set_hidden(queue_box, true);
-    // References and artifacts (D-264).
-    // and Jump to Latest at the right while the log is scrolled up (D-265;
-    // not floating over the log: that's blitted as it scrolls).
-    // A few px clear of the log above (D-272).
-    let pill_row = tree.add_child(
-        dock,
+    // References and artifacts (D-264), and Jump to Latest at the right
+    // while the log is scrolled up (D-265): over the log's faded foot,
+    // which isn't blitted as it scrolls (D-468), in the dock's column.
+    // Pulled up over the foot by its own height and the room under it, so
+    // it takes no room of its own; the mouse goes through it to the log
+    // but for the buttons.
+    let strip = tree.add_child(
+        log_area,
         Panel::new(Style {
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(LOG_PILLS_H),
+            },
             margin: oxide_ui::kit::taffy::Rect {
                 left: side(0.0),
                 right: side(0.0),
-                top: side(4.0),
-                bottom: side(2.0),
+                top: side(-(LOG_PILLS_H + LOG_FADE_FOOT)),
+                bottom: side(LOG_FADE_FOOT),
+            },
+            justify_content: oxide_ui::kit::taffy::JustifyContent::CENTER,
+            ..Default::default()
+        })
+        .pass_through(),
+    );
+    let pill_row = tree.add_child(
+        strip,
+        Panel::new(Style {
+            flex_grow: 1.0,
+            max_size: oxide_ui::kit::taffy::Size {
+                width: LengthPercentageAuto::length(LOG_WIDTH),
+                height: LengthPercentageAuto::auto(),
+            },
+            padding: oxide_ui::kit::taffy::Rect {
+                left: pad(30.0),
+                right: pad(30.0),
+                top: pad(0.0),
+                bottom: pad(0.0),
             },
             ..row_style(6.0)
-        }),
+        })
+        .pass_through(),
     );
     tree.set_hidden(pill_row, true);
-    let pills = tree.add_child(pill_row, Panel::new(row_style(6.0)));
+    let pills = tree.add_child(pill_row, Panel::new(row_style(6.0)).pass_through());
     tree.set_hidden(pills, true);
-    tree.add_child(pill_row, Panel::new(spacer()));
+    tree.add_child(pill_row, Panel::new(spacer()).pass_through());
     let jc = clicks.clone();
     let jump = tree.add_child(
         pill_row,
@@ -4768,6 +4831,7 @@ fn chat_widgets(
         review,
         changes_menu,
         scroll,
+        log_area,
         skeleton,
         question_slot,
         spaces: [top_space, bottom_space],

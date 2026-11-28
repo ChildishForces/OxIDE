@@ -2118,8 +2118,12 @@ impl Widget for DocPopup {
 
     fn measure(&mut self, cx: &mut MeasureCx, width: Option<f32>) -> (f32, f32) {
         // Given less room than usual (beside a wide lookup): wrap to it.
+        // In place, to whole px: layout rounds the frame, which can then be
+        // up to a px narrower than a fractional width, and wrapping again
+        // to that could take a line more than the height measured (a
+        // chat's message cut off at its foot).
         let max_w = match width {
-            Some(w) if self.embedded => w.max(80.0),
+            Some(w) if self.embedded => w.floor().max(80.0),
             _ => width.map_or(MAX_WIDTH, |w| w.clamp(240.0, MAX_WIDTH)),
         };
         // In place, a width measured before (since the text or scale
@@ -2152,8 +2156,10 @@ impl Widget for DocPopup {
         self.bounds = b;
         let s = cx.scale;
         // In place: laid out at the width it was given, whichever width
-        // was measured last.
-        if self.embedded && b.w != self.max_w && b.w > 0.0 {
+        // was measured last. A frame rounded up to the next px keeps the
+        // lines measured (wider, the same text could wrap to fewer lines
+        // than the height it was given).
+        if self.embedded && b.w > 0.0 && (b.w < self.max_w || b.w > self.max_w + 1.0) {
             self.max_w = b.w;
             self.laid.clear();
         }
@@ -2834,6 +2840,48 @@ mod tests {
             fresh_tree.invalidate_all();
             fresh_tree.paint(&mut scene, &mut text);
             assert_eq!(rows(&mut tree, doc), rows(&mut fresh_tree, fresh), "at {w}");
+        }
+    }
+
+    /// In place, at any fractional width and position: what's drawn is
+    /// never taller than the frame it was measured for. Layout rounds the
+    /// frame to whole px, so it can come out narrower than the width
+    /// measured; wrapping again to that took a line more than the height
+    /// allowed, and a chat message's last line was cut off.
+    #[test]
+    fn in_place_it_never_draws_taller_than_its_frame() {
+        use crate::kit::widgets::Panel;
+        let md = "A paragraph long enough to wrap over a few lines, with words of all sorts of lengths so that some width makes a line fit to a fraction of a pixel.\n\n- and a list item that wraps as well when the room is narrow enough";
+        let mut text = oxide_render::TextSystem::new();
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(taffy::Style {
+            flex_direction: taffy::FlexDirection::Column,
+            padding: taffy::Rect {
+                left: taffy::LengthPercentage::length(0.7),
+                right: taffy::LengthPercentage::length(0.0),
+                top: taffy::LengthPercentage::length(0.0),
+                bottom: taffy::LengthPercentage::length(0.0),
+            },
+            ..Default::default()
+        }));
+        tree.set_root(root);
+        let doc = tree.add_child(root, DocPopup::embedded(md, None));
+        let mut w = 200.0;
+        while w < 420.0 {
+            tree.layout((w, 800.0), 2.0, &mut text);
+            let mut scene = oxide_render::Scene::new(2.0);
+            tree.invalidate_all();
+            tree.paint(&mut scene, &mut text);
+            let f = tree.frame(doc);
+            let d = tree.get_mut_quiet::<DocPopup>(doc).unwrap();
+            assert!(
+                d.content_h <= f.h + 0.01,
+                "at {w}: drawn {} tall in a {} frame ({} wide)",
+                d.content_h,
+                f.h,
+                f.w
+            );
+            w += 0.3;
         }
     }
 

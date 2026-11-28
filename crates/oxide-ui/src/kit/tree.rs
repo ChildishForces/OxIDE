@@ -1792,7 +1792,12 @@ impl WidgetTree {
                 return Some(hit);
             }
         }
-        contains(&frame, pos).then_some(id)
+        // One the mouse goes through (D-468): only its children are hit.
+        let through = self
+            .node(id)
+            .and_then(|n| n.widget.as_ref())
+            .is_some_and(|w| !w.hit_testable());
+        (contains(&frame, pos) && !through).then_some(id)
     }
 
     /// Run `f` with the widget borrowed out of the arena, so the context can
