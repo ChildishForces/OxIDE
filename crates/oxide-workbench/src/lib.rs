@@ -50,6 +50,7 @@ pub mod hierarchy_query;
 mod history;
 mod hover;
 mod intentions;
+pub mod intentions_query;
 mod keymap_page;
 pub mod language;
 mod list_popup;

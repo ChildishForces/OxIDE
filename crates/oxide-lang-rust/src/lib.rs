@@ -117,6 +117,8 @@ impl Language for Rust {
                 extensions: vec!["rs"],
                 find: std::sync::Arc::new(runnables::find),
             }],
+            // rust-analyzer's assists cover these (D-504).
+            intentions: Vec::new(),
             // rust-analyzer's declaration goes from an impl's item to the
             // trait's (D-482); implementation, down.
             hierarchy: vec![oxide_workbench::language::HierarchyContribution {

@@ -39,6 +39,8 @@ const TYPESCRIPT: &str = include_str!("../queries/typescript.scm");
 /// What implements and overrides what (D-492).
 const TS_HIERARCHY: &str = include_str!("../queries/hierarchy-typescript.scm");
 const JS_HIERARCHY: &str = include_str!("../queries/hierarchy-javascript.scm");
+/// The shapes OxIDE's own intentions work on (D-505).
+const INTENTIONS: &str = include_str!("../queries/intentions-typescript.scm");
 
 const JS_EXTENSIONS: &[&str] = &["js", "mjs", "cjs", "jsx"];
 const TS_EXTENSIONS: &[&str] = &["ts", "mts", "cts"];
@@ -219,6 +221,8 @@ impl Language for TypeScript {
                 .collect(),
             // The gutter's implements / implemented markers (D-492).
             hierarchy: hierarchy(),
+            // OxIDE's own ⌥Enter intentions (D-505).
+            intentions: intentions(),
             // Tests' ▶ (D-372): describe/it/test in test files.
             runnables: vec![RunnablesContribution {
                 language: "typescript",
@@ -264,6 +268,49 @@ fn family(grammar: oxide_syntax::Grammar) -> Result<oxide_syntax::Grammar, Strin
 /// The hierarchy finders: JavaScript's classes; TypeScript's and TSX's
 /// classes and interfaces. Up by the supertypes' definitions (tsserver has
 /// no "go to base"), down by implementations (the defaults).
+/// How JavaScript and TypeScript write what the intentions engine writes.
+pub const INTENTION_SYNTAX: oxide_workbench::language::IntentionSyntax =
+    oxide_workbench::language::IntentionSyntax {
+        not: "!",
+        and: &["&&"],
+        or: &["||"],
+        write_and: "&&",
+        write_or: "||",
+        negated: &[("<", ">="), (">", "<="), ("==", "!="), ("===", "!==")],
+        flipped: &[
+            ("<", ">"),
+            ("<=", ">="),
+            ("==", "=="),
+            ("!=", "!="),
+            ("===", "==="),
+            ("!==", "!=="),
+        ],
+        true_: "true",
+        false_: "false",
+        if_else: |c, t, e, ind, unit| {
+            format!("if ({c}) {{\n{ind}{unit}{t}\n{ind}}} else {{\n{ind}{unit}{e}\n{ind}}}")
+        },
+        return_stmt: |e| format!("return {e};"),
+        assign_stmt: |t, e| format!("{t} = {e};"),
+    };
+
+/// OxIDE's own intentions for every grammar of the language (D-505).
+fn intentions() -> Vec<oxide_workbench::language::IntentionContribution> {
+    use oxide_workbench::language::IntentionContribution as I;
+    [
+        (JS_EXTENSIONS, tree_sitter_javascript::LANGUAGE),
+        (TS_EXTENSIONS, tree_sitter_typescript::LANGUAGE_TYPESCRIPT),
+        (TSX_EXTENSIONS, tree_sitter_typescript::LANGUAGE_TSX),
+    ]
+    .into_iter()
+    .map(|(exts, lang)| I {
+        extensions: exts.to_vec(),
+        find: oxide_workbench::intentions_query::finder(lang.into(), INTENTIONS, INTENTION_SYNTAX)
+            .expect("bundled intentions query compiles"),
+    })
+    .collect()
+}
+
 fn hierarchy() -> Vec<oxide_workbench::language::HierarchyContribution> {
     use oxide_workbench::language::HierarchyContribution as H;
     [
@@ -597,6 +644,166 @@ export class Square extends ns.Base {
                 (6, s("f"), s("B"), OVERRIDABLE, vec![s("A")]),
                 (8, s("C"), s(""), Type, none),
             ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod intention_tests {
+    use oxide_workbench::intentions_query::apply;
+
+    /// The intentions at `|` (or the `[…]` selection) in `src`: (id, the
+    /// text after applying it).
+    fn at(ext: &str, src: &str) -> Vec<(&'static str, String)> {
+        // A selection first: `|` also appears in `||`.
+        let (text, range) = if let (Some(a), Some(b)) = (src.find('['), src.find(']')) {
+            (src.replacen('[', "", 1).replacen(']', "", 1), a..b - 1)
+        } else {
+            let i = src.find('|').unwrap();
+            (src.replacen('|', "", 1), i..i)
+        };
+        let all = super::intentions();
+        let f = all.iter().find(|f| f.extensions.contains(&ext)).unwrap();
+        (f.find)(&text, range)
+            .into_iter()
+            .map(|i| (i.id, apply(&text, &i.edits)))
+            .collect()
+    }
+
+    fn one(ext: &str, id: &str, src: &str) -> String {
+        let found = at(ext, src);
+        found
+            .iter()
+            .find(|(i, _)| *i == id)
+            .unwrap_or_else(|| panic!("no {id} in {found:?}"))
+            .1
+            .clone()
+    }
+
+    #[test]
+    fn invert_if_negates_and_swaps() {
+        let src = "function f(a, b) {\n  i|f (a < b && b > 0) {\n    return 1;\n  } else {\n    return 2;\n  }\n}\n";
+        assert_eq!(
+            one("ts", "invert-if", src),
+            "function f(a, b) {\n  if (a >= b || b <= 0) {\n    return 2;\n  } else {\n    return 1;\n  }\n}\n"
+        );
+        // A not goes, its parentheses too; literals flip.
+        assert!(
+            one("js", "invert-if", "if (|!(x)) { a(); } else { b(); }")
+                .starts_with("if (x) { b(); }")
+        );
+        assert!(
+            one("ts", "invert-if", "if (|true) { a(); } else { b(); }").starts_with("if (false)")
+        );
+        // A call is negated as a whole.
+        assert!(
+            one("ts", "invert-if", "if (|ok(x)) { a(); } else { b(); }").starts_with("if (!ok(x))")
+        );
+        // An `||` under `&&` gets parentheses: !(a || b) && c → …
+        assert!(
+            one(
+                "ts",
+                "invert-if",
+                "if (|(a || b) && c) { x(); } else { y(); }"
+            )
+            .starts_with("if (!a && !b || !c)")
+        );
+    }
+
+    #[test]
+    fn invert_if_needs_an_else_block_and_the_caret_in_its_head() {
+        let ids = |s: &str| at("ts", s).into_iter().map(|x| x.0).collect::<Vec<_>>();
+        assert!(!ids("if (|a) { x(); }").contains(&"invert-if"), "no else");
+        assert!(
+            !ids("if (|a) { x(); } else if (b) { y(); }").contains(&"invert-if"),
+            "else if"
+        );
+        assert!(
+            !ids("if (a) { x|(); } else { y(); }").contains(&"invert-if"),
+            "in a block"
+        );
+    }
+
+    #[test]
+    fn nested_ifs_merge() {
+        let src = "function f() {\n  i|f (a || b) {\n    if (c) {\n      go();\n      more();\n    }\n  }\n}\n";
+        assert_eq!(
+            one("ts", "merge-ifs", src),
+            "function f() {\n  if ((a || b) && c) {\n    go();\n    more();\n  }\n}\n"
+        );
+        let ids: Vec<_> = at("ts", "i|f (a) {\n  if (b) { x(); }\n  y();\n}\n")
+            .into_iter()
+            .map(|x| x.0)
+            .collect();
+        assert!(!ids.contains(&"merge-ifs"), "more than the inner if");
+    }
+
+    #[test]
+    fn ternaries_invert_and_become_ifs() {
+        assert_eq!(
+            one("ts", "invert-ternary", "const m = a > |b ? a : b;"),
+            "const m = a <= b ? b : a;"
+        );
+        let src = "function f(a, b) {\n  return a > b ? |a : b;\n}\n";
+        assert_eq!(
+            one("ts", "ternary-to-if", src),
+            "function f(a, b) {\n  if (a > b) {\n    return a;\n  } else {\n    return b;\n  }\n}\n"
+        );
+        assert_eq!(
+            one("js", "ternary-to-if", "x = c ? |1 : 2;\n"),
+            "if (c) {\n    x = 1;\n} else {\n    x = 2;\n}\n"
+        );
+        let ids: Vec<_> = at("ts", "const m = c ? |1 : 2;")
+            .into_iter()
+            .map(|x| x.0)
+            .collect();
+        assert!(
+            !ids.contains(&"ternary-to-if"),
+            "a const can't be assigned twice"
+        );
+    }
+
+    #[test]
+    fn binaries_flip_and_de_morgan() {
+        assert_eq!(one("ts", "flip-binary", "if (a <| b) {}"), "if (b > a) {}");
+        assert_eq!(one("ts", "flip-binary", "x = a ==|= b;"), "x = b === a;");
+        assert_eq!(one("ts", "flip-binary", "x = a &|& b;"), "x = b && a;");
+        let ids: Vec<_> = at("ts", "x = f() <| g();")
+            .into_iter()
+            .map(|x| x.0)
+            .collect();
+        assert!(!ids.contains(&"flip-binary"), "calls keep their order");
+        assert!(at("ts", "x = a + b| ;").is_empty(), "not on the operator");
+        assert_eq!(
+            one("ts", "de-morgan", "if (a < b &|& b > 0) {}"),
+            "if (!(a >= b || b <= 0)) {}"
+        );
+        assert_eq!(one("ts", "de-morgan", "x = !(a |&& !b);"), "x = !a || b;");
+        assert_eq!(
+            one("ts", "de-morgan", "x = c && !(a ||| b);"),
+            "x = c && !a && !b;"
+        );
+        assert_eq!(
+            one("ts", "de-morgan", "x = c || !([a && b]);"),
+            "x = c || !a || !b;"
+        );
+        assert_eq!(
+            one("ts", "de-morgan", "x = c && !(a |&& b);"),
+            "x = c && (!a || !b);"
+        );
+        // A selection covering the expression works too.
+        assert_eq!(one("ts", "de-morgan", "x = [a || b];"), "x = !(!a && !b);");
+    }
+
+    #[test]
+    fn javascript_and_tsx_share_it() {
+        assert_eq!(
+            one("tsx", "flip-binary", "const v = <A x={a <| b} />;"),
+            "const v = <A x={b > a} />;"
+        );
+        assert_eq!(
+            one("js", "invert-ternary", "y = |c ? 1 : 2;"),
+            "y = !c ? 2 : 1;"
         );
     }
 }

@@ -75,6 +75,8 @@ pub struct LanguageContributions {
     pub runnables: Vec<RunnablesContribution>,
     /// What implements what, for the gutter's markers (D-482).
     pub hierarchy: Vec<HierarchyContribution>,
+    /// OxIDE's own ⌥Enter intentions (D-505).
+    pub intentions: Vec<IntentionContribution>,
     /// Settings it declares, and how they configure its server (D-160).
     pub settings: Vec<crate::settings::SettingDef>,
     pub server_config: Vec<ServerConfig>,
@@ -426,6 +428,54 @@ pub enum DownStrategy {
     /// written (for a type) or an implementing member (for a member):
     /// for servers without `implementation`.
     References,
+}
+
+/// One of OxIDE's own intentions at the caret (D-505): its edits are
+/// byte ranges of the text it was found in, in order, not overlapping.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Intention {
+    /// What it is, the same in every language (`invert-if`), for telling
+    /// it apart from a server's action that does the same.
+    pub id: &'static str,
+    pub title: String,
+    pub edits: Vec<(std::ops::Range<usize>, String)>,
+}
+
+/// Finds the intentions for a selection (byte range; empty: the caret) in
+/// a file's text. Plain text in, so it may run on a worker thread.
+pub type FindIntentions =
+    std::sync::Arc<dyn Fn(&str, std::ops::Range<usize>) -> Vec<Intention> + Send + Sync>;
+
+/// A language's own intentions, for files of `extensions` (D-505).
+#[derive(Clone)]
+pub struct IntentionContribution {
+    pub extensions: Vec<&'static str>,
+    pub find: FindIntentions,
+}
+
+/// How a language writes what the intentions engine writes (D-505).
+#[derive(Clone, Copy, Debug)]
+pub struct IntentionSyntax {
+    /// Logical not, as written before an operand (`!`, `not `).
+    pub not: &'static str,
+    /// The operators that are logical and and or, and how to write them.
+    pub and: &'static [&'static str],
+    pub or: &'static [&'static str],
+    pub write_and: &'static str,
+    pub write_or: &'static str,
+    /// Comparisons and their negations (`<` and `>=`), both ways round.
+    pub negated: &'static [(&'static str, &'static str)],
+    /// Comparisons and what they become with their operands swapped (`<`
+    /// and `>`; `==` and `==`).
+    pub flipped: &'static [(&'static str, &'static str)],
+    pub true_: &'static str,
+    pub false_: &'static str,
+    /// An if/else statement: (condition, then statement, else statement,
+    /// the if's indent, one indent unit).
+    pub if_else: fn(&str, &str, &str, &str, &str) -> String,
+    /// A return of a value, and an assignment.
+    pub return_stmt: fn(&str) -> String,
+    pub assign_stmt: fn(&str, &str) -> String,
 }
 
 /// A language's hierarchy items, for files of `extensions` (D-482, D-491).
@@ -989,6 +1039,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.language_servers.extend(c.language_servers);
         all.runnables.extend(c.runnables);
         all.hierarchy.extend(c.hierarchy);
+        all.intentions.extend(c.intentions);
         all.symbol_icons.extend(c.symbol_icons);
         all.settings.extend(c.settings);
         all.server_config.extend(c.server_config);

@@ -7050,6 +7050,42 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - OxIDE starts clangd with `--header-insertion=never`, which may be why no add-include fix came for `std::vector` (C7).
   - Roslyn's and kotlin-lsp's implement-members fixes didn't show at the place probed (on the class line, not its name). C6 and C3 will look again.
 
+### D-505 · OxIDE's own intentions: a query-driven engine (intentions plan, P1)
+
+- **Chunk P1** of [`intentions-plan.md`](intentions-plan.md), on Chris's go-ahead ("let's keep going").
+- **Platform** (`intentions_query.rs`, `language.rs`):
+  - A language contributes `IntentionContribution { extensions, find }`. `find(text, selection)` gives `Intention { id, title, edits }`, the edits as byte ranges.
+  - `intentions_query::finder(language, query, IntentionSyntax)` makes `find` from an `intentions.scm` and a syntax table.
+  - **Captures:** shapes `@if`, `@ternary`, `@binary`, `@not`, `@paren`, `@true`/`@false`, `@return`, `@assign` with their parts, and `@effect` (calls, assignments, `await`…).
+  - **The syntax table** says how the language writes not, and/or, opposite and flipped comparisons, literals, if/else, return and assignment.
+  - **How it runs:** only the top-level item around the caret is matched; the parse and match are per call (on a worker, P2).
+- **The intentions, IntelliJ's names:**
+  - **Invert 'if' condition:** caret in the if's head, with an else block (not else-if).
+  - **Merge nested 'if's:** the then block holds only an if, neither with an else. The moved block is de-indented.
+  - **Invert conditional expression.**
+  - **Replace '?:' with 'if else':** as a return's value or an assignment statement's; not a `const`.
+  - **Flip 'op':** comparisons, equality and `&&`/`||`, caret on the operator, only if neither operand has an `@effect` (calls keep their order).
+  - **Apply De Morgan's law:** `a && b` → `!(!a || !b)`; inside `!( … )` the not goes.
+  - **Negation simplifies:**
+    - `!x` → `x`;
+    - comparisons → their opposite;
+    - `&&` ↔ `||` by De Morgan;
+    - literals flip;
+    - anything else `!x` or `!( … )`;
+    - parentheses only where the surrounding operator binds tighter.
+- **First user:** JavaScript, TypeScript and TSX share `queries/intentions-typescript.scm`. Rust contributes none (rust-analyzer has them, D-504).
+- **Not yet in P1:** if/else → ternary, braces, split `&&` into nested ifs, and split/join declarations need more per-language writing. They come with the language chunks (L1 for TypeScript).
+- **Verified:**
+  - **Tests** in TS, TSX and JS:
+    - invert if with compound conditions, `!(x)`, literals and calls;
+    - where invert if isn't offered (no else, else if, caret in a block);
+    - merge with de-indent, and not with more than the inner if;
+    - invert ternary;
+    - ternary → if for return and assignment, not for a `const`;
+    - flip for `<` and `===` and `&&`, not with calls, not off the operator;
+    - De Morgan, including inside a not, under `&&`/`||` parents, and on a selection.
+  - **Checks:** fmt, clippy (no new warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
