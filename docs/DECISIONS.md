@@ -6937,6 +6937,32 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Found:** without a compile database, clangd reads a `.h` as C (`-x c-header`). `std::` doesn't resolve then, and methods returning `std::string` got no ↓ (only `double area()` did). With `-xc++` in `compile_flags.txt` everything resolved. Real projects have a compile database; a header-only folder without one doesn't, so this is worth knowing (OxIDE doesn't configure clangd's flags).
   - **Checks:** fmt, clippy (no new warnings), all tests.
 
+### D-499 · Hierarchy markers for Python; members' overrides through their class's subclasses; only long work counts as a project change
+
+- **Chunk L7** of [`hierarchy-markers-plan.md`](hierarchy-markers-plan.md).
+- **Query** (`oxide-lang-python/queries/hierarchy.scm`):
+  - **Containers:** classes subclassing `Protocol` are `@interface`; others are `@type`. Bases are supertypes (`metaclass=` isn't).
+  - **Members:**
+    - `@override` (plain or `typing.override`) → certain;
+    - `@abstractmethod` (plain or `abc.`) → abstract;
+    - every other method → overridable, and a candidate when its class has bases.
+    - Functions nested in methods aren't members: the patterns go through the class's `block`.
+- **Strategies:** up by the bases' definitions and a method by name; down by **references** (pyright has no implementation request).
+- **Platform, found here:**
+  - **A member's overrides come through its class's subclasses.** pyright's references to a method don't include the methods overriding it, so filtering them found nothing. For a member, `DownStrategy::References` now asks for references to its *class*, keeps those that are a base in another class (`subtypes_at`), and takes the same-named method of each.
+    - Only direct subclasses are found this way: a grandchild that overrides isn't listed.
+  - **D-495's "a finished import is a project change" looped with pyright.** pyright reports a short analysis progress after the questions, so each one started a new round, which asked again, round after round. Each round was cancelled before its reads finished, so nothing showed.
+    - **The fix:** only work that lasted at least a second (`LONG_WORK`: an import, indexing) counts.
+    - **Rechecked:** kotlin-lsp's Gradle import still qualifies; pyright now makes one round.
+- **Not marked:** `Protocol`s implemented by structure. Nothing names them, so references find no implementations.
+- **Verified:**
+  - **Tests:** the query (a `Protocol`, an abstract class with `Generic[T]` and `metaclass=`, `@abstractmethod`, `@typing.override`, a nested function left out, a class without bases), and a member finding its override through its class's subtype.
+  - **Live, against pyright 1.1** (from npm into a throwaway `/tmp` project, approved), on a module in `/tmp`:
+    - **Down:** `Base` gets I↓, `Base.area` (abstract) I↓ and `Base.describe` O↓.
+    - **Up:** `Square.area` gets I↑ and `Square.describe` (`@override`) O↑.
+    - **Clicks:** clicking `Base`'s marker lists `Square` and `Circle`.
+  - **Checks:** fmt, clippy (no new warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

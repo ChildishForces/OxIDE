@@ -13,6 +13,8 @@ use oxide_workbench::language::{
 };
 
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
+/// What implements and overrides what (D-499).
+const HIERARCHY: &str = include_str!("../queries/hierarchy.scm");
 const EXTENSIONS: &[&str] = &["py", "pyi", "pyw"];
 
 pub struct Python;
@@ -28,6 +30,8 @@ impl Language for Python {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // The gutter's implements / implemented markers (D-499).
+            hierarchy: vec![hierarchy()],
             // New ▸ in the project view (D-426).
             new_files: vec![oxide_workbench::language::NewFileType {
                 title: "Python File",
@@ -164,5 +168,105 @@ mod tests {
         assert_eq!(cap("greet"), Some("function"), "{all:?}");
         assert_eq!(cap("self"), Some("keyword"), "{all:?}");
         assert_eq!(cap("int"), Some("type"), "{all:?}");
+    }
+}
+
+/// Python's hierarchy finder (D-499): up by the bases' definitions and a
+/// method by name; down by references kept where they're a base or an
+/// overriding method (pyright has no implementation request).
+fn hierarchy() -> oxide_workbench::language::HierarchyContribution {
+    oxide_workbench::language::HierarchyContribution::from_query(
+        EXTENSIONS.to_vec(),
+        tree_sitter_python::LANGUAGE.into(),
+        HIERARCHY,
+    )
+    .expect("the bundled hierarchy query compiles")
+    .down(oxide_workbench::language::DownStrategy::References)
+}
+
+#[cfg(test)]
+mod hierarchy_tests {
+    use oxide_workbench::language::HierarchyKind::{self, *};
+
+    #[test]
+    fn protocols_classes_and_methods() {
+        let src = "\
+class Shape(Protocol):
+    def area(self) -> float: ...
+
+class Base(abc.ABC, Generic[T], metaclass=Meta):
+    @abstractmethod
+    def area(self): ...
+    @typing.override
+    def describe(self):
+        def helper(): pass
+        return ''
+    def plain(self): pass
+
+class Lone:
+    def f(self): pass
+";
+        let found: Vec<(usize, String, HierarchyKind, Vec<String>)> =
+            (super::hierarchy().find)(src)
+                .into_iter()
+                .map(|i| {
+                    (
+                        i.line,
+                        i.name,
+                        i.kind,
+                        i.supers.into_iter().map(|s| s.name).collect(),
+                    )
+                })
+                .collect();
+        let s = |x: &str| x.to_string();
+        let bases = vec![s("ABC"), s("Generic")];
+        let candidate = Implementing {
+            what: "method",
+            certain: false,
+        };
+        let overridable = Member {
+            provided: true,
+            what: "method",
+        };
+        assert_eq!(
+            found,
+            vec![
+                (0, s("Shape"), Interface, vec![s("Protocol")]),
+                (
+                    1,
+                    s("area"),
+                    Member {
+                        provided: false,
+                        what: "method"
+                    },
+                    vec![s("Protocol")]
+                ),
+                (3, s("Base"), Type, bases.clone()),
+                (5, s("area"), candidate, bases.clone()),
+                (
+                    5,
+                    s("area"),
+                    Member {
+                        provided: false,
+                        what: "method"
+                    },
+                    bases.clone()
+                ),
+                (
+                    7,
+                    s("describe"),
+                    Implementing {
+                        what: "method",
+                        certain: true
+                    },
+                    bases.clone()
+                ),
+                (7, s("describe"), overridable, bases.clone()),
+                (10, s("plain"), candidate, bases.clone()),
+                (10, s("plain"), overridable, bases.clone()),
+                (12, s("Lone"), Type, vec![]),
+                (13, s("f"), overridable, vec![]),
+            ]
+        );
     }
 }

@@ -180,6 +180,8 @@ enum Outcome {
 /// strategies (as the server allows) and the round's answers.
 struct Ctx<'a> {
     path: &'a Path,
+    /// The file's items (a member's owner).
+    items: &'a [HierarchyItem],
     round: &'a Round,
     up: UpStrategy,
     down: Option<DownStrategy>,
@@ -268,26 +270,55 @@ impl Ctx<'_> {
                 Some(DownStrategy::Implementation) => self
                     .answer(&here(Goto::Implementation), &mut needs)
                     .map(|l| (elsewhere(self.path, item, l.to_vec()), false)),
-                Some(DownStrategy::References) => self
-                    .answer(&here(Goto::References), &mut needs)
-                    .map(|l| l.to_vec())
-                    .and_then(|locs| {
-                        let mut kept = Vec::new();
-                        for l in locs {
-                            let Some(p) = uri_to_path(&l.uri) else {
-                                continue;
-                            };
-                            let Some(f) = self.file(&p, &mut needs) else {
-                                continue;
-                            };
-                            if f.is_some_and(|f| implements_at(f, item, &l)) {
-                                kept.push(l);
+                Some(DownStrategy::References) => {
+                    // A member: through its type's subtypes (servers'
+                    // references to a method don't include its overrides).
+                    let owner = match item.kind {
+                        HierarchyKind::Member { .. } => item.owner.and_then(|o| self.items.get(o)),
+                        _ => None,
+                    };
+                    let ask_at = owner.unwrap_or(item);
+                    let key: AskKey = (
+                        Goto::References,
+                        self.path.to_path_buf(),
+                        ask_at.line as u32,
+                        ask_at.column16,
+                    );
+                    self.answer(&key, &mut needs)
+                        .map(|l| l.to_vec())
+                        .and_then(|locs| {
+                            let mut kept = Vec::new();
+                            for l in locs {
+                                let Some(p) = uri_to_path(&l.uri) else {
+                                    continue;
+                                };
+                                let Some(Some(f)) = self.file(&p, &mut needs) else {
+                                    continue;
+                                };
+                                let subtypes = subtypes_at(f, &l);
+                                if owner.is_none() {
+                                    if !subtypes.is_empty() {
+                                        kept.push(l);
+                                    }
+                                    continue;
+                                }
+                                for ci in subtypes {
+                                    kept.extend(
+                                        f.items
+                                            .iter()
+                                            .filter(|it| {
+                                                it.owner == Some(ci) && it.name == item.name
+                                            })
+                                            .take(1)
+                                            .map(|it| name_location(&p, it)),
+                                    );
+                                }
                             }
-                        }
-                        needs
-                            .is_empty()
-                            .then(|| (elsewhere(self.path, item, kept), false))
-                    }),
+                            needs
+                                .is_empty()
+                                .then(|| (elsewhere(self.path, item, kept), false))
+                        })
+                }
             },
         };
         match out {
@@ -332,22 +363,8 @@ impl Ctx<'_> {
                     .filter(|it| it.owner == Some(ci) && it.name == name)
                     .collect();
                 if let Some(m) = members.first() {
-                    let len: u32 = m.name.chars().map(|c| c.len_utf16() as u32).sum();
-                    let at = oxide_lsp::Position {
-                        line: m.line as u32,
-                        character: m.column16,
-                    };
                     found.push((
-                        Location {
-                            uri: path_to_uri(&p),
-                            range: oxide_lsp::Range {
-                                start: at,
-                                end: oxide_lsp::Position {
-                                    line: at.line,
-                                    character: at.character + len,
-                                },
-                            },
-                        },
+                        name_location(&p, m),
                         match self.has_default {
                             Some(has) => has(&f.text, m.line),
                             None => has_body(members.iter().copied()),
@@ -386,23 +403,40 @@ fn has_body<'a>(items: impl Iterator<Item = &'a HierarchyItem>) -> bool {
     body
 }
 
-/// Whether a reference `l` in read file `f` is an implementation of
-/// `item`: a supertype as written (for an interface or type), or an
-/// implementing member of that name (for a member).
-fn implements_at(f: &ScannedFile, item: &HierarchyItem, l: &Location) -> bool {
+/// The interfaces and types in read file `f` that name a reference `l` as
+/// a supertype (their indices): what implements or extends what `l`
+/// refers to.
+fn subtypes_at(f: &ScannedFile, l: &Location) -> Vec<usize> {
     let (line, col) = (l.range.start.line as usize, l.range.start.character);
-    match item.kind {
-        HierarchyKind::Interface | HierarchyKind::Type => f.items.iter().any(|it| {
+    f.items
+        .iter()
+        .enumerate()
+        .filter(|(_, it)| matches!(it.kind, HierarchyKind::Interface | HierarchyKind::Type))
+        .filter(|(_, it)| {
             it.supers
                 .iter()
                 .any(|s| s.line == line && s.column16 == col)
-        }),
-        _ => f.items.iter().any(|it| {
-            matches!(it.kind, HierarchyKind::Implementing { .. })
-                && it.line == line
-                && it.column16 == col
-                && it.name == item.name
-        }),
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Where an item's name is in `path`, as a location.
+fn name_location(path: &Path, it: &HierarchyItem) -> Location {
+    let len: u32 = it.name.chars().map(|c| c.len_utf16() as u32).sum();
+    let at = oxide_lsp::Position {
+        line: it.line as u32,
+        character: it.column16,
+    };
+    Location {
+        uri: path_to_uri(path),
+        range: oxide_lsp::Range {
+            start: at,
+            end: oxide_lsp::Position {
+                line: at.line,
+                character: at.character + len,
+            },
+        },
     }
 }
 
@@ -590,6 +624,7 @@ impl Hierarchy {
         };
         let ctx = Ctx {
             path: &d.path,
+            items: &d.items,
             round: &d.round,
             up,
             down,
@@ -1082,6 +1117,7 @@ mod tests {
         let ctx = |round: &Round| -> Outcome {
             Ctx {
                 path: &here,
+                items: &[],
                 round,
                 up: UpStrategy::SupersByName,
                 down: Some(DownStrategy::Implementation),
@@ -1133,6 +1169,7 @@ mod tests {
         round.files.insert(lib, Some(Some(library())));
         let out = Ctx {
             path: &here,
+            items: &[],
             round: &round,
             up: UpStrategy::SupersByName,
             down: Some(DownStrategy::References),
@@ -1145,6 +1182,57 @@ mod tests {
         // Only `Mid`'s supertype list: the other is a mere use.
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].range.start.line, 6);
+    }
+
+    #[test]
+    fn a_member_finds_its_overrides_through_its_types_subtypes() {
+        let here = PathBuf::from("/p/src/main.x");
+        let lib = PathBuf::from("/p/src/lib.x");
+        // Here: `Base` and its `fmt`.
+        let mut base = item(HierarchyKind::Interface);
+        base.name = "Base".into();
+        let mut fmt = item(HierarchyKind::Member {
+            provided: true,
+            what: "method",
+        });
+        fmt.line = 1;
+        fmt.owner = Some(0);
+        let items = vec![base, fmt.clone()];
+        // There: `Mid` extends `Base` (line 6, column 14) and overrides
+        // `fmt` on line 7.
+        let mut scanned = Arc::try_unwrap(library()).ok().unwrap();
+        let mut over = item(IMPLEMENTING);
+        over.line = 7;
+        over.column16 = 7;
+        over.owner = Some(2);
+        scanned.items.push(over);
+        let mut round = Round::default();
+        // References to `Base` (the member's type), not to `fmt`.
+        round.answers.insert(
+            (Goto::References, here.clone(), 0, 0),
+            Answer::Done(vec![at("/p/src/lib.x", 6, 14), at("/p/src/lib.x", 9, 1)]),
+        );
+        round.files.insert(lib, Some(Some(Arc::new(scanned))));
+        let out = Ctx {
+            path: &here,
+            items: &items,
+            round: &round,
+            up: UpStrategy::SupersByName,
+            down: Some(DownStrategy::References),
+            has_default: None,
+        }
+        .resolve(&fmt);
+        let Outcome::Done { targets, .. } = out else {
+            panic!("done: {out:?}");
+        };
+        assert_eq!(targets.len(), 1);
+        assert_eq!(
+            (
+                targets[0].range.start.line,
+                targets[0].range.start.character
+            ),
+            (7, 7)
+        );
     }
 
     #[test]

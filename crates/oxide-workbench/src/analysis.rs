@@ -44,6 +44,10 @@ struct Server {
     progress: Option<String>,
     /// Work-done progress under way, by token (D-118).
     work: Vec<(String, TaskProgress)>,
+    /// When the work under way began, by token, and whether any of it
+    /// was long (an import, indexing: D-499).
+    work_started: HashMap<String, Instant>,
+    long_work: bool,
     quiescent: bool,
     started: Instant,
     ready_after: Option<f32>,
@@ -329,6 +333,10 @@ pub struct ServerInfo {
     pub state: ServerState,
     pub detail: String,
 }
+
+/// Work-done progress at least this long is an import or indexing, after
+/// which what a server knows of the project may have changed (D-499).
+const LONG_WORK: Duration = Duration::from_secs(1);
 
 /// A pending completion: server, request, editor, prefix start, caret and
 /// buffer version it was asked for.
@@ -773,6 +781,8 @@ impl Analysis {
             name: program_name(&s.command),
             progress,
             work: Vec::new(),
+            work_started: HashMap::new(),
+            long_work: false,
             quiescent: false,
             started: Instant::now(),
             ready_after: None,
@@ -1684,9 +1694,19 @@ impl Analysis {
                 match (at, done) {
                     (Some(i), true) => {
                         server.work.remove(i);
-                        // Its last task done (an import, indexing): what it
-                        // knows of the project may have changed (D-495).
-                        if server.work.is_empty() {
+                        if server
+                            .work_started
+                            .remove(&token)
+                            .is_some_and(|t| t.elapsed() >= LONG_WORK)
+                        {
+                            server.long_work = true;
+                        }
+                        // Its last task done, after a long one (an import,
+                        // indexing): what it knows of the project may have
+                        // changed (D-495). A quick pass (pyright analysing
+                        // after each question) isn't: counting it made the
+                        // markers ask, and it analyse, for ever (D-499).
+                        if server.work.is_empty() && std::mem::take(&mut server.long_work) {
                             self.project_generation += 1;
                         }
                     }
@@ -1706,7 +1726,10 @@ impl Analysis {
                                     old.detail = task.detail;
                                 }
                             }
-                            None => server.work.push((token, task)),
+                            None => {
+                                server.work_started.insert(token.clone(), Instant::now());
+                                server.work.push((token, task))
+                            }
                         }
                     }
                 }
