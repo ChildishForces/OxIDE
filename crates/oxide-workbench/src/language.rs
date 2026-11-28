@@ -439,6 +439,19 @@ pub struct Intention {
     pub id: &'static str,
     pub title: String,
     pub edits: Vec<(std::ops::Range<usize>, String)>,
+    /// Where the caret goes, as a byte offset in the text after the edits
+    /// (a Surround With template's condition); `None`: where it was.
+    pub caret: Option<usize>,
+}
+
+/// A Surround With template (D-507): what goes before and after the lines
+/// surrounded, which are indented one level inside. `$0` marks where the
+/// caret goes; an empty `tail` adds no closing line (Python).
+#[derive(Clone, Copy, Debug)]
+pub struct SurroundTemplate {
+    pub title: &'static str,
+    pub head: &'static str,
+    pub tail: &'static str,
 }
 
 /// Finds the intentions for a selection (byte range; empty: the caret) in
@@ -454,6 +467,11 @@ pub struct IntentionContribution {
     /// Code action kinds of the language's server to keep out of ⌥Enter
     /// (prefixes: a browser or command that isn't an edit, D-504).
     pub hide_kinds: Vec<&'static str>,
+    /// Surround With's templates (⌥⌘T, D-507).
+    pub surround: Vec<SurroundTemplate>,
+    /// Unwrap/Remove's choices at the caret (D-507), from the query's
+    /// `@unwrap` shapes (`intentions_query::unwrapper`).
+    pub unwrap: Option<FindIntentions>,
 }
 
 /// How a language writes what the intentions engine writes (D-505).

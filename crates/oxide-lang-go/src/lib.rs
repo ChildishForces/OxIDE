@@ -138,6 +138,8 @@ impl Language for Go {
                     "source.addTest",
                     "gopls.doc.features",
                 ],
+                surround: Vec::new(),
+                unwrap: None,
             }],
             // New ▸ in the project view (D-426).
             new_files: vec![oxide_workbench::language::NewFileType {

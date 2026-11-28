@@ -188,6 +188,11 @@ pub mod actions {
     pub const RENAME: Action = Action::new("refactoring.rename");
     /// ⌥Enter: fixes and refactorings at the caret (D-095).
     pub const SHOW_INTENTION_ACTIONS: Action = Action::new("editor.showIntentionActions");
+    /// ⌥⌘T: put the selected lines in an if, a loop, a try… (D-507).
+    pub const SURROUND_WITH: Action = Action::new("editor.surroundWith");
+    /// ⇧⌘⌦: remove the statement around the caret, keeping its body
+    /// (D-507).
+    pub const UNWRAP: Action = Action::new("editor.unwrap");
     /// F1 (D-085).
     pub const QUICK_DOCUMENTATION: Action = Action::new("editor.quickDocumentation");
     pub const PROJECT_TOOL_WINDOW: Action = Action::new("toolwindow.project");
@@ -513,6 +518,8 @@ impl Keymap {
             ("f1", QUICK_DOCUMENTATION),            // QuickJavaDoc
             ("cmd+p", PARAMETER_INFO),              // ParameterInfo
             ("alt+enter", SHOW_INTENTION_ACTIONS),  // ShowIntentionActions
+            ("cmd+alt+t", SURROUND_WITH),           // SurroundWith
+            ("cmd+shift+delete", UNWRAP),           // Unwrap
             ("shift+f6", RENAME),                   // RenameElement
             ("alt+tab", NEXT_SPLITTER),             // NextSplitter
             ("cmd+f", FIND),                        // Find
@@ -659,6 +666,8 @@ impl ActionRegistry {
             (QUICK_DOCUMENTATION, "Quick Documentation"),
             (PARAMETER_INFO, "Parameter Info"),
             (SHOW_INTENTION_ACTIONS, "Show Context Actions"),
+            (SURROUND_WITH, "Surround With…"),
+            (UNWRAP, "Unwrap/Remove…"),
             (RENAME, "Rename…"),
             (SHOW_USAGES, "Show Usages"),
             (FIND, "Find…"),

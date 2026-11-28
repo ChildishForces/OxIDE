@@ -205,6 +205,9 @@ impl MenuBar {
                     vec![
                         A(SHOW_INTENTION_ACTIONS),
                         Sep,
+                        A(SURROUND_WITH),
+                        A(UNWRAP),
+                        Sep,
                         A(CODE_COMPLETION),
                         Sep,
                         MenuItem::Submenu(Menu::new(

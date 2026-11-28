@@ -68,6 +68,8 @@ const CAPTURES: &[&str] = &[
     "assign",
     "assign.target",
     "assign.value",
+    "unwrap",
+    "unwrap.body",
 ];
 
 /// The finder for `query` on `language`, writing as `syntax` says: an
@@ -392,14 +394,8 @@ impl<'a, 't> Ctx<'a, 't> {
         &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
     }
 
-    /// The file's indent unit: its first indented line's indent, else
-    /// four spaces.
     fn unit(&self) -> &'a str {
-        self.text
-            .lines()
-            .map(|l| &l[..l.len() - l.trim_start_matches([' ', '\t']).len()])
-            .find(|ws| !ws.is_empty())
-            .unwrap_or("    ")
+        unit(self.text)
     }
 
     fn if_intentions(
@@ -420,6 +416,7 @@ impl<'a, 't> Ctx<'a, 't> {
                     (then.byte_range(), self.src(else_).to_string()),
                     (else_.byte_range(), self.src(then).to_string()),
                 ],
+                caret: None,
             });
         }
         // An if holding only another if, neither with an else.
@@ -445,6 +442,7 @@ impl<'a, 't> Ctx<'a, 't> {
                         (cond.byte_range(), format!("{a} {} {b}", sy.write_and)),
                         (then.byte_range(), self.dedent(t2, less)),
                     ],
+                    caret: None,
                 });
             }
         }
@@ -470,6 +468,7 @@ impl<'a, 't> Ctx<'a, 't> {
             id: "invert-ternary",
             title: "Invert conditional expression".into(),
             edits,
+            caret: None,
         });
         // As a return's value or an assignment's: an if/else statement
         // (the statement is its parent, or the assignment's).
@@ -515,6 +514,7 @@ impl<'a, 't> Ctx<'a, 't> {
             id: "ternary-to-if",
             title: "Replace '?:' with 'if else'".into(),
             edits: vec![(stmt.byte_range(), written)],
+            caret: None,
         });
     }
 
@@ -555,6 +555,7 @@ impl<'a, 't> Ctx<'a, 't> {
                         (op.byte_range(), f.to_string()),
                         (right.byte_range(), self.src(left).to_string()),
                     ],
+                    caret: None,
                 });
             }
         }
@@ -590,9 +591,193 @@ impl<'a, 't> Ctx<'a, 't> {
                 id: "de-morgan",
                 title: "Apply De Morgan's law".into(),
                 edits: vec![(target.byte_range(), text)],
+                caret: None,
             });
         }
     }
+}
+
+/// A file's indent unit: its first indented line's indent, else four
+/// spaces.
+fn unit(text: &str) -> &str {
+    text.lines()
+        .map(|l| &l[..l.len() - l.trim_start_matches([' ', '\t']).len()])
+        .find(|ws| !ws.is_empty())
+        .unwrap_or("    ")
+}
+
+/// The leading whitespace of a line.
+fn leading(line: &str) -> &str {
+    &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
+}
+
+/// Surround With (D-507): the selection's whole lines (the caret's line
+/// without one) in each of `templates`, indented one level inside.
+pub fn surround(
+    text: &str,
+    sel: Range<usize>,
+    templates: &[crate::language::SurroundTemplate],
+) -> Vec<Intention> {
+    let start = text[..sel.start.min(text.len())]
+        .rfind('\n')
+        .map_or(0, |i| i + 1);
+    // A selection ending at a line's start doesn't take that line.
+    let mut end_at = sel.end.min(text.len());
+    if end_at > sel.start && text[..end_at].ends_with('\n') {
+        end_at -= 1;
+    }
+    let end = text[end_at..].find('\n').map_or(text.len(), |i| end_at + i);
+    let lines: Vec<&str> = text[start..end].split('\n').collect();
+    let indent = leading(lines[0]);
+    let unit = unit(text);
+    templates
+        .iter()
+        .map(|t| {
+            let mut out = String::new();
+            out.push_str(indent);
+            let caret_in_head = t.head.find("$0");
+            out.push_str(&t.head.replace("$0", ""));
+            for l in &lines {
+                out.push('\n');
+                if !l.trim().is_empty() {
+                    out.push_str(unit);
+                    out.push_str(l);
+                }
+            }
+            let mut caret = caret_in_head.map(|i| start + indent.len() + i);
+            if !t.tail.is_empty() {
+                for tl in t.tail.split('\n') {
+                    out.push('\n');
+                    out.push_str(indent);
+                    if let Some(i) = tl.find("$0") {
+                        caret = Some(start + out.len() + i);
+                    }
+                    out.push_str(&tl.replace("$0", ""));
+                }
+            }
+            Intention {
+                id: "surround",
+                title: t.title.to_string(),
+                edits: vec![(start..end, out)],
+                caret: caret.or(Some(start)),
+            }
+        })
+        .collect()
+}
+
+/// Unwrap/Remove's finder for `query` on `language` (D-507): for each
+/// `@unwrap` statement around the caret, innermost first, the statement
+/// replaced by its `@unwrap.body`'s contents, one level less indented.
+/// `(#set! title "else")` names what's unwrapped (default: the
+/// statement's first word).
+pub fn unwrapper(language: Language, query: &str) -> Result<FindIntentions, String> {
+    let query = Query::new(&language, query).map_err(|e| format!("intentions query: {e}"))?;
+    let query = Arc::new(query);
+    Ok(Arc::new(move |text: &str, at: Range<usize>| {
+        let mut parser = oxide_syntax::parser_for(&language);
+        let Some(tree) = parser.parse(text, None) else {
+            return Vec::new();
+        };
+        unwraps(&tree, &query, text, at)
+    }))
+}
+
+fn unwraps(tree: &Tree, query: &Query, text: &str, at: Range<usize>) -> Vec<Intention> {
+    let names = query.capture_names();
+    let mut cursor = QueryCursor::new();
+    let at = at.start.min(text.len());
+    cursor.set_byte_range(at..at + 1);
+    let mut found: Vec<(Node, Node, String, usize)> = Vec::new();
+    let mut matches = cursor.matches(query, tree.root_node(), text.as_bytes());
+    while let Some(m) = matches.next() {
+        let mut stmt = None;
+        let mut body = None;
+        for c in m.captures() {
+            match names[c.index as usize] {
+                "unwrap" => stmt = Some(c.node),
+                "unwrap.body" => body = Some(c.node),
+                _ => {}
+            }
+        }
+        let (Some(stmt), Some(body)) = (stmt, body) else {
+            continue;
+        };
+        if !(stmt.start_byte() <= at && at <= stmt.end_byte()) {
+            continue;
+        }
+        let word = query
+            .property_settings(m.pattern_index)
+            .iter()
+            .find(|p| &*p.key == "title")
+            .and_then(|p| p.value.as_deref().map(str::to_string))
+            .unwrap_or_else(|| {
+                text[stmt.byte_range()]
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap_or("")
+                    .to_string()
+            });
+        if found
+            .iter()
+            .any(|f| f.0.id() == stmt.id() && f.1.id() == body.id())
+        {
+            continue;
+        }
+        found.push((stmt, body, word, m.pattern_index));
+    }
+    // One per statement: the branch the caret is in, else (on its keyword
+    // or condition) the first pattern's.
+    let inside = |b: &Node| b.start_byte() <= at && at <= b.end_byte();
+    let mut kept: Vec<(Node, Node, String, usize)> = Vec::new();
+    for f in &found {
+        let rivals: Vec<&(Node, Node, String, usize)> =
+            found.iter().filter(|g| g.0.id() == f.0.id()).collect();
+        let best = rivals
+            .iter()
+            .find(|g| inside(&g.1))
+            .or_else(|| rivals.iter().min_by_key(|g| g.3))
+            .unwrap();
+        if best.1.id() == f.1.id() && !kept.iter().any(|k| k.0.id() == f.0.id()) {
+            kept.push(f.clone());
+        }
+    }
+    let mut found = kept;
+    // Innermost first.
+    found.sort_by_key(|(s, ..)| std::cmp::Reverse(s.start_byte()));
+    let line_indent = |b: usize| {
+        let s = text[..b].rfind('\n').map_or(0, |i| i + 1);
+        leading(&text[s..]).len()
+    };
+    found
+        .into_iter()
+        .map(|(stmt, body, word, _)| {
+            let mut c = body.walk();
+            let kids: Vec<Node> = body.named_children(&mut c).collect();
+            let content = match (kids.first(), kids.last()) {
+                (Some(a), Some(b)) => {
+                    let less =
+                        line_indent(a.start_byte()).saturating_sub(line_indent(stmt.start_byte()));
+                    let mut out = String::new();
+                    for (i, l) in text[a.start_byte()..b.end_byte()].split('\n').enumerate() {
+                        if i > 0 {
+                            out.push('\n');
+                            out.push_str(&l[leading(l).len().min(less)..]);
+                        } else {
+                            out.push_str(l);
+                        }
+                    }
+                    out
+                }
+                _ => String::new(),
+            };
+            Intention {
+                id: "unwrap",
+                title: format!("Unwrap '{word}...'"),
+                edits: vec![(stmt.byte_range(), content)],
+                caret: Some(stmt.start_byte()),
+            }
+        })
+        .collect()
 }
 
 /// `op`'s partner in `pairs` (looked up both ways round).

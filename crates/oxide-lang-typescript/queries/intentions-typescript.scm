@@ -41,3 +41,13 @@
 (return_statement (_) @return.value) @return
 (expression_statement
   (assignment_expression left: (_) @assign.target right: (_) @assign.value)) @assign
+
+; Unwrap/Remove (⇧⌘⌦, D-507): a statement replaced by its block's contents.
+(if_statement consequence: (statement_block) @unwrap.body) @unwrap
+((if_statement alternative: (else_clause (statement_block) @unwrap.body)) @unwrap
+  (#set! title "else"))
+(while_statement body: (statement_block) @unwrap.body) @unwrap
+(do_statement body: (statement_block) @unwrap.body) @unwrap
+(for_statement body: (statement_block) @unwrap.body) @unwrap
+(for_in_statement body: (statement_block) @unwrap.body) @unwrap
+(try_statement body: (statement_block) @unwrap.body) @unwrap

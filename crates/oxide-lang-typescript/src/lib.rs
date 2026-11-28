@@ -308,9 +308,66 @@ fn intentions() -> Vec<oxide_workbench::language::IntentionContribution> {
         find: oxide_workbench::intentions_query::finder(lang.into(), INTENTIONS, INTENTION_SYNTAX)
             .expect("bundled intentions query compiles"),
         hide_kinds: Vec::new(),
+        surround: SURROUND.to_vec(),
+        unwrap: Some(
+            oxide_workbench::intentions_query::unwrapper(lang.into(), INTENTIONS)
+                .expect("bundled intentions query compiles"),
+        ),
     })
     .collect()
 }
+
+/// Surround With's templates (⌥⌘T, D-507), WebStorm's.
+const SURROUND: &[oxide_workbench::language::SurroundTemplate] = {
+    use oxide_workbench::language::SurroundTemplate as T;
+    &[
+        T {
+            title: "if",
+            head: "if ($0) {",
+            tail: "}",
+        },
+        T {
+            title: "if / else",
+            head: "if ($0) {",
+            tail: "} else {\n}",
+        },
+        T {
+            title: "while",
+            head: "while ($0) {",
+            tail: "}",
+        },
+        T {
+            title: "do / while",
+            head: "do {",
+            tail: "} while ($0);",
+        },
+        T {
+            title: "for",
+            head: "for ($0) {",
+            tail: "}",
+        },
+        T {
+            title: "try / catch",
+            head: "try {",
+            tail: "} catch ($0e) {\n}",
+        },
+        T {
+            title: "try / finally",
+            head: "try {",
+            tail: "} finally {\n$0}",
+        },
+        T {
+            title: "try / catch / finally",
+            head: "try {",
+            tail: "} catch ($0e) {\n} finally {\n}",
+        },
+        T {
+            title: "{ }",
+            head: "{$0",
+            tail: "}",
+        },
+    ]
+};
 
 fn hierarchy() -> Vec<oxide_workbench::language::HierarchyContribution> {
     use oxide_workbench::language::HierarchyContribution as H;
@@ -794,6 +851,66 @@ mod intention_tests {
         );
         // A selection covering the expression works too.
         assert_eq!(one("ts", "de-morgan", "x = [a || b];"), "x = !(!a && !b);");
+    }
+
+    fn caret_at(text: &str, i: &oxide_workbench::language::Intention) -> String {
+        let mut t = apply(text, &i.edits);
+        t.insert(i.caret.unwrap(), '|');
+        t
+    }
+
+    #[test]
+    fn surround_with_indents_the_lines_and_places_the_caret() {
+        let all = super::intentions();
+        let ts = all.iter().find(|f| f.extensions.contains(&"ts")).unwrap();
+        let text = "function f() {\n  a();\n\n  b();\n}\n";
+        // The selection from inside `a();` to inside `b();`: both lines.
+        let found = oxide_workbench::intentions_query::surround(text, 18..25, &ts.surround);
+        let by = |t: &str| found.iter().find(|i| i.title == t).unwrap();
+        assert_eq!(
+            caret_at(text, by("if")),
+            "function f() {\n  if (|) {\n    a();\n\n    b();\n  }\n}\n"
+        );
+        assert_eq!(
+            caret_at(text, by("try / catch")),
+            "function f() {\n  try {\n    a();\n\n    b();\n  } catch (|e) {\n  }\n}\n"
+        );
+        // No selection: the caret's line; a selection ending at a line's
+        // start leaves that line out.
+        let one = oxide_workbench::intentions_query::surround(text, 18..18, &ts.surround);
+        assert_eq!(
+            apply(text, &one[0].edits),
+            "function f() {\n  if () {\n    a();\n  }\n\n  b();\n}\n"
+        );
+        let ends = oxide_workbench::intentions_query::surround(text, 15..22, &ts.surround);
+        assert_eq!(apply(text, &ends[0].edits), apply(text, &one[0].edits));
+    }
+
+    #[test]
+    fn unwrap_keeps_a_blocks_contents() {
+        let all = super::intentions();
+        let ts = all.iter().find(|f| f.extensions.contains(&"ts")).unwrap();
+        let unwrap = ts.unwrap.as_ref().unwrap();
+        let text = "function f() {\n  while (x) {\n    if (a) {\n      go();\n      // why\n      more();\n    } else {\n      no();\n    }\n  }\n}\n";
+        let at = text.find("go").unwrap();
+        let found = unwrap(text, at..at);
+        let titles: Vec<_> = found.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!(titles, ["Unwrap 'if...'", "Unwrap 'while...'"]);
+        assert_eq!(
+            apply(text, &found[0].edits),
+            "function f() {\n  while (x) {\n    go();\n    // why\n    more();\n  }\n}\n"
+        );
+        assert_eq!(
+            apply(text, &found[1].edits),
+            "function f() {\n  if (a) {\n    go();\n    // why\n    more();\n  } else {\n    no();\n  }\n}\n"
+        );
+        let at = text.find("no()").unwrap();
+        let found = unwrap(text, at..at);
+        assert_eq!(found[0].title, "Unwrap 'else...'");
+        assert_eq!(
+            apply(text, &found[0].edits),
+            "function f() {\n  while (x) {\n    no();\n  }\n}\n"
+        );
     }
 
     #[test]

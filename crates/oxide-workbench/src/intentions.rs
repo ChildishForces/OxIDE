@@ -138,13 +138,15 @@ pub fn merge(server: Vec<CodeAction>, native: Vec<Intention>, hide: &[&str]) -> 
 /// A badge: fixes red (IntelliJ's red bulb), refactorings (OxIDE's
 /// intentions among them) amber, source actions blue, others (generators:
 /// no kind) green.
-fn badge(e: &Entry) -> (char, Color) {
+fn badge(e: &Entry) -> Option<(char, Color)> {
     let a = match e {
-        Entry::Native(_) => return ('R', oxide_ui::theme::NOTICE.get()),
+        // Surround With's and Unwrap's lists have none (IntelliJ's).
+        Entry::Native(i) if matches!(i.id, "surround" | "unwrap") => return None,
+        Entry::Native(_) => return Some(('R', oxide_ui::theme::NOTICE.get())),
         Entry::Server(a) => a,
     };
     let kind = a.kind.as_deref().unwrap_or("");
-    if is_fix(a) {
+    Some(if is_fix(a) {
         ('!', oxide_ui::theme::ERROR.get())
     } else if kind.starts_with("refactor") {
         ('R', oxide_ui::theme::NOTICE.get())
@@ -152,7 +154,7 @@ fn badge(e: &Entry) -> (char, Color) {
         ('S', oxide_ui::theme::INFO.get())
     } else {
         ('+', oxide_ui::theme::POSITIVE.get())
-    }
+    })
 }
 
 /// At most this many lines of preview.
@@ -246,7 +248,7 @@ impl Intentions {
             .iter()
             .map(|e| PopupItem {
                 label: e.title().to_string(),
-                badge: Some(badge(e)),
+                badge: badge(e),
                 ..Default::default()
             })
             .collect();
@@ -409,6 +411,7 @@ mod tests {
             id,
             title: title.into(),
             edits: Vec::new(),
+            caret: None,
         }
     }
 
@@ -423,8 +426,8 @@ mod tests {
         ]);
         let titles: Vec<_> = ordered.iter().map(|a| a.title.as_str()).collect();
         assert_eq!(titles, ["Import", "Qualify", "Extract", "Inline"]);
-        assert_eq!(badge(&Entry::Server(ordered[0].clone())).0, '!');
-        assert_eq!(badge(&Entry::Server(ordered[2].clone())).0, 'R');
+        assert_eq!(badge(&Entry::Server(ordered[0].clone())).unwrap().0, '!');
+        assert_eq!(badge(&Entry::Server(ordered[2].clone())).unwrap().0, 'R');
     }
 
     #[test]

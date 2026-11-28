@@ -2693,7 +2693,7 @@ impl Workbench {
         }
         if let Some(editor) = self.pending_actions.take() {
             let asked = self.analysis.code_actions(tree, editor);
-            self.ask_intentions(tree, editor, asked);
+            self.ask_intentions(tree, editor, Ask::Context { asked });
         }
         if let Some(editor) = self.pending_rename.take()
             && !self.analysis.prepare_rename(tree, editor)
@@ -5664,7 +5664,7 @@ impl Workbench {
                 // Typed meanwhile: what was found is out of date.
                 None => {}
                 Some(_) if entries.is_empty() => {
-                    self.notice = Some("No context actions here".into());
+                    self.notice = Some(c.empty.into());
                 }
                 Some(anchor) => {
                     // It replaces whatever popup was up (IntelliJ's).
@@ -5692,7 +5692,15 @@ impl Workbench {
                 let rects = match tree.get_mut_quiet::<EditorView>(editor) {
                     Some(e) if e.buffer.version() == version => {
                         let edits = intentions::char_edits(&e.buffer.rope(), &i);
-                        e.apply_edits_keeping_caret(edits)
+                        let rects = e.apply_edits_keeping_caret(edits);
+                        // Where the intention puts it (Surround With's
+                        // condition).
+                        if let Some(at) = i.caret {
+                            let rope = e.buffer.rope().clone();
+                            let at = rope.byte_to_char(at.min(rope.len_bytes()));
+                            e.buffer.set_caret(at, false);
+                        }
+                        rects
                     }
                     _ => {
                         self.notice = Some(format!("The file changed: “{}” not applied", i.title));
@@ -5701,6 +5709,11 @@ impl Workbench {
                 };
                 for r in rects {
                     tree.invalidate(r);
+                }
+                // The caret moved too.
+                if i.caret.is_some() {
+                    let f = tree.frame(editor);
+                    tree.invalidate(f);
                 }
             }
             None => {}
@@ -5828,9 +5841,11 @@ impl Workbench {
     }
 
     /// ⌥Enter asked of the server (`asked`) and of the file's language's
-    /// own intentions, found on a worker (D-506); the list shows once both
-    /// have answered.
-    fn ask_intentions(&mut self, tree: &mut WidgetTree, editor: WidgetId, asked: bool) {
+    /// own intentions, found on a worker (D-506); or Surround With's and
+    /// Unwrap/Remove's choices (D-507), in the same list. It shows once
+    /// everything asked has answered.
+    fn ask_intentions(&mut self, tree: &mut WidgetTree, editor: WidgetId, what: Ask) {
+        let asked = matches!(what, Ask::Context { asked: true });
         let Some(path) = self.path_of(editor) else {
             return;
         };
@@ -5840,8 +5855,31 @@ impl Workbench {
             .iter()
             .find(|f| f.extensions.contains(&ext.as_str()))
             .cloned();
-        if finder.is_none() && !asked {
-            self.notice = Some("No language server for this file".into());
+        let (find, empty): (Option<language::FindIntentions>, &'static str) = match what {
+            Ask::Context { .. } => (
+                finder.as_ref().map(|f| f.find.clone()),
+                "No context actions here",
+            ),
+            Ask::Unwrap => (
+                finder.as_ref().and_then(|f| f.unwrap.clone()),
+                "Nothing to unwrap here",
+            ),
+            Ask::Surround => {
+                let templates = finder
+                    .as_ref()
+                    .map(|f| f.surround.clone())
+                    .unwrap_or_default();
+                let f: language::FindIntentions = std::sync::Arc::new(move |text, sel| {
+                    crate::intentions_query::surround(text, sel, &templates)
+                });
+                (Some(f), "No Surround With templates for this file")
+            }
+        };
+        if find.is_none() && !asked {
+            self.notice = Some(match what {
+                Ask::Context { .. } => "No language server for this file".into(),
+                _ => empty.into(),
+            });
             return;
         }
         let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
@@ -5858,16 +5896,17 @@ impl Workbench {
             text: text.clone(),
             path,
             server: (!asked).then(Vec::new),
-            native: finder.is_none().then(Vec::new),
+            native: find.is_none().then(Vec::new),
             hide: finder
                 .as_ref()
                 .map(|f| f.hide_kinds.clone())
                 .unwrap_or_default(),
+            empty,
         });
-        if let Some(f) = finder {
+        if let Some(f) = find {
             let tx = self.native_found.0.clone();
             let work = move || {
-                let _ = tx.send((editor, version, (f.find)(&text, bytes)));
+                let _ = tx.send((editor, version, f(&text, bytes)));
             };
             match self.waker.clone() {
                 Some(w) => {
@@ -12553,6 +12592,16 @@ impl Workbench {
                 return true;
             }
             self.pending_format = Some(d.editor);
+        } else if *action == actions::SURROUND_WITH || *action == actions::UNWRAP {
+            let Some(d) = self.editors.active() else {
+                return false;
+            };
+            let what = if *action == actions::UNWRAP {
+                Ask::Unwrap
+            } else {
+                Ask::Surround
+            };
+            self.ask_intentions(tree, d.editor, what);
         } else if *action == actions::SHOW_INTENTION_ACTIONS {
             let Some(d) = self.editors.active() else {
                 return false;
@@ -13320,6 +13369,19 @@ struct CtxActions {
     server: Option<Vec<oxide_lsp::CodeAction>>,
     native: Option<Vec<language::Intention>>,
     hide: Vec<&'static str>,
+    /// What to say when nothing's found.
+    empty: &'static str,
+}
+
+/// What a list of intentions is asked for (D-506, D-507).
+#[derive(Clone, Copy)]
+enum Ask {
+    /// ⌥Enter, the server asked too or not.
+    Context {
+        asked: bool,
+    },
+    Surround,
+    Unwrap,
 }
 
 /// OxIDE's own intentions found on a worker: (editor, buffer version,

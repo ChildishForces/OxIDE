@@ -30,6 +30,14 @@ Each row has a badge for its kind:
 
 Choose one with the arrow keys and press Enter. Its change is applied as one undo step in each file it touches. If nothing applies at the caret, the status bar says "No context actions here".
 
+## Surround With and Unwrap/Remove
+
+{{action:editor.surroundWith}} (**Code ▸ Surround With…**) puts the selected lines, or the caret's line without a selection, inside a statement: an `if`, an `if`/`else`, a loop, a `try`… The choices depend on the file's language. The lines are indented one level inside, and the caret goes where you type next (the condition, say).
+
+{{action:editor.unwrap}} (**Code ▸ Unwrap/Remove…**) does the reverse: it lists the statements around the caret, innermost first, and removes the one you choose, keeping what was in its block one level less indented. With the caret in an `else` branch, it's the `else` branch that's kept.
+
+Both lists show a preview of the result beside them, as context actions do.
+
 ## How context actions change files
 
 A context action can change more than the file you're in:

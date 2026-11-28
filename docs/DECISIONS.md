@@ -7108,6 +7108,32 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - **Go (gopls):** only "Invert 'if' condition", where A0 found eight entries.
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-507 · Surround With and Unwrap/Remove (intentions plan, P3)
+
+- **Chunk P3** of [`intentions-plan.md`](intentions-plan.md).
+- **Actions:**
+  - **Surround With…** (`editor.surroundWith`, ⌥⌘T, IntelliJ's) and **Unwrap/Remove…** (`editor.unwrap`), both in the Code menu.
+  - **Unwrap's key is ⇧⌘⌦** (forward delete). IntelliJ's macOS keymap has ⇧⌘⌫ for Last Edit Location, so that key is left for it.
+- **Same list as ⌥Enter**, with the preview: their choices are OxIDE intentions, listed without a badge. An `Intention` now has an optional `caret` (a byte offset in the result), set after applying.
+- **Surround With** (`intentions_query::surround`):
+  - takes the selection's whole lines, or the caret's line; a selection ending at a line's start leaves that line out;
+  - writes each of the language's `SurroundTemplate`s (`head`, `tail`, `$0` for the caret; tail lines indented to match; an empty tail for Python-style blocks), the lines one indent unit further in.
+- **Unwrap** (`intentions_query::unwrapper`):
+  - **Shapes:** `@unwrap` statements around the caret with their `@unwrap.body` (a block), innermost first.
+  - **One per statement:** the branch the caret is in, else the first pattern's. `(#set! title "else")` names it.
+  - **Result:** the statement is replaced by the block's contents (comments included), one level less indented.
+  - **Not done:** IntelliJ's separate "Remove" entries (delete without keeping).
+- **TypeScript and JavaScript:**
+  - **Templates:** WebStorm's: if, if / else, while, do / while, for, try / catch, try / finally, try / catch / finally, `{ }`.
+  - **Unwrap patterns:** if, else, while, do, for, for…in/of, try.
+  - **Other languages** get theirs in their chunks.
+- **Verified:**
+  - **Tests:** surround with two lines and a blank one, caret placement in `if (|)` and `catch (|e)`, the caret's line alone, a selection ending at a line's start; unwrap of an if (keeping a comment) and a while from the same caret, and else from inside it.
+  - **Live** (snapshots):
+    - ⇧⌘⌦ inside `console.log` lists "Unwrap 'if...'" and "Unwrap 'for...'" with the preview; choosing the second leaves the if, dedented.
+    - ⌥⌘T on `done();` lists the nine templates; choosing "if" and typing `ok` gives `if (ok) {` around `done();`.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
