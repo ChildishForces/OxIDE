@@ -6329,6 +6329,18 @@ The last of ADR 0019's milestones.
   - **Snapshots:** the kitchen sink's Markdown page, default and Dense: the rounded header, and the old look when dense.
   - **Checks:** fmt, clippy, all tests, `kit-spike --verify-partial` (0 differing pixels).
 
+### D-472 · Table cells keep their words whole where they can (user)
+
+- **What (Chris):** "Please prevent words from being broken onto multiple lines, if possible" (after D-469 let a word too long for its column break inside the cell).
+- **Before:** a squeezed table gave each column at least 60 px and shared the rest by how much more each wanted. A column with a long identifier could get less than the identifier, which then broke, even when shrinking the prose beside it would have kept it whole.
+- **Now:**
+  - **Room to keep every word whole:** each column's least width is its longest word (`TextBlock::content_widths`, parley's min-content width; `OverflowWrap::BreakWord` doesn't lower it, so it's the longest word, padded), and the rest is shared as before. Nothing breaks inside a word.
+  - **No room for that:** words have to break somewhere. Each column gets at least 60 px (or its longest word if less), and the rest is shared by how far each is from its longest word, not from its one-line width, so as few words break as the room allows. D-469's word breaking and clipping still apply.
+  - **Rounding:** the widths each column aims for are whole px, like their minimums. A column whose text is one word aimed a fraction below its minimum and was floored a px short, breaking the word. The test caught it.
+- **Test:** a setting's key in code beside a sentence. From 351 px (the key's 266 plus the prose's longest word, 85) the key stays on one line and the sentence wraps. At 280 px the key breaks into two lines and the table still fits. The D-469 tests still pass.
+- **Not seen on screen:** the tables with long keys are in the Documentation window, which snapshot input can't reach (D-469); the tests lay the tables out directly.
+- **Checks:** fmt, clippy, all tests, `kit-spike --verify-partial` (0 differing pixels).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

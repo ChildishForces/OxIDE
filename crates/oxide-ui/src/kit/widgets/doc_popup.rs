@@ -937,8 +937,9 @@ fn lay_out_table_holding(
 }
 
 /// A table laid out in `width` (D-269): columns as wide as their widest
-/// cell if they all fit, else each at least `CELL_MIN` and the rest of the
-/// room shared out by how much more each wants, its cells wrapping. Returns
+/// cell if they all fit, else each as wide as its longest word if that
+/// fits (D-472), else at least `CELL_MIN` (words breaking), and the rest
+/// of the room shared out by how much more each wants, its cells wrapping. Returns
 /// the columns' (left, width), the rows' tops (and the bottom), and each
 /// cell's text where it goes (aligned as its column says).
 #[allow(clippy::type_complexity)]
@@ -954,23 +955,46 @@ fn lay_out_table(
     let _ = head;
     let pad = look.pad;
     let ncols = cells.iter().map(Vec::len).max().unwrap_or(0);
-    // Each column's natural width: its widest cell on one line.
+    // Each column's natural width (its widest cell on one line) and the
+    // least it holds without breaking a word (its longest word, D-472).
     let mut natural = vec![0.0f32; ncols];
+    let mut words = vec![0.0f32; ncols];
     for row in cells.iter_mut() {
         for (c, cell) in row.iter_mut().enumerate() {
             let line = text.wrap_block(cell, 1.0e6);
             natural[c] = natural[c].max(line.width / scale + 2.0 * pad.0);
+            words[c] = words[c].max((cell.content_widths().0 + 2.0 * pad.0).ceil());
         }
+    }
+    for (w, n) in words.iter_mut().zip(&natural) {
+        *w = w.min(n.ceil());
     }
     // Whole px each, and they must still fit once rounded up.
     let total: f32 = natural.iter().map(|w| w.ceil()).sum();
     let widths: Vec<f32> = if total <= width || ncols == 0 {
         natural.iter().map(|w| w.ceil()).collect()
     } else {
-        let mins: Vec<f32> = natural.iter().map(|n| n.min(CELL_MIN)).collect();
+        // Every column as wide as its longest word if they all fit that
+        // way (no word broken), the rest shared by how much more each
+        // wants. Else words break where they must: each column at least
+        // `CELL_MIN` (or its longest word if less), the rest shared by
+        // how far each is from its longest word, so few words break.
+        let whole = words.iter().sum::<f32>() <= width;
+        let mins: Vec<f32> = if whole {
+            words.clone()
+        } else {
+            words.iter().map(|w| w.min(CELL_MIN)).collect()
+        };
+        // Whole px, as the mins are: a goal a fraction under its min
+        // would take the column a px short of its word.
+        let goals: Vec<f32> = if whole { &natural } else { &words }
+            .iter()
+            .zip(&mins)
+            .map(|(g, m)| g.ceil().max(*m))
+            .collect();
         let spare = (width - mins.iter().sum::<f32>()).max(0.0);
-        let wants: f32 = natural.iter().zip(&mins).map(|(n, m)| n - m).sum();
-        natural
+        let wants: f32 = goals.iter().zip(&mins).map(|(n, m)| n - m).sum();
+        goals
             .iter()
             .zip(&mins)
             .map(|(n, m)| {
@@ -2859,6 +2883,42 @@ mod tests {
         assert_eq!(w - dw, 3.0 * 2.0 * 4.0);
         assert_eq!(h - dh, 3.0 * 2.0 * 3.0);
         assert!(DocPopup::embedded("", None).dense().table_look().radius < TABLE.radius);
+    }
+
+    /// Words stay whole where they can (D-472): squeezed, a column keeps
+    /// its longest word on a line when every column can, and the prose
+    /// beside it wraps between words instead.
+    #[test]
+    fn table_columns_keep_their_longest_word_whole() {
+        let md = "| Key | About |\n|---|---|\n| `workbench.editor.minimapEnabled` | Whether the editor shows a minimap of the whole file at its right, scaled down, which can be dragged to scroll. |";
+        let mut text = oxide_render::TextSystem::new();
+        // The key needs 266 px whole (in the code font, padded), the
+        // prose's longest word 85: both fit from 351 px.
+        for w in [351.0, 420.0, 600.0] {
+            let mut p = DocPopup::embedded(md, None);
+            p.max_w = w;
+            p.lay_out(&mut text, 2.0);
+            let Some(Laid::Table { cols, cells, .. }) = p.laid.first() else {
+                panic!("a table");
+            };
+            // The key's cell (the first column's second): one line.
+            let key: Vec<_> = cells.iter().filter(|(x, ..)| *x < cols[1].0).collect();
+            assert_eq!(key[1].2.row_count(), 1, "at {w}: the key broke ({cols:?})");
+            // The prose beside it wraps instead.
+            let about: Vec<_> = cells.iter().filter(|(x, ..)| *x >= cols[1].0).collect();
+            assert!(about[1].2.row_count() > 1, "at {w}");
+        }
+        // Too narrow for every longest word: the key breaks, into as few
+        // lines as the room allows, and the table still fits.
+        let mut p = DocPopup::embedded(md, None);
+        p.max_w = 280.0;
+        p.lay_out(&mut text, 2.0);
+        let Some(Laid::Table { cols, cells, .. }) = p.laid.first() else {
+            panic!("a table");
+        };
+        assert!(cols.last().map_or(0.0, |c| c.0 + c.1) <= 280.0);
+        let key: Vec<_> = cells.iter().filter(|(x, ..)| *x < cols[1].0).collect();
+        assert_eq!(key[1].2.row_count(), 2, "{cols:?}");
     }
 
     /// A word too long for its column breaks inside the cell rather than

@@ -182,6 +182,16 @@ impl TextBlock {
     pub fn scale(&self) -> f32 {
         self.scale
     }
+
+    /// Its least width without breaking a word (its longest word, D-472)
+    /// and its width on one line, in logical px. Words broken only where
+    /// one can't fit (`prepare_block_breaking_words`) don't count: that's
+    /// a last resort, not a width it wants.
+    pub fn content_widths(&self) -> (f32, f32) {
+        let w = self.layout.calculate_content_widths();
+        let s = self.scale.max(f32::MIN_POSITIVE);
+        (w.min / s, w.max / s)
+    }
 }
 
 /// One line of shaped text, in physical pixels at the scale it was shaped for.
