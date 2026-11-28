@@ -874,6 +874,13 @@ pub fn describe(item: &HierarchyItem, overrides: bool) -> String {
             format!("Is overridden: {what} '{}'", item.name)
         }
         HierarchyKind::Member { what, .. } => format!("Is implemented: {what} '{}'", item.name),
+        // Without a supertype named (an implicit interface): what it is.
+        HierarchyKind::Implementing { what: "type", .. } if item.parent.is_empty() => {
+            format!("'{}' implements interfaces", item.name)
+        }
+        HierarchyKind::Implementing { what, .. } if item.parent.is_empty() => {
+            format!("Implements an interface's {what}")
+        }
         HierarchyKind::Implementing { what, .. } if overrides => {
             format!("Overrides {what} in '{}'", item.parent)
         }
@@ -966,6 +973,20 @@ mod tests {
             ),
             "Is implemented: method 'fmt'"
         );
+    }
+
+    #[test]
+    fn implicit_interfaces_are_described_without_a_supertype() {
+        let mut ty = item(HierarchyKind::Implementing {
+            what: "type",
+            certain: false,
+        });
+        ty.name = "Square".into();
+        ty.parent.clear();
+        assert_eq!(describe(&ty, false), "'Square' implements interfaces");
+        let mut m = item(IMPLEMENTING);
+        m.parent.clear();
+        assert_eq!(describe(&m, false), "Implements an interface's method");
     }
 
     #[test]

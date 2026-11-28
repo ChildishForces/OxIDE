@@ -14,6 +14,7 @@
 //! | `@member.provided` | an interface's member with a default (overridden, not implemented); otherwise as `@member` |
 //! | `@member.overriding` | a member that certainly implements or overrides one (in an implementation; with `override`) |
 //! | `@member.overridable` | a type's member subtypes may override (`open`, `virtual`); also a candidate if its type has supertypes |
+//! | `@member.candidate` | something that may implement an interface's (a method, or a type), wherever it is, found by the up strategy alone (a language whose interfaces are implicit, whose server answers implementation both ways) |
 //! | `@member.abstract` | a type's member without a body, which subtypes implement (an abstract class's); also a candidate if its type has supertypes |
 //!
 //! Captures starting with `_` are a pattern's own (for predicates such as
@@ -57,6 +58,7 @@ const CAPTURES: &[&str] = &[
     "member.overriding",
     "member.overridable",
     "member.abstract",
+    "member.candidate",
     "name",
     "super",
 ];
@@ -75,6 +77,7 @@ enum Member {
     Overriding,
     Overridable,
     Abstract,
+    Candidate,
 }
 
 struct FoundContainer {
@@ -244,6 +247,7 @@ fn find(language: &Language, query: &Query, text: &str) -> Vec<HierarchyItem> {
             "member.overriding" => Member::Overriding,
             "member.overridable" => Member::Overridable,
             "member.abstract" => Member::Abstract,
+            "member.candidate" => Member::Candidate,
             _ => continue,
         };
         let Some(name) = name else {
@@ -327,6 +331,25 @@ fn items(containers: Vec<FoundContainer>, members: Vec<FoundMember>) -> Vec<Hier
         });
     }
     for m in members {
+        // A candidate needs no container: what it implements is found by
+        // the up strategy alone.
+        if m.kind == Member::Candidate {
+            out.push(HierarchyItem {
+                line: m.name.line,
+                column: m.name.column,
+                column16: m.name.column16,
+                end_line: m.end_line,
+                name: m.name.text.clone(),
+                parent: String::new(),
+                kind: HierarchyKind::Implementing {
+                    what: m.what,
+                    certain: false,
+                },
+                supers: Vec::new(),
+                owner: None,
+            });
+            continue;
+        }
         // The innermost container around it.
         let Some(ci) = containers
             .iter()

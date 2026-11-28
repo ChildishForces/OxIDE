@@ -32,6 +32,8 @@ use oxide_workbench::language::{
 };
 
 const GO: &str = include_str!("../queries/go.scm");
+/// Interfaces and what implements them (D-497).
+const HIERARCHY: &str = include_str!("../queries/hierarchy.scm");
 const GOMOD: &str = include_str!("../queries/gomod.scm");
 const GOSUM: &str = include_str!("../queries/gosum.scm");
 const GOWORK: &str = include_str!("../queries/gowork.scm");
@@ -120,6 +122,8 @@ impl Language for Go {
             interpreters: Vec::new(),
         };
         LanguageContributions {
+            // The gutter's implements / implemented markers (D-497).
+            hierarchy: vec![hierarchy()],
             // New ▸ in the project view (D-426).
             new_files: vec![oxide_workbench::language::NewFileType {
                 title: "Go File",
@@ -348,5 +352,72 @@ mod tests {
             .map(|s| s.label)
             .collect();
         assert_eq!(top, ["Greeter", "Greet()", "main()"]);
+    }
+}
+
+/// Go's hierarchy finder (D-497): gopls's implementation answers both ways,
+/// up (a type or method → the interfaces it satisfies) and down.
+fn hierarchy() -> oxide_workbench::language::HierarchyContribution {
+    oxide_workbench::language::HierarchyContribution::from_query(
+        vec!["go"],
+        tree_sitter_go::LANGUAGE.into(),
+        HIERARCHY,
+    )
+    .expect("the bundled hierarchy query compiles")
+    .up(oxide_workbench::language::UpStrategy::Implementation)
+}
+
+#[cfg(test)]
+mod hierarchy_tests {
+    use oxide_workbench::language::HierarchyKind::{self, *};
+
+    #[test]
+    fn interfaces_types_and_methods() {
+        let src = "package p\n\ntype Named interface {\n\tName() string\n}\n\ntype Shape interface {\n\tNamed\n\tio.Reader\n\tArea() float64\n}\n\ntype Square struct{ side float64 }\n\ntype ID int\n\nfunc (s *Square) Area() float64 { return s.side }\nfunc free() {}\n";
+        let found: Vec<(usize, String, HierarchyKind, Vec<String>)> =
+            (super::hierarchy().find)(src)
+                .into_iter()
+                .map(|i| {
+                    (
+                        i.line,
+                        i.name,
+                        i.kind,
+                        i.supers.into_iter().map(|s| s.name).collect(),
+                    )
+                })
+                .collect();
+        let s = |x: &str| x.to_string();
+        let candidate = |what| Implementing {
+            what,
+            certain: false,
+        };
+        assert_eq!(
+            found,
+            vec![
+                (2, s("Named"), Interface, vec![]),
+                (
+                    3,
+                    s("Name"),
+                    Member {
+                        provided: false,
+                        what: "method"
+                    },
+                    vec![]
+                ),
+                (6, s("Shape"), Interface, vec![s("Named"), s("Reader")]),
+                (
+                    9,
+                    s("Area"),
+                    Member {
+                        provided: false,
+                        what: "method"
+                    },
+                    vec![s("Named"), s("Reader")]
+                ),
+                (12, s("Square"), candidate("type"), vec![]),
+                (14, s("ID"), candidate("type"), vec![]),
+                (16, s("Area"), candidate("method"), vec![]),
+            ]
+        );
     }
 }

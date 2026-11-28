@@ -6898,6 +6898,24 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - **A false alarm:** two runs seemed to lose the ↓ markers. Tracing the rounds showed every answer arriving; my fixed crop and click positions had missed, because code vision's hint rows above lines arrive at different times in each run and move the lines.
   - **Checks:** fmt, clippy (no new warnings), all tests.
 
+### D-497 · Hierarchy markers for Go; candidates without a container
+
+- **Chunk L5** of [`hierarchy-markers-plan.md`](hierarchy-markers-plan.md).
+- **Go's shape:** interfaces are implicit, and methods are declared outside their types (by receiver). So no syntax says what implements what, and members can't be nested in their types.
+- **Platform:** a new capture, `@member.candidate`: something that may implement an interface's (a method, or a type), wherever it is, resolved by the up strategy alone. It needs no container.
+  - **Tooltips** for an implementing item with no supertype named: "'Square' implements interfaces", "Implements an interface's method".
+- **Query** (`oxide-lang-go/queries/hierarchy.scm`):
+  - interfaces (with the interfaces they embed) and their methods;
+  - other named types (not interfaces) and every method are candidates.
+- **Strategies:** up by **implementation** (`UpStrategy::Implementation`): gopls answers it both ways, so a concrete type or method gets the interfaces (or interface methods) it satisfies. Down by implementation too.
+- **Verified:**
+  - **Tests:** the query (an interface embedding `Named` and `io.Reader`, a struct, a named `int`, a pointer-receiver method, a plain function left out), and the new tooltips.
+  - **Live, against gopls** (`~/go/bin`), on a module in `/tmp`:
+    - **Down:** `Named`, `Shape` and their methods get I↓.
+    - **Up:** `Square`, `Circle` and their `Area`/`Name` methods get I↑. `Circle.Grow` gets nothing.
+    - **Clicks and ⌘U:** clicking `Square`'s I↑ lists `Named` and `Shape`. ⌘U from inside `Circle.Area` goes to `Shape.Area`.
+  - **Checks:** fmt, clippy (no new warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
