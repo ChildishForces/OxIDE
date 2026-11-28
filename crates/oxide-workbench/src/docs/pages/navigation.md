@@ -42,14 +42,18 @@ Where the file's language supports it, icons beside the line numbers show what i
 
 | Icon | Where | Meaning |
 |---|---|---|
-| I↑ (green, arrow up) | A member of an implementation | Implements a member of the interface |
-| O↑ (blue, arrow up) | A member of an implementation | Overrides a member that has a default |
-| I↓ (green, arrow down) | An interface, a member it declares, or a type (a struct, an enum, a class) | Has implementations |
-| O↓ (blue, arrow down) | An interface member with a default | Is overridden somewhere |
+| I↑ (green, arrow up) | A member of an implementation or subclass | Implements an interface's member, or an abstract one |
+| O↑ (blue, arrow up) | A member of an implementation or subclass | Overrides a member that has a body |
+| I↓ (green, arrow down) | An interface, a member it declares, an abstract member, or a type (a struct, an enum, a class) | Has implementations or subclasses |
+| O↓ (blue, arrow down) | A member with a body (an interface's default, a class's method) | Is overridden somewhere |
 
 Rest the mouse on an icon to see what it means, for example "Implements method in 'Display'". Click it to go to the other end: the interface's member for an up arrow, or the implementations for a down arrow. With several implementations, a list opens beside the icon.
 
-The language server finds the implementations once it has loaded the project and you've paused typing. So down arrows appear a moment after a file opens, and update after you save. An interface that nothing implements has no icon. A type's implementations are what {{action:editor.gotoImplementation}} lists for it, derived ones included. A line with a run icon (▶) shows that instead.
+The language server finds the implementations once it has loaded the project and you've paused typing. So down arrows appear a moment after a file opens, and update after you save. An interface that nothing implements has no icon. A type's implementations are what {{action:editor.gotoImplementation}} lists for it, derived ones included.
+
+Where the language marks overrides itself (an `override` keyword, or every member of an implementation block), the up arrow shows straight away. Where it doesn't, a method gets an up arrow only once OxIDE finds the member it overrides, by following its class's supertypes. Only what's on screen (and a little either side) is looked up, a few questions at a time, so markers fill in as you scroll.
+
+A line shows one icon: a run icon (▶) first, then an up arrow, then a down arrow. So a method that both overrides one and is overridden shows its up arrow.
 
 These commands are also in the editor's right-click menu under **Go To**.
 

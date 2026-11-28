@@ -36,6 +36,9 @@ const JAVASCRIPT: &str = include_str!("../queries/javascript.scm");
 const JS_PARAMS: &str = include_str!("../queries/javascript-params.scm");
 const JSX: &str = include_str!("../queries/jsx.scm");
 const TYPESCRIPT: &str = include_str!("../queries/typescript.scm");
+/// What implements and overrides what (D-492).
+const TS_HIERARCHY: &str = include_str!("../queries/hierarchy-typescript.scm");
+const JS_HIERARCHY: &str = include_str!("../queries/hierarchy-javascript.scm");
 
 const JS_EXTENSIONS: &[&str] = &["js", "mjs", "cjs", "jsx"];
 const TS_EXTENSIONS: &[&str] = &["ts", "mts", "cts"];
@@ -214,6 +217,8 @@ impl Language for TypeScript {
                     icon: symbol_icon,
                 })
                 .collect(),
+            // The gutter's implements / implemented markers (D-492).
+            hierarchy: hierarchy(),
             // Tests' ▶ (D-372): describe/it/test in test files.
             runnables: vec![RunnablesContribution {
                 language: "typescript",
@@ -256,6 +261,35 @@ fn family(grammar: oxide_syntax::Grammar) -> Result<oxide_syntax::Grammar, Strin
 }
 
 /// JavaScript (with JSX): JSX's patterns, its parameters', then the rest.
+/// The hierarchy finders: JavaScript's classes; TypeScript's and TSX's
+/// classes and interfaces. Up by the supertypes' definitions (tsserver has
+/// no "go to base"), down by implementations (the defaults).
+fn hierarchy() -> Vec<oxide_workbench::language::HierarchyContribution> {
+    use oxide_workbench::language::HierarchyContribution as H;
+    [
+        (
+            JS_EXTENSIONS,
+            tree_sitter_javascript::LANGUAGE,
+            JS_HIERARCHY,
+        ),
+        (
+            TS_EXTENSIONS,
+            tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
+            TS_HIERARCHY,
+        ),
+        (
+            TSX_EXTENSIONS,
+            tree_sitter_typescript::LANGUAGE_TSX,
+            TS_HIERARCHY,
+        ),
+    ]
+    .into_iter()
+    .map(|(exts, lang, query)| {
+        H::from_query(exts.to_vec(), lang.into(), query).expect("bundled hierarchy query compiles")
+    })
+    .collect()
+}
+
 fn javascript() -> Result<oxide_syntax::Grammar, String> {
     family(oxide_syntax::Grammar::new(
         "JavaScript",
@@ -440,5 +474,127 @@ mod tests {
             assert_eq!(capture(make, text, 1, "Button").as_deref(), Some("type"));
             assert_eq!(capture(make, text, 0, "App").as_deref(), Some("function"));
         }
+    }
+}
+
+#[cfg(test)]
+mod hierarchy_tests {
+    use oxide_workbench::language::HierarchyKind::{self, *};
+
+    /// (line, name, parent, kind, supertypes' names) of what `ext`'s finder
+    /// finds in `src`.
+    fn found(ext: &str, src: &str) -> Vec<(usize, String, String, HierarchyKind, Vec<String>)> {
+        let h = super::hierarchy();
+        let f = h.iter().find(|h| h.extensions.contains(&ext)).unwrap();
+        (f.find)(src)
+            .into_iter()
+            .map(|i| {
+                let supers = i.supers.iter().map(|s| s.name.clone()).collect();
+                (i.line, i.name, i.parent, i.kind, supers)
+            })
+            .collect()
+    }
+
+    const CANDIDATE: HierarchyKind = Implementing {
+        what: "method",
+        certain: false,
+    };
+    const OVERRIDABLE: HierarchyKind = Member {
+        provided: true,
+        what: "method",
+    };
+
+    #[test]
+    fn typescript_classes_and_interfaces() {
+        let src = "\
+interface Shape extends Named<string> {
+  area(): number;
+  label: string;
+}
+abstract class Base implements Shape {
+  abstract area(): number;
+  describe() { return '' }
+}
+export class Square extends ns.Base {
+  constructor() { super() }
+  override describe() { return 'sq' }
+  area() { return 1 }
+}
+";
+        let s = |x: &str| x.to_string();
+        for ext in ["ts", "tsx"] {
+            assert_eq!(
+                found(ext, src),
+                vec![
+                    (0, s("Shape"), s(""), Interface, vec![s("Named")]),
+                    (
+                        1,
+                        s("area"),
+                        s("Shape"),
+                        Member {
+                            provided: false,
+                            what: "method"
+                        },
+                        vec![s("Named")]
+                    ),
+                    (
+                        2,
+                        s("label"),
+                        s("Shape"),
+                        Member {
+                            provided: false,
+                            what: "property"
+                        },
+                        vec![s("Named")]
+                    ),
+                    (4, s("Base"), s(""), Type, vec![s("Shape")]),
+                    (5, s("area"), s("Shape"), CANDIDATE, vec![s("Shape")]),
+                    (
+                        5,
+                        s("area"),
+                        s("Base"),
+                        Member {
+                            provided: false,
+                            what: "method"
+                        },
+                        vec![s("Shape")]
+                    ),
+                    (6, s("describe"), s("Shape"), CANDIDATE, vec![s("Shape")]),
+                    (6, s("describe"), s("Base"), OVERRIDABLE, vec![s("Shape")]),
+                    (8, s("Square"), s(""), Type, vec![s("Base")]),
+                    (
+                        10,
+                        s("describe"),
+                        s("Base"),
+                        Implementing {
+                            what: "method",
+                            certain: true
+                        },
+                        vec![s("Base")]
+                    ),
+                    (11, s("area"), s("Base"), CANDIDATE, vec![s("Base")]),
+                    (11, s("area"), s("Square"), OVERRIDABLE, vec![s("Base")]),
+                ],
+                "{ext}"
+            );
+        }
+    }
+
+    #[test]
+    fn javascript_classes() {
+        let src = "class A {\n  f() {}\n  #p() {}\n}\nclass B extends lib.A {\n  constructor() { super() }\n  f() {}\n}\nclass C extends mixin(A) {}\n";
+        let s = |x: &str| x.to_string();
+        let none: Vec<String> = Vec::new();
+        assert_eq!(
+            found("js", src),
+            vec![
+                (0, s("A"), s(""), Type, none.clone()),
+                (1, s("f"), s("A"), OVERRIDABLE, none.clone()),
+                (4, s("B"), s(""), Type, vec![s("A")]),
+                (6, s("f"), s("A"), CANDIDATE, vec![s("A")]),
+                (6, s("f"), s("B"), OVERRIDABLE, vec![s("A")]),
+                (8, s("C"), s(""), Type, none),
+            ]
+        );
     }
 }

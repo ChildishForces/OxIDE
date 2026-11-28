@@ -97,6 +97,19 @@ If no server can be found, editing still works (highlighting, structure and fold
 
 Yarn Plug'n'Play projects (with no `node_modules`) aren't supported: OxIDE finds TypeScript through `node_modules`.
 
+### Implementation markers
+
+JavaScript, JSX, TypeScript and TSX files get the gutter's [implementation markers](doc:navigation#implementation-markers-in-the-gutter):
+
+- **Interfaces** and their methods and properties: a down arrow once something implements them.
+- **Classes:** a down arrow once something extends or implements them. Abstract methods get a down arrow when implemented; other methods get one when overridden.
+- **Methods that implement or override** another get an up arrow:
+  - straight away with `override`;
+  - otherwise once OxIDE finds the method they override, by following the class's `extends` and `implements` to their definitions (up to three levels).
+  - Private (`#name`) methods, constructors and fields aren't marked.
+
+Clicking a down arrow lists what the TypeScript language server finds as implementations; clicking an up arrow goes to the method above. A class that extends a call (a mixin, `extends Mixin(Base)`) isn't followed.
+
 ## Run configuration types
 
 The language adds three run configuration types. Create and edit them in {{action:run.editConfigurations}}; see [Run configurations](doc:run-configurations) for the dialog. Every type has a **Runtime** field (Project default, Automatic, Node, Bun or Deno) and a **Working directory** (the project root when empty).

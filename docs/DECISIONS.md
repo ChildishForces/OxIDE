@@ -6773,6 +6773,31 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Measured:** a 2,712-line file with 603 items: opening it and scrolling twice asked 67 questions, never more than 4 at once. The old code asked all 603 at once. No slow steps with `OXIDE_TRACE_STALLS=1` beyond the first frame's usual paint. Markers were right where it was scrolled to.
   - **Checks:** fmt, clippy (no new warnings), all tests.
 
+### D-492 · Hierarchy markers for JavaScript, TypeScript and TSX (user)
+
+- **What (Chris):** "Bash on": chunk L1 of [`hierarchy-markers-plan.md`](hierarchy-markers-plan.md), on D-491's platform.
+- **Queries** (`oxide-lang-typescript/queries/hierarchy-typescript.scm`, shared by TS and TSX, and `hierarchy-javascript.scm`):
+  - **Classes and abstract classes:** `@type`, with what they extend (`B`, `ns.B`; not a mixin's call) and implement as supertypes.
+  - **Interfaces:** `@interface`, with the interfaces they extend. Their methods and properties are `@member`.
+  - **Class methods:**
+    - `override` → certain;
+    - abstract → a new capture, `@member.abstract`: implemented, I↓, rather than overridden;
+    - the rest `@member.overridable`, and candidates when the class has supertypes.
+    - Constructors, `#private` methods and fields aren't marked.
+  - **JavaScript:** classes only.
+- **Strategies:** the defaults. Up by the supertypes' definitions and a member by name, because tsserver has no "go to base". Down by `implementation`.
+- **Platform fix found here:** whether an up target has a body was judged by any item on its line. `abstract area()` in a class implementing `Shape` is both a candidate (implementing `Shape.area`) and an abstract member, so `Square.area` showed O↑ instead of I↑. `has_body` now says no for a required or abstract member even when it also implements one.
+- **Found, not done:** a line shows one icon. `Dog.speak`, overriding `Animal.speak` and overridden by `Puppy.speak`, shows only its ↑. IntelliJ shows both. Added to the plan as P4.
+- **Docs:** the platform's navigation page (generic wording for subclasses, abstract members, candidates, one icon a line) and the JavaScript and TypeScript profile's page (what's marked).
+- **Verified:**
+  - **Tests:** what both queries find in TS, TSX and JS (interfaces, abstract and plain classes, `override`, abstract methods, `ns.Base`, generics, mixins, constructors, `#private`), and `has_body`.
+  - **Live, against TypeScript 7.0.2's native server**, installed with Chris's go-ahead into a throwaway project in `/tmp` (only TypeScript 7; `typescript-language-server` with older TypeScript wasn't tried). In a three-file project:
+    - **Down:** `Named`, `Shape` and its members, and `Base` get I↓; `Base.describe` gets O↓. Clicking `Shape`'s marker lists `Base`, `Circle` and `Square`.
+    - **Up:** `Base.area` (abstract) gets I↑ to `Shape.area`. `Base.name` and `Circle.name` get I↑ to `Named.name`, two levels up. `Square.area` gets I↑ (after the fix above) and `Square.describe` (`override`) O↑.
+    - **Clicks and ⌘U:** clicking `Base.area`'s I↑ puts the caret on `Shape.area`. ⌘U from inside `Square.area`'s body opens `Base.area`.
+    - **JavaScript:** `Animal` and `speak` get I↓/O↓, `Dog.speak` and `Puppy.speak` O↑, and `move` gets nothing.
+  - **Checks:** fmt, clippy (no new warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -13,7 +13,8 @@
 //! | `@member` | an interface's required member; in a type or implementation, a candidate implementing member if it has supertypes |
 //! | `@member.provided` | an interface's member with a default (overridden, not implemented); otherwise as `@member` |
 //! | `@member.overriding` | a member that certainly implements or overrides one (in an implementation; with `override`) |
-//! | `@member.overridable` | a type's member subtypes may override (`open`, `virtual`, `abstract`); also a candidate if its type has supertypes |
+//! | `@member.overridable` | a type's member subtypes may override (`open`, `virtual`); also a candidate if its type has supertypes |
+//! | `@member.abstract` | a type's member without a body, which subtypes implement (an abstract class's); also a candidate if its type has supertypes |
 //!
 //! `(#set! what "type")` on a member's pattern says what it is in words
 //! (default "method"). Several patterns may capture the same node: the
@@ -49,6 +50,7 @@ const CAPTURES: &[&str] = &[
     "member.provided",
     "member.overriding",
     "member.overridable",
+    "member.abstract",
     "name",
     "super",
 ];
@@ -66,6 +68,7 @@ enum Member {
     Provided,
     Overriding,
     Overridable,
+    Abstract,
 }
 
 struct FoundContainer {
@@ -219,6 +222,7 @@ fn find(language: &Language, query: &Query, text: &str) -> Vec<HierarchyItem> {
             "member.provided" => Member::Provided,
             "member.overriding" => Member::Overriding,
             "member.overridable" => Member::Overridable,
+            "member.abstract" => Member::Abstract,
             _ => continue,
         };
         let Some(name) = name else {
@@ -319,13 +323,15 @@ fn items(containers: Vec<FoundContainer>, members: Vec<FoundMember>) -> Vec<Hier
                 },
                 &first_super,
             ),
-            (Container::Interface, Member::Required | Member::Overridable) => push(
-                HierarchyKind::Member {
-                    provided: false,
-                    what,
-                },
-                &owner_name,
-            ),
+            (Container::Interface, Member::Required | Member::Overridable | Member::Abstract) => {
+                push(
+                    HierarchyKind::Member {
+                        provided: false,
+                        what,
+                    },
+                    &owner_name,
+                )
+            }
             (Container::Interface, Member::Provided) => push(
                 HierarchyKind::Member {
                     provided: true,
@@ -333,7 +339,7 @@ fn items(containers: Vec<FoundContainer>, members: Vec<FoundMember>) -> Vec<Hier
                 },
                 &owner_name,
             ),
-            (_, Member::Overridable) => {
+            (_, Member::Overridable | Member::Abstract) => {
                 if has_supers {
                     push(
                         HierarchyKind::Implementing {
@@ -345,7 +351,7 @@ fn items(containers: Vec<FoundContainer>, members: Vec<FoundMember>) -> Vec<Hier
                 }
                 push(
                     HierarchyKind::Member {
-                        provided: true,
+                        provided: m.kind == Member::Overridable,
                         what,
                     },
                     &owner_name,

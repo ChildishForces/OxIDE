@@ -216,14 +216,7 @@ impl Ctx<'_> {
     fn provided(&self, f: &ScannedFile, line: usize) -> bool {
         match self.has_default {
             Some(has) => has(&f.text, line),
-            None => f.items.iter().any(|it| {
-                it.line == line
-                    && matches!(
-                        it.kind,
-                        HierarchyKind::Member { provided: true, .. }
-                            | HierarchyKind::Implementing { .. }
-                    )
-            }),
+            None => has_body(f.items.iter().filter(|it| it.line == line)),
         }
     }
 
@@ -355,7 +348,10 @@ impl Ctx<'_> {
                                 },
                             },
                         },
-                        members.iter().any(|m| self.provided(f, m.line)),
+                        match self.has_default {
+                            Some(has) => has(&f.text, m.line),
+                            None => has_body(members.iter().copied()),
+                        },
                     ));
                 } else if depth < MAX_DEPTH {
                     let up: Vec<(PathBuf, SuperName)> = f.items[ci]
@@ -368,6 +364,26 @@ impl Ctx<'_> {
             }
         }
     }
+}
+
+/// Whether a member (its items on one line) has a body, so implementing it
+/// overrides: not if it's required or abstract (`Member { provided:
+/// false }`, even if it also implements a supertype's), else if it has a
+/// default or itself implements one.
+fn has_body<'a>(items: impl Iterator<Item = &'a HierarchyItem>) -> bool {
+    let mut body = false;
+    for it in items {
+        match it.kind {
+            HierarchyKind::Member {
+                provided: false, ..
+            } => return false,
+            HierarchyKind::Member { provided: true, .. } | HierarchyKind::Implementing { .. } => {
+                body = true
+            }
+            _ => {}
+        }
+    }
+    body
 }
 
 /// Whether a reference `l` in read file `f` is an implementation of
@@ -1004,6 +1020,23 @@ mod tests {
             items: vec![base, fmt, mid],
             text: String::new(),
         })
+    }
+
+    #[test]
+    fn an_abstract_member_has_no_body_even_when_it_implements_one() {
+        let abstract_ = item(HierarchyKind::Member {
+            provided: false,
+            what: "method",
+        });
+        let overridable = item(HierarchyKind::Member {
+            provided: true,
+            what: "method",
+        });
+        let candidate = item(IMPLEMENTING);
+        assert!(!has_body([&candidate, &abstract_].into_iter()));
+        assert!(has_body([&candidate, &overridable].into_iter()));
+        assert!(has_body([&candidate].into_iter()));
+        assert!(!has_body(std::iter::empty()));
     }
 
     #[test]

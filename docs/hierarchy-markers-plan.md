@@ -97,7 +97,7 @@ Sizes: **S** ≈ under half a day, **M** ≈ a day, **L** ≈ several days.
 | P1 ✅ (D-491) | Query-driven finder | M | Capture convention, engine, `HierarchyItem` gains `certain`, supertypes and owner. Rust ported to `queries/hierarchy.scm` with the same tests. No visible change | — |
 | P2 ✅ (D-491) | Up/down strategies | M | `SupersByName` (definition → finder on the target → member by name, 3 levels, cached by location), `Implementation` used both ways, `References` filtering, candidates shown only once resolved. Capability checks. Rust stays on `Declaration` | P1 |
 | P3 ✅ (D-491) | Asking about what's on screen | S–M | Window around the view, 4 in flight, cancelling, a timed redraw (no polling). Measured before and after on a big file | P1 |
-| L1 | TypeScript / JavaScript / TSX | M | Classes, abstract classes, interfaces, `extends`/`implements`, object-literal-free. `SupersByName` + `Implementation`. Check the TS 7 native server too. JS: classes only | P1–P3 |
+| L1 ✅ (D-492) | TypeScript / JavaScript / TSX | M | Classes, abstract classes, interfaces, `extends`/`implements`, object-literal-free. `SupersByName` + `Implementation`. Check the TS 7 native server too. JS: classes only | P1–P3 |
 | L2 | C# | M | `override` certain. Interface members implicit (candidates). Abstract, virtual, interfaces down through Roslyn `implementation` | P1–P3 |
 | L3 | Kotlin | M | `override` certain; `open`/`abstract`/interface down. **First check** kotlin-lsp's `implementation`; if missing, use `References` | P1–P3 |
 | L4 | Swift | M | Classes (`override`), protocols (implicit conformance), extensions adding conformance. Check sourcekit-lsp's `implementation` on protocol requirements | P1–P3 |
@@ -108,6 +108,7 @@ Sizes: **S** ≈ under half a day, **M** ≈ a day, **L** ≈ several days.
 | L9 | Java: markers | S–M | `@Override` certain, interfaces, abstract classes and methods, `extends`/`implements`. `up: Declaration` (exact, as Rust's), `down: Implementation` | L8, P1–P3 |
 | X1 | Plugins | S | `hierarchy = "queries/hierarchy.scm"` and `up`/`down` keys in `plugin.toml` (`oxide-plugins/src/manifest.rs`), `PluginLanguage` passing them through, `docs/plugins.md`, the `lang-zig` example if Zig has something to mark | P1, P2 |
 | X2 | Vue / Svelte / Astro | M–L, optional | Markers in script blocks: run the injected TS/JS finder over injection layers, map positions back. Check what each server answers first | L1 |
+| P4 | Two icons on a line | S | A member that both overrides and is overridden (`Dog.speak`) shows only its ↑ today; IntelliJ shows both. Room for two icons in the gutter's column, and which one a click on each means (found in L1) | P1 |
 | — | Groovy | — | Deferred until it has a language server (could be done within a file from syntax alone, but that's not this feature) | — |
 
 **Suggested order:** P1 → P2 → P3 → L1 (most used, and tests the most new machinery) → L2 → L3 → L4 → L5 → L6 → L7 → L8 → L9 → X1 → X2. L8 can run in parallel with anything after P1.
