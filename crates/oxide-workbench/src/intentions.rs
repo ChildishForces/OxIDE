@@ -108,7 +108,11 @@ pub fn duplicate(id: &str, title: &str) -> bool {
         "merge-ifs" => any(&["merge nested", "merge 'if'"]),
         "if-to-ternary" => any(&["to conditional expression", "with '?:'", "to ternary"]),
         "flip-binary" => any(&["flip", "swap operands"]),
-        "de-morgan" => any(&["de morgan", "de morgan's"]),
+        "de-morgan" => any(&[
+            "de morgan",
+            "replace '&&' with '||'",
+            "replace '||' with '&&'",
+        ]),
         _ => false,
     }
 }
@@ -116,11 +120,22 @@ pub fn duplicate(id: &str, title: &str) -> bool {
 /// The rows: the server's (without hidden kinds) and OxIDE's (without
 /// those the server offers too), in ⌥Enter's order.
 pub fn merge(server: Vec<CodeAction>, native: Vec<Intention>, hide: &[&str]) -> Vec<Entry> {
+    merge_hiding(server, native, hide, &[])
+}
+
+/// [`merge`], also hiding the server's actions whose titles end with one
+/// of `titles`.
+pub fn merge_hiding(
+    server: Vec<CodeAction>,
+    native: Vec<Intention>,
+    hide: &[&str],
+    titles: &[&str],
+) -> Vec<Entry> {
     let server: Vec<CodeAction> = order(server)
         .into_iter()
         .filter(|a| {
             let k = a.kind.as_deref().unwrap_or("");
-            !hide.iter().any(|h| k.starts_with(h))
+            !hide.iter().any(|h| k.starts_with(h)) && !titles.iter().any(|t| a.title.ends_with(t))
         })
         .collect();
     let native: Vec<Intention> = native

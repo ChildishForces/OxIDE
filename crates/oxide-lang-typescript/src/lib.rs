@@ -323,6 +323,8 @@ fn intentions() -> Vec<oxide_workbench::language::IntentionContribution> {
         },
         hide_kinds: Vec::new(),
         surround: SURROUND.to_vec(),
+        find_at: None,
+        hide_titles: Vec::new(),
         unwrap: Some(
             oxide_workbench::intentions_query::unwrapper(lang.into(), INTENTIONS)
                 .expect("bundled intentions query compiles"),

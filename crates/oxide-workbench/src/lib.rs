@@ -5655,10 +5655,11 @@ impl Workbench {
             && let Some(c) = self.ctx_actions.take()
         {
             let hide = c.hide.clone();
-            let entries = intentions::merge(
+            let entries = intentions::merge_hiding(
                 c.server.unwrap_or_default(),
                 c.native.unwrap_or_default(),
                 &hide,
+                &c.hide_titles,
             );
             let current = tree
                 .get_mut_quiet::<EditorView>(c.editor)
@@ -5861,7 +5862,19 @@ impl Workbench {
             .cloned();
         let (find, empty): (Option<language::FindIntentions>, &'static str) = match what {
             Ask::Context { .. } => (
-                finder.as_ref().map(|f| f.find.clone()),
+                finder.as_ref().map(|f| {
+                    let (find, at) = (f.find.clone(), f.find_at.clone());
+                    let path = path.clone();
+                    let both: language::FindIntentions =
+                        std::sync::Arc::new(move |text: &str, sel: std::ops::Range<usize>| {
+                            let mut out = find(text, sel.clone());
+                            if let Some(at) = &at {
+                                out.extend(at(&path, text, sel));
+                            }
+                            out
+                        });
+                    both
+                }),
                 "No context actions here",
             ),
             Ask::Unwrap => (
@@ -5904,6 +5917,10 @@ impl Workbench {
             hide: finder
                 .as_ref()
                 .map(|f| f.hide_kinds.clone())
+                .unwrap_or_default(),
+            hide_titles: finder
+                .as_ref()
+                .map(|f| f.hide_titles.clone())
                 .unwrap_or_default(),
             empty,
         });
@@ -13422,6 +13439,7 @@ struct CtxActions {
     server: Option<Vec<oxide_lsp::CodeAction>>,
     native: Option<Vec<language::Intention>>,
     hide: Vec<&'static str>,
+    hide_titles: Vec<&'static str>,
     /// What to say when nothing's found.
     empty: &'static str,
 }

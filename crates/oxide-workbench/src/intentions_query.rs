@@ -329,10 +329,30 @@ impl<'a, 't> Ctx<'a, 't> {
         if p < at_least { format!("({s})") } else { s }
     }
 
+    /// Whether binary `n`'s tree contradicts precedence: an operand that
+    /// binds looser than its operator without parentheses, or a parent
+    /// binding tighter (a grammar's mistake: tree-sitter-swift reads
+    /// `a < b && c` as `a < (b && c)`). Such a node isn't rewritten.
+    fn bogus(&self, n: Node<'t>) -> bool {
+        let Some(Shape::Binary { left, right, .. }) = self.shapes.get(&n.id()).copied() else {
+            return false;
+        };
+        let p = self.prec(n);
+        if self.prec(left) < p || self.prec(right) < p {
+            return true;
+        }
+        n.parent().is_some_and(|q| {
+            matches!(self.shapes.get(&q.id()), Some(Shape::Binary { .. })) && self.prec(q) > p
+        })
+    }
+
     /// `n` negated, simplified, and how tightly the result binds.
     fn negate(&self, n: Node<'t>) -> (String, Prec) {
         let n = self.unparen(n);
         let sy = self.syntax;
+        if self.bogus(n) {
+            return (format!("{}({})", sy.not, self.src(n)), Prec::Atom);
+        }
         match self.shapes.get(&n.id()).copied() {
             Some(Shape::Not { operand }) => {
                 let inner = self.unparen(operand);
@@ -592,6 +612,9 @@ impl<'a, 't> Ctx<'a, 't> {
         let sy = self.syntax;
         let o = self.src(op);
         let logical = self.is_op(o, sy.and) || self.is_op(o, sy.or);
+        if self.bogus(n) {
+            return;
+        }
         if self.pure(left) && self.pure(right) {
             let flipped = if logical {
                 Some(o)

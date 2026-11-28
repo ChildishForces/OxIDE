@@ -15,6 +15,10 @@ use oxide_workbench::language::{
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
 /// What implements and overrides what (D-499).
 const HIERARCHY: &str = include_str!("../queries/hierarchy.scm");
+/// The shapes OxIDE's own intentions work on (D-510).
+const INTENTIONS: &str = include_str!("../queries/intentions.scm");
+
+pub mod imports;
 const EXTENSIONS: &[&str] = &["py", "pyi", "pyw"];
 
 pub struct Python;
@@ -30,6 +34,9 @@ impl Language for Python {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // OxIDE's own ⌥Enter intentions, Surround With, Unwrap and add
+            // import (pyright offers none, D-504, D-510).
+            intentions: vec![intentions()],
             // The gutter's implements / implemented markers (D-499).
             hierarchy: vec![hierarchy()],
             // New ▸ in the project view (D-426).
@@ -267,6 +274,202 @@ class Lone:
                 (12, s("Lone"), Type, vec![]),
                 (13, s("f"), overridable, vec![]),
             ]
+        );
+    }
+}
+
+/// How Python writes what the intentions engine writes.
+pub const INTENTION_SYNTAX: oxide_workbench::language::IntentionSyntax =
+    oxide_workbench::language::IntentionSyntax {
+        not: "not ",
+        and: &["and"],
+        or: &["or"],
+        write_and: "and",
+        write_or: "or",
+        negated: &[
+            ("<", ">="),
+            (">", "<="),
+            ("==", "!="),
+            ("in", "not in"),
+            ("is", "is not"),
+        ],
+        flipped: &[("<", ">"), ("<=", ">="), ("==", "=="), ("!=", "!=")],
+        true_: "True",
+        false_: "False",
+        if_else: |c, t, e, ind, unit| {
+            format!("if {c}:\n{ind}{unit}{t}\n{ind}else:\n{ind}{unit}{e}")
+        },
+        return_stmt: |e| format!("return {e}"),
+        assign_stmt: |t, e| format!("{t} = {e}"),
+        ternary: Some(|c, a, b| format!("{a} if {c} else {b}")),
+    };
+
+/// Surround With's templates (⌥⌘T, D-510), PyCharm's.
+const SURROUND: &[oxide_workbench::language::SurroundTemplate] = {
+    use oxide_workbench::language::SurroundTemplate as T;
+    &[
+        T {
+            title: "if",
+            head: "if $0:",
+            tail: "",
+        },
+        T {
+            title: "if / else",
+            head: "if $0:",
+            tail: "else:\n    pass",
+        },
+        T {
+            title: "while",
+            head: "while $0:",
+            tail: "",
+        },
+        T {
+            title: "for",
+            head: "for $0 in :",
+            tail: "",
+        },
+        T {
+            title: "try / except",
+            head: "try:",
+            tail: "except $0Exception:\n    pass",
+        },
+        T {
+            title: "try / finally",
+            head: "try:",
+            tail: "finally:\n    $0pass",
+        },
+        T {
+            title: "with",
+            head: "with $0:",
+            tail: "",
+        },
+    ]
+};
+
+/// Python's own intentions (D-510).
+fn intentions() -> oxide_workbench::language::IntentionContribution {
+    let lang: oxide_syntax::tree_sitter::Language = tree_sitter_python::LANGUAGE.into();
+    oxide_workbench::language::IntentionContribution {
+        extensions: EXTENSIONS.to_vec(),
+        find: oxide_workbench::intentions_query::finder(lang.clone(), INTENTIONS, INTENTION_SYNTAX)
+            .expect("bundled intentions query compiles"),
+        hide_kinds: Vec::new(),
+        surround: SURROUND.to_vec(),
+        unwrap: Some(
+            oxide_workbench::intentions_query::unwrapper(lang, INTENTIONS)
+                .expect("bundled intentions query compiles"),
+        ),
+        find_at: Some(std::sync::Arc::new(imports::find)),
+        hide_titles: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod intention_tests {
+    use oxide_workbench::intentions_query::{apply, surround};
+
+    fn at(src: &str) -> Vec<(&'static str, String)> {
+        let i = src.find('|').unwrap();
+        let text = src.replacen('|', "", 1);
+        (super::intentions().find)(&text, i..i)
+            .into_iter()
+            .map(|x| (x.id, apply(&text, &x.edits)))
+            .collect()
+    }
+
+    fn one(id: &str, src: &str) -> String {
+        let found = at(src);
+        found
+            .iter()
+            .find(|(i, _)| *i == id)
+            .unwrap_or_else(|| panic!("no {id} in {found:?}"))
+            .1
+            .clone()
+    }
+
+    #[test]
+    fn ifs_invert_merge_and_become_ternaries() {
+        assert_eq!(
+            one(
+                "invert-if",
+                "def f(a, b):\n    i|f a < b and not b:\n        return 1\n    else:\n        return 2\n"
+            ),
+            "def f(a, b):\n    if a >= b or b:\n        return 2\n    else:\n        return 1\n"
+        );
+        let ids: Vec<_> = at("i|f a:\n    x()\nelif b:\n    y()\nelse:\n    z()\n")
+            .into_iter()
+            .map(|x| x.0)
+            .collect();
+        assert!(!ids.contains(&"invert-if"), "elif");
+        assert_eq!(
+            one(
+                "merge-ifs",
+                "i|f a or b:\n    if c:\n        go()\n        more()\n"
+            ),
+            "if (a or b) and c:\n    go()\n    more()\n"
+        );
+        assert_eq!(
+            one(
+                "if-to-ternary",
+                "def f():\n    i|f a:\n        return 1\n    else:\n        return 2\n"
+            ),
+            "def f():\n    return 1 if a else 2\n"
+        );
+    }
+
+    #[test]
+    fn conditionals_comparisons_and_not() {
+        assert_eq!(
+            one("invert-ternary", "y = 1 if a |> b else 2"),
+            "y = 2 if a <= b else 1"
+        );
+        assert_eq!(
+            one("ternary-to-if", "def f():\n    return 1 if |a else 2\n"),
+            "def f():\n    if a:\n        return 1\n    else:\n        return 2\n"
+        );
+        assert_eq!(one("flip-binary", "x = a <| b"), "x = b > a");
+        assert_eq!(one("de-morgan", "x = a a|nd not b"), "x = not (not a or b)");
+        assert_eq!(
+            one("invert-if", "i|f x in y:\n    a()\nelse:\n    b()\n")
+                .lines()
+                .next()
+                .unwrap(),
+            "if x not in y:"
+        );
+        assert_eq!(
+            one("invert-if", "i|f x is not None:\n    a()\nelse:\n    b()\n")
+                .lines()
+                .next()
+                .unwrap(),
+            "if x is None:"
+        );
+        let ids: Vec<_> = at("x = f() <| g()").into_iter().map(|x| x.0).collect();
+        assert!(!ids.contains(&"flip-binary"), "calls keep their order");
+    }
+
+    #[test]
+    fn surround_and_unwrap() {
+        let c = super::intentions();
+        let text = "def f():\n    go()\n";
+        let found = surround(text, 16..16, &c.surround);
+        let w = found.iter().find(|i| i.title == "with").unwrap();
+        assert_eq!(
+            apply(text, &w.edits),
+            "def f():\n    with :\n        go()\n"
+        );
+        let t = found.iter().find(|i| i.title == "try / except").unwrap();
+        assert_eq!(
+            apply(text, &t.edits),
+            "def f():\n    try:\n        go()\n    except Exception:\n        pass\n"
+        );
+        let unwrap = c.unwrap.as_ref().unwrap();
+        let text = "for x in xs:\n    if x:\n        go(x)\n        more()\n";
+        let at = text.find("go").unwrap();
+        let found = unwrap(text, at..at);
+        assert_eq!(found[0].title, "Unwrap 'if...'");
+        assert_eq!(
+            apply(text, &found[0].edits),
+            "for x in xs:\n    go(x)\n    more()\n"
         );
     }
 }

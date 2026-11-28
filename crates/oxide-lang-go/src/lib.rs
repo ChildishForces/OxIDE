@@ -139,6 +139,8 @@ impl Language for Go {
                     "gopls.doc.features",
                 ],
                 surround: Vec::new(),
+                find_at: None,
+                hide_titles: Vec::new(),
                 unwrap: None,
             }],
             // New ▸ in the project view (D-426).

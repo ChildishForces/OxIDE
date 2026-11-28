@@ -7168,6 +7168,34 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Tests** on TS, TSX and JS for each, including the cases where it isn't offered.
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-510 · Python's intentions and add import; precedence-safe rewrites (intentions plan, L2 and C2)
+
+- **Chunks L2 and C2** of [`intentions-plan.md`](intentions-plan.md). pyright offers no code actions (D-504), so everything here is OxIDE's.
+- **Query and syntax** (`oxide-lang-python/queries/intentions.scm`):
+  - **if statements:** an `elif` counts as else-if, so no invert.
+  - **`a if c else b`** is matched by position (no fields).
+  - **Operators:** `and`/`or`, and two-operand comparisons (`a < b < c` chains aren't touched).
+  - **Negation:** `not`; comparisons with their opposites, including `in`/`not in` and `is`/`is not`. `True`/`False`.
+  - **Effects:** calls, assignments, `await`, walrus and `yield`.
+- **What Python gets:**
+  - every shared intention, if/else ↔ `a if c else b` included;
+  - **Surround With:** if, if/else, while, for, try/except, try/finally, with;
+  - **Unwrap:** if, else, while, for, try, with.
+- **Add import** (`imports.rs`, PyCharm's "Import this name"), through a new path-aware finder (`IntentionContribution::find_at`):
+  - **When:** for the name at the caret, unless the file defines or imports it already.
+  - **The project's own names:** its top-level `def`s, `class`es and assignments, in the project's `.py` files. The root is the nearest `pyproject.toml`, `setup.py`, `setup.cfg` or `.git`; at most 3,000 files; virtualenvs, `node_modules` and builds skipped. A `src/` layout's `src.` is left off the module.
+  - **The standard library:** about 80 common names (`Path` → pathlib, `dataclass`, `defaultdict`, typing's, modules such as `json`).
+  - **Where it goes:** after the last top-level import (multi-line ones included), else after the module docstring; or joined onto an existing one-line `from M import …`.
+- **Platform:**
+  - **Precedence-safe rewrites:** a binary node whose tree contradicts precedence isn't flipped or De Morgan'd, and negating it wraps the whole thing (`bogus`). Found probing tree-sitter-swift, which parses `a < b && c` as `a < (b && c)`; rewriting that tree would change the meaning.
+  - **Hiding by title:** `IntentionContribution::hide_titles` hides server actions by title suffix (used for Kotlin, D-511).
+  - **Dedupe:** "Replace '&&' with '||'" counts as De Morgan.
+- **Not done (C2's catalogue beyond these):** PyCharm's dict-literal and string-format conversions, type-annotation intentions and quotes. Python's catalogue chunk is partly done.
+- **Verified:**
+  - **Tests:** invert (with `not` and `and`), elif left alone, merge with `or` parenthesized, if → ternary and back, invert ternary, flip, De Morgan, `in`/`is not` negated, calls not flipped, surround `with` and try/except, unwrap if. Import: after a multi-line import, after a docstring, a whole module, `datetime` both ways, joining a `from typing import`, skipping defined and imported names, and project names (a package's `__init__` and a module, not a method) in a `src/` layout.
+  - **Live** (snapshot): in a project without pyright, ⌥Enter on `helper` offers "Import 'helper' from app.util" with its preview.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

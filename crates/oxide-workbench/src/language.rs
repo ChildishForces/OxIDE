@@ -459,6 +459,12 @@ pub struct SurroundTemplate {
 pub type FindIntentions =
     std::sync::Arc<dyn Fn(&str, std::ops::Range<usize>) -> Vec<Intention> + Send + Sync>;
 
+/// Finds intentions that need the file's path too (Python's add import
+/// searches the project, D-510): (path, text, selection).
+pub type FindIntentionsAt = std::sync::Arc<
+    dyn Fn(&std::path::Path, &str, std::ops::Range<usize>) -> Vec<Intention> + Send + Sync,
+>;
+
 /// A language's own intentions, for files of `extensions` (D-505).
 #[derive(Clone)]
 pub struct IntentionContribution {
@@ -472,6 +478,12 @@ pub struct IntentionContribution {
     /// Unwrap/Remove's choices at the caret (D-507), from the query's
     /// `@unwrap` shapes (`intentions_query::unwrapper`).
     pub unwrap: Option<FindIntentions>,
+    /// ⌥Enter's intentions that need the file's path (D-510), after
+    /// `find`'s.
+    pub find_at: Option<FindIntentionsAt>,
+    /// Titles of the server's actions to keep out of ⌥Enter, by suffix (a
+    /// dialog's other button offered as an action, D-504).
+    pub hide_titles: Vec<&'static str>,
 }
 
 /// How a language writes what the intentions engine writes (D-505).
