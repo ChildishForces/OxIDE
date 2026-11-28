@@ -17,6 +17,8 @@ use oxide_workbench::language::{
 
 const C: &str = include_str!("../queries/c.scm");
 const CPP: &str = include_str!("../queries/cpp.scm");
+/// C++'s class hierarchy (D-498).
+const HIERARCHY: &str = include_str!("../queries/hierarchy.scm");
 
 /// C's highlight query, for grammars that extend C's (GLSL, D-405).
 pub const C_HIGHLIGHTS: &str = C;
@@ -66,6 +68,9 @@ impl Language for CFamily {
             .filter(|e| !HEADERS.contains(e))
             .collect();
         LanguageContributions {
+            // The gutter's implements / implemented markers, for C++ (C
+            // has no classes; D-498).
+            hierarchy: vec![hierarchy()],
             // New ▸ in the project view (D-426).
             new_files: vec![
                 oxide_workbench::language::NewFileType {
@@ -200,5 +205,105 @@ mod tests {
         for g in CFamily.contributions().grammars {
             (g.make)().expect("grammar and queries load");
         }
+    }
+}
+
+/// C++'s hierarchy finder (D-498): up by the base classes' definitions and
+/// a member by name, down by clangd's implementations.
+fn hierarchy() -> oxide_workbench::language::HierarchyContribution {
+    oxide_workbench::language::HierarchyContribution::from_query(
+        CPP_EXTENSIONS.to_vec(),
+        tree_sitter_cpp::LANGUAGE.into(),
+        HIERARCHY,
+    )
+    .expect("the bundled hierarchy query compiles")
+}
+
+#[cfg(test)]
+mod hierarchy_tests {
+    use oxide_workbench::language::HierarchyKind::{self, *};
+
+    #[test]
+    fn classes_virtuals_and_overrides() {
+        let src = "\
+struct Named {
+  virtual std::string name() const = 0;
+};
+class Base : public Named, protected ns::Other<int> {
+public:
+  virtual double area() const = 0;
+  std::string name() const override { return \"b\"; }
+  virtual std::string describe() const { return \"\"; }
+  void plain();
+};
+class Square final : public Base {
+  double area() const override;
+};
+struct Plain { void f(); };
+double Square::area() const { return 1; }
+";
+        let found: Vec<(usize, String, HierarchyKind, Vec<String>)> =
+            (super::hierarchy().find)(src)
+                .into_iter()
+                .map(|i| {
+                    (
+                        i.line,
+                        i.name,
+                        i.kind,
+                        i.supers.into_iter().map(|s| s.name).collect(),
+                    )
+                })
+                .collect();
+        let s = |x: &str| x.to_string();
+        let bases = vec![s("Named"), s("Other")];
+        let candidate = Implementing {
+            what: "method",
+            certain: false,
+        };
+        let certain = Implementing {
+            what: "method",
+            certain: true,
+        };
+        assert_eq!(
+            found,
+            vec![
+                (0, s("Named"), Type, vec![]),
+                (
+                    1,
+                    s("name"),
+                    Member {
+                        provided: false,
+                        what: "method"
+                    },
+                    vec![]
+                ),
+                (3, s("Base"), Type, bases.clone()),
+                (5, s("area"), candidate, bases.clone()),
+                (
+                    5,
+                    s("area"),
+                    Member {
+                        provided: false,
+                        what: "method"
+                    },
+                    bases.clone()
+                ),
+                (6, s("name"), certain, bases.clone()),
+                (7, s("describe"), candidate, bases.clone()),
+                (
+                    7,
+                    s("describe"),
+                    Member {
+                        provided: true,
+                        what: "method"
+                    },
+                    bases.clone()
+                ),
+                (8, s("plain"), candidate, bases.clone()),
+                (10, s("Square"), Type, vec![s("Base")]),
+                (11, s("area"), certain, vec![s("Base")]),
+                (13, s("Plain"), Type, vec![]),
+            ]
+        );
     }
 }

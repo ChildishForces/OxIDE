@@ -6916,6 +6916,27 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - **Clicks and ⌘U:** clicking `Square`'s I↑ lists `Named` and `Shape`. ⌘U from inside `Circle.Area` goes to `Shape.Area`.
   - **Checks:** fmt, clippy (no new warnings), all tests.
 
+### D-498 · Hierarchy markers for C++
+
+- **Chunk L6** of [`hierarchy-markers-plan.md`](hierarchy-markers-plan.md).
+- **Query** (`oxide-lang-c/queries/hierarchy.scm`, for C++'s extensions including `.h`; C has no classes):
+  - **Containers:** classes and structs with bodies are `@type`, with their base-class clauses (`Base`, `ns::Other<int>`) as supertypes.
+  - **Members:**
+    - `override` (a `virtual_specifier`) → certain;
+    - a pure virtual (`virtual … = 0`) → abstract;
+    - `virtual` → overridable;
+    - any other method → a candidate (`override` is optional in C++).
+  - **Where markers go:** on a member's declaration in its class, not on an out-of-class definition (`double Square::area() const {…}`).
+- **Strategies:** the defaults: up by the bases' definitions and a member by name, down by clangd's implementation.
+- **Verified:**
+  - **Tests:** the query on a struct with a pure virtual, a class with two bases (one qualified and templated), pure virtual, `override`, virtual and plain members, a `final` subclass, a plain struct, and an out-of-class definition left out.
+  - **Live, against clangd** (Xcode's), on a header and a source file in `/tmp`:
+    - **Down:** `Named`, `Shape`, `Named::name` and `Shape::area` get I↓; `Shape::describe` O↓.
+    - **Up:** `Square`'s `override`s get I↑/O↑. `Circle`'s `area` and `name`, without `override`, get I↑ once found.
+    - **Clicks and ⌘U:** clicking `Shape`'s marker lists `Square` and `Circle`. ⌘U from inside `Square::name` goes to `Named::name`, two levels up.
+  - **Found:** without a compile database, clangd reads a `.h` as C (`-x c-header`). `std::` doesn't resolve then, and methods returning `std::string` got no ↓ (only `double area()` did). With `-xc++` in `compile_flags.txt` everything resolved. Real projects have a compile database; a header-only folder without one doesn't, so this is worth knowing (OxIDE doesn't configure clangd's flags).
+  - **Checks:** fmt, clippy (no new warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
