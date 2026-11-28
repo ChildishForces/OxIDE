@@ -165,6 +165,7 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
         }
         log("debug session closed")
         closed = true
+        com.intellij.openapi.util.Disposer.dispose(disposable)
         session?.let { s -> ApplicationManager.getApplication().invokeLater { s.stop() } }
         clearBreakpoints()
         pool.shutdown()
@@ -229,12 +230,9 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
             try {
                 check(refreshed)
                 breakpointQueue.submit {}.get()
-                awaitListening(host, port)
-                val s = connect(host, port)
-                session = s
-                s.addSessionListener(Listener(s))
-                // What IntelliJ says about a breakpoint it couldn't place.
-                project.messageBus.connect(project).subscribe(
+                // What IntelliJ says about breakpoints: a log point's
+                // message, one it couldn't place. For this session only.
+                project.messageBus.connect(disposable).subscribe(
                     com.intellij.xdebugger.breakpoints.XBreakpointListener.TOPIC,
                     object : com.intellij.xdebugger.breakpoints.XBreakpointListener<com.intellij.xdebugger.breakpoints.XBreakpoint<*>> {
                         override fun breakpointLogMessage(b: com.intellij.xdebugger.breakpoints.XBreakpoint<*>, session: XDebugSession, message: String) {
@@ -248,8 +246,8 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
                             if (!msg.isNullOrBlank() && b is XLineBreakpoint<*>) log("breakpoint ${b.shortFilePath}:${b.line + 1}: $msg")
                         }
                     })
+                attachTo(host, port)
                 attached.complete(null)
-                log("attached to $host:$port")
             } catch (e: Throwable) {
                 log("attach failed: $e")
                 attached.completeExceptionally(ResponseErrorException(ResponseError(
@@ -260,6 +258,17 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
     }
 
     @Volatile private var closed = false
+    /** What lives as long as this connection (its listeners). */
+    private val disposable = com.intellij.openapi.util.Disposer.newDisposable("oxide-dap-session")
+
+    /** Wait for the program on `port`, attach, and follow its session. */
+    private fun attachTo(host: String, port: Int) {
+        awaitListening(host, port)
+        val s = connect(host, port)
+        session = s
+        s.addSessionListener(Listener(s))
+        log("attached to $host:$port")
+    }
 
     /**
      * Until the program listens (it may still be starting: a build tool
@@ -337,10 +346,29 @@ class DapSession(private val project: Project) : IDebugProtocolServer {
             }
         }
 
+        /**
+         * The JVM went. A build tool may start another on the same port
+         * (Maven's next module's tests, Gradle's next test task): it's
+         * waited for and attached to, in the same session (D-479). The
+         * session ends when OxIDE closes it (the build ended, or Stop).
+         */
         override fun sessionStopped() {
             pool.execute {
-                client.exited(ExitedEventArguments().apply { exitCode = 0 })
-                client.terminated(TerminatedEventArguments())
+                if (closed) return@execute
+                val (host, port) = target ?: return@execute
+                forget()
+                client.output(OutputEventArguments().apply {
+                    category = OutputEventArgumentsCategory.CONSOLE
+                    output = "The program's JVM ended; the debugger waits for the next one on port $port\n"
+                })
+                try {
+                    attachTo(host, port)
+                } catch (e: Throwable) {
+                    if (!closed) {
+                        client.exited(ExitedEventArguments().apply { exitCode = 0 })
+                        client.terminated(TerminatedEventArguments())
+                    }
+                }
             }
         }
     }

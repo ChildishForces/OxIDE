@@ -380,6 +380,7 @@ fn start_host(
     waker: &Waker,
 ) -> Result<std::sync::Arc<std::sync::Mutex<std::process::Child>>, String> {
     use std::io::BufRead;
+    let exit_tx = tx.clone();
     let mut cmd = std::process::Command::new(&b.program);
     cmd.args(&b.args)
         .envs(b.env.iter().cloned())
@@ -432,7 +433,27 @@ fn start_host(
             w.wake();
         })
         .map_err(|e| e.to_string())?;
-    Ok(std::sync::Arc::new(std::sync::Mutex::new(child)))
+    let child = std::sync::Arc::new(std::sync::Mutex::new(child));
+    // Its exit, seen from the process: its output may stay open after it
+    // ends (a test JVM it forked holds the pipe; D-479).
+    let (watched, tx, w) = (child.clone(), exit_tx, waker.clone());
+    let _ = std::thread::Builder::new()
+        .name("debug-host-exit".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let done = watched
+                    .lock()
+                    .map(|mut c| !matches!(c.try_wait(), Ok(None)))
+                    .unwrap_or(true);
+                if done {
+                    let _ = tx.send(BuildMsg::HostEnded);
+                    w.wake();
+                    return;
+                }
+            }
+        });
+    Ok(child)
 }
 
 /// What a request was for, to handle its reply.
@@ -2013,7 +2034,23 @@ impl Debug {
                     out.push(Effect::Notice(e));
                     out.push(Effect::Ended);
                 }
+                // The program that waited ended after the debugger reached
+                // it: the session's over (an adapter that follows the
+                // programs it starts, one after another, waits for more
+                // until told; D-479).
+                BuildMsg::HostEnded if s.phase != Phase::Ended => {
+                    s.say("The program ended");
+                    s.send("disconnect", json!({}), Pending::Other);
+                    s.phase = Phase::Ended;
+                    s.client = None;
+                    s.build = None;
+                    s.resumed();
+                    out.push(Effect::Resumed);
+                    out.push(Effect::Ended);
+                }
                 BuildMsg::HostEnded => {}
+                // Already ended (its exit was seen first).
+                BuildMsg::Done(Err(_)) if s.phase == Phase::Ended => {}
                 BuildMsg::Done(Err(e)) => {
                     s.say(&e);
                     s.phase = Phase::Ended;

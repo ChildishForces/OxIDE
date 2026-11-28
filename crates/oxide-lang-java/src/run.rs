@@ -232,9 +232,12 @@ fn gradle_debug(root: &Path, v: &Values) -> Result<DebugPlan, String> {
     }
     let cwd = folder(root, v.get(CWD));
     let port = free_port()?;
+    // One test JVM at a time on the port (D-479): projects not in
+    // parallel.
     let mut pre = vec![
         "--console=plain".to_string(),
         "--no-configuration-cache".into(),
+        "--no-parallel".into(),
         format!("-Doxide.debugPort={port}"),
         "--init-script".into(),
         script("oxide-debug", DEBUG_SCRIPT)?
@@ -975,6 +978,7 @@ fn application(root: &Path, v: &Values, debug: Option<u16>) -> Result<RunConfig,
                     .to_string_lossy()
                     .into_owned(),
                 format!("-Doxide.debugPort={port}"),
+                "--no-parallel".into(),
             ]);
         }
         a.extend([

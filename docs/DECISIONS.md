@@ -6513,6 +6513,29 @@ The small debugger features left out of D-466.
 - IntelliJ polled ("Debugger is waiting for application to start"), connected once the JVM listened, and then neither the attach nor the program went on.
 - The probe stays, and the line with it.
 
+### D-479 · Debugging several test JVMs in one run; a session ends with its program
+
+**The case:** a run that starts several JVMs: Maven's tests across modules (from the build's root, or `-pl … -am`), several Gradle test tasks. They start one after another, each waiting on the same port (OxIDE's, D-466). Before this, only the first was debugged: the session ended with it, and the next JVM waited forever.
+
+**How it works now**
+- **The adapter:** when IntelliJ's session ends (the JVM went), the same DAP session waits for the next JVM on the port and attaches to it, saying so in the Console. It ends only when OxIDE closes it.
+- **The breakpoint listener** now lives as long as the DAP connection; it used to be tied to the project's lifetime, so each session left one behind.
+- **OxIDE ends the session when the waiting program, the build tool, exits** (platform, `debug.rs`): "The program ended". That covers one JVM or several.
+  - **What's watched:** the process's exit, every 300 ms, not the end of its output. Maven's forked test JVM kept the output pipe open after Maven exited, so the end of output never came.
+  - A program that ends before the debugger attached still ends the session with its own message (D-467).
+- **Gradle debug runs add `--no-parallel`,** so projects' test tasks run one at a time and don't both wait on one port.
+- **Why not child sessions:** they can't overlap here (one port, one JVM at a time), so the Debug window shows one program at a time. Debug-window child sessions would be needed only for JVMs running at once, which these runs don't start.
+
+**Verified** (headless OxIDE on the two-module Maven sample, a configuration `test -Dtest=CartTest#adds,MainTest` with a breakpoint in each module's test)
+- It stopped in `core`'s `CartTest`; Resume; it stopped at `MainTest.appCart:12` in `app`'s JVM. The adapter logged two attaches.
+- Resume; Maven printed BUILD SUCCESS, and the session ended ("The program ended", the toolbar off).
+- A single Gradle test: stopped, resumed, and the session ended with Gradle.
+- The workspace's tests pass.
+
+**Not done**
+- JVMs running at the same time (parallel forks, or `maxParallelForks` above one): Gradle's is set to one and `--no-parallel` is added, but Maven's `forkCount` above one isn't changed.
+- Changes to a POM aren't imported again by Java's server (a new test dependency stays unresolved there until it reimports).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
