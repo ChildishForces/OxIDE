@@ -560,9 +560,10 @@ pub fn stories() -> Vec<Story> {
             icon: icons::markdown,
             lead: "Documents and chat: headings, lists, tables, code coloured by its language (long blocks fold), and Mermaid diagrams drawn as pictures.",
             api: "kit::widgets::DocPopup",
-            refs: &["D-259", "D-316", "D-384", "D-385"],
+            refs: &["D-259", "D-316", "D-384", "D-385", "D-471"],
             knobs: &[
                 Knob::Choice("Mode", &["Document", "Chat"], 0),
+                Knob::Toggle("Dense", false),
                 Knob::Radio(
                     "Content",
                     &["Prose", "Code in three languages", "Diagrams", "All of it"],
@@ -2156,6 +2157,9 @@ fn play_markdown(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
     if document {
         page = page.document();
     }
+    if k.on("Dense") {
+        page = page.dense();
+    }
     page.set_diagrams(Some(diagrams.clone()));
     page.set_markdown(&text, Some(styler));
     tree.add_child(holder, page);
@@ -2165,6 +2169,9 @@ fn code_markdown(k: &Knobs) -> String {
     let mut s = String::from("let mut page = DocPopup::embedded(\"\", None)");
     if k.pick("Mode") == 0 {
         s += "\n    .document()";
+    }
+    if k.on("Dense") {
+        s += "\n    .dense()";
     }
     s + ";\n// Code colours and diagrams come from the languages (D-385).\npage.set_diagrams(Some(diagrams));\npage.set_markdown(markdown, Some(&styler));"
 }

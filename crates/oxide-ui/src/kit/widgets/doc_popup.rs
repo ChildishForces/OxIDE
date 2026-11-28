@@ -887,8 +887,27 @@ enum Prepared {
 
 /// A table's cell padding (OpenIDEA's 4 × 8 px) and its columns' least
 /// width before they wrap.
-const CELL_PAD: (f32, f32) = (8.0, 4.0);
 const CELL_MIN: f32 = 60.0;
+
+/// How a table looks (D-471): its cells' padding (across, down) and its
+/// corners' radius.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TableLook {
+    pad: (f32, f32),
+    radius: f32,
+}
+
+/// Tables by default: room around each cell, rounder corners.
+const TABLE: TableLook = TableLook {
+    pad: (12.0, 7.0),
+    radius: 8.0,
+};
+/// [`DocPopup::dense`]'s: tight cells, nearly square corners (as tables
+/// were before D-471).
+const TABLE_DENSE: TableLook = TableLook {
+    pad: (8.0, 4.0),
+    radius: 3.0,
+};
 
 /// A table laid out: its columns, its rows' tops, its cells' text.
 type TableLaid = (
@@ -906,8 +925,9 @@ fn lay_out_table_holding(
     head: usize,
     width: f32,
     scale: f32,
+    look: TableLook,
 ) -> (TableLaid, Option<f32>) {
-    let (cols, rows, laid) = lay_out_table(text, cells, aligns, head, width, scale);
+    let (cols, rows, laid) = lay_out_table(text, cells, aligns, head, width, scale, look);
     let total: f32 = cols.last().map_or(0.0, |c| c.0 + c.1);
     // Its columns at their natural widths (the ceiled sum fits, so the
     // unceiled one did): any width at least that lays it out the same.
@@ -929,15 +949,17 @@ fn lay_out_table(
     head: usize,
     width: f32,
     scale: f32,
+    look: TableLook,
 ) -> (Vec<(f32, f32)>, Vec<f32>, Vec<(f32, f32, ShapedLine)>) {
     let _ = head;
+    let pad = look.pad;
     let ncols = cells.iter().map(Vec::len).max().unwrap_or(0);
     // Each column's natural width: its widest cell on one line.
     let mut natural = vec![0.0f32; ncols];
     for row in cells.iter_mut() {
         for (c, cell) in row.iter_mut().enumerate() {
             let line = text.wrap_block(cell, 1.0e6);
-            natural[c] = natural[c].max(line.width / scale + 2.0 * CELL_PAD.0);
+            natural[c] = natural[c].max(line.width / scale + 2.0 * pad.0);
         }
     }
     // Whole px each, and they must still fit once rounded up.
@@ -974,7 +996,7 @@ fn lay_out_table(
         let mut h = 0.0f32;
         let mut lines = Vec::new();
         for (c, cell) in row.iter_mut().enumerate() {
-            let inner = (widths[c] - 2.0 * CELL_PAD.0).max(1.0);
+            let inner = (widths[c] - 2.0 * pad.0).max(1.0);
             let line = text.wrap_block(cell, inner);
             h = h.max(line.height / scale);
             lines.push((c, line));
@@ -983,13 +1005,13 @@ fn lay_out_table(
             let (left, w) = cols[c];
             let lw = line.width / scale;
             let x = match aligns.get(c) {
-                Some(Alignment::Right) => left + w - CELL_PAD.0 - lw,
+                Some(Alignment::Right) => left + w - pad.0 - lw,
                 Some(Alignment::Center) => left + (w - lw) / 2.0,
-                _ => left + CELL_PAD.0,
+                _ => left + pad.0,
             };
-            laid.push((x.max(left + CELL_PAD.0), y + CELL_PAD.1, line));
+            laid.push((x.max(left + pad.0), y + pad.1, line));
         }
-        y += h + 2.0 * CELL_PAD.1;
+        y += h + 2.0 * pad.1;
         tops.push(y);
     }
     (cols, tops, laid)
@@ -1027,6 +1049,8 @@ pub struct DocPopup {
     /// frame or padding, as wide as it's given, as tall as its content,
     /// scrolled by what holds it.
     embedded: bool,
+    /// Tables tight, with nearly square corners (D-471).
+    dense: bool,
     /// In place, only as wide as its text needs (up to what it's given):
     /// a chat bubble that fits its message (D-277).
     fit: bool,
@@ -1141,6 +1165,7 @@ impl DocPopup {
             scroll: 0.0,
             bounds: Rect::default(),
             embedded: false,
+            dense: false,
             fit: false,
             document: false,
             selection: None,
@@ -1192,6 +1217,18 @@ impl DocPopup {
             },
             _ => None,
         })
+    }
+
+    /// Tables tight, with nearly square corners (D-471): for small text in
+    /// little room. By default their cells have more room and their
+    /// corners are rounder.
+    pub fn dense(mut self) -> Self {
+        self.dense = true;
+        self
+    }
+
+    fn table_look(&self) -> TableLook {
+        if self.dense { TABLE_DENSE } else { TABLE }
     }
 
     /// [`embedded`](Self::embedded), as wide as its widest line rather
@@ -1520,8 +1557,15 @@ impl DocPopup {
                     let laid = match last {
                         Some((least, laid)) if inner >= *least => laid.clone(),
                         _ => {
-                            let (laid, holds) =
-                                lay_out_table_holding(text, cells, aligns, *head, inner, scale);
+                            let (laid, holds) = lay_out_table_holding(
+                                text,
+                                cells,
+                                aligns,
+                                *head,
+                                inner,
+                                scale,
+                                self.table_look(),
+                            );
                             *last = holds.map(|h| (h, laid.clone()));
                             laid
                         }
@@ -2432,11 +2476,15 @@ impl Widget for DocPopup {
                     let tw = cols.last().map_or(0.0, |c| c.0 + c.1);
                     let th = rows.last().copied().unwrap_or(0.0);
                     let line = theme::LINE.get();
+                    let radius = self.table_look().radius;
+                    // The header's fill: the table's rounded shape, cut
+                    // to the header's rows (its top corners round).
                     if *head > 0 && rows.len() > *head {
-                        cx.scene.quad(Quad::fill(
-                            Rect::new(tx, ty, tw, rows[*head]),
-                            theme::TABLE_HEADER.get(),
-                        ));
+                        cx.scene.quad(
+                            Quad::fill(Rect::new(tx, ty, tw, th), theme::TABLE_HEADER.get())
+                                .rounded(radius)
+                                .clip(Rect::new(tx, ty, tw, rows[*head])),
+                        );
                     }
                     for r in &rows[1..rows.len().saturating_sub(1)] {
                         cx.scene
@@ -2449,7 +2497,7 @@ impl Widget for DocPopup {
                     cx.scene.quad(
                         Quad::fill(Rect::new(tx, ty, tw, th), Color::TRANSPARENT)
                             .border(1.0, line)
-                            .rounded(3.0),
+                            .rounded(radius),
                     );
                     // Each cell's text kept to its column, whatever it is.
                     for (x, cy, l) in cells.iter() {
@@ -2731,7 +2779,7 @@ mod tests {
 
     const HOVER: &str = "```rust\naxum_service::models\n```\n\n```rust\npub struct Todo {\n    pub id: Uuid,\n}\n```\n\n---\n\nA **todo** item, see [`Uuid`](https://docs.rs) and `code`.\n\n- one\n- two *items*\n\n1. first\n2. second";
 
-    const TABLE: &str = "| Layer | Technology | Count |\n|---|:---:|---:|\n| **Backend** | Rust (Axum, Tokio, V8) and a much longer note that wraps when narrow | 3 |\n| Frontend | React | 12 |";
+    const TABLE_MD: &str = "| Layer | Technology | Count |\n|---|:---:|---:|\n| **Backend** | Rust (Axum, Tokio, V8) and a much longer note that wraps when narrow | 3 |\n| Frontend | React | 12 |";
 
     /// A table (D-269): parsed with its header, alignments and cells (the
     /// header bold); laid out with columns as wide as their widest cell
@@ -2739,7 +2787,7 @@ mod tests {
     /// right; in fixed rows, columns padded to line up.
     #[test]
     fn tables_are_parsed_laid_out_and_rowed() {
-        let blocks = parse(TABLE, None, None);
+        let blocks = parse(TABLE_MD, None, None);
         let [Block::Table { aligns, rows, head }] = &blocks[..] else {
             panic!("{blocks:?}");
         };
@@ -2758,7 +2806,7 @@ mod tests {
 
         let mut text = oxide_render::TextSystem::new();
         let lay = |text: &mut oxide_render::TextSystem, w: f32| {
-            let mut p = DocPopup::embedded(TABLE, None);
+            let mut p = DocPopup::embedded(TABLE_MD, None);
             p.max_w = w;
             p.lay_out(text, 2.0);
             let Some(Laid::Table {
@@ -2780,12 +2828,37 @@ mod tests {
         // "12", right-aligned: ends at its column's right, less padding.
         let (x, _, l) = &cells[8];
         let (left, w) = ncols[2];
-        assert!((x + l.width / 2.0 - (left + w - CELL_PAD.0)).abs() < 0.5);
+        assert!((x + l.width / 2.0 - (left + w - TABLE.pad.0)).abs() < 0.5);
 
-        let r = render_rows(TABLE, None, 80);
+        let r = render_rows(TABLE_MD, None, 80);
         let lines: Vec<&str> = r.iter().map(|x| x.text.as_str()).collect();
         assert!(lines[0].starts_with("Layer    │ Technology"), "{lines:?}");
         assert_eq!(lines[0].find('│'), lines[2].find('│'), "columns line up");
+    }
+
+    /// Dense (D-471): tables as they were, tight; by default their cells
+    /// have more room, so the same table is wider and taller.
+    #[test]
+    fn dense_tables_are_tighter() {
+        let mut text = oxide_render::TextSystem::new();
+        let size = |text: &mut oxide_render::TextSystem, p: DocPopup| {
+            let mut p = p;
+            p.max_w = 2000.0;
+            p.lay_out(text, 2.0);
+            let Some(Laid::Table { cols, rows, .. }) = p.laid.first() else {
+                panic!("a table");
+            };
+            (
+                cols.last().map_or(0.0, |c| c.0 + c.1),
+                *rows.last().unwrap(),
+            )
+        };
+        let (w, h) = size(&mut text, DocPopup::embedded(TABLE_MD, None));
+        let (dw, dh) = size(&mut text, DocPopup::embedded(TABLE_MD, None).dense());
+        // Three columns, three rows: 4 px more each side across, 3 down.
+        assert_eq!(w - dw, 3.0 * 2.0 * 4.0);
+        assert_eq!(h - dh, 3.0 * 2.0 * 3.0);
+        assert!(DocPopup::embedded("", None).dense().table_look().radius < TABLE.radius);
     }
 
     /// A word too long for its column breaks inside the cell rather than

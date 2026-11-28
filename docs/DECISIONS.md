@@ -6317,6 +6317,18 @@ The last of ADR 0019's milestones.
   - **Snapshot:** the welcome page with the outline at the right.
   - **Checks:** fmt, clippy, all tests, `kit-spike --verify-partial` (0 differing pixels).
 
+### D-471 · Roomier Markdown tables by default; `DocPopup::dense()` keeps the tight ones (user)
+
+- **What (Chris):** "an option for markdown component to have a 'dense' mode - that should make the table look like what it does now. By default let's increase the padding and also increase the rounding of the table."
+- **Default:** a cell's padding goes from 8×4 px (across, down) to 12×7, and the table's corners from 3 px to 8. The header's fill is the table's rounded shape clipped to the header's rows: a plain rectangle squared off the rounded corners, which showed at 8 px.
+- **`.dense()`:** 8×4 px and 3 px, as before (`TableLook`, `TABLE`, `TABLE_DENSE`).
+- **Where:** nothing uses dense yet. Chat messages, the Documentation window, Markdown previews and the editor's documentation popups all get the roomier tables. Dense is there for wherever the room is tight, so the popups may want it; that's for you to say.
+- **Kitchen sink:** the Markdown page's playground has a Dense toggle, and its code shows `.dense()`.
+- **Verified:**
+  - **Test:** the same table is 24 px wider (three columns) and 18 px taller (three rows) by default than dense, and dense's corners are tighter. The earlier table tests pass with the new padding.
+  - **Snapshots:** the kitchen sink's Markdown page, default and Dense: the rounded header, and the old look when dense.
+  - **Checks:** fmt, clippy, all tests, `kit-spike --verify-partial` (0 differing pixels).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
