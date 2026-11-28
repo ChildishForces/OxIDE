@@ -89,6 +89,7 @@ mod terminal;
 pub mod test_runner;
 pub mod themes;
 mod usages;
+pub mod viewers;
 mod watch;
 pub mod welcome;
 mod workspace_edit;
@@ -9915,6 +9916,18 @@ impl Workbench {
 
     /// Open a file in a tab (or select its tab).
     pub fn open(&mut self, tree: &mut WidgetTree, path: &Path) -> std::io::Result<usize> {
+        // An image, a font, an archive or bytes that aren't text: a viewer
+        // (D-532), not a text editor.
+        let viewer = viewers::kind_by_name(path)
+            .or_else(|| viewers::is_binary(path).then_some(viewers::Kind::Binary));
+        if let Some(kind) = viewer {
+            if let Some(i) = self.editors.position(path) {
+                self.editors.select(tree, i);
+                return Ok(i);
+            }
+            let tab = viewers::open(tree, path, kind).map_err(std::io::Error::other)?;
+            return Ok(self.editors.add_widget(tree, path, tab));
+        }
         // A file without an extension: its `#!` line may say its language
         // (D-396), before anything asks.
         if path.extension().is_none()

@@ -10,6 +10,7 @@ license.workspace = true
 # comments. No language server, no profile.
 [dependencies]
 oxide-workbench.workspace = true
+oxide-render.workspace = true
 oxide-syntax.workspace = true
 # Its tree-sitter grammar; C, MIT (D-072).
 tree-sitter-xml = "0.7"

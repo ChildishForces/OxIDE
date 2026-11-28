@@ -1,0 +1,838 @@
+//! Files that want a viewer, not a text editor (D-532, PLAN.md §2.16
+//! group 5), each opened in an editor tab of its own:
+//!
+//! - **Images** (PNG, JPEG, GIF, WebP, BMP, ICO; the `image` crate's pure
+//!   Rust decoders): on a checkerboard where they're transparent, fitted to
+//!   the tab when larger, else at 1:1; Zoom In, Zoom Out, Actual Size and
+//!   Fit, and scrolling once zoomed past the tab. An info line: format,
+//!   size in pixels, file size.
+//! - **Fonts** (TTF, OTF, TTC): each face's family and style, and sample
+//!   lines at several sizes drawn in the font itself (laid out by usvg with
+//!   only that font).
+//! - **Archives** (zip and its kin: jar, war, whl, nupkg, vsix, apk, aar,
+//!   epub; tar, tar.gz/tgz): their entries as a tree, with sizes.
+//! - **Anything else that isn't text:** a hex view, read only (offset, 16
+//!   bytes, their ASCII), the first [`HEX_LIMIT`] bytes of a larger file.
+//!
+//! SVG opens as text (it's XML) with its picture beside it, through the XML
+//! language's preview.
+//!
+//! Each viewer's tab is a container panel, so nothing that works on a text
+//! editor's tab (saving, analysis, syntax) mistakes it for one; the hex
+//! view's read-only editor is inside it.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use oxide_editor::EditorView;
+use oxide_render::{Color, Quad, Rect};
+use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentage, Style};
+use oxide_ui::kit::widgets::{Button, ButtonSize, Label, Panel};
+use oxide_ui::kit::{AccessCx, DrawCx, Event, EventCx, Widget, WidgetId, WidgetTree};
+use oxide_ui::theme;
+use oxide_ui::tree::{FileTree, Node, TreeView};
+
+/// What a file is shown with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Image,
+    Font,
+    Archive,
+    /// Bytes that aren't text: the hex view.
+    Binary,
+}
+
+const IMAGES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"];
+const FONTS: &[&str] = &["ttf", "otf", "ttc"];
+const ZIPS: &[&str] = &[
+    "zip", "jar", "war", "ear", "whl", "nupkg", "vsix", "apk", "aar", "epub", "xpi",
+];
+/// The hex view shows at most this much of a file.
+pub const HEX_LIMIT: usize = 4 << 20;
+
+fn lower_ext(path: &Path) -> String {
+    path.extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+fn is_tar(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    name.ends_with(".tar") || name.ends_with(".tar.gz") || name.ends_with(".tgz")
+}
+
+/// The viewer a file's name asks for (`None`: open it as text, unless its
+/// bytes aren't: see [`is_binary`]).
+pub fn kind_by_name(path: &Path) -> Option<Kind> {
+    let ext = lower_ext(path);
+    if IMAGES.contains(&ext.as_str()) {
+        Some(Kind::Image)
+    } else if FONTS.contains(&ext.as_str()) {
+        Some(Kind::Font)
+    } else if ZIPS.contains(&ext.as_str()) || is_tar(path) {
+        Some(Kind::Archive)
+    } else {
+        None
+    }
+}
+
+/// Whether a file's start isn't text: a NUL byte, or bytes that are
+/// neither UTF-8 nor UTF-16 (what the text editor can't open).
+pub fn is_binary(path: &Path) -> bool {
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = vec![0u8; 8192];
+    let n = f.read(&mut head).unwrap_or(0);
+    head.truncate(n);
+    let utf16 = head.starts_with(&[0xff, 0xfe]) || head.starts_with(&[0xfe, 0xff]);
+    if utf16 {
+        return false;
+    }
+    if head.contains(&0) {
+        return true;
+    }
+    // A cut in the middle of a character at the end isn't binary.
+    match std::str::from_utf8(&head) {
+        Ok(_) => false,
+        Err(e) => e.error_len().is_some(),
+    }
+}
+
+/// A size as people read it: `512 B`, `12.4 KB`, `3.1 MB`.
+pub fn bytes_text(n: u64) -> String {
+    if n < 1024 {
+        format!("{n} B")
+    } else if n < 1024 * 1024 {
+        format!("{:.1} KB", n as f64 / 1024.0)
+    } else if n < 1024 * 1024 * 1024 {
+        format!("{:.1} MB", n as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.1} GB", n as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
+fn hex(c: Color) -> String {
+    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", b(c.r), b(c.g), b(c.b))
+}
+
+// ── The picture view (images, fonts' samples) ─────────────────────────
+
+/// What a [`Picture`] shows: an image's pixels (straight RGBA), or a
+/// drawing made again when the theme changes (a font's samples).
+enum Source {
+    Pixels {
+        rgba: Vec<u8>,
+        width: u32,
+        height: u32,
+    },
+    Drawn(Box<dyn Fn() -> Option<oxide_render::Frame>>),
+}
+
+/// Shows a picture: fitted (when larger) or zoomed, centred, scrolled
+/// when it's bigger than the view. Transparent pixels show a checkerboard
+/// (images); a drawing shows on the view's own background.
+pub struct Picture {
+    source: Source,
+    checker: bool,
+    /// Its size in logical px at 100%.
+    size: (f32, f32),
+    /// The frame shown and the theme's checker colours it was made with.
+    surface: Option<oxide_render::Surface>,
+    made_for: Option<(Color, Color)>,
+    /// `None`: fit (never larger than 100%).
+    zoom: Option<f32>,
+    /// Scrolled, when larger than the view (logical px).
+    offset: (f32, f32),
+    /// The zoom the last draw used (for Zoom In/Out from Fit).
+    shown_zoom: f32,
+    /// At the view's top left, not centred (a font's samples, read from the
+    /// top as a page).
+    top_left: bool,
+    label: String,
+}
+
+impl Picture {
+    fn new(source: Source, size: (f32, f32), checker: bool, label: String) -> Self {
+        Self {
+            source,
+            checker,
+            size,
+            surface: None,
+            made_for: None,
+            zoom: None,
+            offset: (0.0, 0.0),
+            shown_zoom: 1.0,
+            top_left: !checker,
+            label,
+        }
+    }
+
+    /// The frame for the current theme: an image over the checkerboard.
+    fn make(&mut self) {
+        let colors = (theme::CHECKER_LIGHT.get(), theme::CHECKER_DARK.get());
+        if self.surface.is_some() && (!self.checker || self.made_for == Some(colors)) {
+            return;
+        }
+        let frame = match &self.source {
+            Source::Pixels {
+                rgba,
+                width,
+                height,
+            } => Some(checkered(rgba, *width, *height, colors)),
+            Source::Drawn(draw) => draw(),
+        };
+        let s = oxide_render::Surface::new();
+        if let Some(f) = frame {
+            s.set_frame(f);
+        }
+        self.surface = Some(s);
+        self.made_for = Some(colors);
+    }
+
+    pub fn zoom_by(&mut self, factor: f32) {
+        let z = (self.shown_zoom * factor).clamp(0.05, 32.0);
+        self.zoom = Some(z);
+    }
+
+    pub fn actual_size(&mut self) {
+        self.zoom = Some(1.0);
+        self.offset = (0.0, 0.0);
+    }
+
+    pub fn fit(&mut self) {
+        self.zoom = None;
+        self.offset = (0.0, 0.0);
+    }
+
+    /// Where the picture goes in `b`, at the zoom shown.
+    fn placed(&mut self, b: Rect) -> Rect {
+        let (w, h) = self.size;
+        let z = match self.zoom {
+            Some(z) => z,
+            // A page (a font's samples) fits its width and scrolls down.
+            None if w > 0.0 && self.top_left => (b.w / w).min(1.0),
+            None if w > 0.0 && h > 0.0 => (b.w / w).min(b.h / h).min(1.0),
+            None => 1.0,
+        };
+        self.shown_zoom = z;
+        let (sw, sh) = (w * z, h * z);
+        // Centred when it fits; scrolled (offset clamped) when it doesn't.
+        let max = ((sw - b.w).max(0.0), (sh - b.h).max(0.0));
+        self.offset.0 = self.offset.0.clamp(0.0, max.0);
+        self.offset.1 = self.offset.1.clamp(0.0, max.1);
+        let x = if sw <= b.w && !self.top_left {
+            b.x + (b.w - sw) / 2.0
+        } else if sw <= b.w {
+            b.x
+        } else {
+            b.x - self.offset.0
+        };
+        let y = if sh <= b.h && !self.top_left {
+            b.y + (b.h - sh) / 2.0
+        } else if sh <= b.h {
+            b.y
+        } else {
+            b.y - self.offset.1
+        };
+        Rect::new(x.round(), y.round(), sw.round(), sh.round())
+    }
+}
+
+/// Straight RGBA over a checkerboard of 8 px squares (opaque, so it can be
+/// scaled as one picture).
+fn checkered(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    (light, dark): (Color, Color),
+) -> oxide_render::Frame {
+    let mut px = Vec::with_capacity(rgba.len());
+    let to = |c: f32| c.clamp(0.0, 1.0) * 255.0;
+    for y in 0..height {
+        for x in 0..width {
+            let i = ((y * width + x) * 4) as usize;
+            let bg = if ((x / 8) + (y / 8)) % 2 == 0 {
+                light
+            } else {
+                dark
+            };
+            let a = rgba[i + 3] as f32 / 255.0;
+            let mix = |c: u8, b: f32| (c as f32 * a + to(b) * (1.0 - a)).round() as u8;
+            px.extend_from_slice(&[
+                mix(rgba[i], bg.r),
+                mix(rgba[i + 1], bg.g),
+                mix(rgba[i + 2], bg.b),
+                255,
+            ]);
+        }
+    }
+    oxide_render::Frame {
+        width,
+        height,
+        pixels: px.into(),
+        dirty: None,
+    }
+}
+
+impl Widget for Picture {
+    fn style(&self) -> Style {
+        Style {
+            flex_grow: 1.0,
+            min_size: oxide_ui::kit::taffy::Size {
+                width: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                height: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        self.make();
+        let r = self.placed(b);
+        if let Some(s) = &self.surface {
+            cx.scene.surface(s.id(), r, 1.0, 0.0);
+        }
+        if self.checker {
+            // A hairline round an image, as IntelliJ's viewer has.
+            cx.scene.quad(
+                Quad::fill(
+                    Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0),
+                    Color::TRANSPARENT,
+                )
+                .border(1.0, theme::BORDER.get()),
+            );
+        }
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        match event {
+            Event::Scroll { dx, dy, .. } => {
+                self.offset.0 += dx;
+                self.offset.1 += dy;
+                cx.set_needs_display();
+                true
+            }
+            Event::MouseDown { .. } => {
+                let id = cx.id();
+                cx.focus(id);
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn theme_changed(&mut self) {
+        // Made again on the next draw, in the new colours.
+        self.surface = None;
+    }
+
+    fn clips_to_bounds(&self) -> bool {
+        true
+    }
+
+    fn accepts_focus(&self) -> bool {
+        true
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Image);
+        cx.node.set_label(self.label.as_str());
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+// ── Opening ───────────────────────────────────────────────────────────
+
+/// A viewer for `path`: its tab's container, and what the info line says.
+pub fn open(tree: &mut WidgetTree, path: &Path, kind: Kind) -> Result<WidgetId, String> {
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let len = std::fs::metadata(path)
+        .map(|m| m.len())
+        .map_err(|e| e.to_string())?;
+    match kind {
+        Kind::Image => {
+            let data = std::fs::read(path).map_err(|e| e.to_string())?;
+            let format = image::guess_format(&data).map_err(|e| e.to_string())?;
+            let img =
+                image::load_from_memory_with_format(&data, format).map_err(|e| e.to_string())?;
+            let (width, height) = (img.width(), img.height());
+            let rgba = img.into_rgba8().into_raw();
+            let info = format!(
+                "{} \u{b7} {width}\u{d7}{height} px \u{b7} {}",
+                format
+                    .extensions_str()
+                    .first()
+                    .map_or("image", |e| e)
+                    .to_uppercase(),
+                bytes_text(len)
+            );
+            let picture = Picture::new(
+                Source::Pixels {
+                    rgba,
+                    width,
+                    height,
+                },
+                (width as f32, height as f32),
+                true,
+                format!("Image {name}"),
+            );
+            Ok(with_bar(tree, &info, Some(picture), None))
+        }
+        Kind::Font => {
+            let data = std::fs::read(path).map_err(|e| e.to_string())?;
+            let faces = oxide_render::font_faces(&data);
+            let Some(first) = faces.first().cloned() else {
+                return Err("not a font this viewer can read".into());
+            };
+            let style = face_style(&first);
+            let info = format!(
+                "{} {style} \u{b7} {} face{} \u{b7} {}",
+                first.family,
+                faces.len(),
+                if faces.len() == 1 { "" } else { "s" },
+                bytes_text(len)
+            );
+            let (width, height) = (1800.0_f32, samples_height());
+            let svg_for = {
+                let first = first.clone();
+                move || {
+                    samples_svg(
+                        &first,
+                        width,
+                        hex(theme::TEXT.get()),
+                        hex(theme::TEXT_MUTED.get()),
+                    )
+                }
+            };
+            let drawn = Source::Drawn(Box::new(move || {
+                let svg = svg_for();
+                oxide_render::SvgImage::parse_with_fonts(&svg, std::slice::from_ref(&data))
+                    .ok()?
+                    .rasterize((width * 2.0) as u32)
+            }));
+            let picture = Picture::new(
+                drawn,
+                (width, height),
+                false,
+                format!("Font {}", first.family),
+            );
+            Ok(with_bar(tree, &info, Some(picture), None))
+        }
+        Kind::Archive => {
+            let entries = archive_entries(path)?;
+            let files = entries.iter().filter(|e| !e.0.ends_with('/')).count();
+            let total: u64 = entries.iter().map(|e| e.1).sum();
+            let info = format!(
+                "{} \u{b7} {files} file{} \u{b7} {} unpacked",
+                bytes_text(len),
+                if files == 1 { "" } else { "s" },
+                bytes_text(total)
+            );
+            let (tree_nodes, details) = archive_tree(&name, &entries);
+            let mut list = TreeView::new(FileTree {
+                root: PathBuf::new(),
+                nodes: tree_nodes,
+            });
+            list.set_hide_root(true);
+            list.set_indent_guides(true);
+            list.set_node_details(details);
+            // A small archive opens with everything shown.
+            if entries.len() <= 200 {
+                list.expand_all();
+            }
+            Ok(with_bar(
+                tree,
+                &info,
+                None,
+                Some(Other::Tree(Box::new(list))),
+            ))
+        }
+        Kind::Binary => {
+            let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+            let mut data = Vec::new();
+            f.by_ref()
+                .take(HEX_LIMIT as u64)
+                .read_to_end(&mut data)
+                .map_err(|e| e.to_string())?;
+            let mut info = format!("Binary \u{b7} {}", bytes_text(len));
+            if len as usize > HEX_LIMIT {
+                info.push_str(&format!(
+                    " \u{b7} the first {} shown",
+                    bytes_text(HEX_LIMIT as u64)
+                ));
+            }
+            let view = EditorView::new(&hex_dump(&data), None, Box::new(|_| Vec::new()))
+                .read_only()
+                .no_scroll_past_end();
+            Ok(with_bar(
+                tree,
+                &info,
+                None,
+                Some(Other::Editor(Box::new(view))),
+            ))
+        }
+    }
+}
+
+/// `Bold Italic`, `Regular`…
+fn face_style(f: &oxide_render::FontFace) -> String {
+    let weight = match f.weight {
+        0..=150 => "Thin",
+        151..=250 => "ExtraLight",
+        251..=350 => "Light",
+        351..=450 => "Regular",
+        451..=550 => "Medium",
+        551..=650 => "SemiBold",
+        651..=750 => "Bold",
+        751..=850 => "ExtraBold",
+        _ => "Black",
+    };
+    match (weight, f.style.as_str()) {
+        ("Regular", "") => "Regular".into(),
+        ("Regular", s) => s.into(),
+        (w, "") => w.into(),
+        (w, s) => format!("{w} {s}"),
+    }
+}
+
+const SAMPLE: &str = "The quick brown fox jumps over the lazy dog";
+const SAMPLE_SIZES: &[f32] = &[12.0, 18.0, 24.0, 36.0, 48.0, 64.0];
+
+fn samples_height() -> f32 {
+    // Two alphabets and the digits, then each size's line.
+    16.0 + 3.0 * 40.0 + SAMPLE_SIZES.iter().map(|s| s * 1.4 + 8.0).sum::<f32>() + 16.0
+}
+
+/// A font's samples as SVG text in that font.
+fn samples_svg(face: &oxide_render::FontFace, width: f32, text: String, muted: String) -> String {
+    let family = xml_escape(&face.family);
+    let mut y = 16.0;
+    let mut out = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{}\">",
+        samples_height()
+    );
+    let mut line = |x: f32, size: f32, fill: &str, s: &str, y: f32| {
+        out.push_str(&format!(
+            "<text x=\"{x}\" y=\"{y}\" font-family=\"{family}\" font-size=\"{size}\" font-weight=\"{}\" font-style=\"{}\" fill=\"{fill}\">{}</text>",
+            face.weight,
+            if face.style.is_empty() { "normal" } else { "italic" },
+            xml_escape(s)
+        ));
+    };
+    for s in [
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        "abcdefghijklmnopqrstuvwxyz",
+        "0123456789 !?&@#%*()[]{}<>+-=/",
+    ] {
+        y += 40.0;
+        line(16.0, 28.0, &text, s, y);
+    }
+    // Each size's line, its size in a column before it.
+    for size in SAMPLE_SIZES {
+        y += size * 1.4 + 8.0;
+        line(16.0, 12.0, &muted, &format!("{size}"), y);
+        line(56.0, *size, &text, SAMPLE, y);
+    }
+    out.push_str("</svg>");
+    out
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// An archive's entries: path (folders end in `/`) and unpacked size.
+pub fn archive_entries(path: &Path) -> Result<Vec<(String, u64)>, String> {
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    if is_tar(path) {
+        let gz = !path.to_string_lossy().to_lowercase().ends_with(".tar");
+        let reader: Box<dyn Read> = if gz {
+            Box::new(flate2::read::GzDecoder::new(file))
+        } else {
+            Box::new(file)
+        };
+        let mut a = tar::Archive::new(reader);
+        let mut out = Vec::new();
+        for e in a.entries().map_err(|e| e.to_string())? {
+            let e = e.map_err(|e| e.to_string())?;
+            let mut name = e
+                .path()
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .into_owned();
+            if e.header().entry_type().is_dir() && !name.ends_with('/') {
+                name.push('/');
+            }
+            out.push((name, e.header().size().unwrap_or(0)));
+        }
+        return Ok(out);
+    }
+    let mut z = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    (0..z.len())
+        .map(|i| {
+            let e = z.by_index(i).map_err(|e| e.to_string())?;
+            Ok((e.name().map_err(|e| e.to_string())?.into_owned(), e.size()))
+        })
+        .collect()
+}
+
+/// The entries as a tree (folders first, by name), and each node's size.
+fn archive_tree(root: &str, entries: &[(String, u64)]) -> (Vec<Node>, Vec<Option<Vec<String>>>) {
+    use std::collections::BTreeMap;
+    #[derive(Default)]
+    struct Dir {
+        dirs: BTreeMap<String, Dir>,
+        files: BTreeMap<String, u64>,
+    }
+    let mut top = Dir::default();
+    for (name, size) in entries {
+        let parts: Vec<&str> = name.split('/').filter(|p| !p.is_empty()).collect();
+        let Some((last, dirs)) = parts.split_last() else {
+            continue;
+        };
+        let mut d = &mut top;
+        for p in dirs {
+            d = d.dirs.entry(p.to_string()).or_default();
+        }
+        if name.ends_with('/') {
+            d.dirs.entry(last.to_string()).or_default();
+        } else {
+            d.files.insert(last.to_string(), *size);
+        }
+    }
+    let mut nodes = vec![node(root, 0, 0, true)];
+    let mut details = vec![None];
+    fn add(
+        d: &Dir,
+        parent: u32,
+        depth: u16,
+        nodes: &mut Vec<Node>,
+        details: &mut Vec<Option<Vec<String>>>,
+    ) {
+        for (name, sub) in &d.dirs {
+            let id = nodes.len() as u32;
+            nodes[parent as usize].children.push(id);
+            nodes.push(node(name, parent, depth, true));
+            details.push(None);
+            add(sub, id, depth + 1, nodes, details);
+        }
+        for (name, size) in &d.files {
+            let id = nodes.len() as u32;
+            nodes[parent as usize].children.push(id);
+            nodes.push(node(name, parent, depth, false));
+            details.push(Some(vec![bytes_text(*size)]));
+        }
+    }
+    add(&top, 0, 1, &mut nodes, &mut details);
+    (nodes, details)
+}
+
+fn node(name: &str, parent: u32, depth: u16, is_dir: bool) -> Node {
+    Node {
+        name: name.into(),
+        parent,
+        children: Vec::new(),
+        is_dir,
+        depth,
+        kind: None,
+        unloaded: false,
+    }
+}
+
+/// `00000010  48 65 6c 6c 6f 0a …  Hello.` lines, 16 bytes each.
+pub fn hex_dump(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len() * 5);
+    for (i, row) in data.chunks(16).enumerate() {
+        out.push_str(&format!("{:08x}  ", i * 16));
+        for k in 0..16 {
+            match row.get(k) {
+                Some(b) => out.push_str(&format!("{b:02x} ")),
+                None => out.push_str("   "),
+            }
+            if k == 7 {
+                out.push(' ');
+            }
+        }
+        out.push(' ');
+        out.extend(row.iter().map(|&b| {
+            if (0x20..0x7f).contains(&b) {
+                b as char
+            } else {
+                '.'
+            }
+        }));
+        out.push('\n');
+    }
+    out
+}
+
+/// What a zoom button does to its picture.
+type ZoomAct = fn(&mut Picture);
+
+/// A viewer that isn't a picture.
+enum Other {
+    Tree(Box<TreeView>),
+    Editor(Box<EditorView>),
+}
+
+/// The tab's container: an info line (with the picture's zoom buttons),
+/// then the picture or the other view.
+fn with_bar(
+    tree: &mut WidgetTree,
+    info: &str,
+    picture: Option<Picture>,
+    other: Option<Other>,
+) -> WidgetId {
+    let host = tree.add(Panel::new(Style {
+        flex_direction: FlexDirection::Column,
+        size: oxide_ui::kit::taffy::Size {
+            width: Dimension::percent(1.0),
+            height: Dimension::percent(1.0),
+        },
+        ..Default::default()
+    }));
+    let pad = LengthPercentage::length;
+    let bar = tree.add_child(
+        host,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Row,
+            flex_shrink: 0.0,
+            align_items: oxide_ui::kit::taffy::AlignItems::CENTER,
+            gap: oxide_ui::kit::taffy::Size {
+                width: pad(4.0),
+                height: pad(0.0),
+            },
+            padding: oxide_ui::kit::taffy::Rect {
+                left: pad(12.0),
+                right: pad(8.0),
+                top: pad(4.0),
+                bottom: pad(4.0),
+            },
+            ..Default::default()
+        }),
+    );
+    tree.add_child(
+        bar,
+        Label::new(info).color(theme::TEXT_MUTED).with_style(Style {
+            flex_grow: 1.0,
+            ..Default::default()
+        }),
+    );
+    match (picture, other) {
+        (Some(p), _) => {
+            let view = tree.add_child(host, p);
+            let zoom: [(&str, ZoomAct); 4] = [
+                ("Zoom Out", |p| p.zoom_by(1.0 / 1.25)),
+                ("Zoom In", |p| p.zoom_by(1.25)),
+                ("1:1", Picture::actual_size),
+                ("Fit", Picture::fit),
+            ];
+            for (title, act) in zoom {
+                tree.add_child(
+                    bar,
+                    Button::new(title)
+                        .size(ButtonSize::Compact)
+                        .not_focusable()
+                        .on_click(move |cx| {
+                            if let Some(p) = cx.widget_mut::<Picture>(view) {
+                                act(p);
+                            }
+                        }),
+                );
+            }
+        }
+        (None, Some(Other::Tree(t))) => {
+            tree.add_child(host, *t);
+        }
+        (None, Some(Other::Editor(e))) => {
+            tree.add_child(host, *e);
+        }
+        (None, None) => {}
+    }
+    host
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kinds_by_name_and_content() {
+        assert_eq!(kind_by_name(Path::new("a/logo.PNG")), Some(Kind::Image));
+        assert_eq!(kind_by_name(Path::new("Inter.ttf")), Some(Kind::Font));
+        assert_eq!(kind_by_name(Path::new("lib.jar")), Some(Kind::Archive));
+        assert_eq!(kind_by_name(Path::new("src.tar.gz")), Some(Kind::Archive));
+        assert_eq!(kind_by_name(Path::new("main.rs")), None);
+        let dir = std::env::temp_dir().join("oxide-viewers-kinds");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.bin"), [0x7f, b'E', b'L', b'F', 0, 1, 2]).unwrap();
+        std::fs::write(dir.join("a.txt"), "héllo\n").unwrap();
+        std::fs::write(dir.join("w.txt"), [0xff, 0xfe, b'h', 0]).unwrap();
+        assert!(is_binary(&dir.join("a.bin")));
+        assert!(!is_binary(&dir.join("a.txt")));
+        assert!(!is_binary(&dir.join("w.txt")), "UTF-16 is text");
+    }
+
+    #[test]
+    fn hex_rows() {
+        let d = hex_dump(b"Hello, world!\n\x00\x01\x02\xff");
+        let lines: Vec<&str> = d.lines().collect();
+        assert_eq!(
+            lines[0],
+            "00000000  48 65 6c 6c 6f 2c 20 77  6f 72 6c 64 21 0a 00 01  Hello, world!..."
+        );
+        assert!(lines[1].starts_with("00000010  02 ff "), "{}", lines[1]);
+        assert!(lines[1].ends_with("  .."), "{}", lines[1]);
+        assert_eq!(lines[1].len(), lines[0].len() - 14, "the hex column padded");
+    }
+
+    #[test]
+    fn archives_list_their_entries() {
+        let dir = std::env::temp_dir().join("oxide-viewers-zip");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.zip");
+        {
+            let f = std::fs::File::create(&path).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let o = zip::write::SimpleFileOptions::default();
+            z.add_directory("src/", o).unwrap();
+            z.start_file("src/main.rs", o).unwrap();
+            std::io::Write::write_all(&mut z, b"fn main() {}\n").unwrap();
+            z.start_file("README.md", o).unwrap();
+            std::io::Write::write_all(&mut z, b"# A\n").unwrap();
+            z.finish().unwrap();
+        }
+        let entries = archive_entries(&path).unwrap();
+        assert_eq!(entries.len(), 3);
+        let (nodes, details) = archive_tree("a.zip", &entries);
+        let names: Vec<&str> = nodes.iter().map(|n| &*n.name).collect();
+        assert_eq!(names, ["a.zip", "src", "main.rs", "README.md"]);
+        assert_eq!(details[2].as_ref().unwrap()[0], "13 B");
+    }
+
+    #[test]
+    fn images_decode_over_the_checkerboard() {
+        let rgba = vec![255, 0, 0, 255, 0, 0, 0, 0];
+        let f = checkered(&rgba, 2, 1, (Color::hex(0xffffff), Color::hex(0x000000)));
+        assert_eq!(&f.pixels[..4], &[255, 0, 0, 255], "opaque red stays");
+        assert_eq!(
+            &f.pixels[4..],
+            &[255, 255, 255, 255],
+            "transparent: the light square"
+        );
+        assert_eq!(bytes_text(512), "512 B");
+        assert_eq!(bytes_text(12_700), "12.4 KB");
+    }
+}

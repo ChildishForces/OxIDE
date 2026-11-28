@@ -7724,6 +7724,45 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - **Regexes:** coloured in all five languages, and plain strings beside them left as strings.
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-532 · Viewers for images, fonts, archives and binary files; SVG beside its XML
+
+- **What:** PLAN.md §2.16 group 5, "files that want a viewer, not highlighting".
+- **Where:** `oxide-workbench/src/viewers.rs`. `Workbench::open` asks it first: a viewer kind by name, or bytes that aren't text (a NUL byte, or neither UTF-8 nor UTF-16 in the first 8 KB), opens a viewer tab, or selects the one already open.
+- **How a viewer tab is made:** a container panel in the tab (`EditorArea::add_widget`, as diff and merge tabs are). So nothing that works on a text editor's tab (saving, analysis, syntax, splits sharing the text) takes it for one. Before this, such files failed with "Can't open …: not UTF-8 or UTF-16 text". Each has an info line at the top.
+- **Images:** PNG, JPEG, GIF, WebP, BMP and ICO, decoded with the `image` crate. It's pure Rust, MIT/Apache, MSRV 1.88, only those decoders.
+  - **Display:** composited over a checkerboard of 8 px squares in two new theme tokens (`ui.checker_light`/`dark`, both themes), remade when the theme changes, and shown as a surface.
+  - **Size:** fitted to the tab when larger, else 1:1. Zoom Out, Zoom In (×1.25), 1:1 and Fit are beside the info line, and the picture scrolls once it's bigger than the tab.
+  - **Info line:** format, pixel size and file size.
+- **Fonts:** TTF, OTF and TTC.
+  - **Faces:** read with usvg's font database (`oxide_render::font_faces`): family, style and weight, monospace.
+  - **Samples:** the alphabets, digits and a sentence at 12–64 px with their sizes beside them, drawn in the font itself. The text is laid out by usvg with that font alone (`SvgImage::parse_with_fonts`), in the theme's text colours, and rasterized at 2×. So no font is registered with the UI's text system.
+  - **Layout:** read from the top, fitted to the width, scrolling down.
+- **Archives:** zip and its kin (jar, war, ear, whl, nupkg, vsix, apk, aar, epub, xpi) and tar, tar.gz and tgz (the zip, tar and flate2 crates already in use). Their entries show as a tree, folders first, each file's unpacked size beside it. Archives of 200 entries or fewer open expanded. The info line gives the file count and unpacked total.
+- **Binary files:** a read-only text view of a hex dump, so scrolling, selecting, copying and Find come free. Each row is the offset, 16 bytes in two groups of 8, and their ASCII. Only the first 4 MB (`HEX_LIMIT`) is shown, which the info line says.
+- **SVG:** it stays XML text, with its picture beside it, through the documents' diagram support.
+  - **How:** the XML language contributes a `svg` diagram (the file itself) and a preview wrapping the file in a fence, as Mermaid's does.
+  - **Small pictures** (under 128 px) are drawn inside an outer picture at 256 px, or a 16 px icon would show at 16 px.
+- **Docs:** the file previews page, now "File previews, tables and viewers".
+- **Not done:**
+  - **Reopening:** viewer tabs aren't restored with a project's other tabs (the workspace state keeps text editors only), and they don't reload when the file changes on disk.
+  - **More formats:** no TIFF, AVIF, HEIC or WOFF/WOFF2 (those need other decoders), and no editing of hex.
+  - **Archives:** no opening of an entry from the list.
+- **Verified:**
+  - **Tests:**
+    - kinds by name;
+    - binary detection (an ELF header binary, UTF-8 and UTF-16 text not);
+    - hex rows (columns, padding of a short last row);
+    - a zip's entries and tree with sizes;
+    - an image over the checkerboard (opaque kept, transparent the light square);
+    - sizes as text.
+  - **Live** (a `/tmp` project, snapshots):
+    - **Image:** a PNG (`PNG · 256×256 px · 7.7 KB`) on the checkerboard with its zoom buttons.
+    - **Font:** Inter Bold's samples (a first layout overlapped the size labels and clipped the 72 px line; fixed).
+    - **Zip:** a zip of 7 files as an expanded tree with sizes.
+    - **Binary:** 4 KB of `/bin/ls` as hex (`ca fe ba be …`).
+    - **SVG:** a 16 px icon drawn larger beside its XML.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

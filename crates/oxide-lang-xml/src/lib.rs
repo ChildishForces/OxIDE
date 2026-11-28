@@ -67,6 +67,16 @@ impl Language for Xml {
                 line: None,
                 block: Some(("<!--", "-->")),
             }],
+            // SVG drawn beside its XML (D-532), as Markdown's preview: the
+            // file as a picture, through the documents' diagram support.
+            diagrams: vec![oxide_workbench::language::DiagramContribution {
+                names: vec!["svg"],
+                render: |source, _| Ok(svg_preview(source)),
+            }],
+            previews: vec![oxide_workbench::language::PreviewContribution {
+                extensions: vec!["svg"],
+                to_markup: |text| format!("```svg\n{}\n```\n", text.trim_end()),
+            }],
             ..Default::default()
         }
     }
@@ -130,4 +140,27 @@ mod tests {
         assert_eq!(captured("name"), Some("property"));
         assert_eq!(captured("\"x\""), Some("string"));
     }
+}
+
+/// An SVG file for its preview (D-532): as it is, or, when it's small (an
+/// icon), inside an outer picture that draws it larger, so a 16 px icon
+/// isn't 16 px in the preview.
+fn svg_preview(source: &str) -> String {
+    let Ok(img) = oxide_render::SvgImage::parse(source) else {
+        return source.to_string();
+    };
+    let (w, h) = img.size();
+    let big = w.max(h);
+    if big <= 0.0 || big >= 128.0 {
+        return source.to_string();
+    }
+    let k = 256.0 / big;
+    // The document's own element, without its prolog or doctype.
+    let start = source.find("<svg").unwrap_or(0);
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {w} {h}\">{}</svg>",
+        w * k,
+        h * k,
+        &source[start..]
+    )
 }

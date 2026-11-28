@@ -51,6 +51,28 @@ impl SvgImage {
             .map_err(|e| e.to_string())
     }
 
+    /// Parsed with `fonts` (font files' bytes) as the only fonts its text
+    /// may use (D-532: a font file's samples, drawn in that font).
+    pub fn parse_with_fonts(svg: &str, fonts: &[Vec<u8>]) -> Result<Self, String> {
+        let mut db = usvg::fontdb::Database::new();
+        for f in fonts {
+            db.load_font_data(f.clone());
+        }
+        let family = db
+            .faces()
+            .next()
+            .and_then(|f| f.families.first().map(|(n, _)| n.clone()))
+            .unwrap_or_default();
+        let mut o = usvg::Options {
+            font_family: family,
+            ..Default::default()
+        };
+        o.fontdb = Arc::new(db);
+        usvg::Tree::from_str(svg, &o)
+            .map(|tree| Self { tree })
+            .map_err(|e| e.to_string())
+    }
+
     /// Its own size (CSS px).
     pub fn size(&self) -> (f32, f32) {
         let s = self.tree.size();
@@ -113,4 +135,43 @@ mod tests {
         assert!(white > 50, "{white} text pixels");
         assert!(SvgImage::parse("not svg").is_err());
     }
+}
+
+/// A font file's faces (D-532): each one's family, style (`Bold Italic`),
+/// weight and whether it's monospaced. Empty if it isn't a font.
+pub fn font_faces(data: &[u8]) -> Vec<FontFace> {
+    let mut db = usvg::fontdb::Database::new();
+    db.load_font_data(data.to_vec());
+    db.faces()
+        .map(|f| {
+            let style = match f.style {
+                usvg::fontdb::Style::Normal => "",
+                usvg::fontdb::Style::Italic => "Italic",
+                usvg::fontdb::Style::Oblique => "Oblique",
+            };
+            FontFace {
+                family: f
+                    .families
+                    .first()
+                    .map(|(n, _)| n.clone())
+                    .unwrap_or_default(),
+                post_script: f.post_script_name.clone(),
+                weight: f.weight.0,
+                style: style.to_string(),
+                monospaced: f.monospaced,
+            }
+        })
+        .collect()
+}
+
+/// One face of a font file (see [`font_faces`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FontFace {
+    pub family: String,
+    pub post_script: String,
+    /// 100 (thin) to 900 (black); 400 regular.
+    pub weight: u16,
+    /// `Italic`, `Oblique`, or empty.
+    pub style: String,
+    pub monospaced: bool,
 }

@@ -61,6 +61,10 @@ tokens! {
     ICON_PRESSED = "ui.icon_pressed";
     /// A table's header row in documentation.
     TABLE_HEADER = "ui.table_header";
+    /// An image viewer's checkerboard behind transparent pixels (D-532):
+    /// its light and dark squares.
+    CHECKER_LIGHT = "ui.checker_light";
+    CHECKER_DARK = "ui.checker_dark";
     /// A popup's drop shadow.
     SHADOW = "ui.shadow";
     /// A larger popup's (Search Everywhere, Find Action) shadow.

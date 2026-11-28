@@ -1,9 +1,9 @@
 ---
 id: file-previews
-title: File previews and tables
+title: File previews, tables and viewers
 group: Editing
 order: 25
-summary: Rendered previews beside the editor for files whose language offers one, comma- and tab-separated files as editable tables, and diagrams drawn in previews.
+summary: Rendered previews beside the editor for files whose language offers one, comma- and tab-separated files as editable tables, diagrams drawn in previews, and viewers for images, fonts, archives and binary files.
 ---
 Some files read better rendered than as source. When a file's language offers a preview, its tab shows the text and the rendered result side by side, and the preview follows every change you make. Data files with values separated by commas or tabs open beside an editable table in the same way.
 
@@ -37,6 +37,21 @@ In a preview, a code block written in a diagram language is drawn as the diagram
 - In the editor, [rendered doc comments](doc:completion#rendered-doc-comments) show a diagram's source as code.
 
 A wide diagram is scaled down to fit the preview's width.
+
+## SVG pictures
+
+An SVG file opens as its XML, with the picture beside it, as a Markdown file's preview is. The picture is redrawn as you edit. A small picture (an icon) is drawn larger than its own size so you can see it.
+
+## Images, fonts, archives and binary files
+
+Files that aren't text open in a viewer in their tab instead of the editor. The line at the top says what the file is.
+
+- **Images** (PNG, JPEG, GIF, WebP, BMP, ICO) are fitted to the tab when they're larger, and shown at their own size when they're not. Transparent parts show a checkerboard. **Zoom In**, **Zoom Out**, **1:1** and **Fit** are beside the info line. Once zoomed past the tab, scroll to move around the picture.
+- **Fonts** (TTF, OTF, TTC) show the alphabet, the digits and a sample sentence at several sizes, drawn in the font itself, with the font's family, style and number of faces.
+- **Archives** (zip, jar, war, whl, nupkg, vsix, apk, epub, tar, tar.gz) list their files and folders, with each file's unpacked size.
+- **Any other file that isn't text** opens in a hex view: each row is the offset, 16 bytes in hexadecimal, and those bytes as ASCII. You can select, copy and search in it, but not edit it. For a file larger than 4 MB, the first 4 MB are shown.
+
+Viewers aren't reopened with the project's other tabs when you open it again.
 
 ## Tables for comma- and tab-separated files
 
