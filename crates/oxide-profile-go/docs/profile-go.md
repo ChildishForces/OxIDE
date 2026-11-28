@@ -4,6 +4,7 @@ title: Go modules and workspaces
 group: Languages
 order: 94
 summary: How OxIDE works with Go projects: the Go Modules tool window and its sync, Tidy and Download, gopls, running, testing and debugging with Delve.
+icon: main.go
 ---
 OxIDE supports Go in two parts. The Go language is always on. It gives you highlighting, structure, the gopls language server, the gutter's ▶, the **Go** run configuration type and debugging with Delve. The Go profile turns on when a project has a `go.mod` or `go.work`. It adds the **Go Modules** tool window, a sync that keeps the window up to date, and the **Go Mod Tidy** and **Go Mod Download** commands. See [Languages and profiles](doc:languages-and-profiles) for how languages and profiles fit together.
 

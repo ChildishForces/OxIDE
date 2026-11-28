@@ -62,6 +62,10 @@ pub struct DocPage {
     pub summary: String,
     /// Markdown, without the title (its sections are `##`).
     pub body: String,
+    /// A file's name whose icon is the page's in the sidebar (front
+    /// matter `icon: main.rs`): a language's page shows its files' icon
+    /// without the platform naming it (D-469).
+    pub icon: Option<String>,
 }
 
 impl DocPage {
@@ -80,6 +84,7 @@ impl DocPage {
             order,
             summary: summary.into(),
             body: body.into(),
+            icon: None,
         }
     }
 
@@ -125,6 +130,7 @@ impl DocPage {
                 .map_err(|_| format!("{id}: `order` isn't a number"))?,
             summary: field("summary").unwrap_or_default(),
             body: body.trim().to_string(),
+            icon: fields.get("icon").map(|v| v.to_string()),
             id,
         })
     }
@@ -576,6 +582,7 @@ impl Docs {
                 "order": p.order,
                 "summary": p.summary,
                 "body": p.body,
+                "icon": p.icon,
             })).collect::<Vec<_>>(),
         })
     }
@@ -596,6 +603,7 @@ impl Docs {
                     order: p["order"].as_i64()? as i32,
                     summary: s(p, "summary").unwrap_or_default(),
                     body: s(p, "body")?,
+                    icon: s(p, "icon"),
                 })
             })
             .collect::<Option<Vec<_>>>()?;

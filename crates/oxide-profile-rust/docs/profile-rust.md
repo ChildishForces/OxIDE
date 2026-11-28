@@ -4,6 +4,7 @@ title: Rust and Cargo
 group: Languages
 order: 91
 summary: How OxIDE works with Rust and Cargo projects, covering rust-analyzer, the Cargo tool window, Cargo sync, Clippy on save, running, testing and debugging.
+icon: main.rs
 ---
 OxIDE's Rust support comes in two parts. The **Rust language** is always on. It provides highlighting, rust-analyzer, the ▶ markers in the gutter, the Cargo run configuration type and debugging with lldb-dap. The **Rust profile** turns on when the project is a Cargo project. It adds the Cargo tool window, Cargo sync, Clippy on save, Cargo's file icons and the excluded `target` folder. For how languages and profiles fit together, see [Languages and profiles](doc:languages-and-profiles).
 

@@ -18,7 +18,7 @@ pub const NAV_ROW: f32 = 28.0;
 /// stronger one when it's the page shown.
 pub struct NavItem {
     title: String,
-    icon: &'static Icon,
+    icon: Icon,
     selected: bool,
     hover: bool,
     on_click: Click,
@@ -26,14 +26,10 @@ pub struct NavItem {
 }
 
 impl NavItem {
-    pub fn new(
-        title: &str,
-        icon: &'static Icon,
-        on_click: impl FnMut(&mut EventCx) + 'static,
-    ) -> Self {
+    pub fn new(title: &str, icon: &Icon, on_click: impl FnMut(&mut EventCx) + 'static) -> Self {
         Self {
             title: title.into(),
-            icon,
+            icon: icon.clone(),
             selected: false,
             hover: false,
             on_click: Box::new(on_click),
@@ -81,7 +77,7 @@ impl Widget for NavItem {
         }
         cx.text.paint_icon(
             cx.scene,
-            self.icon,
+            &self.icon,
             (b.x + 8.0, b.y + (b.h - 16.0) / 2.0),
             16.0,
             1.0,

@@ -4,6 +4,7 @@ title: C# and .NET
 group: Languages
 order: 95
 summary: How OxIDE works with C# and .NET projects: the .NET tool window and its sync, NuGet packages, Roslyn's language server, running, testing and debugging with netcoredbg.
+icon: Program.cs
 ---
 OxIDE supports C# in two parts. The C# language is always on. It gives you highlighting, structure, Roslyn's language server, the gutter's ▶, the **.NET** run configuration type and debugging with netcoredbg. The .NET profile turns on when a project has a solution or a project file. It adds the **.NET** tool window, a sync that keeps the window up to date, and the **Restore NuGet Packages** command. See [Languages and profiles](doc:languages-and-profiles) for how languages and profiles fit together.
 

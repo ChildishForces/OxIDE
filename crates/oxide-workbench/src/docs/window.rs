@@ -104,7 +104,13 @@ pub struct DocsWindow {
     pub frame: Option<Rect>,
     /// Colours code blocks (the syntax layer's; none in tests).
     pub styler: Option<CodeStyler>,
+    /// The icon for a file of this name (the languages'; none in tests):
+    /// a page's own icon (`DocPage::icon`, D-469).
+    pub file_icon: Option<FileIconFn>,
 }
+
+/// The icon for a file of a name (`DocsWindow::file_icon`).
+pub type FileIconFn = Rc<dyn Fn(&str) -> Icon>;
 
 impl DocsWindow {
     pub fn is_open(&self) -> bool {
@@ -427,6 +433,7 @@ impl DocsWindow {
     /// Fill the sidebar from the docs: a caption per group, an item per
     /// page.
     fn fill_nav(&mut self, main: &mut WidgetTree) {
+        let file_icon = self.file_icon.clone();
         let Some(o) = &mut self.open else {
             return;
         };
@@ -447,11 +454,11 @@ impl DocsWindow {
             for i in pages {
                 let p = &o.docs.pages[i];
                 let r = o.reqs.clone();
+                let own = p.icon.as_deref().zip(file_icon.as_ref()).map(|(n, f)| f(n));
+                let icon = own.as_ref().unwrap_or_else(|| icon_for(&p.id, &p.group));
                 let item = tree.add_child(
                     o.nav_list,
-                    NavItem::new(&p.title, icon_for(&p.id, &p.group), move |_| {
-                        push(&r, Req::Show(i))
-                    }),
+                    NavItem::new(&p.title, icon, move |_| push(&r, Req::Show(i))),
                 );
                 o.nav.push(item);
             }

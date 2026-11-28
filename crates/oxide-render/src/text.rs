@@ -497,7 +497,27 @@ impl TextSystem {
         scale: f32,
     ) -> TextBlock {
         TextBlock {
-            layout: self.build(text, spans, default_color, style, scale),
+            layout: self.build(text, spans, default_color, style, scale, false),
+            len: text.len(),
+            text: text.into(),
+            style: style.clone(),
+            scale,
+        }
+    }
+
+    /// [`prepare_block`](Self::prepare_block) whose words break where one
+    /// is too long for a line of its own (CSS's `overflow-wrap:
+    /// break-word`): a table's cell, which mustn't run into the next one.
+    pub fn prepare_block_breaking_words(
+        &mut self,
+        text: &str,
+        spans: &[(Range<usize>, SpanStyle)],
+        default_color: Color,
+        style: &TextStyle,
+        scale: f32,
+    ) -> TextBlock {
+        TextBlock {
+            layout: self.build(text, spans, default_color, style, scale, true),
             len: text.len(),
             text: text.into(),
             style: style.clone(),
@@ -592,7 +612,7 @@ impl TextSystem {
         scale: f32,
         max_width: Option<f32>,
     ) -> ShapedLine {
-        let mut layout = self.build(text, spans, default_color, style, scale);
+        let mut layout = self.build(text, spans, default_color, style, scale, false);
         self.extract(&mut layout, text.len(), style, scale, max_width)
     }
 
@@ -605,6 +625,7 @@ impl TextSystem {
         default_color: Color,
         style: &TextStyle,
         scale: f32,
+        break_words: bool,
     ) -> parley::Layout<Color> {
         let mut builder = self
             .layout_cx
@@ -622,6 +643,9 @@ impl TextSystem {
             LineHeight::MetricsRelative(1.0)
         }));
         builder.push_default(StyleProperty::Brush(default_color));
+        if break_words {
+            builder.push_default(StyleProperty::OverflowWrap(parley::OverflowWrap::BreakWord));
+        }
         for (range, s) in spans {
             // Spans can be stale for a moment (an edit's line before its
             // re-parse lands, D-077): fit them to this text's characters

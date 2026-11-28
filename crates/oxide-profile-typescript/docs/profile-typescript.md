@@ -4,6 +4,7 @@ title: JavaScript and TypeScript
 group: Languages
 order: 92
 summary: How OxIDE works with JavaScript and TypeScript projects: detection, the JavaScript engine (Node, Bun or Deno), the package manager, the TypeScript language server, run configurations, tests and new projects.
+icon: index.ts
 ---
 OxIDE edits JavaScript, JSX, TypeScript and TSX files in every project, with highlighting, structure, folding and the TypeScript language server. When you open a JavaScript or TypeScript project, the **JavaScript and TypeScript profile** also becomes active: it picks the engine your scripts and tests run on, hides `node_modules`, and adds the project's package scripts as run configurations. See [Languages and profiles](doc:languages-and-profiles) for how languages and profiles fit together.
 

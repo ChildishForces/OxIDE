@@ -4,6 +4,7 @@ title: Swift, SwiftPM and Xcode
 group: Languages
 order: 93
 summary: Working with Swift in OxIDE, covering SwiftPM packages and Xcode projects, sourcekit-lsp, toolchains, running and testing, debugging with lldb-dap, and live SwiftUI previews.
+icon: main.swift
 ---
 OxIDE supports Swift in two parts. The **Swift language** is always on. It gives you highlighting, folding, sticky headers, Structure and breadcrumbs, doc comments rendered in place, sourcekit-lsp for code insight, lldb-dap for debugging, the gutter's ▶ and the Swift Package and Xcode run configuration types. The **Swift profile** turns on when the project is a Swift package or holds an Xcode project. It adds the Swift Package tool window, package sync, the Xcode view, code insight for Xcode projects and SwiftUI live previews. To learn how languages and profiles fit together, see [Languages and profiles](doc:languages-and-profiles).
 

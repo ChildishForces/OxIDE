@@ -940,7 +940,8 @@ fn lay_out_table(
             natural[c] = natural[c].max(line.width / scale + 2.0 * CELL_PAD.0);
         }
     }
-    let total: f32 = natural.iter().sum();
+    // Whole px each, and they must still fit once rounded up.
+    let total: f32 = natural.iter().map(|w| w.ceil()).sum();
     let widths: Vec<f32> = if total <= width || ncols == 0 {
         natural.iter().map(|w| w.ceil()).collect()
     } else {
@@ -1496,7 +1497,10 @@ impl DocPopup {
                                 .map(|r| {
                                     r.iter()
                                         .map(|c| {
-                                            text.prepare_block(
+                                            // A word too long for its
+                                            // column breaks rather than
+                                            // run into the next cell.
+                                            text.prepare_block_breaking_words(
                                                 &c.text,
                                                 &c.spans,
                                                 theme::POPUP_PROSE.get(),
@@ -2447,8 +2451,18 @@ impl Widget for DocPopup {
                             .border(1.0, line)
                             .rounded(3.0),
                     );
+                    // Each cell's text kept to its column, whatever it is.
                     for (x, cy, l) in cells.iter() {
+                        let col = cols.iter().rev().find(|c| c.0 <= *x).copied();
+                        if let Some((left, cw)) = col {
+                            cx.scene.push_clip(
+                                Rect::new(tx + left, ty, cw, th).intersect(&self.clip_rect()),
+                            );
+                        }
                         cx.text.paint_line(cx.scene, l, (tx + x, ty + cy));
+                        if col.is_some() {
+                            cx.scene.pop_clip();
+                        }
                     }
                 }
             }
@@ -2772,6 +2786,36 @@ mod tests {
         let lines: Vec<&str> = r.iter().map(|x| x.text.as_str()).collect();
         assert!(lines[0].starts_with("Layer    │ Technology"), "{lines:?}");
         assert_eq!(lines[0].find('│'), lines[2].find('│'), "columns line up");
+    }
+
+    /// A word too long for its column breaks inside the cell rather than
+    /// running into the next one, at any width; and columns at their
+    /// natural widths, rounded up, still fit the room.
+    #[test]
+    fn table_cells_keep_their_text_inside() {
+        let md = "| Name | Value | Notes |\n|---|---|---|\n| `a_really_long_identifier_with_no_spaces_at_all` | https://example.com/a/very/long/path/without/any/spaces | short |\n| x | y | z |";
+        let mut text = oxide_render::TextSystem::new();
+        for w in [120.0, 180.0, 240.0, 300.0, 420.0, 700.0] {
+            let mut p = DocPopup::embedded(md, None);
+            p.max_w = w;
+            p.lay_out(&mut text, 2.0);
+            let Some(Laid::Table { cols, cells, .. }) = p.laid.first() else {
+                panic!("a table");
+            };
+            for (x, _, l) in cells.iter() {
+                let (left, cw) = *cols.iter().rev().find(|c| c.0 <= *x).unwrap();
+                let right = x + l.width / 2.0;
+                assert!(
+                    right <= left + cw + 0.5,
+                    "at {w}: a cell's text ends at {right}, its column at {}",
+                    left + cw
+                );
+            }
+            if cols.len() * 60 <= w as usize {
+                let tw = cols.last().map_or(0.0, |c| c.0 + c.1);
+                assert!(tw <= w, "at {w}: the table is {tw} wide");
+            }
+        }
     }
 
     /// Fitted in place (D-277): a short message is as wide as its text,

@@ -13175,6 +13175,12 @@ impl Workbench {
         if self.docs_window.styler.is_none() {
             self.docs_window.styler = Some(self.syntax.code_styler());
         }
+        if self.docs_window.file_icon.is_none() {
+            let icons = self.file_icons.clone();
+            self.docs_window.file_icon = Some(Rc::new(move |name: &str| {
+                language::icon_for_name(&icons.borrow(), name)
+            }));
+        }
         let docs = self.docs.clone();
         self.docs_window.show(tree, &docs, page);
     }

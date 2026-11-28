@@ -4,6 +4,7 @@ title: Java, Kotlin and Gradle
 group: Languages
 order: 96
 summary: How OxIDE works with Java and Kotlin projects built with Gradle: the Gradle tool window and its sync, running tasks and tests, the JDK, and the language servers built on IntelliJ.
+icon: Main.kt
 ---
 OxIDE supports Java, Kotlin and Groovy as languages that are always on: highlighting, structure, the gutter's ▶ and language servers. The Gradle profile turns on when a project has a Gradle build. It adds the **Gradle** tool window and a sync that keeps it up to date. See [Languages and profiles](doc:languages-and-profiles) for how languages and profiles fit together.
 

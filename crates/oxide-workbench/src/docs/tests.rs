@@ -51,6 +51,12 @@ fn a_page_reads_its_front_matter() {
     assert!(p.body.starts_with("Get anywhere fast."));
     assert!(DocPage::parse("no front matter").is_err());
     assert!(DocPage::parse("---\nid: x\n---\nbody").is_err(), "no title");
+    // An icon: a file's name, whose icon the sidebar shows (D-469).
+    assert_eq!(p.icon, None);
+    let own =
+        DocPage::parse("---\nid: x\ntitle: X\ngroup: Languages\norder: 1\nicon: main.x\n---\nbody")
+            .unwrap();
+    assert_eq!(own.icon.as_deref(), Some("main.x"));
 }
 
 #[test]

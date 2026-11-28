@@ -6277,6 +6277,33 @@ The last of ADR 0019's milestones.
 - **Not verified live:** the snapshot's `scroll:` step never reached the tree in the chat (`WidgetTree::scroll` wasn't called), so scrolling up was simulated as above rather than driven.
 - **Checks:** fmt, clippy, all tests, `ui-spike` and `kit-spike --verify-partial` (0 differing pixels). `editor-spike --verify-partial` fails at "`*/` recolours the rows below it (0 rows)", a syntax step. The working tree also held another session's uncommitted changes to every language crate and `oxide-lsp`. Turning off the hit-test change doesn't change the failure, and nothing here touches syntax or the editor.
 
+### D-469 · Table cells keep their text inside; language pages have their languages' icons in the docs' sidebar (user)
+
+- **What (Chris):** "some tables allow text to go outside of a cell. We need to fix that. Also can we use proper language icons in the 'Languages' section of the docs in the sidebar."
+
+**Tables (`DocPage`'s Markdown, D-269)**
+- **The cause:** a table too wide for its room shrinks its columns (each at least 60 px) and wraps their cells. But a word longer than its column (a path, a URL, an identifier in backticks) had nowhere to break, so it ran on into the next cells. Reproduced first: a cell's text ending 300 px past its 60 px column.
+- **The fix:**
+  - Cells are shaped with `TextSystem::prepare_block_breaking_words`, which is parley's `OverflowWrap::BreakWord` (CSS's `overflow-wrap: break-word`): a word breaks only where it can't fit a line of its own. Prose elsewhere is unchanged.
+  - Each cell's text is drawn clipped to its column, a backstop for anything that still doesn't fit.
+  - Columns at their natural widths are each rounded up to a whole px. They were checked against the room before rounding, so a table could come out a few px wider than its room. Now the rounded sum is checked.
+- **Test:** the table with long words at 120 to 700 px: every cell's text ends inside its column, and the table fits wherever its columns' minimums do.
+
+**The sidebar's icons**
+- **How:** a page's front matter may name a file (`icon: main.rs`), and the sidebar shows the icon OxIDE gives that file (`language::icon_for_name`, the languages' contributed icons). The platform still names no language, and a plugin's page can do the same. `DocPage::icon` is kept in the export agents read too. `NavItem` now keeps its own `Icon` (it took `&'static`).
+- **The pages:**
+  - Rust and Cargo: `main.rs`
+  - JavaScript and TypeScript: `index.ts`
+  - Swift: `main.swift`
+  - Go: `main.go`
+  - C# and .NET: `Program.cs`
+  - Java, Kotlin and Gradle: `Main.kt`, Kotlin's icon, so it differs from Maven's
+  - Java and Maven: `Main.java`
+
+  Languages and profiles keeps its script icon.
+- **Verified:** a parse test; `oxide-app`'s docs test checks every page's icon is one a language contributes, and that there are at least seven. Not seen on screen: snapshot input reaches only the main window, not the Documentation window, so I couldn't scroll its sidebar to the Languages section.
+- **Checks:** fmt, clippy, all tests, `ui-spike` and `kit-spike --verify-partial` (0 differing pixels).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -4,6 +4,7 @@ title: Java and Maven
 group: Languages
 order: 97
 summary: How OxIDE works with Java and Kotlin projects built with Maven: the Maven tool window and its reload, running phases, goals and tests, and the JDK.
+icon: Main.java
 ---
 The Maven profile turns on when a project has a Maven build. It adds the **Maven** tool window and keeps it up to date as the POMs change. Java and Kotlin themselves (highlighting, the gutter's ▶, the language servers) are always on; see [Java, Kotlin and Gradle](doc:profile-gradle#the-language-servers) for the servers and [Languages and profiles](doc:languages-and-profiles) for how languages and profiles fit together.
 

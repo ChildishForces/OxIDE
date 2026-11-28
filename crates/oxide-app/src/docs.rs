@@ -348,6 +348,19 @@ mod tests {
         ] {
             assert!(ids.contains(&want), "no page {want}");
         }
+        // A page's own icon (D-469) is a language's files': a name some
+        // language gives an icon, not the generic file's.
+        let icons = oxide_workbench::language::contributions(&langs).file_icons;
+        for p in &d.pages {
+            if let Some(name) = &p.icon {
+                assert!(
+                    oxide_workbench::language::file_icon(&icons, name).is_some(),
+                    "{}: no language's icon for {name}",
+                    p.id
+                );
+            }
+        }
+        assert!(d.pages.iter().filter(|p| p.icon.is_some()).count() >= 7);
         // Every link goes to a page there is.
         for p in &d.pages {
             let mut rest = p.body.as_str();
