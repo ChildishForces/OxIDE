@@ -6471,6 +6471,16 @@ The small debugger features left out of D-466.
 
 **Renumbered:** "Java's server sees files changed on disk" was committed as D-468, a number another entry already had. It's D-475 now, in its entry and in the code's comments.
 
+### D-475 · Blame's labels smaller and white; its column slides open and closed (user)
+
+- **What (Chris):** "make the text in git blame in the gutter smaller (same as line number) and white, not gray", "revealed with an animation (slide out, and text fade in, then reverse for hide)".
+- **Labels:** in the line numbers' style (the editor's font, 2 px smaller, D-242), centred in the row as the numbers are, in `theme::TEXT` (the editor's text colour) instead of `TEXT_MUTED`. The column's width is the widest label's characters at a character's width in that size, measured by shaping (`measure_cell`, beside `char_w`). Scaling the text's width down was a little short of the font's rounded advances, and cut the widest label's last letter ("Chri").
+- **Animation (`EditorView::step_annotations`, motion token `BLAME`, 220 ms, in `CATALOGUE`):** shown, the column's width eases from 0 to full (`EASE_RESPOND`, the text moving right with it) and the labels fade in (`EASE_FADE`) over the last 55% of it. Hidden, the reverse: the labels fade, then the column closes, and they're dropped only once it's shut. `set_annotations` sets where it's going; the workbench starts the editor's animation (`tree.start_animation`). `motion::instant()` makes it immediate. The editor repaints whole each frame of it, as its text moves.
+- **Verified:**
+  - **Test:** closed at first; 30% in, part open with the labels not yet showing; then fully open and opaque. Closing, the labels stay while it shuts, then go. Instant motion opens and shuts it at once.
+  - **Snapshots:** a temporary repository with two authors: the labels white in the numbers' size, "Chris" whole; and closed again after a second toggle. A snapshot is taken after its wait, so it shows where each animation ends, not its frames; the test covers those.
+  - **Checks:** fmt, clippy, all tests, `kit-spike` and `ui-spike --verify-partial` (0 differing pixels). `editor-spike --verify-partial` still fails at its "`*/` recolours" syntax step, as since D-468, before any annotation step.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -227,6 +227,10 @@ const GUTTER_FADE: f32 = theme::motion::GUTTER.as_secs_f32();
 /// How long a number's breakpoint dot takes to show or go: three quarters
 /// of the markers' (D-243).
 const DOT_FADE: f32 = theme::motion::GUTTER_DOT.as_secs_f32();
+/// How long the blame column takes to open or close (D-475).
+const BLAME_SLIDE: f32 = theme::motion::BLAME.as_secs_f32();
+/// The part of its opening over which its labels fade in (the end).
+const BLAME_TEXT_FROM: f32 = 0.45;
 
 /// At most this many sticky headers (RustRover's default).
 const MAX_STICKY: usize = 5;
@@ -419,6 +423,16 @@ pub struct EditorView {
     execution_line: Option<usize>,
     debug_values: Vec<(usize, String)>,
     annotation_w: f32,
+    /// The blame column at its full width, how far it's open (0 to 1,
+    /// linear in time), and whether it's opening (D-475): it slides open
+    /// and its labels fade in over the end, then the reverse.
+    annotation_full: f32,
+    /// Its widest label's characters, and a character's width in the
+    /// numbers' size (measured with the text's, `measure_cell`).
+    annotation_chars: usize,
+    number_cw: f32,
+    annotation_t: f32,
+    annotation_open: bool,
     annotation_clicks: Vec<usize>,
     style: TextStyle,
     pub scroll_y: f32,
@@ -1780,6 +1794,11 @@ impl EditorView {
             execution_line: None,
             debug_values: Vec::new(),
             annotation_w: 0.0,
+            annotation_full: 0.0,
+            annotation_chars: 0,
+            number_cw: 0.0,
+            annotation_t: 0.0,
+            annotation_open: false,
             annotation_clicks: Vec::new(),
             sticky_drawn: Vec::new(),
             center_caret: false,
@@ -2151,30 +2170,93 @@ impl EditorView {
     }
 
     /// Blame annotations (D-156): a label per line, or `None` to hide the
-    /// column. Returns whether anything changed (repaint the editor: the
-    /// gutter's width changes).
+    /// column. Returns whether anything changed: repaint the editor (the
+    /// gutter's width changes), and `tree.start_animation` it, as the
+    /// column slides open or closed (D-475). Hidden, the labels stay until
+    /// it has closed.
     pub fn set_annotations(&mut self, annotations: Option<Vec<Option<String>>>) -> bool {
-        if annotations == self.annotations {
-            return false;
+        match annotations {
+            Some(a) => {
+                if self.annotation_open && self.annotations.as_ref() == Some(&a) {
+                    return false;
+                }
+                // In the line numbers' size (D-475): measured in it.
+                self.annotation_chars = a
+                    .iter()
+                    .flatten()
+                    .map(|l| l.chars().count())
+                    .max()
+                    .unwrap_or(0);
+                self.annotations = Some(a);
+                self.annotation_open = true;
+            }
+            None => {
+                if !self.annotation_open {
+                    return false;
+                }
+                self.annotation_open = false;
+            }
         }
-        let widest = annotations
-            .iter()
-            .flatten()
-            .flatten()
-            .map(|a| a.chars().count())
-            .max()
-            .unwrap_or(0);
-        self.annotation_w = if annotations.is_some() {
-            widest as f32 * self.char_w + 16.0
-        } else {
-            0.0
-        };
-        self.annotations = annotations;
+        if theme::motion::instant() {
+            self.annotation_t = if self.annotation_open { 1.0 } else { 0.0 };
+        }
+        self.sync_annotation_w();
         true
     }
 
     pub fn annotations_shown(&self) -> bool {
-        self.annotations.is_some()
+        self.annotation_open
+    }
+
+    /// The blame column's width as far as it's open; closed, its labels
+    /// go.
+    fn sync_annotation_w(&mut self) {
+        if self.annotations.is_some() {
+            self.annotation_full =
+                (self.annotation_chars as f32 * self.number_char_w() + 16.0).ceil();
+        }
+        let eased = theme::motion::EASE_RESPOND.at(self.annotation_t);
+        self.annotation_w = (self.annotation_full * eased).round();
+        if !self.annotation_open && self.annotation_t <= 0.0 {
+            self.annotations = None;
+            self.annotation_full = 0.0;
+            self.annotation_chars = 0;
+            self.annotation_w = 0.0;
+        }
+    }
+
+    /// How opaque the blame labels are: fading in over the end of the
+    /// column's opening (out over the start of its closing).
+    fn annotation_alpha(&self) -> f32 {
+        let t = ((self.annotation_t - BLAME_TEXT_FROM) / (1.0 - BLAME_TEXT_FROM)).clamp(0.0, 1.0);
+        theme::motion::EASE_FADE.at(t)
+    }
+
+    /// A character's width in the line numbers' size: as shaped once
+    /// measured, else scaled from the text's.
+    fn number_char_w(&self) -> f32 {
+        if self.number_cw > 0.0 {
+            return self.number_cw;
+        }
+        self.char_w * self.number_style().size / self.style.size.max(1.0)
+    }
+
+    /// A frame of the blame column opening or closing: the whole editor
+    /// repainted (its text moves). Whether it's still moving.
+    fn step_annotations(&mut self, cx: &mut EventCx, dt: f32) -> bool {
+        let target = if self.annotation_open { 1.0 } else { 0.0 };
+        if self.annotation_t == target {
+            return false;
+        }
+        let step = dt / BLAME_SLIDE;
+        self.annotation_t = if self.annotation_t < target {
+            (self.annotation_t + step).min(target)
+        } else {
+            (self.annotation_t - step).max(target)
+        };
+        self.sync_annotation_w();
+        cx.set_needs_display();
+        self.annotation_t != target
     }
 
     /// Breakpoints to show (D-167). Returns the rows to repaint.
@@ -4106,6 +4188,17 @@ impl EditorView {
             self.cache_scale = scale;
             let m = text.shape_line("0000000000", &[], theme::TEXT.get(), &self.style, scale);
             self.char_w = m.width / scale / 10.0;
+            // The numbers' size, as shaped (its advances round to device
+            // pixels apart from the text's): the blame column's measure.
+            let n = text.shape_line(
+                "0000000000",
+                &[],
+                theme::TEXT.get(),
+                &self.number_style(),
+                scale,
+            );
+            self.number_cw = n.width / scale / 10.0;
+            self.sync_annotation_w();
         }
     }
 }
@@ -4417,17 +4510,24 @@ impl Widget for EditorView {
                 }
             }
             // Its blame annotation (D-156), first in the gutter.
-            if let Some(Some(label)) = self.annotations.as_ref().and_then(|a| a.get(line)) {
+            // In the line numbers' size, in the text's colour (D-475),
+            // fading in as the column opens.
+            let alpha = self.annotation_alpha();
+            if alpha > 0.0
+                && let Some(Some(label)) = self.annotations.as_ref().and_then(|a| a.get(line))
+            {
+                let style = self.number_style();
                 let a = cx
                     .text
-                    .shape_line(label, &[], theme::TEXT_MUTED.get(), &self.style, s);
+                    .shape_line(label, &[], theme::TEXT.with_alpha(alpha), &style, s);
                 cx.scene.push_clip(Rect::new(
                     bounds.x,
                     y,
                     (self.annotation_w - 8.0).max(0.0),
                     self.line_h,
                 ));
-                cx.text.paint_line(cx.scene, &a, (bounds.x + 8.0, y));
+                let ay = ((y + (self.line_h - a.height / s) / 2.0) * s).round() / s;
+                cx.text.paint_line(cx.scene, &a, (bounds.x + 8.0, ay));
                 cx.scene.pop_clip();
             }
             // A breakpoint, in place of its number, right-aligned to where
@@ -5621,7 +5721,8 @@ impl Widget for EditorView {
             self.scroll_damage(cx, before);
         }
         let fading = self.step_gutter_fades(cx, dt);
-        self.momentum.velocity != 0.0 || fading
+        let sliding = self.step_annotations(cx, dt);
+        self.momentum.velocity != 0.0 || fading || sliding
     }
 
     fn accepts_focus(&self) -> bool {
@@ -6299,6 +6400,73 @@ mod tests {
         assert_eq!(fade(&mut tree), 0.0);
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
         assert!(e.dot_fades.is_empty(), "forgotten once gone");
+    }
+
+    /// Blame's column (D-475): it slides open, its labels fading in over
+    /// the end, and closes the same way back, the labels kept until it
+    /// has. Its labels are the line numbers' size, in the text's colour.
+    #[test]
+    fn the_blame_column_slides_open_and_closed() {
+        let (mut tree, id) = in_tree("a\nb\nc\n");
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        let state = |tree: &mut oxide_ui::kit::WidgetTree| {
+            let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+            (
+                e.annotation_w,
+                e.annotation_full,
+                e.annotation_alpha(),
+                e.annotations.is_some(),
+            )
+        };
+        let labels = vec![
+            Some("Chris  2d".to_string()),
+            None,
+            Some("Ann  3w".to_string()),
+        ];
+        {
+            let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+            assert!(e.set_annotations(Some(labels.clone())));
+            assert!(e.annotations_shown());
+            assert!(!e.set_annotations(Some(labels.clone())), "the same again");
+        }
+        tree.start_animation(id);
+        let (w, full, alpha, _) = state(&mut tree);
+        assert_eq!((w, alpha), (0.0, 0.0), "closed at first");
+        // Measured in the numbers' size: narrower than in the text's.
+        let char_w = tree.get_mut_quiet::<EditorView>(id).unwrap().char_w;
+        assert!(full < 9.0 * char_w + 16.0, "{full}");
+        tree.update(BLAME_SLIDE * 0.3);
+        let (w, _, alpha, _) = state(&mut tree);
+        assert!(w > 0.0 && w < full, "sliding: {w}");
+        assert_eq!(alpha, 0.0, "the text waits for the end");
+        while tree.update(1.0 / 120.0) {}
+        let (w, _, alpha, _) = state(&mut tree);
+        assert_eq!((w, alpha), (full, 1.0));
+        // Closing: the text goes first, the labels stay until it's shut.
+        assert!(
+            tree.get_mut_quiet::<EditorView>(id)
+                .unwrap()
+                .set_annotations(None)
+        );
+        tree.start_animation(id);
+        tree.update(BLAME_SLIDE * 0.3);
+        let (w, _, alpha, kept) = state(&mut tree);
+        assert!(w > 0.0 && alpha < 1.0 && kept, "{w} {alpha}");
+        while tree.update(1.0 / 120.0) {}
+        assert_eq!(state(&mut tree), (0.0, 0.0, 0.0, false));
+        // Instant motion (the verifiers'): at once.
+        theme::motion::set_instant(true);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.set_annotations(Some(labels));
+        let open = (e.annotation_w, e.annotation_alpha());
+        e.set_annotations(None);
+        let shut = e.annotations.is_none();
+        theme::motion::set_instant(false);
+        assert_eq!(open, (full, 1.0));
+        assert!(shut);
     }
 
     /// A selection's corners (D-245): rounded where its outline turns

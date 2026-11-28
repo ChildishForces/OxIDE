@@ -10361,11 +10361,13 @@ impl Workbench {
         };
         let (editor, path) = (d.editor, d.path.clone());
         if self.annotate.remove(&editor).is_some() {
+            // The column slides closed (D-475).
             if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
                 && e.set_annotations(None)
             {
                 let f = tree.frame(editor);
                 tree.invalidate(f);
+                tree.start_animation(editor);
             }
             return;
         }
@@ -10400,6 +10402,8 @@ impl Workbench {
         if e.set_annotations(Some(labels)) {
             let f = tree.frame(editor);
             tree.invalidate(f);
+            // It slides open (D-475).
+            tree.start_animation(editor);
         }
     }
 
