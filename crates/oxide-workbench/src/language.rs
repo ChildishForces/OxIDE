@@ -497,6 +497,9 @@ pub struct IntentionSyntax {
     /// A return of a value, and an assignment.
     pub return_stmt: fn(&str) -> String,
     pub assign_stmt: fn(&str, &str) -> String,
+    /// A conditional expression (condition, then, else), if the language
+    /// has one: "Replace 'if else' with '?:'" (D-509).
+    pub ternary: Option<fn(&str, &str, &str) -> String>,
 }
 
 /// A language's hierarchy items, for files of `extensions` (D-482, D-491).

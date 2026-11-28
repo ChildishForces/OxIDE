@@ -419,6 +419,41 @@ impl<'a, 't> Ctx<'a, 't> {
                 caret: None,
             });
         }
+        // `if (c) { return a; } else { return b; }`, or an assignment to
+        // the same target in both: one statement with a ternary (D-509).
+        if let (Some(else_), Some(ternary)) = (else_.filter(|_| !elseif), self.syntax.ternary)
+            && let (Some(a), Some(b)) = (self.only_statement(then), self.only_statement(else_))
+        {
+            let c = self.src(self.unparen(cond));
+            let sy = self.syntax;
+            let written = match (self.shapes.get(&a.id()), self.shapes.get(&b.id())) {
+                (Some(Shape::Return { value: x }), Some(Shape::Return { value: y })) => {
+                    Some((sy.return_stmt)(&ternary(c, self.src(*x), self.src(*y))))
+                }
+                (
+                    Some(Shape::Assign {
+                        target: t1,
+                        value: x,
+                    }),
+                    Some(Shape::Assign {
+                        target: t2,
+                        value: y,
+                    }),
+                ) if self.src(*t1) == self.src(*t2) => Some((sy.assign_stmt)(
+                    self.src(*t1),
+                    &ternary(c, self.src(*x), self.src(*y)),
+                )),
+                _ => None,
+            };
+            if let Some(w) = written {
+                out.push(Intention {
+                    id: "if-to-ternary",
+                    title: "Replace 'if else' with '?:'".into(),
+                    edits: vec![(n.byte_range(), w)],
+                    caret: None,
+                });
+            }
+        }
         // An if holding only another if, neither with an else.
         if else_.is_none() && !elseif {
             let mut c = then.walk();
@@ -516,6 +551,23 @@ impl<'a, 't> Ctx<'a, 't> {
             edits: vec![(stmt.byte_range(), written)],
             caret: None,
         });
+    }
+
+    /// The one statement a branch holds: itself if it's a statement shape,
+    /// else a block's only named child.
+    fn only_statement(&self, n: Node<'t>) -> Option<Node<'t>> {
+        if matches!(
+            self.shapes.get(&n.id()),
+            Some(Shape::Return { .. } | Shape::Assign { .. })
+        ) {
+            return Some(n);
+        }
+        let mut c = n.walk();
+        let kids: Vec<Node> = n.named_children(&mut c).collect();
+        match kids.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        }
     }
 
     /// `p`, or the statement it's in if it's only parentheses around a

@@ -106,6 +106,7 @@ pub fn duplicate(id: &str, title: &str) -> bool {
             "ternary to if",
         ]),
         "merge-ifs" => any(&["merge nested", "merge 'if'"]),
+        "if-to-ternary" => any(&["to conditional expression", "with '?:'", "to ternary"]),
         "flip-binary" => any(&["flip", "swap operands"]),
         "de-morgan" => any(&["de morgan", "de morgan's"]),
         _ => false,

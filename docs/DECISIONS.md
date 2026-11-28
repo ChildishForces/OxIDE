@@ -7153,6 +7153,21 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Rust:** the bulb shows on `let w = HashMap::new();` from rust-analyzer's import fix alone.
   - **Checks:** fmt, clippy (zero warnings), all tests.
 
+### D-509 · TypeScript's and JavaScript's intentions; "Replace 'if else' with '?:'" (intentions plan, L1)
+
+- **Chunk L1** of [`intentions-plan.md`](intentions-plan.md). Chris: "just do the lot… so long as everything is tested". From here each chunk is committed and merged as it's done.
+- **Engine:** "Replace 'if else' with '?:'" (`if-to-ternary`) applies when both branches are one return, or one assignment to the same target. `IntentionSyntax::ternary` says how to write it (`None`: the language has no ternary).
+- **TypeScript's own** (`oxide-lang-typescript/src/intentions.rs`, beside the shared query; WebStorm's names):
+  - **Convert to function declaration:** `const f = (…) => …`, async, generics and return types kept, an expression body becoming a block; not with a typed declarator, or with `this`/`arguments` outside nested functions.
+  - **Convert to arrow function:** the reverse, on the same terms.
+  - **Replace with template string:** a whole `+` chain, only when a string is one of its first two operands (so `1 + 2 + "a"` isn't offered). Quotes are unescaped; backticks and `${` escaped.
+  - **Split into separate declarations.**
+- **Imports:** TypeScript 7's own fix already writes `require` in CommonJS and `import` in ES modules (checked live in D-504). Nothing needed here.
+- **Docs:** the JavaScript and TypeScript profile's page lists the context actions, Surround With and Unwrap.
+- **Verified:**
+  - **Tests** on TS, TSX and JS for each, including the cases where it isn't offered.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

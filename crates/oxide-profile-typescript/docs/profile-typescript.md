@@ -110,6 +110,19 @@ JavaScript, JSX, TypeScript and TSX files get the gutter's [implementation marke
 
 Clicking a down arrow lists what the TypeScript language server finds as implementations; clicking an up arrow goes to the method above. A class that extends a call (a mixin, `extends Mixin(Base)`) isn't followed.
 
+### Context actions
+
+Besides the TypeScript language server's quick fixes (such as adding a missing import: `import` in an ES module, `const { … } = require(…)` in CommonJS), {{action:editor.showIntentionActions}} offers OxIDE's own rewrites for JavaScript and TypeScript:
+
+- **Invert 'if' condition**, **Merge nested 'if's**, **Replace 'if else' with '?:'**;
+- **Invert conditional expression**, **Replace '?:' with 'if else'**;
+- **Flip** a comparison's operands, **Apply De Morgan's law**;
+- **Convert to function declaration** (`const f = () => …`) and **Convert to arrow function**, when the function doesn't use `this` or `arguments`;
+- **Replace with template string** (`"a" + x` becomes `` `a${x}` ``);
+- **Split into separate declarations** (`let a = 1, b = 2;`).
+
+{{action:editor.surroundWith}} offers if, if/else, while, do/while, for, try/catch, try/finally and a block; {{action:editor.unwrap}} removes an if, else, loop or try around the caret.
+
 ## Run configuration types
 
 The language adds three run configuration types. Create and edit them in {{action:run.editConfigurations}}; see [Run configurations](doc:run-configurations) for the dialog. Every type has a **Runtime** field (Project default, Automatic, Node, Bun or Deno) and a **Working directory** (the project root when empty).

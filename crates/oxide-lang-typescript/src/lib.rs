@@ -19,6 +19,7 @@
 //!   doesn't install it (`npm i -g typescript-language-server
 //!   typescript`); without it, editing works without code insight.
 
+pub mod intentions;
 pub mod packages;
 pub mod run;
 mod runnables;
@@ -292,6 +293,7 @@ pub const INTENTION_SYNTAX: oxide_workbench::language::IntentionSyntax =
         },
         return_stmt: |e| format!("return {e};"),
         assign_stmt: |t, e| format!("{t} = {e};"),
+        ternary: Some(|c, a, b| format!("{c} ? {a} : {b}")),
     };
 
 /// OxIDE's own intentions for every grammar of the language (D-505).
@@ -305,8 +307,20 @@ fn intentions() -> Vec<oxide_workbench::language::IntentionContribution> {
     .into_iter()
     .map(|(exts, lang)| I {
         extensions: exts.to_vec(),
-        find: oxide_workbench::intentions_query::finder(lang.into(), INTENTIONS, INTENTION_SYNTAX)
-            .expect("bundled intentions query compiles"),
+        find: {
+            let shared = oxide_workbench::intentions_query::finder(
+                lang.into(),
+                INTENTIONS,
+                INTENTION_SYNTAX,
+            )
+            .expect("bundled intentions query compiles");
+            let lang: oxide_syntax::tree_sitter::Language = lang.into();
+            std::sync::Arc::new(move |text: &str, at: std::ops::Range<usize>| {
+                let mut out = shared(text, at.clone());
+                out.extend(intentions::find(&lang, text, at));
+                out
+            })
+        },
         hide_kinds: Vec::new(),
         surround: SURROUND.to_vec(),
         unwrap: Some(
@@ -910,6 +924,90 @@ mod intention_tests {
         assert_eq!(
             apply(text, &found[0].edits),
             "function f() {\n  while (x) {\n    no();\n  }\n}\n"
+        );
+    }
+
+    #[test]
+    fn if_else_becomes_a_ternary() {
+        assert_eq!(
+            one(
+                "ts",
+                "if-to-ternary",
+                "function f() {\n  i|f (a) {\n    return 1;\n  } else {\n    return 2;\n  }\n}"
+            ),
+            "function f() {\n  return a ? 1 : 2;\n}"
+        );
+        assert_eq!(
+            one("js", "if-to-ternary", "i|f (a) x = 1; else { x = 2; }"),
+            "x = a ? 1 : 2;"
+        );
+        let ids: Vec<_> = at("ts", "i|f (a) { x = 1; } else { y = 2; }")
+            .into_iter()
+            .map(|x| x.0)
+            .collect();
+        assert!(!ids.contains(&"if-to-ternary"), "different targets");
+    }
+
+    #[test]
+    fn arrows_and_functions_convert() {
+        assert_eq!(
+            one(
+                "ts",
+                "to-function",
+                "export const a|dd = async <T>(a: T, b: number): Promise<T> => {\n  return a;\n};"
+            ),
+            "export async function add<T>(a: T, b: number): Promise<T> {\n  return a;\n}"
+        );
+        assert_eq!(
+            one("js", "to-function", "  const s|q = x => x * x;"),
+            "  function sq(x) {\n    return x * x;\n  }"
+        );
+        let ids: Vec<_> = at("js", "const f| = () => this.x;")
+            .into_iter()
+            .map(|x| x.0)
+            .collect();
+        assert!(!ids.contains(&"to-function"), "`this` would change");
+        assert_eq!(
+            one(
+                "ts",
+                "to-arrow",
+                "function a|dd(a: number): number { return a; }"
+            ),
+            "const add = (a: number): number => { return a; };"
+        );
+        let ids: Vec<_> = at("js", "function f|() { return arguments[0]; }")
+            .into_iter()
+            .map(|x| x.0)
+            .collect();
+        assert!(!ids.contains(&"to-arrow"), "`arguments` would change");
+    }
+
+    #[test]
+    fn concatenations_become_templates() {
+        assert_eq!(
+            one(
+                "ts",
+                "to-template",
+                "const s = \"x\" + a |+ 'it\\'s `y`' + (b + 1);"
+            ),
+            "const s = `x${a}it's \\`y\\`${b + 1}`;"
+        );
+        assert_eq!(
+            one("js", "to-template", "s = n +| \"px\";"),
+            "s = `${n}px`;"
+        );
+        let ids: Vec<_> = at("js", "s = 1 + 2 |+ \"a\";")
+            .into_iter()
+            .map(|x| x.0)
+            .collect();
+        assert!(!ids.contains(&"to-template"), "1 + 2 is a sum");
+    }
+
+    #[test]
+    fn declarations_split() {
+        assert_eq!(
+            one("ts", "split-declaration", "  let x| = 1, y: number = 2;"),
+            "  let x = 1;\n  let y: number = 2;"
         );
     }
 
