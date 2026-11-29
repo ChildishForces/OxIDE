@@ -927,6 +927,9 @@ pub struct Workbench {
     project_dialog: Option<ProjectDialog>,
     /// File ▸ Close Project asked (D-376): handled on the next frame.
     close_asked: bool,
+    /// Windows asked for (ADR 0022): each a command line for the app (a
+    /// folder, `--welcome`), handed to the host when next drawn.
+    windows_asked: Vec<Vec<String>>,
     /// Asking whether a plugin may run its language server (D-379): the
     /// server's spec, the dialog, and the answer.
     consent_dialog: Option<ConsentDialog>,
@@ -2183,6 +2186,7 @@ impl Workbench {
             controls_fading: Vec::new(),
             project_dialog: None,
             close_asked: false,
+            windows_asked: Vec::new(),
             consent_dialog: None,
             debug_waiting: None,
             debug_consent: None,
@@ -6549,6 +6553,13 @@ impl Workbench {
 
     /// The title bar's project widget (D-568): a click opens (or closes)
     /// the projects popup under it; what's chosen there is done.
+    /// Open `path` in a window of its own (ADR 0022): the app brings
+    /// forward the one already showing it.
+    fn open_project(&mut self, path: &std::path::Path) {
+        self.windows_asked
+            .push(vec![path.to_string_lossy().into_owned()]);
+    }
+
     fn run_project_widget(&mut self, tree: &mut WidgetTree) {
         if let Some(anchor) = self.project_clicked.take() {
             match self.project_popup.take() {
@@ -6577,11 +6588,7 @@ impl Workbench {
             tree.invalidate(f);
         }
         match outcome {
-            Some(project_widget::Outcome::Open(path)) => {
-                if let Err(e) = oxide_ui::open_instance(&path) {
-                    self.notice = Some(format!("Can't open {}: {e}", path.display()));
-                }
-            }
+            Some(project_widget::Outcome::Open(path)) => self.open_project(&path),
             Some(project_widget::Outcome::Action(a)) => {
                 self.perform_action_without_cx(tree, &a);
             }
@@ -11427,11 +11434,7 @@ impl Workbench {
                     oxide_git::cli::git(root, &["worktree", "remove", &p])
                 });
             }
-            W::Open(path) => {
-                if let Err(e) = oxide_ui::open_instance(&path) {
-                    self.notice = Some(format!("Can't open {}: {e}", path.display()));
-                }
-            }
+            W::Open(path) => self.open_project(&path),
         }
     }
 
@@ -12530,9 +12533,7 @@ impl Workbench {
             return true;
         }
         if *action == SHOW_WELCOME {
-            if let Err(e) = oxide_ui::open_instance_with(&[std::ffi::OsStr::new("--welcome")]) {
-                self.notice = Some(format!("Can't show the welcome screen: {e}"));
-            }
+            self.windows_asked.push(vec!["--welcome".into()]);
             return true;
         }
         if *action == LOCAL_HISTORY || *action == LOCAL_HISTORY_REVERT {
@@ -13091,10 +13092,16 @@ impl WindowDelegate for Workbench {
         changed
     }
 
-    fn perform_action(&mut self, tree: &mut WidgetTree, _cx: &mut Cx, action: &Action) -> bool {
+    fn perform_action(&mut self, tree: &mut WidgetTree, cx: &mut Cx, action: &Action) -> bool {
         // A notice lasts until the next action.
         self.notice = None;
-        self.perform_action_without_cx(tree, action)
+        let handled = self.perform_action_without_cx(tree, action);
+        // A window asked for, closed or restarted: handed to the host when
+        // next drawn, so draw (ADR 0022).
+        if !self.windows_asked.is_empty() || self.close_asked || self.restart_asked {
+            cx.request_redraw();
+        }
+        handled
     }
 
     fn validate_action(&self, action: &Action) -> bool {
@@ -13136,6 +13143,16 @@ impl WindowDelegate for Workbench {
             || *action == TOGGLE_COMPACT
             || *action == SETTINGS
             || *action == DOCUMENTATION
+            // The File menu's projects (D-376, D-568): always (they were
+            // never enabled in the menu bar before ADR 0022).
+            || [
+                NEW_PROJECT,
+                OPEN_PROJECT,
+                CLONE_REPOSITORY,
+                SHOW_WELCOME,
+                CLOSE_PROJECT,
+            ]
+            .contains(action)
             || (*action == GIT_INIT && self.git.repo.is_none())
             || (self.git.repo.is_some()
                 && [GIT_FETCH, GIT_PULL, GIT_PUSH, GIT_COMMIT, GIT_BRANCHES].contains(action))
@@ -13253,10 +13270,8 @@ impl WindowDelegate for Workbench {
             });
         }
         let chosen = self.open_chosen.borrow_mut().take();
-        if let Some(Some(folder)) = chosen
-            && let Err(e) = oxide_ui::open_instance(&folder)
-        {
-            self.notice = Some(format!("Can't open {}: {e}", folder.display()));
+        if let Some(Some(folder)) = chosen {
+            self.open_project(&folder);
         }
         // New Project, Clone Repository (D-376).
         let made = match &mut self.project_dialog {
@@ -13272,10 +13287,8 @@ impl WindowDelegate for Workbench {
         };
         if let Some(made) = made {
             self.project_dialog = None;
-            if let Some(folder) = made
-                && let Err(e) = oxide_ui::open_instance(&folder)
-            {
-                self.notice = Some(format!("Can't open {}: {e}", folder.display()));
+            if let Some(folder) = made {
+                self.open_project(&folder);
             }
         }
         // A plugin's language server, asked about before it first runs
@@ -13349,23 +13362,23 @@ impl WindowDelegate for Workbench {
             self.analysis.consent_answered(spec, c == 1);
         }
         self.debugger_download(tree);
-        // Restart OxIDE (Settings ▸ Plugins, D-381): saved, then this
-        // project again in a new instance.
+        // Restart OxIDE (Settings ▸ Plugins, D-381): this project again
+        // in a new instance, then this one quits (every window saved).
         if std::mem::take(&mut self.restart_asked) {
-            self.will_exit(tree);
             match oxide_ui::open_instance(&self.root_dir) {
-                Ok(()) => std::process::exit(0),
+                Ok(()) => cx.exit(),
                 Err(e) => self.notice = Some(format!("Can't restart: {e}")),
             }
         }
-        // File ▸ Close Project (D-376): saved as on quitting, then the
-        // welcome screen in place of this window.
+        // File ▸ Close Project (D-376, ADR 0022): this window closes,
+        // saved as on quitting; the welcome screen shows if it was the
+        // last.
         if std::mem::take(&mut self.close_asked) {
-            self.will_exit(tree);
-            match oxide_ui::open_instance_with(&[std::ffi::OsStr::new("--welcome")]) {
-                Ok(()) => std::process::exit(0),
-                Err(e) => self.notice = Some(format!("Can't show the welcome screen: {e}")),
-            }
+            cx.close_window();
+        }
+        // Windows asked for: the app makes them (ADR 0022).
+        for args in self.windows_asked.drain(..) {
+            cx.open_window(args);
         }
         if let Some(chat) = self.choose_files.take() {
             let (chosen, waker) = (self.chosen.clone(), cx.waker());
@@ -16234,6 +16247,27 @@ mod tests {
             Anchor::Left.index()
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The File menu's projects are enabled in the menu bar (they never
+    /// were before ADR 0022), and asking for one hands the app a window
+    /// request.
+    #[test]
+    fn the_file_menus_projects_are_enabled_and_ask_for_windows() {
+        let (mut tree, mut wb, _dir) = bench();
+        for a in [
+            NEW_PROJECT,
+            OPEN_PROJECT,
+            CLONE_REPOSITORY,
+            SHOW_WELCOME,
+            CLOSE_PROJECT,
+        ] {
+            assert!(wb.validate_action(&a), "{a} is enabled");
+        }
+        wb.perform_action_without_cx(&mut tree, &SHOW_WELCOME);
+        assert_eq!(wb.windows_asked, vec![vec!["--welcome".to_string()]]);
+        wb.open_project(std::path::Path::new("/p/other"));
+        assert_eq!(wb.windows_asked[1], vec!["/p/other".to_string()]);
     }
 
     #[test]

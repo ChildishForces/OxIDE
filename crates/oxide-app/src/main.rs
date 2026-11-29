@@ -340,20 +340,11 @@ fn main() {
         shell_path::widen();
     }
     oxide_ui::host::started();
-    let mut args = std::env::args().skip(1);
-    let mut paths = Vec::new();
-    let mut snapshot = None;
-    let mut welcome = false;
-    while let Some(a) = args.next() {
-        match a.as_str() {
-            "--snapshot" => snapshot = args.next().map(PathBuf::from),
-            // The welcome screen, not a project (Close Project, D-376).
-            "--welcome" => welcome = true,
-            // Old macOS's process serial number, from a Finder launch.
-            a if a.starts_with("-psn_") => {}
-            _ => paths.extend(std::fs::canonicalize(&a).ok()),
-        }
-    }
+    let Start {
+        paths,
+        snapshot,
+        welcome,
+    } = Start::parse(std::env::args().skip(1));
     // Opened as an app (from the Dock or the Finder, where the folder is
     // `/`) with no folder named: the last project still on disk, unless
     // that's turned off; else the welcome screen (D-375, D-376).
@@ -374,11 +365,130 @@ fn main() {
             .flatten(),
         None => Some(cwd),
     };
-    let Some(start) = start else {
-        return run_welcome(snapshot);
+    let mut app = OxideApp {
+        snapshot: snapshot.is_some(),
+        projects: std::collections::HashMap::new(),
+        welcome: None,
+        last_was_welcome: false,
     };
+    // The first window is window 1 (ADR 0022).
+    let (view, options) = match start {
+        None => {
+            app.welcome = Some(1);
+            welcome_window(snapshot)
+        }
+        Some(start) => {
+            app.projects.insert(1, project_root(&start));
+            project_window(&start, &paths, snapshot, true)
+        }
+    };
+    oxide_ui::run_app(app, view, options);
+}
+
+/// What a command line asks for: folders and files, the welcome screen,
+/// a snapshot.
+struct Start {
+    paths: Vec<PathBuf>,
+    snapshot: Option<PathBuf>,
+    welcome: bool,
+}
+
+impl Start {
+    fn parse(args: impl IntoIterator<Item = String>) -> Self {
+        let mut args = args.into_iter();
+        let mut start = Start {
+            paths: Vec::new(),
+            snapshot: None,
+            welcome: false,
+        };
+        while let Some(a) = args.next() {
+            match a.as_str() {
+                "--snapshot" => start.snapshot = args.next().map(PathBuf::from),
+                // The welcome screen, not a project (Close Project, D-376).
+                "--welcome" => start.welcome = true,
+                // Old macOS's process serial number, from a Finder launch.
+                a if a.starts_with("-psn_") => {}
+                _ => start.paths.extend(std::fs::canonicalize(&a).ok()),
+            }
+        }
+        start
+    }
+}
+
+/// The folder a project opens as: a tool's project file (an
+/// `.xcodeproj`) opens its folder (ADR 0016).
+fn project_root(start: &std::path::Path) -> PathBuf {
+    profile::opens_as(&profiles(), start).root
+}
+
+/// OxIDE as an app of windows (ADR 0022): a window per project and the
+/// welcome screen, made when one asks; a project already open is brought
+/// forward instead.
+struct OxideApp {
+    /// A headless run: windows made later don't touch remembered state.
+    snapshot: bool,
+    /// Each project window's folder.
+    projects: std::collections::HashMap<oxide_ui::TopId, PathBuf>,
+    welcome: Option<oxide_ui::TopId>,
+    /// The last window closed was the welcome screen: nothing to show
+    /// instead, so the app quits.
+    last_was_welcome: bool,
+}
+
+impl oxide_ui::App for OxideApp {
+    fn open(&mut self, id: oxide_ui::TopId, args: &[String]) -> oxide_ui::Opened {
+        let start = Start::parse(args.iter().cloned());
+        if start.welcome || start.paths.is_empty() {
+            if let Some(w) = self.welcome {
+                return oxide_ui::Opened::Focus(w);
+            }
+            self.welcome = Some(id);
+            let (view, options) = welcome_window(None);
+            return oxide_ui::Opened::New(view, options);
+        }
+        let first = start.paths[0].clone();
+        let root = project_root(&first);
+        if let Some((&open, _)) = self.projects.iter().find(|(_, r)| **r == root) {
+            return oxide_ui::Opened::Focus(open);
+        }
+        self.projects.insert(id, root);
+        let (view, options) = project_window(&first, &start.paths, None, !self.snapshot);
+        oxide_ui::Opened::New(view, options)
+    }
+
+    fn closed(&mut self, id: oxide_ui::TopId) {
+        self.projects.remove(&id);
+        self.last_was_welcome = self.welcome == Some(id);
+        if self.last_was_welcome {
+            self.welcome = None;
+        }
+    }
+
+    /// The last project closed: the welcome screen (Close Project, D-376);
+    /// the welcome screen itself closed: quit.
+    fn all_closed(
+        &mut self,
+        id: oxide_ui::TopId,
+    ) -> Option<(Box<dyn oxide_ui::View>, HostOptions)> {
+        if self.last_was_welcome {
+            return None;
+        }
+        self.welcome = Some(id);
+        Some(welcome_window(None))
+    }
+}
+
+/// A project's window: its workbench, with every language and profile.
+/// `persist`: it remembers its state (not in snapshots, unless pointed at a
+/// state folder of their own).
+fn project_window(
+    start: &std::path::Path,
+    paths: &[PathBuf],
+    snapshot: Option<PathBuf>,
+    persist: bool,
+) -> (Box<dyn oxide_ui::View>, HostOptions) {
     // A tool's project file (an `.xcodeproj`) opens its folder (ADR 0016).
-    let opened = profile::opens_as(&profiles(), &start);
+    let opened = profile::opens_as(&profiles(), start);
     let root = opened.root.clone();
     // Every profile contributes; those the project chooses are active,
     // switched live in the title bar (D-345). Until the project's choice is
@@ -511,7 +621,7 @@ fn main() {
     }
     // Headless snapshots leave the remembered state alone, unless pointed
     // at a state folder of their own.
-    wb.persist = snapshot.is_none() || std::env::var_os("OXIDE_STATE_DIR").is_some();
+    wb.persist = (persist && snapshot.is_none()) || std::env::var_os("OXIDE_STATE_DIR").is_some();
     // Coding agents (ADR 0014), after `persist`: their sessions are
     // remembered state.
     wb.set_agents(vec![
@@ -543,8 +653,8 @@ fn main() {
         &mut window.registry,
         &mut window.menu_bar,
     );
-    oxide_ui::run(
-        window,
+    (
+        Box::new(window),
         HostOptions {
             title,
             size: (1400.0, 900.0),
@@ -552,11 +662,11 @@ fn main() {
             snapshot,
             transparent_titlebar: true,
         },
-    );
+    )
 }
 
 /// The welcome screen (D-376): no project, the recent ones to choose from.
-fn run_welcome(snapshot: Option<PathBuf>) {
+fn welcome_window(snapshot: Option<PathBuf>) -> (Box<dyn oxide_ui::View>, HostOptions) {
     let mut settings =
         oxide_workbench::settings::Settings::new(oxide_workbench::settings::platform());
     if let Some(dir) = oxide_workbench::state::data_dir() {
@@ -578,8 +688,8 @@ fn run_welcome(snapshot: Option<PathBuf>) {
     window
         .delegate
         .install(&mut window.registry, &mut window.menu_bar);
-    oxide_ui::run(
-        window,
+    (
+        Box::new(window),
         HostOptions {
             title,
             size: (820.0, 560.0),
@@ -587,7 +697,7 @@ fn run_welcome(snapshot: Option<PathBuf>) {
             snapshot,
             transparent_titlebar: true,
         },
-    );
+    )
 }
 
 #[cfg(test)]

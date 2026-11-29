@@ -8487,6 +8487,33 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   5. measurements.
 - **Revisit:** if crashes in one project prove common, catch a workbench's panic per window.
 
+### D-577 · Several top-level windows in one host; a window per project (ADR 0022, stages 1 and 2)
+
+- **Host (stage 1):**
+  - **Windows:** `oxide_ui::host` runs any number of top-level windows. Each `Top` has its own `View`, surface, back buffer, scene, accessibility adapter, `Cx`, title bar, live resize, zoom, timed redraws, occlusion, pacing and secondary windows; the GPU, renderer and text system are shared.
+  - **The app:** `run_app(app, view, options)` takes an `App`: `open(id, args)` answers a window's request (a command line) with a new view, a window to bring forward, or nothing; `closed(id)`; `all_closed(id)` gives a window to show when the last closes, or `None` to quit.
+  - **Requests on `Cx`:** `open_window`, `close_window`, `focus_top` and `exit`. They take `&self`, so a view may ask while drawing.
+  - **Routing:** the window with the keys gets menu choices. Each `KitWindow` makes its menu bar the app's on gaining focus (`NativeMenu::activate`), so enabled states are its own. Wakes reach every view. A window's close button closes that window, not the app.
+  - **Compatibility:** `run(view)` is an app of one window; the spikes and kitchen sink are unchanged.
+  - **Snapshots:** every window is stepped, and extra ones are written to `-top-<id>.png`.
+- **App and workbench (stage 2):**
+  - **`OxideApp`** in `oxide-app` makes project windows (`project_window`: `main`'s start-up, now a function) and the welcome screen (`welcome_window`), and brings an open project forward instead of opening it twice.
+  - **Opening:** the workbench asks through `windows_asked` from the title bar's projects popup, File ▸ Open…, New Project, Clone, a worktree's Open and Welcome Screen. Close Project closes its window. The welcome screen opens a project and closes itself. The last project closing shows the welcome screen; closing that quits.
+  - **Restart:** still a new process. Every window saves, but only this project reopens until stage 4.
+- **A bug found on the way:** the File menu's New Project…, Open…, Clone Repository…, Welcome Screen and Close Project were never enabled in the menu bar, because the workbench didn't validate them. Only the title bar's popup could open a project, which is likely what Chris ran into. They're enabled now, with a test.
+- **Verified:**
+  - **Snapshots:** a project, then File ▸ Welcome Screen as a second window (`-top-2`). From it, Enter opened the OxIDE repository as a third window, and the welcome window closed.
+  - **Live** (a temporary copy of `axum-service`, its own state folder, menus clicked with `osascript` by process id): Welcome Screen opened a second window in the same process. The File menu followed the focused window (the welcome screen's three items, then the project's). Close Project closed only the project's window. Closing the welcome screen quit. Close Project on the only project showed the welcome screen, its state saved. Quit saved and exited.
+  - **Checks:** the app's, the kitchen sink's and the welcome screen's snapshots are as before. `ui-spike` and `kit-spike --verify-partial`: 0 differing pixels.
+  - **Pre-existing failure:** `editor-spike --verify-partial` fails at "type `*/`: recolours the rows below it (0 rows)". It fails the same at the commit before this work (built separately to check), and it doesn't use the host.
+  - Clippy clean; all tests pass.
+- **Not done yet (stages 3–5):**
+  - the This Window / New Window prompt;
+  - a Window menu;
+  - forwarding `oxide <folder>` to a running copy;
+  - reopening every open project on launch;
+  - the measurements.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

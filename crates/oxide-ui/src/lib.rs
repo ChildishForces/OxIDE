@@ -23,7 +23,7 @@ pub mod text_input;
 pub mod theme;
 pub mod tree;
 
-pub use host::{Cx, HostOptions, PaintCx, View, Waker, run};
+pub use host::{App, Cx, HostOptions, Opened, PaintCx, TopId, View, Waker, run, run_app};
 pub use platform::{
     app_bundle, beep, choose_files, choose_folder, clipboard_png, local_utc_offset, move_to_trash,
     open_instance, open_instance_with, open_url, play_sound, reveal_in_file_manager, system_sounds,

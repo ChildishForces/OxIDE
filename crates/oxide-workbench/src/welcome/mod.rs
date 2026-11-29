@@ -31,7 +31,7 @@ use crate::language::ProjectTemplate;
 use crate::workbench_actions::{CLONE_REPOSITORY, NEW_PROJECT, OPEN_PROJECT};
 
 /// Opens a project that's ready (or says why it can't).
-pub type Opener = Box<dyn FnMut(&std::path::Path) -> Result<(), String>>;
+pub type Opener = Box<dyn FnMut(&std::path::Path, &Cx) -> Result<(), String>>;
 
 /// The welcome window's delegate.
 pub struct Welcome {
@@ -205,9 +205,11 @@ impl Welcome {
             open_asked: false,
             open_chosen: Rc::default(),
             search,
-            opener: Box::new(|path| {
-                oxide_ui::open_instance(path).map_err(|e| e.to_string())?;
-                std::process::exit(0);
+            // A window for it, and the welcome screen closes (ADR 0022).
+            opener: Box::new(|path, cx| {
+                cx.open_window(vec![path.to_string_lossy().into_owned()]);
+                cx.close_window();
+                Ok(())
             }),
         }
     }
@@ -236,7 +238,7 @@ impl Welcome {
     }
 
     /// Open `path`'s project (in its own window).
-    fn open(&mut self, tree: &mut WidgetTree, path: PathBuf) {
+    fn open(&mut self, tree: &mut WidgetTree, cx: &Cx, path: PathBuf) {
         if !path.is_dir() {
             self.say(
                 tree,
@@ -247,7 +249,7 @@ impl Welcome {
             );
             return;
         }
-        if let Err(e) = (self.opener)(&path) {
+        if let Err(e) = (self.opener)(&path, cx) {
             self.say(tree, format!("Can't open {}: {e}", recent::tilde(&path)));
         }
     }
@@ -309,14 +311,14 @@ impl WindowDelegate for Welcome {
         let requests: Vec<RowRequest> = self.requests.borrow_mut().drain(..).collect();
         for r in requests {
             match r {
-                RowRequest::Open(p) => self.open(tree, p),
+                RowRequest::Open(p) => self.open(tree, cx, p),
                 RowRequest::Menu(p, at) => self.row_menu(tree, p, at),
             }
         }
         if let Some(choice) = self.menu.as_ref().and_then(RowMenu::take) {
             self.menu = None;
             match choice {
-                RowChoice::Open(p) => self.open(tree, p),
+                RowChoice::Open(p) => self.open(tree, cx, p),
                 RowChoice::Removed(p) => {
                     if let Some(l) = tree.get_mut::<RecentList>(self.list) {
                         l.remove(&p);
@@ -335,7 +337,7 @@ impl WindowDelegate for Welcome {
         }
         let chosen = self.open_chosen.borrow_mut().take();
         if let Some(Some(folder)) = chosen {
-            self.open(tree, folder);
+            self.open(tree, cx, folder);
         }
         let mut done: Option<Option<PathBuf>> = None;
         if let Some(d) = &mut self.new {
@@ -354,7 +356,7 @@ impl WindowDelegate for Welcome {
             self.clone = None;
         }
         match done {
-            Some(Some(folder)) => self.open(tree, folder),
+            Some(Some(folder)) => self.open(tree, cx, folder),
             Some(None) => tree.set_focus(Some(self.search)),
             None => {}
         }

@@ -433,6 +433,14 @@ mod native {
             Self { _menu: menu, items }
         }
 
+        /// Make it the app's menu bar again: its window has the keys
+        /// (ADR 0022: each top-level window has its own, validated by its
+        /// view).
+        pub(crate) fn activate(&self) {
+            #[cfg(target_os = "macos")]
+            self._menu.init_for_nsapp();
+        }
+
         /// Update enabled states; touches only items whose state changed.
         /// Returns how many changed.
         pub(crate) fn validate(&mut self, mut enabled: impl FnMut(&Action) -> bool) -> usize {
@@ -495,6 +503,8 @@ impl NativeMenu {
     pub(crate) fn validate(&mut self, _enabled: impl FnMut(&Action) -> bool) -> usize {
         0
     }
+
+    pub(crate) fn activate(&self) {}
 }
 
 #[cfg(test)]

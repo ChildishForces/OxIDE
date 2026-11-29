@@ -799,6 +799,10 @@ impl<D: WindowDelegate> View for KitWindow<D> {
             WindowEvent::Focused(focused) => {
                 self.tree.set_window_focused(*focused);
                 self.delegate.window_focus_changed(&mut self.tree, *focused);
+                // Its menu bar is the app's while it has the keys (ADR 0022).
+                if *focused && let Some(m) = &self.native_menu {
+                    m.activate();
+                }
                 if let Some(f) = self.tree.focused() {
                     let frame = self.tree.frame(f);
                     self.tree.invalidate(frame);

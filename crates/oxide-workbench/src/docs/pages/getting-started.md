@@ -41,7 +41,9 @@ The welcome screen is the window OxIDE shows when no project is open. It lists y
 
 The buttons at the top are **New Project**, **Open** and **Clone Repository**. Opening or creating a project closes the welcome screen and opens the project's window.
 
-To see the welcome screen while a project is open, choose **File ▸ Welcome Screen** ({{action:ide.showWelcome}}): it opens in a window of its own, and the project stays open. To close the project and go back to the welcome screen, choose **File ▸ Close Project** ({{action:ide.closeProject}}). OxIDE saves your files and the project's state first.
+OxIDE is one app with a window per open project. Opening another project (from the title bar's project popup, **File ▸ Open…** or the welcome screen) opens it in a new window, and a project that's already open comes to the front instead.
+
+To see the welcome screen while a project is open, choose **File ▸ Welcome Screen** ({{action:ide.showWelcome}}): it opens in a window of its own, and the project stays open. To close a project, choose **File ▸ Close Project** ({{action:ide.closeProject}}) or close its window; OxIDE saves your files and the project's state first. When the last project closes, the welcome screen shows; closing the welcome screen quits OxIDE.
 
 The title bar's project popup offers the same recent projects, search and buttons without leaving the project.
 

@@ -1,6 +1,12 @@
-//! Window host: owns the window, GPU surface, renderer and accessibility
-//! adapter, and drives a [`View`] through the frame loop described in
-//! docs/rendering.md §6.
+//! Window host: owns the windows, GPU surfaces, renderer and accessibility
+//! adapters, and drives each window's [`View`] through the frame loop
+//! described in docs/rendering.md §6.
+//!
+//! An app has any number of top-level windows (ADR 0022, D-577), each with
+//! its own view, surface, title bar, timing and secondary windows; the GPU,
+//! the renderer and the text system are shared. A view asks for another
+//! window with [`Cx::open_window`] (a command line, as the app's own) and
+//! the [`App`] makes it; [`run`] is an app of one window.
 //!
 //! Phase 0 model (DECISIONS.md D-020): views own their state, receive raw
 //! winit events, and repaint the whole scene each frame. There is no
@@ -156,8 +162,16 @@ pub struct Cx {
     pub zoom: Option<(crate::platform::ScreenFrame, crate::platform::ScreenFrame)>,
     proxy: EventLoopProxy<UiEvent>,
     redraw: bool,
-    exit: bool,
+    exit: std::cell::Cell<bool>,
     a11y_dirty: bool,
+    /// This window's id among the app's (ADR 0022).
+    top: TopId,
+    /// Windows asked for (their command lines), and whether to close this
+    /// one, or bring another forward: asked from anywhere a view has the
+    /// context, drawing too.
+    open: std::cell::RefCell<Vec<Vec<String>>>,
+    close: std::cell::Cell<bool>,
+    focus: std::cell::Cell<Option<TopId>>,
 }
 
 impl Cx {
@@ -171,8 +185,32 @@ impl Cx {
         self.redraw = true;
     }
 
-    pub fn exit(&mut self) {
-        self.exit = true;
+    /// Quit the app: every window's view saves (`View::will_exit`).
+    pub fn exit(&self) {
+        self.exit.set(true);
+    }
+
+    /// This top-level window's id (ADR 0022).
+    pub fn top(&self) -> TopId {
+        self.top
+    }
+
+    /// Ask the app for another window, as if started with `args` (a
+    /// folder, `--welcome`): [`App::open`] makes it, or brings forward
+    /// one already showing it.
+    pub fn open_window(&self, args: Vec<String>) {
+        self.open.borrow_mut().push(args);
+    }
+
+    /// Close this window (its view saves first); the app quits, or shows
+    /// what [`App::all_closed`] gives, when it was the last.
+    pub fn close_window(&self) {
+        self.close.set(true);
+    }
+
+    /// Bring top-level window `top` forward.
+    pub fn focus_top(&self, top: TopId) {
+        self.focus.set(Some(top));
     }
 
     pub fn waker(&self) -> Waker {
@@ -215,6 +253,48 @@ pub struct PaintCx<'a> {
 impl PaintCx<'_> {
     pub fn redraw_at(&mut self, at: Instant) {
         self.redraw_at = Some(self.redraw_at.map_or(at, |t| t.min(at)));
+    }
+}
+
+/// A top-level window's id (ADR 0022).
+pub type TopId = u64;
+
+/// What [`App::open`] makes of a request.
+pub enum Opened {
+    /// A new window: its view and options.
+    New(Box<dyn View>, HostOptions),
+    /// One already open shows it: brought forward.
+    Focus(TopId),
+    /// Nothing (the app said why itself).
+    Nothing,
+}
+
+/// An app of several top-level windows (ADR 0022): makes the windows views
+/// ask for, and hears when they close.
+pub trait App: 'static {
+    /// A window for `args` (a command line, as the app's own), to be
+    /// window `id`.
+    fn open(&mut self, id: TopId, args: &[String]) -> Opened;
+
+    /// Window `id` closed.
+    fn closed(&mut self, id: TopId) {
+        let _ = id;
+    }
+
+    /// Every window closed: one to show instead (a welcome screen), to be
+    /// window `id`, or `None` to quit.
+    fn all_closed(&mut self, id: TopId) -> Option<(Box<dyn View>, HostOptions)> {
+        let _ = id;
+        None
+    }
+}
+
+/// An app of one window ([`run`]).
+struct OneWindow;
+
+impl App for OneWindow {
+    fn open(&mut self, _: TopId, _: &[String]) -> Opened {
+        Opened::Nothing
     }
 }
 
@@ -317,8 +397,8 @@ fn screen_origin(window: &Window) -> (f32, f32) {
 
 /// Headless (snapshots): note the windows the view opens and closes, and
 /// give a new one focus, as the OS would.
-fn take_snap_windows<V: View>(
-    view: &mut V,
+fn take_snap_windows(
+    view: &mut dyn View,
     cx: &mut Cx,
     windows: &mut Vec<(crate::kit::WinId, oxide_render::Rect)>,
 ) {
@@ -379,12 +459,22 @@ struct Secondary {
     occluded_since: Option<Instant>,
 }
 
+/// What every window shares: the GPU, the renderer and the text system.
 struct Gfx {
     gpu: GpuContext,
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
     renderer: Renderer,
     text: TextSystem,
+}
+
+/// A top-level window (ADR 0022): its view, its surface and buffers, its
+/// timing, and the secondary windows its view opened.
+struct Top {
+    id: TopId,
+    view: Box<dyn View>,
+    options: HostOptions,
+    cx: Cx,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
     scene: Scene,
     adapter: accesskit_winit::Adapter,
     /// Persistent back buffer for retained views (partial redraw), and a
@@ -393,68 +483,17 @@ struct Gfx {
     scratch: Option<wgpu::Texture>,
     /// The back buffer holds a frame not yet shown (acquire failed).
     present_pending: bool,
-}
-
-/// The title bar is IntelliJ's header's height, which follows the density
-/// (D-188), and AppKit's own in full screen (D-190): after a paint or a
-/// resize that changed which, remake it; the view sees its new height next
-/// frame.
-/// The corner radius of a borderless window's body (D-443): the opaque,
-/// unblurred quad filling its `w` × `h` (logical px, the window's size
-/// rounded up to device px). `None` if nothing fills it.
-fn body_radius(scene: &Scene, w: f32, h: f32) -> Option<f32> {
-    scene
-        .quads()
-        .find(|q| {
-            q.blur == 0.0
-                && q.background.a >= 0.99
-                && q.bounds.x.abs() < 0.5
-                && q.bounds.y.abs() < 0.5
-                && (q.bounds.w - w).abs() < 1.0
-                && (q.bounds.h - h).abs() < 1.0
-        })
-        .map(|q| q.corner_radius)
-        .filter(|&r| r > 0.0)
-}
-
-fn sync_title_bar(options: &HostOptions, title_bar: &mut f32, cx: &mut Cx) {
-    let want = if cx.window.fullscreen().is_some() {
-        0.0
-    } else {
-        crate::theme::metrics().header
-    };
-    if options.transparent_titlebar && want != *title_bar {
-        *title_bar = want;
-        let made = crate::platform::set_title_bar(&cx.window, want);
-        // Full screen: AppKit's bar slides over the content when the
-        // mouse is at the top; the app's header keeps its own height
-        // (D-284).
-        cx.titlebar_height = if want > 0.0 {
-            made
-        } else {
-            crate::theme::metrics().header
-        };
-        cx.window.request_redraw();
-    }
-}
-
-struct Host<V: View> {
-    view: V,
+    /// The back buffer holds a complete frame (retained views).
+    backbuffer_valid: bool,
     /// Secondary windows (ADR 0013).
     windows: Vec<Secondary>,
     /// The title bar's height as last made (D-188, D-190).
     title_bar: f32,
-    options: HostOptions,
-    proxy: EventLoopProxy<UiEvent>,
-    gfx: Option<Gfx>,
-    cx: Option<Cx>,
     last_frame: Instant,
     animating: bool,
     occluded: bool,
     /// Timed redraw requested by the last paint (see `PaintCx::redraw_at`).
     redraw_at: Option<Instant>,
-    /// The back buffer holds a complete frame (retained views).
-    backbuffer_valid: bool,
     /// While set, a live resize is (probably) in progress: presents are
     /// synchronized with Core Animation until this time passes.
     resizing_until: Option<Instant>,
@@ -467,6 +506,20 @@ struct Host<V: View> {
     /// An animating frame had nothing to present, so it didn't wait for
     /// vsync: don't start the next one before this (one refresh later).
     paced_until: Option<Instant>,
+    /// When it was first shown (see `about_to_wait_inner`).
+    shown_at: Option<Instant>,
+}
+
+struct Host {
+    app: Box<dyn App>,
+    tops: Vec<Top>,
+    /// The first window's view and options, until the event loop runs.
+    first: Option<(Box<dyn View>, HostOptions)>,
+    next_id: TopId,
+    /// The top-level window with the keys (menus go to its view).
+    key: Option<TopId>,
+    proxy: EventLoopProxy<UiEvent>,
+    gfx: Option<Gfx>,
     /// When the oldest input not yet shown on screen arrived, and the
     /// input-to-present latencies measured so far (`OXIDE_TRACE_STALLS`).
     input_at: Option<Instant>,
@@ -479,16 +532,17 @@ struct Host<V: View> {
     last_key: Option<Instant>,
     repeat_gaps: Vec<f32>,
     repeat_delays: Vec<f32>,
-    /// Region re-rendered by the last presented frame (for stats/debug).
-    pub(crate) last_damage: Option<Vec<oxide_render::Rect>>,
-    /// When the main window was first shown (see `about_to_wait_inner`).
-    shown_at: Option<Instant>,
     /// The text system, being made on a thread from the start (D-206).
     text: Option<std::thread::JoinHandle<TextSystem>>,
 }
 
-/// Open a window and run `view` until it exits.
+/// Open a window and run `view` until it exits: an app of one window.
 pub fn run<V: View>(view: V, options: HostOptions) {
+    run_app(OneWindow, Box::new(view), options);
+}
+
+/// Run an app of several windows (ADR 0022), opening `view` first.
+pub fn run_app(app: impl App, view: Box<dyn View>, options: HostOptions) {
     HEADLESS.store(
         options.snapshot.is_some(),
         std::sync::atomic::Ordering::Relaxed,
@@ -501,21 +555,13 @@ pub fn run<V: View>(view: V, options: HostOptions) {
         .expect("event loop");
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut host = Host {
-        view,
-        windows: Vec::new(),
-        title_bar: crate::theme::metrics().header,
-        options,
+        app: Box::new(app),
+        tops: Vec::new(),
+        first: Some((view, options)),
+        next_id: 1,
+        key: None,
         proxy: event_loop.create_proxy(),
         gfx: None,
-        cx: None,
-        last_frame: Instant::now(),
-        animating: true,
-        occluded: false,
-        redraw_at: None,
-        backbuffer_valid: false,
-        resizing_until: None,
-        zooming: None,
-        paced_until: None,
         input_at: None,
         input_latency: Vec::new(),
         key_at: None,
@@ -523,8 +569,6 @@ pub fn run<V: View>(view: V, options: HostOptions) {
         last_key: None,
         repeat_gaps: Vec::new(),
         repeat_delays: Vec::new(),
-        last_damage: None,
-        shown_at: None,
         text: std::thread::Builder::new()
             .name("fonts".into())
             .spawn(TextSystem::new)
@@ -533,43 +577,43 @@ pub fn run<V: View>(view: V, options: HostOptions) {
     event_loop.run_app(&mut host).expect("run app");
 }
 
-impl<V: View> Host<V> {
+/// A top-level window's attributes, hidden until its first frame.
+fn top_attributes(options: &HostOptions) -> winit::window::WindowAttributes {
+    let attrs = Window::default_attributes()
+        .with_title(options.title.clone())
+        .with_inner_size(LogicalSize::new(options.size.0, options.size.1))
+        .with_visible(false);
+    // A transparent title bar over the content (D-111): the app draws
+    // under it and keeps `titlebar_height` clear for the traffic lights.
+    #[cfg(target_os = "macos")]
+    let attrs = if options.transparent_titlebar {
+        use winit::platform::macos::WindowAttributesExtMacOS;
+        attrs
+            .with_titlebar_transparent(true)
+            .with_fullsize_content_view(true)
+            .with_title_hidden(true)
+    } else {
+        attrs
+    };
+    attrs
+}
+
+impl Host {
     fn init(&mut self, event_loop: &ActiveEventLoop) {
         if trace_stalls() {
             eprintln!("startup: event loop running at {:.0} ms", since_start());
         }
-        // The AccessKit adapter must exist before the window is first shown.
-        let attrs = Window::default_attributes()
-            .with_title(self.options.title.clone())
-            .with_inner_size(LogicalSize::new(self.options.size.0, self.options.size.1))
-            .with_visible(false);
-        // A transparent title bar over the content (D-111): the app draws
-        // under it and keeps `titlebar_height` clear for the traffic lights.
-        #[cfg(target_os = "macos")]
-        let attrs = if self.options.transparent_titlebar {
-            use winit::platform::macos::WindowAttributesExtMacOS;
-            attrs
-                .with_titlebar_transparent(true)
-                .with_fullsize_content_view(true)
-                .with_title_hidden(true)
-        } else {
-            attrs
+        let Some((view, options)) = self.first.take() else {
+            return;
         };
-        let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+        let window = Arc::new(
+            event_loop
+                .create_window(top_attributes(&options))
+                .expect("create window"),
+        );
         if trace_stalls() {
             eprintln!("startup: window made at {:.0} ms", since_start());
         }
-        let titlebar_height = if self.options.transparent_titlebar {
-            crate::platform::configure_window(&window)
-        } else {
-            0.0
-        };
-        let adapter = accesskit_winit::Adapter::with_event_loop_proxy(
-            event_loop,
-            &window,
-            self.proxy.clone(),
-        );
-
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance
             .create_surface(window.clone())
@@ -578,9 +622,66 @@ impl<V: View> Host<V> {
         if trace_stalls() {
             eprintln!("startup: GPU ready at {:.0} ms", since_start());
         }
+        let format = surface
+            .get_default_config(&gpu.adapter, 1, 1)
+            .expect("surface unsupported by adapter")
+            .format
+            .remove_srgb_suffix();
+        // Made on a thread while macOS launched the app (fonts: ~26 ms).
+        let text = self
+            .text
+            .take()
+            .and_then(|t| t.join().ok())
+            .unwrap_or_default();
+        let renderer = Renderer::new(&gpu, format, &text);
+        if trace_stalls() {
+            eprintln!("startup: renderer ready at {:.0} ms", since_start());
+        }
+        self.gfx = Some(Gfx {
+            gpu,
+            renderer,
+            text,
+        });
+        let snapshot = options.snapshot.clone();
+        self.add_top(event_loop, view, options, Some((window, surface)));
+        if let Some(path) = snapshot {
+            self.snapshot(event_loop, &path);
+            event_loop.exit();
+        }
+    }
+
+    /// Make top-level window `view` (with `made`, the first's window and
+    /// surface, already made), and show it unless headless.
+    fn add_top(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        view: Box<dyn View>,
+        options: HostOptions,
+        made: Option<(Arc<Window>, wgpu::Surface<'static>)>,
+    ) -> Option<TopId> {
+        let gfx = self.gfx.as_ref()?;
+        let (window, surface) = match made {
+            Some(m) => m,
+            None => {
+                let window = Arc::new(event_loop.create_window(top_attributes(&options)).ok()?);
+                let surface = gfx.gpu.instance.create_surface(window.clone()).ok()?;
+                (window, surface)
+            }
+        };
+        let titlebar_height = if options.transparent_titlebar {
+            crate::platform::configure_window(&window)
+        } else {
+            0.0
+        };
+        // The AccessKit adapter must exist before the window is first shown.
+        let adapter = accesskit_winit::Adapter::with_event_loop_proxy(
+            event_loop,
+            &window,
+            self.proxy.clone(),
+        );
         let size = window.inner_size();
         let mut config = surface
-            .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
+            .get_default_config(&gfx.gpu.adapter, size.width.max(1), size.height.max(1))
             .expect("surface unsupported by adapter");
         // sRGB-space blending; see DECISIONS.md D-009.
         config.format = config.format.remove_srgb_suffix();
@@ -588,30 +689,20 @@ impl<V: View> Host<V> {
         // 3 (triple buffering) didn't reduce compositor-caused drops and
         // adds a frame of latency (D-060).
         config.desired_maximum_frame_latency = 2;
-        if self.view.retained_backbuffer() {
+        if view.retained_backbuffer() {
             // The back buffer is copied into the swapchain image.
             config.usage |= wgpu::TextureUsages::COPY_DST;
         }
-        surface.configure(&gpu.device, &config);
+        surface.configure(&gfx.gpu.device, &config);
         crate::platform::configure_layer(&surface);
-
-        // Made on a thread while macOS launched the app (fonts: ~26 ms).
-        let text = self
-            .text
-            .take()
-            .and_then(|t| t.join().ok())
-            .unwrap_or_default();
-        let renderer = Renderer::new(&gpu, config.format, &text);
-        if trace_stalls() {
-            eprintln!("startup: renderer ready at {:.0} ms", since_start());
-        }
         let scale = window.scale_factor() as f32;
         let refresh_ms = window
             .current_monitor()
             .and_then(|m| m.refresh_rate_millihertz())
             .map_or(1000.0 / 60.0, |mhz| 1_000_000.0 / mhz as f32);
-
-        self.cx = Some(Cx {
+        let id = self.next_id;
+        self.next_id += 1;
+        let cx = Cx {
             window: window.clone(),
             size: (config.width as f32 / scale, config.height as f32 / scale),
             scale,
@@ -622,42 +713,129 @@ impl<V: View> Host<V> {
             zoom: None,
             proxy: self.proxy.clone(),
             redraw: true,
-            exit: false,
+            exit: std::cell::Cell::new(false),
             a11y_dirty: true,
-        });
-        self.gfx = Some(Gfx {
-            gpu,
+            top: id,
+            open: Default::default(),
+            close: Default::default(),
+            focus: Default::default(),
+        };
+        let headless = options.snapshot.is_some() || headless();
+        self.tops.push(Top {
+            id,
+            view,
+            options,
+            cx,
             surface,
             config,
-            renderer,
-            text,
             scene: Scene::new(scale),
             adapter,
             backbuffer: None,
             scratch: None,
             present_pending: false,
+            backbuffer_valid: false,
+            windows: Vec::new(),
+            title_bar: crate::theme::metrics().header,
+            last_frame: Instant::now(),
+            animating: true,
+            occluded: false,
+            redraw_at: None,
+            resizing_until: None,
+            zooming: None,
+            paced_until: None,
+            shown_at: None,
         });
-
-        if let Some(path) = self.options.snapshot.clone() {
-            self.snapshot(&path);
-            event_loop.exit();
-            return;
+        self.key = Some(id);
+        if !headless {
+            let top = self.tops.last_mut().expect("just added");
+            window.set_visible(true);
+            window.focus_window();
+            window.request_redraw();
+            top.shown_at = Some(Instant::now());
         }
-        window.set_visible(true);
-        window.focus_window();
-        window.request_redraw();
-        self.shown_at = Some(Instant::now());
+        Some(id)
     }
 
-    fn snapshot(&mut self, path: &std::path::Path) {
-        let (cx, gfx) = (self.cx.as_mut().unwrap(), self.gfx.as_mut().unwrap());
-        // Secondary windows the view opened (ADR 0013): no native windows
-        // headless; drawn into the snapshot where they'd be.
-        let mut snap_windows: Vec<(crate::kit::WinId, oxide_render::Rect)> = Vec::new();
+    fn top_index(&self, id: TopId) -> Option<usize> {
+        self.tops.iter().position(|t| t.id == id)
+    }
+
+    /// The top-level window menus and typing go to.
+    fn key_index(&self) -> Option<usize> {
+        self.key
+            .and_then(|k| self.top_index(k))
+            .or_else(|| (!self.tops.is_empty()).then_some(0))
+    }
+
+    /// The app's answer to window `i`'s requests for windows.
+    fn open_requested(&mut self, event_loop: &ActiveEventLoop, args: Vec<String>) {
+        let id = self.next_id;
+        match self.app.open(id, &args) {
+            Opened::New(view, options) => {
+                self.add_top(event_loop, view, options, None);
+            }
+            Opened::Focus(id) => self.focus_top(id),
+            Opened::Nothing => {}
+        }
+    }
+
+    fn focus_top(&mut self, id: TopId) {
+        if let Some(i) = self.top_index(id) {
+            let w = &self.tops[i].cx.window;
+            w.set_minimized(false);
+            w.focus_window();
+            self.key = Some(id);
+        }
+    }
+
+    /// Close top-level window `i`: its view saves, its windows go; the app
+    /// is told, and quits or shows another when it was the last.
+    fn close_top(&mut self, event_loop: &ActiveEventLoop, i: usize) {
+        let mut top = self.tops.remove(i);
+        top.view.will_exit();
+        for w in &top.windows {
+            crate::platform::forget_title_bar(&w.window);
+            crate::platform::forget_corner_radius(&w.window);
+            if w.overlay {
+                crate::platform::forget_overlay(&w.window);
+            }
+        }
+        crate::platform::forget_title_bar(&top.cx.window);
+        top.cx.window.set_visible(false);
+        let id = top.id;
+        drop(top);
+        self.app.closed(id);
+        if self.key == Some(id) {
+            self.key = self.tops.last().map(|t| t.id);
+        }
+        if let Some(k) = self.key {
+            self.focus_top(k);
+        }
+        if self.tops.is_empty() {
+            match self.app.all_closed(self.next_id) {
+                Some((view, options)) => {
+                    self.add_top(event_loop, view, options, None);
+                }
+                None => event_loop.exit(),
+            }
+        }
+    }
+
+    fn snapshot(&mut self, event_loop: &ActiveEventLoop, path: &std::path::Path) {
+        // Secondary windows the views opened (ADR 0013), by top-level
+        // window: no native windows headless; drawn into the snapshot
+        // where they'd be.
+        let mut snap_windows: std::collections::HashMap<
+            TopId,
+            Vec<(crate::kit::WinId, oxide_render::Rect)>,
+        > = std::collections::HashMap::new();
         // Let the view settle its animations before capturing.
-        for _ in 0..240 {
-            if !self.view.update(cx, 1.0 / 60.0) {
-                break;
+        {
+            let top = &mut self.tops[0];
+            for _ in 0..240 {
+                if !top.view.update(&mut top.cx, 1.0 / 60.0) {
+                    break;
+                }
             }
         }
         // `OXIDE_SNAPSHOT_WAIT=secs`: keep running frames and wakes that
@@ -672,7 +850,8 @@ impl<V: View> Host<V> {
             // menu actions, typed text and clicks (`click:x,y`, logical
             // px), `blur` and `focus` (the window to the background and
             // back), starting halfway through the wait; `wait:ms` runs the
-            // rest that much later.
+            // rest that much later. They go to the top-level window with
+            // the keys (the newest opened, ADR 0022).
             let mut script: std::collections::VecDeque<String> =
                 std::env::var("OXIDE_SNAPSHOT_INPUT")
                     .map(|s| s.split(';').map(str::to_string).collect())
@@ -682,204 +861,119 @@ impl<V: View> Host<V> {
                 while Instant::now() >= next_at
                     && let Some(step) = script.pop_front()
                 {
-                    match step.split_once(':') {
-                        Some(("action", a)) => self.view.menu_item(cx, a),
-                        // Typing goes to the window with focus (ADR 0013).
-                        Some(("text", t)) => {
-                            let e = WindowEvent::Ime(winit::event::Ime::Commit(t.to_string()));
-                            match self.view.key_window() {
-                                Some(id) => self.view.window_event(id, cx, &e),
-                                None => self.view.event(cx, &e),
-                            }
-                        }
-                        // `click:x,y`: a left click at logical px, `rclick:x,y`
-                        // a right one; `move:x,y` moves the mouse there
-                        // (hover, or a drag while pressed); `press:x,y` and
-                        // `release:x,y` the left button's halves (a drag,
-                        // D-344).
-                        Some((kind @ ("click" | "rclick" | "move" | "press" | "release"), xy)) => {
-                            let mut it = xy.split(',').map(|v| v.trim().parse::<f32>());
-                            let states: &[winit::event::ElementState] = match kind {
-                                "move" => &[],
-                                "press" => &[winit::event::ElementState::Pressed],
-                                "release" => &[winit::event::ElementState::Released],
-                                _ => &[
-                                    winit::event::ElementState::Pressed,
-                                    winit::event::ElementState::Released,
-                                ],
-                            };
-                            if let (Some(Ok(x)), Some(Ok(y))) = (it.next(), it.next()) {
-                                // In a secondary window: its own
-                                // coordinates (its scale is 1 headless).
-                                let origin = screen_origin(&cx.window);
-                                let inside = snap_windows.iter().rev().find(|(_, f)| {
-                                    let (rx, ry) = (f.x - origin.0, f.y - origin.1);
-                                    x >= rx && x < rx + f.w && y >= ry && y < ry + f.h
-                                });
-                                if let Some(&(id, f)) = inside {
-                                    let device_id = winit::event::DeviceId::dummy();
-                                    let (lx, ly) = (x - (f.x - origin.0), y - (f.y - origin.1));
-                                    self.view.window_event(
-                                        id,
-                                        cx,
-                                        &WindowEvent::CursorMoved {
-                                            device_id,
-                                            position: winit::dpi::PhysicalPosition::new(
-                                                lx as f64, ly as f64,
-                                            ),
-                                        },
-                                    );
-                                    {
-                                        for &state in states {
-                                            self.view.window_event(
-                                                id,
-                                                cx,
-                                                &WindowEvent::MouseInput {
-                                                    device_id,
-                                                    state,
-                                                    button: if kind == "rclick" {
-                                                        winit::event::MouseButton::Right
-                                                    } else {
-                                                        winit::event::MouseButton::Left
-                                                    },
-                                                },
-                                            );
-                                        }
-                                    }
-                                    continue;
-                                }
-                                cx.cursor = Some((x, y));
-                                let device_id = winit::event::DeviceId::dummy();
-                                let at = winit::dpi::PhysicalPosition::new(
-                                    (x * cx.scale) as f64,
-                                    (y * cx.scale) as f64,
-                                );
-                                self.view.event(
-                                    cx,
-                                    &WindowEvent::CursorMoved {
-                                        device_id,
-                                        position: at,
-                                    },
-                                );
-                                let button = if kind == "rclick" {
-                                    winit::event::MouseButton::Right
-                                } else {
-                                    winit::event::MouseButton::Left
-                                };
-                                for &state in states {
-                                    self.view.event(
-                                        cx,
-                                        &WindowEvent::MouseInput {
-                                            device_id,
-                                            state,
-                                            button,
-                                        },
-                                    );
-                                }
-                            }
-                        }
-                        // `scroll:x,y,dy`: a trackpad's precise scroll of `dy`
-                        // logical px (positive: towards the end) with the
-                        // mouse at x,y.
-                        Some(("scroll", rest)) => {
-                            let v: Vec<f32> = rest
-                                .split(',')
-                                .filter_map(|v| v.trim().parse::<f32>().ok())
-                                .collect();
-                            if let [x, y, dy] = v[..] {
-                                cx.cursor = Some((x, y));
-                                let device_id = winit::event::DeviceId::dummy();
-                                self.view.event(
-                                    cx,
-                                    &WindowEvent::CursorMoved {
-                                        device_id,
-                                        position: winit::dpi::PhysicalPosition::new(
-                                            (x * cx.scale) as f64,
-                                            (y * cx.scale) as f64,
-                                        ),
-                                    },
-                                );
-                                self.view.event(
-                                    cx,
-                                    &WindowEvent::MouseWheel {
-                                        device_id,
-                                        delta: winit::event::MouseScrollDelta::PixelDelta(
-                                            winit::dpi::PhysicalPosition::new(
-                                                0.0,
-                                                -(dy * cx.scale) as f64,
-                                            ),
-                                        ),
-                                        phase: winit::event::TouchPhase::Moved,
-                                    },
-                                );
-                            }
-                        }
-                        // `drop:x,y,path`: a file dragged in from another app
-                        // dropped at logical px (D-285), as winit reports it.
-                        Some(("drop", rest)) => {
-                            let mut it = rest.splitn(3, ',');
-                            if let (Some(Ok(x)), Some(Ok(y)), Some(path)) = (
-                                it.next().map(|v| v.trim().parse::<f32>()),
-                                it.next().map(|v| v.trim().parse::<f32>()),
-                                it.next(),
-                            ) {
-                                cx.cursor = Some((x, y));
-                                self.view
-                                    .event(cx, &WindowEvent::DroppedFile(path.trim().into()));
-                            }
-                        }
-                        // `blur` and `focus`: the window goes to the
-                        // background and comes back (D-249).
-                        None if step == "blur" || step == "focus" => {
-                            self.view.event(cx, &WindowEvent::Focused(step == "focus"));
-                        }
-                        Some(("wait", ms)) => {
-                            next_at = Instant::now()
-                                + std::time::Duration::from_millis(ms.parse().unwrap_or(0));
-                        }
-                        _ => eprintln!("OXIDE_SNAPSHOT_INPUT: can't do {step:?}"),
+                    let Some(k) = self.key_index() else { break };
+                    let top = &mut self.tops[k];
+                    let sw = snap_windows.entry(top.id).or_default();
+                    if let Some(wait) = snapshot_step(top, sw, &step) {
+                        next_at = Instant::now() + wait;
                     }
                 }
-                self.view.wake(cx);
-                self.view.update(cx, 1.0 / 60.0);
-                // Views do per-frame work when painted; the frames are
-                // discarded.
-                gfx.scene.clear(cx.scale);
-                let mut pcx = PaintCx {
-                    scene: &mut gfx.scene,
-                    text: &mut gfx.text,
-                    size: cx.size,
-                    scale: cx.scale,
-                    redraw_at: None,
-                    full: true,
-                    damage: None,
-                    blits: Vec::new(),
-                };
-                self.view.paint(&mut pcx, cx);
-                sync_title_bar(&self.options, &mut self.title_bar, cx);
-                take_snap_windows(&mut self.view, cx, &mut snap_windows);
-                // And the secondary windows (laid out, so clicks find
-                // their widgets); these frames are discarded too.
-                for &(id, f) in snap_windows.iter() {
-                    let mut scene = Scene::new(cx.scale);
+                let Some(gfx) = self.gfx.as_mut() else { return };
+                for top in &mut self.tops {
+                    top.view.wake(&mut top.cx);
+                    top.view.update(&mut top.cx, 1.0 / 60.0);
+                    // Views do per-frame work when painted; the frames are
+                    // discarded.
+                    top.scene.clear(top.cx.scale);
                     let mut pcx = PaintCx {
-                        scene: &mut scene,
+                        scene: &mut top.scene,
                         text: &mut gfx.text,
-                        size: (f.w, f.h),
-                        scale: cx.scale,
+                        size: top.cx.size,
+                        scale: top.cx.scale,
                         redraw_at: None,
                         full: true,
                         damage: None,
                         blits: Vec::new(),
                     };
-                    self.view.window_paint(id, &mut pcx, cx);
+                    top.view.paint(&mut pcx, &top.cx);
+                    sync_title_bar(&top.options, &mut top.title_bar, &mut top.cx);
+                    let sw = snap_windows.entry(top.id).or_default();
+                    take_snap_windows(top.view.as_mut(), &mut top.cx, sw);
+                    // And the secondary windows (laid out, so clicks find
+                    // their widgets); these frames are discarded too.
+                    for &(id, f) in sw.iter() {
+                        let mut scene = Scene::new(top.cx.scale);
+                        let mut pcx = PaintCx {
+                            scene: &mut scene,
+                            text: &mut gfx.text,
+                            size: (f.w, f.h),
+                            scale: top.cx.scale,
+                            redraw_at: None,
+                            full: true,
+                            damage: None,
+                            blits: Vec::new(),
+                        };
+                        top.view.window_paint(id, &mut pcx, &top.cx);
+                    }
                 }
+                // Windows asked for and closed (ADR 0022), as live.
+                self.snapshot_requests(event_loop);
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
         }
-        gfx.scene.clear(cx.scale);
+        // Each top-level window to its image: the first to `path`, the
+        // others beside it (`-top-<id>`).
+        let first = self.tops.first().map(|t| t.id);
+        for i in 0..self.tops.len() {
+            let id = self.tops[i].id;
+            let file = if Some(id) == first {
+                path.to_path_buf()
+            } else {
+                path.with_file_name(format!(
+                    "{}-top-{id}.png",
+                    path.file_stem()
+                        .map_or("snapshot".into(), |s| s.to_string_lossy())
+                ))
+            };
+            let sw = snap_windows.remove(&id).unwrap_or_default();
+            self.snapshot_top(i, &file, sw);
+        }
+    }
+
+    /// Headless: open the windows views asked for, close those they
+    /// closed.
+    fn snapshot_requests(&mut self, event_loop: &ActiveEventLoop) {
+        let mut opens = Vec::new();
+        let mut closes = Vec::new();
+        for top in &mut self.tops {
+            opens.append(&mut top.cx.open.borrow_mut());
+            if top.cx.close.take() {
+                closes.push(top.id);
+            }
+            if let Some(f) = top.cx.focus.take() {
+                self.key = Some(f);
+            }
+        }
+        for args in opens {
+            self.open_requested(event_loop, args);
+        }
+        for id in closes {
+            if let Some(i) = self.top_index(id)
+                && self.tops.len() > 1
+            {
+                let mut top = self.tops.remove(i);
+                top.view.will_exit();
+                self.app.closed(id);
+                if self.key == Some(id) {
+                    self.key = self.tops.last().map(|t| t.id);
+                }
+            }
+        }
+    }
+
+    /// Headless: top-level window `i` and its secondary windows, to `path`.
+    fn snapshot_top(
+        &mut self,
+        i: usize,
+        path: &std::path::Path,
+        snap_windows: Vec<(crate::kit::WinId, oxide_render::Rect)>,
+    ) {
+        let Some(gfx) = self.gfx.as_mut() else { return };
+        let top = &mut self.tops[i];
+        let cx = &mut top.cx;
+        top.scene.clear(cx.scale);
         let mut pcx = PaintCx {
-            scene: &mut gfx.scene,
+            scene: &mut top.scene,
             text: &mut gfx.text,
             size: cx.size,
             scale: cx.scale,
@@ -888,18 +982,19 @@ impl<V: View> Host<V> {
             damage: None,
             blits: Vec::new(),
         };
-        self.view.paint(&mut pcx, cx);
-        let size = (gfx.config.width, gfx.config.height);
+        top.view.paint(&mut pcx, cx);
+        let size = (top.config.width, top.config.height);
         let mut rgba = gfx.renderer.snapshot(
             &gfx.gpu,
-            &gfx.scene,
+            &top.scene,
             &mut gfx.text,
             size,
-            self.options.background.get(),
+            top.options.background.get(),
         );
         // Secondary windows: each to its own image, and over the main one
         // where it sits (ADR 0013).
-        take_snap_windows(&mut self.view, cx, &mut snap_windows);
+        let mut snap_windows = snap_windows;
+        take_snap_windows(top.view.as_mut(), cx, &mut snap_windows);
         let origin = screen_origin(&cx.window);
         for &(id, f) in &snap_windows {
             let s = cx.scale;
@@ -914,7 +1009,7 @@ impl<V: View> Host<V> {
                 damage: None,
                 blits: Vec::new(),
             };
-            self.view.window_paint(id, &mut pcx, cx);
+            top.view.window_paint(id, &mut pcx, cx);
             let wsize = ((f.w * s).round() as u32, (f.h * s).round() as u32);
             let img = gfx.renderer.snapshot(
                 &gfx.gpu,
@@ -957,26 +1052,31 @@ impl<V: View> Host<V> {
                 }
             }
         }
-        let file = std::io::BufWriter::new(std::fs::File::create(path).expect("create png"));
-        let mut enc = png::Encoder::new(file, size.0, size.1);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        enc.write_header()
-            .and_then(|mut w| w.write_image_data(&rgba))
-            .expect("write png");
-        eprintln!("wrote {} ({}x{})", path.display(), size.0, size.1);
+        write_png(path, size, &rgba);
     }
 
-    fn frame(&mut self) {
+    fn frame(&mut self, i: usize) {
+        let Host {
+            tops,
+            gfx,
+            key_at,
+            key_latency,
+            input_at,
+            input_latency,
+            ..
+        } = self;
+        let (Some(top), Some(gfx)) = (tops.get_mut(i), gfx.as_mut()) else {
+            return;
+        };
         let now = Instant::now();
-        let since = (now - self.last_frame).as_secs_f32();
-        self.last_frame = now;
-        let (cx, gfx) = (self.cx.as_mut().unwrap(), self.gfx.as_mut().unwrap());
+        let since = (now - top.last_frame).as_secs_f32();
+        top.last_frame = now;
+        let cx = &mut top.cx;
         // An animation's first step is one display frame, not the time
         // spent idle before it started (which once moved a tool window 80%
         // of the way in its first frame, D-109); later steps take the real
         // time, so a dropped frame doesn't slow it down.
-        let dt = if self.animating {
+        let dt = if top.animating {
             since
         } else {
             since.min(cx.refresh_ms / 1000.0)
@@ -986,9 +1086,9 @@ impl<V: View> Host<V> {
         // at once (not when AppKit's resize event comes), so this frame is
         // drawn once, at it, and presented with it (live resize's path).
         if let Some((from, to)) = cx.zoom.take() {
-            self.zooming = Some((Instant::now(), from, to));
+            top.zooming = Some((Instant::now(), from, to));
         }
-        let zooming = if let Some((begun, from, to)) = self.zooming {
+        let zooming = if let Some((begun, from, to)) = top.zooming {
             let t = (begun.elapsed().as_secs_f64() / ZOOM_SECS).min(1.0);
             let e = f64::from(crate::theme::motion::EASE_TRAVEL.at(t as f32));
             let mut f = [0.0; 4];
@@ -997,60 +1097,60 @@ impl<V: View> Host<V> {
             }
             crate::platform::set_window_frame(&cx.window, f);
             let size = cx.window.inner_size();
-            if (size.width.max(1), size.height.max(1)) != (gfx.config.width, gfx.config.height) {
-                gfx.config.width = size.width.max(1);
-                gfx.config.height = size.height.max(1);
-                gfx.surface.configure(&gfx.gpu.device, &gfx.config);
+            if (size.width.max(1), size.height.max(1)) != (top.config.width, top.config.height) {
+                top.config.width = size.width.max(1);
+                top.config.height = size.height.max(1);
+                top.surface.configure(&gfx.gpu.device, &top.config);
                 cx.size = (
-                    gfx.config.width as f32 / cx.scale,
-                    gfx.config.height as f32 / cx.scale,
+                    top.config.width as f32 / cx.scale,
+                    top.config.height as f32 / cx.scale,
                 );
-                if self.resizing_until.is_none() {
-                    crate::platform::set_presents_with_transaction(&gfx.surface, true);
+                if top.resizing_until.is_none() {
+                    crate::platform::set_presents_with_transaction(&top.surface, true);
                 }
-                self.resizing_until = Some(Instant::now() + RESIZE_SETTLE);
+                top.resizing_until = Some(Instant::now() + RESIZE_SETTLE);
             }
             if t >= 1.0 {
-                self.zooming = None;
+                top.zooming = None;
             }
             true
         } else {
             false
         };
         let start = Instant::now();
-        self.paced_until = None;
-        self.animating = self.view.update(cx, dt) || zooming;
-        gfx.scene.clear(cx.scale);
-        let retained = self.view.retained_backbuffer();
-        let size = (gfx.config.width, gfx.config.height);
+        top.paced_until = None;
+        top.animating = top.view.update(cx, dt) || zooming;
+        top.scene.clear(cx.scale);
+        let retained = top.view.retained_backbuffer();
+        let size = (top.config.width, top.config.height);
         if retained
-            && gfx
+            && top
                 .backbuffer
                 .as_ref()
                 .is_none_or(|(t, _)| (t.width(), t.height()) != size)
         {
             let (texture, view) = gfx.renderer.create_target(&gfx.gpu, size);
             let (scratch, _) = gfx.renderer.create_target(&gfx.gpu, size);
-            gfx.scratch = Some(scratch);
-            gfx.backbuffer = Some((texture, view));
-            gfx.present_pending = false;
-            self.backbuffer_valid = false;
+            top.scratch = Some(scratch);
+            top.backbuffer = Some((texture, view));
+            top.present_pending = false;
+            top.backbuffer_valid = false;
         }
         let mut pcx = PaintCx {
-            scene: &mut gfx.scene,
+            scene: &mut top.scene,
             text: &mut gfx.text,
             size: cx.size,
             scale: cx.scale,
             redraw_at: None,
-            full: !retained || !self.backbuffer_valid,
+            full: !retained || !top.backbuffer_valid,
             damage: None,
             blits: Vec::new(),
         };
-        self.view.paint(&mut pcx, cx);
-        self.redraw_at = pcx.redraw_at;
-        sync_title_bar(&self.options, &mut self.title_bar, cx);
+        top.view.paint(&mut pcx, cx);
+        top.redraw_at = pcx.redraw_at;
+        sync_title_bar(&top.options, &mut top.title_bar, cx);
         let blits = std::mem::take(&mut pcx.blits);
-        let damage = if retained && self.backbuffer_valid {
+        let damage = if retained && top.backbuffer_valid {
             pcx.damage.take()
         } else {
             None
@@ -1063,7 +1163,7 @@ impl<V: View> Host<V> {
         // no present at all.
         let mut encode_ms = 0.0;
         if retained {
-            let (_, back) = gfx.backbuffer.as_ref().unwrap();
+            let (_, back) = top.backbuffer.as_ref().unwrap();
             let s = cx.scale;
             let scissors: Option<Vec<[u32; 4]>> = damage.as_ref().map(|rects| {
                 rects
@@ -1081,7 +1181,7 @@ impl<V: View> Host<V> {
             let empty = scissors.as_ref().is_some_and(|v| v.is_empty());
             // scrollRect:by: moves first, then the damage on top.
             if damage.is_some()
-                && let (Some((target, _)), Some(scratch)) = (&gfx.backbuffer, &gfx.scratch)
+                && let (Some((target, _)), Some(scratch)) = (&top.backbuffer, &top.scratch)
             {
                 for b in &blits {
                     let r = b.rect;
@@ -1102,32 +1202,30 @@ impl<V: View> Host<V> {
             if !empty {
                 let stats = gfx.renderer.render_region(
                     &gfx.gpu,
-                    &gfx.scene,
+                    &top.scene,
                     &mut gfx.text,
                     back,
-                    gfx.backbuffer.as_ref().map(|(t, _)| t),
+                    top.backbuffer.as_ref().map(|(t, _)| t),
                     size,
-                    damage.is_none().then_some(self.options.background.get()),
+                    damage.is_none().then_some(top.options.background.get()),
                     scissors.as_deref(),
                 );
                 encode_ms = stats.encode_ms;
                 if stats.needs_redraw {
                     cx.redraw = true;
                 }
-                self.backbuffer_valid = true;
-                gfx.present_pending = true;
-                self.last_damage = damage;
+                top.backbuffer_valid = true;
+                top.present_pending = true;
             }
             trace(format_args!(
                 "frame: damage {:?}, present pending {}",
-                damage_rects, gfx.present_pending
+                damage_rects, top.present_pending
             ));
-            if !gfx.present_pending {
+            if !top.present_pending {
                 // Nothing to show, so no vsync wait: pace the animation to
                 // the display instead of spinning (D-060).
-                if self.animating {
-                    self.paced_until =
-                        Some(start + Duration::from_secs_f32(cx.refresh_ms / 1000.0));
+                if top.animating {
+                    top.paced_until = Some(start + Duration::from_secs_f32(cx.refresh_ms / 1000.0));
                 }
                 return;
             }
@@ -1135,26 +1233,26 @@ impl<V: View> Host<V> {
 
         // Blocks until a swapchain image is free (vsync); excluded from CPU time.
         let acquire = Instant::now();
-        let texture = gfx.surface.get_current_texture();
+        let texture = top.surface.get_current_texture();
         report_stall("acquiring a swapchain image", acquire);
         let texture = match texture {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Occluded => {
-                self.occluded = true;
+                top.occluded = true;
                 cx.timer.pause();
                 return;
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                gfx.surface.configure(&gfx.gpu.device, &gfx.config);
+                top.surface.configure(&gfx.gpu.device, &top.config);
                 cx.redraw = true;
                 return;
             }
             _ => return,
         };
-        self.occluded = false;
+        top.occluded = false;
         if retained {
-            let (back, _) = gfx.backbuffer.as_ref().unwrap();
+            let (back, _) = top.backbuffer.as_ref().unwrap();
             let mut encoder =
                 gfx.gpu
                     .device
@@ -1171,18 +1269,18 @@ impl<V: View> Host<V> {
                 },
             );
             gfx.gpu.queue.submit([encoder.finish()]);
-            gfx.present_pending = false;
+            top.present_pending = false;
         } else {
             let view = texture
                 .texture
                 .create_view(&wgpu::TextureViewDescriptor::default());
             let stats = gfx.renderer.render(
                 &gfx.gpu,
-                &gfx.scene,
+                &top.scene,
                 &mut gfx.text,
                 &view,
                 size,
-                self.options.background.get(),
+                top.options.background.get(),
             );
             encode_ms = stats.encode_ms;
             if stats.needs_redraw {
@@ -1200,16 +1298,16 @@ impl<V: View> Host<V> {
         }
         cx.timer
             .record(build + Duration::from_secs_f32(encode_ms / 1000.0));
-        if let Some(at) = self.key_at.take()
+        if let Some(at) = key_at.take()
             && trace_stalls()
         {
-            self.key_latency.push(at.elapsed().as_secs_f32() * 1000.0);
+            key_latency.push(at.elapsed().as_secs_f32() * 1000.0);
         }
-        if let Some(at) = self.input_at.take()
+        if let Some(at) = input_at.take()
             && trace_stalls()
         {
             let ms = at.elapsed().as_secs_f32() * 1000.0;
-            self.input_latency.push(ms);
+            input_latency.push(ms);
             if ms > 25.0 {
                 report_stall("input → present", at);
             }
@@ -1217,43 +1315,44 @@ impl<V: View> Host<V> {
 
         if cx.a11y_dirty {
             cx.a11y_dirty = false;
-            let view = &mut self.view;
+            let view = &mut top.view;
             let t = Instant::now();
-            gfx.adapter.update_if_active(|| view.accessibility(cx));
+            top.adapter.update_if_active(|| view.accessibility(cx));
             report_stall("accessibility update", t);
         }
     }
 
-    /// Open and close the secondary windows the view asked for, and ask
-    /// those with something to draw for a frame.
-    fn sync_windows(&mut self, event_loop: &ActiveEventLoop) {
-        for req in self.view.take_window_requests() {
+    /// Open and close the secondary windows top-level window `t`'s view
+    /// asked for, and ask those with something to draw for a frame.
+    fn sync_windows(&mut self, event_loop: &ActiveEventLoop, t: usize) {
+        for req in self.tops[t].view.take_window_requests() {
             match req {
-                crate::kit::WindowRequest::Open(id, spec) => self.open_window(event_loop, id, spec),
+                crate::kit::WindowRequest::Open(id, spec) => {
+                    self.open_window(event_loop, t, id, spec)
+                }
                 crate::kit::WindowRequest::Close(id) => {
                     // Surface first, then the window; the IDE's window
                     // takes focus back.
-                    let had = self.windows.len();
-                    let overlay = self.windows.iter().any(|w| w.id == id && w.overlay);
-                    for w in self.windows.iter().filter(|w| w.id == id) {
+                    let top = &mut self.tops[t];
+                    let had = top.windows.len();
+                    let overlay = top.windows.iter().any(|w| w.id == id && w.overlay);
+                    for w in top.windows.iter().filter(|w| w.id == id) {
                         crate::platform::forget_title_bar(&w.window);
                         crate::platform::forget_corner_radius(&w.window);
                         if w.overlay {
                             crate::platform::forget_overlay(&w.window);
                         }
                     }
-                    self.windows.retain(|w| w.id != id);
-                    if self.windows.len() < had
-                        && !overlay
-                        && let Some(cx) = self.cx.as_ref()
-                    {
-                        cx.window.focus_window();
+                    top.windows.retain(|w| w.id != id);
+                    if top.windows.len() < had && !overlay {
+                        top.cx.window.focus_window();
                     }
                 }
             }
         }
-        for w in &self.windows {
-            if self.view.window_dirty(w.id) || w.redraw_at.is_some_and(|t| Instant::now() >= t) {
+        let top = &self.tops[t];
+        for w in &top.windows {
+            if top.view.window_dirty(w.id) || w.redraw_at.is_some_and(|t| Instant::now() >= t) {
                 w.window.request_redraw();
             }
         }
@@ -1262,10 +1361,12 @@ impl<V: View> Host<V> {
     fn open_window(
         &mut self,
         event_loop: &ActiveEventLoop,
+        t: usize,
         id: crate::kit::WinId,
         spec: crate::kit::WindowSpec,
     ) {
         let Some(gfx) = self.gfx.as_ref() else { return };
+        let top = &mut self.tops[t];
         let attrs = Window::default_attributes()
             .with_title(spec.title.clone())
             .with_inner_size(LogicalSize::new(spec.frame.w as f64, spec.frame.h as f64))
@@ -1343,7 +1444,7 @@ impl<V: View> Host<V> {
             return;
         };
         let size = window.inner_size();
-        let mut config = gfx.config.clone();
+        let mut config = top.config.clone();
         config.width = size.width.max(1);
         config.height = size.height.max(1);
         // A popup's corners and shadow are see-through: a compositing
@@ -1366,16 +1467,14 @@ impl<V: View> Host<V> {
         surface.configure(&gfx.gpu.device, &config);
         crate::platform::configure_layer(&surface);
         let scale = window.scale_factor() as f32;
-        self.view.window_opened(id, window.clone());
+        top.view.window_opened(id, window.clone());
         let overlay = matches!(spec.style, crate::kit::WindowStyle::Overlay { .. });
-        if let Some(main) = self.cx.as_ref() {
-            if overlay {
-                // A child of the IDE's window (which shows it): after the
-                // accessibility adapter, which must come first.
-                crate::platform::configure_overlay(&window, &main.window);
-            } else {
-                crate::platform::order_above(&window, &main.window);
-            }
+        if overlay {
+            // A child of the IDE's window (which shows it): after the
+            // accessibility adapter, which must come first.
+            crate::platform::configure_overlay(&window, &top.cx.window);
+        } else {
+            crate::platform::order_above(&window, &top.cx.window);
         }
         window.set_visible(true);
         // An overlay never takes the keys (D-427).
@@ -1383,7 +1482,7 @@ impl<V: View> Host<V> {
             window.focus_window();
         }
         window.request_redraw();
-        self.windows.push(Secondary {
+        top.windows.push(Secondary {
             id,
             window,
             surface,
@@ -1401,13 +1500,14 @@ impl<V: View> Host<V> {
         });
     }
 
-    /// Draw secondary window `i`: whole each time (see above), into its
-    /// back buffer, then to the screen.
-    fn frame_window(&mut self, i: usize) {
-        let (Some(cx), Some(gfx)) = (self.cx.as_mut(), self.gfx.as_mut()) else {
+    /// Draw secondary window `i` of top-level window `t`: whole each time
+    /// (see above), into its back buffer, then to the screen.
+    fn frame_window(&mut self, t: usize, i: usize) {
+        let (Some(top), Some(gfx)) = (self.tops.get_mut(t), self.gfx.as_mut()) else {
             return;
         };
-        let w = &mut self.windows[i];
+        let cx = &mut top.cx;
+        let w = &mut top.windows[i];
         let scale = w.window.scale_factor() as f32;
         let size = (w.config.width, w.config.height);
         if w.backbuffer
@@ -1430,7 +1530,7 @@ impl<V: View> Host<V> {
             damage: None,
             blits: Vec::new(),
         };
-        self.view.window_paint(w.id, &mut pcx, cx);
+        top.view.window_paint(w.id, &mut pcx, cx);
         w.redraw_at = pcx.redraw_at;
         // A borderless window takes its shape from its body's corners
         // (D-443): macOS's outline and shadow from its alpha alone are
@@ -1508,16 +1608,17 @@ impl<V: View> Host<V> {
             crate::platform::invalidate_shadow(&w.window);
         }
         if cx.a11y_dirty
-            && let Some(update) = self.view.window_accessibility(w.id)
+            && let Some(update) = top.view.window_accessibility(w.id)
         {
             w.adapter.update_if_active(|| update);
         }
     }
 
-    /// An event for secondary window `i`.
-    fn window_event_secondary(&mut self, i: usize, event: WindowEvent) {
+    /// An event for secondary window `i` of top-level window `t`.
+    fn window_event_secondary(&mut self, t: usize, i: usize, event: WindowEvent) {
         let Some(gfx) = self.gfx.as_ref() else { return };
-        let w = &mut self.windows[i];
+        let top = &mut self.tops[t];
+        let w = &mut top.windows[i];
         w.adapter.process_event(&w.window, &event);
         let id = w.id;
         match &event {
@@ -1529,33 +1630,72 @@ impl<V: View> Host<V> {
                 w.window.request_redraw();
             }
             WindowEvent::RedrawRequested => {
-                self.frame_window(i);
+                self.frame_window(t, i);
                 return;
             }
+            // Its top-level window's menus while it has the keys.
+            WindowEvent::Focused(true) => self.key = Some(top.id),
             _ => {}
         }
-        if let Some(cx) = self.cx.as_mut() {
-            self.view.window_event(id, cx, &event);
+        top.view.window_event(id, &mut top.cx, &event);
+    }
+
+    /// Apply requests the views made while handling an event.
+    fn flush(&mut self, event_loop: &ActiveEventLoop) {
+        let mut opens = Vec::new();
+        let mut closes = Vec::new();
+        let mut focus = None;
+        for t in 0..self.tops.len() {
+            self.sync_windows(event_loop, t);
+            let top = &mut self.tops[t];
+            let cx = &mut top.cx;
+            if cx.exit.get() {
+                event_loop.exit();
+                return;
+            }
+            opens.append(&mut cx.open.borrow_mut());
+            if cx.close.take() {
+                closes.push(top.id);
+            }
+            if let Some(f) = cx.focus.take() {
+                focus = Some(f);
+            }
+            if cx.redraw && !top.occluded {
+                cx.redraw = false;
+                trace(format_args!("request_redraw"));
+                cx.window.request_redraw();
+            }
+        }
+        for args in opens {
+            self.open_requested(event_loop, args);
+        }
+        if let Some(f) = focus {
+            self.focus_top(f);
+        }
+        for id in closes {
+            if let Some(i) = self.top_index(id) {
+                self.close_top(event_loop, i);
+            }
         }
     }
 
-    /// Apply requests the view made while handling an event.
-    fn flush(&mut self, event_loop: &ActiveEventLoop) {
-        self.sync_windows(event_loop);
-        let Some(cx) = self.cx.as_mut() else { return };
-        if cx.exit {
-            event_loop.exit();
-            return;
-        }
-        if cx.redraw && !self.occluded {
-            cx.redraw = false;
-            trace(format_args!("request_redraw"));
-            cx.window.request_redraw();
-        }
+    /// Which top-level window, and which of its secondary windows, a native
+    /// window is.
+    fn find(&self, id: WindowId) -> Option<(usize, Option<usize>)> {
+        self.tops.iter().enumerate().find_map(|(t, top)| {
+            if top.cx.window.id() == id {
+                Some((t, None))
+            } else {
+                top.windows
+                    .iter()
+                    .position(|w| w.window.id() == id)
+                    .map(|i| (t, Some(i)))
+            }
+        })
     }
 }
 
-impl<V: View> ApplicationHandler<UiEvent> for Host<V> {
+impl ApplicationHandler<UiEvent> for Host {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.gfx.is_none() {
             self.init(event_loop);
@@ -1633,7 +1773,9 @@ impl<V: View> ApplicationHandler<UiEvent> for Host<V> {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        self.view.will_exit();
+        for top in &mut self.tops {
+            top.view.will_exit();
+        }
         if trace_stalls() && !self.repeat_gaps.is_empty() {
             let g = crate::stats::Summary::of(&self.repeat_gaps);
             let d = crate::stats::Summary::of(&self.repeat_delays);
@@ -1659,48 +1801,55 @@ impl<V: View> ApplicationHandler<UiEvent> for Host<V> {
     }
 }
 
-impl<V: View> Host<V> {
+impl Host {
     fn window_event_inner(
         &mut self,
         event_loop: &ActiveEventLoop,
-        _id: WindowId,
+        id: WindowId,
         event: WindowEvent,
     ) {
+        let Some((t, secondary)) = self.find(id) else {
+            return;
+        };
         // A secondary window's (ADR 0013).
-        if let Some(i) = self.windows.iter().position(|w| w.window.id() == _id) {
-            self.window_event_secondary(i, event);
+        if let Some(i) = secondary {
+            self.window_event_secondary(t, i, event);
             self.flush(event_loop);
             return;
         }
         let mut resized = false;
-        let (Some(cx), Some(gfx)) = (self.cx.as_mut(), self.gfx.as_mut()) else {
+        let Some(gfx) = self.gfx.as_mut() else {
             return;
         };
-        gfx.adapter.process_event(&cx.window, &event);
+        let top = &mut self.tops[t];
+        let cx = &mut top.cx;
+        top.adapter.process_event(&cx.window, &event);
         match &event {
-            WindowEvent::CloseRequested => cx.exit = true,
+            // Closing a window closes it (its view saves); the app quits
+            // after the last unless it shows another (ADR 0022).
+            WindowEvent::CloseRequested => cx.close.set(true),
             // Already this size (a zoom's frame applied it, D-358): drawn.
             WindowEvent::Resized(size)
                 if (size.width.max(1), size.height.max(1))
-                    == (gfx.config.width, gfx.config.height)
-                    && self.zooming.is_some() => {}
+                    == (top.config.width, top.config.height)
+                    && top.zooming.is_some() => {}
             WindowEvent::Resized(size) => {
-                sync_title_bar(&self.options, &mut self.title_bar, cx);
-                gfx.config.width = size.width.max(1);
-                gfx.config.height = size.height.max(1);
-                gfx.surface.configure(&gfx.gpu.device, &gfx.config);
+                sync_title_bar(&top.options, &mut top.title_bar, cx);
+                top.config.width = size.width.max(1);
+                top.config.height = size.height.max(1);
+                top.surface.configure(&gfx.gpu.device, &top.config);
                 cx.size = (
-                    gfx.config.width as f32 / cx.scale,
-                    gfx.config.height as f32 / cx.scale,
+                    top.config.width as f32 / cx.scale,
+                    top.config.height as f32 / cx.scale,
                 );
                 cx.accessibility_changed();
                 // Live resize (D-048): present in Core Animation's
                 // transaction while resizing, and draw synchronously below,
                 // so the new size and the new frame appear together.
-                if self.resizing_until.is_none() {
-                    crate::platform::set_presents_with_transaction(&gfx.surface, true);
+                if top.resizing_until.is_none() {
+                    crate::platform::set_presents_with_transaction(&top.surface, true);
                 }
-                self.resizing_until = Some(Instant::now() + RESIZE_SETTLE);
+                top.resizing_until = Some(Instant::now() + RESIZE_SETTLE);
                 resized = true;
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -1708,7 +1857,7 @@ impl<V: View> Host<V> {
                 cx.accessibility_changed();
             }
             WindowEvent::Occluded(occluded) => {
-                self.occluded = *occluded;
+                top.occluded = *occluded;
                 cx.timer.pause();
                 cx.redraw = !occluded;
             }
@@ -1724,76 +1873,88 @@ impl<V: View> Host<V> {
                 }
             }
             // Owned windows stay above the IDE's (ADR 0013): a pinned popup
-            // doesn't drop behind it when it's clicked.
+            // doesn't drop behind it when it's clicked. Its menus are the
+            // app's while it has the keys (ADR 0022).
             WindowEvent::Focused(true) => {
-                for w in &self.windows {
+                for w in &top.windows {
                     crate::platform::order_above(&w.window, &cx.window);
                 }
+                self.key = Some(top.id);
             }
             WindowEvent::RedrawRequested => {
-                self.frame();
-                if !self.animating
-                    && let Some(cx) = self.cx.as_mut()
-                {
-                    cx.timer.pause();
+                self.frame(t);
+                let top = &mut self.tops[t];
+                if !top.animating {
+                    top.cx.timer.pause();
                 }
             }
             _ => {}
         }
-        if !matches!(event, WindowEvent::RedrawRequested)
-            && let Some(cx) = self.cx.as_mut()
-        {
-            self.view.event(cx, &event);
+        if !matches!(event, WindowEvent::RedrawRequested) {
+            let top = &mut self.tops[t];
+            top.view.event(&mut top.cx, &event);
         }
-        if resized && !self.occluded {
+        if resized && !self.tops[t].occluded {
             // Don't wait for RedrawRequested: by then AppKit has already
             // shown the resized window with the old (stretched) frame.
-            self.frame();
+            self.frame(t);
         }
         self.flush(event_loop);
     }
 
     fn user_event_inner(&mut self, event_loop: &ActiveEventLoop, event: UiEvent) {
-        let (Some(cx), Some(gfx)) = (self.cx.as_mut(), self.gfx.as_mut()) else {
-            return;
-        };
-        if let UiEvent::Accessibility(e) = &event
-            && let Some(w) = self
-                .windows
-                .iter_mut()
-                .find(|w| w.window.id() == e.window_id)
-        {
-            match &e.window_event {
-                accesskit_winit::WindowEvent::InitialTreeRequested => {
-                    if let Some(update) = self.view.window_accessibility(w.id) {
-                        w.adapter.update_if_active(|| update);
-                    }
-                }
-                accesskit_winit::WindowEvent::ActionRequested(request) => {
-                    self.view
-                        .window_accessibility_action(w.id, cx, request.clone());
-                }
-                accesskit_winit::WindowEvent::AccessibilityDeactivated => {}
-            }
-            self.flush(event_loop);
-            return;
-        }
         match event {
-            UiEvent::Accessibility(e) => match e.window_event {
-                accesskit_winit::WindowEvent::InitialTreeRequested => {
-                    let view = &mut self.view;
-                    gfx.adapter.update_if_active(|| view.accessibility(cx));
+            UiEvent::Accessibility(e) => {
+                let Some((t, secondary)) = self.find(e.window_id) else {
+                    return;
+                };
+                let top = &mut self.tops[t];
+                match secondary {
+                    Some(i) => {
+                        let w = &mut top.windows[i];
+                        match &e.window_event {
+                            accesskit_winit::WindowEvent::InitialTreeRequested => {
+                                if let Some(update) = top.view.window_accessibility(w.id) {
+                                    w.adapter.update_if_active(|| update);
+                                }
+                            }
+                            accesskit_winit::WindowEvent::ActionRequested(request) => {
+                                top.view.window_accessibility_action(
+                                    w.id,
+                                    &mut top.cx,
+                                    request.clone(),
+                                );
+                            }
+                            accesskit_winit::WindowEvent::AccessibilityDeactivated => {}
+                        }
+                    }
+                    None => match e.window_event {
+                        accesskit_winit::WindowEvent::InitialTreeRequested => {
+                            let (view, cx) = (&mut top.view, &top.cx);
+                            top.adapter.update_if_active(|| view.accessibility(cx));
+                        }
+                        accesskit_winit::WindowEvent::ActionRequested(request) => {
+                            top.view.accessibility_action(&mut top.cx, request);
+                        }
+                        accesskit_winit::WindowEvent::AccessibilityDeactivated => {}
+                    },
                 }
-                accesskit_winit::WindowEvent::ActionRequested(request) => {
-                    self.view.accessibility_action(cx, request);
-                }
-                accesskit_winit::WindowEvent::AccessibilityDeactivated => {}
-            },
+            }
+            // Every window's view hears a wake: each checks its own
+            // channels.
             UiEvent::Wake => {
                 WAKE_PENDING.swap(false, std::sync::atomic::Ordering::AcqRel);
-                self.view.wake(cx)
+                for top in &mut self.tops {
+                    top.view.wake(&mut top.cx);
+                }
             }
-            UiEvent::Menu(id) => self.view.menu_item(cx, &id),
+            // A menu's choice goes to the window with the keys.
+            UiEvent::Menu(id) => {
+                if let Some(k) = self.key_index() {
+                    let top = &mut self.tops[k];
+                    top.view.menu_item(&mut top.cx, &id);
+                }
+            }
         }
         self.flush(event_loop);
     }
@@ -1801,103 +1962,288 @@ impl<V: View> Host<V> {
     fn new_events_inner(&mut self, _event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
         // Occlusion poll: retry a frame each time the 100 ms timer fires.
         // Paced animation frames (see `paced_until`) resume the same way.
-        if (self.occluded || self.animating)
-            && matches!(cause, winit::event::StartCause::ResumeTimeReached { .. })
-            && let Some(cx) = self.cx.as_ref()
-        {
-            cx.window.request_redraw();
+        if matches!(cause, winit::event::StartCause::ResumeTimeReached { .. }) {
+            for top in &self.tops {
+                if top.occluded || top.animating {
+                    top.cx.window.request_redraw();
+                }
+            }
         }
     }
 
     fn about_to_wait_inner(&mut self, event_loop: &ActiveEventLoop) {
-        // wgpu reports `Occluded` from the window's occlusion state, which can
-        // be briefly "hidden" right after the window is shown, and winit only
-        // sends `Occluded(false)` if it saw the window become hidden. So
-        // while occluded, poll at 10 Hz instead of waiting for an event that
-        // may never come (DECISIONS.md D-022).
-        if self.occluded {
-            // Sleep 100 ms; `new_events` requests the retry when the timer
-            // fires. (Requesting a redraw here would be delivered at once,
-            // ignoring `WaitUntil`, and spin at 100% CPU.) In the first
-            // second after the window is shown, every 8 ms: the first frame
-            // is usually ready before macOS calls the window visible, and
-            // waited up to 100 ms for this retry (D-206).
-            let just_shown = self
-                .shown_at
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(1));
-            let retry = Duration::from_millis(if just_shown { 8 } else { 100 });
-            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + retry));
-            return;
-        }
-        // Leave live-resize mode once resize events stop. Returning early
-        // here keeps the WaitUntil below from being overwritten, and the
-        // blink/animation logic resumes next time round.
-        if let Some(until) = self.resizing_until {
-            if Instant::now() >= until {
-                self.resizing_until = None;
-                if let Some(gfx) = self.gfx.as_ref() {
-                    crate::platform::set_presents_with_transaction(&gfx.surface, false);
-                }
-            } else {
-                // A zoom drives its own resizes (no AppKit events come):
-                // its next step a display frame on, not when resizing
-                // settles (D-358; `new_events` asks for it, as for any
-                // animation).
-                let next = match (&self.zooming, self.cx.as_ref()) {
-                    (Some(_), Some(cx)) => {
-                        Instant::now() + Duration::from_secs_f32(cx.refresh_ms / 1000.0)
-                    }
-                    _ => until,
-                };
-                event_loop.set_control_flow(ControlFlow::WaitUntil(next.min(until)));
-                self.flush(event_loop);
-                return;
-            }
-        }
-        // Timed redraws (caret blink): sleep until due, then draw once.
-        // Secondary windows' too (ADR 0013): those due redraw now, and the
-        // loop wakes for the next.
         let now = Instant::now();
-        for w in &mut self.windows {
-            if w.redraw_at.is_some_and(|t| now >= t) {
-                w.redraw_at = None;
-                w.window.request_redraw();
+        // The earliest any window wants the loop back.
+        let mut next: Option<Instant> = None;
+        let mut at = |t: Instant| next = Some(next.map_or(t, |n: Instant| n.min(t)));
+        for top in &mut self.tops {
+            // wgpu reports `Occluded` from the window's occlusion state,
+            // which can be briefly "hidden" right after the window is
+            // shown, and winit only sends `Occluded(false)` if it saw the
+            // window become hidden. So while occluded, poll at 10 Hz
+            // instead of waiting for an event that may never come
+            // (DECISIONS.md D-022). `new_events` requests the retry when
+            // the timer fires. In the first second after the window is
+            // shown, every 8 ms: the first frame is usually ready before
+            // macOS calls the window visible (D-206).
+            if top.occluded {
+                let just_shown = top
+                    .shown_at
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(1));
+                at(now + Duration::from_millis(if just_shown { 8 } else { 100 }));
+                continue;
             }
-        }
-        let windows_next = self.windows.iter().filter_map(|w| w.redraw_at).min();
-        let wait = |at: Option<Instant>| match at {
-            Some(at) => ControlFlow::WaitUntil(at),
-            None => ControlFlow::Wait,
-        };
-        match self.redraw_at {
-            Some(at) if !self.animating => {
-                if now >= at {
-                    trace(format_args!("timed redraw due"));
-                    self.redraw_at = None;
-                    if let Some(cx) = self.cx.as_mut() {
-                        cx.redraw = true;
-                    }
-                    event_loop.set_control_flow(wait(windows_next));
+            // Leave live-resize mode once resize events stop.
+            if let Some(until) = top.resizing_until {
+                if now >= until {
+                    top.resizing_until = None;
+                    crate::platform::set_presents_with_transaction(&top.surface, false);
                 } else {
-                    let next = windows_next.map_or(at, |w| w.min(at));
-                    event_loop.set_control_flow(ControlFlow::WaitUntil(next));
+                    // A zoom drives its own resizes (no AppKit events
+                    // come): its next step a display frame on, not when
+                    // resizing settles (D-358).
+                    let step = match top.zooming {
+                        Some(_) => now + Duration::from_secs_f32(top.cx.refresh_ms / 1000.0),
+                        None => until,
+                    };
+                    at(step.min(until));
+                    continue;
                 }
             }
-            _ => event_loop.set_control_flow(wait(windows_next)),
-        }
-        // Redraw on demand: keep producing frames only while animating.
-        // A frame that presented nothing didn't block on vsync, so wait a
-        // refresh for the next (`new_events` requests it); requesting it
-        // now would spin (D-046, D-060).
-        if self.animating && !self.occluded {
-            if let Some(at) = self.paced_until.take() {
-                event_loop.set_control_flow(ControlFlow::WaitUntil(at));
-            } else if let Some(cx) = self.cx.as_mut() {
-                trace(format_args!("animating: next frame"));
-                cx.redraw = true;
+            // Timed redraws (caret blink): sleep until due, then draw
+            // once. Secondary windows' too (ADR 0013).
+            for w in &mut top.windows {
+                if w.redraw_at.is_some_and(|t| now >= t) {
+                    w.redraw_at = None;
+                    w.window.request_redraw();
+                }
+                if let Some(t) = w.redraw_at {
+                    at(t);
+                }
+            }
+            if let Some(due) = top.redraw_at
+                && !top.animating
+            {
+                if now >= due {
+                    trace(format_args!("timed redraw due"));
+                    top.redraw_at = None;
+                    top.cx.redraw = true;
+                } else {
+                    at(due);
+                }
+            }
+            // Redraw on demand: keep producing frames only while
+            // animating. A frame that presented nothing didn't block on
+            // vsync, so wait a refresh for the next (`new_events` requests
+            // it); requesting it now would spin (D-046, D-060).
+            if top.animating {
+                if let Some(paced) = top.paced_until.take() {
+                    at(paced);
+                } else {
+                    trace(format_args!("animating: next frame"));
+                    top.cx.redraw = true;
+                }
             }
         }
+        event_loop.set_control_flow(match next {
+            Some(t) => ControlFlow::WaitUntil(t),
+            None => ControlFlow::Wait,
+        });
         self.flush(event_loop);
+    }
+}
+
+/// One `OXIDE_SNAPSHOT_INPUT` step for a top-level window, headless; a
+/// `wait:ms` step's wait.
+fn snapshot_step(
+    top: &mut Top,
+    snap_windows: &mut [(crate::kit::WinId, oxide_render::Rect)],
+    step: &str,
+) -> Option<Duration> {
+    let view = &mut top.view;
+    let cx = &mut top.cx;
+    match step.split_once(':') {
+        Some(("action", a)) => view.menu_item(cx, a),
+        // Typing goes to the window with focus (ADR 0013).
+        Some(("text", t)) => {
+            let e = WindowEvent::Ime(winit::event::Ime::Commit(t.to_string()));
+            match view.key_window() {
+                Some(id) => view.window_event(id, cx, &e),
+                None => view.event(cx, &e),
+            }
+        }
+        // `click:x,y`: a left click at logical px, `rclick:x,y` a right
+        // one; `move:x,y` moves the mouse there (hover, or a drag while
+        // pressed); `press:x,y` and `release:x,y` the left button's halves
+        // (a drag, D-344).
+        Some((kind @ ("click" | "rclick" | "move" | "press" | "release"), xy)) => {
+            let mut it = xy.split(',').map(|v| v.trim().parse::<f32>());
+            let states: &[winit::event::ElementState] = match kind {
+                "move" => &[],
+                "press" => &[winit::event::ElementState::Pressed],
+                "release" => &[winit::event::ElementState::Released],
+                _ => &[
+                    winit::event::ElementState::Pressed,
+                    winit::event::ElementState::Released,
+                ],
+            };
+            if let (Some(Ok(x)), Some(Ok(y))) = (it.next(), it.next()) {
+                let device_id = winit::event::DeviceId::dummy();
+                let button = if kind == "rclick" {
+                    winit::event::MouseButton::Right
+                } else {
+                    winit::event::MouseButton::Left
+                };
+                // In a secondary window: its own coordinates (its scale
+                // is 1 headless).
+                let origin = screen_origin(&cx.window);
+                let inside = snap_windows.iter().rev().find(|(_, f)| {
+                    let (rx, ry) = (f.x - origin.0, f.y - origin.1);
+                    x >= rx && x < rx + f.w && y >= ry && y < ry + f.h
+                });
+                if let Some(&(id, f)) = inside {
+                    let (lx, ly) = (x - (f.x - origin.0), y - (f.y - origin.1));
+                    view.window_event(
+                        id,
+                        cx,
+                        &WindowEvent::CursorMoved {
+                            device_id,
+                            position: winit::dpi::PhysicalPosition::new(lx as f64, ly as f64),
+                        },
+                    );
+                    for &state in states {
+                        view.window_event(
+                            id,
+                            cx,
+                            &WindowEvent::MouseInput {
+                                device_id,
+                                state,
+                                button,
+                            },
+                        );
+                    }
+                    return None;
+                }
+                cx.cursor = Some((x, y));
+                let at =
+                    winit::dpi::PhysicalPosition::new((x * cx.scale) as f64, (y * cx.scale) as f64);
+                view.event(
+                    cx,
+                    &WindowEvent::CursorMoved {
+                        device_id,
+                        position: at,
+                    },
+                );
+                for &state in states {
+                    view.event(
+                        cx,
+                        &WindowEvent::MouseInput {
+                            device_id,
+                            state,
+                            button,
+                        },
+                    );
+                }
+            }
+        }
+        // `scroll:x,y,dy`: a trackpad's precise scroll of `dy` logical px
+        // (positive: towards the end) with the mouse at x,y.
+        Some(("scroll", rest)) => {
+            let v: Vec<f32> = rest
+                .split(',')
+                .filter_map(|v| v.trim().parse::<f32>().ok())
+                .collect();
+            if let [x, y, dy] = v[..] {
+                cx.cursor = Some((x, y));
+                let device_id = winit::event::DeviceId::dummy();
+                view.event(
+                    cx,
+                    &WindowEvent::CursorMoved {
+                        device_id,
+                        position: winit::dpi::PhysicalPosition::new(
+                            (x * cx.scale) as f64,
+                            (y * cx.scale) as f64,
+                        ),
+                    },
+                );
+                view.event(
+                    cx,
+                    &WindowEvent::MouseWheel {
+                        device_id,
+                        delta: winit::event::MouseScrollDelta::PixelDelta(
+                            winit::dpi::PhysicalPosition::new(0.0, -(dy * cx.scale) as f64),
+                        ),
+                        phase: winit::event::TouchPhase::Moved,
+                    },
+                );
+            }
+        }
+        // `drop:x,y,path`: a file dragged in from another app dropped at
+        // logical px (D-285), as winit reports it.
+        Some(("drop", rest)) => {
+            let mut it = rest.splitn(3, ',');
+            if let (Some(Ok(x)), Some(Ok(y)), Some(path)) = (
+                it.next().map(|v| v.trim().parse::<f32>()),
+                it.next().map(|v| v.trim().parse::<f32>()),
+                it.next(),
+            ) {
+                cx.cursor = Some((x, y));
+                view.event(cx, &WindowEvent::DroppedFile(path.trim().into()));
+            }
+        }
+        // `blur` and `focus`: the window goes to the background and comes
+        // back (D-249).
+        None if step == "blur" || step == "focus" => {
+            view.event(cx, &WindowEvent::Focused(step == "focus"));
+        }
+        Some(("wait", ms)) => {
+            return Some(Duration::from_millis(ms.parse().unwrap_or(0)));
+        }
+        _ => eprintln!("OXIDE_SNAPSHOT_INPUT: can't do {step:?}"),
+    }
+    None
+}
+
+/// The title bar is IntelliJ's header's height, which follows the density
+/// (D-188), and AppKit's own in full screen (D-190): after a paint or a
+/// resize that changed which, remake it; the view sees its new height next
+/// frame.
+/// The corner radius of a borderless window's body (D-443): the opaque,
+/// unblurred quad filling its `w` × `h` (logical px, the window's size
+/// rounded up to device px). `None` if nothing fills it.
+fn body_radius(scene: &Scene, w: f32, h: f32) -> Option<f32> {
+    scene
+        .quads()
+        .find(|q| {
+            q.blur == 0.0
+                && q.background.a >= 0.99
+                && q.bounds.x.abs() < 0.5
+                && q.bounds.y.abs() < 0.5
+                && (q.bounds.w - w).abs() < 1.0
+                && (q.bounds.h - h).abs() < 1.0
+        })
+        .map(|q| q.corner_radius)
+        .filter(|&r| r > 0.0)
+}
+
+fn sync_title_bar(options: &HostOptions, title_bar: &mut f32, cx: &mut Cx) {
+    let want = if cx.window.fullscreen().is_some() {
+        0.0
+    } else {
+        crate::theme::metrics().header
+    };
+    if options.transparent_titlebar && want != *title_bar {
+        *title_bar = want;
+        let made = crate::platform::set_title_bar(&cx.window, want);
+        // Full screen: AppKit's bar slides over the content when the
+        // mouse is at the top; the app's header keeps its own height
+        // (D-284).
+        cx.titlebar_height = if want > 0.0 {
+            made
+        } else {
+            crate::theme::metrics().header
+        };
+        cx.window.request_redraw();
     }
 }
 

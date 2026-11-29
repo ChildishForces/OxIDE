@@ -10,17 +10,23 @@ This is the companion to [`rendering.md`](rendering.md), which covers how a `Sce
 
 ## 1. The host (`host.rs`)
 
-`oxide_ui::run(view, HostOptions)` owns everything platform-related and drives one `View`:
+`oxide_ui::run_app(app, view, HostOptions)` owns everything platform-related and drives a `View` per top-level window (ADR 0022, D-577); `oxide_ui::run(view, HostOptions)` is an app of one window (the spikes, the kitchen sink):
 
 ```text
 EventLoop<UiEvent>
- └─ Host<V: View>
-     ├─ Gfx: GpuContext, Surface, SurfaceConfiguration, Renderer, TextSystem, Scene,
-     │       accesskit_winit::Adapter
-     ├─ Cx:  window, logical size, scale, cursor, FrameTimer, refresh rate,
-     │       + request flags (redraw / exit / accessibility-dirty)
-     └─ view: V
+ └─ Host
+     ├─ app: Box<dyn App>        makes the windows views ask for
+     ├─ Gfx: GpuContext, Renderer, TextSystem          (shared by every window)
+     └─ tops: Vec<Top>, each:
+         ├─ view: Box<dyn View>
+         ├─ Surface, SurfaceConfiguration, Scene, back buffer, accesskit_winit::Adapter
+         ├─ Cx: window, logical size, scale, cursor, FrameTimer, refresh rate,
+         │      + requests (redraw / exit / accessibility-dirty / open / close / focus)
+         ├─ its own timing: title bar, live resize, zoom, timed redraw, occlusion, pacing
+         └─ windows: its secondary windows (§1.4)
 ```
+
+**Several windows (ADR 0022).** A view asks for another top-level window with `cx.open_window(args)`: a command line, as the app's own (a folder, `--welcome`). After the callback, `App::open(id, args)` answers with a new view and its options (`Opened::New`), a window already showing it to bring forward (`Opened::Focus`), or nothing. `cx.close_window()` closes the view's window: its view saves (`View::will_exit`), its secondary windows go, `App::closed(id)` is told, and when it was the last, `App::all_closed(id)` gives a window to show instead (the welcome screen) or `None` to quit. `cx.exit()` quits: every view saves. A window closed by its close button closes the same way. The window with the keys (a top-level window, or one of its secondary windows) gets the menu bar's choices; each `KitWindow` makes its own menu bar the app's when its window gains focus (`NativeMenu::activate`), so the menus' enabled states are its view's. A wake (`Waker::wake`) reaches every view. The requests on `Cx` take `&self`, so a view can ask while drawing.
 
 ### 1.1 Startup
 
@@ -75,7 +81,7 @@ Besides the main window, the host runs **secondary windows** for popups the user
 - **Stacking:** each is ordered just above the IDE's window when it opens, and again whenever the IDE's window comes forward (`platform::order_above`): above it, without moving with it.
 - **Events and drawing:** a secondary window's events go to `View::window_event`, and its frames to `View::window_paint` (damage and blits as the main window's). Its timed redraws join the loop's scheduling. When one closes, the IDE's window takes focus back.
 - **Overlays' windows (D-427):** every overlay of the main window's tree but window-filling ones (`Placement::Fill`: modal dialogs, the dock preview) is shown in a native window of its own, so a menu or popup can reach past the IDE window's edges. The overlay stays in the main tree (its widgets, callbacks and keys unchanged); `KitWindow` opens a `WindowStyle::Overlay` window per overlay after each main paint (`sync_overlay_windows`), moves and resizes it with the overlay, and closes it with it. Its frames paint the overlay's subtree at the window's origin (`WidgetTree::paint_overlay`, `Scene::set_origin`); the main window's paint skips such overlays and marks those its damage reaches to paint again (`overlay_dirty`, `View::window_dirty`). Its mouse events are moved into the main window's px and handled as the main window's (`overlay_window_event`). On macOS the window never becomes key or main (winit's class's `canBecomeKeyWindow`/`canBecomeMainWindow` answer no for windows listed as overlays: swapping the class instead trips AppKit's property cache), so the IDE's window keeps the keys, its input method and its active look; it's a child window of the IDE's (moving and hiding with it); a tracking area brings it mouse moves though it isn't key; tooltips' and expansions' windows let the mouse through (`set_cursor_hittest`). Placement keeps within the screen's visible area around the window (`platform::screen_around`) instead of the window. A new window reads as occluded for a moment: its frame is retried every 50 ms for up to a second. Headless (and with `OXIDE_OVERLAY_WINDOWS=0`) overlays stay in the window; `OXIDE_OVERLAY_WINDOWS=1` puts them in windows headless too (each drawn to its own `-window-<id>.png`). Secondary windows' own trees keep their overlays inside them.
-- **Snapshots:** no native windows headless. A window the view opens gets focus (an overlay's doesn't) (typed text goes to it, clicks inside its rect go to it in its own coordinates), and at the end each is drawn to `<name>-window-<id>.png` and onto the main image where it sits.
+- **Snapshots:** no native windows headless. Every top-level window's view is woken, updated and painted each step; script steps go to the newest (the one with the keys); each is written at the end, the first to the snapshot's path and the rest to `<name>-top-<id>.png` (ADR 0022). A window the view opens gets focus (an overlay's doesn't) (typed text goes to it, clicks inside its rect go to it in its own coordinates), and at the end each is drawn to `<name>-window-<id>.png` and onto the main image where it sits.
 
 ## 2. Text input and IME (`text_input.rs`)
 
