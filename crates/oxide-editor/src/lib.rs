@@ -335,6 +335,9 @@ pub struct EditorView {
     /// line between rows), and character ranges within them.
     line_bgs: Vec<(Range<usize>, Paint)>,
     char_bgs: Vec<(Range<usize>, Paint)>,
+    /// Uses of the symbol at the caret (D-586), in order: each one's
+    /// chars and whether it writes the symbol.
+    usages: Vec<(Range<usize>, bool)>,
     /// Line numbers and the gutter (off for a plain text box, e.g. a
     /// commit message; D-154), and the hint shown while it's empty.
     gutter: bool,
@@ -1670,6 +1673,35 @@ impl EditorView {
         true
     }
 
+    /// Highlight the uses of the symbol at the caret (D-586): char ranges,
+    /// and whether each writes it. Returns the rows to repaint (where
+    /// the old ones and the new ones are).
+    pub fn set_usages(&mut self, mut usages: Vec<(Range<usize>, bool)>) -> Vec<Rect> {
+        usages.sort_by_key(|(r, _)| (r.start, r.end));
+        if usages == self.usages {
+            return Vec::new();
+        }
+        let len = self.buffer.len_chars();
+        let mut lines: Vec<usize> = self
+            .usages
+            .iter()
+            .chain(&usages)
+            .flat_map(|(r, _)| {
+                let line = |c: usize| self.buffer.char_to_line_col(c.min(len)).0;
+                line(r.start)..=line(r.end)
+            })
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        self.usages = usages;
+        lines.into_iter().map(|l| self.row_rect(l)).collect()
+    }
+
+    /// The uses highlighted (D-586).
+    pub fn usages(&self) -> &[(Range<usize>, bool)] {
+        &self.usages
+    }
+
     /// The backgrounds set by [`set_backgrounds`](Self::set_backgrounds):
     /// lines, then chars.
     pub fn backgrounds(&self) -> (&[Background], &[Background]) {
@@ -1842,6 +1874,7 @@ impl EditorView {
             change_clicks: Vec::new(),
             line_bgs: Vec::new(),
             char_bgs: Vec::new(),
+            usages: Vec::new(),
             gutter: true,
             placeholder: None,
             annotations: None,
@@ -5120,6 +5153,32 @@ impl Widget for EditorView {
                 ));
             }
 
+            // Uses of the symbol at the caret (D-586), under find matches.
+            if !self.usages.is_empty() {
+                let line_end = line_start + line_len;
+                let from = self.usages.partition_point(|(r, _)| r.end < line_start);
+                for (r, write) in self.usages[from..]
+                    .iter()
+                    .take_while(|(r, _)| r.start <= line_end)
+                {
+                    let c0 = r.start.saturating_sub(line_start).min(line_len);
+                    let c1 = r.end.saturating_sub(line_start).min(line_len);
+                    let x0 =
+                        shaped_plain.x_for_byte(tp(self.buffer.line_col_to_byte(line, c0))) / s;
+                    let x1 =
+                        shaped_plain.x_for_byte(ep(self.buffer.line_col_to_byte(line, c1))) / s;
+                    let color = if *write {
+                        theme::EDITOR_USAGE_WRITE.get()
+                    } else {
+                        theme::EDITOR_USAGE.get()
+                    };
+                    cx.scene.quad(Quad::fill(
+                        Rect::new(text_x + x0, y, (x1 - x0).max(1.0), self.line_h),
+                        color,
+                    ));
+                }
+            }
+
             // Find matches, under the selection and text.
             if !self.search.is_empty() {
                 let line_end = line_start + line_len;
@@ -7043,6 +7102,23 @@ mod tests {
         );
         // Flush, or not touching: none.
         assert!(selection_fillets(r, Some((40.0, 60.0)), Some((60.0, 90.0))).is_empty());
+    }
+
+    /// Usage highlights (D-586): kept in order, the rows of the old and
+    /// new ones repainted, nothing when they're the same.
+    #[test]
+    fn usage_highlights_repaint_their_rows() {
+        let (mut tree, id) = in_tree("let a = 1;\nlet b = a;\n\na += b;\n");
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let rows = e.set_usages(vec![(26..27, true), (4..5, true), (19..20, false)]);
+        assert_eq!(e.usages()[0], (4..5, true), "in order");
+        assert_eq!(rows.len(), 3, "rows 0, 1 and 3");
+        assert!(
+            e.set_usages(vec![(4..5, true), (19..20, false), (26..27, true)])
+                .is_empty()
+        );
+        let rows = e.set_usages(Vec::new());
+        assert_eq!(rows.len(), 3, "the old rows");
     }
 
     /// F2 / ⇧F2 (D-584): the caret to the next or previous problem,

@@ -8640,6 +8640,24 @@ D-581's ADR track is replaced as follows:
 - **Kept simple:** places are positions, not markers, so an older place can drift when the text above it changes later. The latest place, the one used most, is always exact. Edits made in the active editor by something else (a code action, a reload from disk) count as yours.
 - **Verified:** a unit test of the history (merging, skipping the caret's line, Next, a new edit restarting) and a workbench test (edit `a.txt`, open `b.txt`, ⇧⌘⌫ returns to just after the edit, Back goes to `b.txt`).
 
+### D-586 · Usages of the symbol at the caret highlighted (S1)
+
+- **What:** IntelliJ's "Highlight usages of element at caret" (GAPS §3, High). The uses of the symbol at the caret in the file get a background, a different one for writes, from the language server's `textDocument/documentHighlight`.
+- **The client:** `LspClient::document_highlight`, answered as `LspEvent::DocumentHighlights`, each range with whether it's a write (kind 3). The capability is now declared.
+- **When it asks:** the workbench's `run_usage_highlights` runs with hover, every frame. It does work only when the active editor's caret or text version changed:
+  - it asks once this frame's edits have reached the server, cancelling any question still in flight;
+  - it asks only on or just after a word, with one caret and no selection;
+  - while the caret moves within a highlighted use (the same symbol), it doesn't ask;
+  - when the text changes, the caret leaves the uses, the editor stops being active or the setting goes off, they're cleared.
+- **What it applies:** an answer only for the caret and version it was asked for.
+- **Drawing:** `EditorView::set_usages` keeps them in order and returns the rows of the old and new ones to repaint. They're drawn per row under find matches, like them, with two new theme colours, `editor.usage` and `editor.usage_write`. The values are Darcula's (`#344134`, `#40332b`) and approximately IntelliJ Light's (`#edebfc`, `#fcdcdc`).
+- **Setting:** **Editor ▸ General ▸ Highlight usages of element at caret**, on by default.
+- **Not done:** marks on the error stripe for each use (IntelliJ shows them), and highlighting without a server.
+- **Verified:**
+  - an `oxide-lsp` test against rust-analyzer (an alias's five uses in `main.rs`) and an editor test (order, repainted rows);
+  - a live snapshot of `axum-service`'s `state.rs`: clicking the field `todos` in `self.todos` gave 6 uses, and the local `out` gave 4, drawn as one write (its `let`) and three reads.
+  - On the local `let todos` binding in `list()`, rust-analyzer answered with nothing. That's the server's answer; OxIDE asked at the right place (line 20, column 13).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

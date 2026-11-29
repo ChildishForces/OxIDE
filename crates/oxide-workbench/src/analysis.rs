@@ -166,6 +166,10 @@ fn semantic_style(capture: &str, modifiers: &[&str]) -> Option<Highlight> {
     Some(h)
 }
 
+/// A document highlight answer (D-586): the editor, the version and caret
+/// it's for, and the uses (chars, and whether each writes).
+pub type HighlightResult = (WidgetId, u64, usize, Vec<(Range<usize>, bool)>);
+
 /// A hover answer: editor, the char asked about, Markdown, and the range
 /// it's about (chars).
 pub type HoverResult = (WidgetId, usize, Option<String>, Option<Range<usize>>);
@@ -465,6 +469,10 @@ pub struct Analysis {
     pub usage_results: Vec<(u64, Option<usize>)>,
     /// A hover request in flight: server, id, editor, version, char.
     hover_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
+    /// A document highlight request in flight (D-586): server, id,
+    /// editor, version, caret.
+    highlight_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
+    pub highlight_result: Option<HighlightResult>,
     /// Its answer, for the text on screen: (editor, char, Markdown, the
     /// range it's about in chars).
     pub hover_result: Option<HoverResult>,
@@ -595,6 +603,8 @@ impl Analysis {
             probe_pending: None,
             probe_result: None,
             hover_pending: None,
+            highlight_pending: None,
+            highlight_result: None,
             hover_result: None,
             signature_pending: None,
             signature_result: None,
@@ -1859,6 +1869,30 @@ impl Analysis {
         true
     }
 
+    /// The uses of the symbol at `editor`'s caret (D-586); the answer
+    /// lands in `highlight_result`, for this caret and version. A request
+    /// still in flight is cancelled. False if no server serves it.
+    pub fn document_highlight(&mut self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
+        if let Some((s, id, ..)) = self.highlight_pending.take()
+            && let Some(old) = &self.servers[s].client
+        {
+            old.cancel(id);
+        }
+        let Some(doc) = self.docs.get(&self.primary(editor)) else {
+            return false;
+        };
+        let Some(c) = &self.servers[doc.server].client else {
+            return false;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return false;
+        };
+        let caret = e.buffer.caret();
+        let id = c.document_highlight(&doc.uri, e.buffer.utf16_position(caret));
+        self.highlight_pending = Some((doc.server, id, editor, e.buffer.version(), caret));
+        true
+    }
+
     /// Does the word at char `at` in `editor` resolve (⌘-hover)? Asks
     /// for its definition; a hit lands in `probe_result`.
     pub fn probe(&mut self, tree: &mut WidgetTree, editor: WidgetId, at: usize) {
@@ -2422,6 +2456,31 @@ impl Analysis {
                     self.signature_result = Some((editor, signatures));
                 }
             }
+            LspEvent::DocumentHighlights { id, highlights } => {
+                let Some((server, want, editor, version, caret)) = self.highlight_pending else {
+                    return;
+                };
+                if server != s || id != want {
+                    return;
+                }
+                self.highlight_pending = None;
+                if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
+                    && e.buffer.version() == version
+                {
+                    let b = &e.buffer;
+                    let uses = highlights
+                        .iter()
+                        .map(|(r, write)| {
+                            (
+                                b.char_at_utf16(r.start.line, r.start.character)
+                                    ..b.char_at_utf16(r.end.line, r.end.character),
+                                *write,
+                            )
+                        })
+                        .collect();
+                    self.highlight_result = Some((editor, version, caret, uses));
+                }
+            }
             LspEvent::Hover {
                 id,
                 markdown,
@@ -2917,6 +2976,7 @@ impl Analysis {
             &mut self.probe_pending,
             &mut self.signature_pending,
             &mut self.hover_pending,
+            &mut self.highlight_pending,
             &mut self.rename_pending,
         ] {
             if p.is_some_and(|(s, ..)| s == i) {

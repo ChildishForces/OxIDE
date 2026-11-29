@@ -239,6 +239,9 @@ tokens! {
     /// The editor's selection while it or its window isn't focused (D-247).
     EDITOR_SELECTION_INACTIVE = "editor.selection_inactive";
     EDITOR_LINK = "editor.link";
+    /// Uses of the symbol at the caret (D-586): reads, and writes.
+    EDITOR_USAGE = "editor.usage";
+    EDITOR_USAGE_WRITE = "editor.usage_write";
     INLAY_TEXT = "editor.inlay_text";
     INLAY_BACKGROUND = "editor.inlay_background";
     /// Snippet stops: the current one and the others.

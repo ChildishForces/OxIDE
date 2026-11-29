@@ -524,6 +524,12 @@ pub enum LspEvent {
         markdown: Option<String>,
         range: Option<Range>,
     },
+    /// The result of [`LspClient::document_highlight`] (D-586): the
+    /// symbol's uses in the document, each with whether it writes it.
+    DocumentHighlights {
+        id: RequestId,
+        highlights: Vec<(Range, bool)>,
+    },
     /// The result of [`LspClient::goto`], with the round trip time.
     Locations {
         id: RequestId,
@@ -631,6 +637,7 @@ enum Pending {
     Locations(Instant),
     Resolve,
     Hover,
+    DocumentHighlight,
     SignatureHelp,
     CodeActions,
     ResolveCodeAction,
@@ -1081,6 +1088,7 @@ impl LspClient {
                         "diagnostic": { "dynamicRegistration": false },
                         "definition": { "linkSupport": true },
                         "hover": { "contentFormat": ["markdown", "plaintext"] },
+                        "documentHighlight": { "dynamicRegistration": false },
                         "signatureHelp": {
                             "signatureInformation": {
                                 "documentationFormat": ["markdown", "plaintext"],
@@ -1522,6 +1530,18 @@ impl LspClient {
         id
     }
 
+    /// The uses of the symbol at `at` (line, UTF-16 column) in the
+    /// document (D-586). Answered as [`LspEvent::DocumentHighlights`]
+    /// with this id.
+    pub fn document_highlight(&self, uri: &str, at: (u32, u32)) -> RequestId {
+        let id = self.next_id(Pending::DocumentHighlight);
+        self.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "textDocument/documentHighlight",
+            "params": { "textDocument": { "uri": uri }, "position": position_json(at) },
+        }));
+        id
+    }
+
     /// Fill in an item's lazy parts (`CompletionItem::resolve`). Answered
     /// as [`LspEvent::CompletionResolved`] with this id.
     pub fn resolve_completion(&self, item: &Value) -> RequestId {
@@ -1935,6 +1955,15 @@ fn handle(
                 Pending::WillRenameFiles => Some(LspEvent::WillRenameFiles {
                     id,
                     edit: result.is_object().then(|| workspace_edit(result)),
+                }),
+                // Kind 3 is Write; 1 (Text) and 2 (Read) read.
+                Pending::DocumentHighlight => Some(LspEvent::DocumentHighlights {
+                    id,
+                    highlights: result.as_array().map_or_else(Vec::new, |a| {
+                        a.iter()
+                            .map(|h| (range(&h["range"]), h["kind"].as_u64() == Some(3)))
+                            .collect()
+                    }),
                 }),
                 Pending::Hover => Some(LspEvent::Hover {
                     id,

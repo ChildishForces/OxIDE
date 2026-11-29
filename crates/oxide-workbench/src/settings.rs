@@ -702,6 +702,13 @@ pub fn platform() -> Vec<SettingDef> {
             10,
         ),
         SettingDef::bool("editor.caret_blink", "Caret blinks", "Editor/General", true),
+        SettingDef::bool(
+            "editor.highlight_usages",
+            "Highlight usages of element at caret",
+            "Editor/General",
+            true,
+        )
+        .help("Every read and write of the symbol at the caret, in the file, as its language server finds them."),
         // Smart keys (D-583), IntelliJ's Editor ▸ General ▸ Smart Keys.
         SettingDef::bool(
             "editor.smart_keys.pair_brackets",
@@ -821,6 +828,7 @@ pub fn platform() -> Vec<SettingDef> {
         (crate::viewers::TRACKPAD_PANS_KEY, "UI Options"),
         ("editor.minimap", "Appearance"),
         ("editor.caret_blink", "Appearance"),
+        ("editor.highlight_usages", "Highlight on Caret Movement"),
         ("editor.sticky_lines", "Sticky Lines"),
         ("editor.sticky_lines_max", "Sticky Lines"),
         ("editor.soft_wrap_files", "Soft Wraps"),

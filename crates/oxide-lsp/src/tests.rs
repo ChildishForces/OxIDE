@@ -383,6 +383,20 @@ fn rust_analyzer_diagnostics_and_completion() {
         sent.elapsed().as_secs_f32() * 1000.0
     );
 
+    // Document highlights (D-586): the alias's uses in this file.
+    let id = client.document_highlight(&uri, (row as u32, col + 2));
+    let Some(LspEvent::DocumentHighlights { highlights, .. }) =
+        wait(&mut |e| matches!(e, LspEvent::DocumentHighlights { id: i, .. } if *i == id))
+    else {
+        panic!("document highlight answered");
+    };
+    eprintln!("document highlights: {highlights:?}");
+    assert!(!highlights.is_empty(), "uses of the alias");
+    assert!(
+        highlights.iter().any(|(r, _)| r.start.line == row as u32),
+        "including the one asked about: {highlights:?}"
+    );
+
     // Semantic tokens, decoded to absolute positions and named by the
     // legend.
     let legend = legend.expect("rust-analyzer offers semantic tokens");

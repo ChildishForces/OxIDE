@@ -78,7 +78,7 @@
 - [x] **Last Edit Location** (§3 Navigation; High) (D-585)
 - [ ] Recent Locations (§3 Navigation; Medium)
 - [ ] Next / Previous Change (§3 Navigation; Medium)
-- [ ] **Highlight usages of the element at the caret** (§3 Navigation; High)
+- [x] **Highlight usages of the element at the caret** (§3 Navigation; High) (D-586)
 - [ ] Move caret to the matching brace (§3 Navigation; Medium)
 - [ ] Next / Previous Method (§3 Navigation; Medium)
 - [x] **Pair insertion settings and Rust's raw-string `#` pairing** (§3 Paired characters; High) (D-583)

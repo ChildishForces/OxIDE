@@ -2406,7 +2406,15 @@ mod tests {
         let d = defs();
         let s = sections(&d, "Editor/General");
         let names: Vec<&str> = s.iter().map(|(n, _)| *n).collect();
-        assert_eq!(names, ["Appearance", "Sticky Lines", "Soft Wraps"]);
+        assert_eq!(
+            names,
+            [
+                "Appearance",
+                "Sticky Lines",
+                "Highlight on Caret Movement",
+                "Soft Wraps"
+            ]
+        );
         assert!(!group_description("Editor").is_empty());
         assert!(label_width(&s[1].1) > 60.0);
     }

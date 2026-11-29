@@ -3,7 +3,7 @@ id: navigation
 title: Navigating code
 group: Navigation
 order: 31
-summary: Going to declarations, implementations and usages, the Find tool window, the next problem, Back and Forward, File Structure and the Structure tool window, breadcrumbs, bookmarks, and moving between tabs.
+summary: Going to declarations, implementations and usages, usages highlighted at the caret, the Find tool window, the next problem, Back and Forward, File Structure and the Structure tool window, breadcrumbs, bookmarks, and moving between tabs.
 ---
 OxIDE's code navigation follows IntelliJ's: the same commands, keys and popups. Most of it is in the **Navigate** menu. Going to declarations and usages asks the file's language server, so it works in any language whose server is running; File Structure, the Structure tool window and breadcrumbs come from the file's syntax and work as soon as the file opens.
 
@@ -60,6 +60,10 @@ These commands are also in the editor's right-click menu under **Go To**.
 ### Library files
 
 A declaration outside your project (in a library's sources, for example) opens **read-only**: the status bar says so, and nothing can change or save it. The project's language server serves it, so you can keep navigating from there.
+
+## Usages highlighted at the caret
+
+With the caret on a symbol, its other uses in the file are highlighted as you move: reads in one colour, writes (assignments) in another. They stay while the caret moves within one of them, and go when it moves off or you type. The file's language server finds them, so this works where one is running. Turn it off with **Settings ▸ Editor ▸ General ▸ Highlight usages of element at caret**.
 
 ## Show Usages
 

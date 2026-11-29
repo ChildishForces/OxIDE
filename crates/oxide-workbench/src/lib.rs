@@ -1017,6 +1017,10 @@ pub struct Workbench {
     usages: usages::Usages,
     /// ⌥F7 asked for usages of this name: they go to the tool window.
     usages_for: Option<String>,
+    /// Usage highlights (D-586): the editor, version and caret last
+    /// looked at, and the editor and version the shown ones are for.
+    usages_seen: Option<(WidgetId, u64, usize)>,
+    usages_shown: Option<(WidgetId, u64)>,
     /// The Problems tool window (D-104).
     problems: problems::Problems,
     /// The Structure tool window and File Structure popup (D-218).
@@ -2240,6 +2244,8 @@ impl Workbench {
             pending_format: None,
             usages,
             usages_for: None,
+            usages_seen: None,
+            usages_shown: None,
             problems,
             structure,
             history: history::History::default(),
@@ -8509,10 +8515,89 @@ impl Workbench {
         self.open_and_focus(tree, path, at);
     }
 
+    /// Highlight the uses of the symbol at the caret (D-586), IntelliJ's
+    /// "Highlight usages of element at caret". When the active editor's
+    /// caret or text changes: highlights go when the text changed or the
+    /// caret left them (staying while it moves within one), and the server
+    /// is asked again (only once this frame's edits have reached it:
+    /// `synced`). Answers apply only to the caret and text they're for.
+    fn run_usage_highlights(
+        &mut self,
+        tree: &mut WidgetTree,
+        active: Option<WidgetId>,
+        synced: bool,
+    ) {
+        if let Some((editor, version, caret, uses)) = self.analysis.highlight_result.take()
+            && let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
+            && e.buffer.version() == version
+            && e.buffer.caret() == caret
+        {
+            for r in e.set_usages(uses) {
+                tree.invalidate(r);
+            }
+            self.usages_shown = Some((editor, version));
+        }
+        let on = self.settings.bool("editor.highlight_usages");
+        // Another editor's, or stale: cleared.
+        if let Some((shown, version)) = self.usages_shown {
+            let stale = tree
+                .get_mut_quiet::<EditorView>(shown)
+                .is_none_or(|e| e.buffer.version() != version);
+            if !on || active != Some(shown) || stale {
+                if let Some(e) = tree.get_mut_quiet::<EditorView>(shown) {
+                    for r in e.set_usages(Vec::new()) {
+                        tree.invalidate(r);
+                    }
+                }
+                self.usages_shown = None;
+            }
+        }
+        let Some(editor) = active.filter(|_| on && synced) else {
+            return;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return;
+        };
+        let caret = e.buffer.caret();
+        let key = (editor, e.buffer.version(), caret);
+        if self.usages_seen == Some(key) {
+            return;
+        }
+        self.usages_seen = Some(key);
+        // Within one of the uses shown: the same symbol, nothing to ask.
+        if e.usages()
+            .iter()
+            .any(|(r, _)| r.start <= caret && caret <= r.end)
+        {
+            return;
+        }
+        let cleared = if e.usages().is_empty() {
+            Vec::new()
+        } else {
+            self.usages_shown = None;
+            e.set_usages(Vec::new())
+        };
+        // Only on (or just after) a word, with one caret and no selection.
+        let on_word = {
+            let rope = e.buffer.rope();
+            let word = |c: char| c.is_alphanumeric() || c == '_';
+            (caret < rope.len_chars() && word(rope.char(caret)))
+                || (caret > 0 && word(rope.char(caret - 1)))
+        };
+        let ask = on_word && e.buffer.sel.is_empty() && !e.buffer.has_extra_carets();
+        for r in cleared {
+            tree.invalidate(r);
+        }
+        if ask {
+            self.analysis.document_highlight(tree, editor);
+        }
+    }
+
     /// Hover docs and Quick Documentation, and Parameter Info. `synced`:
     /// this frame's edits have just been sent to the servers.
     fn run_hover(&mut self, tree: &mut WidgetTree, synced: bool) {
         let active = self.editors.active().map(|d| d.editor);
+        self.run_usage_highlights(tree, active, synced);
         // While stopped, resting on an expression shows its value instead
         // of documentation (D-179).
         if self.debug.stopped()
