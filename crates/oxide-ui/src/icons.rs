@@ -83,6 +83,8 @@ icon!(script, "javaScript.svg");
 icon!(shell, "shell.svg");
 icon!(image, "image.svg");
 icon!(archive, "archive.svg");
+// Font files (D-547): IntelliJ's expui `fileTypes/font`.
+icon!(font, "font.svg");
 icon!(config, "config.svg");
 icon!(editor_config, "editorConfig.svg");
 // Tool window stripe buttons (20×20).
@@ -222,6 +224,8 @@ pub fn for_file(name: &str) -> &'static Icon {
         // Zip and its kin: what the archive viewer opens (D-546).
         "zip" | "tar" | "gz" | "tgz" | "xz" | "bz2" | "7z" | "jar" | "war" | "ear" | "whl"
         | "epub" | "nupkg" | "vsix" | "apk" | "aar" | "xpi" => archive(),
+        // What the font viewer opens, and the web's fonts (D-547).
+        "ttf" | "otf" | "ttc" | "otc" | "woff" | "woff2" => font(),
         "ini" | "cfg" | "conf" | "properties" | "env" => config(),
         _ => unknown(),
     }
@@ -251,6 +255,7 @@ mod tests {
             shell(),
             image(),
             archive(),
+            font(),
             config(),
             editor_config(),
         ] {
@@ -261,6 +266,8 @@ mod tests {
         assert_eq!(for_file(".gitignore"), config());
         assert_eq!(for_file("LICENSE"), text());
         assert_eq!(for_file("book.epub"), archive());
+        assert_eq!(for_file("Inter-Regular.TTF"), font());
+        assert_eq!(for_file("Family.ttc"), font());
         assert_eq!(for_file("pkg-1.0-py3-none-any.whl"), archive());
         assert_eq!(for_file("thing.weird"), unknown());
     }

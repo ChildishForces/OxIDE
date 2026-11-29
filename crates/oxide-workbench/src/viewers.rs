@@ -47,7 +47,7 @@ pub enum Kind {
 }
 
 const IMAGES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"];
-const FONTS: &[&str] = &["ttf", "otf", "ttc"];
+const FONTS: &[&str] = &["ttf", "otf", "ttc", "otc"];
 const ZIPS: &[&str] = &[
     "zip", "jar", "war", "ear", "whl", "nupkg", "vsix", "apk", "aar", "epub", "xpi",
 ];

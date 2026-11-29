@@ -7994,6 +7994,17 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
 - **Done:** `icons::for_file` gives the archive icon to every kind the archive viewer opens (D-532), not just zip, jar and the tar family: `epub` and `whl`, as asked, and `war`, `ear`, `nupkg`, `vsix`, `apk`, `aar` and `xpi`, so the project view and tabs agree with the viewer.
 - **Verified:** the icon test checks `book.epub` and a wheel's name; fmt, clippy (zero warnings), all tests.
 
+### D-547 · A font icon for font files
+
+- **What (Chris):** "Do we have a font icon for the fonts too?" No: they had the unknown file's icon.
+- **Done:** IntelliJ's expui `fileTypes/font` ("Aa"; the dark variant, from OpenIDEA's copy of the set, unchanged) as `icons::font`, credited in `icons/README.md`.
+  - **Where it shows:** `ttf`, `otf`, `ttc` and `otc`, and the web's `woff` and `woff2`. A WOFF is a font even though the viewer can't read it yet (it opens in the hex view).
+  - **The viewer:** it opens `.otc` (an OpenType collection) as well, the same as a TTC.
+- **Verified:**
+  - The icon test: `Inter-Regular.TTF` and `Family.ttc` get it.
+  - A snapshot: "Aa" on `Inter-Bold.ttf`'s tab and in the breadcrumbs.
+  - fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
