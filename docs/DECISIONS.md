@@ -8351,6 +8351,18 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **What depends on them,** and a spike to close the gaps: plugin UI update cost, copying data across the boundary, a helper's round trip, a native grammar loaded from disk.
 - **Not started:** code waits for those choices.
 
+### D-566 · Third-party plugins via WASM, OxIDE's own via native plugins (user)
+
+- **Chris:** "Plugins via WASM, OxIDE's own via native plugins." This settles D-565's open choices:
+  - **Third-party plugins** are WASM components (ADR 0018's loader, grown with the widget-tree UI Chris chose).
+  - **OxIDE's own components** are native plugins, libraries loaded in process at full speed, signed by OxIDE: grammars, languages and their tooling.
+- **The boundary:** a native plugin is written in Rust throughout, and only its exported boundary is C-ABI (`extern "C"` functions, `#[repr(C)]` data). Rules that follow:
+  - each side frees what it allocated;
+  - panics are caught at the boundary;
+  - the host's objects (its widget tree) are reached through a table of host functions, not shared Rust types.
+- **Signing:** on macOS, a hardened-runtime app loads only libraries signed by its own team (library validation), whatever their ABI. OxIDE's own plugins are signed and notarised by OxIDE, which is why third parties' code stays WASM.
+- **Next:** the ADR for the native plugin interface (and how it mirrors the WASM one), for Chris to accept before code.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
