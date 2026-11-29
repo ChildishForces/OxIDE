@@ -8432,6 +8432,13 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - The Windows assets' program paths (`wgsl-analyzer.exe` at the zip's top, `bin/glsl_analyzer.exe`), which come from the projects' naming and weren't opened.
 - **Revisit:** if a tool stops publishing checksums, or GitHub's rate limit is hit by people with many tools. Signed indexes (ADR 0020 §5) remain for OxIDE's own native components, should they come back.
 
+### D-571 · A number field's stepper shows the up-and-down cursor
+
+- **What:** over a number field's stepper (D-561) the pointer becomes the vertical resize cursor (`NsResize`, AppKit's `resizeUpDownCursor`), since a drag there scrubs the number. It stays so through a drag that leaves the stepper and goes back to the arrow when the button is released outside it, or the pointer moves onto the text or out of the field. The cursor is set only when that changes, not on every move.
+- **Why:** Chris asked for it; it says the stepper can be dragged, as a split's divider does.
+- **Verified:** clippy clean, tests pass. A cursor isn't drawn in snapshots, so it's untested live.
+- **Revisit:** if the text part should show the I-beam (no text field sets it yet).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

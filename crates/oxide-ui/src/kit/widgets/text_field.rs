@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use oxide_render::{Quad, Rect, ShapedLine};
 use taffy::{Dimension, Style};
+use winit::window::CursorIcon;
 
 use crate::kit::widgets::basic::ui_style;
 use crate::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget};
@@ -82,6 +83,8 @@ struct Stepper {
     /// A press on it: where, the number then, which half, and whether
     /// it's become a drag.
     press: Option<(f32, f32, bool, bool)>,
+    /// The pointer is over it, so the up-and-down cursor shows.
+    hover: bool,
 }
 
 /// The stepper's column, at the box's right.
@@ -122,6 +125,7 @@ impl TextField {
             integer: false,
             decimals: 3,
             press: None,
+            hover: false,
         });
         f.set_text(format_number(value, false, 3));
         f
@@ -388,6 +392,29 @@ impl TextField {
         let Some(r) = self.stepper_rect(b) else {
             return false;
         };
+        let inside = |pos: &(f32, f32)| {
+            pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h
+        };
+        // Over the stepper the cursor is the up-and-down one (it scrubs);
+        // it stays so through a drag that leaves it.
+        let hover = match event {
+            Event::MouseMoved { pos } => Some(inside(pos)),
+            Event::MouseExited if st.press.is_none() => Some(false),
+            Event::MouseUp { pos, .. } => Some(inside(pos)),
+            _ => None,
+        };
+        if let Some(h) = hover
+            && h != st.hover
+        {
+            st.hover = h;
+            if let Some(w) = cx.window() {
+                w.set_cursor(if h {
+                    CursorIcon::NsResize
+                } else {
+                    CursorIcon::Default
+                });
+            }
+        }
         let handled = match event {
             Event::MouseDown { pos, .. }
                 if pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h =>
