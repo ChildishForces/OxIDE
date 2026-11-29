@@ -13664,6 +13664,11 @@ impl WindowDelegate for Workbench {
 
     fn wake(&mut self, tree: &mut WidgetTree, _cx: &mut Cx) {
         let mut step = Step::new();
+        // Shader previews' frames (D-558).
+        self.editors.wake_previews(tree);
+        for g in &self.other_groups {
+            g.wake_previews(tree);
+        }
         self.run_tasks(tree, None);
         step.done("wake: run_tasks");
         self.run_terminal(tree);

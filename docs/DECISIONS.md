@@ -8199,6 +8199,17 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - the kitchen sink's Slider page.
   - fmt, clippy (zero warnings), all tests, `kit-spike --verify-partial` (0 differing pixels).
 
+### D-558 · Shader previews animate at the display's rate
+
+- **What (Chris):** shaders that follow the mouse were smooth, but ones that animate with `time` were jumpy.
+- **Why:** a finished frame woke the UI, but nothing damaged the window. So the redraw that takes the frame and asks for the next (`ShaderPane::sync`, from `will_draw`) waited for whatever redrew next: the caret's blink, every 500 ms. Moving the mouse redrew, which is why mouse-driven shaders looked fine.
+- **Now:** `Workbench::wake` has each editor group's shader panes with news from their renderer (`ShaderPreview::has_events`) damage a pixel of their picture (`EditorArea::wake_previews`, `ShaderPane::woken`). The redraw takes the frame, shows it, and asks for the next one, so an animation is paced by its frames' arrival. A still shader asks for nothing, so idle stays idle.
+- **Measured** (live, `plasma.wgsl` playing with nothing else happening, `OXIDE_TRACE_FRAMES`, presents after the first 3 s):
+  - before: one every 500 ms;
+  - after: a median 8.32 ms apart, p95 8.81, worst 9.18 (120 Hz), with no stalls past startup.
+- **Docs:** `workbench.md`.
+- **Verified:** that measurement; fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

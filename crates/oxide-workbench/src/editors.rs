@@ -831,6 +831,19 @@ impl EditorArea {
         errors
     }
 
+    /// Woken: shader previews with news ask for a frame (D-558).
+    pub fn wake_previews(&self, tree: &mut WidgetTree) {
+        for d in &self.docs {
+            if let Some(Preview {
+                content: PreviewContent::Shader(s),
+                ..
+            }) = &d.preview
+            {
+                s.woken(tree);
+            }
+        }
+    }
+
     /// Render every preview again on its next sync (the theme changed:
     /// diagrams carry its colours, D-384).
     pub fn refresh_previews(&mut self) {

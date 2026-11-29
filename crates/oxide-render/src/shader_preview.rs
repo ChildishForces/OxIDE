@@ -298,6 +298,11 @@ impl ShaderPreview {
         self.tx.send(Msg::Render(view)).ok();
     }
 
+    /// Whether something happened since last asked (without taking it).
+    pub fn has_events(&self) -> bool {
+        !self.events.lock().unwrap().is_empty()
+    }
+
     /// What happened since last asked.
     pub fn take_events(&self) -> Vec<PreviewEvent> {
         std::mem::take(&mut *self.events.lock().unwrap())

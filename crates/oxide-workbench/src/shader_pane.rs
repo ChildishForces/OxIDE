@@ -285,6 +285,17 @@ impl ShaderPane {
         }
     }
 
+    /// Woken (the preview's thread has news, a frame most often): the
+    /// picture damaged, so a frame is drawn now and `sync` takes the news
+    /// and asks for the next one. Without this an animation waited for
+    /// whatever redrew next (the caret's blink, D-558).
+    pub fn woken(&self, tree: &mut WidgetTree) {
+        if self.preview.as_ref().is_some_and(ShaderPreview::has_events) {
+            let f = tree.frame(self.canvas);
+            tree.invalidate(Rect::new(f.x, f.y, f.w.min(1.0), f.h.min(1.0)));
+        }
+    }
+
     /// Seconds played.
     fn time(&self) -> f32 {
         self.played + self.since.map_or(0.0, |s| s.elapsed().as_secs_f32())
