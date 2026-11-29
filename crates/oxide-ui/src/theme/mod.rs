@@ -241,5 +241,89 @@ pub fn metrics() -> Metrics {
 /// UI font stack and size (logical px).
 /// Inter (bundled, D-135), as IntelliJ's New UI; the system's otherwise.
 pub const UI_FONT: &str = "Inter, system-ui, Helvetica Neue, sans-serif";
+
+static UI_FONT_NOW: std::sync::RwLock<&'static str> = std::sync::RwLock::new(UI_FONT);
+
+/// The UI font stack in use (D-591): the user's family before
+/// [`UI_FONT`], or that alone.
+pub fn ui_font() -> &'static str {
+    *UI_FONT_NOW.read().unwrap()
+}
+
+/// Use `family` for the UI (empty: Inter, the default) before the usual
+/// stack. Each family's stack is made once and kept (they're few).
+/// Returns whether it changed (the windows' text shapes again then:
+/// `WidgetTree::theme_changed`).
+pub fn set_ui_font(family: &str) -> bool {
+    static MADE: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let stack: &'static str = if family.trim().is_empty() {
+        UI_FONT
+    } else {
+        let want = ui_font_stack(family);
+        let mut made = MADE.lock().unwrap();
+        match made.iter().find(|s| **s == want) {
+            Some(s) => s,
+            None => {
+                let s: &'static str = Box::leak(want.into_boxed_str());
+                made.push(s);
+                s
+            }
+        }
+    };
+    let mut now = UI_FONT_NOW.write().unwrap();
+    let changed = *now != stack;
+    *now = stack;
+    changed
+}
+
+/// The UI font stack for `family` (empty: the default).
+fn ui_font_stack(family: &str) -> String {
+    if family.trim().is_empty() {
+        UI_FONT.to_string()
+    } else {
+        format!("{}, {UI_FONT}", family.trim())
+    }
+}
+
+/// Whether `family` is a UI font stack (any [`set_ui_font`] made), not
+/// one a widget chose (code's monospace).
+pub fn is_ui_font(family: &str) -> bool {
+    family.ends_with(UI_FONT)
+}
+
+/// The system's appearance (D-591): dark, light, or unknown (`None`),
+/// as the host last heard from the OS.
+static SYSTEM_DARK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn system_dark() -> Option<bool> {
+    match SYSTEM_DARK.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
+    }
+}
+
+pub fn set_system_dark(dark: bool) {
+    SYSTEM_DARK.store(
+        if dark { 1 } else { 2 },
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
 pub const UI_FONT_SIZE: f32 = 13.0;
 pub const MONO_FONT: &str = "JetBrains Mono, Menlo, monospace";
+
+#[cfg(test)]
+mod ui_font_tests {
+    use super::*;
+
+    /// The UI font (D-591): the user's family before the usual stack,
+    /// recognised as a UI stack (code's monospace isn't). Pure, so tests
+    /// running beside it keep the default.
+    #[test]
+    fn ui_font_stacks() {
+        let s = ui_font_stack(" Menlo ");
+        assert_eq!(s, format!("Menlo, {UI_FONT}"));
+        assert!(is_ui_font(&s) && is_ui_font(UI_FONT) && !is_ui_font(MONO_FONT));
+        assert_eq!(ui_font_stack(""), UI_FONT);
+    }
+}

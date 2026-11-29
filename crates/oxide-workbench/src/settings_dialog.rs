@@ -2372,13 +2372,22 @@ mod tests {
         let t = terms("edit font");
         let rows = tree_rows(&paths, &d, &HashSet::new(), &t);
         // The Terminal's page has a font and mentions the editor (D-453);
-        // General changes the editor's font size by gestures (D-589).
+        // General changes the editor's font size by gestures (D-589);
+        // Appearance has the UI font (D-591).
         assert_eq!(
             shape(&rows),
-            ["v Editor", "  Font", "  General", "v Tools", "  Terminal"]
+            [
+                "v Appearance & Behavior",
+                "  Appearance",
+                "v Editor",
+                "  Font",
+                "  General",
+                "v Tools",
+                "  Terminal"
+            ]
         );
-        assert_eq!(rows[0].lit.first(), Some(&(0..4)));
-        assert_eq!(rows[1].lit.first(), Some(&(0..4)));
+        assert_eq!(rows[2].lit.first(), Some(&(0..4)));
+        assert_eq!(rows[3].lit.first(), Some(&(0..4)));
         // A new search picks a page titled as it, else starting with it.
         // Found under a group: the page, not the group.
         let rows = tree_rows(&paths, &d, &HashSet::new(), &terms("sticky"));

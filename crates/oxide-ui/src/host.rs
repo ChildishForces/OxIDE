@@ -436,9 +436,10 @@ pub trait View: 'static {
 /// secondary windows' frames are relative to in snapshots.
 fn screen_origin(window: &Window) -> (f32, f32) {
     let s = window.scale_factor();
+    let z = crate::zoom::zoom();
     window.inner_position().map_or((0.0, 0.0), |p| {
         let p = p.to_logical::<f32>(s);
-        (p.x, p.y)
+        (p.x / z, p.y / z)
     })
 }
 
@@ -517,6 +518,8 @@ struct Gfx {
 /// timing, and the secondary windows its view opened.
 struct Top {
     id: TopId,
+    /// The UI zoom its scale and size are for (D-591).
+    zoom: f32,
     view: Box<dyn View>,
     options: HostOptions,
     cx: Cx,
@@ -770,7 +773,7 @@ impl Host {
         }
         surface.configure(&gfx.gpu.device, &config);
         crate::platform::configure_layer(&surface);
-        let scale = window.scale_factor() as f32;
+        let scale = crate::zoom::ui_scale(&window);
         let refresh_ms = window
             .current_monitor()
             .and_then(|m| m.refresh_rate_millihertz())
@@ -818,6 +821,7 @@ impl Host {
             occluded: false,
             redraw_at: None,
             resizing_until: None,
+            zoom: crate::zoom::zoom(),
             zooming: None,
             paced_until: None,
             shown_at: None,
@@ -826,6 +830,9 @@ impl Host {
         self.key = Some(id);
         if !headless {
             let top = self.tops.last_mut().expect("just added");
+            if let Some(t) = window.theme() {
+                crate::theme::set_system_dark(t == winit::window::Theme::Dark);
+            }
             window.set_visible(true);
             window.focus_window();
             window.request_redraw();
@@ -971,6 +978,7 @@ impl Host {
                 }
                 let Some(gfx) = self.gfx.as_mut() else { return };
                 for top in &mut self.tops {
+                    sync_zoom(top);
                     top.view.wake(&mut top.cx);
                     top.view.update(&mut top.cx, 1.0 / 60.0);
                     // Views do per-frame work when painted; the frames are
@@ -1181,6 +1189,7 @@ impl Host {
         let now = Instant::now();
         let since = (now - top.last_frame).as_secs_f32();
         top.last_frame = now;
+        sync_zoom(top);
         let cx = &mut top.cx;
         // An animation's first step is one display frame, not the time
         // spent idle before it started (which once moved a tool window 80%
@@ -1486,14 +1495,17 @@ impl Host {
         let top = &mut self.tops[t];
         let attrs = Window::default_attributes()
             .with_title(spec.title.clone())
-            .with_inner_size(LogicalSize::new(spec.frame.w as f64, spec.frame.h as f64))
+            .with_inner_size(LogicalSize::new(
+                crate::zoom::to_os(spec.frame.w),
+                crate::zoom::to_os(spec.frame.h),
+            ))
             .with_min_inner_size(LogicalSize::new(
-                spec.min_size.0 as f64,
-                spec.min_size.1 as f64,
+                crate::zoom::to_os(spec.min_size.0),
+                crate::zoom::to_os(spec.min_size.1),
             ))
             .with_position(winit::dpi::LogicalPosition::new(
-                spec.frame.x as f64,
-                spec.frame.y as f64,
+                crate::zoom::to_os(spec.frame.x),
+                crate::zoom::to_os(spec.frame.y),
             ))
             .with_visible(false);
         let titled = matches!(spec.style, crate::kit::WindowStyle::Titled { .. });
@@ -1548,7 +1560,7 @@ impl Host {
                 let _ = window.set_cursor_hittest(hit_test);
             }
             crate::kit::WindowStyle::Titled { title_bar, .. } => {
-                crate::platform::set_title_bar(&window, title_bar);
+                crate::platform::set_title_bar(&window, title_bar * crate::zoom::zoom());
             }
         }
         let adapter = accesskit_winit::Adapter::with_event_loop_proxy(
@@ -1583,7 +1595,7 @@ impl Host {
             .unwrap_or(config.alpha_mode);
         surface.configure(&gfx.gpu.device, &config);
         crate::platform::configure_layer(&surface);
-        let scale = window.scale_factor() as f32;
+        let scale = crate::zoom::ui_scale(&window);
         top.view.window_opened(id, window.clone());
         let overlay = matches!(spec.style, crate::kit::WindowStyle::Overlay { .. });
         if overlay {
@@ -1625,7 +1637,7 @@ impl Host {
         };
         let cx = &mut top.cx;
         let w = &mut top.windows[i];
-        let scale = w.window.scale_factor() as f32;
+        let scale = crate::zoom::ui_scale(&w.window);
         let size = (w.config.width, w.config.height);
         if w.backbuffer
             .as_ref()
@@ -1989,8 +2001,13 @@ impl Host {
                 resized = true;
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                cx.scale = *scale_factor as f32;
+                cx.scale = *scale_factor as f32 * crate::zoom::zoom();
                 cx.accessibility_changed();
+            }
+            // The system's light or dark appearance (D-591).
+            WindowEvent::ThemeChanged(t) => {
+                crate::theme::set_system_dark(*t == winit::window::Theme::Dark);
+                cx.window.request_redraw();
             }
             WindowEvent::Occluded(occluded) => {
                 top.occluded = *occluded;
@@ -2004,7 +2021,7 @@ impl Host {
             // A drag from another app moves no cursor events: where it is
             // now, for where it drops (D-277).
             WindowEvent::HoveredFile(_) | WindowEvent::DroppedFile(_) => {
-                if let Some(pos) = crate::platform::mouse_in_window(&cx.window) {
+                if let Some(pos) = crate::zoom::mouse_in_window(&cx.window) {
                     cx.cursor = Some(pos);
                 }
             }
@@ -2366,6 +2383,26 @@ fn body_radius(scene: &Scene, w: f32, h: f32) -> Option<f32> {
         .filter(|&r| r > 0.0)
 }
 
+/// The UI zoom changed (D-591): the scale `top` draws at and the size it
+/// lays out in, and the title bar's height, again; everything redrawn at
+/// the new scale.
+fn sync_zoom(top: &mut Top) {
+    if top.zoom == crate::zoom::zoom() {
+        return;
+    }
+    top.zoom = crate::zoom::zoom();
+    let cx = &mut top.cx;
+    cx.scale = crate::zoom::ui_scale(&cx.window);
+    cx.size = (
+        top.config.width as f32 / cx.scale,
+        top.config.height as f32 / cx.scale,
+    );
+    top.title_bar = -1.0;
+    sync_title_bar(&top.options, &mut top.title_bar, cx);
+    cx.accessibility_changed();
+    top.backbuffer_valid = false;
+}
+
 fn sync_title_bar(options: &HostOptions, title_bar: &mut f32, cx: &mut Cx) {
     let want = if cx.window.fullscreen().is_some() {
         0.0
@@ -2374,7 +2411,8 @@ fn sync_title_bar(options: &HostOptions, title_bar: &mut f32, cx: &mut Cx) {
     };
     if options.transparent_titlebar && want != *title_bar {
         *title_bar = want;
-        let made = crate::platform::set_title_bar(&cx.window, want);
+        let z = crate::zoom::zoom();
+        let made = crate::platform::set_title_bar(&cx.window, want * z) / z;
         // Full screen: AppKit's bar slides over the content when the
         // mouse is at the top; the app's header keeps its own height
         // (D-284).

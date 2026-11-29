@@ -94,13 +94,13 @@
 
 **Needs:** Nothing.
 
-- [ ] Custom UI font and size (§1 Accessibility; Medium)
+- [x] Custom UI font and size (§1 Accessibility; Medium) (D-591)
 - [x] Editor font zoom with ⌘/Ctrl+wheel or pinch (§1 Accessibility; Medium) (D-589)
 - [x] Smart keys and completion toggles (§1 Accessibility; Medium) (D-590)
-- [ ] Sync theme with OS (§1 UI themes, colours and fonts; Medium)
+- [x] Sync theme with OS (§1 UI themes, colours and fonts; Medium) (D-591)
 - [ ] Colour scheme editor (§1 UI themes, colours and fonts; Medium)
 - [x] **Editor font family (with fallback and ligatures)** (§1 UI themes, colours and fonts; High) (D-589)
-- [ ] Zoom IDE (§1 IDE zoom level; Medium)
+- [x] Zoom IDE (§1 IDE zoom level; Medium) (D-591)
 - [x] Fold selection and custom folding regions (§3 Code folding; Medium) (D-590)
 - [x] Error stripe interaction and the inspections widget (§3 Editor window, tabs and splits; Medium) (D-590)
 - [x] **Editor font family** (§3 Fonts and editor settings; High) (D-589)

@@ -10,7 +10,7 @@ use crate::theme::{self, Paint};
 
 pub fn ui_style(size: f32) -> TextStyle {
     TextStyle {
-        family: Cow::Borrowed(theme::UI_FONT),
+        family: Cow::Borrowed(theme::ui_font()),
         size,
         line_height: 1.3,
         cell_grid: false,
@@ -505,6 +505,15 @@ impl Label {
 impl Widget for Label {
     fn style(&self) -> Style {
         self.style.clone()
+    }
+
+    /// The UI font may have changed (D-591): shaped again in it.
+    fn theme_changed(&mut self) {
+        if theme::is_ui_font(&self.text_style.family) {
+            self.text_style.family = theme::ui_font().into();
+        }
+        self.shaped = None;
+        self.elided = None;
     }
 
     fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {

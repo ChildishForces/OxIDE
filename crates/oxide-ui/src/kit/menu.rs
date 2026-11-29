@@ -178,6 +178,11 @@ impl MenuBar {
                         A(DECREASE_FONT_SIZE),
                         A(RESET_FONT_SIZE),
                         Sep,
+                        MenuItem::Submenu(Menu::new(
+                            "Zoom IDE",
+                            vec![A(ZOOM_IDE_IN), A(ZOOM_IDE_OUT), A(ZOOM_IDE_RESET)],
+                        )),
+                        Sep,
                         A(EXPAND_ALL),
                         A(COLLAPSE_ALL),
                         Sep,

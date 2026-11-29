@@ -1969,7 +1969,7 @@ impl Debug {
         let o = outcome.clone();
         let edit = oxide_ui::kit::widgets::InlineEdit::new(
             &row.var.value,
-            theme::UI_FONT,
+            theme::ui_font(),
             12.0,
             ROW - 2.0,
         )

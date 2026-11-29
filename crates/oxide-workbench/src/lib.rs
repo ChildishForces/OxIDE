@@ -1075,6 +1075,8 @@ pub struct Workbench {
     edit_seen: Option<(WidgetId, u64)>,
     /// How editors look, from the settings (D-589).
     look: EditorLook,
+    /// The system's appearance the theme last followed (D-591).
+    system_dark_seen: Option<bool>,
     /// The editors' font zoom in points (⌘-wheel, pinch, ⌥⇧. / ⌥⇧,) and
     /// the zoom last applied.
     font_zoom: Rc<std::cell::Cell<f32>>,
@@ -2337,6 +2339,7 @@ impl Workbench {
             nav: navigation::Navigation::default(),
             edit_seen: None,
             look: EditorLook::default(),
+            system_dark_seen: None,
             font_zoom: Rc::default(),
             zoom_applied: 0.0,
             separators_seen: None,
@@ -2613,7 +2616,13 @@ impl Workbench {
         if self.theme_name.is_empty() {
             self.reload_themes();
         }
-        let name = self.settings.text("appearance.theme");
+        // Synced with the system: its light or dark theme (D-591).
+        let s = &self.settings;
+        let name = match theme::system_dark().filter(|_| s.bool("appearance.sync_os")) {
+            Some(true) => s.text("appearance.theme_dark"),
+            Some(false) => s.text("appearance.theme_light"),
+            None => s.text("appearance.theme"),
+        };
         if name == self.theme_name && !force {
             return;
         }
@@ -2793,6 +2802,22 @@ impl Workbench {
 
     fn apply_settings(&mut self, tree: &mut WidgetTree) {
         self.apply_agent_settings();
+        // Zoom IDE and the UI font (D-591): everything laid out and
+        // shaped again.
+        let zoom = self
+            .settings
+            .text("appearance.zoom")
+            .parse::<f32>()
+            .unwrap_or(100.0)
+            / 100.0;
+        if oxide_ui::zoom::set_zoom(zoom) {
+            tree.set_needs_layout();
+            tree.invalidate_all();
+        }
+        if theme::set_ui_font(&self.settings.text("appearance.ui_font")) {
+            self.apply_theme(tree, true);
+            tree.set_needs_layout();
+        }
         // The Terminal settings (D-444, D-453).
         self.terminal
             .set_settings(terminal::from_settings(&self.settings));
@@ -13526,6 +13551,34 @@ impl Workbench {
             self.edit_run_configs(tree);
         } else if *action == run::CHOOSE_RUN || *action == run::CHOOSE_DEBUG {
             self.show_run_popup(tree, *action == run::CHOOSE_DEBUG);
+        } else if [
+            actions::ZOOM_IDE_IN,
+            actions::ZOOM_IDE_OUT,
+            actions::ZOOM_IDE_RESET,
+        ]
+        .contains(action)
+        {
+            // Zoom IDE (D-591): the next step, as a setting.
+            let now = self.settings.text("appearance.zoom");
+            let i = settings::ZOOMS
+                .iter()
+                .position(|(v, _)| *v == now)
+                .unwrap_or(2);
+            let to = if *action == actions::ZOOM_IDE_IN {
+                (i + 1).min(settings::ZOOMS.len() - 1)
+            } else if *action == actions::ZOOM_IDE_OUT {
+                i.saturating_sub(1)
+            } else {
+                2
+            };
+            self.settings.set(
+                "appearance.zoom",
+                Some(serde_json::Value::from(settings::ZOOMS[to].0)),
+                settings::Scope::Global,
+            );
+            self.save_settings();
+            self.run_settings(tree);
+            self.notice = Some(format!("IDE zoom: {}", settings::ZOOMS[to].1));
         } else if *action == TOGGLE_COMPACT {
             // A setting (the dialog shows it too), as IntelliJ's.
             self.settings.set(
@@ -13923,6 +13976,7 @@ impl WindowDelegate for Workbench {
             || (*action == actions::SHOW_BOOKMARKS && !self.bookmarks.is_empty())
             || *action == TOGGLE_MINIMAP
             || *action == TOGGLE_COMPACT
+            || [actions::ZOOM_IDE_IN, actions::ZOOM_IDE_OUT, actions::ZOOM_IDE_RESET].contains(action)
             || *action == SETTINGS
             || *action == DOCUMENTATION
             // The File menu's projects (D-376, D-568): always (they were
@@ -14032,6 +14086,13 @@ impl WindowDelegate for Workbench {
         self.run_extensions(tree);
         // Where you edit, for Last Edit Location (D-585).
         self.track_edits(tree);
+        // The system's appearance changed, followed (D-591): a load of what
+        // the host last heard, not a question to the OS.
+        let dark = theme::system_dark();
+        if dark != self.system_dark_seen {
+            self.system_dark_seen = dark;
+            self.apply_theme(tree, false);
+        }
         // Stripe buttons dragged (D-383).
         if !self.stripe_drags.borrow().is_empty() {
             self.run_stripe_drags(tree);
@@ -15526,6 +15587,35 @@ mod tests {
         let e = wb.editors.active().unwrap().editor;
         let b = &tree.get_mut::<EditorView>(e).unwrap().buffer;
         assert_eq!(b.char_to_line_col(b.caret()).0, 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Zoom IDE and Sync with OS (D-591): the zoom actions step through
+    /// the setting's values and set the UI's zoom, Reset goes back to
+    /// 100%; synced, the theme is the preferred light or dark one as the
+    /// system's appearance says.
+    #[test]
+    fn zoom_ide_and_the_theme_following_the_system() {
+        use serde_json::Value;
+        use settings::Scope;
+        let (mut tree, mut wb, dir) = bench();
+        perform(&mut wb, &mut tree, &actions::ZOOM_IDE_IN);
+        assert_eq!(wb.settings.text("appearance.zoom"), "110");
+        assert_eq!(oxide_ui::zoom::zoom(), 1.1);
+        perform(&mut wb, &mut tree, &actions::ZOOM_IDE_OUT);
+        perform(&mut wb, &mut tree, &actions::ZOOM_IDE_OUT);
+        assert_eq!(wb.settings.text("appearance.zoom"), "90");
+        perform(&mut wb, &mut tree, &actions::ZOOM_IDE_RESET);
+        assert_eq!(oxide_ui::zoom::zoom(), 1.0);
+        // Synced with the system.
+        wb.settings
+            .set("appearance.sync_os", Some(Value::Bool(true)), Scope::Global);
+        theme::set_system_dark(false);
+        wb.apply_settings(&mut tree);
+        assert_eq!(wb.theme_name, "Light");
+        theme::set_system_dark(true);
+        wb.apply_theme(&mut tree, false);
+        assert_eq!(wb.theme_name, "Dark");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

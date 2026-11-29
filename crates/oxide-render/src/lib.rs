@@ -26,6 +26,6 @@ pub use renderer::{FrameStats, Renderer};
 pub use scene::{Backdrop, Color, Group, Quad, Rect, Scene, Sprite, SurfaceQuad};
 pub use surface::{Frame, Surface, SurfaceId};
 pub use text::{
-    GlyphRendering, ShapedLine, SpanStyle, TextBlock, TextStyle, TextSystem, monospace_families,
-    warm_fonts,
+    GlyphRendering, ShapedLine, SpanStyle, TextBlock, TextStyle, TextSystem, font_families,
+    monospace_families, warm_fonts,
 };

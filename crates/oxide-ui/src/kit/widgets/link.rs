@@ -66,6 +66,10 @@ impl Widget for Link {
     /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
         self.shaped = None;
+        // The UI font may have changed with it (D-591).
+        if theme::is_ui_font(&self.style.family) {
+            self.style.family = theme::ui_font().into();
+        }
     }
 
     fn style(&self) -> Style {

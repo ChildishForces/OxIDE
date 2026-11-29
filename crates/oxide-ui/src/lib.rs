@@ -23,6 +23,7 @@ pub mod stats;
 pub mod text_input;
 pub mod theme;
 pub mod tree;
+pub mod zoom;
 
 pub use host::{
     App, Cx, HostOptions, OpenSender, Opened, PaintCx, TopId, View, Waker, run, run_app,

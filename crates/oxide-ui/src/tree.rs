@@ -683,7 +683,7 @@ impl TreeView {
             search_matched: true,
             bounds: Rect::default(),
             style: TextStyle {
-                family: theme::UI_FONT.into(),
+                family: theme::ui_font().into(),
                 size: theme::UI_FONT_SIZE,
                 line_height: 1.3,
                 cell_grid: false,
@@ -1879,6 +1879,8 @@ impl Widget for TreeView {
     /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
         self.labels.clear();
+        // The UI font may have changed with it (D-591).
+        self.style.family = theme::ui_font().into();
     }
 
     fn style(&self) -> taffy::Style {

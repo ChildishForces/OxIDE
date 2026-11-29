@@ -606,6 +606,30 @@ pub fn reopen_last_project() -> bool {
     s.bool(STARTUP_REOPEN)
 }
 
+/// Zoom IDE's steps (D-591), percent.
+pub const ZOOMS: [(&str, &str); 9] = [
+    ("80", "80%"),
+    ("90", "90%"),
+    ("100", "100%"),
+    ("110", "110%"),
+    ("125", "125%"),
+    ("150", "150%"),
+    ("175", "175%"),
+    ("200", "200%"),
+    ("250", "250%"),
+];
+
+/// The UI font's choices (D-591): the default, then the installed fonts.
+fn ui_font_choices(_: Option<&Path>) -> Vec<(String, String)> {
+    std::iter::once((String::new(), "Default (Inter)".to_string()))
+        .chain(
+            oxide_render::font_families()
+                .iter()
+                .map(|f| (f.clone(), f.clone())),
+        )
+        .collect()
+}
+
 /// The editor font's choices (D-589): the default, then the installed
 /// fixed-pitch fonts.
 fn font_choices(_: Option<&Path>) -> Vec<(String, String)> {
@@ -630,6 +654,44 @@ pub fn platform() -> Vec<SettingDef> {
             crate::themes::DEFAULT,
         )
         .help("Dark, Light, or a theme file of your own in the themes folder beside settings.toml."),
+        // The system's appearance picks the theme (D-591).
+        SettingDef::bool(
+            "appearance.sync_os",
+            "Sync with OS",
+            "Appearance & Behavior/Appearance",
+            false,
+        )
+        .help("Follow macOS's light or dark appearance, with the themes below, instead of the theme above."),
+        SettingDef::choice_with(
+            "appearance.theme_light",
+            "Preferred light theme",
+            "Appearance & Behavior/Appearance",
+            crate::themes::names,
+            "Light",
+        ),
+        SettingDef::choice_with(
+            "appearance.theme_dark",
+            "Preferred dark theme",
+            "Appearance & Behavior/Appearance",
+            crate::themes::names,
+            "Dark",
+        ),
+        // The UI's font and zoom (D-591).
+        SettingDef::choice_with(
+            "appearance.ui_font",
+            "UI font",
+            "Appearance & Behavior/Appearance",
+            ui_font_choices,
+            "",
+        ),
+        SettingDef::choice(
+            "appearance.zoom",
+            "Zoom IDE",
+            "Appearance & Behavior/Appearance",
+            &ZOOMS,
+            "100",
+        )
+        .help("Everything bigger or smaller, as a browser zooms. View ▸ Zoom IDE steps through these."),
         SettingDef::bool(
             "appearance.breadcrumbs",
             "Show breadcrumbs in the status bar",

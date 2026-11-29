@@ -234,6 +234,10 @@ pub mod actions {
     /// CollapseSelection and GotoCustomRegion (the workbench's list).
     pub const COLLAPSE_SELECTION: Action = Action::new("editor.collapseSelection");
     pub const GOTO_CUSTOM_REGION: Action = Action::new("editor.gotoCustomRegion");
+    /// Zoom IDE (D-591): the whole UI a step bigger or smaller, or back.
+    pub const ZOOM_IDE_IN: Action = Action::new("ide.zoomIn");
+    pub const ZOOM_IDE_OUT: Action = Action::new("ide.zoomOut");
+    pub const ZOOM_IDE_RESET: Action = Action::new("ide.zoomReset");
     pub const INCREASE_FONT_SIZE: Action = Action::new("editor.increaseFontSize");
     pub const DECREASE_FONT_SIZE: Action = Action::new("editor.decreaseFontSize");
     pub const RESET_FONT_SIZE: Action = Action::new("editor.resetFontSize");
@@ -776,6 +780,9 @@ impl ActionRegistry {
             (PIN_TAB, "Pin Tab"),
             (RECENT_LOCATIONS, "Recent Locations"),
             (INCREASE_FONT_SIZE, "Increase Font Size"),
+            (ZOOM_IDE_IN, "Zoom In IDE"),
+            (ZOOM_IDE_OUT, "Zoom Out IDE"),
+            (ZOOM_IDE_RESET, "Reset IDE Zoom"),
             (COLLAPSE_SELECTION, "Fold Selection"),
             (GOTO_CUSTOM_REGION, "Custom Folding…"),
             (DECREASE_FONT_SIZE, "Decrease Font Size"),

@@ -363,8 +363,7 @@ impl<D: WindowDelegate> KitWindow<D> {
         if !self.tree.overlay_windows() || self.tree.overlays().is_empty() {
             return;
         }
-        self.tree
-            .set_screen(crate::platform::screen_around(&ui.window));
+        self.tree.set_screen(crate::zoom::screen_around(&ui.window));
     }
 
     /// Open, move and close overlays' windows to match the overlays shown
@@ -395,14 +394,14 @@ impl<D: WindowDelegate> KitWindow<D> {
                 if let Some(w) = &o.native {
                     if o.origin != origin {
                         w.set_outer_position(winit::dpi::LogicalPosition::new(
-                            at.0 as f64,
-                            at.1 as f64,
+                            crate::zoom::to_os(at.0),
+                            crate::zoom::to_os(at.1),
                         ));
                     }
                     if o.size != size {
                         let _ = w.request_inner_size(winit::dpi::LogicalSize::new(
-                            size.0 as f64,
-                            size.1 as f64,
+                            crate::zoom::to_os(size.0),
+                            crate::zoom::to_os(size.1),
                         ));
                     }
                 }
@@ -440,7 +439,7 @@ impl<D: WindowDelegate> KitWindow<D> {
                 let s = o
                     .native
                     .as_ref()
-                    .map_or(cx.scale, |w| w.scale_factor() as f32)
+                    .map_or(cx.scale, |w| crate::zoom::ui_scale(w))
                     .max(0.5);
                 let pos = (
                     o.origin.0 + position.x as f32 / s,
@@ -572,8 +571,11 @@ impl<D: WindowDelegate> KitWindow<D> {
             self.ime_rect = rect;
             if let Some(r) = rect {
                 cx.window.set_ime_cursor_area(
-                    winit::dpi::LogicalPosition::new(r.x as f64, r.y as f64),
-                    winit::dpi::LogicalSize::new(r.w as f64, r.h as f64),
+                    winit::dpi::LogicalPosition::new(
+                        crate::zoom::to_os(r.x),
+                        crate::zoom::to_os(r.y),
+                    ),
+                    winit::dpi::LogicalSize::new(crate::zoom::to_os(r.w), crate::zoom::to_os(r.h)),
                 );
             }
         }
@@ -1267,8 +1269,11 @@ impl<D: WindowDelegate> KitWindow<D> {
             w.input.ime_rect = rect;
             if let Some(r) = rect {
                 native.set_ime_cursor_area(
-                    winit::dpi::LogicalPosition::new(r.x as f64, r.y as f64),
-                    winit::dpi::LogicalSize::new(r.w as f64, r.h as f64),
+                    winit::dpi::LogicalPosition::new(
+                        crate::zoom::to_os(r.x),
+                        crate::zoom::to_os(r.y),
+                    ),
+                    winit::dpi::LogicalSize::new(crate::zoom::to_os(r.w), crate::zoom::to_os(r.h)),
                 );
             }
         }
@@ -1279,7 +1284,7 @@ impl<D: WindowDelegate> KitWindow<D> {
     fn sync_window_frame(&mut self, i: usize) {
         let w = &mut self.tree.windows[i];
         let Some(native) = &w.native else { return };
-        let s = native.scale_factor();
+        let s = native.scale_factor() * crate::zoom::zoom() as f64;
         w.scale = s as f32;
         let size = native.inner_size().to_logical::<f32>(s);
         let (x, y) = native
@@ -1383,9 +1388,10 @@ impl<D: WindowDelegate> KitWindow<D> {
                 o => (o, dir),
             };
             b.resize = Some((base, off, dir));
-            let _ = cx
-                .window
-                .request_inner_size(winit::dpi::LogicalSize::new(base - off, cx.size.1));
+            let _ = cx.window.request_inner_size(winit::dpi::LogicalSize::new(
+                crate::zoom::to_os(base - off),
+                crate::zoom::to_os(cx.size.1),
+            ));
             true
         } else {
             match action.as_str().strip_prefix("scroll:") {

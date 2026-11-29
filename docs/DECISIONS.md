@@ -8745,6 +8745,24 @@ The Medium gaps left in S1 (GAPS §1–§4), with IntelliJ's macOS keys.
   - the workbench: Custom Folding's list and jump, and the completion decision.
 - **Verified:** `editor-spike --verify-partial` passes (334 steps, no differing pixels) with problems on screen from step 25 on, scrolls and line blits included. A live snapshot shows the widget over `axum-service`'s `state.rs` with a type error.
 
+### D-591 · Zoom IDE, the UI font, and the theme following the system (S2)
+
+- **Zoom IDE (GAPS §1, Medium):** everything scales by one factor, as a browser zooms (D-588):
+  - `oxide_ui::zoom` holds the factor. Windows draw at the OS's scale times it (`ui_scale`), so a UI unit is an OS logical point divided by the zoom;
+  - every size and place the host and the kit hand to winit or AppKit (secondary windows' frames, overlay windows, the IME's caret rect, a live resize) is multiplied by it, and every one read back (the window's origin, the screen's visible area, the mouse's place, the title bar's height) is divided;
+  - the host compares the zoom each frame (`sync_zoom`, snapshots too) and, when it changed, takes the new scale and size and redraws everything;
+  - **View ▸ Zoom IDE ▸ Zoom In / Zoom Out / Reset IDE Zoom** step through the **Zoom IDE** setting's values, 80% to 250%, with the status bar saying the step.
+- **The UI font (GAPS §1 "Custom UI font and size"):** **UI font** offers every installed family (`oxide_render::font_families`, read at startup with the editor's), put before the usual stack. `theme::ui_font` replaces the constant where styles are made. A change reshapes like a theme switch: labels, links and trees take the new family in `theme_changed` if theirs was a UI stack (`theme::is_ui_font`), and drop their shaped text. Its size is the zoom's job (D-588), so there's no separate UI font size.
+- **Sync with OS (GAPS §1):**
+  - with **Sync with OS** on, the theme is **Preferred light theme** or **Preferred dark theme** as the system's appearance says;
+  - the host records that appearance (`theme::system_dark`) when a window opens and on winit's `ThemeChanged`;
+  - the workbench reads the recorded value each frame, a load rather than a question to the OS (D-367), and switches when it changes.
+- **Tests:**
+  - `oxide-ui`: the zoom's range and conversion, and the UI font's stack and recognition. Both are kept pure, since a test changing the process's zoom or font could disturb tests beside it;
+  - the workbench: the zoom actions' steps and reset, and the synced theme in light and dark.
+- **Live check:** a snapshot at 125% with Menlo as the UI font. Everything is bigger, and the header, tabs, status bar and Project tree are in Menlo. The first run left the tree in Inter, since it built its style once; fixed.
+- **Not verified live:** windows of their own (popups as separate windows, `OXIDE_OVERLAY_WINDOWS`) at a zoom other than 100%, and the switch when macOS changes appearance; snapshots don't make native windows. They follow the same conversions, but nobody has seen them.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

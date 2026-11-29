@@ -3,7 +3,7 @@ id: appearance
 title: Appearance
 group: Customizing
 order: 81
-summary: Themes (built-in and your own), compact mode, the editor's font size and line height, the minimap and other display options, and alert sounds.
+summary: Themes (built-in and your own, and following the system), Zoom IDE and the UI font, compact mode, the editor's font, the minimap and other display options, and alert sounds.
 ---
 This page covers how OxIDE looks and sounds: its theme, its density, the editor's font, and the small display options that go with them. Everything here applies at once, in every window, without a restart.
 
@@ -20,6 +20,16 @@ To switch, either:
 - open **Settings ▸ Appearance & Behavior ▸ Appearance** and choose a **Theme** ({{action:ide.settings}}).
 
 The whole IDE changes live: every window, syntax colours, the terminal and the run console.
+
+### Following the system's appearance
+
+Turn on **Sync with OS** in the same settings, and OxIDE uses **Preferred light theme** (Light) while macOS is light and **Preferred dark theme** (Dark) while it's dark, switching as the system does (including macOS's automatic day and night). The **Theme** setting applies again once you turn syncing off.
+
+## Zoom IDE and the UI font
+
+**View ▸ Zoom IDE** has **Zoom In IDE**, **Zoom Out IDE** and **Reset IDE Zoom**. They make everything bigger or smaller at once (menus, tool windows, the editor, popups), as a browser zooms a page, in steps from 80% to 250%. The step is the **Zoom IDE** setting in **Settings ▸ Appearance & Behavior ▸ Appearance**, kept until you change it.
+
+**UI font** in the same settings sets the font of menus, tool windows and the rest of the UI (the editor has its own; see [The editor font](doc:appearance#the-editor-font)). Its default is Inter, which comes with OxIDE. To make the UI's text bigger, zoom the IDE.
 
 ## Making your own theme
 

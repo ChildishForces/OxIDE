@@ -432,6 +432,23 @@ pub fn monospace_families() -> &'static [String] {
     })
 }
 
+/// Every installed font family (D-591), sorted without case, system-
+/// private ones left out: the UI font's choices. Read once.
+pub fn font_families() -> &'static [String] {
+    static FAMILIES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    FAMILIES.get_or_init(|| {
+        let mut c = parley::fontique::Collection::new(Default::default());
+        let mut out: Vec<String> = c
+            .family_names()
+            .filter(|n| !n.starts_with('.'))
+            .map(str::to_string)
+            .collect();
+        out.sort_by_key(|n| n.to_lowercase());
+        out.dedup();
+        out
+    })
+}
+
 /// Read [`monospace_families`] on a thread of its own (at startup).
 pub fn warm_fonts() {
     let _ = std::thread::Builder::new().name("fonts".into()).spawn(|| {

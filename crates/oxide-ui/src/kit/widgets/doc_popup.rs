@@ -610,7 +610,7 @@ pub fn render_rows(markdown: &str, styler: Option<&CodeStyler>, cols: usize) -> 
                         .filter_map(|(r, st)| {
                             let mut st = *st;
                             if st.family.is_none() {
-                                st.family = Some(theme::UI_FONT);
+                                st.family = Some(theme::ui_font());
                             }
                             Some((clip(r)?, st))
                         })
@@ -619,7 +619,7 @@ pub fn render_rows(markdown: &str, styler: Option<&CodeStyler>, cols: usize) -> 
                     // font too, or they'd take the editor's wider one.
                     let prose = SpanStyle {
                         color: theme::POPUP_PROSE.get(),
-                        family: Some(theme::UI_FONT),
+                        family: Some(theme::ui_font()),
                         ..SpanStyle::default()
                     };
                     row_spans.sort_by_key(|(r, _)| r.start);
