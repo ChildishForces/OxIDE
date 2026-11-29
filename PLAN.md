@@ -204,7 +204,7 @@ More native languages, or deeper LSP integrations (TS/Python/Go/Java via jdtls).
 The database tool (connections, a schema browser, queries, results in the table view) and the plugin marketplace (finding, installing and trusting plugins). Each starts with an ADR for Chris's choices.
 
 **Closing the gaps to RustRover** (D-581, Chris, 2026-11-29)
-[`GAPS.md`](GAPS.md) lists what RustRover's help describes and OxIDE lacks. [`docs/ROADMAP-GAPS.md`](docs/ROADMAP-GAPS.md) stages its High and Medium gaps by daily-use value, and puts the areas that need Chris's decisions (AI completion, remote development, containers, database, marketplace, updates) on an ADR track.
+[`GAPS.md`](GAPS.md) lists what RustRover's help describes and OxIDE lacks. [`docs/ROADMAP-GAPS.md`](docs/ROADMAP-GAPS.md) stages its High and Medium gaps by daily-use value, with remote development and Dev Containers as stages of their own and updates last. AI completion is left for later, and the database tools and marketplace are Phase 5 (D-582).
 
 ---
 

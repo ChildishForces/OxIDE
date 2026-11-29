@@ -8,9 +8,12 @@
 - **Repeated gaps are kept:** where the help describes a gap twice (Build, F2, macro expansion, font family, Refactor This and so on), both entries sit in the same stage and close together.
 - **One importance changed:** the HTTP client's "Executing requests" is listed as Medium, as GAPS.md says overall ("High for web-service work").
 
-**Low gaps** aren't listed. They stay in GAPS.md, can be picked up next to a related stage, and S17 sweeps whatever is left.
+**Low gaps** aren't listed. They stay in GAPS.md, can be picked up next to a related stage, and S19 sweeps whatever is left.
 
-**The ADR track** (A1–A6) holds the areas whose direction is Chris's to choose (CLAUDE.md, "Process"). Their options are written up as an ADR when the stage before them ends, or sooner if Chris asks, and nothing is built before a decision.
+**Areas that needed Chris's decision** (D-581, decided in D-582):
+- **Remote development** (S17) and **Dev Containers and Docker** (S18) are stages. Each begins with an ADR for Chris on how it's built.
+- **Updates and distribution** is the very last stage (S20).
+- **Later:** AI in the editor is left for now, to loop back to (L1). The database tools and the plugin marketplace are Phase 5 (P5).
 
 ## How to work a stage
 
@@ -43,13 +46,13 @@
 | S14 | Debugger depth | 0 | 13 |
 | S15 | VCS breadth and hosting | 0 | 18 |
 | S16 | Workbench, keymaps and other languages | 0 | 24 |
-| S17 | Sweep of the Low gaps | – | – |
-| A1 | AI in the editor (ADR) | 1 | 4 |
-| A2 | Remote development (ADR) | 1 | 4 |
-| A3 | Dev Containers and Docker (ADR) | 0 | 3 |
-| A4 | Database tools (ADR) | 0 | 16 |
-| A5 | Plugin marketplace (ADR) | 0 | 1 |
-| A6 | Updates and distribution (ADR) | 0 | 1 |
+| S17 | Remote development | 1 | 4 |
+| S18 | Dev Containers and Docker | 0 | 3 |
+| S19 | Sweep of the Low gaps | – | – |
+| S20 | Updates and distribution | 0 | 1 |
+| L1 | AI in the editor (later) | 1 | 4 |
+| P5a | Database tools (later) | 0 | 16 |
+| P5b | Plugin marketplace (later) | 0 | 1 |
 
 ### S1. Typing and navigation essentials
 
@@ -122,7 +125,7 @@
 
 **Goal:** What rust-analyzer can already answer and OxIDE doesn't ask: Expand Macro, Call Hierarchy, Refactor This and dedicated refactoring actions, Generate, Type Info and Quick Definition, error explanations, and conditional compilation (features, targets, inactive code). SQL is injected into sqlx's and Diesel's query strings.
 
-**Notes:** Call Hierarchy is LSP `callHierarchy` in the platform, with a tool window like `hierarchy.rs`. `expandMacro` and `rustc --explain` belong to `oxide-lang-rust`. The SQL injection is the syntax half only, an `injections.scm` in `oxide-lang-rust` using `oxide-lang-sql`; schema-aware SQL stays with A4. Run postfix completion live before marking it done.
+**Notes:** Call Hierarchy is LSP `callHierarchy` in the platform, with a tool window like `hierarchy.rs`. `expandMacro` and `rustc --explain` belong to `oxide-lang-rust`. The SQL injection is the syntax half only, an `injections.scm` in `oxide-lang-rust` using `oxide-lang-sql`; schema-aware SQL stays with the database tools (P5a). Run postfix completion live before marking it done.
 
 **Needs:** Nothing. The Cargo feature toggles pair well with S5's profile switcher.
 
@@ -422,27 +425,13 @@
 - [ ] Go to endpoint definition/usages and route inlay hints (§6 Axum / web framework endpoints; Medium)
 - [ ] Endpoints tool window (§6 Axum / web framework endpoints; Medium)
 
-### S17. Sweep of the Low gaps
+### S17. Remote development
 
-**Goal:** go through GAPS.md's Low gaps that no stage picked up, and promote, schedule or close each one.
+**Goal:** Working on a project on another machine over SSH, in WSL2, with SSH configurations, and with ports forwarded both ways.
 
-## ADR track
+**Notes:** **Starts with an ADR, and Chris chooses** how OxIDE splits: a thin client with a backend on the remote machine (RustRover's way), or a local UI with remote files, processes and language servers. Its options and a recommendation come first, and the stage's work follows the decision. The split decides what S18's containers build on.
 
-These wait on Chris's decisions: each needs an ADR with options and a recommendation, and Chris decides.
-
-### A1. AI in the editor
-
-Inline and full-line completion, next edit suggestions, and AI commit messages. **Chris's choice:** which models and providers (local, an API, agents over ACP), and what leaves the machine.
-
-- [ ] Full Line code completion (§3 Code completion; Medium)
-- [ ] **Inline code completion (single line and whole block)** (§7 AI: in-editor assistance; High)
-- [ ] Next edit suggestions (§7 AI: in-editor assistance; Medium)
-- [ ] AI provider setup (subscription, own API keys, local models) (§7 AI: in-editor assistance; Medium)
-- [ ] AI commit message generation (§7 AI: in-editor assistance; Medium)
-
-### A2. Remote development
-
-A thin client with a remote backend over SSH, SSH configurations, WSL2, and port forwarding. **Chris's choice:** whether OxIDE splits into a client and a backend, and what runs where.
+**Needs:** S1 to S16 settled enough that the backend's boundary is clear.
 
 - [ ] SSH configurations (§6 SSH; Medium)
 - [ ] **Remote development over SSH (thin client and remote backend)** (§7 Remote development; High)
@@ -450,17 +439,49 @@ A thin client with a remote backend over SSH, SSH configurations, WSL2, and port
 - [ ] WSL2 projects (§7 Remote development; Medium)
 - [ ] Port forwarding and reverse port forwarding (§7 Remote development; Medium)
 
-### A3. Dev Containers and Docker
+### S18. Dev Containers and Docker
 
-Starting a Dev Container from `devcontainer.json` and Docker integration. **Chris's choice:** whether OxIDE does containers itself, and whether this rests on A2.
+**Goal:** Starting a Dev Container from `devcontainer.json` (mounting or cloning the sources), from the welcome screen or a Git repository, on local or remote Docker, and Docker integration with registries.
+
+**Notes:** **Starts with an ADR, and Chris chooses:** how containers are run (the Docker CLI, its API, or the Dev Container CLI) and how much of S17's remote backend they share.
+
+**Needs:** S17's ADR, and whatever of S17 it decides containers rest on.
 
 - [ ] Start a Dev Container from `devcontainer.json`, mounting or cloning the sources (§7 Dev Containers; Medium)
 - [ ] Dev Container from the Welcome screen or a Git repository, on local or remote Docker (§7 Dev Containers; Medium)
 - [ ] Docker integration and container registries (§7 Dev Containers; Medium)
 
-### A4. Database tools
+### S19. Sweep of the Low gaps
 
-Already Phase 5 (D-527): connections, introspection, the Database tool window, consoles, results and SQL code assistance. S4's syntax-level SQL injection doesn't wait for this.
+**Goal:** go through GAPS.md's Low gaps that no stage picked up, and promote, schedule or close each one.
+
+### S20. Updates and distribution
+
+**Goal:** update checks, patch updates and What's New, at the very end (Chris, D-582).
+
+**Notes:** **Starts with an ADR, and Chris chooses** how OxIDE is signed, hosted and updated.
+
+**Needs:** Everything else.
+
+- [ ] IDE update checks and What's New (§1 Install, first run and updates; Medium)
+
+## Later
+
+Not in the stages: one area to loop back to, and two that are Phase 5.
+
+### L1. AI in the editor
+
+**Left for now (Chris, D-582); loop back to it** once the stages are under way. It covers inline and full-line completion, next edit suggestions, AI provider setup and AI commit messages. When it comes back, it starts with an ADR for Chris: which models and providers (local, an API, agents over ACP), and what leaves the machine.
+
+- [ ] Full Line code completion (§3 Code completion; Medium)
+- [ ] **Inline code completion (single line and whole block)** (§7 AI: in-editor assistance; High)
+- [ ] Next edit suggestions (§7 AI: in-editor assistance; Medium)
+- [ ] AI provider setup (subscription, own API keys, local models) (§7 AI: in-editor assistance; Medium)
+- [ ] AI commit message generation (§7 AI: in-editor assistance; Medium)
+
+### P5a. Database tools
+
+**Phase 5** (D-527, confirmed in D-582): connections, introspection, the Database tool window, consoles, results and SQL code assistance. It starts with its ADR. S4's syntax-level SQL injection doesn't wait for this.
 
 - [ ] Data sources (connection configurations) (§8 Connecting: data sources, drivers, sessions; Medium)
 - [ ] Vendor support (§8 Connecting: data sources, drivers, sessions; Medium)
@@ -479,14 +500,8 @@ Already Phase 5 (D-527): connections, introspection, the Database tool window, c
 - [ ] SQL code style and formatter (§8 SQL editing; Medium)
 - [ ] Data editor for tables and results (§8 Data editor and viewer; Medium)
 
-### A5. Plugin marketplace
+### P5b. Plugin marketplace
 
-Already Phase 5 (D-527): finding, installing and trusting plugins.
+**Phase 5** (D-527, confirmed in D-582): finding, installing and trusting plugins.
 
 - [ ] Plugin marketplace (browse, search, install, suggested plugins) (§1 Plugins; Medium)
-
-### A6. Updates and distribution
-
-Update checks, patch updates and What's New. **Chris's choice:** how OxIDE is signed, hosted and updated.
-
-- [ ] IDE update checks and What's New (§1 Install, first run and updates; Medium)

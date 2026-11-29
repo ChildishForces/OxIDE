@@ -8576,6 +8576,17 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - Full Line code completion is on the AI track (A1), since it needs a model.
 - **Revisit:** when a stage ends (re-rank what follows), or when an ADR decision moves an area onto the stages.
 
+### D-582 · The areas D-581 left to Chris, decided (user)
+
+D-581's ADR track is replaced as follows:
+
+- **AI in the editor** (inline and full-line completion, next edit, providers, commit messages): **left for now, to loop back to.** It's listed in the roadmap as L1, under "Later".
+- **Remote development** (SSH, SSH configurations, WSL2, port forwarding): **in the roadmap, as S17.** It starts with an ADR on how OxIDE splits between the local UI and the remote machine, and Chris chooses.
+- **Dev Containers and Docker:** **in the roadmap, as S18,** after S17's ADR. Its own ADR covers how containers are run and what they share with S17.
+- **Database tools and the plugin marketplace:** **Phase 5,** as in D-527 (P5a, P5b).
+- **Updates and distribution:** **the very last stage (S20),** after the Low sweep (now S19). It starts with an ADR on signing, hosting and updating.
+- **Revisit:** loop back to AI in the editor once the stages are under way.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
@@ -8617,4 +8628,5 @@ Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-RE
 - [x] Text weight vs Core Text measured and matched on macOS (D-069)
 - [ ] LCD subpixel AA + per-platform text matching on Windows/Linux (D-016, D-069): with the Windows port
 - [ ] Variable fonts: apply variation coordinates when rasterizing, then consider the variable Inter (D-136)
-- [ ] The gaps to RustRover: stages S1–S17 and ADRs A1–A6 in [`ROADMAP-GAPS.md`](ROADMAP-GAPS.md) (D-581)
+- [ ] The gaps to RustRover: stages S1–S20 in [`ROADMAP-GAPS.md`](ROADMAP-GAPS.md) (D-581, D-582)
+- [ ] Later (Chris, D-582): loop back to AI in the editor (inline completion, next edit, providers)
