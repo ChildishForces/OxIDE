@@ -8067,6 +8067,27 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **A test** (`tests/fixtures_compile.rs`): every WGSL and GLSL 450 fixture parses and validates, and `broken.wgsl` doesn't. The Book of Shaders file waits for S3's rewrite, and Metal for S5.
 - **Verified:** that test; fmt, clippy (zero warnings), all tests.
 
+### D-553 · Shader preview S2: the off-screen renderer
+
+- **What:** chunk S2 of the shader preview (D-552, `docs/shader-preview-plan.md`): `oxide_render::shader_preview`.
+- **The renderer:** `ShaderPreview` has a thread and a headless wgpu device of its own.
+  - **Requests:** `set_program` compiles a WGSL `Program` (a fragment stage, and a vertex stage or OxIDE's, which uses bind group 3). `render(View)` draws one frame into a `Surface` and calls the wake. Renders queued behind each other collapse into the latest.
+  - **Errors** are caught in error scopes and reported, with no panic.
+  - **Meshes:** the plane (64×64 quads filling the picture) and a 64×32 UV sphere, turned by yaw and pitch, in perspective with depth.
+  - **Uniforms:** built-ins are filled in by name (`time`, `resolution`, `mouse`, `frame`, `mvp`, `model`, `view`, `projection`; case, underscores and `u_`/`u`/`i` prefixes aside). The rest take the view's values by name, else 1 (matrices: the identity), written in their types (integers rounded, matrix columns at their stride).
+  - **`Program::animated`** (it reads `time` or `frame`) tells the UI when to ask for a frame every frame. A still shader is drawn once.
+- **Why its own device:** a shader that's slow, or that hangs the GPU's queue, can't stall the UI's. A frame costs a read-back and an upload, measured as small (below).
+- **Measured** (the ignored `bench_a_frame`, M-series GPU, release): a 1600×1200 sphere rendered and read back in a median 1.02 ms, worst 1.24 ms. The UI's upload of a frame that size is about 1.3 ms by D-333's figure.
+- **Docs:** `rendering.md` §7.1.
+- **Verified:**
+  - GPU tests:
+    - a fragment shader on the plane (uv across, `tint` 1 by default, then the view's value);
+    - the sphere over the background;
+    - an interface mismatch reported as an error, with nothing drawn;
+    - through the thread, a program with its own vertex stage compiled and rendered, the events in order and the wake called.
+  - Unit tests: built-in names, and fields written in their types.
+  - fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

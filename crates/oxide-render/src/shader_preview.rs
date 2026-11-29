@@ -1,0 +1,1167 @@
+//! Shader previews (D-552, `docs/shader-preview-plan.md`): a shader drawn
+//! on a plane or a sphere, off screen, on a wgpu device and thread of its
+//! own, each frame read back into a [`Surface`] for the UI to show.
+//!
+//! - **A program** is WGSL, wgpu's own: a fragment stage, and a vertex
+//!   stage or OxIDE's (which hands the fragment stage `uv` at location 0
+//!   and the normal at 1, from bind group 3). Its uniform buffers are
+//!   described by the caller (group, binding, size, fields by name, offset
+//!   and kind); a language turns its shaders into this.
+//! - **The mesh** has its position at location 0, its normal at 1 and its
+//!   texture coordinates at 2. The plane fills the picture (`mvp` is the
+//!   identity); the sphere turns with the view's yaw and pitch, in
+//!   perspective, over the view's background.
+//! - **Built-in uniforms** are filled in by name wherever a program
+//!   declares them (case, underscores and a `u_`, `u` or `i` prefix aside):
+//!   `time`, `resolution`, `mouse`, `frame`, and the matrices `mvp`,
+//!   `model`, `view` and `projection`. The rest come from the view's
+//!   values by name, else 1 in every component (a matrix: the identity).
+//! - **Nothing is drawn unasked:** each [`ShaderPreview::render`] draws one
+//!   frame (renders queued while one draws collapse into the latest), so an
+//!   animation is the UI asking once a frame, and a still shader costs
+//!   nothing once drawn.
+//! - **Errors** (a stage that doesn't link, an interface mismatch) are
+//!   caught in wgpu's error scopes and reported, never a panic.
+
+use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+
+use crate::surface::{Frame, Surface, SurfaceId};
+
+/// Which mesh a program is drawn on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mesh {
+    #[default]
+    Plane,
+    Sphere,
+}
+
+/// A scalar type in a uniform buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scalar {
+    F32,
+    I32,
+    U32,
+}
+
+/// A uniform field's type: a scalar, a vector of 2 to 4, or a matrix of
+/// `columns` columns of `rows` floats (each column laid out as a vector,
+/// so a 3-row column takes 16 bytes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldKind {
+    Scalar(Scalar),
+    Vector(u8, Scalar),
+    Matrix { columns: u8, rows: u8 },
+}
+
+impl FieldKind {
+    /// How many numbers it holds (a matrix's are its columns' rows).
+    pub fn components(self) -> usize {
+        match self {
+            FieldKind::Scalar(_) => 1,
+            FieldKind::Vector(n, _) => n as usize,
+            FieldKind::Matrix { columns, rows } => (columns * rows) as usize,
+        }
+    }
+}
+
+/// A field of a uniform buffer: its name, byte offset and type.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    pub name: String,
+    pub offset: u32,
+    pub kind: FieldKind,
+}
+
+/// A uniform buffer a program reads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UniformBuffer {
+    /// Its name in the shader (the variable or block), for the panel.
+    pub name: String,
+    pub group: u32,
+    pub binding: u32,
+    /// Bytes.
+    pub size: u32,
+    pub fields: Vec<Field>,
+}
+
+/// A stage: WGSL and its entry point.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stage {
+    pub wgsl: String,
+    pub entry: String,
+}
+
+/// What to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Program {
+    /// `None`: OxIDE's vertex stage.
+    pub vertex: Option<Stage>,
+    pub fragment: Stage,
+    pub uniforms: Vec<UniformBuffer>,
+    /// The mouse's (and, for the program, the fragment position's) y
+    /// runs up from the bottom, as GLSL ES's does.
+    pub y_up: bool,
+}
+
+impl Program {
+    /// Whether it moves by itself (it reads `time` or `frame`): only then
+    /// does the UI ask for a frame every frame.
+    pub fn animated(&self) -> bool {
+        self.uniforms
+            .iter()
+            .flat_map(|u| &u.fields)
+            .any(|f| matches!(builtin(&f.name), Some(Builtin::Time | Builtin::Frame)))
+    }
+
+    /// The fields the user sets (not built-ins), by buffer.
+    pub fn user_fields(&self) -> impl Iterator<Item = (&UniformBuffer, &Field)> {
+        self.uniforms
+            .iter()
+            .flat_map(|u| u.fields.iter().map(move |f| (u, f)))
+            .filter(|(_, f)| builtin(&f.name).is_none())
+    }
+}
+
+/// What a frame is drawn with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct View {
+    pub mesh: Mesh,
+    /// The picture's size in device pixels.
+    pub size: (u32, u32),
+    /// Seconds since the preview started (or was restarted).
+    pub time: f32,
+    pub frame: u32,
+    /// The pointer in device pixels from the top left, and whether a
+    /// button is down (1) or not (0).
+    pub mouse: [f32; 3],
+    /// The sphere's turn: radians about the vertical axis, then the
+    /// horizontal.
+    pub yaw: f32,
+    pub pitch: f32,
+    /// Behind the sphere (straight sRGB, 0 to 1).
+    pub background: [f32; 4],
+    /// The user's uniforms by name: their numbers, as floats (an integer
+    /// field takes them rounded).
+    pub values: HashMap<String, Vec<f32>>,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            mesh: Mesh::Plane,
+            size: (256, 256),
+            time: 0.0,
+            frame: 0,
+            mouse: [0.0; 3],
+            yaw: 0.6,
+            pitch: 0.35,
+            background: [0.0, 0.0, 0.0, 1.0],
+            values: HashMap::new(),
+        }
+    }
+}
+
+/// What the preview's thread reports.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PreviewEvent {
+    /// The program given last compiled, or why not.
+    Compiled(Result<(), String>),
+    /// A frame is in the surface: its size in device pixels.
+    Frame { width: u32, height: u32 },
+}
+
+/// The built-in uniforms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Builtin {
+    Time,
+    Resolution,
+    Mouse,
+    Frame,
+    Mvp,
+    Model,
+    ViewMatrix,
+    Projection,
+}
+
+/// A field's name as a built-in's: lowercased, underscores and a `u_`,
+/// `u` or `i` prefix (before a capital: `uTime`, `iTime`) aside.
+fn builtin(name: &str) -> Option<Builtin> {
+    let bare = name
+        .strip_prefix("u_")
+        .or_else(|| {
+            let mut c = name.chars();
+            match (c.next(), c.next()) {
+                (Some('u' | 'i'), Some(n)) if n.is_ascii_uppercase() => Some(&name[1..]),
+                _ => None,
+            }
+        })
+        .unwrap_or(name);
+    let key: String = bare
+        .chars()
+        .filter(|c| *c != '_')
+        .flat_map(char::to_lowercase)
+        .collect();
+    Some(match key.as_str() {
+        "time" | "globaltime" => Builtin::Time,
+        "resolution" => Builtin::Resolution,
+        "mouse" => Builtin::Mouse,
+        "frame" => Builtin::Frame,
+        "mvp" | "modelviewprojection" | "modelviewprojectionmatrix" => Builtin::Mvp,
+        "model" | "modelmatrix" => Builtin::Model,
+        "view" | "viewmatrix" => Builtin::ViewMatrix,
+        "projection" | "projectionmatrix" | "proj" => Builtin::Projection,
+        _ => return None,
+    })
+}
+
+/// Whether a field is a built-in the preview fills in (not the user's).
+pub fn is_builtin(name: &str) -> bool {
+    builtin(name).is_some()
+}
+
+enum Msg {
+    Program(Program),
+    Render(View),
+}
+
+/// A shader preview: its thread, device and surface. Dropping it ends the
+/// thread and removes the surface.
+pub struct ShaderPreview {
+    tx: Sender<Msg>,
+    surface: SurfaceId,
+    events: Arc<Mutex<Vec<PreviewEvent>>>,
+}
+
+impl ShaderPreview {
+    /// Its thread started, its device made there; `wake` is called after
+    /// each event (from that thread).
+    pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let (tx, rx) = channel();
+        let surface = Surface::new();
+        let id = surface.id();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let out = events.clone();
+        std::thread::Builder::new()
+            .name("shader-preview".into())
+            .spawn(move || run(rx, surface, out, wake))
+            .expect("spawn the shader preview's thread");
+        Self {
+            tx,
+            surface: id,
+            events,
+        }
+    }
+
+    pub fn surface(&self) -> SurfaceId {
+        self.surface
+    }
+
+    /// Compile `program` (reported by an event); it's drawn from the next
+    /// render.
+    pub fn set_program(&self, program: Program) {
+        self.tx.send(Msg::Program(program)).ok();
+    }
+
+    /// Draw one frame with `view`.
+    pub fn render(&self, view: View) {
+        self.tx.send(Msg::Render(view)).ok();
+    }
+
+    /// What happened since last asked.
+    pub fn take_events(&self) -> Vec<PreviewEvent> {
+        std::mem::take(&mut *self.events.lock().unwrap())
+    }
+}
+
+fn run(
+    rx: Receiver<Msg>,
+    surface: Surface,
+    events: Arc<Mutex<Vec<PreviewEvent>>>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+) {
+    let mut gpu = None;
+    let push = |e: PreviewEvent| {
+        events.lock().unwrap().push(e);
+        wake();
+    };
+    while let Ok(first) = rx.recv() {
+        // Renders queued behind each other: only the latest.
+        let mut msgs = vec![first];
+        msgs.extend(rx.try_iter());
+        let last_render = msgs.iter().rposition(|m| matches!(m, Msg::Render(_)));
+        for (i, msg) in msgs.into_iter().enumerate() {
+            let r = gpu.get_or_insert_with(Renderer::new);
+            match msg {
+                Msg::Program(p) => push(PreviewEvent::Compiled(r.compile(p))),
+                Msg::Render(view) if Some(i) == last_render => {
+                    if let Some(frame) = r.render(&view) {
+                        let (width, height) = (frame.width, frame.height);
+                        surface.set_frame(frame);
+                        push(PreviewEvent::Frame { width, height });
+                    }
+                }
+                Msg::Render(_) => {}
+            }
+        }
+    }
+}
+
+/// OxIDE's vertex stage, for a fragment shader on its own.
+const OXIDE_VERTEX: &str = r"
+struct OxideView {
+    mvp: mat4x4f,
+    model: mat4x4f,
+}
+@group(3) @binding(0) var<uniform> oxide_view: OxideView;
+
+struct OxideOut {
+    @builtin(position) position: vec4f,
+    @location(0) uv: vec2f,
+    @location(1) normal: vec3f,
+}
+
+@vertex
+fn oxide_vertex(
+    @location(0) position: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+) -> OxideOut {
+    var out: OxideOut;
+    out.position = oxide_view.mvp * vec4f(position, 1.0);
+    out.uv = uv;
+    out.normal = (oxide_view.model * vec4f(normal, 0.0)).xyz;
+    return out;
+}
+";
+
+const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Floats a vertex holds: position, normal, uv.
+const VERTEX_FLOATS: usize = 8;
+
+struct MeshBuffers {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    count: u32,
+}
+
+struct Compiled {
+    program: Program,
+    pipeline: wgpu::RenderPipeline,
+    /// Per bind group 0 to 3: its group, and each buffer's (binding, the
+    /// buffer, its description).
+    groups: Vec<wgpu::BindGroup>,
+    buffers: Vec<(wgpu::Buffer, UniformBuffer)>,
+    /// OxIDE's view buffer (group 3), when its vertex stage is used.
+    oxide_view: Option<wgpu::Buffer>,
+}
+
+struct Renderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    plane: MeshBuffers,
+    sphere: MeshBuffers,
+    compiled: Option<Compiled>,
+    target: Option<(u32, u32, wgpu::Texture, wgpu::Texture)>,
+}
+
+impl Renderer {
+    fn new() -> Self {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let ctx = block_on(crate::GpuContext::new(instance, None));
+        let device = ctx.device;
+        // A shader's mistakes are reported through error scopes, never a
+        // panic on this thread.
+        device.on_uncaptured_error(Arc::new(|e| eprintln!("shader preview: {e}")));
+        let plane = upload(&device, &plane_mesh(64));
+        let sphere = upload(&device, &sphere_mesh(64, 32));
+        Self {
+            device,
+            queue: ctx.queue,
+            plane,
+            sphere,
+            compiled: None,
+            target: None,
+        }
+    }
+
+    fn compile(&mut self, program: Program) -> Result<(), String> {
+        self.compiled = None;
+        let device = &self.device;
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let fragment = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("preview fragment"),
+            source: wgpu::ShaderSource::Wgsl(program.fragment.wgsl.clone().into()),
+        });
+        let own_vertex = program.vertex.is_none();
+        let vertex = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("preview vertex"),
+            source: wgpu::ShaderSource::Wgsl(
+                program
+                    .vertex
+                    .as_ref()
+                    .map_or(OXIDE_VERTEX.to_string(), |v| v.wgsl.clone())
+                    .into(),
+            ),
+        });
+        let vertex_entry = program
+            .vertex
+            .as_ref()
+            .map_or("oxide_vertex".to_string(), |v| v.entry.clone());
+        // The layout: groups 0 to 3, each buffer visible to both stages.
+        let visibility = wgpu::ShaderStages::VERTEX_FRAGMENT;
+        let mut layouts = Vec::new();
+        for g in 0..4u32 {
+            let mut entries: Vec<wgpu::BindGroupLayoutEntry> = program
+                .uniforms
+                .iter()
+                .filter(|u| u.group == g)
+                .map(|u| wgpu::BindGroupLayoutEntry {
+                    binding: u.binding,
+                    visibility,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                })
+                .collect();
+            if g == 3 && own_vertex {
+                entries.push(wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                });
+            }
+            layouts.push(
+                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: None,
+                    entries: &entries,
+                }),
+            );
+        }
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("preview"),
+            bind_group_layouts: &layouts.iter().map(Some).collect::<Vec<_>>(),
+            immediate_size: 0,
+        });
+        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("preview"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &vertex,
+                entry_point: Some(&vertex_entry),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: (VERTEX_FLOATS * 4) as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &attributes,
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &fragment,
+                entry_point: Some(&program.fragment.entry),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: COLOR,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        // Buffers and groups.
+        let buffers: Vec<(wgpu::Buffer, UniformBuffer)> = program
+            .uniforms
+            .iter()
+            .map(|u| {
+                let b = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(&u.name),
+                    size: u.size.max(16).next_multiple_of(16) as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                (b, u.clone())
+            })
+            .collect();
+        let oxide_view = own_vertex.then(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("oxide view"),
+                size: 128,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        let groups = (0..4u32)
+            .map(|g| {
+                let mut entries: Vec<wgpu::BindGroupEntry> = buffers
+                    .iter()
+                    .filter(|(_, u)| u.group == g)
+                    .map(|(b, u)| wgpu::BindGroupEntry {
+                        binding: u.binding,
+                        resource: b.as_entire_binding(),
+                    })
+                    .collect();
+                if let (3, Some(b)) = (g, &oxide_view) {
+                    entries.push(wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: b.as_entire_binding(),
+                    });
+                }
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &layouts[g as usize],
+                    entries: &entries,
+                })
+            })
+            .collect();
+        if let Some(e) = block_on(scope.pop()) {
+            return Err(e.to_string());
+        }
+        self.compiled = Some(Compiled {
+            program,
+            pipeline,
+            groups,
+            buffers,
+            oxide_view,
+        });
+        Ok(())
+    }
+
+    fn render(&mut self, view: &View) -> Option<Frame> {
+        let compiled = self.compiled.as_ref()?;
+        let (w, h) = (view.size.0.clamp(1, 8192), view.size.1.clamp(1, 8192));
+        if self.target.as_ref().is_none_or(|t| (t.0, t.1) != (w, h)) {
+            let texture = |format, usage| {
+                self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("preview target"),
+                    size: wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
+            };
+            self.target = Some((
+                w,
+                h,
+                texture(
+                    COLOR,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                ),
+                texture(DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT),
+            ));
+        }
+        let matrices = Matrices::new(view, (w, h));
+        for (buffer, u) in &compiled.buffers {
+            let bytes = fill(u, view, &matrices, (w, h), compiled.program.y_up);
+            self.queue.write_buffer(buffer, 0, &bytes);
+        }
+        if let Some(b) = &compiled.oxide_view {
+            let mut bytes = Vec::with_capacity(128);
+            for m in [matrices.mvp, matrices.model] {
+                for v in m {
+                    bytes.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            self.queue.write_buffer(b, 0, &bytes);
+        }
+        let (_, _, color, depth) = self.target.as_ref()?;
+        let color_view = color.create_view(&Default::default());
+        let depth_view = depth.create_view(&Default::default());
+        let mesh = match view.mesh {
+            Mesh::Plane => &self.plane,
+            Mesh::Sphere => &self.sphere,
+        };
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let bg = view.background;
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("preview"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &color_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: bg[0] as f64,
+                            g: bg[1] as f64,
+                            b: bg[2] as f64,
+                            a: bg[3] as f64,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&compiled.pipeline);
+            for (i, g) in compiled.groups.iter().enumerate() {
+                pass.set_bind_group(i as u32, g, &[]);
+            }
+            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..mesh.count, 0, 0..1);
+        }
+        self.queue.submit([encoder.finish()]);
+        if let Some(e) = block_on(scope.pop()) {
+            eprintln!("shader preview: {e}");
+            return None;
+        }
+        let pixels = read_back(&self.device, &self.queue, color);
+        Some(Frame {
+            width: w,
+            height: h,
+            pixels: pixels.into(),
+            dirty: None,
+        })
+    }
+}
+
+/// The frame's matrices (column-major, as WGSL's).
+struct Matrices {
+    mvp: [f32; 16],
+    model: [f32; 16],
+    view: [f32; 16],
+    projection: [f32; 16],
+}
+
+const IDENTITY: [f32; 16] = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
+
+impl Matrices {
+    fn new(view: &View, (w, h): (u32, u32)) -> Self {
+        match view.mesh {
+            // The plane fills the picture.
+            Mesh::Plane => Self {
+                mvp: IDENTITY,
+                model: IDENTITY,
+                view: IDENTITY,
+                projection: IDENTITY,
+            },
+            Mesh::Sphere => {
+                let model = mul(&rotate_x(view.pitch), &rotate_y(view.yaw));
+                let camera = translate(0.0, 0.0, -3.4);
+                let projection = perspective(0.6, w as f32 / h.max(1) as f32, 0.1, 20.0);
+                let mvp = mul(&projection, &mul(&camera, &model));
+                Self {
+                    mvp,
+                    model,
+                    view: camera,
+                    projection,
+                }
+            }
+        }
+    }
+}
+
+/// `a × b`, column-major.
+fn mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
+    let mut out = [0.0; 16];
+    for c in 0..4 {
+        for r in 0..4 {
+            out[c * 4 + r] = (0..4).map(|k| a[k * 4 + r] * b[c * 4 + k]).sum();
+        }
+    }
+    out
+}
+
+fn rotate_y(a: f32) -> [f32; 16] {
+    let (s, c) = a.sin_cos();
+    [
+        c, 0.0, -s, 0.0, 0.0, 1.0, 0.0, 0.0, s, 0.0, c, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+fn rotate_x(a: f32) -> [f32; 16] {
+    let (s, c) = a.sin_cos();
+    [
+        1.0, 0.0, 0.0, 0.0, 0.0, c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+fn translate(x: f32, y: f32, z: f32) -> [f32; 16] {
+    let mut m = IDENTITY;
+    m[12] = x;
+    m[13] = y;
+    m[14] = z;
+    m
+}
+
+/// A right-handed perspective into wgpu's 0-to-1 depth.
+fn perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> [f32; 16] {
+    let f = 1.0 / (fov_y / 2.0).tan();
+    let mut m = [0.0; 16];
+    m[0] = f / aspect;
+    m[5] = f;
+    m[10] = far / (near - far);
+    m[11] = -1.0;
+    m[14] = near * far / (near - far);
+    m
+}
+
+/// A uniform buffer's bytes for this frame: built-ins by name, the user's
+/// values, else 1s (a matrix: the identity).
+fn fill(u: &UniformBuffer, view: &View, m: &Matrices, (w, h): (u32, u32), y_up: bool) -> Vec<u8> {
+    let mut bytes = vec![0u8; u.size.max(16).next_multiple_of(16) as usize];
+    for f in &u.fields {
+        let mouse_y = if y_up {
+            h as f32 - view.mouse[1]
+        } else {
+            view.mouse[1]
+        };
+        let numbers: Vec<f32> = match builtin(&f.name) {
+            Some(Builtin::Time) => vec![view.time],
+            Some(Builtin::Frame) => vec![view.frame as f32],
+            Some(Builtin::Resolution) => vec![w as f32, h as f32, 1.0],
+            Some(Builtin::Mouse) => vec![view.mouse[0], mouse_y, view.mouse[2], 0.0],
+            Some(Builtin::Mvp) => m.mvp.to_vec(),
+            Some(Builtin::Model) => m.model.to_vec(),
+            Some(Builtin::ViewMatrix) => m.view.to_vec(),
+            Some(Builtin::Projection) => m.projection.to_vec(),
+            None => view
+                .values
+                .get(&f.name)
+                .cloned()
+                .unwrap_or_else(|| default_value(f.kind)),
+        };
+        write_field(&mut bytes, f, &numbers);
+    }
+    bytes
+}
+
+/// A user's field before it's set: 1 in every component, a matrix the
+/// identity.
+pub fn default_value(kind: FieldKind) -> Vec<f32> {
+    match kind {
+        FieldKind::Matrix { columns, rows } => (0..columns)
+            .flat_map(|c| (0..rows).map(move |r| if c == r { 1.0 } else { 0.0 }))
+            .collect(),
+        k => vec![1.0; k.components()],
+    }
+}
+
+/// `numbers` written into `bytes` at the field's offset, in its type. A
+/// 4×4 source matrix fills a smaller matrix's columns from its own.
+fn write_field(bytes: &mut [u8], f: &Field, numbers: &[f32]) {
+    let at = f.offset as usize;
+    let put = |bytes: &mut [u8], i: usize, scalar: Scalar, v: f32| {
+        let b = match scalar {
+            Scalar::F32 => v.to_le_bytes(),
+            Scalar::I32 => (v.round() as i32).to_le_bytes(),
+            Scalar::U32 => (v.round().max(0.0) as u32).to_le_bytes(),
+        };
+        if let Some(dst) = bytes.get_mut(i..i + 4) {
+            dst.copy_from_slice(&b);
+        }
+    };
+    let get = |i: usize| numbers.get(i).copied().unwrap_or(0.0);
+    match f.kind {
+        FieldKind::Scalar(s) => put(bytes, at, s, get(0)),
+        FieldKind::Vector(n, s) => {
+            for i in 0..n as usize {
+                put(bytes, at + i * 4, s, get(i));
+            }
+        }
+        FieldKind::Matrix { columns, rows } => {
+            let stride = if rows == 2 { 8 } else { 16 };
+            // From a 4×4 source when it's one (a built-in), else packed.
+            let src_rows = if numbers.len() == 16 {
+                4
+            } else {
+                rows as usize
+            };
+            for c in 0..columns as usize {
+                for r in 0..rows as usize {
+                    put(
+                        bytes,
+                        at + c * stride + r * 4,
+                        Scalar::F32,
+                        get(c * src_rows + r),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn upload(device: &wgpu::Device, (vertices, indices): &(Vec<f32>, Vec<u32>)) -> MeshBuffers {
+    use wgpu::util::DeviceExt;
+    MeshBuffers {
+        vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("preview mesh"),
+            contents: bytemuck::cast_slice(vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        }),
+        indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("preview indices"),
+            contents: bytemuck::cast_slice(indices),
+            usage: wgpu::BufferUsages::INDEX,
+        }),
+        count: indices.len() as u32,
+    }
+}
+
+/// The plane: `n`×`n` quads over clip space (y up), facing the viewer; its
+/// `uv` from the top left, as a fragment's position runs.
+fn plane_mesh(n: u32) -> (Vec<f32>, Vec<u32>) {
+    let mut v = Vec::new();
+    for j in 0..=n {
+        for i in 0..=n {
+            let (u, t) = (i as f32 / n as f32, j as f32 / n as f32);
+            v.extend_from_slice(&[u * 2.0 - 1.0, 1.0 - t * 2.0, 0.0, 0.0, 0.0, 1.0, u, t]);
+        }
+    }
+    (v, grid_indices(n, n))
+}
+
+/// A unit sphere: `around`×`down` quads, poles at ±y; `uv` around from the
+/// back, down from the top; normals outward.
+fn sphere_mesh(around: u32, down: u32) -> (Vec<f32>, Vec<u32>) {
+    let mut v = Vec::new();
+    for j in 0..=down {
+        let t = j as f32 / down as f32;
+        let lat = std::f32::consts::PI * t;
+        for i in 0..=around {
+            let u = i as f32 / around as f32;
+            let lon = std::f32::consts::TAU * u;
+            let (x, y, z) = (lat.sin() * lon.sin(), lat.cos(), lat.sin() * lon.cos());
+            v.extend_from_slice(&[x, y, z, x, y, z, u, t]);
+        }
+    }
+    (v, grid_indices(around, down))
+}
+
+fn grid_indices(w: u32, h: u32) -> Vec<u32> {
+    let mut out = Vec::new();
+    for j in 0..h {
+        for i in 0..w {
+            let a = j * (w + 1) + i;
+            let b = a + w + 1;
+            out.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
+        }
+    }
+    out
+}
+
+fn read_back(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Vec<u8> {
+    let (w, h) = (texture.width(), texture.height());
+    let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("preview readback"),
+        size: (row * h) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder =
+        device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: Some(h),
+            },
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+    buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+    device.poll(wgpu::PollType::wait_indefinitely()).ok();
+    let mapped = buffer.slice(..).get_mapped_range().expect("mapped range");
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        let start = (y * row) as usize;
+        out.extend_from_slice(&mapped[start..start + (w * 4) as usize]);
+    }
+    out
+}
+
+/// Block on a future on this thread (wgpu's are ready once polled).
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    pollster::block_on(f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RED: &str = r"
+struct P { time: f32, tint: vec3f }
+@group(0) @binding(0) var<uniform> p: P;
+@fragment fn fs(@location(0) uv: vec2f) -> @location(0) vec4f {
+    return vec4f(p.tint.x, uv.x, 0.0, 1.0);
+}";
+
+    fn program(wgsl: &str) -> Program {
+        Program {
+            vertex: None,
+            fragment: Stage {
+                wgsl: wgsl.into(),
+                entry: "fs".into(),
+            },
+            uniforms: vec![UniformBuffer {
+                name: "p".into(),
+                group: 0,
+                binding: 0,
+                size: 32,
+                fields: vec![
+                    Field {
+                        name: "time".into(),
+                        offset: 0,
+                        kind: FieldKind::Scalar(Scalar::F32),
+                    },
+                    Field {
+                        name: "tint".into(),
+                        offset: 16,
+                        kind: FieldKind::Vector(3, Scalar::F32),
+                    },
+                ],
+            }],
+            y_up: false,
+        }
+    }
+
+    fn px(f: &Frame, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * f.width + x) * 4) as usize;
+        [
+            f.pixels[i],
+            f.pixels[i + 1],
+            f.pixels[i + 2],
+            f.pixels[i + 3],
+        ]
+    }
+
+    /// A fragment shader on OxIDE's plane: `uv` runs left to right, the
+    /// user's `tint` starts at 1, then takes the view's value.
+    #[test]
+    fn a_fragment_shader_draws_on_the_plane() {
+        let mut r = Renderer::new();
+        r.compile(program(RED)).unwrap();
+        let mut view = View {
+            size: (64, 32),
+            ..Default::default()
+        };
+        let f = r.render(&view).unwrap();
+        assert_eq!((f.width, f.height), (64, 32));
+        let (left, right) = (px(&f, 0, 16), px(&f, 63, 16));
+        assert_eq!(left[0], 255, "tint starts at 1");
+        assert!(left[1] < 8 && right[1] > 247, "uv.x: {left:?} {right:?}");
+        view.values.insert("tint".into(), vec![0.0, 0.0, 0.0]);
+        let f = r.render(&view).unwrap();
+        assert_eq!(px(&f, 32, 16)[0], 0, "the user's value");
+    }
+
+    /// The sphere sits in the middle over the background; a broken
+    /// program is an error, not a panic.
+    #[test]
+    fn the_sphere_and_errors() {
+        let mut r = Renderer::new();
+        r.compile(program(RED)).unwrap();
+        let view = View {
+            mesh: Mesh::Sphere,
+            size: (64, 64),
+            background: [0.0, 0.0, 1.0, 1.0],
+            ..Default::default()
+        };
+        let f = r.render(&view).unwrap();
+        assert_eq!(px(&f, 1, 1), [0, 0, 255, 255], "the background");
+        assert_eq!(px(&f, 32, 32)[0], 255, "the sphere");
+        // The fragment wants a location its vertex stage doesn't give.
+        let bad = "@fragment fn fs(@location(5) x: vec4f) -> @location(0) vec4f { return x; }";
+        let mut p = program(bad);
+        p.uniforms.clear();
+        assert!(r.compile(p).is_err());
+        assert!(r.render(&view).is_none(), "nothing to draw");
+    }
+
+    /// Through its thread: a program with its own vertex stage compiles,
+    /// a render lands in the surface, and each is reported with a wake.
+    #[test]
+    fn the_thread_compiles_renders_and_wakes() {
+        let woke = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let w = woke.clone();
+        let p = ShaderPreview::new(Arc::new(move || {
+            w.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+        let wgsl = r"
+struct P { mvp: mat4x4f }
+@group(0) @binding(0) var<uniform> p: P;
+@vertex fn vs(@location(0) pos: vec3f) -> @builtin(position) vec4f {
+    return p.mvp * vec4f(pos, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4f { return vec4f(0.0, 1.0, 0.0, 1.0); }";
+        let program = Program {
+            vertex: Some(Stage {
+                wgsl: wgsl.into(),
+                entry: "vs".into(),
+            }),
+            fragment: Stage {
+                wgsl: wgsl.into(),
+                entry: "fs".into(),
+            },
+            uniforms: vec![UniformBuffer {
+                name: "p".into(),
+                group: 0,
+                binding: 0,
+                size: 64,
+                fields: vec![Field {
+                    name: "mvp".into(),
+                    offset: 0,
+                    kind: FieldKind::Matrix {
+                        columns: 4,
+                        rows: 4,
+                    },
+                }],
+            }],
+            y_up: false,
+        };
+        assert!(!program.animated());
+        assert_eq!(program.user_fields().count(), 0, "mvp is a built-in");
+        p.set_program(program);
+        p.render(View {
+            mesh: Mesh::Sphere,
+            size: (40, 40),
+            ..Default::default()
+        });
+        let mut events = Vec::new();
+        for _ in 0..200 {
+            events.extend(p.take_events());
+            if events.len() >= 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            events,
+            [
+                PreviewEvent::Compiled(Ok(())),
+                PreviewEvent::Frame {
+                    width: 40,
+                    height: 40
+                }
+            ]
+        );
+        assert!(woke.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+    }
+
+    /// `cargo test --release -p oxide-render --lib shader_preview -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_a_frame() {
+        let mut r = Renderer::new();
+        r.compile(program(RED)).unwrap();
+        let view = View {
+            mesh: Mesh::Sphere,
+            size: (1600, 1200),
+            ..Default::default()
+        };
+        r.render(&view);
+        let mut times: Vec<f64> = (0..30)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                r.render(&view).unwrap();
+                t.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        eprintln!(
+            "1600x1200 sphere, rendered and read back: median {:.2} ms, worst {:.2} ms",
+            times[15], times[29]
+        );
+    }
+
+    #[test]
+    fn builtins_by_name() {
+        for (n, b) in [
+            ("time", Builtin::Time),
+            ("u_time", Builtin::Time),
+            ("iTime", Builtin::Time),
+            ("uResolution", Builtin::Resolution),
+            ("u_mouse", Builtin::Mouse),
+            ("model_view_projection", Builtin::Mvp),
+            ("ModelMatrix", Builtin::Model),
+        ] {
+            assert_eq!(builtin(n), Some(b), "{n}");
+        }
+        for n in ["intensity", "tint", "uv_scale", "speed"] {
+            assert_eq!(builtin(n), None, "{n}");
+        }
+    }
+
+    /// A matrix's columns at their stride; integers rounded.
+    #[test]
+    fn fields_are_written_in_their_types() {
+        let mut bytes = vec![0u8; 64];
+        let m3 = Field {
+            name: "m".into(),
+            offset: 0,
+            kind: FieldKind::Matrix {
+                columns: 3,
+                rows: 3,
+            },
+        };
+        write_field(&mut bytes, &m3, &default_value(m3.kind));
+        let f = |i: usize| f32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+        assert_eq!((f(0), f(4), f(16), f(20), f(40)), (1.0, 0.0, 0.0, 1.0, 1.0));
+        let i = Field {
+            name: "bands".into(),
+            offset: 48,
+            kind: FieldKind::Scalar(Scalar::I32),
+        };
+        write_field(&mut bytes, &i, &[2.6]);
+        assert_eq!(i32::from_le_bytes(bytes[48..52].try_into().unwrap()), 3);
+    }
+}

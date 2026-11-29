@@ -12,6 +12,7 @@ mod gpu;
 mod icon;
 mod renderer;
 mod scene;
+pub mod shader_preview;
 pub mod surface;
 mod svg_image;
 pub use svg_image::{FontFace, SvgImage, font_characters, font_face_bytes, font_faces};

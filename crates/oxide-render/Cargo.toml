@@ -12,6 +12,8 @@ parley.workspace = true
 swash.workspace = true
 etagere.workspace = true
 bytemuck.workspace = true
+# The shader preview's thread waits on its own device (D-552).
+pollster.workspace = true
 # SVG icons (D-112) and diagrams (D-384): parsed by usvg, rasterized by
 # tiny-skia. Pure Rust. Text (diagrams' labels) through fontdb and
 # rustybuzz with the bundled fonts only; no system fonts, no raster images.

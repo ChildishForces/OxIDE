@@ -321,6 +321,20 @@ about_to_wait ──► still animating? request_redraw() : sleep (ControlFlow::
 
 ---
 
+## 7.1 Shader previews (`shader_preview.rs`, D-553)
+
+A shader file's live preview (`docs/shader-preview-plan.md`) is drawn off screen and shown as a surface (§2.1), so it costs a texture, not a process.
+
+- **Its own device and thread.** `ShaderPreview::new(wake)` starts a thread that makes a headless wgpu device of its own, so a shader that's slow or wrong can't stall the UI's.
+- **Requests.** `set_program(Program)` compiles; `render(View)` draws one frame. Renders queued behind each other collapse into the latest. Each result (`PreviewEvent::Compiled`, `Frame`) is reported with a call to `wake`.
+- **The program is WGSL.**
+  - **Stages:** a fragment stage, and a vertex stage or OxIDE's (on bind group 3, handing the fragment `uv` at location 0 and the normal at 1).
+  - **Uniforms:** described by the caller (`UniformBuffer`: group, binding, size, `Field`s by name, offset and `FieldKind`). The pipeline layout is built from that description, groups 0 to 3, each visible to both stages.
+  - **Errors:** validation errors (a stage that doesn't link, an interface mismatch) are caught in error scopes and reported. The device's uncaptured-error handler only logs, so nothing panics on the thread.
+- **The meshes.** The plane is 64×64 quads over clip space, filling the picture with `mvp` the identity. The sphere is a 64×32 UV sphere, turned by the view's yaw and pitch and drawn in perspective with a depth buffer. Both have their position, normal and uv at locations 0, 1 and 2.
+- **Built-ins by name.** `time`, `resolution`, `mouse`, `frame`, `mvp`, `model`, `view` and `projection` are filled in wherever a buffer declares them (case, underscores and a `u_`, `u` or `i` prefix aside). Every other field takes the view's value by name, else 1 in every component (a matrix: the identity). Matrix columns are written at their stride: 16 bytes for 3- and 4-row columns.
+- **Read back** into the `Surface` as RGBA8 (`Rgba8Unorm`, sRGB-encoded values as everywhere). A 1600×1200 sphere renders and reads back in a median 1.02 ms (worst 1.24) on an M-series GPU (the ignored `bench_a_frame`).
+
 ## 8. Limitations and planned work
 
 | Area | Today | Plan |
