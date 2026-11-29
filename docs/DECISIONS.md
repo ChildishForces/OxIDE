@@ -8261,6 +8261,29 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - Snapshots: the kitchen sink's page, enlarged; the shader panel's rows for `uniforms.wgsl`.
   - fmt, clippy (zero warnings), all tests, `kit-spike --verify-partial` (0 differing pixels).
 
+### D-562 · Components: official add-ons from Settings, to slim the bundle (ADR 0020, proposed)
+
+- **What (Chris):** "A components selector section of the settings: like a plugin marketplace but only for official components (like wgsl-analyzer, etc). I'd like to be able to cut down on size of the application bundle."
+- **Measured** (the release binary's symbols, sized by the gaps between their addresses, since Mach-O's symbol table has no sizes):
+  - **Total:** 114 MB of sized symbols, 122 MB stripped (153 MB with line tables).
+  - **Tree-sitter grammars:** 46.7 MB, the largest part. SQL's static library is 12.9 MB, C#'s 7.1, Swift's 4.2, Kotlin's and C++'s 3.4, TypeScript's 3.0.
+  - **The rest:** anonymous data 15.4 MB; `core` and `alloc` 12.5; the Mermaid renderer about 9.2; wasmtime with Cranelift 6.0; wgpu with naga 2.0; OxIDE's own crates about 4.
+  - **The intellij-lsp jar** is 114 KB.
+  - **Tools** like wgsl-analyzer aren't bundled.
+- **Chris's choices (asked):**
+  - components are languages, heavy features (Mermaid) and language servers and tools;
+  - downloaded languages are **native libraries**, not WASM packs;
+  - hosted on **OxIDE's GitHub releases** with a signed index;
+  - **a small core** stays built in (Rust, Markdown, JSON, TOML, YAML, config and ignore files, shell, patches).
+- **Proposed** (`docs/adr/0020-components.md`, for Chris to confirm):
+  - **Split a language at its grammar:** the language's Rust crate stays built in, and only its generated parser goes into a per-platform native library exporting tree-sitter's own C entry point, loaded with `libloading`. Rust has no stable ABI to put whole language crates behind, and the parsers are where the size is.
+  - **Mermaid** is a library behind a small C ABI of OxIDE's.
+  - **Tools** are their upstream releases, pinned by version and SHA-256.
+  - **The index** is signed with an Ed25519 key built into the app, and the files are checked against it.
+  - **Storage:** components are kept in the user's data folder, with Settings ▸ Components to install, update and remove them, and offers when a project needs one.
+  - **Development builds** keep every grammar built in behind a `bundled-grammars` feature until CI builds the libraries.
+- **Not started:** the code waits for Chris's confirmation of the grammar split.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
