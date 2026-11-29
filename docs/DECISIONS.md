@@ -8038,6 +8038,12 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - fmt, clippy (zero warnings), all tests, and the workbench's tests under `OXIDE_VERIFY_LAYOUT=panic`.
 - **Not seen in a snapshot:** Structure scrolled. The snapshot's scroll didn't move it (its rows were probably rebuilt as rust-analyzer's symbols came), so it's covered by the test only.
 
+### D-550 · The viewers' toolbar hairline in the shell's colour
+
+- **What (Chris):** "Shell colour for the font viewer toolbars." Asked, Chris chose the hairline under the toolbar, for every viewer (they share `bar_host`).
+- **Done:** the 1 px line under every viewer's toolbar (images, fonts, archives, the hex view) is `theme::SHELL`, as the tool windows' header hairline and the tab strip's are, instead of `theme::BORDER`. The toolbar's background is unchanged.
+- **Verified:** a snapshot of `Inter-Regular.ttf`: the line under the toolbar matches the one under the tabs. fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

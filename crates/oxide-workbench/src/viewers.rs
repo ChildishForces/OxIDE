@@ -1073,7 +1073,8 @@ fn bar_host(tree: &mut WidgetTree, info: &str) -> (WidgetId, WidgetId) {
             ..Default::default()
         }),
     );
-    // A hairline under the bar (D-544).
+    // A hairline under the bar (D-544), in the shell's colour as the tool
+    // windows' header hairline (D-550).
     tree.add_child(
         host,
         Panel::new(Style {
@@ -1084,7 +1085,7 @@ fn bar_host(tree: &mut WidgetTree, info: &str) -> (WidgetId, WidgetId) {
             },
             ..Default::default()
         })
-        .background(theme::BORDER),
+        .background(theme::SHELL),
     );
     (host, bar)
 }
