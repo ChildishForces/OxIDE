@@ -19,6 +19,8 @@
 //! glsl_analyzer for GLSL. Metal has no language server (Xcode's checks
 //! aren't one).
 
+pub mod preview;
+
 use std::sync::Arc;
 
 use oxide_workbench::language::{

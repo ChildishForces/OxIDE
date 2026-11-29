@@ -8088,6 +8088,34 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - Unit tests: built-in names, and fields written in their types.
   - fmt, clippy (zero warnings), all tests.
 
+### D-554 · Shader preview S3: shaders into programs
+
+- **What:** chunk S3 of the shader preview (D-552): `oxide_lang_shaders::preview::prepare(path, text)` turns a shader file into the renderer's WGSL `Program` (D-553), or `CompileError`s placed on their lines.
+- **WGSL:** parsed and validated by naga and drawn as it is. Its first `@fragment` and `@vertex` entry points are the stages; with no vertex stage, OxIDE's is used.
+- **GLSL 450:** read by naga's GLSL front end and written out as WGSL with its WGSL back end.
+  - **Stages by extension:** `.vert`/`.vs` vertex, `.frag`/`.fs` fragment, and `.glsl` by whether it writes `gl_Position`.
+  - **Pairs by name:** a vertex shader needs its fragment shader beside it (`lit.vert` with `lit.frag`, either opens both), and says so if it's missing. Both stages' uniform blocks are merged, one per set and binding; two that clash are an error.
+- **The Book of Shaders' style** (a fragment shader with no `#version`) is rewritten into GLSL 450:
+  - **Removed:** `#ifdef GL_ES … #endif` and `precision` lines are blanked.
+  - **Uniforms:** loose `uniform`s are gathered into one block at set 0, binding 0 (with `u_resolution` added if missing, since `gl_FragCoord` needs it).
+  - **Outputs:** `gl_FragColor` becomes an output, and `gl_FragCoord` is measured from the bottom as WebGL's is; the program's `y_up` flips the mouse to match.
+  - **Error lines:** the inserted lines are all before the shader's own, so errors are moved back onto its lines.
+- **Uniforms** come from naga's module and layouter: every `var<uniform>` (GLSL: a uniform block) with its group, binding and size, and its fields' names, offsets and types. Editable types are 32-bit scalars, vectors and float matrices; arrays and nested structs keep their defaults.
+- **Group 3** is OxIDE's vertex stage's: a fragment shader on its own using it is told to use groups 0 to 2.
+- **Metal** says it's coming (S5).
+- **Verified:**
+  - Tests on the fixtures:
+    - `plasma.wgsl`'s fields and naga's offsets (`resolution` at 16, `tint` at 32, size 48);
+    - `wave.wgsl`'s vertex stage;
+    - `uniforms.wgsl`'s kinds;
+    - `broken.wgsl`'s error on its line;
+    - `checker.frag`;
+    - the `lit` pair from either file, with both blocks;
+    - a lone vertex shader told to add its pair;
+    - the Book of Shaders file rewritten with its three built-ins, and an error put back on its own line.
+  - Every fixture's program compiles on the GPU through the renderer's thread.
+  - fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

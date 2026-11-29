@@ -93,6 +93,28 @@ pub struct Stage {
     pub entry: String,
 }
 
+/// Why a shader didn't compile, where: 0-based line and column (in
+/// characters), how far it runs on that line, and the message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompileError {
+    pub line: usize,
+    pub column: usize,
+    pub length: usize,
+    pub message: String,
+}
+
+impl CompileError {
+    /// An error at the file's start (one with no place).
+    pub fn general(message: impl Into<String>) -> Self {
+        Self {
+            line: 0,
+            column: 0,
+            length: 0,
+            message: message.into(),
+        }
+    }
+}
+
 /// What to draw.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program {
