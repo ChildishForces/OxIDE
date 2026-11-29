@@ -8475,6 +8475,18 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
 - **Not verified:** clicking Install All in the live window (the page's buttons were clicked in snapshots, which don't start installs here). Winget and apt names haven't been tried, nor `nix profile install` (no Nix here). In real use ruby-lsp's gems go into the Ruby's own gem folder (Homebrew's), as `gem install` does.
 - **Revisit:** other languages' servers and debuggers that download through their own flows (Python's, TypeScript's, Java's, Kotlin's) could become parts of bundles too.
 
+### D-576 · One app, a window per project (user)
+
+- **What:** Chris chose ADR 0022's option A. OxIDE becomes one process with a top-level window per open project, plus the welcome screen as a window of the same app. Opening a project from a project window asks This Window / New Window each time, with "don't ask again" kept as a setting. It replaces the copy per project of D-375 and D-376.
+- **Why:** one Dock icon and Window menu, projects opening without a start-up, the Finder and the Dock reaching the running app, and the welcome screen when the last project closes. The cost is that a crash takes every open project with it.
+- **How:** five stages, each committed on its own:
+  1. the host's several top-level windows;
+  2. an app delegate making project and welcome windows;
+  3. opening (the prompt, focusing an open project, Close Project to the welcome window, a Window menu);
+  4. one app (no `open -n`, forwarding over a local socket, reopening all on launch);
+  5. measurements.
+- **Revisit:** if crashes in one project prove common, catch a workbench's panic per window.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
