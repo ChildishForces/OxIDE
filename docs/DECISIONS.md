@@ -8175,6 +8175,30 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - Snapshots: `rings.metal`'s rings with its uniforms, and `twist.metal` twisting the plane through its own vertex function.
   - fmt, clippy (zero warnings), all tests.
 
+### D-557 · The font viewer: a small style menu; variable fonts with sliders
+
+- **What (Chris):** "In the font viewer, for families, let's make sure we use the 'small' variant of the font dropdown. Another thing we should do is add variable font support, and add sliders in the toolbar."
+- **The small menu:** the kit had no small pop-up button, so `PopUpButton::small()` is new: the framed box 24 px tall instead of 28, as `TextField::small()`. A collection's style menu uses it, and the kitchen sink's pop-up page has a Size option and a "Small (a toolbar's)" variant.
+- **Variable fonts in the text system** (`oxide-render`):
+  - **Axes:** `font_axes` lists a face's axes from its `fvar` through swash: tag, name in the font's own words (else "Weight", "Width", "Optical size", "Slant", "Italic"), range and default; hidden axes left out.
+  - **Shaping:** `TextSystem::shape_line_varied` shapes at chosen values, given to parley as CSS's `font-variation-settings`. It's a method of its own rather than a field of `TextStyle`, which is built literally in 36 places.
+  - **Drawing:** each run's normalized coordinates go into `TextSystem::coords` by hash, and the glyph's `GlyphKey` carries the id, so instances cache apart. swash rasterizes at those coordinates.
+- **The kit's `Slider`** (new): a track filling in the accent colour to a round knob. Drag it, click the track to jump, ← → to nudge (a hundredth of the range, or `.step`), with the kit's focus border round the knob, and a slider to accessibility with increment and decrement. It has a kitchen sink page with a playground and variants.
+- **The font viewer:** a variable face gets a slider per axis in the toolbar, each with its name and its value. Moving one redraws the Preview, Example and Repertoire at the new values. A collection keeps a slider group per face, shown with its face. The info line says "variable".
+- **The fixture:** `fonts/InterVariable.ttf`, Inter 4.1's variable font (weight 100 to 900, optical size 14 to 32; SIL OFL, the licence already beside the fixture's Inter). Chris approved the download; it was fetched alone from the release's tag into a temporary folder, then removed.
+- **Docs:** `ui-kit.md` (`Slider`, `PopUpButton::small`), `rendering.md`, `file-previews.md`, the fixture's README.
+- **Verified:**
+  - Tests:
+    - Inter Variable's axes read (`wght` 100 to 900, `opsz`);
+    - at weight 900 it shapes wider than at 100 and rasterizes with more than twice the ink, each glyph at an instance;
+    - the slider: a click, a drag to the end, ← by a hundredth, snapping, clamping.
+  - Snapshots:
+    - `InterVariable.ttf` with its two sliders;
+    - a drag of Weight to 900 redrawing the whole page in Black, the value reading 900;
+    - the collection's small style menu;
+    - the kitchen sink's Slider page.
+  - fmt, clippy (zero warnings), all tests, `kit-spike --verify-partial` (0 differing pixels).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

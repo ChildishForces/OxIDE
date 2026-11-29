@@ -10,8 +10,8 @@ use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Size,
 use oxide_ui::kit::widgets::{
     Button, ButtonSize, ContextMenu, DocPopup, FadeIn, Hairline, IconBar, Label, Link, ListView,
     MemoryTable, MenuEntry, MenuRow, NavItem, Panel, PopUpButton, PopupItem, PopupList,
-    ProgressBar, Prose, RadioGroup, SearchField, SegmentedControl, Shimmer, Spinner, TabBar,
-    TabItem, TableView, TextField, Toggle, Tooltip, scroll_view, split_view,
+    ProgressBar, Prose, RadioGroup, SearchField, SegmentedControl, Shimmer, Slider, Spinner,
+    TabBar, TabItem, TableView, TextField, Toggle, Tooltip, scroll_view, split_view,
 };
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
@@ -281,6 +281,7 @@ pub fn stories() -> Vec<Story> {
             refs: &[],
             knobs: &[
                 Knob::Choice("Style", &["Framed", "Flat", "Flat, text hover"], 0),
+                Knob::Choice("Size", &["Regular", "Small"], 0),
                 Knob::Toggle("Chevron", true),
                 Knob::Toggle("Icon", false),
             ],
@@ -289,11 +290,35 @@ pub fn stories() -> Vec<Story> {
             gallery: Some(popup_buttons),
             dos: &[
                 "Use the framed style in forms and the flat one in toolbars and headers.",
+                "Use the small framed size in a toolbar or beside small fields and compact buttons.",
                 "Order options as people think of them, not alphabetically by default.",
             ],
             donts: &[
                 "Use it for two or three options that fit in view: use a segmented control.",
                 "Put actions among the options.",
+            ],
+        },
+        Story {
+            group: "Inputs",
+            name: "Slider",
+            icon: icons::chevron_right,
+            lead: "A value in a range, chosen by dragging: a font's weight, an amount. Click the track to jump, ← and → to nudge (a hundredth of the range, or its step).",
+            api: "kit::widgets::Slider",
+            refs: &["D-557"],
+            knobs: &[
+                Knob::Choice("Width", &["120", "160", "240"], 1),
+                Knob::Choice("Steps", &["Continuous", "By 100"], 0),
+            ],
+            play: Some(play_slider),
+            code: code_slider,
+            gallery: Some(sliders),
+            dos: &[
+                "Show the value beside it when the number matters (a font's weight).",
+                "Give it steps when only some values make sense.",
+            ],
+            donts: &[
+                "Use it for exact numbers people type: use a field.",
+                "Use it for a choice of a few options: use a segmented control.",
             ],
         },
         Story {
@@ -1217,6 +1242,9 @@ fn play_popup_button(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
         2 => p = p.text_hover(),
         _ => {}
     }
+    if k.pick("Size") == 1 {
+        p = p.small();
+    }
     if k.on("Chevron") {
         p = p.chevron();
     }
@@ -1235,6 +1263,9 @@ fn code_popup_button(k: &Knobs) -> String {
         // Lit by its text alone, no tint (D-436).
         2 => s += "\n.text_hover()",
         _ => {}
+    }
+    if k.pick("Size") == 1 {
+        s += "\n.small()";
     }
     if k.on("Chevron") {
         s += "\n.chevron()";
@@ -1264,6 +1295,45 @@ fn popup_buttons(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
     let mut with_icon = PopUpButton::new(profiles(), 2).chevron();
     with_icon.set_icon(Some(icons::run_run().clone()));
     tree.add_child(b, with_icon);
+    let b = section(tree, doc, "Small (a toolbar's)");
+    tree.add_child(b, PopUpButton::new(profiles(), 0).small());
+}
+
+// ── Slider ─────────────────────────────────────────────────────────────
+
+fn play_slider(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let r = cx.requests.clone();
+    let mut s = Slider::new(100.0, 900.0, 400.0)
+        .width(k.choice("Width").parse().unwrap_or(160.0))
+        .labeled("Weight")
+        .on_change(move |_, v| log(&r, format!("Slider: {v:.0}")));
+    if k.pick("Steps") == 1 {
+        s = s.step(100.0);
+    }
+    tree.add_child(at, s);
+}
+
+fn code_slider(k: &Knobs) -> String {
+    let mut s = format!(
+        "Slider::new(100.0, 900.0, 400.0)\n.width({})\n.labeled(\"Weight\")",
+        k.choice("Width")
+    );
+    if k.pick("Steps") == 1 {
+        s += "\n.step(100.0)";
+    }
+    s += "\n.on_change(|cx, value| { /* value */ });";
+    s
+}
+
+fn sliders(tree: &mut WidgetTree, doc: WidgetId, _cx: &Ctx) {
+    let b = section(tree, doc, "Continuous, and in steps");
+    tree.add_child(b, Slider::new(0.0, 1.0, 0.3).labeled("Amount"));
+    tree.add_child(
+        b,
+        Slider::new(100.0, 900.0, 700.0)
+            .step(100.0)
+            .labeled("Weight"),
+    );
 }
 
 // ── Text field ─────────────────────────────────────────────────────────

@@ -22,6 +22,9 @@ pub(crate) struct GlyphKey {
     pub skew: i8,
     /// Synthetic bold.
     pub embolden: bool,
+    /// A variable font's instance: its normalized coordinates' id in the
+    /// text system (0: the font's default; D-557).
+    pub coords: u64,
 }
 
 /// Which atlas texture a glyph lives in.

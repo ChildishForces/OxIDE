@@ -262,6 +262,54 @@ pub fn font_characters(data: &[u8], index: usize) -> Vec<char> {
     out
 }
 
+/// A variable font's axis (D-557): its tag (`wght`), its name in the font
+/// ("Weight"), and its range and default.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FontAxis {
+    pub tag: String,
+    pub name: String,
+    pub min: f32,
+    pub default: f32,
+    pub max: f32,
+}
+
+/// A font file's face `index`'s variation axes (none for a static font),
+/// hidden ones left out.
+pub fn font_axes(data: &[u8], index: usize) -> Vec<FontAxis> {
+    let Some(font) = swash::FontRef::from_index(data, index) else {
+        return Vec::new();
+    };
+    font.variations()
+        .filter(|v| !v.is_hidden())
+        .map(|v| {
+            let tag = String::from_utf8_lossy(&v.tag().to_be_bytes()).to_string();
+            let named = font
+                .localized_strings()
+                .find_by_id(v.name_id(), None)
+                .map(|s| s.to_string())
+                .filter(|s| !s.trim().is_empty());
+            let name = named.unwrap_or_else(|| {
+                match tag.as_str() {
+                    "wght" => "Weight",
+                    "wdth" => "Width",
+                    "opsz" => "Optical size",
+                    "slnt" => "Slant",
+                    "ital" => "Italic",
+                    other => other,
+                }
+                .to_string()
+            });
+            FontAxis {
+                tag,
+                name,
+                min: v.min_value(),
+                default: v.default_value(),
+                max: v.max_value(),
+            }
+        })
+        .collect()
+}
+
 /// One face of a font file (see [`font_faces`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontFace {

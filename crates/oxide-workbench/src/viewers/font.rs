@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use oxide_render::{Icon, Quad, Rect, ShapedLine, TextStyle};
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentage, Style};
-use oxide_ui::kit::widgets::{PopUpButton, scroll_view};
+use oxide_ui::kit::widgets::{Label, Panel, PopUpButton, Slider, scroll_view};
 use oxide_ui::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetId, WidgetTree};
 use oxide_ui::theme;
 
@@ -32,6 +32,9 @@ struct Face {
     weight: f32,
     bytes: Arc<Vec<u8>>,
     chars: Vec<char>,
+    /// A variable font's axes and the values the sliders set (D-557).
+    axes: Vec<oxide_render::FontAxis>,
+    values: std::cell::RefCell<Vec<f32>>,
 }
 
 /// The file's faces and which is shown, shared by the page's parts.
@@ -43,6 +46,19 @@ struct Font {
 impl Font {
     fn face(&self) -> &Face {
         &self.faces[self.current.get().min(self.faces.len() - 1)]
+    }
+
+    /// The face's axes at the sliders' values, as CSS's
+    /// `font-variation-settings` (empty for a static font).
+    fn variations(&self) -> String {
+        let face = self.face();
+        let values = face.values.borrow();
+        face.axes
+            .iter()
+            .zip(values.iter())
+            .map(|(a, v)| format!("\"{}\" {v}", a.tag))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     /// Its style at `size`, the text system knowing the face.
@@ -70,7 +86,11 @@ pub(super) fn open(tree: &mut WidgetTree, data: &[u8], len: u64) -> Result<Widge
         .enumerate()
         .filter_map(|(i, f)| {
             let bytes = oxide_render::font_face_bytes(data, i)?;
+            let axes = oxide_render::font_axes(&bytes, 0);
+            let values = std::cell::RefCell::new(axes.iter().map(|a| a.default).collect());
             Some(Face {
+                axes,
+                values,
                 family: format!("OxideFontViewer{file}x{i}"),
                 name: format!("{} {}", f.family, face_style(f)),
                 weight: f.weight as f32,
@@ -89,7 +109,12 @@ pub(super) fn open(tree: &mut WidgetTree, data: &[u8], len: u64) -> Result<Widge
         return Err("not a font this viewer can read".into());
     }
     let info = if faces.len() == 1 {
-        format!("{} \u{b7} {}", faces[0].name, bytes_text(len))
+        let variable = if faces[0].axes.is_empty() {
+            String::new()
+        } else {
+            " \u{b7} variable".to_string()
+        };
+        format!("{}{variable} \u{b7} {}", faces[0].name, bytes_text(len))
     } else {
         format!(
             "{} \u{b7} {} styles \u{b7} {}",
@@ -147,13 +172,21 @@ pub(super) fn open(tree: &mut WidgetTree, data: &[u8], len: u64) -> Result<Widge
         ),
     );
     let repertoire = section(tree, doc, "Repertoire", Repertoire::new(font.clone()));
+    // A variable font's axes: a slider each, a group per face (D-557).
+    let shown = [preview, fox, repertoire];
+    let groups: Vec<WidgetId> = (0..font.faces.len())
+        .map(|f| axis_sliders(tree, bar, &font, f, shown))
+        .collect();
     // A collection: which style the page shows.
     if names.len() > 1 {
         let font = font.clone();
         tree.add_child(
             bar,
-            PopUpButton::new(names, 0).on_change(move |cx, i| {
+            PopUpButton::new(names, 0).small().on_change(move |cx, i| {
                 font.current.set(i);
+                for (f, g) in groups.iter().enumerate() {
+                    cx.set_hidden(*g, f != i || font.faces[f].axes.is_empty());
+                }
                 // Its lines shaped again, its repertoire measured again.
                 for id in [preview, fox] {
                     if let Some(w) = cx.widget_mut::<FontLines>(id) {
@@ -180,6 +213,88 @@ fn shows_ink(c: char) -> bool {
             '\u{ad}' | '\u{34f}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
                 | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fe00}'..='\u{fe0f}'
         )
+}
+
+/// Face `f`'s axis sliders in the toolbar: each axis's name, a slider over
+/// its range and its value; moving one redraws the page (`shown`: the
+/// sections). Hidden unless the face is the one shown. Returns the group.
+fn axis_sliders(
+    tree: &mut WidgetTree,
+    bar: WidgetId,
+    font: &Rc<Font>,
+    f: usize,
+    shown: [WidgetId; 3],
+) -> WidgetId {
+    let pad = LengthPercentage::length;
+    let group = tree.add_child(
+        bar,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Row,
+            flex_shrink: 0.0,
+            align_items: oxide_ui::kit::taffy::AlignItems::CENTER,
+            gap: oxide_ui::kit::taffy::Size {
+                width: pad(6.0),
+                height: pad(0.0),
+            },
+            margin: oxide_ui::kit::taffy::Rect {
+                left: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                right: oxide_ui::kit::taffy::LengthPercentageAuto::length(8.0),
+                top: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                bottom: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+            },
+            ..Default::default()
+        }),
+    );
+    let face = &font.faces[f];
+    for (a, axis) in face.axes.iter().enumerate() {
+        tree.add_child(
+            group,
+            Label::new(axis.name.clone()).color(theme::TEXT_MUTED),
+        );
+        let format = {
+            let fine = axis.max - axis.min <= 10.0;
+            move |v: f32| {
+                if fine {
+                    format!("{v:.1}")
+                } else {
+                    format!("{}", v.round() as i64)
+                }
+            }
+        };
+        let value = tree.add(Label::new(format(axis.default)).with_style(Style {
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::length(32.0),
+                height: Dimension::auto(),
+            },
+            ..Default::default()
+        }));
+        let font = font.clone();
+        tree.add_child(
+            group,
+            Slider::new(axis.min, axis.max, axis.default)
+                .width(100.0)
+                .labeled(axis.name.clone())
+                .on_change(move |cx, v| {
+                    if let Some(x) = font.faces[f].values.borrow_mut().get_mut(a) {
+                        *x = v;
+                    }
+                    if let Some(l) = cx.widget_mut::<Label>(value) {
+                        l.set_text(format(v));
+                    }
+                    for id in shown {
+                        if let Some(w) = cx.widget_mut::<FontLines>(id) {
+                            w.shaped.clear();
+                        } else if let Some(w) = cx.widget_mut::<Repertoire>(id) {
+                            w.shaped.clear();
+                        }
+                    }
+                }),
+        );
+        tree.append(group, value);
+    }
+    tree.set_hidden(group, f != 0 || face.axes.is_empty());
+    group
 }
 
 const SAMPLE: &str = "The quick brown fox jumps over the lazy dog";
@@ -355,7 +470,13 @@ impl Widget for FontLines {
             }
             if self.shaped.get(&i).is_none_or(|e| e.0 != s) {
                 let style = self.font.style(cx.text, *size);
-                let line = cx.text.shape_line(text, &[], theme::TEXT.get(), &style, s);
+                let line = cx.text.shape_line_varied(
+                    text,
+                    theme::TEXT.get(),
+                    &style,
+                    &self.font.variations(),
+                    s,
+                );
                 let label = label.as_ref().map(|l| {
                     let style = oxide_ui::kit::widgets::ui_style(11.0);
                     cx.text
@@ -448,6 +569,7 @@ impl Widget for Repertoire {
         let font = self.font.clone();
         let chars = &font.face().chars;
         let mut style = None;
+        let variations = font.variations();
         for (r, row) in chars.chunks(cols).enumerate() {
             let y = b.y + r as f32 * (TILE + TILE_GAP);
             if !cx.scene.shows(Rect::new(b.x, y, b.w, TILE)) {
@@ -462,9 +584,13 @@ impl Widget for Repertoire {
                 );
                 if self.shaped.get(ch).is_none_or(|e| e.0 != s) {
                     let st = style.get_or_insert_with(|| font.style(cx.text, TILE_GLYPH));
-                    let line = cx
-                        .text
-                        .shape_line(&ch.to_string(), &[], theme::TEXT.get(), st, s);
+                    let line = cx.text.shape_line_varied(
+                        &ch.to_string(),
+                        theme::TEXT.get(),
+                        st,
+                        &variations,
+                        s,
+                    );
                     self.shaped.insert(*ch, (s, line));
                 }
                 let (_, l) = &self.shaped[ch];

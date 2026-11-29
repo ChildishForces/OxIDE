@@ -25,6 +25,8 @@ use crate::kit::{
 use crate::theme;
 
 const H: f32 = 28.0;
+/// `small()`'s height, as a small field's (D-557).
+const SMALL_H: f32 = 24.0;
 /// A flat one's height and its title's inset.
 const FLAT_H: f32 = 22.0;
 const FLAT_PAD: f32 = 5.0;
@@ -62,6 +64,8 @@ pub struct PopUpButton {
     text_hover: bool,
     /// Opens the owner's menu instead of the list (D-436).
     on_open: Option<OnOpen>,
+    /// 24 px tall instead of 28, as a small field (a toolbar's, D-557).
+    small: bool,
 }
 
 impl PopUpButton {
@@ -81,6 +85,7 @@ impl PopUpButton {
             heading: None,
             text_hover: false,
             on_open: None,
+            small: false,
         }
     }
 
@@ -158,6 +163,18 @@ impl PopUpButton {
     pub fn flat(mut self) -> Self {
         self.flat = true;
         self
+    }
+
+    /// 24 px tall instead of 28, beside small fields and compact buttons
+    /// (a toolbar's; D-557).
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
+    /// Its box's height.
+    fn box_h(&self) -> f32 {
+        if self.small { SMALL_H } else { H }
     }
 
     pub fn width(mut self, w: f32) -> Self {
@@ -323,7 +340,7 @@ impl Widget for PopUpButton {
         Style {
             size: taffy::Size {
                 width: self.width,
-                height: Dimension::length(if self.flat { FLAT_H } else { H }),
+                height: Dimension::length(if self.flat { FLAT_H } else { self.box_h() }),
             },
             flex_shrink: if self.flat { 0.0 } else { 1.0 },
             // A heading's text where a plain title's would be.
@@ -372,7 +389,7 @@ impl Widget for PopUpButton {
                 / cx.scale;
             return (w + 2.0 * FLAT_PAD + self.flat_extra(), FLAT_H);
         }
-        (widest + 8.0 + 8.0 + 16.0 + 6.0, H)
+        (widest + 8.0 + 8.0 + 16.0 + 6.0, self.box_h())
     }
 
     /// A flat one isn't (as AppKit's borderless buttons and the prompt's

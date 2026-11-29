@@ -84,6 +84,8 @@ struct ShapedGlyph {
     skew: i8,
     /// Synthetic bold when the family has no bold face.
     embolden: bool,
+    /// A variable font's instance (`TextSystem::coords`; 0: default).
+    coords: u64,
 }
 
 /// Whether swash's emboldening would move this outline's edges inward:
@@ -379,6 +381,12 @@ pub struct TextSystem {
     pub(crate) color_atlas: Atlas,
     /// Families registered from font files by [`TextSystem::register_font`].
     registered: std::collections::HashSet<String>,
+    /// Variable fonts' instances by id (the hash of their normalized
+    /// coordinates), for rasterizing their glyphs (D-557).
+    coords: HashMap<u64, Vec<i16>>,
+    /// Axis values for the next shaping only (`shape_line_varied`), as
+    /// CSS's `font-variation-settings`.
+    variations: Option<String>,
 }
 
 /// Fonts that ship with OxIDE (D-135): Inter, the UI font of IntelliJ's
@@ -409,6 +417,8 @@ impl TextSystem {
             mask_atlas: Atlas::new(2048, 1),
             color_atlas: Atlas::new(1024, 4),
             registered: std::collections::HashSet::new(),
+            coords: HashMap::new(),
+            variations: None,
         }
     }
 
@@ -493,6 +503,24 @@ impl TextSystem {
         scale: f32,
     ) -> ShapedLine {
         self.shape(text, spans, default_color, style, scale, None)
+    }
+
+    /// Like [`shape_line`](Self::shape_line), with a variable font's axes
+    /// set (D-557): `variations` as CSS's `font-variation-settings`
+    /// (`"wght" 650, "opsz" 32`). Its glyphs are rasterized at those
+    /// values.
+    pub fn shape_line_varied(
+        &mut self,
+        text: &str,
+        color: Color,
+        style: &TextStyle,
+        variations: &str,
+        scale: f32,
+    ) -> ShapedLine {
+        self.variations = (!variations.is_empty()).then(|| variations.to_string());
+        let line = self.shape_line(text, &[], color, style, scale);
+        self.variations = None;
+        line
     }
 
     /// Shape a paragraph wrapped to `max_width` (logical px): one
@@ -667,6 +695,12 @@ impl TextSystem {
             style.family.clone(),
         )));
         builder.push_default(StyleProperty::FontSize(style.size));
+        // A variable font's axes (D-557).
+        if let Some(v) = self.variations.take() {
+            builder.push_default(StyleProperty::FontVariations(
+                parley::FontVariations::Source(Cow::Owned(v)),
+            ));
+        }
         if style.weight != 400.0 {
             builder.push_default(StyleProperty::FontWeight(FontWeight::new(style.weight)));
         }
@@ -755,6 +789,18 @@ impl TextSystem {
                 let synthesis = run.run().synthesis();
                 let skew = synthesis.skew().unwrap_or(0.0).round() as i8;
                 let embolden = synthesis.embolden();
+                // A variable font's instance, by its coordinates (D-557).
+                let normalized = run.run().normalized_coords();
+                let coords = if normalized.iter().all(|c| c.to_bits() == 0) {
+                    0
+                } else {
+                    let bits: Vec<i16> = normalized.iter().map(|c| c.to_bits()).collect();
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    std::hash::Hash::hash(&bits, &mut h);
+                    let id = std::hash::Hasher::finish(&h) | 1;
+                    self.coords.entry(id).or_insert(bits);
+                    id
+                };
                 let metrics = run.run().font_metrics();
                 let run_style = run.style();
                 for (d, offset, size) in [
@@ -803,6 +849,7 @@ impl TextSystem {
                         color,
                         skew,
                         embolden,
+                        coords,
                     });
                 }
             }
@@ -909,6 +956,7 @@ impl TextSystem {
                 dilate: (self.rendering.dilate * line.scale * 256.0).round() as u16,
                 skew: g.skew,
                 embolden: g.embolden,
+                coords: g.coords,
             };
             let entry = match self.glyphs.get(&key) {
                 Some(entry) => *entry,
@@ -986,11 +1034,13 @@ impl TextSystem {
         // Synthetic bold: about 1/24 of the size, as browsers do.
         let mut embolden =
             key.dilate as f32 / 256.0 + if key.embolden { size_px / 24.0 } else { 0.0 };
+        let coords = self.coords.get(&key.coords).cloned().unwrap_or_default();
         let mut scaler = self
             .scale_cx
             .builder(font_ref)
             .size(size_px)
             .hint(hint)
+            .normalized_coords(coords.iter())
             .build();
         // swash decides which way is "outward" from one winding sum over
         // all points, contours chained together; for a glyph in pieces (an
@@ -1054,6 +1104,61 @@ fn fit_to_chars(text: &str, range: &Range<usize>) -> Option<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A variable font (D-557): its axes read; heavier at 900 than at 100,
+    /// in its advances (parley) and its ink (swash, at the instance's
+    /// coordinates).
+    #[test]
+    fn variable_fonts_shape_and_draw_at_their_axes() {
+        let data = include_bytes!("../../../fixtures/viewers/fonts/InterVariable.ttf").to_vec();
+        let axes = crate::font_axes(&data, 0);
+        let tags: Vec<_> = axes.iter().map(|a| a.tag.as_str()).collect();
+        assert!(tags.contains(&"wght") && tags.contains(&"opsz"), "{tags:?}");
+        let w = axes.iter().find(|a| a.tag == "wght").unwrap();
+        assert_eq!((w.min, w.max), (100.0, 900.0));
+        let mut text = TextSystem::new();
+        assert!(text.register_font("VarTest", std::sync::Arc::new(data)));
+        let style = TextStyle {
+            family: "VarTest".into(),
+            size: 40.0,
+            line_height: 1.2,
+            cell_grid: false,
+            weight: 400.0,
+        };
+        let thin =
+            text.shape_line_varied("Wide", Color::hex(0xffffff), &style, "\"wght\" 100", 1.0);
+        let bold =
+            text.shape_line_varied("Wide", Color::hex(0xffffff), &style, "\"wght\" 900", 1.0);
+        assert!(
+            bold.width > thin.width + 4.0,
+            "{} vs {}",
+            thin.width,
+            bold.width
+        );
+        assert!(bold.glyphs.iter().all(|g| g.coords != 0), "an instance");
+        let ink = |text: &mut TextSystem, line: &ShapedLine| -> u64 {
+            line.glyphs
+                .iter()
+                .map(|g| {
+                    let key = GlyphKey {
+                        font: g.font,
+                        font_index: g.font_index,
+                        glyph: g.id,
+                        size_bits: g.size_px.to_bits(),
+                        subpixel: 0,
+                        dilate: 0,
+                        skew: 0,
+                        embolden: false,
+                        coords: g.coords,
+                    };
+                    text.render_glyph(key, g.size_px)
+                        .map_or(0, |i| i.data.iter().map(|&b| b as u64).sum())
+                })
+                .sum()
+        };
+        let (a, b) = (ink(&mut text, &thin), ink(&mut text, &bold));
+        assert!(b > a * 2, "ink {a} vs {b}");
+    }
 
     /// A block shaped once and wrapped at several widths (D-268) gives
     /// what shaping it afresh at each width does, back and forth.
@@ -1180,6 +1285,7 @@ mod tests {
                 dilate,
                 skew: 0,
                 embolden: false,
+                coords: 0,
             };
             text.render_glyph(key, g.size_px)
                 .map_or(0, |i| i.data.iter().map(|&a| a as u64).sum())

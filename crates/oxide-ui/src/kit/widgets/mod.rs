@@ -25,6 +25,7 @@ pub mod search_field;
 pub mod search_popup;
 pub mod segmented;
 pub mod shimmer;
+mod slider;
 mod split;
 mod surface;
 mod table;
@@ -64,6 +65,7 @@ pub use search_popup::{
 };
 pub use segmented::SegmentedControl;
 pub use shimmer::{Shimmer, ShimmerText};
+pub use slider::Slider;
 pub use split::{
     Axis, Side, SplitOptions, in_sized_pane, is_flex_visible, is_leading_visible, is_pane_visible,
     is_sliding, pane_size, set_flex_visible, set_leading_visible, set_pane_size, set_pane_visible,

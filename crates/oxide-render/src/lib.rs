@@ -15,7 +15,9 @@ mod scene;
 pub mod shader_preview;
 pub mod surface;
 mod svg_image;
-pub use svg_image::{FontFace, SvgImage, font_characters, font_face_bytes, font_faces};
+pub use svg_image::{
+    FontAxis, FontFace, SvgImage, font_axes, font_characters, font_face_bytes, font_faces,
+};
 mod text;
 
 pub use gpu::GpuContext;
