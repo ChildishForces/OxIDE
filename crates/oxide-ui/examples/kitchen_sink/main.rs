@@ -218,6 +218,8 @@ pub enum Request {
     Reorder(WidgetId, usize, usize),
     /// Play a fade again in a holder.
     Replay(WidgetId),
+    /// Start or stop these buttons loading.
+    Loading(Vec<WidgetId>),
     /// Switch the theme (0: Dark, 1: Light).
     Theme(usize),
     /// A table's rows filtered; its right-click menu (D-386).
@@ -699,6 +701,16 @@ impl WindowDelegate for Sink {
                     self.note(tree, format!("Tabs: moved {from} to {to}"));
                 }
                 Request::Replay(holder) => components::fade_into(tree, holder),
+                Request::Loading(ids) => {
+                    let mut on = false;
+                    for id in ids {
+                        if let Some(b) = tree.get_mut::<oxide_ui::kit::widgets::Button>(id) {
+                            on = !b.is_loading();
+                            b.set_loading(on);
+                        }
+                    }
+                    self.note(tree, format!("Loading: {on}"));
+                }
                 Request::Theme(i) => {
                     let name = if i == 0 { "Dark" } else { "Light" };
                     if let Some(t) = theme::builtin(name) {

@@ -49,7 +49,7 @@ pub fn stories() -> Vec<Story> {
             icon: icons::general_add,
             lead: "A push button starts an action right away. Use it in dialogs, forms and empty states; a toolbar uses an icon bar instead. Plain or default, filled or outlined, Regular or Compact, and any of them can be split with a ▾ menu.",
             api: "kit::widgets::Button",
-            refs: &["D-276", "D-420", "D-421"],
+            refs: &["D-276", "D-420", "D-421", "D-573"],
             knobs: &[
                 Knob::Text("Title", "Save Changes"),
                 Knob::Choice("Kind", &["Plain", "Default"], 1),
@@ -58,6 +58,7 @@ pub fn stories() -> Vec<Story> {
                 Knob::Toggle("Split (menu)", false),
                 Knob::Toggle("Icon", false),
                 Knob::Toggle("Disabled", false),
+                Knob::Toggle("Loading", false),
             ],
             play: Some(play_button),
             code: code_button,
@@ -66,6 +67,7 @@ pub fn stories() -> Vec<Story> {
                 "Title a button with a verb for what it does: Delete, Run Tests, Open Settings.",
                 "Make one button per dialog the default (Return presses it), usually the one that goes on.",
                 "Disable a button whose action can't run now, and say why nearby.",
+                "Show loading on the button that started a wait (Install, Sign In) while it runs, and stop when it's done or failed.",
                 "Outline a button that sits on a coloured or busy surface, or that should weigh less than its neighbours.",
             ],
             donts: &[
@@ -775,7 +777,7 @@ fn play_button(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
     if k.on("Disabled") {
         b.set_enabled(false);
     }
-    tree.add_child(at, b);
+    tree.add_child(at, b.loading(k.on("Loading")));
 }
 
 /// A split button's usual icon is its agent's; a plain one's an action's.
@@ -814,7 +816,12 @@ fn code_button(k: &Knobs) -> String {
     if k.on("Disabled") {
         s += "\nbutton.set_enabled(false);";
     }
-    s + "\ntree.add_child(parent, button);"
+    let s = s + "\nlet id = tree.add_child(parent, button);";
+    if k.on("Loading") {
+        s + "\n// Until it's done (it fades back when set false):\ntree.get_mut::<Button>(id).unwrap().set_loading(true);"
+    } else {
+        s
+    }
 }
 
 /// A row of a variant: its title, then the same with an icon, disabled,
@@ -863,6 +870,34 @@ fn buttons(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
             .menu_titled("Choose the agent")
             .on_click(move |_| log(&r, "New Session: the action"))
             .menu(move |_| log(&m, "New Session: the ▾ (its menu)")),
+    );
+    let b = section(
+        tree,
+        doc,
+        "Loading: the content fades to a spinner, and it can't be pressed",
+    );
+    let mut ids = Vec::new();
+    for (title, f) in [
+        ("Install", (|b| b) as fn(Button) -> Button),
+        ("Sign In", Button::default_button),
+        ("Refresh", |b: Button| {
+            b.outlined()
+                .size(ButtonSize::Compact)
+                .icon(icons::refresh().clone())
+        }),
+    ] {
+        let r = cx.requests.clone();
+        ids.push(tree.add_child(
+            b,
+            f(Button::new(title)).on_click(move |_| log(&r, format!("{title}: clicked"))),
+        ));
+    }
+    let r = cx.requests.clone();
+    tree.add_child(
+        b,
+        Button::new("Toggle Loading")
+            .size(ButtonSize::Compact)
+            .on_click(move |_| r.borrow_mut().push(Request::Loading(ids.clone()))),
     );
     let b = section(tree, doc, "A dialog's buttons: the default last");
     tree.add_child(b, Button::new("Cancel"));

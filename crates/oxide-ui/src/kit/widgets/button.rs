@@ -11,6 +11,13 @@
 //! - **sizes** (`size`): `Regular`, the dialog button (14 px sides, at
 //!   least 72 px wide), or `Compact`, a toolbar's (8 px sides, as wide as
 //!   its content). Both are 28 px tall.
+//!
+//! **Loading** (`set_loading`, D-573): its content fades out and a spinner
+//! fades in at its centre; it keeps its size, its colours at rest and any
+//! focus it had, but can't be pressed or focused (no press, hover, click,
+//! keys or menu) until it's done.
+
+use std::time::Instant;
 
 use oxide_render::{Color, Icon, Quad, Rect, ShapedLine};
 use taffy::{Dimension, Style};
@@ -26,6 +33,8 @@ const ICON_GAP: f32 = 6.0;
 /// The ▾ part: its width (the divider at its left edge) and icon.
 const MENU_W: f32 = 24.0;
 const CHEVRON: f32 = 12.0;
+/// A loading button's spinner.
+const SPINNER: f32 = 14.0;
 
 /// A button's size: its side padding and least width (D-421).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -76,6 +85,12 @@ pub struct Button {
     shaped: Option<(f32, Color, ShapedLine)>,
     /// Its focus border (D-276).
     focus: crate::kit::focus::FocusBorder,
+    /// Loading (D-573), and the fade towards it: how far it had got (0 the
+    /// content, 1 the spinner) when it last changed, and when.
+    loading: bool,
+    fade: (f32, Instant),
+    /// The spinner's start.
+    spin: Instant,
 }
 
 impl Button {
@@ -95,7 +110,59 @@ impl Button {
             tracking: false,
             shaped: None,
             focus: Default::default(),
+            loading: false,
+            fade: (0.0, Instant::now()),
+            spin: Instant::now(),
         }
+    }
+
+    /// Loading (D-573): the content fades out, a spinner fades in at the
+    /// centre, and it can't be pressed until `set_loading(false)`.
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self.fade = (if loading { 1.0 } else { 0.0 }, Instant::now());
+        self
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.loading
+    }
+
+    /// Start or stop loading, fading between the content and the spinner
+    /// (from wherever a fade had got to); returns whether it changed
+    /// (repaint it: `tree.get_mut` does).
+    pub fn set_loading(&mut self, loading: bool) -> bool {
+        if loading == self.loading {
+            return false;
+        }
+        let now = Instant::now();
+        let at = self.fade_at(now);
+        if loading && at <= 0.0 {
+            self.spin = now;
+        }
+        self.loading = loading;
+        self.fade = (at, now);
+        self.pressed = false;
+        self.tracking = false;
+        true
+    }
+
+    /// The fade's progress at `now`: 0 shows the content, 1 the spinner.
+    fn fade_at(&self, now: Instant) -> f32 {
+        let (from, since) = self.fade;
+        let to = if self.loading { 1.0 } else { 0.0 };
+        let d = theme::motion::duration(theme::motion::FADE).as_secs_f32();
+        let u = if d <= 0.0 {
+            1.0
+        } else {
+            (now.saturating_duration_since(since).as_secs_f32() / d).min(1.0)
+        };
+        from + (to - from) * theme::motion::EASE_FADE.at(u)
+    }
+
+    /// It takes presses, clicks and keys: enabled and not loading.
+    fn live(&self) -> bool {
+        self.enabled && !self.loading
     }
 
     /// An icon before the title.
@@ -188,7 +255,7 @@ impl Button {
     }
 
     fn click(&mut self, cx: &mut EventCx) {
-        if !self.enabled {
+        if !self.live() {
             return;
         }
         if let Some(f) = &mut self.on_click {
@@ -197,7 +264,7 @@ impl Button {
     }
 
     fn open_menu(&mut self, cx: &mut EventCx) {
-        if !self.enabled {
+        if !self.live() {
             return;
         }
         if let Some(f) = &mut self.menu {
@@ -310,7 +377,13 @@ impl Widget for Button {
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
         let s = cx.scale;
-        let hovered = cx.is_hovered() && self.enabled;
+        let hovered = cx.is_hovered() && self.live();
+        let now = Instant::now();
+        let fade = self.fade_at(now);
+        let settled = fade == if self.loading { 1.0 } else { 0.0 };
+        if !settled {
+            cx.set_needs_display_at(now + theme::motion::FRAME);
+        }
         let radius = self.radius();
         // The outline, and the divider's colour.
         let divider = if self.outlined {
@@ -348,7 +421,8 @@ impl Widget for Button {
             self.shaped = Some((s, color, line));
         }
         let line = self.shaped.as_ref().unwrap().2.clone();
-        let opacity = if self.enabled { 1.0 } else { 0.45 };
+        // The content fades out as the spinner fades in.
+        let opacity = if self.enabled { 1.0 } else { 0.45 } * (1.0 - fade);
         let a = self.action_rect(b);
         let icon_w = if self.icon.is_some() {
             ICON + ICON_GAP
@@ -362,7 +436,24 @@ impl Widget for Button {
             x += icon_w;
         }
         let y = ((b.y + (b.h - line.height / s) / 2.0) * s).round() / s;
-        cx.text.paint_line(cx.scene, &line, (x, y));
+        if opacity > 0.0 {
+            cx.text
+                .paint_line_with_opacity(cx.scene, &line, (x, y), opacity);
+        }
+        if fade > 0.0 {
+            let r = Rect::new(
+                ((a.x + (a.w - SPINNER) / 2.0) * s).round() / s,
+                ((b.y + (b.h - SPINNER) / 2.0) * s).round() / s,
+                SPINNER,
+                SPINNER,
+            );
+            let c = if self.default && !self.outlined && self.enabled {
+                color
+            } else {
+                theme::UI_TEXT_SECONDARY.get()
+            };
+            super::tabs::draw_spinner_in(cx, r, self.spin, c.with_alpha(c.a * fade));
+        }
         if let Some(m) = self.menu_rect(b) {
             // The divider: 1 device px, 16 px tall, centred.
             let dx = (m.x * s).round() / s;
@@ -373,7 +464,10 @@ impl Widget for Button {
             if self.default && !self.outlined && self.enabled {
                 // Icons can't be tinted, and the grey one vanishes on the
                 // default's blue: draw it in the button's text colour.
-                let c = Color { a: 0.8, ..color };
+                let c = Color {
+                    a: 0.8 * (1.0 - fade),
+                    ..color
+                };
                 chevron(cx, m.x + m.w / 2.0, b.y + b.h / 2.0, c);
             } else {
                 let cy = ((m.y + (m.h - CHEVRON) / 2.0) * s).round() / s;
@@ -393,12 +487,12 @@ impl Widget for Button {
         match event {
             // An outline doesn't change on hover: nothing to repaint.
             Event::MouseEntered | Event::MouseExited => {
-                if !self.outlined {
+                if !self.outlined && !self.loading {
                     cx.set_needs_display();
                 }
                 true
             }
-            Event::MouseDown { .. } if !self.enabled => true,
+            Event::MouseDown { .. } if !self.live() => true,
             Event::MouseDown {
                 pos,
                 button: MouseButton::Left,
@@ -440,6 +534,7 @@ impl Widget for Button {
             }
             // Space is not a command (it's unmapped), so it arrives raw.
             Event::KeyDown(k) if matches!(k.logical_key, Key::Named(NamedKey::Space)) => {
+                // Taken while loading too, so it doesn't reach the window.
                 self.click(cx);
                 true
             }
@@ -473,14 +568,19 @@ impl Widget for Button {
         *action == INSERT_NEWLINE || (*action == MOVE_DOWN && self.menu.is_some())
     }
 
+    /// Not while loading: a click on it doesn't focus it (one focused
+    /// before keeps its focus).
     fn accepts_focus(&self) -> bool {
-        self.enabled && self.focusable
+        self.live() && self.focusable
     }
 
     /// A button; split, a group of two (the action and the ▾, a menu
     /// popup).
     fn accessibility(&mut self, cx: &mut AccessCx) {
         let b = cx.bounds;
+        if self.loading {
+            cx.node.set_busy();
+        }
         let Some(m) = self.menu_rect(b) else {
             cx.node.set_role(accesskit::Role::Button);
             cx.node.set_label(self.title.as_str());
@@ -501,7 +601,7 @@ impl Widget for Button {
             let mut n = accesskit::Node::new(accesskit::Role::Button);
             n.set_label(label);
             n.set_bounds(cx.rect(r));
-            if self.enabled {
+            if self.live() {
                 n.add_action(accesskit::Action::Click);
             } else {
                 n.set_disabled();
@@ -622,6 +722,61 @@ mod tests {
                 assert_eq!(tree.paint(&mut scene, &mut ts), Some(vec![]));
             }
         }
+    }
+
+    /// Loading, it can't be pressed (no click, menu or Return), fades its
+    /// title out and a spinner in at its centre, then settles; done, it
+    /// clicks again and its title fades back.
+    #[test]
+    fn a_loading_button_spins_and_cant_be_pressed() {
+        let hits = Rc::new(RefCell::new(Vec::new()));
+        let (h1, h2) = (hits.clone(), hits.clone());
+        let b = Button::new("Install")
+            .default_button()
+            .on_click(move |_| h1.borrow_mut().push("action"))
+            .menu(move |_| h2.borrow_mut().push("menu"));
+        let mut tree = WidgetTree::new();
+        let (id, mut ts) = one(&mut tree, b);
+        let w = tree.frame(id).w;
+        // Its fades, done: as if they'd begun a second ago.
+        let settle = |tree: &mut WidgetTree| {
+            let b = tree.get_mut_quiet::<Button>(id).unwrap();
+            b.fade.1 = Instant::now() - std::time::Duration::from_secs(1);
+        };
+        tree.get_mut::<Button>(id).unwrap().set_loading(true);
+        settle(&mut tree);
+        tree.layout((400.0, 100.0), 2.0, &mut ts);
+        assert_eq!(tree.frame(id).w, w, "it keeps its size");
+        let f = tree.frame(id);
+        let (act, menu) = ((f.x + 10.0, f.y + 10.0), (f.x + f.w - 8.0, f.y + 10.0));
+        for at in [act, menu] {
+            tree.mouse_down(at, MouseButton::Left, 1);
+            tree.mouse_up(at, MouseButton::Left);
+        }
+        tree.set_focus(Some(id));
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        tree.perform_action(&actions::MOVE_DOWN);
+        assert!(hits.borrow().is_empty(), "nothing while loading");
+        assert!(!tree.get_mut_quiet::<Button>(id).unwrap().pressed);
+        let mut scene = oxide_render::Scene::new(2.0);
+        tree.paint(&mut scene, &mut ts);
+        assert_eq!(scene.sprite_count(), 0, "the title has faded out");
+        // The spinner: small round quads in the middle of the action.
+        let a = tree.get_mut_quiet::<Button>(id).unwrap().action_rect(f);
+        let mid = (a.x + a.w / 2.0, a.y + a.h / 2.0);
+        let dots = scene
+            .quads()
+            .filter(|q| q.bounds.w < 3.0 && (q.bounds.x - mid.0).abs() < SPINNER / 2.0 + 1.0)
+            .count();
+        assert!(dots > 3, "a spinner ({dots} dots)");
+        tree.get_mut::<Button>(id).unwrap().set_loading(false);
+        settle(&mut tree);
+        tree.mouse_down(act, MouseButton::Left, 1);
+        tree.mouse_up(act, MouseButton::Left);
+        assert_eq!(*hits.borrow(), ["action"], "done, it clicks");
+        let mut scene = oxide_render::Scene::new(2.0);
+        tree.paint(&mut scene, &mut ts);
+        assert!(scene.sprite_count() > 0, "its title is back");
     }
 
     /// Regular is the dialog button (14 px sides, at least 72 wide);

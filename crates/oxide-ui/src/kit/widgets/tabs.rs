@@ -970,13 +970,22 @@ impl TabBar {
 /// fraction of a pixel apart along the arc (round caps for free). It
 /// repaints only its own rect, 60 times a second, while it's shown.
 pub(crate) fn draw_spinner(cx: &mut DrawCx, r: Rect, epoch: std::time::Instant) {
+    draw_spinner_in(cx, r, epoch, theme::UI_TEXT_SECONDARY.get());
+}
+
+/// [`draw_spinner`] in `color` (a loading button's, fading in; D-573).
+pub(crate) fn draw_spinner_in(
+    cx: &mut DrawCx,
+    r: Rect,
+    epoch: std::time::Instant,
+    color: oxide_render::Color,
+) {
     let t = epoch.elapsed().as_secs_f32();
     let (tail, head) = spinner_arc(t);
     let (cx0, cy0) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
     let size = r.w.min(r.h);
     let stroke = (size * 0.14).max(1.5);
     let ring = size / 2.0 - stroke / 2.0;
-    let color = theme::UI_TEXT_SECONDARY.get();
     // Discs every 0.3 px of the arc: their union reads as a smooth stroke.
     let sweep = (head - tail) * std::f32::consts::TAU;
     let n = ((sweep * ring / 0.3).ceil() as usize).max(1);

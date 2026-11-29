@@ -8445,6 +8445,12 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
 - **Why:** every pop-up button, menu or popup opened from inside a popover had the same bug; fixing it in the tree fixes them all.
 - **Verified:** a test opens a pop-up button's list inside a popover and chooses a row: the choice is made and the popover stays (it fails without the change). Clippy clean, workspace tests pass. Not clicked in a live window.
 
+### D-573 · A button's loading state
+
+- **What:** `Button::set_loading(bool)` (and `.loading(bool)`, `is_loading`). Loading, the button's title, icon and ▾ fade out and a spinner (14 px, the tab's Material-style arc, D-404) fades in at the centre of its action part, over `motion::FADE` with `EASE_FADE`; stopping fades back, and a change midway turns back from where the fade had got to. The button keeps its size and its colours at rest (no hover or pressed fill) and takes no press, click, Space, Return, ↓ or ▾, and no focus from a click (focus it already had stays). Accessibility sees it busy, with no Click action. On the default's blue the spinner is the button's text colour, elsewhere `UI_TEXT_SECONDARY`. It repaints itself while fading (timed redraws) and only the spinner's rect while it spins.
+- **Why:** Chris asked for it: the content fades out, a spinner fades in, and it can't be pressed.
+- **Verified:** a unit test (no clicks, menu or keys while loading; the title gone and a spinner drawn; clicks again when done; its size unchanged). Kitchen sink snapshots: the playground's Loading option, and a gallery row whose Toggle Loading button starts three variants loading: 70 ms in, title and spinner crossfading; settled, spinners only; clicks on them logged nothing and didn't focus them. `kit-spike --verify-partial` passes. Not watched live.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
