@@ -7963,6 +7963,31 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - A snapshot of `ring-transparent.png`: the four icons at the bar's right (the hover fill showing on 1:1), the line under the bar, and the icons legible in an enlarged crop.
   - fmt, clippy (zero warnings), all tests.
 
+### D-545 · The font viewer after Font Book: Preview, Quick Brown Fox, Repertoire
+
+- **What (Chris):** "Something more like Apple's Font Book: collapsible sections, Preview, Quick brown fox, & Repertoire. I think we don't need the zoom controls for font viewer either." (His screenshot: Font Book's Preview, then Repertoire as a grid of outlined tiles.)
+- **Now** (`viewers/font.rs`): a font's tab is its toolbar, then a scrolling page.
+  - **The toolbar:** the font's name and size; for a collection, "Inter · 3 styles · 1.2 MB" and a style menu. No zoom buttons.
+  - **The page:** three sections, each a header (its title muted and semibold, a chevron at the right, down open and right folded). Clicking a header folds or opens its section.
+    - **Preview:** A–Z, a–z and 0–9 at 40 px.
+    - **Quick Brown Fox:** the sentence at 12, 18, 24, 36, 48 and 72 px, each size labelled. Lines wider than the view are cut at its edge.
+    - **Repertoire:** every character the face has a glyph for, on 56 px outlined tiles in a grid spread across the width, as Font Book's is. Spaces, controls and invisible format characters are left out: a tile of nothing says nothing. Only rows inside the frame's damage are drawn, and each glyph is shaped once per scale.
+- **Drawn as text, not a picture:** the D-532 page was an SVG rasterized by usvg. Now it's the text system's own glyphs: crisp at any scale, and the repertoire's thousands of characters cost only what's on screen.
+  - **`TextSystem::register_font(family, bytes)`:** registers a file's faces under a private family name (fontique's `FontInfoOverride`), so an installed font with the same name never stands in.
+  - **`oxide_render::font_face_bytes`:** copies a collection's face out as a font of its own, so faces with the same weight and style don't collide.
+  - **`font_characters`:** reads the face's cmap through swash.
+  - **Registered faces stay until the app quits.** fontique can unregister them, but a closing tab has no text system to hand, so they're left for now.
+- **Removed:** the SVG samples (`samples_svg`, `collection_svg`), `Source::Drawn`, `Picture`'s top-left placement and `hex`. The toolbar is built by `bar_host`, shared by all the viewers, and is at least 34 px tall with or without buttons.
+- **Docs:** `file-previews.md`, `rendering.md`.
+- **Verified:**
+  - Tests: the tab's three sections; Inter's repertoire has A, z and é and no blank characters; a TTC built from Inter's three faces splits back into faces weighing 400, 500 and 700, each with its characters.
+  - Snapshots on `fixtures/viewers`:
+    - `Inter-Regular.ttf`: the three sections, the grid.
+    - `Inter-Family.ttc`, scrolled: the grid spread to the width.
+    - Preview folded by a click: Quick Brown Fox moved up under its header.
+    - The style menu with the three faces; Inter Bold chosen: every section redrawn in bold.
+  - fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

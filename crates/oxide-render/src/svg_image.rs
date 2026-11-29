@@ -117,6 +117,51 @@ impl SvgImage {
 mod tests {
     use super::*;
 
+    /// A collection's faces come out as fonts of their own (D-545): a
+    /// `ttcf` of Inter's three, each face back with its weight and its
+    /// characters.
+    #[test]
+    fn collections_split_into_faces() {
+        let fonts: Vec<&[u8]> = vec![
+            include_bytes!("../fonts/Inter-Regular.ttf"),
+            include_bytes!("../fonts/Inter-Medium.ttf"),
+            include_bytes!("../fonts/Inter-Bold.ttf"),
+        ];
+        // As `fixtures/viewers/generate.py` builds one.
+        let head = 12 + 4 * fonts.len();
+        let mut body = Vec::new();
+        let mut offsets = Vec::new();
+        for f in &fonts {
+            let base = (head + body.len()) as u32;
+            offsets.push(base);
+            let mut d = f.to_vec();
+            let n = u16::from_be_bytes([d[4], d[5]]) as usize;
+            for i in 0..n {
+                let at = 12 + 16 * i + 8;
+                let off = u32::from_be_bytes(d[at..at + 4].try_into().unwrap());
+                d[at..at + 4].copy_from_slice(&(off + base).to_be_bytes());
+            }
+            body.extend_from_slice(&d);
+            body.resize(body.len().div_ceil(4) * 4, 0);
+        }
+        let mut ttc = b"ttcf".to_vec();
+        ttc.extend_from_slice(&[0, 1, 0, 0]);
+        ttc.extend_from_slice(&(fonts.len() as u32).to_be_bytes());
+        for o in offsets {
+            ttc.extend_from_slice(&o.to_be_bytes());
+        }
+        ttc.extend_from_slice(&body);
+        assert_eq!(font_faces(&ttc).len(), 3);
+        for (i, weight) in [400, 500, 700].into_iter().enumerate() {
+            let face = font_face_bytes(&ttc, i).expect("a face");
+            let faces = font_faces(&face);
+            assert_eq!(faces.len(), 1);
+            assert_eq!(faces[0].weight, weight);
+            assert!(font_characters(&face, 0).contains(&'Ä'));
+        }
+        assert!(font_face_bytes(&ttc, 3).is_none());
+    }
+
     #[test]
     fn an_svg_with_text_rasterizes() {
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="50" viewBox="0 0 200 50"><rect x="0" y="0" width="200" height="50" fill="#336699"/><text x="10" y="30" font-family="Inter" font-size="16" fill="#ffffff">Hello</text></svg>"##;
@@ -162,6 +207,59 @@ pub fn font_faces(data: &[u8]) -> Vec<FontFace> {
             }
         })
         .collect()
+}
+
+/// Face `index` of a font file as a font file of its own: a collection's
+/// (`ttcf`) face with its tables copied out (D-545), so it can be
+/// registered alone; any other file is itself (face 0 only).
+pub fn font_face_bytes(data: &[u8], index: usize) -> Option<Vec<u8>> {
+    let u32_at = |at: usize| -> Option<u32> {
+        Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?))
+    };
+    let u16_at = |at: usize| -> Option<u16> {
+        Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?))
+    };
+    if data.get(0..4) != Some(b"ttcf") {
+        return (index == 0).then(|| data.to_vec());
+    }
+    let count = u32_at(8)? as usize;
+    if index >= count {
+        return None;
+    }
+    let start = u32_at(12 + 4 * index)? as usize;
+    let tables = u16_at(start + 4)? as usize;
+    // The header and table records, then each table, 4-byte aligned, at
+    // its new offset.
+    let head = 12 + 16 * tables;
+    let mut out = data.get(start..start + head)?.to_vec();
+    for i in 0..tables {
+        let record = start + 12 + 16 * i;
+        let (offset, len) = (u32_at(record + 8)? as usize, u32_at(record + 12)? as usize);
+        let at = out.len();
+        out.extend_from_slice(data.get(offset..offset + len)?);
+        out.resize(out.len().div_ceil(4) * 4, 0);
+        out[12 + 16 * i + 8..12 + 16 * i + 12].copy_from_slice(&(at as u32).to_be_bytes());
+    }
+    Some(out)
+}
+
+/// The characters a font file's face `index` has glyphs for, in order
+/// (the font viewer's repertoire, D-545).
+pub fn font_characters(data: &[u8], index: usize) -> Vec<char> {
+    let Some(font) = swash::FontRef::from_index(data, index) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    font.charmap().enumerate(|c, glyph| {
+        if glyph != 0
+            && let Some(c) = char::from_u32(c)
+        {
+            out.push(c);
+        }
+    });
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// One face of a font file (see [`font_faces`]).

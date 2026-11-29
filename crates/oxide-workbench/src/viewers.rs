@@ -21,6 +21,8 @@
 //! editor's tab (saving, analysis, syntax) mistakes it for one; the hex
 //! view's read-only editor is inside it.
 
+mod font;
+
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -117,22 +119,15 @@ pub fn bytes_text(n: u64) -> String {
     }
 }
 
-fn hex(c: Color) -> String {
-    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", b(c.r), b(c.g), b(c.b))
-}
+// ── The picture view (images) ────────────────────────────────────────
 
-// ── The picture view (images, fonts' samples) ─────────────────────────
-
-/// What a [`Picture`] shows: an image's pixels (straight RGBA), or a
-/// drawing made again when the theme changes (a font's samples).
+/// What a [`Picture`] shows: an image's pixels (straight RGBA).
 enum Source {
     Pixels {
         rgba: Vec<u8>,
         width: u32,
         height: u32,
     },
-    Drawn(Box<dyn Fn() -> Option<oxide_render::Frame>>),
 }
 
 /// The setting (D-543): a trackpad's scroll pans pictures instead of
@@ -184,9 +179,6 @@ pub struct Picture {
     offset: (f32, f32),
     /// The zoom the last draw used (for Zoom In/Out from Fit).
     shown_zoom: f32,
-    /// At the view's top left, not centred (a font's samples, read from the
-    /// top as a page).
-    top_left: bool,
     label: String,
     /// The view's bounds at the last draw (zooming keeps its centre).
     view: Rect,
@@ -214,7 +206,6 @@ impl Picture {
             zoom: None,
             offset: (0.0, 0.0),
             shown_zoom: 1.0,
-            top_left: !checker,
             label,
             view: Rect::new(0.0, 0.0, 0.0, 0.0),
             pannable: false,
@@ -235,7 +226,6 @@ impl Picture {
                 width,
                 height,
             } => Some(checkered(rgba, *width, *height, colors)),
-            Source::Drawn(draw) => draw(),
         };
         self.full = frame;
         self.levels = Arc::default();
@@ -391,8 +381,6 @@ impl Picture {
         );
         let z = match self.zoom {
             Some(z) => z,
-            // A page (a font's samples) fits its width and scrolls down.
-            None if w > 0.0 && self.top_left => (inner.0 / w).min(1.0),
             None if w > 0.0 && h > 0.0 => (inner.0 / w).min(inner.1 / h).min(1.0),
             None => 1.0,
         };
@@ -410,8 +398,6 @@ impl Picture {
         let place = |start: f32, view: f32, size: f32, max: f32, offset: f32| {
             if max > 0.0 {
                 start + PICTURE_PAD - offset
-            } else if self.top_left {
-                start + PICTURE_PAD
             } else {
                 start + (view - size) / 2.0
             }
@@ -831,54 +817,7 @@ fn open_as(tree: &mut WidgetTree, path: &Path, kind: Kind) -> Result<WidgetId, S
         }
         Kind::Font => {
             let data = std::fs::read(path).map_err(|e| e.to_string())?;
-            let faces = oxide_render::font_faces(&data);
-            let Some(first) = faces.first().cloned() else {
-                return Err("not a font this viewer can read".into());
-            };
-            let style = face_style(&first);
-            let mut info = if faces.len() == 1 {
-                format!("{} {style} \u{b7} {}", first.family, bytes_text(len))
-            } else {
-                format!(
-                    "{} \u{b7} {} faces \u{b7} {}",
-                    first.family,
-                    faces.len(),
-                    bytes_text(len)
-                )
-            };
-            // A collection: each face's name and a few lines, up to
-            // MAX_FACES of them (D-539).
-            let shown: Vec<_> = faces.iter().take(MAX_FACES).cloned().collect();
-            if faces.len() > MAX_FACES {
-                info.push_str(&format!(" \u{b7} the first {MAX_FACES} shown"));
-            }
-            let width = 1800.0_f32;
-            let height = if shown.len() == 1 {
-                samples_height()
-            } else {
-                collection_height(shown.len())
-            };
-            let svg_for = move || {
-                let (text, muted) = (hex(theme::TEXT.get()), hex(theme::TEXT_MUTED.get()));
-                if shown.len() == 1 {
-                    samples_svg(&shown[0], width, text, muted)
-                } else {
-                    collection_svg(&shown, width, &text, &muted)
-                }
-            };
-            let drawn = Source::Drawn(Box::new(move || {
-                let svg = svg_for();
-                oxide_render::SvgImage::parse_with_fonts(&svg, std::slice::from_ref(&data))
-                    .ok()?
-                    .rasterize((width * 2.0) as u32)
-            }));
-            let picture = Picture::new(
-                drawn,
-                (width, height),
-                false,
-                format!("Font {}", first.family),
-            );
-            Ok(with_bar(tree, &info, Some(picture), None))
+            font::open(tree, &data, len)
         }
         Kind::Archive => {
             let entries = archive_entries(path)?;
@@ -955,118 +894,6 @@ fn face_style(f: &oxide_render::FontFace) -> String {
         (w, "") => w.into(),
         (w, s) => format!("{w} {s}"),
     }
-}
-
-const SAMPLE: &str = "The quick brown fox jumps over the lazy dog";
-const SAMPLE_SIZES: &[f32] = &[12.0, 18.0, 24.0, 36.0, 48.0, 64.0];
-
-fn samples_height() -> f32 {
-    // Two alphabets and the digits, then each size's line.
-    16.0 + 3.0 * 40.0 + SAMPLE_SIZES.iter().map(|s| s * 1.4 + 8.0).sum::<f32>() + 16.0
-}
-
-/// A font's samples as SVG text in that font.
-fn samples_svg(face: &oxide_render::FontFace, width: f32, text: String, muted: String) -> String {
-    let family = xml_escape(&face.family);
-    let mut y = 16.0;
-    let mut out = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{}\">",
-        samples_height()
-    );
-    let mut line = |x: f32, size: f32, fill: &str, s: &str, y: f32| {
-        out.push_str(&format!(
-            "<text x=\"{x}\" y=\"{y}\" font-family=\"{family}\" font-size=\"{size}\" font-weight=\"{}\" font-style=\"{}\" fill=\"{fill}\">{}</text>",
-            face.weight,
-            if face.style.is_empty() { "normal" } else { "italic" },
-            xml_escape(s)
-        ));
-    };
-    for s in [
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
-        "abcdefghijklmnopqrstuvwxyz",
-        "0123456789 !?&@#%*()[]{}<>+-=/",
-    ] {
-        y += 40.0;
-        line(16.0, 28.0, &text, s, y);
-    }
-    // Each size's line, its size in a column before it.
-    for size in SAMPLE_SIZES {
-        y += size * 1.4 + 8.0;
-        line(16.0, 12.0, &muted, &format!("{size}"), y);
-        line(56.0, *size, &text, SAMPLE, y);
-    }
-    out.push_str("</svg>");
-    out
-}
-
-/// A collection shows at most this many faces (its picture's raster grows
-/// with each).
-const MAX_FACES: usize = 8;
-/// Each face's part of a collection: its name, the alphabet, two sizes.
-const FACE_SIZES: &[f32] = &[18.0, 28.0];
-
-fn face_height() -> f32 {
-    28.0 + 36.0 + FACE_SIZES.iter().map(|s| s * 1.4 + 8.0).sum::<f32>() + 20.0
-}
-
-fn collection_height(faces: usize) -> f32 {
-    16.0 + faces as f32 * face_height()
-}
-
-/// A collection's faces, one after another, each in itself.
-fn collection_svg(faces: &[oxide_render::FontFace], width: f32, text: &str, muted: &str) -> String {
-    let mut out = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{}\">",
-        collection_height(faces.len())
-    );
-    let mut y = 16.0;
-    for face in faces {
-        let family = xml_escape(&face.family);
-        let mut line = |size: f32, fill: &str, s: &str, y: f32, own: bool| {
-            let font = if own {
-                format!(
-                    "font-family=\"{family}\" font-weight=\"{}\" font-style=\"{}\"",
-                    face.weight,
-                    if face.style.is_empty() {
-                        "normal"
-                    } else {
-                        "italic"
-                    }
-                )
-            } else {
-                String::new()
-            };
-            out.push_str(&format!(
-                "<text x=\"16\" y=\"{y}\" {font} font-size=\"{size}\" fill=\"{fill}\">{}</text>",
-                xml_escape(s)
-            ));
-        };
-        y += 28.0;
-        let name = format!("{} {}", face.family, face_style(face));
-        line(18.0, muted, &name, y, false);
-        y += 36.0;
-        line(
-            24.0,
-            text,
-            "ABCDEFGHIJKLM abcdefghijklm 0123456789",
-            y,
-            true,
-        );
-        for size in FACE_SIZES {
-            y += size * 1.4 + 8.0;
-            line(*size, text, SAMPLE, y, true);
-        }
-        y += 20.0;
-    }
-    out.push_str("</svg>");
-    out
-}
-
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 /// An archive's entries: path (folders end in `/`) and unpacked size.
@@ -1203,14 +1030,9 @@ enum Other {
     Editor(Box<EditorView>),
 }
 
-/// The tab's container: an info line (with the picture's zoom buttons),
-/// then the picture or the other view.
-fn with_bar(
-    tree: &mut WidgetTree,
-    info: &str,
-    picture: Option<Picture>,
-    other: Option<Other>,
-) -> WidgetId {
+/// A viewer tab's container and its toolbar: the info line at the left
+/// (what goes at the right is the viewer's), a hairline under it (D-544).
+fn bar_host(tree: &mut WidgetTree, info: &str) -> (WidgetId, WidgetId) {
     let host = tree.add(Panel::new(Style {
         flex_direction: FlexDirection::Column,
         size: oxide_ui::kit::taffy::Size {
@@ -1229,6 +1051,11 @@ fn with_bar(
             gap: oxide_ui::kit::taffy::Size {
                 width: pad(4.0),
                 height: pad(0.0),
+            },
+            // As tall with or without buttons.
+            min_size: oxide_ui::kit::taffy::Size {
+                width: oxide_ui::kit::taffy::LengthPercentageAuto::auto(),
+                height: oxide_ui::kit::taffy::LengthPercentageAuto::length(34.0),
             },
             padding: oxide_ui::kit::taffy::Rect {
                 left: pad(12.0),
@@ -1259,6 +1086,18 @@ fn with_bar(
         })
         .background(theme::BORDER),
     );
+    (host, bar)
+}
+
+/// The tab's container: an info line (with the picture's zoom buttons),
+/// then the picture or the other view.
+fn with_bar(
+    tree: &mut WidgetTree,
+    info: &str,
+    picture: Option<Picture>,
+    other: Option<Other>,
+) -> WidgetId {
+    let (host, bar) = bar_host(tree, info);
     match (picture, other) {
         (Some(p), _) => {
             let view = tree.add_child(host, p);
@@ -1539,25 +1378,5 @@ mod tests {
             .collect();
         assert_eq!(sizes.first(), Some(&(1000, 600)));
         assert_eq!(sizes.last(), Some(&(63, 38)));
-    }
-
-    /// A collection shows each face, each in itself.
-    #[test]
-    fn collections_show_every_face() {
-        let face = |weight, style: &str| oxide_render::FontFace {
-            family: "Fam".into(),
-            post_script: String::new(),
-            weight,
-            style: style.into(),
-            monospaced: false,
-        };
-        let faces = [face(400, ""), face(700, ""), face(400, "Italic")];
-        let svg = collection_svg(&faces, 800.0, "#fff", "#888");
-        for name in ["Fam Regular", "Fam Bold", "Fam Italic"] {
-            assert!(svg.contains(name), "{name}: {svg}");
-        }
-        assert!(svg.contains("font-weight=\"700\""));
-        assert!(svg.contains("font-style=\"italic\""));
-        assert!(oxide_render::SvgImage::parse(&svg).is_ok());
     }
 }

@@ -377,6 +377,8 @@ pub struct TextSystem {
     pub(crate) icons: HashMap<(u64, u32, u64), Option<GlyphEntry>>,
     pub(crate) mask_atlas: Atlas,
     pub(crate) color_atlas: Atlas,
+    /// Families registered from font files by [`TextSystem::register_font`].
+    registered: std::collections::HashSet<String>,
 }
 
 /// Fonts that ship with OxIDE (D-135): Inter, the UI font of IntelliJ's
@@ -406,7 +408,28 @@ impl TextSystem {
             icons: HashMap::new(),
             mask_atlas: Atlas::new(2048, 1),
             color_atlas: Atlas::new(1024, 4),
+            registered: std::collections::HashSet::new(),
         }
+    }
+
+    /// Make a font file's faces (`data`, one face: see [`font_face_bytes`]
+    /// for a collection's) available to shape with as `family`, whatever
+    /// the file calls itself, so it never mixes with an installed font of
+    /// the same name (the font viewer, D-545). Once per family; later calls
+    /// do nothing. Returns whether it registered any face.
+    pub fn register_font(&mut self, family: &str, data: std::sync::Arc<Vec<u8>>) -> bool {
+        if self.registered.contains(family) {
+            return true;
+        }
+        let added = self.font_cx.collection.register_fonts(
+            parley::fontique::Blob::new(data),
+            Some(parley::fontique::FontInfoOverride {
+                family_name: Some(family),
+                ..Default::default()
+            }),
+        );
+        self.registered.insert(family.to_string());
+        !added.is_empty()
     }
 
     /// Small atlases, to exercise overflow handling in tests.
