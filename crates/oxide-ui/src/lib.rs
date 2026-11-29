@@ -12,6 +12,7 @@
 
 pub mod anim;
 pub mod clipboard;
+pub mod color;
 pub mod fuzzy;
 pub mod host;
 pub mod icons;

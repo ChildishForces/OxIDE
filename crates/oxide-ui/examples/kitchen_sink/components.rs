@@ -8,10 +8,10 @@ use std::rc::Rc;
 use oxide_ui::icons;
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Size, Style};
 use oxide_ui::kit::widgets::{
-    Button, ButtonSize, ContextMenu, DocPopup, FadeIn, Hairline, IconBar, Label, Link, ListView,
-    MemoryTable, MenuEntry, MenuRow, NavItem, Panel, PopUpButton, PopupItem, PopupList,
-    ProgressBar, Prose, RadioGroup, SearchField, SegmentedControl, Shimmer, Slider, Spinner,
-    TabBar, TabItem, TableView, TextField, Toggle, Tooltip, scroll_view, split_view,
+    Button, ButtonSize, ColorPicker, ColorWell, ContextMenu, DocPopup, FadeIn, Hairline, IconBar,
+    Label, Link, ListView, MemoryTable, MenuEntry, MenuRow, NavItem, Panel, PopUpButton, PopupItem,
+    PopupList, ProgressBar, Prose, RadioGroup, SearchField, SegmentedControl, Shimmer, Slider,
+    Spinner, TabBar, TabItem, TableView, TextField, Toggle, Tooltip, scroll_view, split_view,
 };
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
@@ -296,6 +296,30 @@ pub fn stories() -> Vec<Story> {
             donts: &[
                 "Use it for two or three options that fit in view: use a segmented control.",
                 "Put actions among the options.",
+            ],
+        },
+        Story {
+            group: "Inputs",
+            name: "Colour picker",
+            icon: icons::general_show,
+            lead: "A colour, picked or typed: a square of saturation and brightness at a hue, the hue and alpha strips, and the colour written as HEX (with alpha), RGB, HSL, OKLCH or Oklab. A colour well shows a colour and opens the picker in a popup.",
+            api: "kit::widgets::ColorPicker, ColorWell",
+            refs: &["D-563"],
+            knobs: &[Knob::Choice(
+                "Shown as",
+                &["A colour well", "The picker"],
+                0,
+            )],
+            play: Some(play_color_picker),
+            code: code_color_picker,
+            gallery: Some(color_pickers),
+            dos: &[
+                "Use a colour well where a colour is one setting among others; it opens the picker when asked.",
+                "Offer OKLCH where people tune colours by eye: its lightness and chroma behave as they look.",
+            ],
+            donts: &[
+                "Leave out alpha where a colour can be see-through.",
+                "Show the picker open all the time for a setting that's rarely changed.",
             ],
         },
         Story {
@@ -1321,6 +1345,42 @@ fn popup_buttons(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
     tree.add_child(b, with_icon);
     let b = section(tree, doc, "Small (a toolbar's)");
     tree.add_child(b, PopUpButton::new(profiles(), 0).small());
+}
+
+// ── Colour picker ──────────────────────────────────────────────────────
+
+fn play_color_picker(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    use oxide_ui::color::Rgba;
+    let r = cx.requests.clone();
+    let start = Rgba::from_hex("#3771e1cc").unwrap();
+    if k.pick("Shown as") == 1 {
+        ColorPicker::build(tree, at, start, move |_, c| {
+            log(&r, format!("Colour: {}", c.to_hex()))
+        });
+    } else {
+        tree.add_child(
+            at,
+            ColorWell::new(start)
+                .size(28.0)
+                .labeled("Accent")
+                .on_change(move |_, c| log(&r, format!("Colour: {}", c.to_hex()))),
+        );
+    }
+}
+
+fn code_color_picker(k: &Knobs) -> String {
+    if k.pick("Shown as") == 1 {
+        "ColorPicker::build(tree, parent, Rgba::from_hex(\"#3771e1cc\").unwrap(),\n    |cx, color| { /* color.to_hex() */ });".into()
+    } else {
+        "ColorWell::new(Rgba::from_hex(\"#3771e1cc\").unwrap())\n.size(28.0)\n.labeled(\"Accent\")\n.on_change(|cx, color| { /* color */ });".into()
+    }
+}
+
+fn color_pickers(tree: &mut WidgetTree, doc: WidgetId, _cx: &Ctx) {
+    use oxide_ui::color::Rgba;
+    let b = section(tree, doc, "Colour wells: opaque, see-through");
+    tree.add_child(b, ColorWell::new(Rgba::from_hex("#e5534b").unwrap()));
+    tree.add_child(b, ColorWell::new(Rgba::from_hex("#57965c80").unwrap()));
 }
 
 // ── Number field ───────────────────────────────────────────────────────

@@ -41,7 +41,7 @@ The preview fills in these uniforms wherever the shader declares them, by name (
 Every other uniform has a row in the **Uniforms** panel under the picture:
 
 - **Numbers:** type a number in a field, click the up or down chevron at its right end to step it, or drag up or down along the chevrons to scrub it (hold Shift for finer steps). ↑ and ↓ step it too. Integers move by whole numbers, and a colour's numbers stay between 0 and 1.
-- **Colours:** a uniform named like a colour (`color`, `colour`, `tint`, `albedo`) shows a swatch.
+- **Colours:** a uniform named like a colour (`color`, `colour`, `tint`, `albedo`) shows a swatch; click it for a colour picker (a square and hue and alpha strips, and the colour as HEX, RGB, HSL, OKLCH or Oklab).
 - **Starting values:** each number starts at 1, and a matrix at the identity.
 - **Reset** puts them all back.
 

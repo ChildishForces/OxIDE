@@ -77,6 +77,8 @@ struct Stepper {
     min: f32,
     max: f32,
     integer: bool,
+    /// Decimals shown at most (3 unless set).
+    decimals: u8,
     /// A press on it: where, the number then, which half, and whether
     /// it's become a drag.
     press: Option<(f32, f32, bool, bool)>,
@@ -118,9 +120,10 @@ impl TextField {
             min: f32::NEG_INFINITY,
             max: f32::INFINITY,
             integer: false,
+            decimals: 3,
             press: None,
         });
-        f.set_text(format_number(value, false));
+        f.set_text(format_number(value, false, 3));
         f
     }
 
@@ -138,8 +141,31 @@ impl TextField {
             st.integer = true;
         }
         let v = self.number_value();
-        self.set_text(format_number(v, true));
+        self.set_text(format_number(v, true, 0));
         self
+    }
+
+    /// A number field showing at most `n` decimals (3 by default).
+    pub fn decimals(mut self, n: u8) -> Self {
+        if let Some(st) = &mut self.stepper {
+            st.decimals = n;
+        }
+        let v = self.number_value();
+        self.show_number(v);
+        self
+    }
+
+    /// Show `v` in a number field (kept in range, whole if it's an integer
+    /// field), without calling `on_change`: the owner set it.
+    pub fn show_number(&mut self, v: f32) {
+        let (v, integer, decimals) = match self.stepper {
+            Some(st) => (v.clamp(st.min, st.max), st.integer, st.decimals),
+            None => (v, false, 3),
+        };
+        let text = format_number(v, integer, decimals);
+        if text != self.input.text {
+            self.set_text(text);
+        }
     }
 
     /// A number field's number (its text read; 0 if it isn't one).
@@ -170,7 +196,7 @@ impl TextField {
         if st.integer {
             v = v.round();
         }
-        let text = format_number(v, st.integer);
+        let text = format_number(v, st.integer, st.decimals);
         if text == self.input.text {
             return;
         }
@@ -403,12 +429,12 @@ impl TextField {
 }
 
 /// A number as a number field shows it: whole for an integer field, else
-/// up to three decimals with no trailing zeros.
-fn format_number(v: f32, integer: bool) -> String {
+/// up to `decimals` decimals with no trailing zeros.
+fn format_number(v: f32, integer: bool, decimals: u8) -> String {
     if integer {
         return format!("{}", v.round() as i64);
     }
-    let s = format!("{v:.3}");
+    let s = format!("{v:.*}", decimals as usize);
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if matches!(s, "" | "-" | "-0") {
         "0".into()

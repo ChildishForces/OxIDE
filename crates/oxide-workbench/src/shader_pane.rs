@@ -30,19 +30,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use oxide_editor::EditorView;
+use oxide_render::Rect;
 use oxide_render::shader_preview::{
     CompileError, FieldKind, Mesh, PreviewEvent, Program, Scalar, ShaderPreview, View,
     default_value,
 };
-use oxide_render::{Quad, Rect};
 use oxide_ui::kit::taffy::{
     AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Style,
 };
 use oxide_ui::kit::widgets::{
-    Axis, IconBar, Label, Panel, SegmentedControl, Side, SplitOptions, SurfaceInput, SurfaceView,
-    TextField,
+    Axis, ColorWell, IconBar, Label, Panel, SegmentedControl, Side, SplitOptions, SurfaceInput,
+    SurfaceView, TextField,
 };
-use oxide_ui::kit::{AccessCx, DrawCx, Widget, WidgetId, WidgetTree};
+use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
 
 use crate::language::ShaderPreviewContribution;
@@ -667,13 +667,36 @@ fn row(
         .entry(name.to_string())
         .or_insert_with(|| default_value(kind))
         .clone();
+    // A colour: a well that opens the colour picker (D-563); it and the
+    // numbers keep each other in step.
+    let fields: Rc<RefCell<Vec<WidgetId>>> = Rc::default();
     let swatch = is_colour(name, kind).then(|| {
+        let i = input.clone();
+        let n = name.to_string();
+        let f = fields.clone();
+        let c = |k: usize| values.get(k).copied().unwrap_or(1.0);
+        let start = oxide_ui::color::Rgba::new(c(0), c(1), c(2), c(3));
         tree.add_child(
             r,
-            Swatch {
-                input: input.clone(),
-                name: name.to_string(),
-            },
+            ColorWell::new(start)
+                .labeled(name)
+                .on_change(move |cx, col| {
+                    let numbers = [col.r, col.g, col.b, col.a];
+                    {
+                        let mut i = i.borrow_mut();
+                        if let Some(vs) = i.values.get_mut(&n) {
+                            for (x, v) in vs.iter_mut().zip(numbers) {
+                                *x = v;
+                            }
+                        }
+                        i.changed = true;
+                    }
+                    for (id, v) in f.borrow().iter().zip(numbers) {
+                        if let Some(t) = cx.widget_mut::<TextField>(*id) {
+                            t.show_number(v);
+                        }
+                    }
+                }),
         )
     });
     let integer = matches!(
@@ -701,7 +724,7 @@ fn row(
         if is_colour(name, kind) {
             field = field.range(0.0, 1.0);
         }
-        tree.add_child(
+        let id = tree.add_child(
             r,
             field.on_change(move |cx, text| {
                 if let Ok(v) = text.trim().parse::<f32>() {
@@ -712,65 +735,19 @@ fn row(
                         *x = v;
                     }
                     i.changed = true;
+                    let now = i.values.get(&n).cloned().unwrap_or_default();
                     drop(i);
-                    if let Some(s) = swatch {
-                        cx.widget_mut::<Swatch>(s);
+                    if let Some(s) = swatch
+                        && let Some(w) = cx.widget_mut::<ColorWell>(s)
+                    {
+                        let g = |k: usize| now.get(k).copied().unwrap_or(1.0);
+                        w.set_color(oxide_ui::color::Rgba::new(g(0), g(1), g(2), g(3)));
                     }
                 }
             }),
         );
+        fields.borrow_mut().push(id);
     }
-}
-
-/// A colour uniform's swatch.
-struct Swatch {
-    input: Rc<RefCell<Input>>,
-    name: String,
-}
-
-impl Widget for Swatch {
-    fn style(&self) -> Style {
-        Style {
-            flex_shrink: 0.0,
-            size: oxide_ui::kit::taffy::Size {
-                width: Dimension::length(20.0),
-                height: Dimension::length(20.0),
-            },
-            margin: oxide_ui::kit::taffy::Rect {
-                left: LengthPercentageAuto::length(0.0),
-                right: LengthPercentageAuto::length(4.0),
-                top: LengthPercentageAuto::length(0.0),
-                bottom: LengthPercentageAuto::length(0.0),
-            },
-            ..Default::default()
-        }
-    }
-
-    fn draw(&mut self, cx: &mut DrawCx) {
-        let v = self
-            .input
-            .borrow()
-            .values
-            .get(&self.name)
-            .cloned()
-            .unwrap_or_default();
-        let c = |i: usize| v.get(i).copied().unwrap_or(1.0).clamp(0.0, 1.0);
-        cx.scene.quad(
-            Quad::fill(
-                cx.bounds(),
-                oxide_render::Color::rgba(c(0), c(1), c(2), 1.0),
-            )
-            .rounded(4.0)
-            .border(1.0, theme::BORDER.get()),
-        );
-    }
-
-    fn accessibility(&mut self, cx: &mut AccessCx) {
-        cx.node.set_role(accesskit::Role::ColorWell);
-        cx.node.set_label(format!("{} colour", self.name));
-    }
-
-    oxide_ui::impl_as_any!();
 }
 
 #[cfg(test)]

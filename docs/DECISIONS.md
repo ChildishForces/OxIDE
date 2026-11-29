@@ -8284,6 +8284,33 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Development builds** keep every grammar built in behind a `bundled-grammars` feature until CI builds the libraries.
 - **Not started:** the code waits for Chris's confirmation of the grammar split.
 
+### D-563 · A colour picker and a colour well
+
+- **What (Chris):** "We also need a colour picker component. It should support HSL, RGB, RGBa, HEXa, OKLCH and Oklab."
+- **Colours** (`oxide_ui::color`):
+  - `Rgba` is sRGB with alpha, converted to and from HSV (the picker's square), HSL, Oklab and OKLCH (Björn Ottosson's matrices, as CSS Color 4 has them), and hex (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, written with alpha when it isn't opaque).
+  - OKLCH and Oklab can name colours sRGB can't show: those are brought in by lowering the chroma (a search on chroma at that lightness and hue), so the colour shown is the nearest sRGB has.
+- **The picker** (`ColorPicker::build`, 280 px):
+  - **The square:** saturation across, brightness down, at the hue.
+  - **The strips:** the hue strip, and the alpha strip over a checkerboard. The square and the strips are small CPU-made images shown as surfaces (the renderer has no gradient quads, and a surface is its own primitive for pictures), made again only when the hue (or, for alpha, the colour) changes, with their markers on a layer over them.
+  - **The formats:** a small menu (HEX, RGB, HSL, OKLCH, Oklab, alpha in each: RGBa and HEXa covered) and that format's number fields (D-561): R G B 0 to 255, H° S % L %, OKLCH's L C H°, Oklab's L a b, alpha last. Hue shows one decimal (`TextField::decimals`, new).
+  - **Keeping in step:** any part updates the others and calls `on_change`. A grey keeps the hue it had.
+- **The colour well** (`ColorWell`): a swatch, over a checkerboard where it's see-through. A click opens the picker in a popup below it (above if there's no room).
+- **Used in** the shader preview's Uniforms panel: a colour uniform's swatch is a colour well, and it and the row's number fields keep each other in step.
+- **The kitchen sink:** a Colour picker page (the well, or the picker itself).
+- **Docs:** `ui-kit.md`, the shaders page.
+- **Verified:**
+  - Tests:
+    - hex both ways;
+    - HSV and HSL round trips;
+    - Oklab's and OKLCH's published values for red (L 0.628, a 0.2249, b 0.1258; C 0.2577, h 29.23°);
+    - an out-of-gamut OKLCH brought in, still green;
+    - each format's numbers round-tripping `#3771e1cc`;
+    - the square, the hue and alpha strips picking black, red, green and half alpha, with the hex field following.
+  - Snapshots: the kitchen sink's well opening its picker, the picker with OKLCH chosen, and the shader panel's tint well opening its picker.
+  - fmt, clippy (zero warnings), all tests, `kit-spike --verify-partial` (0 differing pixels).
+- **A note on snapshots:** a script starts halfway through `OXIDE_SNAPSHOT_WAIT`, and steps past its end are dropped silently. A click that seemed not to reach the well had simply run out of time.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

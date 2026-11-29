@@ -2,6 +2,7 @@
 
 mod basic;
 mod button;
+mod color_picker;
 pub mod context_menu;
 mod dialog;
 pub mod doc_popup;
@@ -38,6 +39,7 @@ pub use basic::{
     Callback, Hairline, Label, Panel, PanelDrag, PanelDragCallback, Spinner, ui_style,
 };
 pub use button::{Button, ButtonSize};
+pub use color_picker::{ColorPicker, ColorWell, OnColor};
 pub use context_menu::{ContextMenu, MenuEntry, MenuRow};
 pub use dialog::Dialog;
 pub use doc_popup::{CodeStyler, DiagramRenderer, DocPopup, DocRow, DocRowKind, render_rows};
