@@ -697,6 +697,88 @@ mod tests {
 
     /// The languages bring the tooling that were profiles (ADR 0021): the
     /// eight, Gradle before Maven.
+    /// Against the real sources (the network; run by hand with
+    /// `--ignored`, D-575): parts of the Go, reStructuredText and Ruby
+    /// bundles installed as Settings ▸ Components does, into a data folder
+    /// in `OXIDE_TEST_ROOT` (the package managers' caches there too), each
+    /// then asked for its version.
+    #[test]
+    #[ignore]
+    fn bundles_install_from_their_sources() {
+        use oxide_workbench::components::{self, Job};
+        let root = std::path::PathBuf::from(
+            std::env::var("OXIDE_TEST_ROOT").expect("OXIDE_TEST_ROOT: a throwaway folder"),
+        );
+        // SAFETY: this test runs alone (by hand), before any thread.
+        unsafe {
+            std::env::set_var("OXIDE_STATE_DIR", root.join("data"));
+            std::env::set_var("GOPATH", root.join("gopath"));
+            std::env::set_var("GOMODCACHE", root.join("gomodcache"));
+            std::env::set_var("GOCACHE", root.join("gocache"));
+            std::env::set_var("UV_CACHE_DIR", root.join("uv-cache"));
+            std::env::set_var("UV_TOOL_DIR", root.join("uv-tools"));
+            std::env::set_var("UV_PYTHON_INSTALL_DIR", root.join("uv-python"));
+            std::env::set_var("GEM_HOME", root.join("gems"));
+        }
+        let c = oxide_workbench::language::contributions(&builtin_languages());
+        let all = c.components.clone();
+        let mut jobs = components::Jobs::default();
+        let mut failed = Vec::new();
+        for (id, version_args) in [
+            ("go", &["version"][..]),
+            ("gopls", &["version"][..]),
+            ("dlv", &["version"][..]),
+            ("uv", &["--version"][..]),
+            ("esbonio", &["--version"][..]),
+            ("ruby-lsp", &["--version"][..]),
+        ] {
+            let comp = all.iter().find(|c| c.id == id).expect(id).clone();
+            let started = std::time::Instant::now();
+            // Explicitly, so it installs even where another copy is found.
+            jobs.start(&comp, &all, || {});
+            let job = loop {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                match jobs.job(id) {
+                    Some(j @ (Job::Done(_) | Job::Failed(_))) => break j,
+                    _ if started.elapsed().as_secs() > 900 => {
+                        break Job::Failed("timed out".into());
+                    }
+                    _ => {}
+                }
+            };
+            let secs = started.elapsed().as_secs();
+            match job {
+                Job::Done(v) => {
+                    let program = components::installed(id)
+                        .map(|i| i.program)
+                        .expect("recorded as OxIDE's");
+                    let out = std::process::Command::new(&program)
+                        .args(version_args)
+                        .output()
+                        .map(|o| {
+                            format!(
+                                "{}{}",
+                                String::from_utf8_lossy(&o.stdout),
+                                String::from_utf8_lossy(&o.stderr)
+                            )
+                        })
+                        .unwrap_or_else(|e| format!("can't run: {e}"));
+                    let first = out.lines().next().unwrap_or("").to_string();
+                    eprintln!(
+                        "{id}: installed {v:?} in {secs} s at {} → {first}",
+                        program.display()
+                    );
+                }
+                Job::Failed(e) => {
+                    eprintln!("{id}: FAILED in {secs} s: {e}");
+                    failed.push(format!("{id}: {e}"));
+                }
+                _ => unreachable!(),
+            }
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
     #[test]
     fn languages_bring_their_tooling() {
         let ids: Vec<&str> = profiles().iter().map(|p| p.id()).collect();
