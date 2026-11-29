@@ -3,7 +3,7 @@ id: navigation
 title: Navigating code
 group: Navigation
 order: 31
-summary: Going to declarations, implementations and usages, usages highlighted at the caret, the Find tool window, the next problem, Back and Forward, File Structure and the Structure tool window, breadcrumbs, bookmarks, and moving between tabs.
+summary: Going to declarations, implementations and usages, usages highlighted at the caret, moving between methods, brackets and changes, Recent Locations, the Find tool window, the next problem, Back and Forward, File Structure and the Structure tool window, breadcrumbs, bookmarks, and moving between tabs.
 ---
 OxIDE's code navigation follows IntelliJ's: the same commands, keys and popups. Most of it is in the **Navigate** menu. Going to declarations and usages asks the file's language server, so it works in any language whose server is running; File Structure, the Structure tool window and breadcrumbs come from the file's syntax and work as soon as the file opens.
 
@@ -103,6 +103,19 @@ Without any results, the Find window isn't available: its stripe button is hidde
 {{action:editor.gotoNextError}} moves the caret to the next problem (an error or warning underlined in the file) and shows its message under it; {{action:editor.gotoPreviousError}} goes to the one before. Past the last problem they go round to the first. The message stays until the caret moves or the text changes. Both are in the **Navigate** menu as **Next Highlighted Error** and **Previous Highlighted Error**.
 
 In the debugger's Variables tree, {{keys:debug.setValue}} sets a value instead (see [the debugger](doc:debugger)).
+
+## Moving within the file
+
+| Command | What it does |
+|---|---|
+| {{action:editor.methodDown}} / {{action:editor.methodUp}} | moves the caret to the next or previous function, method or type in the file (from its syntax) |
+| {{action:editor.matchBrace}} | moves the caret to the bracket matching the one at the caret |
+| {{action:editor.codeBlockStart}} / {{action:editor.codeBlockEnd}} | moves the caret to the `{` of the block around it, or just past its `}`; again, to the block around that |
+| {{action:editor.nextChange}} / {{action:editor.previousChange}} | moves the caret to the next or previous [change marker](doc:git#change-markers-in-the-gutter) |
+
+## Recent Locations
+
+{{action:ide.recentLocations}} lists the places you've recently edited and gone to, each with its line of code and `file:line`, the edited ones first. Type to filter, and press Enter to go to one. Press {{keys:ide.recentLocations}} again while it's open to see only the places you changed.
 
 ## Going back and forward
 

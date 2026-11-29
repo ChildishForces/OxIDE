@@ -32,6 +32,11 @@ pub struct Document {
     /// It waits for you: a dot on its tab instead (an agent's question,
     /// D-474).
     pub needs_input: bool,
+    /// Pinned (D-587): kept at the left, past Close Other Tabs.
+    pub pinned: bool,
+    /// A preview (D-587): replaced by the next file previewed, until it's
+    /// edited, pinned or opened the ordinary way.
+    pub previewing: bool,
 }
 
 /// How a previewed file's tab shows it (D-316), as IntelliJ's.
@@ -236,10 +241,19 @@ pub fn move_tab<T>(
     })
 }
 
+/// Tabs closed and their carets (line, UTF-16 column), newest last.
+pub type ClosedTabs = Rc<RefCell<Vec<(PathBuf, (u32, u32))>>>;
+
+/// How many closed tabs Reopen Closed Tab remembers.
+const CLOSED_MAX: usize = 50;
+
 /// What an editor tab's context menu does (D-230, D-231), to a tab's file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabMenu {
     Close,
+    /// Pin or unpin it (D-587).
+    Pin,
+    CloseAllButPinned,
     CloseOthers,
     CloseAll,
     CloseUnmodified,
@@ -298,6 +312,9 @@ pub struct EditorArea {
     pub table_menus: TableMenus,
     /// Profiles' live previews (D-333).
     pub live: Rc<Vec<LivePreviewContribution>>,
+    /// Tabs closed, newest last (D-587), with where their caret was: for
+    /// Reopen Closed Tab, shared by every group.
+    pub closed: ClosedTabs,
     /// Title colours by file (their Git status, D-152), shared by every
     /// group.
     pub colors: Rc<RefCell<std::collections::HashMap<PathBuf, oxide_ui::theme::Paint>>>,
@@ -544,6 +561,7 @@ impl EditorArea {
             table_menus: Rc::default(),
             live: Rc::default(),
             colors: Rc::default(),
+            closed: Rc::default(),
         }
     }
 
@@ -563,6 +581,10 @@ impl EditorArea {
         highlighter: Highlighter,
     ) -> std::io::Result<usize> {
         if let Some(i) = self.position(path) {
+            // Opened the ordinary way: a preview is kept (D-587).
+            if std::mem::take(&mut self.docs[i].previewing) {
+                self.refresh_tabs(tree);
+            }
             self.select(tree, i);
             return Ok(i);
         }
@@ -618,6 +640,8 @@ impl EditorArea {
             icon: None,
             working: false,
             needs_input: false,
+            pinned: false,
+            previewing: false,
         });
         let i = self.docs.len() - 1;
         self.refresh_tabs(tree);
@@ -639,6 +663,8 @@ impl EditorArea {
             icon: None,
             working: false,
             needs_input: false,
+            pinned: false,
+            previewing: false,
         });
         let i = self.docs.len() - 1;
         self.refresh_tabs(tree);
@@ -879,13 +905,79 @@ impl EditorArea {
         tree.set_focus(Some(self.docs[i].editor));
     }
 
+    /// Open `path` as the preview (D-587): in the preview tab, replacing
+    /// the file previewed before; a file already open is selected.
+    pub fn open_preview(
+        &mut self,
+        tree: &mut WidgetTree,
+        path: &Path,
+        highlighter: Highlighter,
+    ) -> std::io::Result<usize> {
+        if let Some(i) = self.position(path) {
+            self.select(tree, i);
+            return Ok(i);
+        }
+        let old = self.docs.iter().position(|d| d.previewing);
+        if let Some(o) = old {
+            self.close_doc(tree, o, false);
+        }
+        let i = self.open(tree, path, highlighter)?;
+        self.docs[i].previewing = true;
+        let i = match old {
+            Some(o) if o < i => {
+                self.move_doc(tree, i, o);
+                o
+            }
+            _ => i,
+        };
+        self.refresh_tabs(tree);
+        Ok(i)
+    }
+
+    /// Pin or unpin tab `i` (D-587): pinned tabs stay together at the left
+    /// (it goes after the others pinned, or first after them unpinned),
+    /// and a preview pinned is kept. Returns where it is now.
+    pub fn set_pinned(&mut self, tree: &mut WidgetTree, i: usize, pinned: bool) -> usize {
+        let Some(d) = self.docs.get_mut(i) else {
+            return i;
+        };
+        d.pinned = pinned;
+        d.previewing = false;
+        let others = self
+            .docs
+            .iter()
+            .enumerate()
+            .filter(|(j, d)| *j != i && d.pinned)
+            .count();
+        let to = others.min(self.docs.len() - 1);
+        if to != i {
+            self.move_doc(tree, i, to);
+        }
+        self.refresh_tabs(tree);
+        to
+    }
+
     /// Close document `i`, saving it first (IntelliJ autosaves; closing
-    /// never loses edits). Selects a neighbour.
+    /// never loses edits). Selects a neighbour. Reopen Closed Tab can
+    /// bring it back.
     pub fn close(&mut self, tree: &mut WidgetTree, i: usize) {
+        self.close_doc(tree, i, true);
+    }
+
+    fn close_doc(&mut self, tree: &mut WidgetTree, i: usize, remember: bool) {
         if i >= self.docs.len() {
             return;
         }
         let doc = self.docs.remove(i);
+        if remember && let Some(e) = tree.get_mut_quiet::<EditorView>(doc.editor) {
+            let at = e.buffer.utf16_position(e.buffer.caret());
+            let mut closed = self.closed.borrow_mut();
+            closed.retain(|(p, _)| *p != doc.path);
+            closed.push((doc.path.clone(), at));
+            if closed.len() > CLOSED_MAX {
+                closed.remove(0);
+            }
+        }
         if let Some(e) = tree.get_mut_quiet::<EditorView>(doc.editor)
             && e.is_dirty()
         {
@@ -970,6 +1062,8 @@ impl EditorArea {
                     color: self.colors.borrow().get(&d.path).copied(),
                     tooltip: Some(shown_path(&d.path)),
                     fixed: false,
+                    pinned: d.pinned,
+                    preview: d.previewing,
                 }
             })
             .collect()
@@ -978,6 +1072,15 @@ impl EditorArea {
     /// Each frame: keep the tabs' modified dots current (repaints only a
     /// tab whose state changed).
     pub fn sync_modified(&mut self, tree: &mut WidgetTree) {
+        // A preview edited is kept (D-587).
+        for d in self.docs.iter_mut().filter(|d| d.previewing) {
+            if tree
+                .get_mut_quiet::<EditorView>(d.editor)
+                .is_some_and(|e| e.buffer.can_undo())
+            {
+                d.previewing = false;
+            }
+        }
         let items = self.tab_items(tree);
         let mut damage = Vec::new();
         if let Some(bar) = tree.get_mut_quiet::<TabBar>(self.tab_bar) {

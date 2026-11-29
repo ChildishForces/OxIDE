@@ -2411,6 +2411,7 @@ mod tests {
             [
                 "Appearance",
                 "Sticky Lines",
+                "Editor Tabs",
                 "Highlight on Caret Movement",
                 "Soft Wraps"
             ]

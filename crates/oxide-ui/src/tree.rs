@@ -512,6 +512,10 @@ pub struct TreeView {
     on_open: Option<OpenCallback>,
     /// A file to open, set by `command` (which has no `EventCx`).
     pending_open: Option<u32>,
+    /// A file to preview (D-587): clicked once (`false`) or Space
+    /// (`true`), handed to `on_preview` after the event.
+    on_preview: Option<PreviewCallback>,
+    pending_preview: Option<(u32, bool)>,
     /// Open any node by its id instead (a symbol tree, D-218): Enter or a
     /// double-click opens nodes with children too.
     on_open_node: Option<OpenNodeCallback>,
@@ -625,6 +629,8 @@ fn shown_path(path: &Path) -> String {
 
 /// Called with a file's absolute path when the user opens it.
 pub type OpenCallback = Box<dyn FnMut(&mut EventCx, PathBuf)>;
+/// A file to preview, and whether Space asked (else a single click).
+pub type PreviewCallback = Box<dyn FnMut(&mut EventCx, PathBuf, bool)>;
 /// Called with the node opened (a symbol tree, D-218).
 pub type OpenNodeCallback = Box<dyn FnMut(&mut EventCx, u32)>;
 
@@ -687,6 +693,8 @@ impl TreeView {
             label: "Project".into(),
             on_open: None,
             pending_open: None,
+            on_preview: None,
+            pending_preview: None,
             on_open_node: None,
             on_menu: None,
             on_select: None,
@@ -823,6 +831,14 @@ impl TreeView {
     /// Open files with Enter or a double-click: `f` gets the absolute path.
     pub fn on_open(mut self, f: impl FnMut(&mut EventCx, PathBuf) + 'static) -> Self {
         self.on_open = Some(Box::new(f));
+        self
+    }
+
+    /// A file row clicked once, or Space on one (unless speed search is
+    /// open): `f` gets its path and whether it was Space (D-587), to show
+    /// it in a preview tab.
+    pub fn on_preview(mut self, f: impl FnMut(&mut EventCx, PathBuf, bool) + 'static) -> Self {
+        self.on_preview = Some(Box::new(f));
         self
     }
 
@@ -1018,8 +1034,29 @@ impl TreeView {
         }
     }
 
-    /// Hand a pending open to the callback.
+    /// Space on a file previews it (D-587), unless searching or the tree
+    /// checks rows. True if it did.
+    fn space_preview(&mut self, cx: &mut EventCx) -> bool {
+        if self.on_preview.is_none() || self.checks.is_some() || self.search.is_some() {
+            return false;
+        }
+        let node = self.rows[self.selected];
+        if self.tree.nodes[node as usize].is_dir {
+            return false;
+        }
+        self.pending_preview = Some((node, true));
+        self.flush_open(cx);
+        true
+    }
+
+    /// Hand a pending open (or preview) to the callback.
     fn flush_open(&mut self, cx: &mut EventCx) {
+        if let Some((node, by_key)) = self.pending_preview.take() {
+            let path = self.tree.root.join(self.tree.path(node));
+            if let Some(f) = &mut self.on_preview {
+                f(cx, path, by_key);
+            }
+        }
         if let Some(node) = self.pending_open
             && let Some(f) = &mut self.on_open_node
         {
@@ -1803,6 +1840,9 @@ impl TreeView {
         if !printable || m.super_key() || m.control_key() {
             return false;
         }
+        if key.text.as_deref() == Some(" ") && self.space_preview(cx) {
+            return true;
+        }
         // Space checks a checkable tree's row (D-436), unless searching.
         if self.checks.is_some() && self.search.is_none() && key.text.as_deref() == Some(" ") {
             let node = self.rows[self.selected];
@@ -2305,6 +2345,7 @@ impl Widget for TreeView {
                     changed_from = Some(row);
                 } else if (!is_dir || self.on_open_node.is_some()) && *click_count == 2 {
                     self.pending_open = Some(node);
+                    self.pending_preview = None;
                 } else if self.on_drop.is_some() && node != 0 && *click_count == 1 {
                     self.drag = Some(Drag {
                         node,
@@ -2315,6 +2356,16 @@ impl Widget for TreeView {
                 }
                 // Several rows (D-251): ⌘ adds or removes one, ⇧ a range.
                 let m = cx.modifiers();
+                // A file clicked once: previewed, if the owner wants it
+                // (D-587); not when adding to the selection.
+                if self.on_preview.is_some()
+                    && !is_dir
+                    && *click_count == 1
+                    && !m.super_key()
+                    && !m.shift_key()
+                {
+                    self.pending_preview = Some((node, false));
+                }
                 if self.multi && *click_count == 1 && m.super_key() {
                     let main = self.rows[self.selected];
                     if self.is_selected_node(node) && !(self.extra.is_empty() && main == node) {
@@ -2392,6 +2443,8 @@ impl Widget for TreeView {
             }
             Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
             Event::KeyDown(key) => self.key(cx, key),
+            // A Space some input methods commit (D-587).
+            Event::Ime(winit::event::Ime::Commit(t)) if t == " " && self.space_preview(cx) => true,
             Event::Ime(ime) => self.search_input(&WindowEvent::Ime(ime.clone())),
             Event::FocusGained | Event::FocusLost => {
                 cx.set_needs_display_in(self.row_rect(self.selected));
@@ -3351,6 +3404,50 @@ mod tests {
         tree.perform_action(&crate::kit::actions::MOVE_DOWN);
         tree.perform_action(&crate::kit::actions::INSERT_NEWLINE);
         assert_eq!(*opened.borrow(), [root.join("src/main.rs")]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Previewing (D-587): a file clicked once, or Space on it, goes to
+    /// `on_preview` (Space saying so); a folder doesn't; a double-click
+    /// opens.
+    #[test]
+    fn a_click_or_space_previews_a_file() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let root = std::env::temp_dir().join(format!("oxide-tree-preview-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("a.rs"), "").unwrap();
+        let previewed = Rc::new(RefCell::new(Vec::new()));
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let (p, o) = (previewed.clone(), opened.clone());
+        let view = TreeView::new(FileTree::scan(&root).unwrap())
+            .on_preview(move |_, path, space| p.borrow_mut().push((path, space)))
+            .on_open(move |_, path| o.borrow_mut().push(path));
+        let mut tree = crate::kit::WidgetTree::new();
+        let id = tree.add(view);
+        tree.set_root(id);
+        tree.set_focus(Some(id));
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((400.0, 300.0), 1.0, &mut text);
+        // Rows: the root, `src`, `a.rs`.
+        let row = |tree: &mut crate::kit::WidgetTree, r: usize| {
+            let v = tree.get_mut_quiet::<TreeView>(id).unwrap();
+            let rect = v.row_rect(r);
+            (rect.x + 60.0, rect.y + rect.h / 2.0)
+        };
+        let src = row(&mut tree, 1);
+        tree.mouse_down(src, winit::event::MouseButton::Left, 1);
+        tree.mouse_up(src, winit::event::MouseButton::Left);
+        assert!(previewed.borrow().is_empty(), "a folder isn't previewed");
+        let file = row(&mut tree, 2);
+        tree.mouse_down(file, winit::event::MouseButton::Left, 1);
+        tree.mouse_up(file, winit::event::MouseButton::Left);
+        assert_eq!(*previewed.borrow(), [(root.join("a.rs"), false)]);
+        tree.key_event(&Event::Ime(winit::event::Ime::Commit(" ".into())));
+        assert_eq!(previewed.borrow()[1], (root.join("a.rs"), true));
+        tree.mouse_down(file, winit::event::MouseButton::Left, 2);
+        tree.mouse_up(file, winit::event::MouseButton::Left);
+        assert_eq!(*opened.borrow(), [root.join("a.rs")]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -10,6 +10,7 @@ The Project tool window shows your project's files and folders as a tree. It ope
 ## Opening files from the tree
 
 - Press Enter or double-click a file to open it in the editor. If it's already open, its tab is selected.
+- Press Space to preview the selected file in the editor's preview tab without leaving the tree. With **Settings ▸ Editor ▸ General ▸ Enable preview tab** on, clicking a file once previews it too (see [Editor tabs](doc:editor#editor-tabs)).
 - Press Enter or double-click a folder to open or close it; the Right and Left arrows do the same.
 - Start typing to search the tree (speed search): the matching rows are highlighted and the Up and Down arrows jump between matches. Escape closes the search.
 - {{action:tree.expandAll}} and {{action:tree.collapseAll}} open and close every folder (Expand All leaves excluded folders closed).

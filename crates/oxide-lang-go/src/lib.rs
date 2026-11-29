@@ -139,6 +139,12 @@ impl Language for Go {
             interpreters: Vec::new(),
         };
         LanguageContributions {
+            // How statements end, for Complete Current Statement (D-587).
+            statements: vec![oxide_workbench::language::StatementsContribution {
+                extensions: vec!["go"],
+                end: None,
+                blocks: vec!["if", "else", "for", "switch", "select", "func", "type"],
+            }],
             // What types in pairs (D-583).
             pairs: vec![oxide_workbench::language::PairsContribution::quotes(
                 vec!["go"],

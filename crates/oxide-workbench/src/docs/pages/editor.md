@@ -14,7 +14,9 @@ The editor is where you read and change files. Its keys and behaviour follow Int
 - **Indenting:** Tab, Enter and Backspace follow the file's indent: Enter after an opening brace indents the new line, and Backspace in a line's leading spaces removes one indent step. The indent the file uses shows in the status bar (see [File format in the status bar](doc:editor#file-format-in-the-status-bar)).
 - **Deleting:** {{action:deleteWordBackward}} deletes back to the start of the word.
 - **Undo and redo:** {{action:undo}} and {{action:redo}}. Commands that change several places at once (a rename, Replace All, a reformat) undo in one step.
-- **Clipboard:** {{action:cut}}, {{action:copy}} and {{action:paste}}.
+- **New lines:** {{action:editor.startNewLine}} starts a new line below the caret's, wherever the caret is on its line, and {{action:editor.startNewLineBefore}} one above it; both indent it. In a plain text box (a commit message), {{keys:editor.startNewLine}} is an ordinary new line.
+- **Complete Current Statement:** {{action:editor.completeStatement}} closes the brackets the line leaves open and ends the statement (with `;` in languages that use one), putting the caret at its end. A statement starting with a word that takes a block (`if`, `fn`, `for`…) gets its braces, the caret inside them. On a line that's complete already, it starts a new line.
+- **Clipboard:** {{action:cut}}, {{action:copy}} and {{action:paste}}. Copy with nothing selected copies the line; pasting that goes in above the caret's line, as a whole line. Several lines pasted in code move to the caret line's indent, keeping their own indents relative to each other. **Edit ▸ Paste Special** has {{action:editor.pasteFromHistory}}, which lists what you've copied in editors (newest first) to paste one, and {{action:editor.pasteSimple}}, which pastes the text exactly as it is.
 - **Going to a line:** {{action:editor.gotoLine}} (**Navigate ▸ Line/Column…**) asks for `line` or `line:column`. {{action:ide.back}} takes you back afterwards.
 
 ## Selecting text
@@ -58,6 +60,7 @@ You can edit in several places at once. The commands are in **Edit ▸ Multiple 
 | {{action:editor.moveStatementUp}} / {{action:editor.moveStatementDown}} | moves the whole statement, function or item at the caret past its neighbour; where the language has no grammar, it moves the line |
 | {{action:editor.joinLines}} | joins the selected lines, or the caret's line with the next: the line break and indent become one space, and a comment marker on the joined line goes when the line before is a comment too |
 | {{action:editor.toggleCase}} | makes the selection (or the word at the caret) upper case, or lower case if it has no lower-case letters |
+| {{action:editor.moveElementLeft}} / {{action:editor.moveElementRight}} | swaps the element at the caret in a comma-separated list (an argument, a parameter, an array's item) with the one before or after it; the caret goes with it |
 
 Duplicate, Delete, Join and Toggle Case are in the **Edit** menu; Move Line and Move Statement in the **Code** menu.
 
@@ -152,9 +155,11 @@ New files, and files whose indent can't be detected, use **Settings ▸ Editor �
 Each open file is a tab. The selected tab shows its close button; on any other, hover over it and it widens to show one. A dot marks a tab with unsaved changes, and when two open files share a name, their tabs show their folders too. Hover over a tab to see the file's full path.
 
 - **Switching:** click a tab, or use {{action:editor.nextTab}} and {{action:editor.previousTab}}.
-- **Closing:** {{action:editor.closeTab}}, a tab's ×, or a middle-click on the tab. Closing saves the file and selects a neighbouring tab.
+- **Closing:** {{action:editor.closeTab}}, a tab's ×, or a middle-click on the tab. Closing saves the file and selects a neighbouring tab. {{action:ide.reopenClosedTab}} opens the last tab you closed again, with the caret where it was; press it again for the one before.
+- **Pinning:** **Pin Tab** ({{action:editor.pinTab}}, also in the tab menu and **Window ▸ Editor Tabs**) keeps a tab at the left, with the other pinned ones. Its × becomes a pin; click the pin to unpin it. **Close Other Tabs**, **Close Unmodified Tabs** and closing to the left or right leave pinned tabs open; **Close All but Pinned** closes the rest.
+- **The preview tab:** with **Settings ▸ Editor ▸ General ▸ Enable preview tab** on, a file clicked once in the Project view opens in a preview tab, its name in italics. The next file you preview replaces it, until you edit it, pin it or open it with a double-click. Space in the Project view previews the selected file whether the setting is on or not, keeping the focus in the tree.
 - **Reordering:** drag a tab along the tab bar. Drag it onto another editor group to move it there.
-- **The tab menu:** right-click a tab for **Close**, **Close Other Tabs**, **Close All Tabs**, **Close Unmodified Tabs**, **Close Tabs to the Left** and **Close Tabs to the Right**; **Copy Path/Reference… ▸** (**Absolute Path**, **Path From Project Root**, **File Name**); the split commands; **Open In ▸ Finder**; and **Local History ▸**.
+- **The tab menu:** right-click a tab for **Pin Tab** (or **Unpin Tab**), **Close**, **Close Other Tabs**, **Close All Tabs**, **Close All but Pinned**, **Close Unmodified Tabs**, **Close Tabs to the Left** and **Close Tabs to the Right**; **Copy Path/Reference… ▸** (**Absolute Path**, **Path From Project Root**, **File Name**); the split commands; **Open In ▸ Finder**; and **Local History ▸**.
 
 ## Splitting the editor
 

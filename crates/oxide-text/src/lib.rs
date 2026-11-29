@@ -18,6 +18,7 @@ use ropey::Rope;
 
 mod folded;
 mod format;
+pub mod smart;
 pub use folded::{Folded, Region, WrapMap, wrap_line};
 pub use format::{
     DecodeError, Encoding, FileFormat, Indent, LineEnding, decode, detect_indent, detected_indent,
@@ -106,6 +107,15 @@ pub type TypedHook = std::sync::Arc<dyn Fn(&Rope, usize, char) -> Option<Typed> 
 pub struct Typed {
     pub edits: Vec<(Range<usize>, String)>,
     pub caret: usize,
+}
+
+/// How a language's statements end, for Complete Current Statement
+/// (D-587): the character that ends one (`;`), and the words that start a
+/// statement taking a block (`if`, `fn`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Statements {
+    pub end: Option<char>,
+    pub blocks: Vec<String>,
 }
 
 /// Whether the caret, `col` chars into `line`, is inside a string quoted
@@ -272,6 +282,8 @@ struct Text {
     saved_format: FileFormat,
     /// What types in pairs (D-583), for every view of the text.
     pairs: Pairs,
+    /// How the language ends statements (D-587).
+    statements: Statements,
     /// The language's own typing, if any (D-583).
     typed_hook: Option<TypedHook>,
 }
@@ -394,6 +406,7 @@ impl Buffer {
                 format: FileFormat::default(),
                 saved_format: FileFormat::default(),
                 pairs: Pairs::default(),
+                statements: Statements::default(),
                 typed_hook: None,
             })),
             sel: Selection::default(),
@@ -541,6 +554,220 @@ impl Buffer {
 
     pub fn set_pairs(&mut self, pairs: Pairs) {
         self.doc.borrow_mut().pairs = pairs;
+    }
+
+    /// How the language ends statements (D-587).
+    pub fn set_statements(&mut self, statements: Statements) {
+        self.doc.borrow_mut().statements = statements;
+    }
+
+    /// The brackets the smart commands read (D-587): the language's
+    /// pairs', else the usual ones.
+    fn brackets(&self) -> Vec<(char, char)> {
+        let b = self.pairs().brackets;
+        if b.is_empty() {
+            smart::BRACKETS.to_vec()
+        } else {
+            b
+        }
+    }
+
+    /// Move Caret to Matching Brace (D-587): to the bracket matching the
+    /// one at (or just before) the caret. False if there's none.
+    pub fn match_brace(&mut self) -> bool {
+        let to = smart::matching_bracket(&self.rope(), self.caret(), &self.brackets());
+        to.map(|at| self.set_caret(at, false)).is_some()
+    }
+
+    /// Move Caret to Code Block Start / End (D-587): the `{` of the block
+    /// around the caret (pressed again, the one around that), or just
+    /// past its `}`.
+    pub fn block_edge(&mut self, end: bool) -> bool {
+        let (rope, at, b) = (self.rope().clone(), self.caret(), self.brackets());
+        let to = if end {
+            smart::enclosing_close(&rope, at, &b, Some('}')).map(|i| i + 1)
+        } else {
+            smart::enclosing_open(&rope, at, &b, Some('{'))
+        };
+        to.map(|at| self.set_caret(at, false)).is_some()
+    }
+
+    /// Start New Line (⇧⏎) or Start New Line Before Current (⌥⌘⏎)
+    /// (D-587): a line below (or above) each caret's, indented, wherever
+    /// on its line the caret is.
+    pub fn start_new_line(&mut self, above: bool) {
+        self.each_caret(|b, _| {
+            b.catch_up();
+            if b.read_only() {
+                return;
+            }
+            let line = b.char_to_line_col(b.sel.head).0;
+            if above {
+                let text = b.line(line);
+                let indent: String = text
+                    .chars()
+                    .take_while(|c| *c == ' ' || *c == '\t')
+                    .collect();
+                let start = b.line_col_to_char(line, 0);
+                b.sel = Selection::caret(start);
+                b.replace(start..start, &format!("{indent}\n"), EditKind::Other);
+                b.land(Selection::caret(start + indent.chars().count()));
+            } else {
+                let end = b.line_col_to_char(line, b.line_len(line));
+                b.sel = Selection::caret(end);
+                b.newline_one();
+            }
+        });
+    }
+
+    /// Move Element Left / Right (D-587): the comma-separated element at
+    /// the caret (an argument, a parameter, an array's item) swapped with
+    /// the one before or after it, the caret going with it. False if
+    /// there's no neighbour.
+    pub fn move_element(&mut self, forward: bool) -> bool {
+        self.catch_up();
+        if self.read_only() || !self.sel.is_empty() || !self.extra.is_empty() {
+            return false;
+        }
+        let at = self.caret();
+        let found = smart::element_and_neighbour(&self.rope(), at, &self.brackets(), forward);
+        let Some((this, other)) = found else {
+            return false;
+        };
+        let (first, second) = if forward {
+            (this.clone(), other.clone())
+        } else {
+            (other.clone(), this.clone())
+        };
+        let (a, gap, b) = {
+            let rope = self.rope();
+            (
+                rope.slice(first.clone()).to_string(),
+                rope.slice(first.end..second.start).to_string(),
+                rope.slice(second.clone()).to_string(),
+            )
+        };
+        self.replace(
+            first.start..second.end,
+            &format!("{b}{gap}{a}"),
+            EditKind::Other,
+        );
+        // The caret stays on its element, where that went.
+        let offset = at - this.start;
+        let moved_to = if forward {
+            first.start + b.chars().count() + gap.chars().count()
+        } else {
+            first.start
+        };
+        self.land(Selection::caret(moved_to + offset));
+        self.break_group = true;
+        true
+    }
+
+    /// Complete Current Statement (⇧⌘⏎, D-587): on the caret's line, close
+    /// the brackets it leaves open; give a statement starting with a block
+    /// word (`if`, `fn`) its block, the caret inside; else end it (`;`)
+    /// and put the caret at its end. A line already complete gets a new
+    /// line after it.
+    pub fn complete_statement(&mut self) {
+        let st = self.doc.borrow().statements.clone();
+        let brackets = self.brackets();
+        self.each_caret(|b, _| {
+            b.catch_up();
+            if b.read_only() {
+                return;
+            }
+            let line = b.char_to_line_col(b.sel.head).0;
+            let text = b.line(line);
+            let trimmed = text.trim_end();
+            let start = b.line_col_to_char(line, 0);
+            let end = start + trimmed.chars().count();
+            let line_end = start + text.chars().count();
+            let mut add = smart::unclosed(trimmed, &brackets);
+            let body = trimmed.trim_start();
+            let word: String = body
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            let completed = format!("{trimmed}{add}");
+            let opens_block =
+                st.blocks.contains(&word) && !completed.contains('{') && !completed.ends_with(';');
+            let opened = trimmed.ends_with('{');
+            if opens_block {
+                add.push_str(" {}");
+            } else if opened {
+                // A block already opened: into it.
+            } else if let Some(e) = st.end
+                && !body.is_empty()
+                && !completed.ends_with([e, ',', '{', '}'])
+            {
+                add.push(e);
+            }
+            if add.is_empty() && !opened {
+                b.sel = Selection::caret(line_end);
+                b.newline_one();
+                return;
+            }
+            b.replace(end..line_end, &add, EditKind::Other);
+            let new_end = end + add.chars().count();
+            if opens_block || opened {
+                // Between the braces: Enter splits them.
+                let caret = if opens_block { new_end - 1 } else { end };
+                b.sel = Selection::caret(caret);
+                b.newline_one();
+            } else {
+                b.land(Selection::caret(new_end));
+            }
+            b.break_group = true;
+        });
+    }
+
+    /// Paste, the way the keyboard's ⌘V does in code (D-587): a line
+    /// copied whole (`linewise`, copied with nothing selected) goes in
+    /// above the caret's line; several lines move to the caret line's
+    /// indent, keeping their own relative to each other. In a file no
+    /// language owns (no pairs), as [`Buffer::paste`].
+    pub fn paste_smart(&mut self, text: &str, linewise: bool) {
+        if self.pairs().is_empty() {
+            self.paste(text);
+            return;
+        }
+        if linewise && self.selections().iter().all(Selection::is_empty) {
+            self.each_caret(|b, _| {
+                b.catch_up();
+                if b.read_only() {
+                    return;
+                }
+                let (line, col) = b.char_to_line_col(b.sel.head);
+                let start = b.line_col_to_char(line, 0);
+                b.replace(start..start, text, EditKind::Other);
+                let n = text.chars().count();
+                b.land(Selection::caret(start + n + col));
+                b.break_group = true;
+            });
+            return;
+        }
+        if !text.contains('\n') {
+            self.paste(text);
+            return;
+        }
+        let text = text.to_string();
+        self.each_caret(|b, _| {
+            b.catch_up();
+            if b.read_only() {
+                return;
+            }
+            let (line, col) = b.char_to_line_col(b.sel.range().start);
+            let full = b.line(line);
+            let before: String = full.chars().take(col).collect();
+            let indent: String = full
+                .chars()
+                .take_while(|c| *c == ' ' || *c == '\t')
+                .collect();
+            let pasted = smart::reindent_pasted(&text, &before, &indent);
+            b.replace(b.sel.range(), &pasted, EditKind::Other);
+            b.break_group = true;
+        });
     }
 
     /// The language's own typing (D-583), for every view of the text.
@@ -3052,6 +3279,104 @@ mod tests {
         b.toggle_caret(3);
         b.type_text("[");
         assert_eq!(b.text(), "a[]\nb[]");
+    }
+
+    #[test]
+    fn matching_brace_and_block_edges() {
+        let mut b = buf("fn a() {\n    if x { y(1) }\n}", 0);
+        b.set_caret(4, false); // `(`
+        assert!(b.match_brace());
+        assert_eq!(b.caret(), 5);
+        assert!(b.match_brace(), "back again");
+        assert_eq!(b.caret(), 4);
+        b.set_caret(21, false); // inside `y(1)`
+        assert!(b.block_edge(false));
+        assert_eq!(shown(&b), "fn a() {\n    if x |{ y(1) }\n}");
+        assert!(b.block_edge(false), "then the one around it");
+        assert_eq!(b.caret(), 7);
+        b.set_caret(21, false);
+        assert!(b.block_edge(true));
+        assert_eq!(shown(&b), "fn a() {\n    if x { y(1) }|\n}");
+        b.set_caret(0, false);
+        assert!(!b.match_brace() && !b.block_edge(false));
+    }
+
+    #[test]
+    fn start_new_line_below_and_above() {
+        let mut b = buf("    let a = f(x);\nz", 10);
+        b.start_new_line(false);
+        assert_eq!(shown(&b), "    let a = f(x);\n    |\nz");
+        let mut b = buf("    let a = 1;", 8);
+        b.start_new_line(true);
+        assert_eq!(shown(&b), "    |\n    let a = 1;");
+        // At every caret.
+        let mut b = buf("a\nb", 0);
+        b.toggle_caret(2);
+        b.start_new_line(false);
+        assert_eq!(b.text(), "a\n\nb\n");
+        b.undo();
+        assert_eq!(b.text(), "a\nb");
+    }
+
+    #[test]
+    fn move_element_left_and_right() {
+        let mut b = buf("f(alpha, b, c)", 3);
+        assert!(b.move_element(true));
+        assert_eq!(shown(&b), "f(b, a|lpha, c)");
+        assert!(b.move_element(true));
+        assert_eq!(shown(&b), "f(b, c, a|lpha)");
+        assert!(!b.move_element(true), "the last one");
+        assert!(b.move_element(false));
+        assert_eq!(shown(&b), "f(b, a|lpha, c)");
+        b.undo();
+        assert_eq!(b.text(), "f(b, c, alpha)");
+        assert!(!buf("x = 1", 1).move_element(true), "no list");
+    }
+
+    #[test]
+    fn complete_current_statement() {
+        let mut b = paired("    let x = f(a, [b", 15);
+        b.set_statements(Statements {
+            end: Some(';'),
+            blocks: vec!["if".into(), "fn".into()],
+        });
+        b.complete_statement();
+        assert_eq!(shown(&b), "    let x = f(a, [b]);|");
+        // Complete already: a new line.
+        b.complete_statement();
+        assert_eq!(shown(&b), "    let x = f(a, [b]);\n    |");
+        // A block word: its block, the caret inside.
+        let mut b = paired("    if a == b", 6);
+        b.set_statements(Statements {
+            end: Some(';'),
+            blocks: vec!["if".into()],
+        });
+        b.complete_statement();
+        assert_eq!(shown(&b), "    if a == b {\n        |\n    }");
+        // A block opened: into it.
+        let mut b = paired("fn a() {", 2);
+        b.complete_statement();
+        assert_eq!(shown(&b), "fn a() {\n    |\n}");
+        // No statement end (the language has none): only the brackets.
+        let mut b = paired("print(x", 3);
+        b.complete_statement();
+        assert_eq!(shown(&b), "print(x)|");
+    }
+
+    #[test]
+    fn paste_lines_and_blocks_in_code() {
+        // A line copied whole goes above the caret's line.
+        let mut b = paired("one\ntwo", 5);
+        b.paste_smart("zero\n", true);
+        assert_eq!(shown(&b), "one\nzero\nt|wo");
+        // A block moves to the caret line's indent.
+        let mut b = paired("fn a() {\n    \n}", 13);
+        b.paste_smart("if x {\n            y();\n        }", false);
+        assert_eq!(b.text(), "fn a() {\n    if x {\n        y();\n    }\n}");
+        // Plain text: as it is.
+        let mut b = buf("    ", 4);
+        b.paste_smart("a\n        b", false);
+        assert_eq!(b.text(), "    a\n        b");
     }
 
     #[test]

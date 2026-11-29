@@ -62,6 +62,12 @@ impl Language for Swift {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // How statements end, for Complete Current Statement (D-587).
+            statements: vec![oxide_workbench::language::StatementsContribution {
+                extensions: vec!["swift"],
+                end: None,
+                blocks: vec!["if", "else", "while", "for", "guard", "switch", "func", "class", "struct", "enum", "protocol", "extension"],
+            }],
             // OxIDE's own ⌥Enter intentions, Surround With, Unwrap (D-512).
             intentions: intentions(),
             // The gutter's implements / implemented markers (D-496).

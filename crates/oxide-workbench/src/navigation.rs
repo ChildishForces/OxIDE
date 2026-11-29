@@ -142,6 +142,29 @@ impl Navigation {
         Some(p)
     }
 
+    /// Recent Locations (⇧⌘E, D-587): the places you went and edited,
+    /// newest first, one per file and line; only edited ones if
+    /// `changed_only`.
+    pub fn recent_places(&self, changed_only: bool) -> Vec<Place> {
+        let mut all: Vec<&Place> = self.edits.iter().collect();
+        if !changed_only {
+            // Visited places interleave by age only roughly (two lists);
+            // edits, the likelier target, first.
+            all.extend(self.back.iter());
+            all.extend(self.forward.iter());
+        }
+        let mut seen = std::collections::HashSet::new();
+        let edits = self.edits.len();
+        let mut out = Vec::new();
+        // Edits newest first, then the others newest first.
+        for p in all[..edits].iter().rev().chain(all[edits..].iter().rev()) {
+            if seen.insert((p.path.clone(), p.line)) {
+                out.push((*p).clone());
+            }
+        }
+        out
+    }
+
     pub fn has_edits(&self) -> bool {
         !self.edits.is_empty()
     }
@@ -269,5 +292,21 @@ mod tests {
         n.edited(at(200).unwrap());
         assert_eq!(n.last_edit(at(0).as_ref()), at(200));
         assert!(!n.can_go_to_next_edit());
+    }
+
+    /// Recent Locations (D-587): edits newest first, then places visited,
+    /// each file and line once; changed only, the edits.
+    #[test]
+    fn recent_places_edits_first() {
+        let mut n = Navigation::default();
+        n.leaving(at(5));
+        n.edited(at(20).unwrap());
+        n.edited(at(50).unwrap());
+        n.leaving(at(50));
+        assert_eq!(
+            n.recent_places(false),
+            [at(50).unwrap(), at(20).unwrap(), at(5).unwrap()]
+        );
+        assert_eq!(n.recent_places(true), [at(50).unwrap(), at(20).unwrap()]);
     }
 }

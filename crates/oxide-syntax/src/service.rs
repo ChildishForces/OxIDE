@@ -374,6 +374,12 @@ impl DocSyntax {
         }
     }
 
+    /// Next / Previous Method's stops (D-587): see
+    /// [`crate::method_starts`].
+    pub fn method_starts(&self, rope: &Rope) -> Vec<usize> {
+        crate::method_starts(|parent| self.symbol_children(rope, parent))
+    }
+
     /// Whether a tree has arrived yet.
     pub fn ready(&self) -> bool {
         self.tree.is_some()

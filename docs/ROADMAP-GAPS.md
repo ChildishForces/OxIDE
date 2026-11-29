@@ -62,27 +62,29 @@
 
 **Needs:** Nothing.
 
+**Done** (D-583 to D-587).
+
 - [x] **Next/Previous Highlighted Error (F2 / ⇧F2)** (§1 Keyboard shortcuts; High) (D-584)
-- [ ] Complete Current Statement (⇧⌘⏎) (§1 Keyboard shortcuts; Medium)
-- [ ] Preview tab and Space quick-preview (§2 Project tool window; Medium)
+- [x] Complete Current Statement (⇧⌘⏎) (§1 Keyboard shortcuts; Medium) (D-587)
+- [x] Preview tab and Space quick-preview (§2 Project tool window; Medium) (D-587)
 - [x] **Auto-closing brackets and quotes** (§3 Editing basics; High) (D-583)
-- [ ] Start New Line / Start New Line Before Current (§3 Editing basics; Medium)
-- [ ] Complete Current Statement (§3 Editing basics; Medium)
-- [ ] Paste from History (§3 Editing basics; Medium)
-- [ ] Smart paste / Paste as Plain Text (§3 Editing basics; Medium)
-- [ ] Move element left/right (§3 Editing basics; Medium)
-- [ ] Pin tabs (§3 Editor window, tabs and splits; Medium)
-- [ ] Reopen Closed Tab (§3 Editor window, tabs and splits; Medium)
-- [ ] Preview tab (§3 Editor window, tabs and splits; Medium)
+- [x] Start New Line / Start New Line Before Current (§3 Editing basics; Medium) (D-587)
+- [x] Complete Current Statement (§3 Editing basics; Medium) (D-587)
+- [x] Paste from History (§3 Editing basics; Medium) (D-587)
+- [x] Smart paste / Paste as Plain Text (§3 Editing basics; Medium) (D-587)
+- [x] Move element left/right (§3 Editing basics; Medium) (D-587)
+- [x] Pin tabs (§3 Editor window, tabs and splits; Medium) (D-587)
+- [x] Reopen Closed Tab (§3 Editor window, tabs and splits; Medium) (D-587)
+- [x] Preview tab (§3 Editor window, tabs and splits; Medium) (D-587)
 - [x] **Next / Previous Highlighted Error** (§3 Navigation; High) (D-584)
 - [x] **Last Edit Location** (§3 Navigation; High) (D-585)
-- [ ] Recent Locations (§3 Navigation; Medium)
-- [ ] Next / Previous Change (§3 Navigation; Medium)
+- [x] Recent Locations (§3 Navigation; Medium) (D-587)
+- [x] Next / Previous Change (§3 Navigation; Medium) (D-587)
 - [x] **Highlight usages of the element at the caret** (§3 Navigation; High) (D-586)
-- [ ] Move caret to the matching brace (§3 Navigation; Medium)
-- [ ] Next / Previous Method (§3 Navigation; Medium)
+- [x] Move caret to the matching brace (§3 Navigation; Medium) (D-587)
+- [x] Next / Previous Method (§3 Navigation; Medium) (D-587)
 - [x] **Pair insertion settings and Rust's raw-string `#` pairing** (§3 Paired characters; High) (D-583)
-- [ ] Next/Previous Change in the editor (§4 Change tracking in the editor and file status; Medium)
+- [x] Next/Previous Change in the editor (§4 Change tracking in the editor and file status; Medium) (D-587)
 
 ### S2. Editor appearance and settings
 

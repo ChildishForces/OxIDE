@@ -52,6 +52,23 @@ impl Language for Kotlin {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // How statements end, for Complete Current Statement (D-587).
+            statements: vec![oxide_workbench::language::StatementsContribution {
+                extensions: EXTENSIONS.to_vec(),
+                end: None,
+                blocks: vec![
+                    "if",
+                    "else",
+                    "while",
+                    "for",
+                    "when",
+                    "try",
+                    "fun",
+                    "class",
+                    "interface",
+                    "object",
+                ],
+            }],
             // What types in pairs (D-583).
             pairs: vec![oxide_workbench::language::PairsContribution::quotes(
                 EXTENSIONS.to_vec(),

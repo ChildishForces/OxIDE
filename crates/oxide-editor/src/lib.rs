@@ -144,6 +144,38 @@ const CHANGE_DELETED: theme::Token = theme::CHANGE_DELETED;
 /// The change bar's width, at the gutter's right edge.
 const CHANGE_W: f32 = 3.0;
 
+thread_local! {
+    /// What was copied or cut in editors, newest first (D-587): Paste
+    /// from History's list.
+    static HISTORY: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The last copy, if it took whole lines (copied with nothing
+    /// selected): pasting exactly that goes in above the caret's line.
+    static LINEWISE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// How many copies Paste from History keeps (IntelliJ's default).
+const HISTORY_MAX: usize = 100;
+
+/// Remember a copy for Paste from History (D-587); `whole_lines` if it
+/// took the carets' lines with nothing selected.
+pub fn remember_copied(text: &str, whole_lines: bool) {
+    if text.is_empty() {
+        return;
+    }
+    HISTORY.with(|h| {
+        let mut h = h.borrow_mut();
+        h.retain(|t| t != text);
+        h.insert(0, text.to_string());
+        h.truncate(HISTORY_MAX);
+    });
+    LINEWISE.with(|l| *l.borrow_mut() = whole_lines.then(|| text.to_string()));
+}
+
+/// What was copied in editors, newest first (D-587).
+pub fn clipboard_history() -> Vec<String> {
+    HISTORY.with(|h| h.borrow().clone())
+}
+
 /// A problem to underline. Positions are byte offsets within the line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditorDiagnostic {
@@ -2286,6 +2318,17 @@ impl EditorView {
         let n = action.0.as_ref();
         n.starts_with("move")
             || n.starts_with("page")
+            // Navigation (D-587).
+            || matches!(
+                n,
+                "editor.matchBrace"
+                    | "editor.codeBlockStart"
+                    | "editor.codeBlockEnd"
+                    | "editor.nextChange"
+                    | "editor.previousChange"
+                    | "editor.gotoNextError"
+                    | "editor.gotoPreviousError"
+            )
             || n.starts_with("scroll")
             || n == "selectAll"
             || n == "copy"
@@ -4065,9 +4108,42 @@ impl EditorView {
 
     fn copy(&mut self) {
         let text = self.copied_text();
+        let whole_lines = self.buffer.selections().iter().all(Selection::is_empty);
+        remember_copied(&text, whole_lines);
         if let Some(cb) = &mut self.clipboard {
             let _ = cb.set_text(text);
         }
+    }
+
+    /// Paste `text` as ⌘V does in code (D-587): lines copied whole go in
+    /// above the caret's line, blocks take its indent. (Paste from
+    /// History's choice comes here too.)
+    pub fn paste_text(&mut self, text: &str) {
+        let linewise = LINEWISE.with(|l| l.borrow().as_deref() == Some(text));
+        self.buffer.paste_smart(text, linewise);
+        self.reveal_caret();
+    }
+
+    /// Next / Previous Change (D-587): the caret to the start of the next
+    /// (or previous) changed lines' marker, round past the end.
+    fn go_to_change(&mut self, forward: bool) -> bool {
+        let line = self.buffer.char_to_line_col(self.buffer.caret()).0;
+        let mut starts: Vec<usize> = self.changes.iter().map(|c| c.lines.start).collect();
+        starts.sort_unstable();
+        starts.dedup();
+        let last = self.buffer.line_count().saturating_sub(1);
+        let to = if forward {
+            starts.iter().find(|&&l| l > line).or(starts.first())
+        } else {
+            starts.iter().rev().find(|&&l| l < line).or(starts.last())
+        };
+        let Some(&to) = to else {
+            return false;
+        };
+        let at = self.buffer.line_col_to_char(to.min(last), 0);
+        self.buffer.set_caret(at, false);
+        self.reveal_caret();
+        true
     }
 
     /// What Copy takes, from every caret (D-211): the selections, a line
@@ -4127,6 +4203,47 @@ impl EditorView {
         }
         if *action == NEXT_ERROR || *action == PREVIOUS_ERROR {
             return self.go_to_problem(*action == NEXT_ERROR);
+        }
+        // The rest of S1 (D-587).
+        if *action == NEXT_CHANGE || *action == PREVIOUS_CHANGE {
+            return self.go_to_change(*action == NEXT_CHANGE);
+        }
+        let moved = if *action == MATCH_BRACE {
+            Some(self.buffer.match_brace())
+        } else if *action == CODE_BLOCK_START || *action == CODE_BLOCK_END {
+            Some(self.buffer.block_edge(*action == CODE_BLOCK_END))
+        } else if *action == MOVE_ELEMENT_LEFT || *action == MOVE_ELEMENT_RIGHT {
+            Some(self.buffer.move_element(*action == MOVE_ELEMENT_RIGHT))
+        } else {
+            None
+        };
+        if let Some(moved) = moved {
+            if moved {
+                self.reveal_caret();
+            }
+            return moved;
+        }
+        if *action == START_NEW_LINE && !self.gutter {
+            // A plain text box: ⇧⏎ goes on to be a newline (D-587).
+            return false;
+        }
+        if *action == START_NEW_LINE || *action == START_NEW_LINE_BEFORE {
+            self.buffer.start_new_line(*action == START_NEW_LINE_BEFORE);
+            self.reveal_caret();
+            return true;
+        }
+        if *action == COMPLETE_STATEMENT {
+            self.buffer.complete_statement();
+            self.reveal_caret();
+            return true;
+        }
+        if *action == PASTE_PLAIN {
+            let text = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok());
+            if let Some(t) = text {
+                self.buffer.paste(&t);
+                self.reveal_caret();
+            }
+            return true;
         }
         if *action == COLUMN_MODE {
             self.column_mode = !self.column_mode;
@@ -4250,7 +4367,7 @@ impl EditorView {
         } else if *a == PASTE {
             let text = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok());
             if let Some(t) = text {
-                self.buffer.paste(&t);
+                self.paste_text(&t);
             }
         } else if *a == UNDO {
             self.buffer.undo();
@@ -6081,6 +6198,13 @@ impl Widget for EditorView {
         if *action == UNSELECT_OCCURRENCE {
             return self.buffer.has_extra_carets();
         }
+        // A plain text box keeps ⇧⏎ a newline at the caret (D-587).
+        if *action == START_NEW_LINE {
+            return self.gutter;
+        }
+        if *action == NEXT_CHANGE || *action == PREVIOUS_CHANGE {
+            return !self.changes.is_empty();
+        }
         // Without problems, F2 goes on to whoever else has it (D-584).
         if *action == NEXT_ERROR || *action == PREVIOUS_ERROR {
             return !self.diagnostics.is_empty();
@@ -6154,6 +6278,14 @@ impl Widget for EditorView {
             CARETS_TO_LINE_ENDS,
             CLONE_CARET_ABOVE,
             CLONE_CARET_BELOW,
+            START_NEW_LINE_BEFORE,
+            COMPLETE_STATEMENT,
+            MATCH_BRACE,
+            CODE_BLOCK_START,
+            CODE_BLOCK_END,
+            MOVE_ELEMENT_LEFT,
+            MOVE_ELEMENT_RIGHT,
+            PASTE_PLAIN,
         ]
         .contains(action)
     }
@@ -7102,6 +7234,103 @@ mod tests {
         );
         // Flush, or not touching: none.
         assert!(selection_fillets(r, Some((40.0, 60.0)), Some((60.0, 90.0))).is_empty());
+    }
+
+    /// The rest of S1's editing keys through the editor (D-587): ⇧⏎
+    /// starts a new line in code but stays a newline in a plain text box;
+    /// ⌥⌘⏎, ⇧⌘⏎, ⌃M, ⌥⌘[ / ⌥⌘], ⌥⇧⌘← / → and Next / Previous Change.
+    #[test]
+    fn s1_editing_and_navigation_keys() {
+        use oxide_ui::kit::actions::*;
+        let (mut tree, id) = in_tree("fn a() {\n    f(x, y)\n}\n");
+        fn e(tree: &mut oxide_ui::kit::WidgetTree, id: oxide_ui::kit::WidgetId) -> &mut EditorView {
+            tree.get_mut_quiet::<EditorView>(id).unwrap()
+        }
+        fn line_col(
+            tree: &mut oxide_ui::kit::WidgetTree,
+            id: oxide_ui::kit::WidgetId,
+        ) -> (usize, usize) {
+            let b = &e(tree, id).buffer;
+            b.char_to_line_col(b.caret())
+        }
+        e(&mut tree, id).buffer.set_pairs(oxide_text::Pairs::code());
+        e(&mut tree, id)
+            .buffer
+            .set_statements(oxide_text::Statements {
+                end: Some(';'),
+                blocks: Vec::new(),
+            });
+        e(&mut tree, id).buffer.set_caret(15, false); // in `x`
+        tree.perform_action(&MOVE_ELEMENT_RIGHT);
+        assert_eq!(e(&mut tree, id).buffer.line(1), "    f(y, x)");
+        tree.perform_action(&COMPLETE_STATEMENT);
+        assert_eq!(e(&mut tree, id).buffer.line(1), "    f(y, x);");
+        tree.perform_action(&START_NEW_LINE_BEFORE);
+        assert_eq!(e(&mut tree, id).buffer.line(1), "    ");
+        tree.perform_action(&START_NEW_LINE);
+        assert_eq!(e(&mut tree, id).buffer.line_count(), 6);
+        // ⌃M from the `{` to its `}`; ⌥⌘[ back to the `{`.
+        e(&mut tree, id).buffer.set_caret(7, false);
+        tree.perform_action(&MATCH_BRACE);
+        let end = e(&mut tree, id).buffer.caret();
+        assert_eq!(e(&mut tree, id).buffer.rope().char(end), '}');
+        e(&mut tree, id).buffer.set_caret(end, false);
+        tree.perform_action(&CODE_BLOCK_START);
+        assert_eq!(e(&mut tree, id).buffer.caret(), 7);
+        e(&mut tree, id).buffer.set_caret(10, false);
+        tree.perform_action(&CODE_BLOCK_END);
+        assert_eq!(e(&mut tree, id).buffer.caret(), end + 1);
+        // Next / Previous Change: by the change markers, round the end.
+        assert!(tree.perform_action(&NEXT_CHANGE).is_none(), "none to go to");
+        e(&mut tree, id).set_change_markers(vec![
+            ChangeMarker {
+                lines: 1..2,
+                kind: ChangeKind::Added,
+            },
+            ChangeMarker {
+                lines: 4..4,
+                kind: ChangeKind::Deleted,
+            },
+        ]);
+        e(&mut tree, id).buffer.set_caret(0, false);
+        tree.perform_action(&NEXT_CHANGE);
+        assert_eq!(line_col(&mut tree, id), (1, 0));
+        tree.perform_action(&NEXT_CHANGE);
+        assert_eq!(line_col(&mut tree, id).0, 4);
+        tree.perform_action(&NEXT_CHANGE);
+        assert_eq!(line_col(&mut tree, id).0, 1);
+        tree.perform_action(&PREVIOUS_CHANGE);
+        assert_eq!(line_col(&mut tree, id).0, 4);
+
+        // A plain text box: ⇧⏎ isn't Start New Line, so it's a newline.
+        let mut tree = oxide_ui::kit::WidgetTree::new();
+        let id = tree.add(EditorView::new("ab", None, Box::new(|_| Vec::new())).plain("message"));
+        tree.set_root(id);
+        tree.layout((800.0, 600.0), 1.0, &mut oxide_render::TextSystem::new());
+        tree.set_focus(Some(id));
+        assert!(tree.perform_action(&START_NEW_LINE).is_none());
+    }
+
+    /// Copies are remembered for Paste from History (D-587), newest first
+    /// without repeats; a line copied whole pastes above the caret's line.
+    #[test]
+    fn copies_are_remembered_and_lines_paste_above() {
+        remember_copied("first", false);
+        remember_copied("second\n", true);
+        remember_copied("first", false);
+        let h = clipboard_history();
+        assert_eq!(&h[..2], ["first", "second\n"]);
+        let (mut tree, id) = in_tree("one\ntwo");
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.buffer.set_pairs(oxide_text::Pairs::code());
+        e.buffer.set_caret(5, false);
+        remember_copied("zero\n", true);
+        e.paste_text("zero\n");
+        assert_eq!(e.buffer.text(), "one\nzero\ntwo");
+        // Not the whole-line copy: at the caret.
+        remember_copied("X", false);
+        e.paste_text("X");
+        assert_eq!(e.buffer.text(), "one\nzero\ntXwo");
     }
 
     /// Usage highlights (D-586): kept in order, the rows of the old and

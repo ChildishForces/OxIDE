@@ -425,6 +425,16 @@ impl Syntax {
             .unwrap_or_default()
     }
 
+    /// Where `editor`'s functions and containers start, in bytes (Next /
+    /// Previous Method, D-587).
+    pub fn method_starts(&self, editor: WidgetId, rope: &Rope) -> Vec<usize> {
+        self.docs
+            .get(&editor)
+            .and_then(|d| d.parse.as_ref())
+            .map(|(_, s)| s.borrow().method_starts(rope))
+            .unwrap_or_default()
+    }
+
     /// The name of `editor`'s grammar (to find its language's symbol
     /// icons).
     pub fn grammar_name(&self, editor: WidgetId) -> Option<&'static str> {

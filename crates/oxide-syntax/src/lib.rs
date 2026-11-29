@@ -970,6 +970,29 @@ pub fn statement_swap(
     }
 }
 
+/// Where each function and each symbol holding others starts (bytes,
+/// in order), from a document's `children` (D-587): Next / Previous
+/// Method's stops. Functions are the symbols whose label ends with a
+/// call's `)`, the suffix grammars give them.
+pub fn method_starts(children: impl Fn(Option<usize>) -> Vec<Symbol>) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut stack: Vec<Option<usize>> = vec![None];
+    while let Some(parent) = stack.pop() {
+        for s in children(parent) {
+            let has_children = !children(Some(s.start)).is_empty();
+            if has_children {
+                stack.push(Some(s.start));
+            }
+            if has_children || s.label.ends_with(')') {
+                out.push(s.start);
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 impl SyntaxDoc {
     /// The parse tree, once there is one.
     pub fn tree(&self) -> Option<&Tree> {
@@ -990,6 +1013,15 @@ impl SyntaxDoc {
             Some(t) => symbol_children(&self.grammar, t, rope, parent),
             None => Vec::new(),
         }
+    }
+
+    /// Where each function and each symbol holding others (a type, an
+    /// impl, a module) starts, in bytes and in order, for Next / Previous
+    /// Method (D-587). Functions are the symbols whose label ends with a
+    /// call's `)`, the suffix grammars give them; fields and variants are
+    /// left out.
+    pub fn method_starts(&self, rope: &Rope) -> Vec<usize> {
+        method_starts(|parent| self.symbol_children(rope, parent))
     }
 
     /// See [`scopes_at`].

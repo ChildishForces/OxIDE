@@ -204,6 +204,30 @@ pub mod actions {
     /// F1 (D-085).
     pub const QUICK_DOCUMENTATION: Action = Action::new("editor.quickDocumentation");
     pub const PROJECT_TOOL_WINDOW: Action = Action::new("toolwindow.project");
+    // The rest of S1 (D-587), IntelliJ's EditorStartNewLine,
+    // EditorStartNewLineBefore, EditorCompleteStatement, EditorMatchBrace,
+    // EditorCodeBlockStart/End, MoveElementLeft/Right, EditorPasteSimple,
+    // PasteMultiple, VcsShowNext/PrevChangeMarker, MethodDown/Up,
+    // ReopenClosedTab, PinActiveTab, RecentLocations.
+    pub const START_NEW_LINE: Action = Action::new("editor.startNewLine");
+    pub const START_NEW_LINE_BEFORE: Action = Action::new("editor.startNewLineBefore");
+    pub const COMPLETE_STATEMENT: Action = Action::new("editor.completeStatement");
+    pub const MATCH_BRACE: Action = Action::new("editor.matchBrace");
+    pub const CODE_BLOCK_START: Action = Action::new("editor.codeBlockStart");
+    pub const CODE_BLOCK_END: Action = Action::new("editor.codeBlockEnd");
+    pub const MOVE_ELEMENT_LEFT: Action = Action::new("editor.moveElementLeft");
+    pub const MOVE_ELEMENT_RIGHT: Action = Action::new("editor.moveElementRight");
+    pub const PASTE_PLAIN: Action = Action::new("editor.pasteSimple");
+    /// Handled by the workbench: a popup of what was copied.
+    pub const PASTE_FROM_HISTORY: Action = Action::new("editor.pasteFromHistory");
+    pub const NEXT_CHANGE: Action = Action::new("editor.nextChange");
+    pub const PREVIOUS_CHANGE: Action = Action::new("editor.previousChange");
+    /// Handled by whoever has the syntax tree (the workbench).
+    pub const METHOD_DOWN: Action = Action::new("editor.methodDown");
+    pub const METHOD_UP: Action = Action::new("editor.methodUp");
+    pub const REOPEN_CLOSED_TAB: Action = Action::new("ide.reopenClosedTab");
+    pub const PIN_TAB: Action = Action::new("editor.pinTab");
+    pub const RECENT_LOCATIONS: Action = Action::new("ide.recentLocations");
 }
 
 /// A key plus modifiers, e.g. `cmd+shift+z`. `key` is the base key, without
@@ -462,7 +486,24 @@ impl Keymap {
             ("delete", DELETE_FORWARD),
             ("alt+backspace", DELETE_WORD_BACKWARD),
             ("enter", INSERT_NEWLINE),
+            // An editor starts a new line (D-587); elsewhere, a newline.
+            ("shift+enter", START_NEW_LINE),
             ("shift+enter", INSERT_NEWLINE),
+            ("cmd+alt+enter", START_NEW_LINE_BEFORE),
+            ("cmd+shift+enter", COMPLETE_STATEMENT),
+            ("ctrl+m", MATCH_BRACE),
+            ("cmd+alt+[", CODE_BLOCK_START),
+            ("cmd+alt+]", CODE_BLOCK_END),
+            ("cmd+alt+shift+left", MOVE_ELEMENT_LEFT),
+            ("cmd+alt+shift+right", MOVE_ELEMENT_RIGHT),
+            ("cmd+alt+shift+v", PASTE_PLAIN),
+            ("cmd+shift+v", PASTE_FROM_HISTORY),
+            ("ctrl+alt+shift+down", NEXT_CHANGE),
+            ("ctrl+alt+shift+up", PREVIOUS_CHANGE),
+            ("ctrl+down", METHOD_DOWN),
+            ("ctrl+up", METHOD_UP),
+            ("cmd+shift+t", REOPEN_CLOSED_TAB),
+            ("cmd+shift+e", RECENT_LOCATIONS),
             ("tab", INSERT_TAB),
             ("shift+tab", INSERT_BACKTAB),
             ("escape", CANCEL),
@@ -704,6 +745,23 @@ impl ActionRegistry {
             (NEXT_SPLITTER, "Goto Next Splitter"),
             (FIND_USAGES, "Find Usages"),
             (PROJECT_TOOL_WINDOW, "Project"),
+            (START_NEW_LINE, "Start New Line"),
+            (START_NEW_LINE_BEFORE, "Start New Line Before Current"),
+            (COMPLETE_STATEMENT, "Complete Current Statement"),
+            (MATCH_BRACE, "Move Caret to Matching Brace"),
+            (CODE_BLOCK_START, "Move Caret to Code Block Start"),
+            (CODE_BLOCK_END, "Move Caret to Code Block End"),
+            (MOVE_ELEMENT_LEFT, "Move Element Left"),
+            (MOVE_ELEMENT_RIGHT, "Move Element Right"),
+            (PASTE_PLAIN, "Paste as Plain Text"),
+            (PASTE_FROM_HISTORY, "Paste from History…"),
+            (NEXT_CHANGE, "Next Change"),
+            (PREVIOUS_CHANGE, "Previous Change"),
+            (METHOD_DOWN, "Next Method"),
+            (METHOD_UP, "Previous Method"),
+            (REOPEN_CLOSED_TAB, "Reopen Closed Tab"),
+            (PIN_TAB, "Pin Tab"),
+            (RECENT_LOCATIONS, "Recent Locations"),
             (FLASH_REPAINTS, "Flash Repainted Regions (Debug)"),
         ] {
             r.register(a, t);
@@ -804,6 +862,15 @@ mod tests {
             "printable characters are never commands"
         );
         assert_eq!(get("cmd+shift+f"), vec![actions::FIND_IN_FILES]);
+        // D-587: ⇧⏎ starts a new line where an editor takes it, else is a
+        // newline; ⌥⌘[ and ⌥⌘] parse to their brackets.
+        assert_eq!(
+            get("shift+enter"),
+            vec![actions::START_NEW_LINE, actions::INSERT_NEWLINE]
+        );
+        assert_eq!(get("cmd+alt+["), vec![actions::CODE_BLOCK_START]);
+        assert_eq!(get("cmd+alt+]"), vec![actions::CODE_BLOCK_END]);
+        assert_eq!(get("cmd+shift+t"), vec![actions::REOPEN_CLOSED_TAB]);
         assert_eq!(
             m.keystrokes_for(&actions::MOVE_TO_BEGINNING_OF_LINE)
                 .iter()

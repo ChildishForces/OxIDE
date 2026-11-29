@@ -735,6 +735,16 @@ type OpenTabMenu = (
     Vec<TabMenu>,
 );
 
+/// Next / Previous Method's stop from byte `at` (D-587): the first
+/// start after it, or the last before it.
+fn next_stop(starts: &[usize], at: usize, down: bool) -> Option<usize> {
+    if down {
+        starts.iter().copied().find(|&s| s > at)
+    } else {
+        starts.iter().rev().copied().find(|&s| s < at)
+    }
+}
+
 /// A file and a position in it (line, UTF-16 column).
 type Goto = (PathBuf, (u32, u32));
 
@@ -743,6 +753,8 @@ type Goto = (PathBuf, (u32, u32));
 #[derive(Clone, Default)]
 pub struct WorkbenchHandle {
     open_queue: Rc<RefCell<Vec<PathBuf>>>,
+    /// Files to preview (D-587), and whether Space asked.
+    preview_queue: Rc<RefCell<Vec<(PathBuf, bool)>>>,
     /// Right-clicks on the project tree's files: their menus (D-244).
     menu_queue: MenuQueue,
     /// Rows dragged onto folders in the project tree (D-248).
@@ -767,6 +779,12 @@ impl WorkbenchHandle {
     /// Open a file in the editor area (on the next frame).
     pub fn open(&self, path: PathBuf) {
         self.open_queue.borrow_mut().push(path);
+    }
+
+    /// A file clicked once in the Project view, or Space on it (D-587):
+    /// shown in the preview tab (a click only with the setting on).
+    pub fn preview(&self, path: PathBuf, space: bool) {
+        self.preview_queue.borrow_mut().push((path, space));
     }
 
     /// Go to a position in a file (on the next frame), remembering where
@@ -1101,6 +1119,8 @@ pub struct Workbench {
     comments: Vec<language::CommentContribution>,
     /// What types in pairs, by language (D-583).
     pairs: Vec<language::PairsContribution>,
+    /// How statements end, by language (D-587).
+    statements: Vec<language::StatementsContribution>,
     /// Files shown in an editor, most recent first (D-251): Recent Files.
     recent_files: Vec<PathBuf>,
     /// Bookmarked lines (D-251), by file.
@@ -1117,6 +1137,12 @@ pub struct Workbench {
     )>,
     /// Recent Files' or Bookmarks' popup (D-251), and where each row goes.
     list_popup: Option<OpenList>,
+    /// Whether the list showing is Recent Locations, and changed only
+    /// (D-587).
+    recent_locations_open: bool,
+    recent_changed_only: bool,
+    /// Paste from History's list, its texts and the editor (D-587).
+    paste_popup: Option<(list_popup::ListPopup, Vec<String>, WidgetId)>,
     /// The Git tool window's Log (D-155), and whether it has asked for the
     /// log since it was built.
     git_log: log::Log,
@@ -2280,11 +2306,15 @@ impl Workbench {
             file_icons,
             comments: Vec::new(),
             pairs: Vec::new(),
+            statements: Vec::new(),
             recent_files: Vec::new(),
             bookmarks: Vec::new(),
             bookmarks_shown: Default::default(),
             extended: None,
             list_popup: None,
+            recent_locations_open: false,
+            recent_changed_only: false,
+            paste_popup: None,
             git_log,
             log_asked: false,
             annotate: std::collections::HashMap::new(),
@@ -5244,6 +5274,199 @@ impl Workbench {
         self.list_popup = Some((popup, targets));
     }
 
+    /// Recent Locations (⇧⌘E, D-587): the places you went and edited,
+    /// each with its line of code; pressed again while it's open, only
+    /// the ones you changed (IntelliJ's "Show changed only").
+    fn show_recent_locations(&mut self, tree: &mut WidgetTree) {
+        let again = self.list_popup.is_some() && self.recent_locations_open;
+        let changed_only = again && !self.recent_changed_only;
+        let places = self.nav.recent_places(changed_only);
+        if places.is_empty() {
+            return;
+        }
+        let open: Vec<(PathBuf, oxide_syntax::Rope)> = self
+            .all_docs()
+            .into_iter()
+            .filter_map(|(editor, path)| {
+                let e = tree.get_mut_quiet::<EditorView>(editor)?;
+                Some((path, e.buffer.rope().clone()))
+            })
+            .collect();
+        let line_of = |p: &navigation::Place| -> String {
+            let text = match open.iter().find(|(q, _)| *q == p.path) {
+                Some((_, rope)) => (p.line as usize)
+                    .lt(&rope.len_lines())
+                    .then(|| rope.line(p.line as usize).to_string()),
+                None => std::fs::read_to_string(&p.path)
+                    .ok()
+                    .and_then(|t| t.lines().nth(p.line as usize).map(str::to_string)),
+            };
+            text.unwrap_or_default().trim().to_string()
+        };
+        let rows: Vec<list_popup::Row> = places
+            .iter()
+            .map(|p| list_popup::Row {
+                name: line_of(p),
+                detail: format!(
+                    "{}:{}",
+                    p.path
+                        .strip_prefix(&self.root_dir)
+                        .unwrap_or(&p.path)
+                        .display(),
+                    p.line + 1
+                ),
+                icon: Some(self.file_icon(&p.path)),
+            })
+            .collect();
+        let targets = places
+            .iter()
+            .map(|p| (p.path.clone(), Some(p.line as usize)))
+            .collect();
+        let title = if changed_only {
+            "Recently Changed Locations"
+        } else {
+            "Recent Locations"
+        };
+        self.show_list(tree, title, rows, 0, targets);
+        self.recent_locations_open = true;
+        self.recent_changed_only = changed_only;
+    }
+
+    /// Files the Project view asked to open or preview (D-587), and the
+    /// editor tabs' clicks, in any group (that group becomes current).
+    fn run_open_queues(&mut self, tree: &mut WidgetTree) {
+        let previews: Vec<(PathBuf, bool)> =
+            self.handle.preview_queue.borrow_mut().drain(..).collect();
+        for (path, space) in previews {
+            if space || self.settings.bool("editor.preview_tab") {
+                self.preview(tree, &path);
+            }
+        }
+        let queued: Vec<PathBuf> = self.handle.open_queue.borrow_mut().drain(..).collect();
+        for path in queued {
+            if let Err(e) = self.open(tree, &path) {
+                set_label(
+                    tree,
+                    self.status_left,
+                    format!("Can't open {}: {e}", path.display()),
+                );
+            }
+        }
+        // Tab clicks, in any group: that group becomes current.
+        for g in 0..=self.other_groups.len() {
+            let group = if g == 0 {
+                &self.editors
+            } else {
+                &self.other_groups[g - 1]
+            };
+            let requests: Vec<TabRequest> = group.requests.borrow_mut().drain(..).collect();
+            if requests.is_empty() {
+                continue;
+            }
+            if g > 0 {
+                self.switch_group(g - 1);
+            }
+            for r in requests {
+                match r {
+                    TabRequest::Select(i) => self.editors.select(tree, i),
+                    // A pinned tab's button is its pin: it unpins (D-587).
+                    TabRequest::Close(i) if self.editors.docs.get(i).is_some_and(|d| d.pinned) => {
+                        self.editors.set_pinned(tree, i, false);
+                    }
+                    TabRequest::Close(i) => self.editors.close(tree, i),
+                    TabRequest::Menu(i, pos) => self.show_tab_menu(tree, i, pos),
+                    TabRequest::CloseAll => {
+                        while let Some(last) = self.editors.docs.len().checked_sub(1) {
+                            self.editors.close(tree, last);
+                        }
+                    }
+                    TabRequest::Drag(d) => self.drag_tab(tree, d),
+                    TabRequest::Reorder(..) => {}
+                }
+            }
+            if self.editors.docs.is_empty() {
+                self.remove_current_group(tree);
+            }
+            break;
+        }
+    }
+
+    /// Next / Previous Method (⌃↓ / ⌃↑, D-587): the caret to the start
+    /// of the next (or previous) function or container in the file, from
+    /// its syntax tree. False with nothing that way.
+    fn go_to_method(&mut self, tree: &mut WidgetTree, editor: WidgetId, down: bool) -> bool {
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return false;
+        };
+        let rope = e.buffer.rope().clone();
+        let at = rope.char_to_byte(e.buffer.caret());
+        let starts = self.syntax.method_starts(editor, &rope);
+        let Some(to) = next_stop(&starts, at, down) else {
+            return false;
+        };
+        let to = rope.byte_to_char(to);
+        if let Some(e) = tree.get_mut::<EditorView>(editor) {
+            e.select_range(to..to);
+        }
+        true
+    }
+
+    /// Paste from History (⇧⌘V, D-587): what was copied in editors, newest
+    /// first, each by its first line; the one chosen is pasted.
+    fn show_paste_history(&mut self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
+        let history = oxide_editor::clipboard_history();
+        if history.is_empty() {
+            return false;
+        }
+        let rows = history
+            .iter()
+            .map(|t| {
+                let lines = t.trim_end_matches('\n').lines().count();
+                list_popup::Row {
+                    name: t
+                        .lines()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string(),
+                    detail: if lines > 1 {
+                        format!("{lines} lines")
+                    } else {
+                        String::new()
+                    },
+                    icon: None,
+                }
+            })
+            .collect();
+        let width = tree.root().map_or(1200.0, |r| tree.frame(r).w);
+        let popup = list_popup::ListPopup::show(tree, "Paste from History", rows, 0, width);
+        self.paste_popup = Some((popup, history, editor));
+        true
+    }
+
+    /// Paste from History's choice: pasted in the editor it was asked in.
+    fn run_paste_popup(&mut self, tree: &mut WidgetTree) {
+        let Some((popup, texts, editor)) = &mut self.paste_popup else {
+            return;
+        };
+        match popup.take(tree) {
+            Ok(None) => {}
+            Err(()) => self.paste_popup = None,
+            Ok(Some(i)) => {
+                let (text, editor) = (texts.get(i).cloned(), *editor);
+                self.paste_popup = None;
+                tree.set_focus(Some(editor));
+                if let Some(text) = text
+                    && let Some(e) = tree.get_mut::<EditorView>(editor)
+                {
+                    e.paste_text(&text);
+                    let f = tree.frame(editor);
+                    tree.invalidate(f);
+                }
+            }
+        }
+    }
+
     /// Recent Files' or Bookmarks' choice: open it (at the line).
     fn run_list_popup(&mut self, tree: &mut WidgetTree) {
         let Some((popup, targets)) = &mut self.list_popup else {
@@ -5251,10 +5474,14 @@ impl Workbench {
         };
         match popup.take(tree) {
             Ok(None) => {}
-            Err(()) => self.list_popup = None,
+            Err(()) => {
+                self.list_popup = None;
+                self.recent_locations_open = false;
+            }
             Ok(Some(i)) => {
                 let target = targets.get(i).cloned();
                 self.list_popup = None;
+                self.recent_locations_open = false;
                 if let Some((path, line)) = target {
                     self.jump(tree, &path, line.map(|l| (l as u32, 0)));
                 }
@@ -5511,12 +5738,19 @@ impl Workbench {
             actions.push(m);
             MenuRow::new(title, actions.len() - 1)
         };
+        let pinned = self.editors.docs[i].pinned;
+        let any_pinned = self.editors.docs.iter().any(|d| d.pinned);
         let mut entries: Vec<MenuEntry> = vec![
+            row(if pinned { "Unpin Tab" } else { "Pin Tab" }, TabMenu::Pin).into(),
+            MenuEntry::Separator,
             row("Close", TabMenu::Close).keys("⌘W").into(),
             row("Close Other Tabs", TabMenu::CloseOthers)
                 .enabled(n > 1)
                 .into(),
             row("Close All Tabs", TabMenu::CloseAll).into(),
+            row("Close All but Pinned", TabMenu::CloseAllButPinned)
+                .enabled(any_pinned)
+                .into(),
             row("Close Unmodified Tabs", TabMenu::CloseUnmodified)
                 .enabled(unmodified)
                 .into(),
@@ -5563,19 +5797,28 @@ impl Workbench {
             return;
         };
         let n = self.editors.docs.len();
-        // Which tabs to close (from the end, so indices hold).
+        if choice == TabMenu::Pin {
+            let pinned = self.editors.docs[i].pinned;
+            self.editors.set_pinned(tree, i, !pinned);
+            return;
+        }
+        // Which tabs to close (from the end, so indices hold). Closing
+        // others or a side keeps pinned tabs (D-587); Close All doesn't.
+        let unpinned = |j: &usize| !self.editors.docs[*j].pinned;
         let closing: Vec<usize> = match choice {
             TabMenu::Close => vec![i],
-            TabMenu::CloseOthers => (0..n).filter(|&j| j != i).collect(),
+            TabMenu::CloseOthers => (0..n).filter(|&j| j != i).filter(unpinned).collect(),
             TabMenu::CloseAll => (0..n).collect(),
+            TabMenu::CloseAllButPinned => (0..n).filter(unpinned).collect(),
             TabMenu::CloseUnmodified => (0..n)
+                .filter(unpinned)
                 .filter(|&j| {
                     tree.get_mut_quiet::<EditorView>(self.editors.docs[j].editor)
                         .is_some_and(|e| !e.buffer.is_modified())
                 })
                 .collect(),
-            TabMenu::CloseLeft => (0..i).collect(),
-            TabMenu::CloseRight => (i + 1..n).collect(),
+            TabMenu::CloseLeft => (0..i).filter(unpinned).collect(),
+            TabMenu::CloseRight => (i + 1..n).filter(unpinned).collect(),
             _ => Vec::new(),
         };
         for &j in closing.iter().rev() {
@@ -8304,6 +8547,11 @@ impl Workbench {
         self.pairs = pairs;
     }
 
+    /// Languages' statement styles (D-587), for files opened from now.
+    pub fn set_statements(&mut self, statements: Vec<language::StatementsContribution>) {
+        self.statements = statements;
+    }
+
     /// What types in pairs in `path`'s editor, from its language and the
     /// Smart Keys settings (D-583).
     fn pairs_for(&self, path: &Path) -> oxide_text::Pairs {
@@ -9000,6 +9248,7 @@ impl Workbench {
         group.table_menus = self.editors.table_menus.clone();
         group.live = self.editors.live.clone();
         group.colors = self.editors.colors.clone();
+        group.closed = self.editors.closed.clone();
         let old = self.editors.container;
         let parent = tree.parent(old).unwrap_or(self.groups_box);
         let at = tree
@@ -10344,6 +10593,38 @@ impl Workbench {
     }
 
     /// Open a file in a tab (or select its tab).
+    /// Show `path` in the preview tab (D-587), keeping the focus where it
+    /// is (the Project view). Files that open in viewers, or are open in
+    /// another group, open as usual.
+    pub fn preview(&mut self, tree: &mut WidgetTree, path: &Path) {
+        let focus = tree.focused();
+        let plain = viewers::kind_by_name(path).is_some()
+            || viewers::is_binary(path)
+            || self
+                .other_groups
+                .iter()
+                .any(|g| g.docs.iter().any(|d| d.path == path));
+        let known = self.editors.position(path).is_some();
+        let opened = if plain || known {
+            self.open(tree, path)
+        } else {
+            let h = (self.highlighter_for)(path);
+            self.editors
+                .open_preview(tree, path, h)
+                .inspect(|&i| self.set_up_editor(tree, i, path))
+        };
+        if let Err(e) = opened {
+            set_label(
+                tree,
+                self.status_left,
+                format!("Can't open {}: {e}", path.display()),
+            );
+        }
+        if focus.is_some() {
+            tree.set_focus(focus);
+        }
+    }
+
     pub fn open(&mut self, tree: &mut WidgetTree, path: &Path) -> std::io::Result<usize> {
         // An image, a font, an archive or bytes that aren't text: a viewer
         // (D-532), not a text editor.
@@ -10385,6 +10666,15 @@ impl Workbench {
         let known = self.editors.position(path).is_some();
         let i = self.editors.open(tree, path, h)?;
         if !known {
+            self.set_up_editor(tree, i, path);
+        }
+        Ok(i)
+    }
+
+    /// A file just opened in tab `i`: its indent, comments, pairs and
+    /// statements from settings and its language.
+    fn set_up_editor(&mut self, tree: &mut WidgetTree, i: usize, path: &Path) {
+        {
             let editor = self.editors.docs[i].editor;
             self.indent_from_settings(tree, editor);
             let tokens = language::comment_tokens(&self.comments, path);
@@ -10394,9 +10684,10 @@ impl Workbench {
                 e.set_comment_tokens(tokens);
                 e.buffer.set_pairs(pairs);
                 e.buffer.set_typed_hook(hook);
+                e.buffer
+                    .set_statements(language::statements_for(&self.statements, path));
             }
         }
-        Ok(i)
     }
 
     /// The breadcrumbs for the active editor (D-143): the project and the
@@ -12873,6 +13164,36 @@ impl Workbench {
             self.show_recent_files(tree);
             return true;
         }
+        // The rest of S1 (D-587).
+        if *action == actions::RECENT_LOCATIONS {
+            self.show_recent_locations(tree);
+            return true;
+        }
+        if (*action == actions::METHOD_DOWN || *action == actions::METHOD_UP)
+            && let Some(editor) = self.focused_editor(tree)
+        {
+            return self.go_to_method(tree, editor, *action == actions::METHOD_DOWN);
+        }
+        if *action == actions::PASTE_FROM_HISTORY
+            && let Some(editor) = self.focused_editor(tree)
+        {
+            return self.show_paste_history(tree, editor);
+        }
+        if *action == actions::REOPEN_CLOSED_TAB {
+            let last = self.editors.closed.borrow_mut().pop();
+            let Some((path, at)) = last else {
+                return false;
+            };
+            self.open_and_focus(tree, &path, Some(at));
+            return true;
+        }
+        if *action == actions::PIN_TAB
+            && let Some(i) = self.editors.selected
+        {
+            let pinned = self.editors.docs.get(i).is_some_and(|d| d.pinned);
+            self.editors.set_pinned(tree, i, !pinned);
+            return true;
+        }
         // Next and previous difference in the diff on screen (D-297).
         if *action == DIFF_NEXT || *action == DIFF_PREV {
             let Some(active) = self.editors.active().map(|d| d.editor) else {
@@ -13389,6 +13710,17 @@ impl WindowDelegate for Workbench {
             .contains(action)
                 && self.editors.active().is_some())
             || (*action == actions::RECENT_FILES && !self.recent_files.is_empty())
+            || (*action == actions::RECENT_LOCATIONS
+                && !self.nav.recent_places(false).is_empty())
+            || ([
+                actions::METHOD_DOWN,
+                actions::METHOD_UP,
+                actions::PASTE_FROM_HISTORY,
+            ]
+            .contains(action)
+                && self.editors.active().is_some())
+            || (*action == actions::REOPEN_CLOSED_TAB && !self.editors.closed.borrow().is_empty())
+            || (*action == actions::PIN_TAB && self.editors.selected.is_some())
             || (*action == agents::NEW_SESSION && self.agents.has_agents())
             || (*action == agents::ADD_TO_CHAT
                 && self.agents.has_agents()
@@ -13695,49 +14027,7 @@ impl WindowDelegate for Workbench {
         for (path, at) in gotos {
             self.jump(tree, &path, Some(at));
         }
-        let queued: Vec<PathBuf> = self.handle.open_queue.borrow_mut().drain(..).collect();
-        for path in queued {
-            if let Err(e) = self.open(tree, &path) {
-                set_label(
-                    tree,
-                    self.status_left,
-                    format!("Can't open {}: {e}", path.display()),
-                );
-            }
-        }
-        // Tab clicks, in any group: that group becomes current.
-        for g in 0..=self.other_groups.len() {
-            let group = if g == 0 {
-                &self.editors
-            } else {
-                &self.other_groups[g - 1]
-            };
-            let requests: Vec<TabRequest> = group.requests.borrow_mut().drain(..).collect();
-            if requests.is_empty() {
-                continue;
-            }
-            if g > 0 {
-                self.switch_group(g - 1);
-            }
-            for r in requests {
-                match r {
-                    TabRequest::Select(i) => self.editors.select(tree, i),
-                    TabRequest::Close(i) => self.editors.close(tree, i),
-                    TabRequest::Menu(i, pos) => self.show_tab_menu(tree, i, pos),
-                    TabRequest::CloseAll => {
-                        while let Some(last) = self.editors.docs.len().checked_sub(1) {
-                            self.editors.close(tree, last);
-                        }
-                    }
-                    TabRequest::Drag(d) => self.drag_tab(tree, d),
-                    TabRequest::Reorder(..) => {}
-                }
-            }
-            if self.editors.docs.is_empty() {
-                self.remove_current_group(tree);
-            }
-            break;
-        }
+        self.run_open_queues(tree);
         // Groups that have slid out leave their splits (D-340).
         if !self.closing_splits.is_empty() {
             self.settle_splits(tree, None);
@@ -13898,6 +14188,7 @@ impl WindowDelegate for Workbench {
         self.sync_bookmarks(tree);
         step.done("sync_bookmarks");
         self.run_list_popup(tree);
+        self.run_paste_popup(tree);
         step.done("run_list_popup");
         // File structure (D-218): the tool window follows the active file;
         // a symbol chosen in the popup is gone to.
@@ -14969,6 +15260,170 @@ mod tests {
             measure(&mut tree, &mut text, &wb),
             (40.0, (37.0, 40.0), 40.0)
         );
+    }
+
+    /// Reopen Closed Tab (D-587): the last tab closed comes back with
+    /// its caret where it was, then the one before; none left, declined.
+    #[test]
+    fn reopen_closed_tab_brings_tabs_back() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        wb.open(&mut tree, &dir.join("b.txt")).unwrap();
+        let b = wb.editors.active().unwrap().editor;
+        tree.get_mut::<EditorView>(b)
+            .unwrap()
+            .buffer
+            .set_caret(2, false);
+        perform(&mut wb, &mut tree, &CLOSE_TAB);
+        perform(&mut wb, &mut tree, &CLOSE_TAB);
+        assert!(wb.editors.docs.is_empty());
+        perform(&mut wb, &mut tree, &actions::REOPEN_CLOSED_TAB);
+        assert_eq!(wb.editors.active().unwrap().path, dir.join("a.txt"));
+        perform(&mut wb, &mut tree, &actions::REOPEN_CLOSED_TAB);
+        let d = wb.editors.active().unwrap();
+        assert_eq!(d.path, dir.join("b.txt"));
+        assert_eq!(
+            tree.get_mut::<EditorView>(d.editor).unwrap().buffer.caret(),
+            2
+        );
+        assert!(!wb.validate_action(&actions::REOPEN_CLOSED_TAB));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Pinned tabs (D-587): Pin Tab moves it left among the pinned, Close
+    /// Other Tabs and Close All but Pinned keep it, its pin unpins it.
+    #[test]
+    fn pinned_tabs_stay_left_and_open() {
+        let (mut tree, mut wb, dir) = bench();
+        for n in ["a.txt", "b.txt", "c.txt"] {
+            wb.open(&mut tree, &dir.join(n)).unwrap();
+        }
+        perform(&mut wb, &mut tree, &actions::PIN_TAB);
+        let names = |wb: &Workbench| -> Vec<String> {
+            wb.editors
+                .docs
+                .iter()
+                .map(|d| d.path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(names(&wb), ["c.txt", "a.txt", "b.txt"]);
+        assert!(wb.editors.docs[0].pinned);
+        let items = wb.editors.tab_items(&mut tree);
+        assert!(items[0].pinned && !items[1].pinned);
+        wb.run_tab_menu(&mut tree, TabMenu::CloseAllButPinned, &dir.join("a.txt"));
+        assert_eq!(names(&wb), ["c.txt"]);
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        wb.run_tab_menu(&mut tree, TabMenu::CloseOthers, &dir.join("a.txt"));
+        assert_eq!(names(&wb), ["c.txt", "a.txt"], "the pinned one stays");
+        // Its tab's button is its pin: unpinned, not closed.
+        wb.editors.requests.borrow_mut().push(TabRequest::Close(0));
+        wb.run_open_queues(&mut tree);
+        assert_eq!(names(&wb), ["c.txt", "a.txt"]);
+        assert!(!wb.editors.docs[0].pinned);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The preview tab (D-587): a file previewed replaces the one before;
+    /// edited, it's kept and the next preview gets a tab of its own. A
+    /// click previews only with the setting on; Space always.
+    #[test]
+    fn the_preview_tab_is_reused_until_kept() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.preview(&mut tree, &dir.join("a.txt"));
+        assert!(wb.editors.docs[0].previewing);
+        assert!(wb.editors.tab_items(&mut tree)[0].preview, "in italics");
+        wb.preview(&mut tree, &dir.join("b.txt"));
+        assert_eq!(wb.editors.docs.len(), 1, "replaced");
+        assert_eq!(wb.editors.docs[0].path, dir.join("b.txt"));
+        let b = wb.editors.docs[0].editor;
+        tree.get_mut::<EditorView>(b).unwrap().buffer.insert("x");
+        wb.editors.sync_modified(&mut tree);
+        assert!(!wb.editors.docs[0].previewing, "edited: kept");
+        wb.preview(&mut tree, &dir.join("c.txt"));
+        assert_eq!(wb.editors.docs.len(), 2);
+        // Opened the ordinary way: kept.
+        wb.open(&mut tree, &dir.join("c.txt")).unwrap();
+        assert!(!wb.editors.docs[1].previewing);
+        // From the Project view: a click with the setting off does nothing,
+        // Space previews.
+        wb.handle.preview(dir.join("a.txt"), false);
+        wb.run_open_queues(&mut tree);
+        assert_eq!(wb.editors.docs.len(), 2);
+        wb.handle.preview(dir.join("a.txt"), true);
+        wb.run_open_queues(&mut tree);
+        assert_eq!(wb.editors.docs.len(), 3);
+        assert!(wb.editors.docs[2].previewing);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Recent Locations (D-587): where you edited and went, each with its
+    /// line of code; asked again while open, only the changed ones.
+    #[test]
+    fn recent_locations_list_places_with_their_code() {
+        let (mut tree, mut wb, dir) = bench();
+        assert!(!wb.validate_action(&actions::RECENT_LOCATIONS));
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        wb.track_edits(&mut tree);
+        let a = wb.editors.active().unwrap().editor;
+        tree.get_mut::<EditorView>(a).unwrap().buffer.insert("X");
+        wb.track_edits(&mut tree);
+        wb.jump(&mut tree, &dir.join("b.txt"), Some((0, 0)));
+        perform(&mut wb, &mut tree, &actions::RECENT_LOCATIONS);
+        let targets: Vec<PathBuf> = wb
+            .list_popup
+            .as_ref()
+            .unwrap()
+            .1
+            .iter()
+            .map(|t| t.0.clone())
+            .collect();
+        assert_eq!(
+            targets,
+            [dir.join("a.txt")],
+            "the edit and the place left are one line"
+        );
+        assert!(wb.recent_locations_open && !wb.recent_changed_only);
+        perform(&mut wb, &mut tree, &actions::RECENT_LOCATIONS);
+        assert!(wb.recent_changed_only, "pressed again: changed only");
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        wb.run_list_popup(&mut tree);
+        assert_eq!(wb.editors.active().unwrap().path, dir.join("a.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Paste from History (D-587): copies listed newest first; the one
+    /// chosen is pasted where the caret is.
+    #[test]
+    fn paste_from_history_pastes_the_choice() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        let a = wb.editors.active().unwrap().editor;
+        tree.set_focus(Some(a));
+        oxide_editor::remember_copied("older", false);
+        oxide_editor::remember_copied("newer", false);
+        perform(&mut wb, &mut tree, &actions::PASTE_FROM_HISTORY);
+        assert_eq!(wb.paste_popup.as_ref().unwrap().1[..2], ["newer", "older"]);
+        tree.perform_action(&actions::MOVE_DOWN);
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        wb.run_paste_popup(&mut tree);
+        assert!(wb.paste_popup.is_none());
+        assert_eq!(
+            tree.get_mut::<EditorView>(a).unwrap().buffer.line(0),
+            "olderalpha"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Next / Previous Method's stop (D-587): the next start after the
+    /// caret's byte, or the last before it; none past the ends.
+    #[test]
+    fn method_stops_after_and_before_the_caret() {
+        let starts = [10, 40, 90];
+        assert_eq!(next_stop(&starts, 0, true), Some(10));
+        assert_eq!(next_stop(&starts, 40, true), Some(90));
+        assert_eq!(next_stop(&starts, 90, true), None);
+        assert_eq!(next_stop(&starts, 41, false), Some(40));
+        assert_eq!(next_stop(&starts, 10, false), None);
     }
 
     /// Last Edit Location (D-585): an edit in one file, a move to

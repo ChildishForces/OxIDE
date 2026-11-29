@@ -73,6 +73,23 @@ impl Language for CFamily {
             .filter(|e| !HEADERS.contains(e))
             .collect();
         LanguageContributions {
+            // How statements end, for Complete Current Statement (D-587).
+            statements: vec![oxide_workbench::language::StatementsContribution {
+                extensions: [C_EXTENSIONS, CPP_EXTENSIONS].concat(),
+                end: Some(';'),
+                blocks: vec![
+                    "if",
+                    "else",
+                    "while",
+                    "for",
+                    "do",
+                    "switch",
+                    "struct",
+                    "class",
+                    "namespace",
+                    "enum",
+                ],
+            }],
             // What types in pairs (D-583).
             pairs: vec![oxide_workbench::language::PairsContribution::quotes(
                 [C_EXTENSIONS, CPP_EXTENSIONS].concat(),

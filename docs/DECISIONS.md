@@ -8658,6 +8658,33 @@ D-581's ADR track is replaced as follows:
   - a live snapshot of `axum-service`'s `state.rs`: clicking the field `todos` in `self.todos` gave 6 uses, and the local `out` gave 4, drawn as one write (its `let`) and three reads.
   - On the local `let todos` binding in `list()`, rust-analyzer answered with nothing. That's the server's answer; OxIDE asked at the right place (line 20, column 13).
 
+### D-587 · The rest of S1: editing keys, tabs, moving within a file, Recent Locations, Paste Special
+
+The Medium gaps left in S1 (GAPS §1–§4), with IntelliJ's macOS keys.
+
+- **Editing (`oxide_text::smart` and `Buffer`):**
+  - **Start New Line** (⇧⏎) and **Start New Line Before Current** (⌥⌘⏎). ⇧⏎ tries Start New Line before Insert Newline, and a plain text box (no gutter) declines it, so a commit message or chat box still gets a newline at the caret.
+  - **Complete Current Statement** (⇧⌘⏎). It closes the brackets the line leaves open; ends the statement with the language's end character; gives a statement starting with a block word (`if`, `fn`…) its braces, the caret inside; enters a block a line opens; or, on a complete line, starts a new one. Each language's style is a `StatementsContribution` (end character, block words), given for Rust, C/C++, Java, C#, JS/TS (`;`), and Go, Kotlin and Swift (no end character).
+  - **Move Element Left/Right** (⌥⇧⌘←/→). It swaps the comma-separated element at the caret with its neighbour in the innermost brackets, read from the text (top-level commas, `"…"` strings skipped), so it works in any language without rust-analyzer's help.
+  - **Paste.** ⌘V in code puts a line copied whole (copied with nothing selected) above the caret's line, and moves a multi-line paste to the caret line's indent, keeping relative indents (`smart::reindent_pasted`). A file no language owns pastes as before. **Paste as Plain Text** (⌥⇧⌘V) pastes exactly. **Paste from History** (⇧⌘V) lists what was copied or cut in editors, newest first without repeats, up to 100 (`oxide_editor::clipboard_history`), and pastes the choice as ⌘V would.
+  - **Not done:** IntelliJ's comment markers added when pasting into a comment; the system clipboard's own history (only copies made in OxIDE's editors are listed).
+- **Moving within a file:**
+  - **Move Caret to Matching Brace** (⌃M) and **to Code Block Start/End** (⌥⌘[ / ⌥⌘]), from the brackets in the text.
+  - **Next/Previous Change** (⌃⌥⇧↓/↑), by the change markers, going round. These and F2 now work in read-only editors too.
+  - **Next/Previous Method** (⌃↓/↑): the workbench asks the syntax tree for `method_starts`, which are symbols whose label ends with a call's `)` (the suffix grammars give functions) plus symbols holding others (types, impls, modules). So it works for any grammar without naming a language.
+- **Tabs:**
+  - **Reopen Closed Tab** (⇧⌘T): the last 50 tabs closed, shared by every group, reopened with the caret where it was.
+  - **Pin Tab** (no key, as in IntelliJ; in the tab menu and **Window ▸ Editor Tabs**). Pinned tabs stay together at the left. Their close button is a pin that always shows; clicking it unpins (the bar reports a close and the workbench unpins). Close Other Tabs, Close Unmodified and Close to the Left/Right keep them, and a new **Close All but Pinned** closes the rest.
+  - **The preview tab:** `EditorArea::open_preview` opens a file in one reused tab, its title in italics (`TabItem::preview`). It becomes an ordinary tab when edited, pinned or opened the ordinary way. The Project view calls a new `TreeView::on_preview` for a single click on a file, which previews only with **Editor ▸ General ▸ Enable preview tab** on (off by default, as IntelliJ's), and for Space, which always previews. Either way the focus stays in the tree.
+- **Recent Locations** (⇧⌘E): a list of the places you edited (newest first), then those you went to, each with its line of code and `file:line`. Pressing ⇧⌘E again while it's open shows changed places only (IntelliJ's "Show changed only").
+- **Tests:**
+  - `oxide-text`: matching brackets, blocks, elements, unclosed brackets and reindenting, plus each `Buffer` command with undo and several carets;
+  - `oxide-editor`: the actions end to end, ⇧⏎ in a plain box, Next/Previous Change, the clipboard history and line pastes;
+  - `oxide-syntax`/`oxide-lang-rust`: Rust's method stops;
+  - `oxide-ui`: the tree's click and Space previews, the tab bar's pin and preview, and the keymap;
+  - the workbench: Reopen Closed Tab, pinning and its menu rules, the preview tab and the Project view's queue, Recent Locations, Paste from History, the method stop choice, and statement styles.
+- **Live check:** a snapshot of `axum-service` with `state.rs` pinned (its pin showing) and `Cargo.lock` previewed with Space (italic, the focus still in the Project view). The first run showed the pin missing on an unselected tab, because the tab bar's reveal target didn't count pins. That's fixed, and the tab bar test now checks it.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

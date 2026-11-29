@@ -703,6 +703,13 @@ pub fn platform() -> Vec<SettingDef> {
         ),
         SettingDef::bool("editor.caret_blink", "Caret blinks", "Editor/General", true),
         SettingDef::bool(
+            "editor.preview_tab",
+            "Enable preview tab",
+            "Editor/General",
+            false,
+        )
+        .help("A file clicked once in the Project view opens in a preview tab (its title in italics), which the next one replaces, until you edit it, pin it or open it with a double-click. Space previews a file however this is set."),
+        SettingDef::bool(
             "editor.highlight_usages",
             "Highlight usages of element at caret",
             "Editor/General",
@@ -829,6 +836,7 @@ pub fn platform() -> Vec<SettingDef> {
         ("editor.minimap", "Appearance"),
         ("editor.caret_blink", "Appearance"),
         ("editor.highlight_usages", "Highlight on Caret Movement"),
+        ("editor.preview_tab", "Editor Tabs"),
         ("editor.sticky_lines", "Sticky Lines"),
         ("editor.sticky_lines_max", "Sticky Lines"),
         ("editor.soft_wrap_files", "Soft Wraps"),

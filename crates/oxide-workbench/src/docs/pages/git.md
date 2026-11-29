@@ -69,6 +69,8 @@ Click a marker to see the lines as they were, with two actions:
 - **Rollback** puts those lines back as they were in the last commit (one undo step);
 - **Show Diff** opens the diff viewer for the file.
 
+{{action:editor.nextChange}} and {{action:editor.previousChange}} move the caret to the next or previous marker in the file, going round past the end.
+
 Turn markers off with **Settings ▸ Version Control ▸ Git ▸ Mark changed lines in the gutter**.
 
 ## File status colours

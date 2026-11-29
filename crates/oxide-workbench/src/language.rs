@@ -104,6 +104,8 @@ pub struct LanguageContributions {
     /// What types in pairs in its files, where not the usual `()[]{}`
     /// and `"` (D-583).
     pub pairs: Vec<PairsContribution>,
+    /// How its statements end, for Complete Current Statement (D-587).
+    pub statements: Vec<StatementsContribution>,
     /// A preview of its files beside their editor (D-316).
     pub previews: Vec<PreviewContribution>,
     /// Shaders drawn live beside their editors (D-555).
@@ -671,6 +673,33 @@ pub fn typed_hook_for(
         .find(|c| c.extensions.contains(&ext))?
         .typed
         .clone()
+}
+
+/// How a language's statements end (D-587), for Complete Current
+/// Statement: the character ending one (`;`, or none), and the words
+/// starting a statement that takes a block.
+#[derive(Clone, Debug)]
+pub struct StatementsContribution {
+    pub extensions: Vec<&'static str>,
+    pub end: Option<char>,
+    pub blocks: Vec<&'static str>,
+}
+
+/// How `path`'s statements end (D-587): its language's say, else none.
+pub fn statements_for(
+    contributions: &[StatementsContribution],
+    path: &Path,
+) -> oxide_text::Statements {
+    let ext = file_ext(path);
+    let ext = ext.as_deref().unwrap_or("");
+    contributions
+        .iter()
+        .find(|c| c.extensions.contains(&ext))
+        .map(|c| oxide_text::Statements {
+            end: c.end,
+            blocks: c.blocks.iter().map(|b| b.to_string()).collect(),
+        })
+        .unwrap_or_default()
 }
 
 /// What types in pairs in `path` (D-583): its language's say, else the
@@ -1255,6 +1284,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.config_types.extend(c.config_types);
         all.comments.extend(c.comments);
         all.pairs.extend(c.pairs);
+        all.statements.extend(c.statements);
         all.previews.extend(c.previews);
         all.shader_previews.extend(c.shader_previews);
         all.docs.extend(c.docs);
@@ -1356,6 +1386,23 @@ pub fn run_markers(
 
 #[cfg(test)]
 mod tests {
+    /// Statement styles by extension (D-587); none for other files.
+    #[test]
+    fn statements_by_language() {
+        let langs = vec![StatementsContribution {
+            extensions: vec!["rs"],
+            end: Some(';'),
+            blocks: vec!["fn", "if"],
+        }];
+        let rs = statements_for(&langs, Path::new("a.rs"));
+        assert_eq!(rs.end, Some(';'));
+        assert_eq!(rs.blocks, ["fn", "if"]);
+        assert_eq!(
+            statements_for(&langs, Path::new("a.txt")),
+            oxide_text::Statements::default()
+        );
+    }
+
     /// What types in pairs (D-583): a language's own, else the usual
     /// where a grammar highlights the file, else none; the Smart Keys
     /// settings turn brackets, quotes and surrounding off.

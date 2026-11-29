@@ -85,6 +85,12 @@ pub struct TabItem {
     /// Can't be closed in a bar whose tabs can (the Git window's Log,
     /// D-428): no close button, nor room for one.
     pub fixed: bool,
+    /// Pinned (D-587): a pin where the close button goes, always shown;
+    /// clicking it is a close the owner takes as unpinning.
+    pub pinned: bool,
+    /// A preview, reused for the next file opened the same way until it's
+    /// edited or kept (D-587): its title in italics.
+    pub preview: bool,
 }
 
 /// Called with the tab index.
@@ -301,8 +307,12 @@ impl TabBar {
         };
         // A working tab's spinner has room of its own, after the title
         // (D-440): it reveals on hover as any other.
-        let shown =
-            self.always_close || self.selected == Some(i) || self.hover == Some(i) || t.modified;
+        // A pinned tab's pin always shows (D-587).
+        let shown = self.always_close
+            || self.selected == Some(i)
+            || self.hover == Some(i)
+            || t.modified
+            || t.pinned;
         if self.closes(i) && shown { 1.0 } else { 0.0 }
     }
 
@@ -751,6 +761,8 @@ impl TabBar {
                 || t.working != item.working
                 || t.needs_input != item.needs_input
                 || t.icon.is_some() != item.icon.is_some()
+                || t.preview != item.preview
+                || t.pinned != item.pinned
         });
         if let Some(t) = self.tabs.get_mut(i) {
             *t = item;
@@ -904,7 +916,9 @@ impl TabBar {
     /// Tabs that can't close (no `on_close`: views, not documents) have
     /// no close button and no room for one.
     fn shows_close(&self, i: usize) -> bool {
-        self.closes(i) && (self.always_close || self.selected == Some(i) || self.hover == Some(i))
+        let pinned = self.tabs.get(i).is_some_and(|t| t.pinned);
+        self.closes(i)
+            && (pinned || self.always_close || self.selected == Some(i) || self.hover == Some(i))
     }
 
     /// Tab `i` has a close button: the bar's tabs close, and it isn't fixed.
@@ -935,7 +949,21 @@ impl TabBar {
                 Some((s, l)) if *s == scale => l.clone(),
                 _ => {
                     let color = tab.color.map_or(theme::UI_TEXT.get(), |p| p.get());
-                    let l = text.shape_line(&tab.title, &[], color, &style, scale);
+                    let l = if tab.preview {
+                        let italic = oxide_render::SpanStyle {
+                            italic: true,
+                            ..color.into()
+                        };
+                        text.shape_line_styled(
+                            &tab.title,
+                            &[(0..tab.title.len(), italic)],
+                            color,
+                            &style,
+                            scale,
+                        )
+                    } else {
+                        text.shape_line(&tab.title, &[], color, &style, scale)
+                    };
                     self.shaped[i] = Some((scale, l.clone()));
                     l
                 }
@@ -1194,7 +1222,10 @@ impl Widget for TabBar {
                 // IntelliJ's `closeSmall` icon; hovered, its circled
                 // variant. Revealed (D-437): out from behind the title,
                 // fading in with the room it gets.
-                let icon = if self.hover_close == Some(i) {
+                let icon = if self.tabs[i].pinned {
+                    // Pinned (D-587): its pin, clicked to unpin.
+                    crate::icons::general_pin()
+                } else if self.hover_close == Some(i) {
                     crate::icons::close_small_hovered()
                 } else {
                     crate::icons::close_small()
@@ -1656,6 +1687,61 @@ mod tests {
             let (e, edge) = end(&mut tree);
             assert_eq!(e, edge, "hiding");
         }
+    }
+
+    /// Pinned and preview tabs (D-587): a pinned tab shows its pin (in
+    /// the close button's place) unselected and unhovered, and a click on
+    /// it is a close for the owner; a preview's italic title changes the
+    /// tab's width, so the bar lays out again.
+    #[test]
+    fn pinned_and_preview_tabs() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style {
+            flex_direction: taffy::FlexDirection::Column,
+            ..Default::default()
+        }));
+        tree.set_root(root);
+        let closed: std::rc::Rc<std::cell::Cell<Option<usize>>> = Default::default();
+        let c = closed.clone();
+        let id = tree.add_child(root, TabBar::new().on_close(move |_, i| c.set(Some(i))));
+        let tab = |title: &str, pinned: bool| TabItem {
+            title: title.into(),
+            pinned,
+            ..Default::default()
+        };
+        tree.get_mut::<TabBar>(id)
+            .unwrap()
+            .set_tabs(vec![tab("a.rs", false), tab("b.rs", true)], Some(0));
+        let mut text = oxide_render::TextSystem::new();
+        let mut paint = |tree: &mut WidgetTree| {
+            let mut scene = oxide_render::Scene::new(1.0);
+            tree.layout((600.0, 400.0), 1.0, &mut text);
+            let f = tree.frame(id);
+            tree.invalidate(f);
+            tree.paint(&mut scene, &mut text);
+        };
+        paint(&mut tree);
+        let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+        assert!(b.shows_close(1), "the pin shows at rest");
+        assert_eq!(b.reveal_target(1), 1.0, "with its room");
+        assert!(!b.shows_close(0) || b.selected == Some(0));
+        let pin = b.close_rect(1);
+        tree.mouse_down((pin.x + 2.0, pin.y + 2.0), MouseButton::Left, 1);
+        tree.mouse_up((pin.x + 2.0, pin.y + 2.0), MouseButton::Left);
+        assert_eq!(closed.get(), Some(1), "the owner hears of it");
+        // A preview: italics, laid out again.
+        paint(&mut tree);
+        let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+        let r = b.set_tab(
+            0,
+            TabItem {
+                title: "a.rs".into(),
+                preview: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(r, b.bounds, "the whole bar");
+        assert!(b.layout.is_empty());
     }
 
     /// A working tab reveals its close button on hover too (D-440): at

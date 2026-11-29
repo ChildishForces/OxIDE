@@ -148,6 +148,24 @@ impl Language for TypeScript {
             .copied()
             .collect();
         LanguageContributions {
+            // How statements end, for Complete Current Statement (D-587).
+            statements: vec![oxide_workbench::language::StatementsContribution {
+                extensions: [JS_EXTENSIONS, TS_EXTENSIONS, TSX_EXTENSIONS].concat(),
+                end: Some(';'),
+                blocks: vec![
+                    "if",
+                    "else",
+                    "while",
+                    "for",
+                    "do",
+                    "switch",
+                    "try",
+                    "function",
+                    "class",
+                    "interface",
+                    "enum",
+                ],
+            }],
             // What types in pairs (D-583).
             pairs: vec![oxide_workbench::language::PairsContribution::quotes(
                 [JS_EXTENSIONS, TS_EXTENSIONS, TSX_EXTENSIONS].concat(),

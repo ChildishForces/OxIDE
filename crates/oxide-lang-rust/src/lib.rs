@@ -50,6 +50,15 @@ impl Language for Rust {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // How statements end, for Complete Current Statement (D-587).
+            statements: vec![oxide_workbench::language::StatementsContribution {
+                extensions: vec!["rs"],
+                end: Some(';'),
+                blocks: vec![
+                    "if", "else", "while", "for", "loop", "match", "fn", "impl", "struct", "enum",
+                    "trait", "mod", "unsafe",
+                ],
+            }],
             // New ▸ in the project view (D-426).
             new_files: vec![oxide_workbench::language::NewFileType {
                 title: "Rust File",
@@ -523,6 +532,35 @@ mod highlight_tests {
         let variant = doc.symbol_children(&rope, Some(top[6].start));
         assert_eq!(variant[0].visibility, None);
         assert_eq!(vis(Some(variant[0].start)), [("a".into(), None)]);
+    }
+
+    /// Next / Previous Method's stops (D-587): functions, methods and
+    /// what holds them (a struct with fields, an impl, a trait), in order;
+    /// not fields or unit variants.
+    #[test]
+    fn method_stops_are_functions_and_containers() {
+        let src = "struct A { x: u8 }\n\
+                   fn f() {}\n\
+                   impl A {\n    fn new() {}\n    fn helper() {}\n}\n\
+                   enum E { One, Two }\n";
+        let rope = oxide_syntax::Rope::from_str(src);
+        let doc = SyntaxDoc::new(
+            std::sync::Arc::new(rust_grammar().unwrap()),
+            &oxide_syntax::Languages::none(),
+            &rope,
+        );
+        let at = |s: &str| src.find(s).unwrap();
+        assert_eq!(
+            doc.method_starts(&rope),
+            [
+                at("struct A"),
+                at("fn f"),
+                at("impl A"),
+                at("fn new"),
+                at("fn helper"),
+                at("enum E"),
+            ]
+        );
     }
 
     /// Where hints over a symbol go (D-481): above its attributes (their
