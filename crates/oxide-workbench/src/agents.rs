@@ -3849,13 +3849,26 @@ impl Agents {
         let (at_end, top) = tree
             .get_mut_quiet::<ScrollView>(c.scroll)
             .map_or((true, false), |v| (v.is_at_end(), v.offset().1 < 60.0));
-        if tree.is_hidden(c.jump) != at_end {
-            tree.set_hidden(c.jump, at_end);
+        // It fades in and out (D-536), and gives up its room once faded
+        // out (each frame while it fades redraws, so this sees the end).
+        if tree
+            .get_mut_quiet::<oxide_ui::kit::widgets::Fade>(c.jump)
+            .is_some_and(|f| f.is_shown() == at_end)
+            && let Some(f) = tree.get_mut::<oxide_ui::kit::widgets::Fade>(c.jump)
+        {
+            f.set_shown(!at_end);
+        }
+        let gone = at_end
+            && tree
+                .get_mut_quiet::<oxide_ui::kit::widgets::Fade>(c.jump)
+                .is_none_or(|f| f.is_faded_out());
+        if tree.is_hidden(c.jump) != gone {
+            tree.set_hidden(c.jump, gone);
             tree.set_needs_layout();
         }
         let pills_empty = tree.is_hidden(c.pills);
-        if tree.is_hidden(c.pill_row) != (pills_empty && at_end) {
-            tree.set_hidden(c.pill_row, pills_empty && at_end);
+        if tree.is_hidden(c.pill_row) != (pills_empty && gone) {
+            tree.set_hidden(c.pill_row, pills_empty && gone);
             tree.set_needs_layout();
         }
         if top && !at_end && c.log.has_earlier() {
@@ -4393,6 +4406,9 @@ const LOG_PILLS_H: f32 = 24.0;
 /// How far the log fades out into the background at its foot (D-535): from
 /// the composer's top to the row's top and as much room again above it,
 /// eased all the way.
+/// The fade's opacity at its foot: the log is still faintly there under
+/// the pills (D-536).
+const LOG_FADE_PEAK: f32 = 0.9;
 const LOG_FADE: f32 = LOG_FADE_FOOT + LOG_PILLS_H + LOG_FADE_FOOT;
 
 /// The chat's header and the Changes sidebar's title row: one height, so
@@ -4525,7 +4541,7 @@ fn chat_widgets(
         log_area,
         ScrollView::new()
             .follows_end()
-            .fade_bottom(LOG_FADE, theme::BG),
+            .fade_bottom(LOG_FADE, theme::BG, LOG_FADE_PEAK),
     );
     let doc_style = Style {
         flex_direction: FlexDirection::Column,
@@ -4685,8 +4701,18 @@ fn chat_widgets(
     tree.set_hidden(pills, true);
     tree.add_child(pill_row, Panel::new(spacer()).pass_through());
     let jc = clicks.clone();
+    // Faded in and out (D-536), hidden once faded out.
     let jump = tree.add_child(
         pill_row,
+        oxide_ui::kit::widgets::Fade::new(Style {
+            flex_shrink: 0.0,
+            ..Default::default()
+        })
+        .hidden()
+        .labeled("Jump to Latest"),
+    );
+    tree.add_child(
+        jump,
         FlatButton::new(
             Some(oxide_ui::icons::general_scroll_down().clone()),
             vec![("Jump to Latest".into(), theme::UI_TEXT.into())],
@@ -5109,10 +5135,23 @@ impl Widget for FlatButton {
             }
             None => {
                 if self.backed {
-                    cx.scene
-                        .quad(oxide_render::Quad::fill(b, oxide_ui::theme::BG.get()).rounded(4.0));
-                }
-                if cx.is_hovered() {
+                    // Outlined as the pills beside it are (D-536).
+                    let edge = if cx.is_hovered() {
+                        oxide_ui::theme::FILL
+                    } else {
+                        oxide_ui::theme::POPUP
+                    };
+                    cx.scene.quad(
+                        oxide_render::Quad::fill(b, oxide_ui::theme::BG.get())
+                            .rounded(6.0)
+                            .border(1.0, edge.get()),
+                    );
+                    if cx.is_hovered() {
+                        cx.scene.quad(
+                            oxide_render::Quad::fill(b, oxide_ui::theme::FILL.get()).rounded(6.0),
+                        );
+                    }
+                } else if cx.is_hovered() {
                     cx.scene.quad(
                         oxide_render::Quad::fill(b, oxide_ui::theme::FILL.get()).rounded(4.0),
                     );

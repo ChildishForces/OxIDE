@@ -45,8 +45,8 @@ pub struct ScrollView {
     /// Content fading out into this colour over its bottom this many px
     /// (a chat's log under the controls laid over its foot). The band
     /// isn't blitted (the fade would ride along) but repainted with each
-    /// scroll.
-    bottom_fade: Option<(f32, crate::theme::Paint)>,
+    /// scroll. The colour reaches at most the given opacity at the foot.
+    bottom_fade: Option<(f32, crate::theme::Paint, f32)>,
 }
 
 impl Default for ScrollView {
@@ -162,14 +162,21 @@ impl ScrollView {
     /// Content fades out into `color` over the bottom `height` px (a
     /// chat's log under the controls over its foot). Leave the document
     /// that much padding at its end, so its last line clears the fade.
-    pub fn fade_bottom(mut self, height: f32, color: impl Into<crate::theme::Paint>) -> Self {
-        self.bottom_fade = Some((height, color.into()));
+    /// At its foot the colour is at `opacity` (1: solid), so the content
+    /// is still faintly there (D-536).
+    pub fn fade_bottom(
+        mut self,
+        height: f32,
+        color: impl Into<crate::theme::Paint>,
+        opacity: f32,
+    ) -> Self {
+        self.bottom_fade = Some((height, color.into(), opacity.clamp(0.0, 1.0)));
         self
     }
 
     /// The fade's band, from a device pixel's edge to the bottom.
     fn fade_rect(&self) -> Option<Rect> {
-        let (h, _) = self.bottom_fade?;
+        let (h, ..) = self.bottom_fade?;
         let b = self.bounds;
         let s = self.scale.max(1.0);
         let top = ((b.y + b.h - h) * s).round() / s;
@@ -322,7 +329,7 @@ impl Widget for ScrollView {
         // whole height to the colour at its foot (D-535); on a layer of its
         // own, over the content's text (a layer draws its quads under its
         // glyphs).
-        if let (Some(f), Some((_, color))) = (self.fade_rect(), self.bottom_fade)
+        if let (Some(f), Some((_, color, peak))) = (self.fade_rect(), self.bottom_fade)
             && cx.scene.shows(f)
         {
             cx.scene.push_layer();
@@ -331,7 +338,7 @@ impl Widget for ScrollView {
             let rows = (f.h * s).round().max(1.0) as usize;
             for k in 0..rows {
                 let t = ((k as f32 + 1.0) / rows as f32).min(1.0);
-                let a = t * t * (3.0 - 2.0 * t);
+                let a = t * t * (3.0 - 2.0 * t) * peak;
                 let y = f.y + k as f32 / s;
                 cx.scene.quad(oxide_render::Quad::fill(
                     Rect::new(f.x, y, f.w, 1.0 / s),
@@ -571,7 +578,10 @@ mod tests {
             ..Default::default()
         }));
         tree.set_root(root);
-        let scroll = tree.add_child(root, ScrollView::new().fade_bottom(40.0, crate::theme::BG));
+        let scroll = tree.add_child(
+            root,
+            ScrollView::new().fade_bottom(40.0, crate::theme::BG, 1.0),
+        );
         let doc = tree.add_child(
             scroll,
             Panel::new(Style {

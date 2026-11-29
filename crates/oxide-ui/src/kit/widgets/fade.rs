@@ -100,7 +100,9 @@ impl Fade {
         let Some(since) = self.since else {
             return self.to;
         };
-        let span = DURATION.as_secs_f32() * (self.to - self.from).abs();
+        // Honours `motion::instant()` (D-430).
+        let span =
+            crate::theme::motion::duration(DURATION).as_secs_f32() * (self.to - self.from).abs();
         if span <= 0.0 {
             return self.to;
         }

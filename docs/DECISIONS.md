@@ -7823,6 +7823,21 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - kit-spike's `--verify-partial` (0 differing pixels in every step).
 - **Not verified:** a snapshot of a chat with pills. It needs a live agent session, and there's no fixture to fake one.
 
+### D-536 · The chat's fade to 90%; Jump to Latest outlined, fading in and out
+
+- **What (Chris):** "Let's have the gradient go to max 90% opacity and let's give the jump to latest button have a border, and have it fade in and out instead of just appear and disappear abruptly."
+- **The fade:**
+  - `ScrollView::fade_bottom` takes the opacity its colour reaches at the foot.
+  - The chat's log uses 0.9 (`LOG_FADE_PEAK`), with the same smoothstep and height as D-535, so the log is still faintly there under the pills.
+- **Jump to Latest:**
+  - **Outline:** it's outlined as the pills beside it are: `popup` at rest, `fill` hovered, rounded 6 like them, still on the island's colour.
+  - **Fade:** it's in a kit `Fade` (D-426, `motion::FADE` with `EASE_FADE`). Scrolling away from the end fades it in; reaching the end fades it out, and it's hidden (giving up its room, and the row's if there are no pills) only once faded out.
+  - **A fix to `Fade`:** it now honours `motion::instant()` (D-430). It didn't before.
+- **Verified:**
+  - fmt, clippy (zero warnings), all tests;
+  - kit-spike's `--verify-partial` (0 differing pixels).
+- **Not verified:** a live chat, as with D-535. It needs a real agent session.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
