@@ -8559,6 +8559,23 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
 - **Idle CPU:** with two windows open and settled, 0.0% (`top`, 5 s samples), the same as a process of its own.
 - **Conclusion:** a second project costs about a third of the time to open and a seventeenth of the memory. There's no idle cost, so the ADR's choice holds.
 
+### D-581 · The gaps to RustRover, staged (user)
+
+- **What:** [`ROADMAP-GAPS.md`](ROADMAP-GAPS.md) stages GAPS.md's High and Medium gaps, 262 entries (40 High), each in exactly one place. There are 16 stages (S1–S16), a sweep of the Low gaps (S17), and an ADR track (A1–A6).
+- **The ordering (Chris):** daily-use value first. Editing essentials, then appearance, save and format, Rust intelligence, building and running, and live templates; then version control (commit and push, history, rewriting); then Markdown, agents, the terminal and breadth. A stage may mix areas.
+- **The ADR track (Chris):** nothing is built for these areas before Chris decides:
+  - A1, AI in the editor: inline completion, next edit, providers;
+  - A2, remote development over SSH and WSL;
+  - A3, Dev Containers and Docker;
+  - A4, database tools (Phase 5, D-527), apart from S4's syntax-level SQL injection into Rust strings;
+  - A5, the plugin marketplace (Phase 5);
+  - A6, updates and distribution.
+- **How a stage is worked:** each gap is re-verified against the code before it's built, since GAPS.md's states are the reviewers' judgement. Mechanisms go in the platform and Rust's parts in `oxide-lang-rust` (D-070, ADR 0021). The roadmap's boxes are ticked in the commit that closes them.
+- **Two choices made in the staging:**
+  - the HTTP client's "Executing requests" counts as Medium, as GAPS.md rates it overall;
+  - Full Line code completion is on the AI track (A1), since it needs a model.
+- **Revisit:** when a stage ends (re-rank what follows), or when an ADR decision moves an area onto the stages.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
@@ -8600,3 +8617,4 @@ Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-RE
 - [x] Text weight vs Core Text measured and matched on macOS (D-069)
 - [ ] LCD subpixel AA + per-platform text matching on Windows/Linux (D-016, D-069): with the Windows port
 - [ ] Variable fonts: apply variation coordinates when rasterizing, then consider the variable Inter (D-136)
+- [ ] The gaps to RustRover: stages S1–S17 and ADRs A1–A6 in [`ROADMAP-GAPS.md`](ROADMAP-GAPS.md) (D-581)

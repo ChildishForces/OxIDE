@@ -1,0 +1,492 @@
+# Roadmap: closing the gaps to RustRover
+
+**Where this comes from:** [`GAPS.md`](../GAPS.md), the review of RustRover's help against OxIDE on `phase-4` (2026-11-29). This roadmap stages its High and Medium gaps (D-581).
+
+**The ordering:**
+- **Daily-use value first** (Chris): cheap, high-impact fixes to editing, formatting, Rust intelligence and building come first, then version control, then breadth. A stage may mix areas.
+- **High gaps are in bold.** The checkboxes count 40 High and 222 Medium gaps, 262 in all, each in exactly one place.
+- **Repeated gaps are kept:** where the help describes a gap twice (Build, F2, macro expansion, font family, Refactor This and so on), both entries sit in the same stage and close together.
+- **One importance changed:** the HTTP client's "Executing requests" is listed as Medium, as GAPS.md says overall ("High for web-service work").
+
+**Low gaps** aren't listed. They stay in GAPS.md, can be picked up next to a related stage, and S17 sweeps whatever is left.
+
+**The ADR track** (A1–A6) holds the areas whose direction is Chris's to choose (CLAUDE.md, "Process"). Their options are written up as an ADR when the stage before them ends, or sooner if Chris asks, and nothing is built before a decision.
+
+## How to work a stage
+
+1. **Re-verify each gap against the code first.** GAPS.md's states and importances are reviewers' judgement. If a gap already exists, tick it with a note saying so instead of building it again.
+2. **Keep the platform and the languages apart** (D-070, ADR 0021):
+   - the mechanism goes in the platform (pairs, highlights, actions on save, call hierarchy, templates);
+   - what's Rust's goes in `oxide-lang-rust` and its Cargo tooling (raw-string pairs, `expandMacro`, rustfmt, the templates);
+   - `tests/profile_boundary.rs` stays green.
+3. **Commit at each gap or small group of gaps.** Log anything non-trivial as a D-entry, update the user docs that change (D-431), and tick the boxes here in the same commit.
+4. **Run the usual checks before each commit:** `cargo fmt --all`, `cargo clippy --workspace --release --all-targets` (zero warnings) and `cargo test --workspace`. Drawing and layout changes also need the `--verify-partial` runs and `OXIDE_VERIFY_LAYOUT=panic`.
+5. **When a stage is done,** add a line to its section with the D-entries it took.
+
+## Stages
+
+| Stage | | High | Medium |
+|---|---|---|---|
+| S1 | Typing and navigation essentials | 6 | 15 |
+| S2 | Editor appearance and settings | 2 | 10 |
+| S3 | Save and format | 3 | 4 |
+| S4 | Rust intelligence | 5 | 12 |
+| S5 | Build, run and test | 2 | 19 |
+| S6 | Live templates | 1 | 1 |
+| S7 | VCS: commit and push | 5 | 3 |
+| S8 | VCS: history and compare | 3 | 10 |
+| S9 | VCS: rewrite history, stash and patches | 6 | 9 |
+| S10 | Markdown | 3 | 7 |
+| S11 | Agents and MCP | 1 | 8 |
+| S12 | Terminal, HTTP client and tools | 1 | 15 |
+| S13 | Project, inspections and Cargo.toml | 0 | 25 |
+| S14 | Debugger depth | 0 | 13 |
+| S15 | VCS breadth and hosting | 0 | 18 |
+| S16 | Workbench, keymaps and other languages | 0 | 24 |
+| S17 | Sweep of the Low gaps | – | – |
+| A1 | AI in the editor (ADR) | 1 | 4 |
+| A2 | Remote development (ADR) | 1 | 4 |
+| A3 | Dev Containers and Docker (ADR) | 0 | 3 |
+| A4 | Database tools (ADR) | 0 | 16 |
+| A5 | Plugin marketplace (ADR) | 0 | 1 |
+| A6 | Updates and distribution (ADR) | 0 | 1 |
+
+### S1. Typing and navigation essentials
+
+**Goal:** The editor's everyday keys: brackets and quotes that close themselves, the symbol at the caret highlighted, and the jumps (errors, edits, locations, methods, braces) RustRover users press without thinking. Tabs that pin, reopen and preview.
+
+**Notes:** The platform pairs characters, Rust adds its raw-string `#` pairs, and `documentHighlight` goes through `LspClient` as usual. F2 / ⇧F2 become Next / Previous Highlighted Error in the editor, and F2 stays Set Value in the debugger's variables, by focus, as in IntelliJ. Where: `oxide-editor` (the key path, `Buffer`), the workbench's `navigation.rs` and `editors.rs`, the Keymap.
+
+**Needs:** Nothing.
+
+- [ ] **Next/Previous Highlighted Error (F2 / ⇧F2)** (§1 Keyboard shortcuts; High)
+- [ ] Complete Current Statement (⇧⌘⏎) (§1 Keyboard shortcuts; Medium)
+- [ ] Preview tab and Space quick-preview (§2 Project tool window; Medium)
+- [ ] **Auto-closing brackets and quotes** (§3 Editing basics; High)
+- [ ] Start New Line / Start New Line Before Current (§3 Editing basics; Medium)
+- [ ] Complete Current Statement (§3 Editing basics; Medium)
+- [ ] Paste from History (§3 Editing basics; Medium)
+- [ ] Smart paste / Paste as Plain Text (§3 Editing basics; Medium)
+- [ ] Move element left/right (§3 Editing basics; Medium)
+- [ ] Pin tabs (§3 Editor window, tabs and splits; Medium)
+- [ ] Reopen Closed Tab (§3 Editor window, tabs and splits; Medium)
+- [ ] Preview tab (§3 Editor window, tabs and splits; Medium)
+- [ ] **Next / Previous Highlighted Error** (§3 Navigation; High)
+- [ ] **Last Edit Location** (§3 Navigation; High)
+- [ ] Recent Locations (§3 Navigation; Medium)
+- [ ] Next / Previous Change (§3 Navigation; Medium)
+- [ ] **Highlight usages of the element at the caret** (§3 Navigation; High)
+- [ ] Move caret to the matching brace (§3 Navigation; Medium)
+- [ ] Next / Previous Method (§3 Navigation; Medium)
+- [ ] **Pair insertion settings and Rust's raw-string `#` pairing** (§3 Paired characters; High)
+- [ ] Next/Previous Change in the editor (§4 Change tracking in the editor and file status; Medium)
+
+### S2. Editor appearance and settings
+
+**Goal:** The editor's font family (with fallback and ligatures) and its size, zooming the editor and the IDE, the UI font, the editor's visual aids, the theme following the OS, and a colour scheme editor.
+
+**Notes:** The font family touches glyph rendering, so re-measure with `text-sample` against `tools/coretext-sample.js` (D-069) and run every `--verify-partial`. Zooming and the font size go through layout, so run with `OXIDE_VERIFY_LAYOUT=panic`.
+
+**Needs:** Nothing.
+
+- [ ] Custom UI font and size (§1 Accessibility; Medium)
+- [ ] Editor font zoom with ⌘/Ctrl+wheel or pinch (§1 Accessibility; Medium)
+- [ ] Smart keys and completion toggles (§1 Accessibility; Medium)
+- [ ] Sync theme with OS (§1 UI themes, colours and fonts; Medium)
+- [ ] Colour scheme editor (§1 UI themes, colours and fonts; Medium)
+- [ ] **Editor font family (with fallback and ligatures)** (§1 UI themes, colours and fonts; High)
+- [ ] Zoom IDE (§1 IDE zoom level; Medium)
+- [ ] Fold selection and custom folding regions (§3 Code folding; Medium)
+- [ ] Error stripe interaction and the inspections widget (§3 Editor window, tabs and splits; Medium)
+- [ ] **Editor font family** (§3 Fonts and editor settings; High)
+- [ ] Change the font size from the editor (§3 Fonts and editor settings; Medium)
+- [ ] Show line numbers, whitespace, method separators and a right margin (hard wrap guide) (§3 Fonts and editor settings; Medium)
+
+### S3. Save and format
+
+**Goal:** Actions on Save (reformat, optimize imports, strip trailing spaces), a Rustfmt settings page, and Reformat File for a file, a folder or the whole Cargo project.
+
+**Notes:** The platform runs a save pipeline that languages contribute steps to, and Rust's step is rustfmt with its options. Saving reformats only when Actions on Save asks it to. This changes D-124 (Reformat Code), so the change gets a new entry. S7's commit checks reuse the pipeline.
+
+**Needs:** Nothing.
+
+- [ ] **Rustfmt settings and Reformat File options** (§1 Quick start guide; High)
+- [ ] Strip trailing spaces on save (§3 Fonts and editor settings; Medium)
+- [ ] **Reformat on save (Actions on Save)** (§3 Formatting; High)
+- [ ] Optimize Imports (§3 Formatting; Medium)
+- [ ] Reformat File dialog and reformatting folders or the whole Cargo project (§3 Formatting; Medium)
+- [ ] Rustfmt settings (§3 Formatting; Medium)
+- [ ] **Actions on Save** (§3 Save and revert; High)
+
+### S4. Rust intelligence
+
+**Goal:** What rust-analyzer can already answer and OxIDE doesn't ask: Expand Macro, Call Hierarchy, Refactor This and dedicated refactoring actions, Generate, Type Info and Quick Definition, error explanations, and conditional compilation (features, targets, inactive code). SQL is injected into sqlx's and Diesel's query strings.
+
+**Notes:** Call Hierarchy is LSP `callHierarchy` in the platform, with a tool window like `hierarchy.rs`. `expandMacro` and `rustc --explain` belong to `oxide-lang-rust`. The SQL injection is the syntax half only, an `injections.scm` in `oxide-lang-rust` using `oxide-lang-sql`; schema-aware SQL stays with A4. Run postfix completion live before marking it done.
+
+**Needs:** Nothing. The Cargo feature toggles pair well with S5's profile switcher.
+
+- [ ] **Expand macro** (§1 Quick start guide; High)
+- [ ] Type Info and Quick Definition (§1 Quick start guide; Medium)
+- [ ] Refactor This popup (⌃T) (§1 Keyboard shortcuts; Medium)
+- [ ] Generate popup (⌘N / Alt+Insert in the editor) (§1 User interface; Medium)
+- [ ] **Call Hierarchy** (§3 Call hierarchy; High)
+- [ ] **Macro expansion** (§3 Code reference information; High)
+- [ ] External documentation (§3 Code reference information; Medium)
+- [ ] Type Info (§3 Code reference information; Medium)
+- [ ] Inline error messages and explanations (§3 Code reference information; Medium)
+- [ ] Auto-import settings (§3 Code completion; Medium)
+- [ ] Postfix completion (§3 Code completion; Medium)
+- [ ] **Refactor This** (§3 Refactoring and code generation; High)
+- [ ] Generate popup (§3 Refactoring and code generation; Medium)
+- [ ] Cargo feature toggles (§3 Conditional compilation; Medium)
+- [ ] Target triple switcher (§3 Conditional compilation; Medium)
+- [ ] Greyed-out inactive code (§3 Conditional compilation; Medium)
+- [ ] **SQL injected into other languages' strings (Rust included)** (§8 SQL editing; High)
+
+### S5. Build, run and test
+
+**Goal:** Build without running (⌘F9) and jump to the first error, the Cargo tool window running things, Run Anything, profiles, before-launch tasks and compound configurations, running from the Project view, break on panic, and a test runner on a par with RustRover's (auto-rerun, nextest, `assert_eq!` diffs, doctests).
+
+**Notes:** Build is a platform action that the active profile answers (Cargo's `build`). Break on panic is a Rust profile's DAP breakpoint on `rust_panic`. Coverage is in S14.
+
+**Needs:** Nothing.
+
+- [ ] Cargo tool window actions (§1 Quick start guide; Medium)
+- [ ] Build action (§1 Quick start guide; Medium)
+- [ ] Run Anything (double Ctrl) (§1 Keyboard shortcuts; Medium)
+- [ ] Show the first error in the editor when a build fails (§1 Reference: Cargo settings; Medium)
+- [ ] Run / Debug / Run with Coverage from the tree (§2 Project tool window; Medium)
+- [ ] Run a target by double-click (§2 Cargo tool window; Medium)
+- [ ] Execute Cargo Command button (§2 Cargo tool window; Medium)
+- [ ] Before launch tasks (§2 Run/debug configurations; Medium)
+- [ ] Run several configurations at once / compound configurations (§2 Run/debug configurations; Medium)
+- [ ] Cargo configuration options (§2 Cargo run/debug configuration; Medium)
+- [ ] Profile switcher (dev / release / custom) (§2 Switch Cargo profiles; Medium)
+- [ ] **Build Project / Build configuration (Ctrl+F9)** (§2 Build and run; High)
+- [ ] Build Output tab with Apply fix (§2 Build and run; Medium)
+- [ ] Run Anything popup (double Ctrl) (§2 Run Anything; Medium)
+- [ ] **Break on panic** (§2 Breakpoints; High)
+- [ ] Run tests in a folder / file from the Project view (§2 Run tests; Medium)
+- [ ] Rerun Automatically (auto-test) (§2 Run tests; Medium)
+- [ ] Failed line in test inspection (§2 Explore test results; Medium)
+- [ ] View difference for `assert_eq!` failures (§2 Explore test results; Medium)
+- [ ] Doctest ▶ markers and doctest runs (§2 Doctests; Medium)
+- [ ] cargo-nextest as test runner (§2 Nextest; Medium)
+
+### S6. Live templates
+
+**Goal:** A live template engine with variables, Insert Live Template (⌘J), expanding with Tab, and a settings page to create and edit templates. Rust's `p`, `fmt`, `tfn`, `for`… come from the language.
+
+**Notes:** Templates are a new `LanguageContributions` field, which plugins can use later (D-043). The engine is platform code and names no language.
+
+**Needs:** Nothing.
+
+- [ ] **Live templates** (§3 Live templates; High)
+- [ ] Create and edit templates (§3 Live templates; Medium)
+
+### S7. VCS: commit and push
+
+**Goal:** Commit chunks and lines, an optional staging-area mode, commit checks before committing, a Push dialog to review what goes, and force push with lease and protected branches.
+
+**Notes:** Where: `oxide-git` (gix, plus `cli.rs` for what gix doesn't do) and the workbench's `commit.rs`. Commit checks reuse S3's pipeline, plus analysis and TODO.
+
+**Needs:** S3, for the commit checks.
+
+- [ ] **Partial commits: chunks and lines** (§4 Commit; High)
+- [ ] **Git staging area mode** (§4 Commit; High)
+- [ ] Commit from the gutter (§4 Commit; Medium)
+- [ ] **Commit checks** (§4 Commit; High)
+- [ ] Commit message history, completion and inspections (§4 Commit; Medium)
+- [ ] **Push Commits dialog** (§4 Push; High)
+- [ ] **Force push (`--force-with-lease`) and protected branches** (§4 Push; High)
+- [ ] Push Rejected handling (§4 Push; Medium)
+
+### S8. VCS: history and compare
+
+**Goal:** A context menu on the log's commits, a file's history and a selection's history, comparing with a revision, branch or tag, comparing commits, getting a file from a revision, and blame's extras.
+
+**Needs:** Nothing. The log menu's rewriting items come in S9.
+
+- [ ] Get from Branch / Get from Revision (§4 Merge, rebase and cherry-pick; Medium)
+- [ ] New Branch from a commit (§4 Branches; Medium)
+- [ ] **Compare with Revision / Branch or Tag, for a file or folder** (§4 Diff viewer; High)
+- [ ] Moving across files (§4 Diff viewer; Medium)
+- [ ] **A commit context menu in the log** (§4 Log and history investigation; High)
+- [ ] **File history (Show History)** (§4 Log and history investigation; High)
+- [ ] Show History for Selection (§4 Log and history investigation; Medium)
+- [ ] Compare two commits (§4 Log and history investigation; Medium)
+- [ ] Compare a commit's file with the local version, and Get from Revision (§4 Log and history investigation; Medium)
+- [ ] Annotation interactions (§4 Blame; Medium)
+- [ ] Annotate Revision / Annotate Previous Revision / Hide Revision (§4 Blame; Medium)
+- [ ] Get a previous revision of a file (§4 Undoing changes; Medium)
+- [ ] New Tag (§4 Tags; Medium)
+
+### S9. VCS: rewrite history, stash and patches
+
+**Goal:** Undo, revert, reset, drop and cherry-pick from the log, interactive rebase with fixup and squash, editing a commit's message, and the stash, shelf, patches and changelists.
+
+**Notes:** Anything that rewrites history asks first and says how to get back (the reflog).
+
+**Needs:** S8, for the log's context menu.
+
+- [ ] **Interactive rebase** (§4 Merge, rebase and cherry-pick; High)
+- [ ] **Cherry-pick from the log** (§4 Merge, rebase and cherry-pick; High)
+- [ ] Cherry-Pick Selected Changes (§4 Merge, rebase and cherry-pick; Medium)
+- [ ] Changelists (§4 Changelists; Medium)
+- [ ] **Stash UI** (§4 Shelve and stash; High)
+- [ ] Shelf (§4 Shelve and stash; Medium)
+- [ ] Create Patch (§4 Patches; Medium)
+- [ ] Apply Patch (§4 Patches; Medium)
+- [ ] **Undo Commit** (§4 Undoing changes; High)
+- [ ] **Revert Commit and Revert Selected Changes** (§4 Undoing changes; High)
+- [ ] Drop Commit and Drop Selected Changes (§4 Undoing changes; Medium)
+- [ ] **Reset Current Branch to Here** (§4 Undoing changes; High)
+- [ ] Edit Commit Message (§4 Editing history; Medium)
+- [ ] Fixup / Squash Into an earlier commit (§4 Editing history; Medium)
+- [ ] Squash Commits (§4 Editing history; Medium)
+
+### S10. Markdown
+
+**Goal:** Headings in Structure and breadcrumbs, and section folding, links to files and headings that complete, navigate and rename, a preview that shows images, block quotes, task lists and HTML, and the editing helpers.
+
+**Notes:** All of it is in `oxide-lang-markdown` and its preview. Raw HTML in the preview renders only what OxIDE's renderer can draw (no webview, PLAN §2.14).
+
+**Needs:** Nothing.
+
+- [ ] **Headings in Structure, File Structure and breadcrumbs; section folding** (§5 Markdown; High)
+- [ ] **Links to files and headers: completion, navigation, Find Usages, Rename** (§5 Markdown; High)
+- [ ] **Preview rendering of images, block quotes, task lists and HTML** (§5 Markdown; High)
+- [ ] Preview scroll sync (§5 Markdown; Medium)
+- [ ] Floating formatting toolbar and shortcuts (§5 Markdown; Medium)
+- [ ] Insert… popup (§5 Markdown; Medium)
+- [ ] Table editing in the editor (§5 Markdown; Medium)
+- [ ] List smart keys (§5 Markdown; Medium)
+- [ ] Run commands from Markdown (§5 Markdown; Medium)
+- [ ] Reformat, hard wrap and Fill Paragraph (§5 Markdown; Medium)
+
+### S11. Agents and MCP
+
+**Goal:** Code intelligence, run and VCS tools in OxIDE's MCP server, a network transport that clients configure themselves, user-configured MCP servers and an agent registry, and line notes on an agent's changes sent back with the next prompt.
+
+**Notes:** The tools call the same actions as S3–S5, S7 and S8, so they come after them.
+
+**Needs:** S3, S4 and S5 (and S7/S8 for the VCS tools).
+
+- [ ] Review changes with line notes sent back to the agent (§1 Get started with Air; Medium)
+- [ ] Agent registry (browse, install, update ACP agents) (§7 AI: Agent workspace; Medium)
+- [ ] More context for attachments: folders, commits, screen, skills (§7 AI: Agent workspace; Medium)
+- [ ] Review changes with code notes (§7 AI: Agent workspace; Medium)
+- [ ] User-configured MCP servers for agents (§7 AI: Agent workspace; Medium)
+- [ ] **Code intelligence tools for agents** (§7 AI: the IDE's MCP server; High)
+- [ ] Execution and run-configuration tools (§7 AI: the IDE's MCP server; Medium)
+- [ ] Editor, file, VCS and search tools (§7 AI: the IDE's MCP server; Medium)
+- [ ] MCP server for external clients over a network transport, with auto-configuration (§7 AI: the IDE's MCP server; Medium)
+
+### S12. Terminal, HTTP client and tools
+
+**Goal:** Search in the terminal, its tabs (rename, split, keep across restarts), running `.http` requests with a response viewer and environments, scratch files, External Tools, and Local History for folders and deleted files.
+
+**Needs:** Nothing.
+
+- [ ] External Tools (§1 Reference: Tools; Medium)
+- [ ] Scratch files and Scratches and Consoles (§2 Project tool window; Medium)
+- [ ] History of folders, the project and several files; restore deleted files (§3 Local History; Medium)
+- [ ] **Search in the terminal** (§6 Terminal; High)
+- [ ] Rename a terminal tab (§6 Terminal; Medium)
+- [ ] Split terminal tabs into groups (§6 Terminal; Medium)
+- [ ] Open a terminal tab as an editor tab (§6 Terminal; Medium)
+- [ ] Sessions restored across restarts (§6 Terminal; Medium)
+- [ ] Shell command completion (§6 Terminal; Medium)
+- [ ] Drag and drop files into the terminal (§6 Terminal; Medium)
+- [ ] Clear terminal (⌘K) and keyboard tab switching (§6 Terminal; Medium)
+- [ ] Executing requests from `.http`/`.rest` files (§6 HTTP Client; Medium)
+- [ ] Response viewer (§6 HTTP Client; Medium)
+- [ ] Environments and variables (§6 HTTP Client; Medium)
+- [ ] cURL conversion (§6 HTTP Client; Medium)
+- [ ] HTTP scratch files (§6 HTTP Client; Medium)
+
+### S13. Project, inspections and Cargo.toml
+
+**Goal:** Inspect Code, inspection profiles, severities and suppression, the Project view (errors, options, its context menu, new Rust files, modules and crates), toolchain and environment settings, project trust and Safe Mode, scopes, Cargo.toml's crate completion and version hints, and spellchecking.
+
+**Notes:** Project trust (Safe Mode) changes what runs when a project opens, so it gets a D-entry, and Chris checks it before it ships.
+
+**Needs:** Nothing.
+
+- [ ] Project trust / Safe Mode (§1 Install, first run and updates; Medium)
+- [ ] More project templates and toolchain setup in New Project (§1 Quick start guide; Medium)
+- [ ] Project view behaviour options (§1 Migrating from VS Code / another JetBrains IDE; Medium)
+- [ ] Ignored files and folders by pattern (§1 Performance tuning; Medium)
+- [ ] Named scopes (local or shared) with the scope pattern language (§1 Scopes and file colours; Medium)
+- [ ] Toolchain settings and setup (§2 Rust toolchain and standard library; Medium)
+- [ ] Project-level environment variables (§2 Environment variables; Medium)
+- [ ] View options: Open Files with Single Click, Always Select Opened File (autoscroll from source), Open Directories with Single Click (§2 Project tool window; Medium)
+- [ ] Errors highlighted in the project tree (§2 Project tool window; Medium)
+- [ ] Context menu: Find Usages, Find in Files / Replace in Files on a folder, Inspect Code, Refactor, Bookmarks, Reformat Code and Optimize Imports on a file or directory, Compare With / Compare File with Editor, Local History, Reload from Disk, External Tools, Override File Type, Diagrams (§2 Project tool window; Medium)
+- [ ] New Rust File attached to its module (§2 Add items to your project; Medium)
+- [ ] New Rust Module (§2 Add items to your project; Medium)
+- [ ] New Cargo Crate (§2 Add items to your project; Medium)
+- [ ] Attach / Detach Cargo projects (§2 Attach Cargo projects; Medium)
+- [ ] Trust dialog, Safe Mode and Trusted Locations (§2 Project security; Medium)
+- [ ] Inspect Code / Run Inspection by Name (§3 Inspections and problems; Medium)
+- [ ] Code Cleanup and Fix All in file (§3 Inspections and problems; Medium)
+- [ ] Inspection profiles and severities (§3 Inspections and problems; Medium)
+- [ ] Suppress or disable from Alt+Enter (§3 Inspections and problems; Medium)
+- [ ] External linter settings (§3 Inspections and problems; Medium)
+- [ ] Crate name and version completion from crates.io (§3 Cargo.toml; Medium)
+- [ ] Crate version hints (§3 Cargo.toml; Medium)
+- [ ] Cargo.toml inspections (§3 Cargo.toml; Medium)
+- [ ] Spellchecking (§3 Natural languages; Medium)
+- [ ] Project security (Safe Mode) (§5 JavaScript; Medium)
+
+### S14. Debugger depth
+
+**Goal:** Muting breakpoints, rerunning, several sessions, Show Execution Point, not stepping into the standard library, Attach to Process, the LLDB console, memory and disassembly views, and coverage.
+
+**Notes:** Coverage needs a tool (likely cargo-llvm-cov), which gets a D-entry.
+
+**Needs:** S5.
+
+- [ ] Debugger memory and disassembly views (§1 Quick start guide; Medium)
+- [ ] Run with Coverage and the Coverage tool window (§1 Quick start guide; Medium)
+- [ ] Mute Breakpoints (§2 Breakpoints; Medium)
+- [ ] Rerun in the Debug window (Ctrl+F5) (§2 Start the debugger session; Medium)
+- [ ] Several debug sessions at once, as tabs (§2 Start the debugger session; Medium)
+- [ ] Variables context menu: Compare Value with Clipboard, Inspect (separate window), Jump to Source (F4), Jump to Type Source, Add to Watches, Copy Value (§2 Examine suspended program; Medium)
+- [ ] Show Execution Point (Alt+F10) (§2 Examine suspended program; Medium)
+- [ ] Do not step into stdlib (§2 Step through; Medium)
+- [ ] Attach to Process (Ctrl+Alt+F5) (§2 Attach to process; Medium)
+- [ ] LLDB console tab (§2 Debug tool window; Medium)
+- [ ] Memory View (§2 Memory, Disassembly, Hex views; Medium)
+- [ ] Disassembly view (§2 Memory, Disassembly, Hex views; Medium)
+- [ ] Run with Coverage, coverage suites and Coverage tool window (§2 Code coverage; Medium)
+
+### S15. VCS breadth and hosting
+
+**Goal:** Dialogs for pull, update, merge and rebase, managing remotes and roots, restoring the workspace on a branch switch, and GitHub (accounts, Open on GitHub, pull requests and their review).
+
+**Notes:** Accounts store tokens, so use the system keychain.
+
+**Needs:** S7 to S9.
+
+- [ ] Clone from a hosting service, shallow clone, unshallow (§4 Repository setup and cloning; Medium)
+- [ ] Add to .gitignore / .git/info/exclude (§4 Repository setup and cloning; Medium)
+- [ ] Manage Remotes / Define remote (§4 Repository setup and cloning; Medium)
+- [ ] Several Git roots in one project / Directory Mappings (§4 Repository setup and cloning; Medium)
+- [ ] Pull dialog with options (§4 Fetch, pull and Update Project; Medium)
+- [ ] Update Project dialog (§4 Fetch, pull and Update Project; Medium)
+- [ ] Update Info tab (§4 Fetch, pull and Update Project; Medium)
+- [ ] Merge dialog with options (§4 Merge, rebase and cherry-pick; Medium)
+- [ ] Rebase dialog with options (§4 Merge, rebase and cherry-pick; Medium)
+- [ ] Restore workspace on branch switch (§4 Branches; Medium)
+- [ ] Deleted-branch notification with Restore, View Commits and Delete Tracked Branch (§4 Branches; Medium)
+- [ ] New Worktree dialog (§4 Worktrees; Medium)
+- [ ] Conflicts dialog (§4 Resolving conflicts; Medium)
+- [ ] Merge tool extras (§4 Resolving conflicts; Medium)
+- [ ] GitHub accounts (§4 GitHub integration; Medium)
+- [ ] Open on GitHub (§4 GitHub integration; Medium)
+- [ ] Pull Requests tool window (§4 GitHub integration; Medium)
+- [ ] PR code review (§4 GitHub integration; Medium)
+
+### S16. Workbench, keymaps and other languages
+
+**Goal:** More keymaps and chords, accessibility, floating tool windows, Search Everywhere's text tab, the CLI's `--line` and `--wait`, importing settings, and the other languages' gaps (JSON schemas, HTML, JS/TS tooling, Axum endpoints, a Rust REPL).
+
+**Notes:** Before starting JS/TS inlay hints, check live whether they already show.
+
+**Needs:** Nothing.
+
+- [ ] Import settings from another IDE or VS Code (§1 Install, first run and updates; Medium)
+- [ ] Other predefined keymaps (VS Code, IntelliJ Classic, macOS System Shortcuts and so on) and keymaps from plugins (§1 Migrating from VS Code / another JetBrains IDE; Medium)
+- [ ] Screen reader support (§1 Accessibility; Medium)
+- [ ] Keyboard focus for the main toolbar and status bar (§1 Accessibility; Medium)
+- [ ] Floating / undocked / windowed tool windows (§1 User interface; Medium)
+- [ ] Two-stroke (chord) shortcuts (§1 Configure keyboard shortcuts; Medium)
+- [ ] Open at a line and column (`--line N --column M <file>`) (§1 Command-line interface; Medium)
+- [ ] `--wait` (use the IDE as `$EDITOR` / `git commit` editor) (§1 Command-line interface; Medium)
+- [ ] Include non-project items (§3 Search Everywhere; Medium)
+- [ ] Text tab (§3 Search Everywhere; Medium)
+- [ ] Mnemonic bookmarks (§3 Bookmarks; Medium)
+- [ ] Schema widget on the status bar (§5 JSON; Medium)
+- [ ] Custom schema mappings (§5 JSON; Medium)
+- [ ] Whole SchemaStore catalog for JSON (§5 JSON; Medium)
+- [ ] Built-in preview and Open in Browser (§5 HTML; Medium)
+- [ ] Wrap with Tag and closing tags filled in (§5 HTML; Medium)
+- [ ] ESLint integration (§5 JavaScript; Medium)
+- [ ] Prettier and code-style options (§5 JavaScript; Medium)
+- [ ] Refactorings (§5 JavaScript; Medium)
+- [ ] Inlay hints for JS/TS (§5 JavaScript; Medium)
+- [ ] Rust REPL (evcxr) (§6 Rust REPL console; Medium)
+- [ ] URL path and query completion for Axum routes (§6 Axum / web framework endpoints; Medium)
+- [ ] Go to endpoint definition/usages and route inlay hints (§6 Axum / web framework endpoints; Medium)
+- [ ] Endpoints tool window (§6 Axum / web framework endpoints; Medium)
+
+### S17. Sweep of the Low gaps
+
+**Goal:** go through GAPS.md's Low gaps that no stage picked up, and promote, schedule or close each one.
+
+## ADR track
+
+These wait on Chris's decisions: each needs an ADR with options and a recommendation, and Chris decides.
+
+### A1. AI in the editor
+
+Inline and full-line completion, next edit suggestions, and AI commit messages. **Chris's choice:** which models and providers (local, an API, agents over ACP), and what leaves the machine.
+
+- [ ] Full Line code completion (§3 Code completion; Medium)
+- [ ] **Inline code completion (single line and whole block)** (§7 AI: in-editor assistance; High)
+- [ ] Next edit suggestions (§7 AI: in-editor assistance; Medium)
+- [ ] AI provider setup (subscription, own API keys, local models) (§7 AI: in-editor assistance; Medium)
+- [ ] AI commit message generation (§7 AI: in-editor assistance; Medium)
+
+### A2. Remote development
+
+A thin client with a remote backend over SSH, SSH configurations, WSL2, and port forwarding. **Chris's choice:** whether OxIDE splits into a client and a backend, and what runs where.
+
+- [ ] SSH configurations (§6 SSH; Medium)
+- [ ] **Remote development over SSH (thin client and remote backend)** (§7 Remote development; High)
+- [ ] SSH configurations (§7 Remote development; Medium)
+- [ ] WSL2 projects (§7 Remote development; Medium)
+- [ ] Port forwarding and reverse port forwarding (§7 Remote development; Medium)
+
+### A3. Dev Containers and Docker
+
+Starting a Dev Container from `devcontainer.json` and Docker integration. **Chris's choice:** whether OxIDE does containers itself, and whether this rests on A2.
+
+- [ ] Start a Dev Container from `devcontainer.json`, mounting or cloning the sources (§7 Dev Containers; Medium)
+- [ ] Dev Container from the Welcome screen or a Git repository, on local or remote Docker (§7 Dev Containers; Medium)
+- [ ] Docker integration and container registries (§7 Dev Containers; Medium)
+
+### A4. Database tools
+
+Already Phase 5 (D-527): connections, introspection, the Database tool window, consoles, results and SQL code assistance. S4's syntax-level SQL injection doesn't wait for this.
+
+- [ ] Data sources (connection configurations) (§8 Connecting: data sources, drivers, sessions; Medium)
+- [ ] Vendor support (§8 Connecting: data sources, drivers, sessions; Medium)
+- [ ] SSH tunnels and SSL (§8 Connecting: data sources, drivers, sessions; Medium)
+- [ ] Transactions (§8 Connecting: data sources, drivers, sessions; Medium)
+- [ ] Schema introspection (§8 Introspection and metadata; Medium)
+- [ ] DDL data sources and mappings (§8 Introspection and metadata; Medium)
+- [ ] Database tool window (§8 Database Explorer; Medium)
+- [ ] Query consoles (§8 Query console and running SQL; Medium)
+- [ ] Query files and attaching SQL files to a data source (§8 Query console and running SQL; Medium)
+- [ ] Executing statements (§8 Query console and running SQL; Medium)
+- [ ] User parameters (§8 Query console and running SQL; Medium)
+- [ ] Result display (§8 Query results; Medium)
+- [ ] Schema-aware completion, resolution and inspections (§8 SQL editing; Medium)
+- [ ] SQL dialects (§8 SQL editing; Medium)
+- [ ] SQL code style and formatter (§8 SQL editing; Medium)
+- [ ] Data editor for tables and results (§8 Data editor and viewer; Medium)
+
+### A5. Plugin marketplace
+
+Already Phase 5 (D-527): finding, installing and trusting plugins.
+
+- [ ] Plugin marketplace (browse, search, install, suggested plugins) (§1 Plugins; Medium)
+
+### A6. Updates and distribution
+
+Update checks, patch updates and What's New. **Chris's choice:** how OxIDE is signed, hosted and updated.
+
+- [ ] IDE update checks and What's New (§1 Install, first run and updates; Medium)
