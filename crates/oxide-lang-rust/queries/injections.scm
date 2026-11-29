@@ -42,3 +42,51 @@
   (#match? @_type "(^|::)(Regex|RegexBuilder|bytes::Regex)$")
   (#eq? @_new "new")
   (#set! injection.language "regex"))
+
+; SQL in database queries (D-594): sqlx's `query!` family (`query!`,
+; `query_as!`, `query_scalar!`, `query_unchecked!` …), its `query*`
+; functions, and Diesel's `sql_query`: the first string given.
+((macro_invocation
+  macro: [
+    (identifier) @_m
+    (scoped_identifier name: (identifier) @_m)
+  ]
+  (token_tree
+    .
+    [
+      (string_literal (string_content) @injection.content)
+      (raw_string_literal (string_content) @injection.content)
+    ]))
+  (#match? @_m "^query(_as|_scalar)?(_unchecked)?$")
+  (#set! injection.language "sql"))
+
+((macro_invocation
+  macro: [
+    (identifier) @_m
+    (scoped_identifier name: (identifier) @_m)
+  ]
+  (token_tree
+    (identifier)
+    .
+    ","
+    .
+    [
+      (string_literal (string_content) @injection.content)
+      (raw_string_literal (string_content) @injection.content)
+    ]))
+  (#match? @_m "^query_as(_unchecked)?$")
+  (#set! injection.language "sql"))
+
+((call_expression
+  function: [
+    (identifier) @_f
+    (scoped_identifier name: (identifier) @_f)
+  ]
+  arguments: (arguments
+    .
+    [
+      (string_literal (string_content) @injection.content)
+      (raw_string_literal (string_content) @injection.content)
+    ]))
+  (#match? @_f "^(query(_as|_scalar)?|sql_query)$")
+  (#set! injection.language "sql"))

@@ -89,7 +89,7 @@ pub mod state;
 mod status;
 mod stripe;
 mod structure;
-mod syntax;
+pub mod syntax;
 pub mod syntax_theme;
 pub mod table_file;
 mod terminal;

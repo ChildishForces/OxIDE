@@ -29,3 +29,5 @@ cc = "1"
 [dev-dependencies]
 # Doc comments are Markdown (D-080).
 oxide-lang-markdown.workspace = true
+# SQL in sqlx's and Diesel's query strings (D-594).
+oxide-lang-sql.workspace = true

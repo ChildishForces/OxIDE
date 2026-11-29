@@ -151,7 +151,7 @@
 - [ ] Cargo feature toggles (§3 Conditional compilation; Medium)
 - [ ] Target triple switcher (§3 Conditional compilation; Medium)
 - [ ] Greyed-out inactive code (§3 Conditional compilation; Medium)
-- [ ] **SQL injected into other languages' strings (Rust included)** (§8 SQL editing; High)
+- [x] **SQL injected into other languages' strings (Rust included)** (§8 SQL editing; High) (D-594; the syntax half — schema-aware SQL is P5a)
 
 ### S5. Build, run and test
 

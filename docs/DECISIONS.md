@@ -8812,6 +8812,16 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
   - Actions on Save on a copy of `axum-service`, `state.rs` starting with an unused `use std::fmt::Write;` and ending with `fn   messy( a:u32 )->u32{a+1}`: after an edit and ⌘S, the file on disk had the import removed and `messy` formatted by rustfmt;
   - Reformat Cargo Project formatted a file nobody had open.
 
+### D-594 · SQL in Rust's query strings, and semantic tokens kept off other languages (S4)
+
+- **What:** Rust's `injections.scm` injects SQL into the first string given to sqlx's `query!`, `query_scalar!` and their `_unchecked` forms; into the string after the type in `query_as!`; and into the first argument of the `query`, `query_as`, `query_scalar` and Diesel `sql_query` functions. Raw strings are included. This is the syntax half of GAPS §8's High item; schema-aware SQL waits for the database tools (Phase 5).
+- **Semantic tokens over injections:** rust-analyzer's `string` token covered the whole string and painted over SQL's colours (seen live: the keywords appeared only before its tokens came).
+  - Now a semantic token that overlaps a span of an injected layer in another language than the document's isn't drawn (`syntax::foreign_spans`).
+  - That helps Rust's regexes (D-531) and doc comments' Markdown the same way.
+  - Rust re-parsed inside macros is the same language, so rust-analyzer's colours there stay.
+- **Tests:** `oxide-lang-rust`: the four forms injected as SQL, a plain string not; `SELECT` highlighted by SQL's grammar and counted as another language's span.
+- **Live check:** a file of sqlx and Diesel calls in a copy of `axum-service`, 14 s in (with rust-analyzer's tokens): SQL keywords in SQL's colour inside the strings, the plain string all string.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

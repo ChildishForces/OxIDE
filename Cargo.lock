@@ -5204,6 +5204,7 @@ dependencies = [
  "cc",
  "oxide-editor",
  "oxide-lang-markdown",
+ "oxide-lang-sql",
  "oxide-render",
  "oxide-syntax",
  "oxide-text",

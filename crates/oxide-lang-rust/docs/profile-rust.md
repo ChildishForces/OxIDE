@@ -205,6 +205,8 @@ Brackets and double quotes pair as they do in every language (see [the editor](d
 
 Rust files are highlighted with a tree-sitter grammar whose colours follow IntelliJ's. rust-analyzer's semantic highlighting is layered on top of the grammar's colours, so lifetimes, mutable variables, macros, attributes and similar items get their own colours. Code inside macro calls and `macro_rules!` is highlighted as Rust.
 
+SQL in database queries is highlighted as SQL: the string given to sqlx's `query!`, `query_as!` (after the type), `query_scalar!` and their `_unchecked` forms, to its `query`, `query_as` and `query_scalar` functions, and to Diesel's `sql_query`, raw strings included.
+
 Doc comments (`///`, `//!`, `/** */` and `/*! */`) are highlighted as Markdown, so bold, inline code, links and code blocks stand out. To show a doc comment formatted in place, use {{action:editor.toggleRenderedDoc}}. To render every doc comment in the file, use {{action:editor.toggleRenderedDocs}}. See [The editor](doc:editor).
 
 The Rust language also provides sticky headers for items, control flow and closures; breadcrumbs and the Structure view with RustRover's symbol icons and visibility marks; folding for block comments, `use` groups and runs of line comments; and `//` and `/* */` for commenting lines out.

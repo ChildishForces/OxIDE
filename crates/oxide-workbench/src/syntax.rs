@@ -74,12 +74,26 @@ impl Styles {
     /// `rows`, not from the cache.
     fn compute(&self, rope: &Rope, rows: Range<usize>) -> Vec<RowStyles> {
         let semantic = self.semantic.borrow();
-        self.grammar(rope, rows.clone())
+        let (grammar, foreign) = self.grammar(rope, rows.clone());
+        grammar
             .into_iter()
+            .zip(foreign)
             .zip(rows)
-            .map(|(line, row)| {
+            .map(|((line, foreign), row)| {
                 let line = match semantic.get(row) {
-                    Some(top) => semantic::overlay(&line, top, |below, top| top.over(below)),
+                    Some(top) => {
+                        // Not over another language injected (D-594): a
+                        // server's "string" over SQL or a regex, its
+                        // "comment" over a doc comment's Markdown.
+                        let top: Vec<(Range<usize>, Highlight)> = top
+                            .iter()
+                            .filter(|(r, _)| {
+                                !foreign.iter().any(|f| f.start < r.end && r.start < f.end)
+                            })
+                            .cloned()
+                            .collect();
+                        semantic::overlay(&line, &top, |below, top| top.over(below))
+                    }
                     None => line,
                 };
                 line.into_iter()
@@ -90,14 +104,35 @@ impl Styles {
     }
 
     /// The grammar's styles for `rows`, with injected layers painted
-    /// over (each keeps the colour below where it has none).
-    fn grammar(&self, rope: &Rope, rows: Range<usize>) -> Rows {
+    /// over (each keeps the colour below where it has none); and, per
+    /// row, the spans of layers in another language than the document's
+    /// (D-594).
+    fn grammar(&self, rope: &Rope, rows: Range<usize>) -> (Rows, Vec<Vec<Range<usize>>>) {
         let Some(syntax) = &self.syntax else {
-            return vec![Vec::new(); rows.len()];
+            return (vec![Vec::new(); rows.len()], vec![Vec::new(); rows.len()]);
         };
         let layers = syntax.borrow().highlight_layers(rope, rows.clone());
-        crate::syntax_theme::layer_styles(layers, rows.len())
+        let foreign = foreign_spans(&layers, rows.len());
+        (
+            crate::syntax_theme::layer_styles(layers, rows.len()),
+            foreign,
+        )
     }
+}
+
+/// Per row, the byte ranges of spans from layers in another language than
+/// the first (the document's own; D-594).
+pub fn foreign_spans(layers: &[oxide_syntax::Layer], rows: usize) -> Vec<Vec<Range<usize>>> {
+    let mut out = vec![Vec::new(); rows];
+    let Some(own) = layers.first().map(|l| l.grammar.name) else {
+        return out;
+    };
+    for layer in layers.iter().skip(1).filter(|l| l.grammar.name != own) {
+        for (row, spans) in out.iter_mut().zip(&layer.rows) {
+            row.extend(spans.iter().map(|s| s.bytes.clone()));
+        }
+    }
+    out
 }
 
 impl LineStyles for Styles {

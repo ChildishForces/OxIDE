@@ -711,8 +711,11 @@ mod highlight_tests {
     /// Rust's and Markdown's grammars, found by name as the workbench
     /// finds them.
     fn languages() -> oxide_syntax::Languages {
-        let langs: Vec<Box<dyn Language>> =
-            vec![Box::new(Rust), Box::new(oxide_lang_markdown::Markdown)];
+        let langs: Vec<Box<dyn Language>> = vec![
+            Box::new(Rust),
+            Box::new(oxide_lang_markdown::Markdown),
+            Box::new(oxide_lang_sql::Sql),
+        ];
         let grammars: Vec<_> = oxide_workbench::language::contributions(&langs)
             .grammars
             .into_iter()
@@ -724,6 +727,61 @@ mod highlight_tests {
                 .find(|(names, _)| names.contains(&name))
                 .map(|(_, g)| g.clone())
         })
+    }
+
+    /// SQL in database queries (D-594): sqlx's `query!` and `query_as!`
+    /// (after its type), its `query` function and Diesel's `sql_query`,
+    /// raw strings too; other strings stay strings.
+    #[test]
+    fn query_strings_are_sql() {
+        let src = r##"fn f() {
+    sqlx::query!("SELECT id FROM todos WHERE done = $1", true);
+    let t = query_as!(Todo, r#"SELECT * FROM todos"#);
+    sqlx::query("DELETE FROM todos").execute(&pool);
+    diesel::sql_query("UPDATE todos SET done = true");
+    println!("SELECT not sql");
+}
+"##;
+        let rope = oxide_syntax::Rope::from_str(src);
+        let langs = languages();
+        let doc = SyntaxDoc::new(langs.get("rust").unwrap(), &langs, &rope);
+        let sql: Vec<String> = doc
+            .injections()
+            .iter()
+            .filter(|i| i.grammar.name.eq_ignore_ascii_case("sql"))
+            .flat_map(|i| {
+                i.ranges
+                    .iter()
+                    .map(|r| src[r.start_byte..r.end_byte].to_string())
+            })
+            .collect();
+        assert_eq!(
+            sql,
+            [
+                "SELECT id FROM todos WHERE done = $1",
+                "SELECT * FROM todos",
+                "DELETE FROM todos",
+                "UPDATE todos SET done = true",
+            ],
+            "{sql:?}"
+        );
+        // The keywords are coloured as SQL's.
+        let layers = doc.highlight_layers(&rope, 1..2);
+        let line = rope.line(1).to_string();
+        let sql_keyword = layers.iter().any(|l| {
+            l.grammar.name.eq_ignore_ascii_case("sql")
+                && l.rows[0].iter().any(|s| &line[s.bytes.clone()] == "SELECT")
+        });
+        assert!(sql_keyword, "SELECT highlighted by SQL's grammar");
+        // A server's "string" token isn't drawn over it (D-594): SQL's
+        // spans are another language's.
+        let foreign = oxide_workbench::syntax::foreign_spans(&layers, 1);
+        assert!(
+            foreign[0].iter().any(|r| &line[r.clone()] == "SELECT"),
+            "{foreign:?}"
+        );
+        let plain = doc.highlight_layers(&rope, 5..6);
+        assert!(oxide_workbench::syntax::foreign_spans(&plain, 1)[0].is_empty());
     }
 
     #[test]
