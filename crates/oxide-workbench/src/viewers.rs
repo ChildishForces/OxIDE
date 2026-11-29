@@ -133,9 +133,13 @@ enum Source {
     Drawn(Box<dyn Fn() -> Option<oxide_render::Frame>>),
 }
 
-/// Shows a picture: fitted (when larger) or zoomed, centred, scrolled
-/// when it's bigger than the view. Transparent pixels show a checkerboard
-/// (images); a drawing shows on the view's own background.
+/// Room kept between the view's edges and the picture: when it's fitted,
+/// and at the ends of panning when it's larger (D-540).
+const PICTURE_PAD: f32 = 16.0;
+
+/// Shows a picture: fitted (when larger) or zoomed, centred, scrolled or
+/// dragged (panned) when it's bigger than the view. Transparent pixels show
+/// a checkerboard (images); a drawing shows on the view's own background.
 pub struct Picture {
     source: Source,
     checker: bool,
@@ -154,6 +158,12 @@ pub struct Picture {
     /// top as a page).
     top_left: bool,
     label: String,
+    /// The view's bounds at the last draw (zooming keeps its centre).
+    view: Rect,
+    /// Larger than the view on either axis: it can be panned.
+    pannable: bool,
+    /// Panning: where the mouse went down, and the offset then.
+    drag: Option<((f32, f32), (f32, f32))>,
 }
 
 impl Picture {
@@ -169,6 +179,9 @@ impl Picture {
             shown_zoom: 1.0,
             top_left: !checker,
             label,
+            view: Rect::new(0.0, 0.0, 0.0, 0.0),
+            pannable: false,
+            drag: None,
         }
     }
 
@@ -195,13 +208,33 @@ impl Picture {
     }
 
     pub fn zoom_by(&mut self, factor: f32) {
-        let z = (self.shown_zoom * factor).clamp(0.05, 32.0);
-        self.zoom = Some(z);
+        self.zoom_to((self.shown_zoom * factor).clamp(0.05, 32.0));
     }
 
     pub fn actual_size(&mut self) {
-        self.zoom = Some(1.0);
-        self.offset = (0.0, 0.0);
+        self.zoom_to(1.0);
+    }
+
+    /// Zoom to `z`, keeping what's at the view's centre there.
+    fn zoom_to(&mut self, z: f32) {
+        let b = self.view;
+        let old = self.shown_zoom;
+        let axis = |offset: f32, view: f32, size: f32| {
+            let (was, now) = (size * old, size * z);
+            // The share of the picture at the view's centre (its middle
+            // when it fitted on this axis).
+            let f = if was + 2.0 * PICTURE_PAD > view && was > 0.0 {
+                ((offset + view / 2.0 - PICTURE_PAD) / was).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            f * now + PICTURE_PAD - view / 2.0
+        };
+        self.offset = (
+            axis(self.offset.0, b.w, self.size.0),
+            axis(self.offset.1, b.h, self.size.1),
+        );
+        self.zoom = Some(z);
     }
 
     pub fn fit(&mut self) {
@@ -210,36 +243,58 @@ impl Picture {
     }
 
     /// Where the picture goes in `b`, at the zoom shown.
+    /// With [`PICTURE_PAD`] inside the view: fitted within it, centred in
+    /// it, and panned up to it at either end (D-540).
     fn placed(&mut self, b: Rect) -> Rect {
+        self.view = b;
         let (w, h) = self.size;
+        let inner = (
+            (b.w - 2.0 * PICTURE_PAD).max(1.0),
+            (b.h - 2.0 * PICTURE_PAD).max(1.0),
+        );
         let z = match self.zoom {
             Some(z) => z,
             // A page (a font's samples) fits its width and scrolls down.
-            None if w > 0.0 && self.top_left => (b.w / w).min(1.0),
-            None if w > 0.0 && h > 0.0 => (b.w / w).min(b.h / h).min(1.0),
+            None if w > 0.0 && self.top_left => (inner.0 / w).min(1.0),
+            None if w > 0.0 && h > 0.0 => (inner.0 / w).min(inner.1 / h).min(1.0),
             None => 1.0,
         };
         self.shown_zoom = z;
         let (sw, sh) = (w * z, h * z);
-        // Centred when it fits; scrolled (offset clamped) when it doesn't.
-        let max = ((sw - b.w).max(0.0), (sh - b.h).max(0.0));
+        // Centred when it fits; panned (offset clamped) when it doesn't,
+        // with the pad at either end.
+        let max = (
+            (sw + 2.0 * PICTURE_PAD - b.w).max(0.0),
+            (sh + 2.0 * PICTURE_PAD - b.h).max(0.0),
+        );
         self.offset.0 = self.offset.0.clamp(0.0, max.0);
         self.offset.1 = self.offset.1.clamp(0.0, max.1);
-        let x = if sw <= b.w && !self.top_left {
-            b.x + (b.w - sw) / 2.0
-        } else if sw <= b.w {
-            b.x
-        } else {
-            b.x - self.offset.0
+        self.pannable = max.0 > 0.0 || max.1 > 0.0;
+        let place = |start: f32, view: f32, size: f32, max: f32, offset: f32| {
+            if max > 0.0 {
+                start + PICTURE_PAD - offset
+            } else if self.top_left {
+                start + PICTURE_PAD
+            } else {
+                start + (view - size) / 2.0
+            }
         };
-        let y = if sh <= b.h && !self.top_left {
-            b.y + (b.h - sh) / 2.0
-        } else if sh <= b.h {
-            b.y
-        } else {
-            b.y - self.offset.1
-        };
+        let x = place(b.x, b.w, sw, max.0, self.offset.0);
+        let y = place(b.y, b.h, sh, max.1, self.offset.1);
         Rect::new(x.round(), y.round(), sw.round(), sh.round())
+    }
+
+    /// The cursor for where it is: a hand when it can be panned.
+    fn set_cursor(&self, cx: &mut EventCx) {
+        use winit::window::CursorIcon;
+        let icon = match (self.drag.is_some(), self.pannable) {
+            (true, _) => CursorIcon::Grabbing,
+            (false, true) => CursorIcon::Grab,
+            _ => CursorIcon::Default,
+        };
+        if let Some(w) = cx.window() {
+            w.set_cursor(icon);
+        }
     }
 }
 
@@ -318,10 +373,49 @@ impl Widget for Picture {
                 cx.set_needs_display();
                 true
             }
-            Event::MouseDown { .. } => {
+            Event::MouseEntered | Event::MouseMoved { .. } => {
+                self.set_cursor(cx);
+                false
+            }
+            Event::MouseExited => {
+                if self.drag.is_none()
+                    && let Some(w) = cx.window()
+                {
+                    w.set_cursor(winit::window::CursorIcon::Default);
+                }
+                false
+            }
+            Event::MouseDown { pos, .. } => {
                 let id = cx.id();
                 cx.focus(id);
+                // Dragged to pan (D-540), when larger than the view.
+                if self.pannable {
+                    self.drag = Some((*pos, self.offset));
+                    self.set_cursor(cx);
+                    return true;
+                }
                 false
+            }
+            Event::MouseDragged { pos } => {
+                let Some((from, offset)) = self.drag else {
+                    return false;
+                };
+                // Whole device pixels, as scrolling's.
+                let s = cx.scale();
+                let to = (
+                    (((offset.0 - (pos.0 - from.0)) * s).round()) / s,
+                    (((offset.1 - (pos.1 - from.1)) * s).round()) / s,
+                );
+                if to != self.offset {
+                    self.offset = to;
+                    cx.set_needs_display();
+                }
+                true
+            }
+            Event::MouseUp { .. } if self.drag.is_some() => {
+                self.drag = None;
+                self.set_cursor(cx);
+                true
             }
             _ => false,
         }
@@ -997,6 +1091,47 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Fitted inside the pad; panned up to the pad at either end; zooming
+    /// keeps the view's centre (D-540).
+    #[test]
+    fn pictures_pad_pan_and_zoom_about_the_centre() {
+        let px = Source::Pixels {
+            rgba: vec![0; 4],
+            width: 1,
+            height: 1,
+        };
+        let mut p = Picture::new(px, (1000.0, 500.0), true, "x".into());
+        let view = Rect::new(0.0, 0.0, 532.0, 400.0);
+        // Fit: 500 wide inside 16 px each side, centred.
+        let r = p.placed(view);
+        assert_eq!((r.x, r.w, r.h), (16.0, 500.0, 250.0));
+        assert!(!p.pannable);
+        // 1:1 is larger: centred on the picture's middle, pannable.
+        p.actual_size();
+        let r = p.placed(view);
+        assert!(p.pannable);
+        assert_eq!(r.x + r.w / 2.0, 266.0, "its middle at the view's");
+        // Panned all the way left and up: the pad before its edges.
+        p.offset = (-500.0, -500.0);
+        let r = p.placed(view);
+        assert_eq!((r.x, r.y), (16.0, 16.0));
+        // And all the way right and down: the pad after them.
+        p.offset = (1e6, 1e6);
+        let r = p.placed(view);
+        assert_eq!((r.x + r.w, r.y + r.h), (532.0 - 16.0, 400.0 - 16.0));
+        // Zooming in keeps what's at the centre there.
+        p.offset = (300.0, 100.0);
+        let r = p.placed(view);
+        let at = ((266.0 - r.x) / r.w, (200.0 - r.y) / r.h);
+        p.zoom_by(2.0);
+        let r = p.placed(view);
+        let now = ((266.0 - r.x) / r.w, (200.0 - r.y) / r.h);
+        assert!(
+            (at.0 - now.0).abs() < 0.002 && (at.1 - now.1).abs() < 0.002,
+            "{at:?} {now:?}"
+        );
     }
 
     /// A collection shows each face, each in itself.

@@ -7881,6 +7881,22 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - Snapshots on `fixtures/viewers`: `broken.png`, `broken.zip`, `empty.png`, `broken.svg` and `Inter-Family.ttc` look right.
   - fmt, clippy (zero warnings), all tests.
 
+### D-540 · Pictures pan by dragging, with room inside the view
+
+- **What (Chris):** "If we are adding zoom we should also have panning (with a little padding on the inside of the viewport)."
+- **Panning:** the image and font viewers' `Picture` can be dragged when it's larger than the view on either axis. The pointer is a hand (`Grab`), and a closed hand while dragging. Offsets are whole device pixels. Scrolling still pans too.
+- **Padding:** 16 px (`PICTURE_PAD`) inside the view.
+  - A fitted picture fits within it.
+  - A larger one pans until its edge is 16 px from the view's, at either end, so you can see where the picture stops.
+  - A font's samples start 16 px in.
+- **Zooming keeps the view's centre:** Zoom In and Zoom Out keep what's at the middle of the view there, and 1:1 does too. 1:1 from Fit opens on the picture's middle, where it used to open on its top left.
+- **Docs:** `file-previews.md`.
+- **Verified:**
+  - A unit test: the fit inside the pad, the pan limits at both ends, and a 2× zoom keeping the centre (within 0.2%).
+  - Snapshots of `huge-4000x3000.png`, fitted and at 1:1.
+  - fmt, clippy (zero warnings), all tests.
+- **Not verified:** the drag itself. The snapshot input has no press-and-drag step, so I couldn't drive it by hand.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
