@@ -589,4 +589,46 @@ mod tests {
         tree.mouse_down(row(1), MouseButton::Left, 1);
         assert_eq!(chosen.get(), Some(1), "a click chooses it");
     }
+
+    /// One in a popover (a colour picker's format menu): choosing in its
+    /// list leaves the popover open (D-572).
+    #[test]
+    fn choosing_in_a_popover_keeps_the_popover() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((400.0, 300.0), 1.0, &mut text);
+        let popover = tree.show_overlay(
+            Panel::new(Style::default()),
+            oxide_render::Rect::new(10.0, 10.0, 20.0, 20.0),
+            crate::kit::OverlayOptions {
+                dismiss_on_outside_click: true,
+                ..Default::default()
+            },
+        );
+        let chosen = Rc::new(Cell::new(None));
+        let c = chosen.clone();
+        let b = tree.add_child(
+            popover,
+            PopUpButton::new(vec!["RGB".into(), "HSL".into()], 0)
+                .on_change(move |_, i| c.set(Some(i))),
+        );
+        tree.layout((400.0, 300.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        let f = tree.frame(b);
+        let at = (f.x + 4.0, f.y + f.h / 2.0);
+        tree.mouse_down(at, MouseButton::Left, 1);
+        tree.mouse_up(at, MouseButton::Left);
+        let overlay = tree.get_mut_quiet::<PopUpButton>(b).unwrap().open.unwrap();
+        tree.layout((400.0, 300.0), 1.0, &mut text);
+        tree.paint(&mut scene, &mut text);
+        let lf = tree.frame(tree.children(overlay)[0]);
+        let row1 = (lf.x + 20.0, lf.y + 1.5 * super::super::POPUP_ROW);
+        tree.mouse_down(row1, MouseButton::Left, 1);
+        tree.mouse_up(row1, MouseButton::Left);
+        assert_eq!(chosen.get(), Some(1));
+        assert!(tree.is_overlay(popover), "the popover stays open");
+    }
 }

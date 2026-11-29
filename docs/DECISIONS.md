@@ -8439,6 +8439,12 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
 - **Verified:** clippy clean, tests pass. A cursor isn't drawn in snapshots, so it's untested live.
 - **Revisit:** if the text part should show the I-beam (no text field sets it yet).
 
+### D-572 · An overlay opened from inside another is owned by it
+
+- **What:** choosing a format in a colour well's picker closed the picker. The format menu's list is an overlay of its own, so a click in it counted as a click outside the picker, which dismissed it. Now `EventCx::show_overlay` (through `set_overlay_opener`) makes an overlay opened by a widget inside another overlay owned by that overlay, as `show_overlay_from` does for submenus (D-231): a click in it keeps the outer one, and closing the outer one closes it. An owner given explicitly is kept.
+- **Why:** every pop-up button, menu or popup opened from inside a popover had the same bug; fixing it in the tree fixes them all.
+- **Verified:** a test opens a pop-up button's list inside a popover and chooses a row: the choice is made and the popover stays (it fails without the change). Clippy clean, workspace tests pass. Not clicked in a live window.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -814,9 +814,16 @@ impl WidgetTree {
 
     /// Move an overlay to a new anchor (e.g. the caret moved).
     /// Record `opener` as the widget that opened overlay `id` (D-274).
+    /// An opener inside another overlay (a pop-up button in a popover)
+    /// makes that one its owner (D-572): choosing in it doesn't dismiss
+    /// the popover, and closing the popover closes it.
     pub(crate) fn set_overlay_opener(&mut self, id: WidgetId, opener: WidgetId) {
+        let within = self.overlay_of(opener).filter(|&o| o != id);
         if let Some(o) = self.overlays.iter_mut().find(|o| o.id == id) {
             o.opener = Some(opener);
+            if o.owner.is_none() {
+                o.owner = within;
+            }
         }
     }
 
@@ -1757,7 +1764,7 @@ impl WidgetTree {
     }
 
     /// The overlay containing `id`, if any.
-    fn overlay_of(&self, mut id: WidgetId) -> Option<WidgetId> {
+    pub(crate) fn overlay_of(&self, mut id: WidgetId) -> Option<WidgetId> {
         loop {
             if self.is_overlay(id) {
                 return Some(id);
