@@ -19,6 +19,8 @@
 //!   doesn't install it (`npm i -g typescript-language-server
 //!   typescript`); without it, editing works without code insight.
 
+pub mod tooling;
+
 pub mod intentions;
 pub mod packages;
 mod rewrites;
@@ -126,6 +128,10 @@ fn file_icon(extensions: &[&'static str], svg: &[u8]) -> oxide_workbench::langua
 pub struct TypeScript;
 
 impl Language for TypeScript {
+    fn profiles(&self) -> Vec<Box<dyn oxide_workbench::profile::LanguageProfile>> {
+        vec![Box::new(tooling::typescript::TypeScriptProfile)]
+    }
+
     fn id(&self) -> &'static str {
         "typescript"
     }

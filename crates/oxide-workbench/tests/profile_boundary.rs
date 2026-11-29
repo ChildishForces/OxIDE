@@ -1,5 +1,5 @@
 //! D-070: platform crates never name a language or its tools; those live in
-//! language crates (`oxide-lang-*`) and profiles (`oxide-profile-*`). This
+//! language crates (`oxide-lang-*`), whose tooling (what were profiles) is in their `src/tooling/` (ADR 0021). This
 //! fails if one does (comments and the LSP crate's end-to-end test against
 //! a real server are allowed).
 //!
@@ -79,6 +79,8 @@ const ALLOWED_IN_LANGUAGES: &[(&str, &str)] = &[
 
 /// Where a language crate's run configuration templates live (D-174).
 const RUN_TEMPLATES: &str = "src/run.rs";
+/// Where a language crate's tooling lives (ADR 0021): what were profiles.
+const TOOLING: &str = "src/tooling/";
 
 fn sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -175,7 +177,9 @@ fn language_crates_bring_no_tooling() {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
-            if rel == format!("{name}/{RUN_TEMPLATES}") {
+            if rel == format!("{name}/{RUN_TEMPLATES}")
+                || rel.starts_with(&format!("{name}/{TOOLING}"))
+            {
                 continue;
             }
             for (n, line) in std::fs::read_to_string(&f).unwrap().lines().enumerate() {
@@ -195,7 +199,7 @@ fn language_crates_bring_no_tooling() {
     assert!(
         found.is_empty(),
         "tooling in language crates (only their run configuration templates, src/run.rs, \
-         may run tools; the rest belongs to a profile):\n{}",
+         and their tooling, src/tooling/, may run tools; ADR 0021):\n{}",
         found.join("\n")
     );
 }

@@ -17,6 +17,8 @@ serde_json = "1"
 tree-sitter-go = "0.25"
 # The vendored go.mod, go.sum and go.work parsers' language functions.
 tree-sitter-language = "0.1"
+# The go tooling (ADR 0021).
+oxide-ui.workspace = true
 
 [build-dependencies]
 # Builds the vendored C parsers (D-400), as grammar crates do (D-072).

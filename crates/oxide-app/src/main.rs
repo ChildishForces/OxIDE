@@ -96,18 +96,13 @@ fn builtin_languages() -> Vec<Box<dyn Language>> {
     ]
 }
 
-/// Installed profiles (D-070): a language's tooling, for projects it fits.
+/// The languages' tooling (D-070, ADR 0021): each language's profiles,
+/// for projects they fit.
 fn profiles() -> Vec<Box<dyn LanguageProfile>> {
-    vec![
-        Box::new(oxide_profile_rust::RustProfile),
-        Box::new(oxide_profile_swift::SwiftProfile),
-        Box::new(oxide_profile_typescript::TypeScriptProfile),
-        Box::new(oxide_profile_go::GoProfile),
-        Box::new(oxide_profile_python::PythonProfile),
-        Box::new(oxide_profile_dotnet::DotnetProfile),
-        Box::new(oxide_profile_gradle::GradleProfile),
-        Box::new(oxide_profile_maven::MavenProfile),
-    ]
+    builtin_languages()
+        .iter()
+        .flat_map(|l| l.profiles())
+        .collect()
 }
 
 /// Folders left out of the project view and search whatever the profile;
@@ -320,7 +315,7 @@ fn main() {
     if all.get(1).is_some_and(|a| a == "--bsp") {
         let root = std::env::current_dir().unwrap_or_default();
         let container = all.get(2).cloned().unwrap_or_default();
-        if let Err(e) = oxide_profile_swift::bsp::serve(root, &container) {
+        if let Err(e) = oxide_lang_swift::tooling::swift::bsp::serve(root, &container) {
             eprintln!("oxide --bsp: {e}");
         }
         return;
@@ -593,4 +588,51 @@ fn run_welcome(snapshot: Option<PathBuf>) {
             transparent_titlebar: true,
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every language a language requires is one OxIDE has (ADR 0021),
+    /// and none requires itself.
+    #[test]
+    fn required_languages_exist() {
+        let langs = builtin_languages();
+        let ids: Vec<&str> = langs.iter().map(|l| l.id()).collect();
+        for l in &langs {
+            for r in l.requires() {
+                assert!(
+                    ids.contains(r),
+                    "{} requires {r}, which isn't a language",
+                    l.id()
+                );
+                assert_ne!(*r, l.id(), "{} requires itself", l.id());
+            }
+        }
+        let kotlin = langs.iter().find(|l| l.id() == "kotlin").unwrap();
+        assert_eq!(kotlin.requires(), ["java"]);
+    }
+
+    /// The languages bring the tooling that were profiles (ADR 0021): the
+    /// eight, Gradle before Maven.
+    #[test]
+    fn languages_bring_their_tooling() {
+        let ids: Vec<&str> = profiles().iter().map(|p| p.id()).collect();
+        for id in [
+            "rust",
+            "swift",
+            "typescript",
+            "go",
+            "python",
+            "dotnet",
+            "gradle",
+            "maven",
+        ] {
+            assert!(ids.contains(&id), "{id}: {ids:?}");
+        }
+        let g = ids.iter().position(|i| *i == "gradle").unwrap();
+        let m = ids.iter().position(|i| *i == "maven").unwrap();
+        assert!(g < m);
+    }
 }

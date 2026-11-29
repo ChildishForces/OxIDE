@@ -4807,14 +4807,6 @@ dependencies = [
  "oxide-lang-xml",
  "oxide-lang-yaml",
  "oxide-plugins",
- "oxide-profile-dotnet",
- "oxide-profile-go",
- "oxide-profile-gradle",
- "oxide-profile-maven",
- "oxide-profile-python",
- "oxide-profile-rust",
- "oxide-profile-swift",
- "oxide-profile-typescript",
  "oxide-ui",
  "oxide-workbench",
  "serde_json",
@@ -4915,6 +4907,7 @@ dependencies = [
  "oxide-lsp",
  "oxide-render",
  "oxide-syntax",
+ "oxide-ui",
  "oxide-workbench",
  "serde_json",
  "tree-sitter-c-sharp",
@@ -4968,6 +4961,7 @@ dependencies = [
  "cc",
  "oxide-render",
  "oxide-syntax",
+ "oxide-ui",
  "oxide-workbench",
  "serde_json",
  "tree-sitter-go",
@@ -5034,10 +5028,13 @@ version = "0.1.0"
 dependencies = [
  "oxide-render",
  "oxide-syntax",
+ "oxide-ui",
  "oxide-workbench",
+ "roxmltree",
  "serde_json",
  "sha2 0.10.9",
  "tree-sitter-java",
+ "zip",
 ]
 
 [[package]]
@@ -5162,8 +5159,10 @@ version = "0.1.0"
 dependencies = [
  "oxide-render",
  "oxide-syntax",
+ "oxide-ui",
  "oxide-workbench",
  "serde_json",
+ "toml",
  "tree-sitter-python",
 ]
 
@@ -5255,8 +5254,10 @@ dependencies = [
 name = "oxide-lang-swift"
 version = "0.1.0"
 dependencies = [
+ "oxide-lsp",
  "oxide-render",
  "oxide-syntax",
+ "oxide-ui",
  "oxide-workbench",
  "serde_json",
  "tree-sitter-swift",
@@ -5278,6 +5279,7 @@ version = "0.1.0"
 dependencies = [
  "oxide-render",
  "oxide-syntax",
+ "oxide-ui",
  "oxide-workbench",
  "serde_json",
  "tree-sitter-javascript",
@@ -5348,95 +5350,6 @@ dependencies = [
  "wasmtime 48.0.10",
  "wasmtime-wasi 48.0.10",
  "zip",
-]
-
-[[package]]
-name = "oxide-profile-dotnet"
-version = "0.1.0"
-dependencies = [
- "oxide-lang-csharp",
- "oxide-render",
- "oxide-ui",
- "oxide-workbench",
- "serde_json",
-]
-
-[[package]]
-name = "oxide-profile-go"
-version = "0.1.0"
-dependencies = [
- "oxide-lang-go",
- "oxide-render",
- "oxide-ui",
- "oxide-workbench",
- "serde_json",
-]
-
-[[package]]
-name = "oxide-profile-gradle"
-version = "0.1.0"
-dependencies = [
- "oxide-lang-java",
- "oxide-render",
- "oxide-ui",
- "oxide-workbench",
- "serde_json",
-]
-
-[[package]]
-name = "oxide-profile-maven"
-version = "0.1.0"
-dependencies = [
- "oxide-lang-java",
- "oxide-render",
- "oxide-ui",
- "oxide-workbench",
- "roxmltree",
- "zip",
-]
-
-[[package]]
-name = "oxide-profile-python"
-version = "0.1.0"
-dependencies = [
- "oxide-lang-python",
- "oxide-render",
- "oxide-ui",
- "oxide-workbench",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "oxide-profile-rust"
-version = "0.1.0"
-dependencies = [
- "oxide-lang-rust",
- "oxide-render",
- "oxide-ui",
- "oxide-workbench",
- "serde_json",
-]
-
-[[package]]
-name = "oxide-profile-swift"
-version = "0.1.0"
-dependencies = [
- "oxide-lang-swift",
- "oxide-lsp",
- "oxide-render",
- "oxide-ui",
- "oxide-workbench",
- "serde_json",
-]
-
-[[package]]
-name = "oxide-profile-typescript"
-version = "0.1.0"
-dependencies = [
- "oxide-lang-typescript",
- "oxide-ui",
- "oxide-workbench",
 ]
 
 [[package]]

@@ -8,7 +8,7 @@ license.workspace = true
 
 # The Swift language (ADR 0006, D-331): grammar and queries, file and
 # symbol icons, scopes and symbols, sourcekit-lsp and lldb-dap from the
-# chosen toolchain. SwiftPM and Xcode projects are `oxide-profile-swift`'s.
+# chosen toolchain. SwiftPM and Xcode projects are `oxide-lang-swift`'s tooling (`src/tooling/swift`)'s.
 [dependencies]
 oxide-render.workspace = true
 oxide-syntax.workspace = true
@@ -16,3 +16,6 @@ oxide-workbench.workspace = true
 serde_json = "1"
 # The Swift grammar (C, MIT, alex-pinkus; D-072).
 tree-sitter-swift = "0.7.4"
+# The swift tooling (ADR 0021).
+oxide-ui.workspace = true
+oxide-lsp.workspace = true

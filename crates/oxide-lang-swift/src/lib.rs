@@ -13,7 +13,9 @@
 //!   swift.org or swiftly toolchain found.
 //!
 //! SwiftPM and Xcode projects (sync, tool window, previews) are the Swift
-//! profile's (`oxide-profile-swift`).
+//! profile's (`oxide-lang-swift`'s tooling (`src/tooling/swift`)).
+
+pub mod tooling;
 
 pub mod previews;
 pub mod run;
@@ -46,6 +48,10 @@ const INTENTIONS: &str = include_str!("../queries/intentions.scm");
 const HIERARCHY: &str = include_str!("../queries/hierarchy.scm");
 
 impl Language for Swift {
+    fn profiles(&self) -> Vec<Box<dyn oxide_workbench::profile::LanguageProfile>> {
+        vec![Box::new(tooling::swift::SwiftProfile)]
+    }
+
     fn id(&self) -> &'static str {
         "swift"
     }

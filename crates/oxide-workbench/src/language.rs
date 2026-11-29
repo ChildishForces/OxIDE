@@ -8,7 +8,7 @@
 //! into commands.
 //!
 //! The platform never names a language: languages live in
-//! `oxide-lang-<name>` crates, tooling in `oxide-profile-<name>` crates.
+//! `oxide-lang-<name>` crates, their tooling (profiles) in each one's `src/tooling/` (ADR 0021).
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -26,6 +26,16 @@ pub trait Language {
     /// Shown to the user, e.g. `"Rust"`.
     fn name(&self) -> &'static str;
     fn contributions(&self) -> LanguageContributions;
+    /// Its tooling (ADR 0021): profiles that turn on when they detect their
+    /// project (Cargo's, Gradle's…), offered by the language that owns them.
+    fn profiles(&self) -> Vec<Box<dyn crate::profile::LanguageProfile>> {
+        Vec::new()
+    }
+    /// The languages it needs (their ids), installed with it as components
+    /// (ADR 0021): Kotlin's projects build with Gradle, which is Java's.
+    fn requires(&self) -> &'static [&'static str] {
+        &[]
+    }
 }
 
 /// File extensions (without the dot) and the highlighter for them.

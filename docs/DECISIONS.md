@@ -8311,6 +8311,31 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - fmt, clippy (zero warnings), all tests, `kit-spike --verify-partial` (0 differing pixels).
 - **A note on snapshots:** a script starts halfway through `OXIDE_SNAPSHOT_WAIT`, and steps past its end are dropped silently. A click that seemed not to reach the well had simply run out of time.
 
+### D-564 · A language owns its tooling: profiles merged into language crates (ADR 0021)
+
+- **What (Chris):** "I actually think maybe we should merge profiles into the language crates, in opposition to my earlier decision." It supersedes ADR 0006's crate split (D-144), for components (ADR 0020).
+- **Chris's choices (asked):**
+  - merge the crates, with tooling still turned on by detecting its project, so ADR 0006's guarantee that a language's editing never depends on detection holds;
+  - build tools for several languages go into the main one, with **required dependencies** between languages;
+  - **keep** the title bar's picker;
+  - the motivation is components.
+- **Done:**
+  - **The moves:** the eight `oxide-profile-*` crates are now in their languages' `src/tooling/<name>/`:
+    - Rust, Swift, TypeScript, Go and Python each into its own;
+    - .NET into C#'s;
+    - Gradle and Maven into Java's.
+    - One script made every move the same way: `git mv` of the sources, `crate::` paths and `include_*!` paths fixed, docs and icons merged (a clashing README appended, a clashing licence kept beside it), dependencies merged, the old crate removed from the workspace and the app.
+  - **`Language::profiles()`** offers a language's tooling, and the app takes the profiles from its languages instead of its own list.
+  - **`Language::requires()`** names the languages a language needs: Kotlin and Groovy require Java.
+  - **The boundary test** lets a language crate run tools in `src/run.rs` and `src/tooling/` only.
+  - **CLAUDE.md**'s rules and layout, `workbench.md`, and the crates' comments are rewritten for it.
+- **One visible change:** the picker lists the tooling in the languages' order (Rust, JavaScript and TypeScript, Swift, Python, Go, .NET, Gradle, Maven), where before Swift came second.
+- **Verified:**
+  - Every moved crate's tests pass where they now live.
+  - New tests: every required id is a known language and none requires itself (Kotlin requires Java); the eight tooling profiles are offered, Gradle before Maven.
+  - A snapshot of this repository: the picker reads "Automatic (Rust + Swift)" and lists the eight.
+  - fmt, clippy (zero warnings), all tests; the whole workspace builds.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

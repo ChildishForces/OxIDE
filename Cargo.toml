@@ -67,16 +67,8 @@ oxide-lang-csharp = { path = "crates/oxide-lang-csharp" }
 oxide-lang-java = { path = "crates/oxide-lang-java" }
 oxide-lang-kotlin = { path = "crates/oxide-lang-kotlin" }
 oxide-lang-groovy = { path = "crates/oxide-lang-groovy" }
-oxide-profile-dotnet = { path = "crates/oxide-profile-dotnet" }
-oxide-profile-gradle = { path = "crates/oxide-profile-gradle" }
-oxide-profile-maven = { path = "crates/oxide-profile-maven" }
 oxide-lang-typescript = { path = "crates/oxide-lang-typescript" }
-oxide-profile-typescript = { path = "crates/oxide-profile-typescript" }
 oxide-lang-swift = { path = "crates/oxide-lang-swift" }
-oxide-profile-swift = { path = "crates/oxide-profile-swift" }
-oxide-profile-rust = { path = "crates/oxide-profile-rust" }
-oxide-profile-go = { path = "crates/oxide-profile-go" }
-oxide-profile-python = { path = "crates/oxide-profile-python" }
 oxide-terminal = { path = "crates/oxide-terminal" }
 oxide-git = { path = "crates/oxide-git" }
 oxide-dap = { path = "crates/oxide-dap" }

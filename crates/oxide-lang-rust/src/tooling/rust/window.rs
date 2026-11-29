@@ -1,0 +1,549 @@
+//! The Cargo tool window (D-290), as RustRover's: a filter field over a
+//! tree of the workspace, its packages (with their versions) and each
+//! package's targets (an icon for their kind). The tree scrolls; typing in
+//! the filter keeps the packages whose name, or a target's, contains what's
+//! typed, matches highlighted and everything left open. Double-clicking a
+//! target (or Enter) opens its source file; Enter on a package opens its
+//! `Cargo.toml`.
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use oxide_render::{Icon, SpanStyle};
+use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentage, Style};
+use oxide_ui::kit::widgets::{Label, Panel, SearchField};
+use oxide_ui::kit::{WidgetId, WidgetTree};
+use oxide_ui::theme;
+use oxide_ui::tree::{FileTree, Node, NodeSpans, TreeView};
+
+use crate::tooling::rust::{Package, icon};
+
+/// What the window shows and what it's been asked, shared by its widgets
+/// and the sync (`CargoSync::poll` rebuilds the tree when it's `dirty`).
+#[derive(Default)]
+pub(crate) struct View {
+    pub tree: Cell<Option<WidgetId>>,
+    /// A line over the tree: syncing, a failure, no matches (hidden
+    /// otherwise).
+    pub note: Cell<Option<WidgetId>>,
+    pub query: RefCell<String>,
+    /// The last sync's packages, or why it failed; `None` before one ends.
+    pub packages: RefCell<Option<Result<Vec<Package>, String>>>,
+    /// The workspace's folder name (the tree's root).
+    pub root_name: RefCell<String>,
+    pub dirty: Cell<bool>,
+    /// Each node's file: a target's source, a package's manifest.
+    pub srcs: RefCell<Vec<Option<PathBuf>>>,
+    /// Targets double-clicked, for the workbench to open.
+    pub opens: RefCell<Vec<PathBuf>>,
+    /// The packages open when a filter began, to open again when it's
+    /// cleared (filtering opens everything).
+    pub open_before: RefCell<Option<Vec<String>>>,
+}
+
+/// The window's widgets: the filter, the note line and the tree.
+pub(crate) fn content(tree: &mut WidgetTree, view: Rc<View>) -> WidgetId {
+    let host = tree.add(Panel::new(Style {
+        flex_direction: FlexDirection::Column,
+        flex_grow: 1.0,
+        min_size: oxide_ui::kit::taffy::Size {
+            width: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+            height: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+        },
+        size: oxide_ui::kit::taffy::Size {
+            width: Dimension::percent(1.0),
+            height: Dimension::percent(1.0),
+        },
+        ..Default::default()
+    }));
+    let pad = |v: f32| LengthPercentage::length(v);
+    let row = tree.add_child(
+        host,
+        Panel::new(Style {
+            flex_shrink: 0.0,
+            padding: oxide_ui::kit::taffy::Rect {
+                left: pad(8.0),
+                right: pad(8.0),
+                top: pad(2.0),
+                bottom: pad(6.0),
+            },
+            ..Default::default()
+        }),
+    );
+    let v = view.clone();
+    tree.add_child(
+        row,
+        SearchField::new("Filter packages and targets").on_change(move |_, text| {
+            *v.query.borrow_mut() = text.trim().to_string();
+            v.dirty.set(true);
+        }),
+    );
+    let note = tree.add_child(
+        host,
+        Label::new("Syncing…")
+            .color(theme::TEXT_MUTED)
+            .with_style(Style {
+                flex_shrink: 0.0,
+                margin: oxide_ui::kit::taffy::Rect {
+                    left: oxide_ui::kit::taffy::LengthPercentageAuto::length(12.0),
+                    right: oxide_ui::kit::taffy::LengthPercentageAuto::length(8.0),
+                    top: oxide_ui::kit::taffy::LengthPercentageAuto::length(2.0),
+                    bottom: oxide_ui::kit::taffy::LengthPercentageAuto::length(4.0),
+                },
+                ..Default::default()
+            }),
+    );
+    let v = view.clone();
+    let mut list = TreeView::new(FileTree {
+        root: PathBuf::new(),
+        nodes: vec![node("", 0, 0, true)],
+    })
+    .on_open_node(move |_, n| {
+        if let Some(Some(src)) = v.srcs.borrow().get(n as usize) {
+            v.opens.borrow_mut().push(src.clone());
+        }
+    });
+    list.set_hide_root(true);
+    list.set_indent_guides(true);
+    let list = tree.add_child(host, list);
+    tree.set_hidden(list, true);
+    view.tree.set(Some(list));
+    view.note.set(Some(note));
+    host
+}
+
+fn node(name: &str, parent: u32, depth: u16, is_dir: bool) -> Node {
+    Node {
+        name: name.into(),
+        parent,
+        children: Vec::new(),
+        is_dir,
+        depth,
+        kind: None,
+        unloaded: false,
+    }
+}
+
+/// The tree for `packages` filtered by `query` (case-insensitive, a part
+/// of a name): its nodes, icons, right-hand details, highlighted matches,
+/// and each node's source file.
+pub(crate) struct Rows {
+    pub nodes: Vec<Node>,
+    pub icons: Vec<Option<Icon>>,
+    pub details: Vec<Option<Vec<String>>>,
+    pub spans: Vec<Option<NodeSpans>>,
+    pub srcs: Vec<Option<PathBuf>>,
+}
+
+/// Where `query` is in `name` (bytes), ignoring case.
+fn found(name: &str, query: &str) -> Option<std::ops::Range<usize>> {
+    if query.is_empty() {
+        return None;
+    }
+    let (n, q) = (name.to_lowercase(), query.to_lowercase());
+    // Lowercasing ASCII keeps byte offsets; other text: no highlight.
+    let at = n.find(&q)?;
+    Some(if n.len() == name.len() {
+        at..at + q.len()
+    } else {
+        0..0
+    })
+}
+
+pub(crate) fn rows(packages: &[Package], query: &str, root_name: &str) -> Rows {
+    let mut r = Rows {
+        nodes: vec![node(root_name, 0, 0, true)],
+        icons: vec![None],
+        details: vec![None],
+        spans: vec![None],
+        srcs: vec![None],
+    };
+    let hit = |name: &str| {
+        found(name, query).map(|range| {
+            let style = SpanStyle {
+                color: MATCH.get(),
+                bold: true,
+                ..Default::default()
+            };
+            vec![(range, style)]
+        })
+    };
+    for p in packages {
+        let package_hit = hit(&p.name);
+        let targets: Vec<_> = p
+            .targets
+            .iter()
+            .filter(|t| {
+                query.is_empty() || package_hit.is_some() || found(&t.name, query).is_some()
+            })
+            .collect();
+        // Its dependencies, filtered as its targets are (D-291).
+        let deps: Vec<_> = p
+            .deps
+            .iter()
+            .filter(|d| {
+                query.is_empty() || package_hit.is_some() || found(&d.name, query).is_some()
+            })
+            .collect();
+        if !query.is_empty() && package_hit.is_none() && targets.is_empty() && deps.is_empty() {
+            continue;
+        }
+        let id = r.nodes.len() as u32;
+        r.nodes[0].children.push(id);
+        r.nodes.push(node(&p.name, 0, 1, true));
+        r.icons
+            .push(Some(icon(include_bytes!("../../../icons/cargo.svg"))));
+        r.details.push(Some(vec![p.version.clone()]));
+        r.spans.push(package_hit);
+        // Enter on a package opens its manifest (double-click opens it
+        // in the tree).
+        r.srcs
+            .push((!p.manifest.as_os_str().is_empty()).then(|| p.manifest.clone()));
+        for t in targets {
+            let tid = r.nodes.len() as u32;
+            r.nodes[id as usize].children.push(tid);
+            r.nodes.push(node(&t.name, id, 2, false));
+            r.icons.push(Some(kind_icon(&t.kind)));
+            r.details.push(Some(vec![kind_label(&t.kind).to_string()]));
+            r.spans.push(hit(&t.name));
+            r.srcs.push(Some(t.src.clone()));
+        }
+        // Dependencies, in a folder after the targets (D-291).
+        if !deps.is_empty() {
+            let fid = r.nodes.len() as u32;
+            r.nodes[id as usize].children.push(fid);
+            r.nodes.push(node("Dependencies", id, 2, true));
+            r.icons.push(Some(oxide_ui::icons::folder().clone()));
+            r.details.push(Some(vec![deps.len().to_string()]));
+            r.spans.push(None);
+            r.srcs.push(None);
+            for d in deps {
+                let did = r.nodes.len() as u32;
+                r.nodes[fid as usize].children.push(did);
+                r.nodes.push(node(&d.name, fid, 3, false));
+                r.icons
+                    .push(Some(icon(include_bytes!("../../../icons/cargo.svg"))));
+                r.details.push(Some(vec![dep_detail(d)]));
+                r.spans.push(hit(&d.name));
+                // A path dependency's manifest opens on Enter.
+                r.srcs.push(d.path.as_ref().map(|p| p.join("Cargo.toml")));
+            }
+        }
+    }
+    r
+}
+
+/// A dependency's detail: its locked version (else its requirement), then
+/// how it's used if not as a normal one: `0.8.4`, `^1 · dev`,
+/// `2.0.1 · build, optional`.
+fn dep_detail(d: &crate::tooling::rust::Dependency) -> String {
+    let version = d.version.clone().unwrap_or_else(|| match d.req.as_str() {
+        "*" | "" if d.path.is_some() => "path".into(),
+        req => req.into(),
+    });
+    let mut how: Vec<&str> = Vec::new();
+    if !d.kind.is_empty() {
+        how.push(&d.kind);
+    }
+    if d.optional {
+        how.push("optional");
+    }
+    if how.is_empty() {
+        version
+    } else {
+        format!("{version} \u{b7} {}", how.join(", "))
+    }
+}
+
+/// Matched characters: IntelliJ's search highlight's orange.
+const MATCH: oxide_ui::theme::Token = oxide_ui::theme::MATCH_TEXT;
+
+/// A target kind's icon.
+fn kind_icon(kind: &str) -> Icon {
+    match kind {
+        "bin" => icon(include_bytes!("../../../icons/targetBin.svg")),
+        "test" => icon(include_bytes!("../../../icons/targetTest.svg")),
+        "bench" => icon(include_bytes!("../../../icons/targetBench.svg")),
+        "example" => icon(include_bytes!("../../../icons/targetExample.svg")),
+        "custom-build" => oxide_ui::icons::tool_window_build().clone(),
+        _ => icon(include_bytes!("../../../icons/targetLib.svg")),
+    }
+}
+
+/// A target kind as the window labels it.
+fn kind_label(kind: &str) -> &str {
+    match kind {
+        "bin" => "binary",
+        "lib" | "rlib" | "dylib" | "cdylib" | "staticlib" => "library",
+        "proc-macro" => "proc macro",
+        "custom-build" => "build script",
+        other => other,
+    }
+}
+
+/// Bring the widgets up to date with the view, if it changed: the tree
+/// rebuilt (filtered), packages left open as they were (everything open
+/// while filtering), or the note.
+pub(crate) fn sync(tree: &mut WidgetTree, view: &View) {
+    if !view.dirty.replace(false) {
+        return;
+    }
+    let (Some(list), Some(note)) = (view.tree.get(), view.note.get()) else {
+        return;
+    };
+    let query = view.query.borrow().clone();
+    let packages = view.packages.borrow();
+    let shown = match packages.as_ref() {
+        None => Err("Syncing…".to_string()),
+        Some(Err(e)) => Err(format!("Cargo sync failed: {e}")),
+        Some(Ok(p)) => Ok(p),
+    };
+    let packages = match shown {
+        Ok(p) => p,
+        Err(text) => {
+            set_note(tree, note, Some(&text));
+            tree.set_hidden(list, true);
+            return;
+        }
+    };
+    let r = rows(packages, &query, &view.root_name.borrow());
+    let empty = r.nodes.len() == 1;
+    set_note(
+        tree,
+        note,
+        match (empty, query.is_empty()) {
+            (true, true) => Some("No packages in this workspace"),
+            (true, false) => Some("Nothing matches"),
+            _ => None,
+        },
+    );
+    tree.set_hidden(list, empty);
+    let Some(v) = tree.get_mut::<TreeView>(list) else {
+        return;
+    };
+    // Packages stay open across syncs (`set_tree` keeps them by path).
+    // A filter opens everything; clearing it opens again what was open
+    // before it began.
+    let mut before = view.open_before.borrow_mut();
+    if !query.is_empty() && before.is_none() {
+        *before = Some(
+            (0..v.row_count())
+                .filter(|&row| v.is_expanded(row))
+                .filter_map(|row| v.node_name(v.node_at(row)).map(str::to_string))
+                .collect(),
+        );
+    }
+    v.set_tree(FileTree {
+        root: PathBuf::new(),
+        nodes: r.nodes,
+    });
+    v.set_node_icons(r.icons);
+    v.set_node_details(r.details);
+    v.set_node_spans(r.spans);
+    if !query.is_empty() {
+        v.expand_all();
+    } else if let Some(open) = before.take() {
+        v.collapse_all();
+        for row in (0..v.row_count()).rev() {
+            let n = v.node_at(row);
+            if v.node_name(n)
+                .is_some_and(|name| open.iter().any(|o| o == name))
+            {
+                v.set_expanded(row, true);
+            }
+        }
+    }
+    *view.srcs.borrow_mut() = r.srcs;
+    tree.set_needs_layout();
+}
+
+fn set_note(tree: &mut WidgetTree, note: WidgetId, text: Option<&str>) {
+    tree.set_hidden(note, text.is_none());
+    if let (Some(t), Some(l)) = (text, tree.get_mut::<Label>(note))
+        && l.text() != t
+    {
+        l.set_text(t);
+    }
+    tree.set_needs_layout();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tooling::rust::Target;
+
+    fn packages() -> Vec<Package> {
+        let t = |kind: &str, name: &str| Target {
+            kind: kind.into(),
+            name: name.into(),
+            src: format!("/w/{name}.rs").into(),
+        };
+        vec![
+            Package {
+                name: "app".into(),
+                version: "1.2.0".into(),
+                manifest: "/w/app/Cargo.toml".into(),
+                targets: vec![t("bin", "app"), t("test", "smoke")],
+                deps: vec![
+                    dep("serde", "^1", "", Some("1.0.219")),
+                    dep("core", "*", "", None),
+                    dep("insta", "^1.40", "dev", None),
+                ],
+            },
+            Package {
+                name: "core".into(),
+                version: "0.3.1".into(),
+                manifest: PathBuf::new(),
+                targets: vec![t("lib", "core"), t("bench", "parse_speed")],
+                deps: Vec::new(),
+            },
+        ]
+    }
+
+    fn dep(
+        name: &str,
+        req: &str,
+        kind: &str,
+        version: Option<&str>,
+    ) -> crate::tooling::rust::Dependency {
+        crate::tooling::rust::Dependency {
+            name: name.into(),
+            req: req.into(),
+            kind: kind.into(),
+            optional: false,
+            path: (name == "core").then(|| PathBuf::from("/w/core")),
+            version: version.map(str::to_string),
+        }
+    }
+
+    fn names(r: &Rows) -> Vec<String> {
+        r.nodes.iter().skip(1).map(|n| n.name.to_string()).collect()
+    }
+
+    /// The whole workspace unfiltered: each package (its version on the
+    /// right), then its targets (their kind); each target's source kept.
+    #[test]
+    fn every_package_and_target_unfiltered() {
+        let r = rows(&packages(), "", "w");
+        assert_eq!(
+            names(&r),
+            [
+                "app",
+                "app",
+                "smoke",
+                "Dependencies",
+                "serde",
+                "core",
+                "insta",
+                "core",
+                "core",
+                "parse_speed"
+            ]
+        );
+        let detail = |i: usize| r.details[i].as_ref().map(|d| d[0].as_str());
+        assert_eq!(detail(1), Some("1.2.0"));
+        assert_eq!(detail(2), Some("binary"));
+        assert_eq!(detail(10), Some("bench"));
+        // Dependencies (D-291): how many; each locked version, else its
+        // requirement ("path" for a path one), and how it's used.
+        assert_eq!(detail(4), Some("3"));
+        assert_eq!(detail(5), Some("1.0.219"));
+        assert_eq!(detail(6), Some("path"));
+        assert_eq!(detail(7), Some("^1.40 \u{b7} dev"));
+        assert_eq!(r.nodes[4].children, [5, 6, 7]);
+        assert_eq!(r.srcs[3], Some("/w/smoke.rs".into()));
+        assert_eq!(r.srcs[1], Some("/w/app/Cargo.toml".into()), "its manifest");
+        assert_eq!(
+            r.srcs[6],
+            Some("/w/core/Cargo.toml".into()),
+            "a path dependency's"
+        );
+        assert_eq!(r.srcs[5], None, "a registry one has none here");
+        assert_eq!(r.srcs[8], None, "no manifest known");
+        assert!(
+            rows(&packages()[1..], "", "w")
+                .nodes
+                .iter()
+                .all(|n| &*n.name != "Dependencies"),
+            "no folder without dependencies"
+        );
+        assert!(r.spans.iter().all(Option::is_none));
+    }
+
+    /// Filtering keeps a package whose name matches (all its targets), or
+    /// one with matching targets (only those); case doesn't matter; the
+    /// match is highlighted.
+    #[test]
+    fn the_filter_keeps_matches_and_their_packages() {
+        let r = rows(&packages(), "SMOKE", "w");
+        assert_eq!(names(&r), ["app", "smoke"]);
+        assert_eq!(r.spans[2].as_ref().unwrap()[0].0, 0..5);
+        assert!(r.spans[1].is_none(), "the package didn't match");
+        // A dependency matches too: its package and the folder stay.
+        let r = rows(&packages(), "cor", "w");
+        assert_eq!(
+            names(&r),
+            ["app", "Dependencies", "core", "core", "core", "parse_speed"]
+        );
+        let r = rows(&packages(), "serde", "w");
+        assert_eq!(names(&r), ["app", "Dependencies", "serde"]);
+        let r = rows(&packages(), "nothing", "w");
+        assert_eq!(r.nodes.len(), 1);
+    }
+
+    /// The tree follows the view: a filter opens everything, clearing it
+    /// opens again just what was open before; nothing matching shows a
+    /// note instead.
+    #[test]
+    fn clearing_the_filter_restores_what_was_open() {
+        let mut tree = WidgetTree::new();
+        let view = Rc::new(View::default());
+        let host = content(&mut tree, view.clone());
+        tree.set_root(host);
+        *view.packages.borrow_mut() = Some(Ok(packages()));
+        view.dirty.set(true);
+        sync(&mut tree, &view);
+        let list = view.tree.get().unwrap();
+        let open = |tree: &mut WidgetTree| {
+            let v = tree.get_mut_quiet::<TreeView>(list).unwrap();
+            (0..v.row_count())
+                .filter(|&r| v.is_expanded(r))
+                .filter_map(|r| v.node_name(v.node_at(r)).map(str::to_string))
+                .collect::<Vec<_>>()
+        };
+        assert!(open(&mut tree).is_empty(), "packages start closed");
+        tree.get_mut::<TreeView>(list)
+            .unwrap()
+            .set_expanded(1, true);
+        assert_eq!(open(&mut tree), ["core"]);
+        *view.query.borrow_mut() = "s".into();
+        view.dirty.set(true);
+        sync(&mut tree, &view);
+        assert_eq!(
+            open(&mut tree),
+            ["app", "Dependencies", "core"],
+            "all open while filtering"
+        );
+        *view.query.borrow_mut() = "zzz".into();
+        view.dirty.set(true);
+        sync(&mut tree, &view);
+        assert!(tree.is_hidden(list));
+        let note = view.note.get().unwrap();
+        assert!(!tree.is_hidden(note));
+        assert_eq!(
+            tree.get_mut_quiet::<Label>(note).unwrap().text(),
+            "Nothing matches"
+        );
+        view.query.borrow_mut().clear();
+        view.dirty.set(true);
+        sync(&mut tree, &view);
+        assert!(tree.is_hidden(note) && !tree.is_hidden(list));
+        assert_eq!(open(&mut tree), ["core"], "as before the filter");
+        // Enter on a target asks for its source to be opened.
+        tree.set_focus(Some(list));
+        tree.get_mut::<TreeView>(list).unwrap().select(5);
+        tree.perform_action(&oxide_ui::kit::actions::INSERT_NEWLINE);
+        assert_eq!(*view.opens.borrow(), [PathBuf::from("/w/parse_speed.rs")]);
+    }
+}

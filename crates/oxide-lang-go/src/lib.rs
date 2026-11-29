@@ -19,6 +19,8 @@
 //! - **Debugging** (D-416): Delve (`dlv dap`, over TCP), found as gopls
 //!   is; it builds what it debugs.
 
+pub mod tooling;
+
 pub mod run;
 mod runnables;
 
@@ -111,6 +113,10 @@ fn dlv() -> String {
 pub struct Go;
 
 impl Language for Go {
+    fn profiles(&self) -> Vec<Box<dyn oxide_workbench::profile::LanguageProfile>> {
+        vec![Box::new(tooling::go::GoProfile)]
+    }
+
     fn id(&self) -> &'static str {
         "go"
     }

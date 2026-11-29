@@ -29,6 +29,12 @@ fn icon(svg: &'static [u8]) -> oxide_render::Icon {
 pub struct Groovy;
 
 impl Language for Groovy {
+    /// Its projects build with Gradle (or Maven), which are Java's tooling
+    /// (ADR 0021).
+    fn requires(&self) -> &'static [&'static str] {
+        &["java"]
+    }
+
     fn id(&self) -> &'static str {
         "groovy"
     }

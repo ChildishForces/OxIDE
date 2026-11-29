@@ -23,6 +23,8 @@
 //!   process (its `oxide-dap.port`); the run types start the program
 //!   waiting for it (`run.rs`).
 
+pub mod tooling;
+
 pub mod jdks;
 pub mod run;
 mod runnables;
@@ -91,6 +93,13 @@ fn icon(svg: &'static [u8]) -> oxide_render::Icon {
 pub struct Java;
 
 impl Language for Java {
+    fn profiles(&self) -> Vec<Box<dyn oxide_workbench::profile::LanguageProfile>> {
+        vec![
+            Box::new(tooling::gradle::GradleProfile),
+            Box::new(tooling::maven::MavenProfile),
+        ]
+    }
+
     fn id(&self) -> &'static str {
         "java"
     }

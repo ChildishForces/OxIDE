@@ -26,6 +26,8 @@
 //!   tests run under `dotnet test` with VSTest's host waiting for a
 //!   debugger, which is attached to it.
 
+pub mod tooling;
+
 pub mod run;
 mod runnables;
 
@@ -244,6 +246,10 @@ fn launch(_root: &Path) -> Option<(String, Vec<String>)> {
 pub struct CSharp;
 
 impl Language for CSharp {
+    fn profiles(&self) -> Vec<Box<dyn oxide_workbench::profile::LanguageProfile>> {
+        vec![Box::new(tooling::dotnet::DotnetProfile)]
+    }
+
     fn id(&self) -> &'static str {
         "csharp"
     }

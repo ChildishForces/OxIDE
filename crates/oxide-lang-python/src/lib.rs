@@ -7,6 +7,8 @@
 //! Ruff's server (`ruff server`) serves beside it where it's installed
 //! (D-519): its lint problems and their fixes, and Reformat Code.
 
+pub mod tooling;
+
 use std::sync::Arc;
 
 use oxide_workbench::language::{
@@ -38,6 +40,10 @@ const EXTENSIONS: &[&str] = &["py", "pyi", "pyw"];
 pub struct Python;
 
 impl Language for Python {
+    fn profiles(&self) -> Vec<Box<dyn oxide_workbench::profile::LanguageProfile>> {
+        vec![Box::new(tooling::python::PythonProfile)]
+    }
+
     fn id(&self) -> &'static str {
         "python"
     }

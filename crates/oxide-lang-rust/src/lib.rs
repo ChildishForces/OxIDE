@@ -11,7 +11,9 @@
 //! - symbol icons for breadcrumbs (D-145).
 //!
 //! Cargo (sync, the tool window, run commands, Clippy on save) is the
-//! Rust profile's (`oxide-profile-rust`).
+//! Rust profile's (`oxide-lang-rust`'s tooling (`src/tooling/rust`)).
+
+pub mod tooling;
 
 pub mod hierarchy;
 pub mod highlight;
@@ -33,6 +35,10 @@ use serde_json::json;
 pub struct Rust;
 
 impl Language for Rust {
+    fn profiles(&self) -> Vec<Box<dyn oxide_workbench::profile::LanguageProfile>> {
+        vec![Box::new(tooling::rust::RustProfile)]
+    }
+
     fn id(&self) -> &'static str {
         "rust"
     }
