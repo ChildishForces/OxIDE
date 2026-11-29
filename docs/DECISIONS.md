@@ -8022,6 +8022,22 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - Snapshots in this repository: `diagram.svg` has one "Chris Schofield" over line 1 and no empty rows; `code_vision.rs` keeps empty rows for usages while rust-analyzer indexes, with one author mark.
   - fmt, clippy (zero warnings), all tests.
 
+### D-549 · Tool windows' hairline under the header again, for trees held in a body
+
+- **What (Chris):** the Project and Structure windows no longer showed the hairline under their headers once scrolled.
+- **Why:** the workbench laid the header over a tool window's content, with its inset and its hairline (D-223, D-227), only when the body was a `TreeView` itself.
+  - **Structure** has been a panel holding its tree and its "Nothing to show" note since D-315.
+  - **Project** becomes a panel holding its views when a profile adds one (D-337: the Swift profile's Xcode view, which this repository gets from `fixtures/xcode-app`).
+  - Either way, the header stayed in the flow and no hairline was ever set up.
+- **Now:** `edge_trees` finds the trees a header goes over: the body if it's a tree, else the trees the body holds, provided everything it shows when built is a tree. Children hidden at build time don't count (Structure's note, Project's other views). Each tree gets the inset and the hairline, or the blur with the setting, and the header is laid over the body as before.
+  - **Where it isn't applied:** a body with something else showing (a field or a toolbar over its tree) keeps its header in the flow, since the overlaid header would cover that row.
+- **Also:** `viewers.rs`'s module doc, stale since D-545, now describes the images' zoom and the font page.
+- **Verified:**
+  - A unit test (`headers_go_over_trees_held_in_a_body`): a tree alone; Project's two trees with the second hidden; Structure's tree with its hidden note; and a field over a tree, which gets nothing.
+  - A snapshot in this repository: the Project tree, expanded and scrolled, has the hairline under its header again, where it had none before the change.
+  - fmt, clippy (zero warnings), all tests, and the workbench's tests under `OXIDE_VERIFY_LAYOUT=panic`.
+- **Not seen in a snapshot:** Structure scrolled. The snapshot's scroll didn't move it (its rows were probably rebuilt as rust-analyzer's symbols came), so it's covered by the test only.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

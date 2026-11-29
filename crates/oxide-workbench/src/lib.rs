@@ -1319,6 +1319,29 @@ fn set_panel_edges(tree: &mut WidgetTree, header: WidgetId, body: WidgetId, blur
     }
 }
 
+/// The trees a tool window's header goes over (D-223, D-549): its body if
+/// that's a tree, else the trees the body holds, if every child it shows
+/// is one (children hidden when it's built, as Structure's note and the
+/// Project window's other views, don't count).
+fn edge_trees(tree: &mut WidgetTree, body: WidgetId) -> Vec<WidgetId> {
+    let is_tree =
+        |tree: &mut WidgetTree, id| tree.get_mut_quiet::<oxide_ui::tree::TreeView>(id).is_some();
+    if is_tree(tree, body) {
+        return vec![body];
+    }
+    let children = tree.children(body).to_vec();
+    let mut trees = Vec::new();
+    let mut shown_all_trees = true;
+    for c in children {
+        if is_tree(tree, c) {
+            trees.push(c);
+        } else if !tree.is_hidden(c) {
+            shown_all_trees = false;
+        }
+    }
+    if shown_all_trees { trees } else { Vec::new() }
+}
+
 /// An overlay along a tool window's top edge, full width.
 fn top_overlay() -> oxide_ui::kit::taffy::Rect<LengthPercentageAuto> {
     let zero = LengthPercentageAuto::length(0.0);
@@ -1974,8 +1997,18 @@ impl Workbench {
             tree.append(content, body);
             // A tree scrolls under a blurred header, and blurs at its foot
             // while there's more below (D-223, an experiment).
-            if let Some(view) = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(body) {
-                view.set_inset_top(PANEL_HEADER);
+            // The trees: the body, or the trees a body holds (D-549: the
+            // Project window's views when a profile adds some, Structure
+            // beside its "Nothing to show"), when everything it shows is
+            // a tree; a toolbar or field over a tree keeps the header in
+            // the flow, or the header would cover it.
+            let trees = edge_trees(tree, body);
+            if !trees.is_empty() {
+                for &t in &trees {
+                    if let Some(view) = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(t) {
+                        view.set_inset_top(PANEL_HEADER);
+                    }
+                }
                 if let Some(p) = tree.get_mut_quiet::<Panel>(content) {
                     p.style.position = oxide_ui::kit::taffy::Position::Relative;
                 }
@@ -1988,8 +2021,10 @@ impl Workbench {
                 tree.detach(header);
                 tree.append(content, header);
                 // Opaque with a hairline, or blurred (the setting, D-227).
-                set_panel_edges(tree, header, body, false);
-                panel_edges.push((header, body));
+                for t in trees {
+                    set_panel_edges(tree, header, t, false);
+                    panel_edges.push((header, t));
+                }
             }
             tree.set_hidden(content, true);
             areas[a].windows.push((action.clone(), content, button));
@@ -13992,6 +14027,49 @@ mod tests {
                 tree.add(oxide_ui::kit::widgets::TextField::new("focusable"))
             }),
         }
+    }
+
+    /// A tool window's header goes over its tree, or over the trees a
+    /// body holds when all it shows is trees (D-549: Project with a
+    /// profile's views, Structure with its hidden note); not over a body
+    /// with something else showing above its tree.
+    #[test]
+    fn headers_go_over_trees_held_in_a_body() {
+        use oxide_ui::tree::{FileTree, Node, TreeView};
+        let leaf = || {
+            TreeView::new(FileTree {
+                root: PathBuf::new(),
+                nodes: vec![Node {
+                    name: "".into(),
+                    parent: 0,
+                    children: Vec::new(),
+                    is_dir: true,
+                    depth: 0,
+                    kind: None,
+                    unloaded: false,
+                }],
+            })
+        };
+        let mut tree = WidgetTree::new();
+        let alone = tree.add(leaf());
+        assert_eq!(edge_trees(&mut tree, alone), [alone]);
+        // Project with an Xcode view: two trees, the second hidden.
+        let host = tree.add(Panel::new(Style::default()));
+        let files = tree.add_child(host, leaf());
+        let xcode = tree.add_child(host, leaf());
+        tree.set_hidden(xcode, true);
+        assert_eq!(edge_trees(&mut tree, host), [files, xcode]);
+        // Structure: a tree and its note, hidden when built.
+        let host = tree.add(Panel::new(Style::default()));
+        let outline = tree.add_child(host, leaf());
+        let note = tree.add_child(host, Panel::new(Style::default()));
+        tree.set_hidden(note, true);
+        assert_eq!(edge_trees(&mut tree, host), [outline]);
+        // A field over a tree: the header stays in the flow.
+        let host = tree.add(Panel::new(Style::default()));
+        tree.add_child(host, oxide_ui::kit::widgets::TextField::new("filter"));
+        tree.add_child(host, leaf());
+        assert!(edge_trees(&mut tree, host).is_empty());
     }
 
     fn bench() -> (WidgetTree, Workbench, PathBuf) {

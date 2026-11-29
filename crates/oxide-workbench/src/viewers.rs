@@ -4,11 +4,11 @@
 //! - **Images** (PNG, JPEG, GIF, WebP, BMP, ICO; the `image` crate's pure
 //!   Rust decoders): on a checkerboard where they're transparent, fitted to
 //!   the tab when larger, else at 1:1; Zoom In, Zoom Out, Actual Size and
-//!   Fit, and scrolling once zoomed past the tab. An info line: format,
-//!   size in pixels, file size.
-//! - **Fonts** (TTF, OTF, TTC): each face's family and style, and sample
-//!   lines at several sizes drawn in the font itself (laid out by usvg with
-//!   only that font).
+//!   Fit; a wheel, a trackpad or a pinch zooms about the pointer, a drag
+//!   pans (D-540 to D-543); shrunk by area averaging (D-541). An info
+//!   line: format, size in pixels, file size.
+//! - **Fonts** (TTF, OTF, TTC, OTC; `font`, D-545): Preview, Quick Brown
+//!   Fox and Repertoire, in sections that fold, drawn in the font itself.
 //! - **Archives** (zip and its kin: jar, war, whl, nupkg, vsix, apk, aar,
 //!   epub; tar, tar.gz/tgz): their entries as a tree, with sizes.
 //! - **Anything else that isn't text:** a hex view, read only (offset, 16
