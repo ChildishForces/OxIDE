@@ -7988,6 +7988,12 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - The style menu with the three faces; Inter Bold chosen: every section redrawn in bold.
   - fmt, clippy (zero warnings), all tests.
 
+### D-546 · Archive icons for epub, whl and the archive viewer's other kinds
+
+- **What (Chris):** "Add the archive icon for epub and whl to file types."
+- **Done:** `icons::for_file` gives the archive icon to every kind the archive viewer opens (D-532), not just zip, jar and the tar family: `epub` and `whl`, as asked, and `war`, `ear`, `nupkg`, `vsix`, `apk`, `aar` and `xpi`, so the project view and tabs agree with the viewer.
+- **Verified:** the icon test checks `book.epub` and a wheel's name; fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

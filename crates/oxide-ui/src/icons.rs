@@ -219,7 +219,9 @@ pub fn for_file(name: &str) -> &'static Icon {
         "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" => script(),
         "sh" | "bash" | "zsh" | "fish" => shell(),
         "png" | "jpg" | "jpeg" | "gif" | "svg" | "ico" | "webp" | "bmp" => image(),
-        "zip" | "tar" | "gz" | "tgz" | "xz" | "bz2" | "7z" | "jar" => archive(),
+        // Zip and its kin: what the archive viewer opens (D-546).
+        "zip" | "tar" | "gz" | "tgz" | "xz" | "bz2" | "7z" | "jar" | "war" | "ear" | "whl"
+        | "epub" | "nupkg" | "vsix" | "apk" | "aar" | "xpi" => archive(),
         "ini" | "cfg" | "conf" | "properties" | "env" => config(),
         _ => unknown(),
     }
@@ -258,6 +260,8 @@ mod tests {
         assert_eq!(for_file("Settings.TOML"), toml());
         assert_eq!(for_file(".gitignore"), config());
         assert_eq!(for_file("LICENSE"), text());
+        assert_eq!(for_file("book.epub"), archive());
+        assert_eq!(for_file("pkg-1.0-py3-none-any.whl"), archive());
         assert_eq!(for_file("thing.weird"), unknown());
     }
 }
