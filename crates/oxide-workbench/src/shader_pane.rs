@@ -2,7 +2,9 @@
 //! `docs/shader-preview-plan.md`): the Editor and Preview pane's third
 //! kind, after Markup and Table.
 //!
-//! - **The toolbar:** Plane or Sphere, then Pause (Play) and Restart.
+//! - **The toolbar:** Square (the plane at 1:1, as large as fits,
+//!   centred; the default), Fill (the plane filling the picture) or Sphere
+//!   (D-559), then Pause (Play) and Restart.
 //! - **The picture:** the shader drawn by `oxide_render::shader_preview` on
 //!   its own device and thread, shown as a surface. The mouse over it is
 //!   the shader's `mouse`; dragging turns the sphere.
@@ -54,7 +56,8 @@ const PAUSE: Duration = Duration::from_millis(300);
 /// What the pane's widgets asked for, read each frame.
 #[derive(Default)]
 struct Input {
-    mesh: Option<Mesh>,
+    /// The mesh asked for, and whether the plane is square.
+    mesh: Option<(Mesh, bool)>,
     toggle_play: bool,
     restart: bool,
     reset: bool,
@@ -79,6 +82,8 @@ pub struct ShaderPane {
     play: WidgetId,
     input: Rc<RefCell<Input>>,
     mesh: Mesh,
+    /// The plane at 1:1 in the middle of the picture (D-559).
+    square: bool,
     playing: bool,
     /// Seconds played before `since`, and since when it's been playing.
     played: f32,
@@ -142,7 +147,7 @@ impl ShaderPane {
             Panel::new(Style {
                 flex_shrink: 0.0,
                 size: oxide_ui::kit::taffy::Size {
-                    width: Dimension::length(150.0),
+                    width: Dimension::length(210.0),
                     height: Dimension::auto(),
                 },
                 ..Default::default()
@@ -151,11 +156,14 @@ impl ShaderPane {
         let i = input.clone();
         tree.add_child(
             seg,
-            SegmentedControl::new(vec!["Plane".into(), "Sphere".into()], 0).on_change(
-                move |_, n| {
-                    i.borrow_mut().mesh = Some(if n == 1 { Mesh::Sphere } else { Mesh::Plane });
-                },
-            ),
+            SegmentedControl::new(vec!["Square".into(), "Fill".into(), "Sphere".into()], 0)
+                .on_change(move |_, n| {
+                    i.borrow_mut().mesh = Some(match n {
+                        0 => (Mesh::Plane, true),
+                        1 => (Mesh::Plane, false),
+                        _ => (Mesh::Sphere, false),
+                    });
+                }),
         );
         let i = input.clone();
         let play = tree.add_child(
@@ -270,6 +278,7 @@ impl ShaderPane {
             play,
             input,
             mesh: Mesh::Plane,
+            square: true,
             playing: true,
             played: 0.0,
             since: Some(Instant::now()),
@@ -404,10 +413,15 @@ impl ShaderPane {
         let animated = program.animated() && self.playing;
         let area = tree.frame(self.canvas);
         let margin = oxide_ui::kit::widgets::SURFACE_MARGIN;
-        let size = (
+        let mut size = (
             ((area.w - 2.0 * margin) * scale).floor().max(1.0) as u32,
             ((area.h - 2.0 * margin) * scale).floor().max(1.0) as u32,
         );
+        // Square: as large as fits; the view centres it.
+        if self.square && self.mesh == Mesh::Plane {
+            let side = size.0.min(size.1);
+            size = (side, side);
+        }
         if !self.in_flight && area.w > 2.0 * margin && area.h > 2.0 * margin {
             let i = self.input.borrow();
             let bg = theme::BG.get();
@@ -463,8 +477,9 @@ impl ShaderPane {
     /// The toolbar's and the panel's asks.
     fn follow_widgets(&mut self, tree: &mut WidgetTree) {
         let mut i = self.input.borrow_mut();
-        if let Some(mesh) = i.mesh.take() {
+        if let Some((mesh, square)) = i.mesh.take() {
             self.mesh = mesh;
+            self.square = square;
             i.sphere = mesh == Mesh::Sphere;
         }
         if std::mem::take(&mut i.toggle_play) {

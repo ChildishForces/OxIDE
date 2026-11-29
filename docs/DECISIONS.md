@@ -8210,6 +8210,16 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
 - **Docs:** `workbench.md`.
 - **Verified:** that measurement; fmt, clippy (zero warnings), all tests.
 
+### D-559 · Shader previews: a square plane, by default
+
+- **What (Chris):** "An option to set the plane to a 1:1 square that centers vertically and horizontally using up as much space as we can, and let's have that be the default."
+- **Done:** the mesh control is Square / Fill / Sphere (210 px), and Square is the default.
+  - **Square:** the plane is rendered at the picture's shorter side on both axes, and the surface view centres a frame smaller than its area, so the square is as large as fits. `resolution` is then the same both ways.
+  - **Fill:** the old Plane, stretched to the picture.
+  - **Sphere:** unchanged.
+- **Docs:** the shaders page, `workbench.md`.
+- **Verified:** a snapshot of `plasma.wgsl` opening Square, 480×480, centred in a 480×505 area. fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

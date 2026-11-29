@@ -23,7 +23,7 @@ A fragment shader on its own gets the preview's vertex stage. That stage hands i
 
 ## The toolbar
 
-- **Plane** fills the picture with the shader. **Sphere** draws it on a sphere: drag over the picture to turn it.
+- **Square** (the default) draws the shader on a square plane, as large as fits and centred, so `resolution` is the same both ways. **Fill** stretches the plane to fill the picture. **Sphere** draws it on a sphere: drag over the picture to turn it.
 - **Pause** stops the clock (the button becomes **Play**); **Restart** sets it back to 0.
 
 ## Uniforms
