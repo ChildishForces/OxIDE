@@ -3,7 +3,7 @@ id: completion
 title: Completion and documentation
 group: Editing
 order: 21
-summary: Code completion, Parameter Info, hover and Quick Documentation, doc comments rendered in place, and semantic highlighting.
+summary: Code completion, Parameter Info, hover, Quick Documentation, Quick Definition and Type Info, doc comments rendered in place, and semantic highlighting.
 ---
 OxIDE asks the file's language server for completions, signatures and documentation. These features work in any language whose server is running; the `{}` button in the status bar shows each server's state. While a server is still starting, they have nothing to show yet.
 
@@ -52,6 +52,10 @@ If there's no call at the caret, the status bar says "No parameters to show".
 
 - **Hover:** rest the mouse on a name for half a second to see its documentation in a popup under it. Moving to the popup is safe: it stays open while the mouse is over it, and closes a moment after the mouse leaves both the name and the popup.
 - **Quick Documentation:** {{action:editor.quickDocumentation}} (**View** menu) shows the documentation for the name at the caret, without the mouse. If there's none, the status bar says "No documentation found".
+- **Quick Definition:** {{action:editor.quickDefinition}} (**View** menu) shows the source of the declaration of the name at the caret in a popup, with the file it's in, without leaving the file you're in.
+- **Type Info:** {{action:editor.expressionTypeInfo}} (**View** menu) shows the type of the expression at the caret, or of the selected expression, in a small popup.
+
+A language can add requests of its own to its server in the same way, each an action with its own popup; the language's page lists them.
 
 In the popup:
 

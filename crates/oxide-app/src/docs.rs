@@ -117,6 +117,26 @@ pub fn profile_actions(
     out
 }
 
+/// Languages' requests of their servers (D-595): their titles, and keys
+/// not already taken, as the workbench installs them.
+fn install_requests(
+    languages: &[Box<dyn Language>],
+    keymap: &mut Keymap,
+    registry: &mut ActionRegistry,
+) {
+    for r in oxide_workbench::language::contributions(languages).server_requests {
+        if let Some(k) = r.keys
+            && let Some(stroke) = oxide_ui::kit::Keystroke::parse(k)
+            && keymap.lookup(&stroke).is_empty()
+        {
+            keymap.bind(k, r.action.clone());
+        }
+        if registry.title(&r.action).is_none() {
+            registry.register_owned(r.action, r.title.to_string());
+        }
+    }
+}
+
 // ── oxide mcp ──────────────────────────────────────────────────────────
 
 /// MCP revisions it answers in; it answers the client's own when it's one
@@ -136,6 +156,7 @@ fn served(
     let mut keymap = Keymap::default_macos();
     let mut registry = ActionRegistry::standard();
     oxide_workbench::install_builtin(&mut keymap, &mut registry);
+    install_requests(languages, &mut keymap, &mut registry);
     let table = docs::ActionTable::new(&keymap, &registry);
     let mut settings = oxide_workbench::settings::platform();
     for l in languages {
@@ -316,8 +337,9 @@ mod tests {
         ] {
             registry.register_owned(Action(format!("toolwindow.{id}").into()), id.into());
         }
-        let table = docs::ActionTable::new(&keymap, &registry);
         let langs = crate::languages();
+        install_requests(&langs, &mut keymap, &mut registry);
+        let table = docs::ActionTable::new(&keymap, &registry);
         let profiles = crate::profiles();
         let t = std::time::Instant::now();
         let contributed = pages(

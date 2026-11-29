@@ -524,6 +524,8 @@ pub enum LspEvent {
         markdown: Option<String>,
         range: Option<Range>,
     },
+    /// The result of [`LspClient::request`] (D-595), as the server sent it.
+    Answered { id: RequestId, result: Value },
     /// The result of [`LspClient::document_highlight`] (D-586): the
     /// symbol's uses in the document, each with whether it writes it.
     DocumentHighlights {
@@ -638,6 +640,7 @@ enum Pending {
     Resolve,
     Hover,
     DocumentHighlight,
+    Request,
     SignatureHelp,
     CodeActions,
     ResolveCodeAction,
@@ -1530,6 +1533,15 @@ impl LspClient {
         id
     }
 
+    /// Any request (D-595): a server's own extension a language asks for
+    /// (rust-analyzer's `expandMacro`), or a standard one whose whole
+    /// answer is wanted. Answered as [`LspEvent::Answered`] with this id.
+    pub fn request(&self, method: &str, params: Value) -> RequestId {
+        let id = self.next_id(Pending::Request);
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        id
+    }
+
     /// The uses of the symbol at `at` (line, UTF-16 column) in the
     /// document (D-586). Answered as [`LspEvent::DocumentHighlights`]
     /// with this id.
@@ -1891,6 +1903,10 @@ fn handle(
                     action: code_action(result),
                 }),
                 Pending::ExecuteCommand => None,
+                Pending::Request => Some(LspEvent::Answered {
+                    id,
+                    result: result.clone(),
+                }),
                 // `Range`, `{ range, placeholder }`, `{ defaultBehavior }`
                 // or null.
                 Pending::InlayHints {

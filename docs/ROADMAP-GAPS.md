@@ -135,14 +135,14 @@
 
 **Needs:** Nothing. The Cargo feature toggles pair well with S5's profile switcher.
 
-- [ ] **Expand macro** (§1 Quick start guide; High)
-- [ ] Type Info and Quick Definition (§1 Quick start guide; Medium)
+- [x] **Expand macro** (§1 Quick start guide; High)
+- [x] Type Info and Quick Definition (§1 Quick start guide; Medium)
 - [ ] Refactor This popup (⌃T) (§1 Keyboard shortcuts; Medium)
 - [ ] Generate popup (⌘N / Alt+Insert in the editor) (§1 User interface; Medium)
 - [ ] **Call Hierarchy** (§3 Call hierarchy; High)
-- [ ] **Macro expansion** (§3 Code reference information; High)
-- [ ] External documentation (§3 Code reference information; Medium)
-- [ ] Type Info (§3 Code reference information; Medium)
+- [x] **Macro expansion** (§3 Code reference information; High)
+- [x] External documentation (§3 Code reference information; Medium)
+- [x] Type Info (§3 Code reference information; Medium) (D-595)
 - [ ] Inline error messages and explanations (§3 Code reference information; Medium)
 - [ ] Auto-import settings (§3 Code completion; Medium)
 - [ ] Postfix completion (§3 Code completion; Medium)

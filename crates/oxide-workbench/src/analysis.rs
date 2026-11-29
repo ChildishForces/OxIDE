@@ -194,6 +194,17 @@ fn wants_completion(changed: Option<bool>, explicit: bool, auto: bool, open: boo
     }
 }
 
+/// What a request at the caret is for (D-595).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// A language's own request (its index among the contributions).
+    Contributed(usize),
+    /// Type Info (⌃⇧P): the hover's first code block.
+    TypeInfo,
+    /// Quick Definition (⌥Space): the definition's code.
+    QuickDefinition,
+}
+
 /// A server's text edits (LSP ranges and their new text).
 pub type TextEdits = Vec<(oxide_lsp::Range, String)>;
 
@@ -555,6 +566,12 @@ pub struct Analysis {
     /// Its answer: the editor and the action that optimizes its imports,
     /// if the server offered one.
     pub imports_result: Option<(WidgetId, Option<CodeAction>)>,
+    /// A request asked at the caret (D-595): server, id, editor, version,
+    /// what for.
+    request_pending: Option<(usize, RequestId, WidgetId, u64, Asked)>,
+    /// Its answer: the editor, what for, and the result (`None`: failed,
+    /// or the text changed).
+    pub request_result: Option<(WidgetId, Asked, Option<serde_json::Value>)>,
     /// Its edits, if the text hasn't changed: (editor, edits).
     pub format_result: Option<(WidgetId, Vec<(oxide_lsp::Range, String)>)>,
     /// Why it couldn't reformat (the server's words).
@@ -653,6 +670,8 @@ impl Analysis {
             save_format_result: None,
             imports_pending: None,
             imports_result: None,
+            request_pending: None,
+            request_result: None,
             highlight_pending: None,
             highlight_result: None,
             hover_result: None,
@@ -1830,6 +1849,38 @@ impl Analysis {
         true
     }
 
+    /// Ask `editor`'s server `method` about the caret (D-595), its params
+    /// made by `params` from the document's URI and the caret's place
+    /// (line, UTF-16 column). The answer lands in `request_result`, for
+    /// this text only. False if no server serves the file.
+    pub fn request_at_caret(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        method: &str,
+        params: fn(&str, (u32, u32)) -> serde_json::Value,
+        asked: Asked,
+    ) -> bool {
+        if let Some((s, id, ..)) = self.request_pending.take()
+            && let Some(c) = &self.servers[s].client
+        {
+            c.cancel(id);
+        }
+        let Some(doc) = self.docs.get(&self.primary(editor)) else {
+            return false;
+        };
+        let Some(c) = &self.servers[doc.server].client else {
+            return false;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return false;
+        };
+        let at = e.buffer.utf16_position(e.buffer.caret());
+        let id = c.request(method, params(&doc.uri, at));
+        self.request_pending = Some((doc.server, id, editor, e.buffer.version(), asked));
+        true
+    }
+
     /// Whether a chosen action's edit is still being asked for.
     pub fn resolving_busy(&self) -> bool {
         self.resolving.is_some()
@@ -2604,6 +2655,16 @@ impl Analysis {
                     self.highlight_result = Some((editor, version, caret, uses));
                 }
             }
+            LspEvent::Answered { id, result }
+                if self.request_pending.is_some_and(|p| (p.0, p.1) == (s, id)) =>
+            {
+                let (_, _, editor, version, asked) = self.request_pending.take().expect("there");
+                let current = tree
+                    .get_mut_quiet::<EditorView>(editor)
+                    .is_some_and(|e| e.buffer.version() == version);
+                self.request_result = Some((editor, asked, current.then_some(result)));
+            }
+            LspEvent::Answered { .. } => {}
             LspEvent::Hover {
                 id,
                 markdown,
@@ -2859,6 +2920,12 @@ impl Analysis {
             }
             // Saving's and Optimize Imports' asks (D-593): answered with
             // nothing.
+            LspEvent::RequestFailed { id, .. }
+                if self.request_pending.is_some_and(|p| (p.0, p.1) == (s, id)) =>
+            {
+                let (_, _, editor, _, asked) = self.request_pending.take().expect("there");
+                self.request_result = Some((editor, asked, None));
+            }
             LspEvent::RequestFailed { id, .. }
                 if self.save_formatting.is_some_and(|f| (f.0, f.1) == (s, id))
                     || self.imports_pending.is_some_and(|p| (p.0, p.1) == (s, id)) =>
@@ -3144,6 +3211,9 @@ impl Analysis {
         }
         if self.action_resolving.is_some_and(|(s, ..)| s == i) {
             self.action_resolving = None;
+        }
+        if let Some((_, _, editor, _, asked)) = self.request_pending.take_if(|p| p.0 == i) {
+            self.request_result = Some((editor, asked, None));
         }
         // Saving's and Optimize Imports' asks (D-593): answered with nothing.
         if let Some((_, _, editor, _)) = self.save_formatting.take_if(|f| f.0 == i) {

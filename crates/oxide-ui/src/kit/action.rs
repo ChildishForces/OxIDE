@@ -241,6 +241,10 @@ pub mod actions {
     /// ⌃⌥O and ⌥⇧⌘L (D-593): IntelliJ's OptimizeImports and
     /// ShowReformatFileDialog.
     pub const OPTIMIZE_IMPORTS: Action = Action::new("editor.optimizeImports");
+    /// ⌃⇧P and ⌥Space (D-595): IntelliJ's ExpressionTypeInfo and
+    /// QuickImplementations (Quick Definition).
+    pub const TYPE_INFO: Action = Action::new("editor.expressionTypeInfo");
+    pub const QUICK_DEFINITION: Action = Action::new("editor.quickDefinition");
     pub const REFORMAT_FILE: Action = Action::new("editor.reformatFile");
     pub const INCREASE_FONT_SIZE: Action = Action::new("editor.increaseFontSize");
     pub const DECREASE_FONT_SIZE: Action = Action::new("editor.decreaseFontSize");
@@ -523,6 +527,8 @@ impl Keymap {
             ("cmd+shift+e", RECENT_LOCATIONS),
             ("alt+shift+.", INCREASE_FONT_SIZE),
             ("ctrl+alt+o", OPTIMIZE_IMPORTS),
+            ("ctrl+shift+p", TYPE_INFO),
+            ("alt+space", QUICK_DEFINITION),
             ("cmd+alt+shift+l", REFORMAT_FILE),
             ("cmd+.", COLLAPSE_SELECTION),
             ("cmd+alt+.", GOTO_CUSTOM_REGION),
@@ -787,6 +793,8 @@ impl ActionRegistry {
             (RECENT_LOCATIONS, "Recent Locations"),
             (INCREASE_FONT_SIZE, "Increase Font Size"),
             (OPTIMIZE_IMPORTS, "Optimize Imports"),
+            (TYPE_INFO, "Type Info"),
+            (QUICK_DEFINITION, "Quick Definition"),
             (REFORMAT_FILE, "Reformat File…"),
             (ZOOM_IDE_IN, "Zoom In IDE"),
             (ZOOM_IDE_OUT, "Zoom Out IDE"),

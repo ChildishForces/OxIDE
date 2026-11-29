@@ -17,6 +17,7 @@ pub mod tooling;
 
 pub mod hierarchy;
 pub mod highlight;
+pub mod requests;
 pub mod run;
 pub mod runnables;
 pub mod templates;
@@ -50,6 +51,8 @@ impl Language for Rust {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // rust-analyzer's own requests (D-595).
+            server_requests: requests::requests(),
             // rust-analyzer has no organize imports; its quick fix over
             // the whole file removes the unused ones (D-593).
             imports: vec![oxide_workbench::language::ImportsContribution {

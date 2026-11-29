@@ -8822,6 +8822,16 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
 - **Tests:** `oxide-lang-rust`: the four forms injected as SQL, a plain string not; `SELECT` highlighted by SQL's grammar and counted as another language's span.
 - **Live check:** a file of sqlx and Diesel calls in a copy of `axum-service`, 14 s in (with rust-analyzer's tokens): SQL keywords in SQL's colour inside the strings, the plain string all string.
 
+### D-595 · Languages' own server requests; Type Info and Quick Definition (S4)
+
+- **What:** a language can contribute requests of its own to its server (`language::ServerRequest`): an action with a title and keys, the method, its params from the caret, and a function turning the answer into Markdown for a popup, a URL to open, or a message for the status bar (`ServerAnswer`). The platform sends them with `LspClient::request` (any method; the answer comes back as `LspEvent::Answered`) and applies the answer only to the editor and version it was asked for, like hover.
+  - Rust contributes **Expand Macro Recursively** (`rust-analyzer/expandMacro`) and **External Documentation** (⇧F1, `experimental/externalDocs`).
+  - Requests go in the **View** menu after Type Info and in Find Action, never in View ▸ Tool Windows (the first wiring did put them there; a test checks it now).
+- **Type Info** (⌃⇧P) and **Quick Definition** (⌥Space) are the platform's, over standard LSP: Type Info is hover's first code block alone; Quick Definition reads the definition's target range (or the next lines from a location) from disk, fenced by the file's extension, with the path under it.
+- **Why a generic request:** the alternative, a hook per rust-analyzer extension in the platform, would name a tool in a platform crate (D-070). The answer functions are plain data-to-Markdown, so they're tested without a server.
+- **Tests:** `oxide-lang-rust`: expansion, external docs and their empty answers. `oxide-workbench`: Type Info and Quick Definition answers; the requests' place in the menu, keymap and registry.
+- **Live check** (copy of `axum-service`): Expand Macro on `tracing::info!` shows the 141-line expansion; Type Info on `info` shows `tracing::macros`; Quick Definition on `with_graceful_shutdown` shows axum's source and path. Expand Macro on `derive` in `#[derive(Clone)]` says there's no macro call: rust-analyzer expands a derive only from the derive's own name. External Documentation's browser opening wasn't checked live (a snapshot can't open a browser); its answer mapping is tested.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

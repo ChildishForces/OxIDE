@@ -167,6 +167,8 @@ impl MenuBar {
                         A(RECENT_LOCATIONS),
                         Sep,
                         A(QUICK_DOCUMENTATION),
+                        A(QUICK_DEFINITION),
+                        A(TYPE_INFO),
                         A(PARAMETER_INFO),
                         Sep,
                         A(TOGGLE_RENDERED_DOC),

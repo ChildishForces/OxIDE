@@ -111,6 +111,8 @@ pub struct LanguageContributions {
     /// How Optimize Imports is asked of its server, where not the
     /// standard `source.organizeImports` action (D-593).
     pub imports: Vec<ImportsContribution>,
+    /// Requests of its server's own, as actions (D-595).
+    pub server_requests: Vec<ServerRequest>,
     /// A preview of its files beside their editor (D-316).
     pub previews: Vec<PreviewContribution>,
     /// Shaders drawn live beside their editors (D-555).
@@ -678,6 +680,40 @@ pub fn typed_hook_for(
         .find(|c| c.extensions.contains(&ext))?
         .typed
         .clone()
+}
+
+/// A request of a language's server's own (D-595), as an action: its
+/// method, its params from the document's URI and the caret's place (line,
+/// UTF-16 column), and what to make of the answer. rust-analyzer's Expand
+/// Macro and external documentation are two.
+#[derive(Clone)]
+pub struct ServerRequest {
+    pub extensions: Vec<&'static str>,
+    pub action: oxide_ui::kit::Action,
+    pub title: &'static str,
+    pub keys: Option<&'static str>,
+    pub method: &'static str,
+    pub params: fn(&str, (u32, u32)) -> serde_json::Value,
+    pub answer: fn(&serde_json::Value) -> ServerAnswer,
+}
+
+/// What a [`ServerRequest`]'s answer shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServerAnswer {
+    /// Markdown in a popup at the caret.
+    Markdown(String),
+    /// A page to open in the browser.
+    Open(String),
+    /// A message for the status bar (nothing found).
+    Nothing(String),
+}
+
+/// The usual params: the document and the caret's place.
+pub fn position_params(uri: &str, at: (u32, u32)) -> serde_json::Value {
+    serde_json::json!({
+        "textDocument": { "uri": uri },
+        "position": { "line": at.0, "character": at.1 },
+    })
 }
 
 /// Optimize Imports in a language's files (D-593): the title of the code
@@ -1321,6 +1357,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.statements.extend(c.statements);
         all.scheme_demos.extend(c.scheme_demos);
         all.imports.extend(c.imports);
+        all.server_requests.extend(c.server_requests);
         all.previews.extend(c.previews);
         all.shader_previews.extend(c.shader_previews);
         all.docs.extend(c.docs);

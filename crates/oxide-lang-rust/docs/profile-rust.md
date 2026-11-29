@@ -201,6 +201,11 @@ Brackets and double quotes pair as they do in every language (see [the editor](d
 - **Prefixes:** a `"` typed after `b`, `c`, `r`, `br` or `cr` pairs too, with a raw string's `#`s: typing `"` after `r#` gives `r#"…"#`.
 - **Raw strings' `#`s:** a `#` typed between a raw string's `r` and its opening quote adds one after the closing quote as well, so `r"a"` becomes `r#"a"#`.
 
+### Expand Macro and External Documentation
+
+- **Expand Macro Recursively** (**View** menu) shows what the macro call at the caret expands to, fully expanded, as Rust in a popup. Put the caret on the macro's name (`info` in `tracing::info!(…)`). If there's no macro call there, the status bar says so.
+- **External Documentation:** {{action:editor.externalDocumentation}} opens the docs.rs (or standard library) page for the item at the caret in your browser.
+
 ## Highlighting and doc comments
 
 Rust files are highlighted with a tree-sitter grammar whose colours follow IntelliJ's. rust-analyzer's semantic highlighting is layered on top of the grammar's colours, so lifetimes, mutable variables, macros, attributes and similar items get their own colours. Code inside macro calls and `macro_rules!` is highlighted as Rust.

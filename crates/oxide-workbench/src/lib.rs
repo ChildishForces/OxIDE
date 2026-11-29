@@ -803,6 +803,62 @@ impl EditorLook {
     }
 }
 
+/// Type Info (D-595): the hover's first code block (the type or the
+/// signature), without its documentation.
+fn type_info(hover: &serde_json::Value) -> language::ServerAnswer {
+    let Some(md) = oxide_lsp::hover_markdown(&hover["contents"]) else {
+        return language::ServerAnswer::Nothing("No type information here".into());
+    };
+    let mut lines = md.lines();
+    let block: Option<String> = lines.by_ref().find(|l| l.starts_with("```")).map(|fence| {
+        let body: Vec<&str> = lines.take_while(|l| !l.starts_with("```")).collect();
+        format!("{fence}\n{}\n```", body.join("\n"))
+    });
+    language::ServerAnswer::Markdown(block.unwrap_or(md))
+}
+
+/// Quick Definition (D-595): the definition's code, from a `definition`
+/// answer (a link's whole target range, else up to 12 lines from a
+/// location), read by `read`, with where it is.
+fn quick_definition(
+    answer: &serde_json::Value,
+    read: &dyn Fn(&Path) -> Option<String>,
+    root: &Path,
+) -> language::ServerAnswer {
+    let first = match answer {
+        serde_json::Value::Array(a) => a.first(),
+        v if v.is_object() => Some(v),
+        _ => None,
+    };
+    let Some(first) = first else {
+        return language::ServerAnswer::Nothing("No definition found".into());
+    };
+    let (uri, range, whole) = match first.get("targetUri") {
+        Some(u) => (u, &first["targetRange"], true),
+        None => (&first["uri"], &first["range"], false),
+    };
+    let Some(path) = uri.as_str().and_then(oxide_lsp::uri_to_path) else {
+        return language::ServerAnswer::Nothing("No definition found".into());
+    };
+    let line = |k: &str| range[k]["line"].as_u64().unwrap_or(0) as usize;
+    let (from, to) = if whole {
+        (line("start"), line("end").min(line("start") + 40))
+    } else {
+        (line("start"), line("start") + 11)
+    };
+    let Some(text) = read(&path) else {
+        return language::ServerAnswer::Nothing(format!("Can't read {}", path.display()));
+    };
+    let code: Vec<&str> = text.lines().skip(from).take(to + 1 - from).collect();
+    let fence = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let shown = path.strip_prefix(root).unwrap_or(&path).display();
+    language::ServerAnswer::Markdown(format!(
+        "```{fence}\n{}\n```\n\n`{shown}:{}`",
+        code.join("\n"),
+        from + 1
+    ))
+}
+
 /// Files reformatted and their imports optimized, one at a time, before
 /// saving them (Actions on Save) or as Reformat File and Optimize Imports
 /// ask (D-593). Each step waits for its server's answer, at most
@@ -1119,6 +1175,11 @@ pub struct Workbench {
     reformat_choice: reformat_dialog::Choice,
     /// How Optimize Imports is asked, by language (D-593).
     imports: Vec<language::ImportsContribution>,
+    /// Languages' requests of their servers' own, as actions (D-595).
+    server_requests: Vec<language::ServerRequest>,
+    /// The popup showing a request's answer: it, its editor, and the text
+    /// version and caret it's for (it goes when they change).
+    request_popup: Option<(WidgetId, WidgetId, u64, usize)>,
     /// Settings ▸ Editor ▸ Color Scheme while it shows (D-592).
     color_scheme_page: Option<color_scheme_page::ColorSchemePage>,
     component_jobs: components::Jobs,
@@ -2403,6 +2464,8 @@ impl Workbench {
             reformat_dialog: None,
             reformat_choice: Default::default(),
             imports: Vec::new(),
+            server_requests: Vec::new(),
+            request_popup: None,
             component_jobs: Default::default(),
             restart_asked: false,
             chosen: Rc::default(),
@@ -9075,6 +9138,21 @@ impl Workbench {
         self.pairs = pairs;
     }
 
+    /// Languages' requests of their servers' own (D-595), as actions with
+    /// their titles and keys.
+    pub fn set_server_requests(&mut self, requests: Vec<language::ServerRequest>) {
+        self.server_requests = requests;
+    }
+
+    /// The contributed request for `action` in `path`'s language, by index.
+    fn server_request_for(&self, action: &Action, path: &Path) -> Option<usize> {
+        let ext = language::file_ext(path);
+        let ext = ext.as_deref().unwrap_or("");
+        self.server_requests
+            .iter()
+            .position(|r| r.action == *action && r.extensions.contains(&ext))
+    }
+
     /// Languages' ways of optimizing imports (D-593).
     pub fn set_imports(&mut self, imports: Vec<language::ImportsContribution>) {
         self.imports = imports;
@@ -9301,6 +9379,84 @@ impl Workbench {
         self.open_and_focus(tree, path, at);
     }
 
+    /// Requests at the caret answered (D-595): Type Info, Quick
+    /// Definition and languages' own, shown in a popup under the caret,
+    /// opened in the browser or said in the status bar. The popup goes
+    /// when the caret or text moves on.
+    fn run_requests(&mut self, tree: &mut WidgetTree) {
+        if let Some((popup, editor, version, caret)) = self.request_popup {
+            let stale = tree
+                .get_mut_quiet::<EditorView>(editor)
+                .is_none_or(|e| e.buffer.version() != version || e.buffer.caret() != caret);
+            if stale || !tree.is_overlay(popup) {
+                tree.close_overlay(popup);
+                self.request_popup = None;
+            }
+        }
+        let Some((editor, asked, result)) = self.analysis.request_result.take() else {
+            return;
+        };
+        let answer = match (asked, result) {
+            (_, None) => {
+                language::ServerAnswer::Nothing("The language server couldn't answer".into())
+            }
+            (analysis::Asked::Contributed(i), Some(v)) => match self.server_requests.get(i) {
+                Some(r) => (r.answer)(&v),
+                None => return,
+            },
+            (analysis::Asked::TypeInfo, Some(v)) => type_info(&v),
+            (analysis::Asked::QuickDefinition, Some(v)) => {
+                let open: Vec<(PathBuf, oxide_syntax::Rope)> = self
+                    .all_docs()
+                    .into_iter()
+                    .filter_map(|(e, p)| {
+                        Some((
+                            p,
+                            tree.get_mut_quiet::<EditorView>(e)?.buffer.rope().clone(),
+                        ))
+                    })
+                    .collect();
+                let read = |p: &Path| -> Option<String> {
+                    open.iter()
+                        .find(|(q, _)| q == p)
+                        .map(|(_, r)| r.to_string())
+                        .or_else(|| oxide_text::read_text(p).ok().map(|(t, _)| t))
+                };
+                quick_definition(&v, &read, &self.root_dir)
+            }
+        };
+        match answer {
+            language::ServerAnswer::Nothing(msg) => self.notice = Some(msg),
+            language::ServerAnswer::Open(url) => {
+                if !oxide_ui::open_url(&url) {
+                    self.notice = Some(format!("Can't open {url}"));
+                }
+            }
+            language::ServerAnswer::Markdown(md) => {
+                let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+                    return;
+                };
+                let (version, caret) = (e.buffer.version(), e.buffer.caret());
+                let anchor = e.char_rect(caret);
+                if let Some((old, ..)) = self.request_popup.take() {
+                    tree.close_overlay(old);
+                }
+                let doc = oxide_ui::kit::widgets::doc_popup::DocPopup::new(
+                    &md,
+                    Some(&self.syntax.code_styler()),
+                );
+                let popup = oxide_ui::kit::widgets::doc_popup::show_with(
+                    tree,
+                    doc,
+                    None,
+                    anchor,
+                    oxide_ui::kit::Placement::Below,
+                );
+                self.request_popup = Some((popup, editor, version, caret));
+            }
+        }
+    }
+
     /// Highlight the uses of the symbol at the caret (D-586), IntelliJ's
     /// "Highlight usages of element at caret". When the active editor's
     /// caret or text changes: highlights go when the text changed or the
@@ -9382,6 +9538,7 @@ impl Workbench {
     /// Hover docs and Quick Documentation, and Parameter Info. `synced`:
     /// this frame's edits have just been sent to the servers.
     fn run_hover(&mut self, tree: &mut WidgetTree, synced: bool) {
+        self.run_requests(tree);
         let active = self.editors.active().map(|d| d.editor);
         self.run_usage_highlights(tree, active, synced);
         // While stopped, resting on an expression shows its value instead
@@ -10715,6 +10872,18 @@ impl Workbench {
                 registry.register_owned(action.clone(), title.clone());
             }
         }
+        for r in &self.server_requests {
+            if let Some(k) = r.keys
+                && keymap
+                    .lookup(&oxide_ui::kit::Keystroke::parse(k).unwrap())
+                    .is_empty()
+            {
+                keymap.bind(k, r.action.clone());
+            }
+            if registry.title(&r.action).is_none() {
+                registry.register_owned(r.action.clone(), r.title.to_string());
+            }
+        }
         if let Some(bar) = menu {
             // A Run menu, after Refactor (D-142).
             if !bar.menus.iter().any(|m| m.title == "Run") {
@@ -10917,6 +11086,24 @@ impl Workbench {
                         )
                         .map_or(m.items.len(), |i| i + 1);
                     m.items.insert(at, MenuItem::Action(GOTO_LINE));
+                }
+            }
+            // Languages' server requests, in View after Type Info (D-595).
+            if let Some(m) = bar.menus.iter_mut().find(|m| m.title == "View") {
+                let mut at = m
+                    .items
+                    .iter()
+                    .position(|i| matches!(i, MenuItem::Action(a) if *a == actions::TYPE_INFO))
+                    .map_or(m.items.len(), |i| i + 1);
+                for r in &self.server_requests {
+                    if !m
+                        .items
+                        .iter()
+                        .any(|i| matches!(i, MenuItem::Action(a) if *a == r.action))
+                    {
+                        m.items.insert(at, MenuItem::Action(r.action.clone()));
+                        at += 1;
+                    }
                 }
             }
             // View › Tool Windows lists every tool window.
@@ -14204,6 +14391,43 @@ impl Workbench {
             } else {
                 self.save_all(tree);
             }
+        } else if *action == actions::TYPE_INFO || *action == actions::QUICK_DEFINITION {
+            // Type Info and Quick Definition (D-595): hover's and
+            // definition's whole answers, shown in a popup.
+            let Some(editor) = self.editors.active().map(|d| d.editor) else {
+                return false;
+            };
+            let (method, asked) = if *action == actions::TYPE_INFO {
+                ("textDocument/hover", analysis::Asked::TypeInfo)
+            } else {
+                ("textDocument/definition", analysis::Asked::QuickDefinition)
+            };
+            if !self.analysis.request_at_caret(
+                tree,
+                editor,
+                method,
+                language::position_params,
+                asked,
+            ) {
+                self.notice = Some("No language server for this file".into());
+            }
+        } else if let Some(i) = self
+            .editors
+            .active()
+            .and_then(|d| self.server_request_for(action, &d.path))
+        {
+            // A language's own request (D-595).
+            let editor = self.editors.active().expect("there").editor;
+            let r = self.server_requests[i].clone();
+            if !self.analysis.request_at_caret(
+                tree,
+                editor,
+                r.method,
+                r.params,
+                analysis::Asked::Contributed(i),
+            ) {
+                self.notice = Some("No language server for this file".into());
+            }
         } else if *action == actions::OPTIMIZE_IMPORTS {
             let Some(d) = self.editors.active() else {
                 return false;
@@ -14445,6 +14669,12 @@ impl WindowDelegate for Workbench {
             .contains(action)
                 && self.editors.active().is_some())
             || (*action == actions::RECENT_FILES && !self.recent_files.is_empty())
+            || ((*action == actions::TYPE_INFO || *action == actions::QUICK_DEFINITION)
+                && self.editors.active().is_some())
+            || self
+                .editors
+                .active()
+                .is_some_and(|d| self.server_request_for(action, &d.path).is_some())
             || ((*action == actions::OPTIMIZE_IMPORTS || *action == actions::REFORMAT_FILE)
                 && self.editors.active().is_some())
             || (*action == actions::GOTO_CUSTOM_REGION && self.editors.active().is_some())
@@ -16338,6 +16568,101 @@ mod tests {
             Some("Remove all unused imports")
         );
         assert_eq!(language::imports_title(&langs, Path::new("a.ts")), None);
+    }
+
+    /// Type Info and Quick Definition (D-595): the hover's code block
+    /// alone; a link's whole target range, or a location's next lines,
+    /// fenced by the file's extension, with where it is.
+    /// A language's server requests (D-595) are actions in View after
+    /// Type Info, with their keys, and never among the tool windows.
+    #[test]
+    fn server_requests_are_in_the_view_menu() {
+        let (_tree, mut wb, _dir) = bench();
+        let expand = Action::new("lang.expand");
+        wb.set_server_requests(vec![language::ServerRequest {
+            extensions: vec!["rs"],
+            action: expand.clone(),
+            title: "Expand",
+            keys: Some("ctrl+alt+shift+e"),
+            method: "lang/expand",
+            params: language::position_params,
+            answer: |_| language::ServerAnswer::Nothing(String::new()),
+        }]);
+        let mut keymap = Keymap::default();
+        let mut registry = ActionRegistry::default();
+        let mut menu = Some(MenuBar::standard("OxIDE"));
+        wb.install(&mut keymap, &mut registry, &mut menu);
+        wb.install(&mut keymap, &mut registry, &mut menu);
+        assert_eq!(registry.title(&expand), Some("Expand"));
+        assert_eq!(
+            keymap.lookup(&oxide_ui::kit::Keystroke::parse("ctrl+alt+shift+e").unwrap()),
+            std::slice::from_ref(&expand)
+        );
+        let view = menu
+            .unwrap()
+            .menus
+            .into_iter()
+            .find(|m| m.title == "View")
+            .unwrap();
+        let at = |a: &Action| {
+            view.items
+                .iter()
+                .position(|i| matches!(i, MenuItem::Action(b) if b == a))
+        };
+        assert_eq!(at(&expand), at(&actions::TYPE_INFO).map(|i| i + 1));
+        assert_eq!(
+            view.items
+                .iter()
+                .filter(|i| matches!(i, MenuItem::Action(b) if *b == expand))
+                .count(),
+            1
+        );
+        for i in &view.items {
+            if let MenuItem::Submenu(sub) = i
+                && sub.title == "Tool Windows"
+            {
+                assert!(
+                    !sub.items
+                        .iter()
+                        .any(|i| matches!(i, MenuItem::Action(b) if *b == expand))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn type_info_and_quick_definition_answers() {
+        use serde_json::json;
+        let hover = json!({ "contents": { "kind": "markdown", "value": "```rust\nlet x: Vec<u8>\n```\n\nDocs." } });
+        assert_eq!(
+            type_info(&hover),
+            language::ServerAnswer::Markdown("```rust\nlet x: Vec<u8>\n```".into())
+        );
+        assert!(matches!(
+            type_info(&serde_json::Value::Null),
+            language::ServerAnswer::Nothing(_)
+        ));
+        let root = Path::new("/p");
+        let text = "a\nfn f() {\n    1\n}\nb\n".to_string();
+        let read = |_: &Path| Some(text.clone());
+        let link = json!([{ "targetUri": "file:///p/src/x.rs",
+            "targetRange": { "start": { "line": 1, "character": 0 }, "end": { "line": 3, "character": 1 } },
+            "targetSelectionRange": { "start": { "line": 1, "character": 3 }, "end": { "line": 1, "character": 4 } } }]);
+        assert_eq!(
+            quick_definition(&link, &read, root),
+            language::ServerAnswer::Markdown(
+                "```rs\nfn f() {\n    1\n}\n```\n\n`src/x.rs:2`".into()
+            )
+        );
+        let loc = json!({ "uri": "file:///p/x.rs", "range": { "start": { "line": 4, "character": 0 }, "end": { "line": 4, "character": 1 } } });
+        assert_eq!(
+            quick_definition(&loc, &read, root),
+            language::ServerAnswer::Markdown("```rs\nb\n```\n\n`x.rs:5`".into())
+        );
+        assert!(matches!(
+            quick_definition(&json!([]), &read, root),
+            language::ServerAnswer::Nothing(_)
+        ));
     }
 
     /// Reopen Closed Tab (D-587): the last tab closed comes back with
