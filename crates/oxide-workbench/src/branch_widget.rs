@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use oxide_render::{Quad, Rect, ShapedLine};
-use oxide_ui::kit::taffy::{Dimension, LengthPercentageAuto, Position, Style};
+use oxide_ui::kit::taffy::{Dimension, Style};
 use oxide_ui::kit::widgets::ui_style;
 use oxide_ui::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget};
 use oxide_ui::theme;
@@ -119,15 +119,8 @@ impl Widget for BranchWidget {
     }
 
     fn style(&self) -> Style {
-        // Left-aligned over the title bar, past the window's controls.
+        // In the title bar's left group, past the window's controls (D-560).
         Style {
-            position: Position::Absolute,
-            inset: oxide_ui::kit::taffy::Rect {
-                left: LengthPercentageAuto::length(oxide_ui::title_bar_leading_inset() - 4.0),
-                right: LengthPercentageAuto::auto(),
-                top: LengthPercentageAuto::length(0.0),
-                bottom: LengthPercentageAuto::length(0.0),
-            },
             size: oxide_ui::kit::taffy::Size {
                 width: Dimension::auto(),
                 height: Dimension::auto(),

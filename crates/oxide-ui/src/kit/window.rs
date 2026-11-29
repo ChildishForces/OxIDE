@@ -837,6 +837,18 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                         };
                         self.last_click = Some((now, pos, count));
                         let handled = self.tree.mouse_down(pos, *button, count);
+                        // A press on the title bar that nothing in it took
+                        // (D-560): the window's drag, from its empty space
+                        // only (AppKit's own is off: it started from a
+                        // press on a dropdown too).
+                        if !handled
+                            && count == 1
+                            && *button == winit::event::MouseButton::Left
+                            && pos.1 < cx.titlebar_height
+                            && cx.window.fullscreen().is_none()
+                        {
+                            let _ = cx.window.drag_window();
+                        }
                         // A double-click on the title bar that nothing in
                         // it took (D-351): the system's action (zoom, by
                         // default). Our view is over AppKit's title bar, so

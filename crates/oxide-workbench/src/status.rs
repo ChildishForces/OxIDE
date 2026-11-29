@@ -30,8 +30,6 @@ pub enum Button {
     LineEnding,
     Encoding,
     Indent,
-    /// The current Git branch (D-156).
-    Branch,
 }
 
 #[derive(Clone, Debug, PartialEq)]

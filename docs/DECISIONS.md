@@ -8220,6 +8220,23 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
 - **Docs:** the shaders page, `workbench.md`.
 - **Verified:** a snapshot of `plasma.wgsl` opening Square, 480×480, centred in a 480×505 area. fmt, clippy (zero warnings), all tests.
 
+### D-560 · The title bar: the profile after the branch, no branch in the status bar, drags only from empty space
+
+- **What (Chris):**
+  - "When clicking on dropdowns, don't grab the title bar."
+  - "Have the profile be in the left hand group in the titlebar, after the branch selector."
+  - "Remove the branch selector from the bottom right."
+- **The left group:** the branch widget (D-257) and the profile picker (D-345) are now one row, placed absolutely past the window's controls (where the branch alone was). The picker no longer sits in the middle beside the project's name, which stays centred.
+- **No branch in the status bar:** the `Git: main` segment (D-156) and its `status::Button::Branch` are gone. Git ▸ Branches opens its popup under the title bar's branch.
+- **Dragging the window:** our title bar is AppKit's, stretched to the header's height (D-190), so AppKit started a window drag from a press anywhere in it, a dropdown included, and a click with a little movement moved the window. As the JetBrains Runtime's custom title bar does:
+  - the main window is now not movable by AppKit while our title bar is up (`set_title_bar`: `setMovable(height <= 0)`, so it is in full screen with AppKit's own);
+  - `KitWindow` starts the drag itself (winit's `drag_window`, `performWindowDragWithEvent`) from a left press in the title bar that no widget took, as the double-click to zoom already worked (D-351).
+- **Docs:** `git.md` (the status bar line gone), `workbench.md`.
+- **Verified:**
+  - Snapshots in this repository: the title bar reads branch, then "Automatic (Rust + Swift)", the project's name centred; no `Git:` in the status bar; a click on the profile picker opens its list under it.
+  - fmt, clippy (zero warnings), all tests; `kit-spike --verify-partial` (0 differing pixels); the workspace rebuilt after the host change.
+- **Not verified:** dragging the window from the title bar's empty space, and not from a dropdown. It needs a real mouse drag, which neither snapshots nor this machine's scripting can make. `performWindowDragWithEvent` is documented to work on a window that isn't movable, as the JetBrains Runtime relies on.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

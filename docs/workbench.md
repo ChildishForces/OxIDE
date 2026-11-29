@@ -225,7 +225,7 @@ On macOS the app asks the host for a transparent title bar (`HostOptions::transp
 
 ## Profiles, switched live (D-345)
 
-The title bar has a profile picker after the branch widget (a flat pop-up): **Automatic (Rust + Swift)**, which uses every profile that fits the project, then each profile alone. The choice is the per-project setting `profiles.active` (`"auto"` or a profile's id; also in Settings ▸ Languages & Frameworks ▸ Profile), remembered with the project. A change from either place applies at once, in place (`profiles.rs`):
+The title bar has a profile picker after the branch widget, the two in one group at its left past the window's controls (D-560; a flat pop-up): **Automatic (Rust + Swift)**, which uses every profile that fits the project, then each profile alone. The choice is the per-project setting `profiles.active` (`"auto"` or a profile's id; also in Settings ▸ Languages & Frameworks ▸ Profile), remembered with the project. A change from either place applies at once, in place (`profiles.rs`):
 - **Startup:** the app activates **every** profile (`profile::activate_each`) and installs all their tool windows and project views. `Workbench::set_profiles` keeps each profile's other contributions (`ProfileParts`) and the languages' base, then applies the choice.
 - **What a switch does:**
   - an inactive profile's tool windows are unavailable (stripe button hidden, closed if open);

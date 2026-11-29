@@ -1535,18 +1535,38 @@ impl Workbench {
             title_row,
             Label::new(project_name).color(theme::TEXT).size(13.0),
         );
-        // The Git branch, left in the title bar (D-257).
+        // The left group (D-560): the Git branch (D-257), then the
+        // project's profiles (D-345), past the window's controls.
+        let left_group = tree.add_child(
+            title_row,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::CENTER,
+                gap: oxide_ui::kit::taffy::Size {
+                    width: LengthPercentage::length(2.0),
+                    height: LengthPercentage::length(0.0),
+                },
+                position: oxide_ui::kit::taffy::Position::Absolute,
+                inset: oxide_ui::kit::taffy::Rect {
+                    left: LengthPercentageAuto::length(oxide_ui::title_bar_leading_inset() - 4.0),
+                    right: LengthPercentageAuto::auto(),
+                    top: LengthPercentageAuto::length(0.0),
+                    bottom: LengthPercentageAuto::length(0.0),
+                },
+                ..Default::default()
+            })
+            .pass_through(),
+        );
         let branch_clicked: Rc<std::cell::Cell<Option<branch_widget::Click>>> = Rc::default();
         let branch_widget = tree.add_child(
-            title_row,
+            left_group,
             branch_widget::BranchWidget::new(branch_clicked.clone()),
         );
-        // The project's profiles, beside the branch (D-345).
         let profile_asked: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
         let profile_picker = {
             let asked = profile_asked.clone();
             tree.add_child(
-                title_row,
+                left_group,
                 oxide_ui::kit::widgets::PopUpButton::new(Vec::new(), 0)
                     .flat()
                     .chevron()
@@ -10341,15 +10361,6 @@ impl Workbench {
             .and_then(|d| tree.get_mut_quiet::<EditorView>(d.editor))
             .map(|e| e.buffer.format());
         for b in clicks {
-            if b == Button::Branch {
-                if let Some(anchor) = tree
-                    .get_mut_quiet::<status::Segments>(self.status_right)
-                    .and_then(|s| s.button_rect(b))
-                {
-                    self.show_branches(tree, anchor);
-                }
-                continue;
-            }
             let Some(f) = format else { continue };
             let Some(anchor) = tree
                 .get_mut_quiet::<status::Segments>(self.status_right)
@@ -10376,7 +10387,6 @@ impl Workbench {
                     let at = rows.iter().position(|(_, e)| *e == f.encoding);
                     self.encodings.show(tree, anchor, rows, at);
                 }
-                Button::Branch => {}
                 Button::Indent => {
                     let mut rows: Vec<(String, Indent)> = [2, 4, 8]
                         .map(|width| Indent { tabs: false, width })
@@ -12137,14 +12147,7 @@ impl Workbench {
                 segments.push(Segment::button(f.indent.label(), Button::Indent));
             }
         }
-        // The Git branch, as IntelliJ's classic status bar widget (D-156).
-        if self.git.repo.is_some() {
-            let label = match &self.git.branches.current {
-                Some(b) => format!("Git: {b}"),
-                None => "Git: detached".to_string(),
-            };
-            segments.push(Segment::button(label, Button::Branch));
-        }
+        // The Git branch is the title bar's (D-257); not here too (D-560).
         if tree
             .get_mut_quiet::<status::Segments>(self.status_right)
             .is_some_and(|s| s.segments() != segments.as_slice())
@@ -12731,11 +12734,8 @@ impl Workbench {
         } else if *action == notifications::CLEAR_ALL {
             self.notifications.store.borrow_mut().clear();
         } else if *action == GIT_BRANCHES {
-            let f = tree.frame(self.status_right);
-            let anchor = tree
-                .get_mut_quiet::<status::Segments>(self.status_right)
-                .and_then(|s| s.button_rect(status::Button::Branch))
-                .unwrap_or(oxide_render::Rect::new(f.x + f.w - 200.0, f.y, 100.0, f.h));
+            // Under the title bar's branch (D-560).
+            let anchor = tree.frame(self.branch_widget);
             self.show_branches(tree, anchor);
         } else if *action == GIT_FETCH {
             self.git.run("Fetch", oxide_git::cli::fetch);

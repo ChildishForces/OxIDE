@@ -574,6 +574,11 @@ pub fn set_title_bar(window: &winit::window::Window, height: f32) -> f32 {
     let Some(ns_window) = view.window() else {
         return 0.0;
     };
+    // Our title bar drags the window only from its empty space (D-560),
+    // as the JetBrains Runtime's custom one: AppKit would start a drag from
+    // a press anywhere in it, on a dropdown too. A press nothing takes
+    // starts it instead (`KitWindow`, `drag_window`).
+    ns_window.setMovable(height <= 0.0);
     title_bar(&ns_window, height as f64)
 }
 

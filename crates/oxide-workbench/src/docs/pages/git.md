@@ -92,7 +92,6 @@ The title bar's left side shows the current branch with a branch icon (or a comm
 - Click the widget to open the Branches popup.
 - Click the incoming or outgoing arrows to see those commits.
 
-The status bar also shows the branch as `Git: main`; clicking it opens the Branches popup too.
 
 ## The Branches popup
 
