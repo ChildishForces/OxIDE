@@ -83,7 +83,7 @@ impl Language for Nix {
                 launch_for: None,
                 init_for: None,
                 install_hint: Some(
-                    "nix profile install nixpkgs#nil (or nixpkgs#nixd), then reopen the file",
+                    "install it from Settings ▸ Components, or nix profile install nixpkgs#nil (or nixpkgs#nixd), then reopen the file",
                 ),
                 init_options: None,
                 settings: serde_json::Value::Null,
@@ -109,6 +109,18 @@ impl Language for Nix {
                 extensions: EXTENSIONS.to_vec(),
                 icon: oxide_render::Icon::from_svg(include_bytes!("../icons/nix.svg"))
                     .expect("bundled icon is valid SVG"),
+            }],
+            components: vec![oxide_workbench::components::Component {
+                id: "nil",
+                name: "nil",
+                description: "Nix's language server",
+                language: "Nix",
+                command: "nil",
+                source: oxide_workbench::components::Source::Command {
+                    program: "nix",
+                    args: vec!["profile", "install", "nixpkgs#nil"],
+                },
+                home: "https://github.com/oxalica/nil",
             }],
             ..Default::default()
         }

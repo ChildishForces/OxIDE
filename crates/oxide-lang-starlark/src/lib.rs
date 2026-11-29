@@ -72,7 +72,7 @@ impl Language for Starlark {
                 launch_for: None,
                 init_for: None,
                 install_hint: Some(
-                    "Download starpls from github.com/withered-magic/starpls/releases and put it on your PATH",
+                    "install it from Settings ▸ Components, or download starpls from github.com/withered-magic/starpls/releases and put it on your PATH",
                 ),
                 init_options: None,
                 settings: serde_json::json!({}),
@@ -97,6 +97,49 @@ impl Language for Starlark {
                 names: NAMES.to_vec(),
                 extensions: EXTENSIONS.to_vec(),
                 icon: icon(),
+            }],
+            components: vec![oxide_workbench::components::Component {
+                id: "starpls",
+                name: "starpls",
+                description: "Starlark's and Bazel's language server",
+                language: "Starlark",
+                command: "starpls",
+                source: oxide_workbench::components::Source::GitHub {
+                    repo: "withered-magic/starpls",
+                    assets: vec![
+                        oxide_workbench::components::Asset {
+                            os: "macos",
+                            arch: "aarch64",
+                            name: "starpls-darwin-arm64",
+                            bin: "starpls",
+                        },
+                        oxide_workbench::components::Asset {
+                            os: "macos",
+                            arch: "x86_64",
+                            name: "starpls-darwin-amd64",
+                            bin: "starpls",
+                        },
+                        oxide_workbench::components::Asset {
+                            os: "linux",
+                            arch: "x86_64",
+                            name: "starpls-linux-amd64",
+                            bin: "starpls",
+                        },
+                        oxide_workbench::components::Asset {
+                            os: "linux",
+                            arch: "aarch64",
+                            name: "starpls-linux-aarch64",
+                            bin: "starpls",
+                        },
+                        oxide_workbench::components::Asset {
+                            os: "windows",
+                            arch: "x86_64",
+                            name: "starpls-windows-amd64.exe",
+                            bin: "starpls.exe",
+                        },
+                    ],
+                },
+                home: "https://github.com/withered-magic/starpls",
             }],
             ..Default::default()
         }

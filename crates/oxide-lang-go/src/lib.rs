@@ -183,7 +183,9 @@ impl Language for Go {
                 program_for: Some(go_bin),
                 launch_for: None,
                 init_for: None,
-                install_hint: Some("go install golang.org/x/tools/gopls@latest"),
+                install_hint: Some(
+                    "install it from Settings ▸ Components, or go install golang.org/x/tools/gopls@latest",
+                ),
                 init_options: None,
                 settings: serde_json::json!({ "gopls": {
                     "semanticTokens": true,
@@ -232,6 +234,18 @@ impl Language for Go {
                 transport: DebugTransport::Listens,
                 exception_filters: Vec::new(),
                 launch: |_| serde_json::json!({}),
+            }],
+            components: vec![oxide_workbench::components::Component {
+                id: "gopls",
+                name: "gopls",
+                description: "Go's language server",
+                language: "Go",
+                command: "gopls",
+                source: oxide_workbench::components::Source::Command {
+                    program: "go",
+                    args: vec!["install", "golang.org/x/tools/gopls@latest"],
+                },
+                home: "https://pkg.go.dev/golang.org/x/tools/gopls",
             }],
             ..Default::default()
         }

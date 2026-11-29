@@ -16,7 +16,7 @@ The Settings window is a window of its own, not a modal dialog: the IDE stays us
 
 ## Finding a page
 
-The sidebar holds the tree of pages, grouped as in IntelliJ: **Appearance & Behavior**, **Keymap**, **Editor**, **Plugins**, **Version Control**, **Languages & Frameworks** and **Tools**.
+The sidebar holds the tree of pages, grouped as in IntelliJ: **Appearance & Behavior**, **Keymap**, **Editor**, **Plugins**, **Components**, **Version Control**, **Languages & Frameworks** and **Tools**.
 
 - Click a page, or move through the tree with the arrow keys: ↑ and ↓ select, ← collapses a group or goes up to it, → expands a group or goes into it. Home, End, Page Up and Page Down work too.
 - A group with no settings of its own shows a short description and links to the pages under it.
@@ -112,4 +112,5 @@ A few settings have a menu command or action as well, which changes the same set
 - **Appearance & Behavior ▸ System Settings ▸ Reopen last project on startup** (on by default): opened with no folder, OxIDE reopens the last project. Turn it off to see the welcome screen with your recent projects instead.
 - **Keymap**: your keyboard shortcuts. See [Keymap](doc:keymap).
 - **Plugins**: the installed plugins. See [Plugins](doc:plugins).
+- **Components**: language servers and other tools OxIDE can install for you. See [Installing servers and tools](doc:languages-and-profiles#installing-servers-and-tools).
 - **Appearance & Behavior ▸ Appearance** and **Sounds**: see [Appearance](doc:appearance).

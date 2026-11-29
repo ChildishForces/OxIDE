@@ -100,7 +100,7 @@ impl Language for Shaders {
                     launch_for: None,
                     init_for: None,
                     install_hint: Some(
-                        "cargo install --git https://github.com/wgsl-analyzer/wgsl-analyzer wgsl-analyzer",
+                        "install it from Settings ▸ Components, or cargo install --git https://github.com/wgsl-analyzer/wgsl-analyzer wgsl-analyzer",
                     ),
                     init_options: None,
                     settings: serde_json::json!({}),
@@ -128,7 +128,7 @@ impl Language for Shaders {
                     launch_for: None,
                     init_for: None,
                     install_hint: Some(
-                        "download it from github.com/nolanderc/glsl_analyzer/releases and put it on your PATH",
+                        "install it from Settings ▸ Components, or download it from github.com/nolanderc/glsl_analyzer/releases and put it on your PATH",
                     ),
                     init_options: None,
                     settings: serde_json::json!({}),
@@ -166,6 +166,106 @@ impl Language for Shaders {
                 icon: oxide_render::Icon::from_svg(include_bytes!("../icons/shader.svg"))
                     .expect("bundled icon is valid SVG"),
             }],
+            components: vec![
+                oxide_workbench::components::Component {
+                    id: "wgsl-analyzer",
+                    name: "wgsl-analyzer",
+                    description: "WGSL's language server",
+                    language: "Shaders",
+                    command: "wgsl-analyzer",
+                    source: oxide_workbench::components::Source::GitHub {
+                        repo: "wgsl-analyzer/wgsl-analyzer",
+                        assets: vec![
+                            oxide_workbench::components::Asset {
+                                os: "macos",
+                                arch: "aarch64",
+                                name: "wgsl-analyzer-aarch64-apple-darwin.gz",
+                                bin: "wgsl-analyzer",
+                            },
+                            oxide_workbench::components::Asset {
+                                os: "macos",
+                                arch: "x86_64",
+                                name: "wgsl-analyzer-x86_64-apple-darwin.gz",
+                                bin: "wgsl-analyzer",
+                            },
+                            oxide_workbench::components::Asset {
+                                os: "linux",
+                                arch: "x86_64",
+                                name: "wgsl-analyzer-x86_64-unknown-linux-gnu.gz",
+                                bin: "wgsl-analyzer",
+                            },
+                            oxide_workbench::components::Asset {
+                                os: "linux",
+                                arch: "aarch64",
+                                name: "wgsl-analyzer-aarch64-unknown-linux-gnu.gz",
+                                bin: "wgsl-analyzer",
+                            },
+                            oxide_workbench::components::Asset {
+                                os: "windows",
+                                arch: "x86_64",
+                                name: "wgsl-analyzer-x86_64-pc-windows-msvc.zip",
+                                bin: "wgsl-analyzer.exe",
+                            },
+                            oxide_workbench::components::Asset {
+                                os: "windows",
+                                arch: "aarch64",
+                                name: "wgsl-analyzer-aarch64-pc-windows-msvc.zip",
+                                bin: "wgsl-analyzer.exe",
+                            },
+                        ],
+                    },
+                    home: "https://github.com/wgsl-analyzer/wgsl-analyzer",
+                },
+                oxide_workbench::components::Component {
+                    id: "glsl_analyzer",
+                    name: "glsl_analyzer",
+                    description: "GLSL's language server",
+                    language: "Shaders",
+                    command: "glsl_analyzer",
+                    source: oxide_workbench::components::Source::GitHub {
+                        repo: "nolanderc/glsl_analyzer",
+                        assets: vec![
+                            oxide_workbench::components::Asset {
+                                os: "macos",
+                                arch: "aarch64",
+                                name: "aarch64-macos.zip",
+                                bin: "bin/glsl_analyzer",
+                            },
+                            oxide_workbench::components::Asset {
+                                os: "macos",
+                                arch: "x86_64",
+                                name: "x86_64-macos.zip",
+                                bin: "bin/glsl_analyzer",
+                            },
+                            oxide_workbench::components::Asset {
+                                os: "linux",
+                                arch: "x86_64",
+                                name: "x86_64-linux-musl.zip",
+                                bin: "bin/glsl_analyzer",
+                            },
+                            oxide_workbench::components::Asset {
+                                os: "linux",
+                                arch: "aarch64",
+                                name: "aarch64-linux-musl.zip",
+                                bin: "bin/glsl_analyzer",
+                            },
+                            oxide_workbench::components::Asset {
+                                os: "windows",
+                                arch: "x86_64",
+                                name: "x86_64-windows.zip",
+                                bin: "bin/glsl_analyzer.exe",
+                            },
+                            oxide_workbench::components::Asset {
+                                os: "windows",
+                                arch: "aarch64",
+                                name: "aarch64-windows.zip",
+                                bin: "bin/glsl_analyzer.exe",
+                            },
+                        ],
+                    },
+                    home: "https://github.com/nolanderc/glsl_analyzer",
+                },
+            ],
             ..Default::default()
         }
     }

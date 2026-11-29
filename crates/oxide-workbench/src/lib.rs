@@ -29,6 +29,8 @@ mod bulb;
 mod code_vision;
 mod commit;
 mod completion;
+pub mod components;
+pub mod components_page;
 pub mod consent;
 mod console;
 pub mod debug;
@@ -943,6 +945,9 @@ pub struct Workbench {
     /// Draws diagram languages' code blocks (D-384).
     diagrams: Option<oxide_ui::kit::widgets::DiagramRenderer>,
     plugins_page: Option<plugins_page::PluginsPage>,
+    /// Settings ▸ Components while it shows, and the installs (D-570).
+    components_page: Option<components_page::ComponentsPage>,
+    component_jobs: components::Jobs,
     restart_asked: bool,
     chosen: Rc<RefCell<Vec<Chosen>>>,
     /// Active profiles' names, shown in the status bar.
@@ -2186,6 +2191,8 @@ impl Workbench {
             plugin_manager: None,
             diagrams: None,
             plugins_page: None,
+            components_page: None,
+            component_jobs: Default::default(),
             restart_asked: false,
             chosen: Rc::default(),
             profiles: Vec::new(),
@@ -2496,7 +2503,26 @@ impl Workbench {
                 }
             }
             Some(settings_dialog::PageEvent::HidePlugins) => self.plugins_page = None,
+            Some(settings_dialog::PageEvent::ShowComponents(parent)) => {
+                if let Some(t) = self.settings_dialog.tree(tree) {
+                    self.components_page = Some(components_page::ComponentsPage::build(
+                        t,
+                        parent,
+                        &self.component_jobs,
+                    ));
+                }
+            }
+            Some(settings_dialog::PageEvent::HideComponents) => self.components_page = None,
             None => {}
+        }
+        if let (Some(p), Some(w)) = (&mut self.components_page, &self.waker)
+            && let Some(t) = self.settings_dialog.tree(tree)
+        {
+            let wake = w.clone();
+            for o in p.sync(t, &mut self.component_jobs, move || wake.wake()) {
+                let components_page::PageOutcome::Installed(command) = o;
+                self.analysis.restart_missing(command, w);
+            }
         }
         if let Some(p) = &mut self.keymap_page
             && let Some(t) = self.settings_dialog.tree(tree)
@@ -2536,6 +2562,7 @@ impl Workbench {
         }
         self.keymap_page = None;
         self.plugins_page = None;
+        self.components_page = None;
         self.settings_dialog.close(tree);
         if self.persist {
             self.save_state(tree);

@@ -69,7 +69,7 @@ impl Language for Lua {
                 launch_for: None,
                 init_for: None,
                 install_hint: Some(
-                    "brew install lua-language-server (or download it from github.com/LuaLS/lua-language-server/releases and put it on your PATH)",
+                    "install it from Settings ▸ Components, or brew install lua-language-server (or download it from github.com/LuaLS/lua-language-server/releases and put it on your PATH)",
                 ),
                 init_options: None,
                 settings: serde_json::json!({ "Lua": { "telemetry": { "enable": false } } }),
@@ -95,6 +95,49 @@ impl Language for Lua {
                 extensions: EXTENSIONS.to_vec(),
                 icon: oxide_render::Icon::from_svg(include_bytes!("../icons/lua.svg"))
                     .expect("bundled icon is valid SVG"),
+            }],
+            components: vec![oxide_workbench::components::Component {
+                id: "lua-language-server",
+                name: "lua-language-server",
+                description: "Lua's language server",
+                language: "Lua",
+                command: "lua-language-server",
+                source: oxide_workbench::components::Source::GitHub {
+                    repo: "LuaLS/lua-language-server",
+                    assets: vec![
+                        oxide_workbench::components::Asset {
+                            os: "macos",
+                            arch: "aarch64",
+                            name: "lua-language-server-{version}-darwin-arm64.tar.gz",
+                            bin: "bin/lua-language-server",
+                        },
+                        oxide_workbench::components::Asset {
+                            os: "macos",
+                            arch: "x86_64",
+                            name: "lua-language-server-{version}-darwin-x64.tar.gz",
+                            bin: "bin/lua-language-server",
+                        },
+                        oxide_workbench::components::Asset {
+                            os: "linux",
+                            arch: "x86_64",
+                            name: "lua-language-server-{version}-linux-x64.tar.gz",
+                            bin: "bin/lua-language-server",
+                        },
+                        oxide_workbench::components::Asset {
+                            os: "linux",
+                            arch: "aarch64",
+                            name: "lua-language-server-{version}-linux-arm64.tar.gz",
+                            bin: "bin/lua-language-server",
+                        },
+                        oxide_workbench::components::Asset {
+                            os: "windows",
+                            arch: "x86_64",
+                            name: "lua-language-server-{version}-win32-x64.zip",
+                            bin: "bin/lua-language-server.exe",
+                        },
+                    ],
+                },
+                home: "https://github.com/LuaLS/lua-language-server",
             }],
             ..Default::default()
         }

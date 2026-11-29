@@ -60,7 +60,9 @@ impl Language for Rst {
                 program_for: None,
                 launch_for: None,
                 init_for: None,
-                install_hint: Some("pip install esbonio (Sphinx's language server)"),
+                install_hint: Some(
+                    "install it from Settings ▸ Components, or pip install esbonio (Sphinx's language server)",
+                ),
                 init_options: None,
                 settings: serde_json::json!({}),
                 on_start: None,
@@ -84,6 +86,18 @@ impl Language for Rst {
                 names: NAMES.to_vec(),
                 extensions: EXTENSIONS.to_vec(),
                 icon: icon(),
+            }],
+            components: vec![oxide_workbench::components::Component {
+                id: "esbonio",
+                name: "esbonio",
+                description: "reStructuredText's (Sphinx's) language server",
+                language: "reStructuredText",
+                command: "esbonio",
+                source: oxide_workbench::components::Source::Command {
+                    program: "pipx",
+                    args: vec!["install", "esbonio"],
+                },
+                home: "https://github.com/swyddfa/esbonio",
             }],
             ..Default::default()
         }

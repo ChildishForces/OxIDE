@@ -65,7 +65,7 @@ impl Language for Hcl {
                 launch_for: None,
                 init_for: None,
                 install_hint: Some(
-                    "brew install hashicorp/tap/terraform-ls (or download it from releases.hashicorp.com/terraform-ls and put it on your PATH)",
+                    "install it from Settings ▸ Components, or brew install hashicorp/tap/terraform-ls (or download it from releases.hashicorp.com/terraform-ls and put it on your PATH)",
                 ),
                 init_options: None,
                 settings: serde_json::Value::Null,
@@ -98,6 +98,17 @@ impl Language for Hcl {
                     icon: icon(include_bytes!("../icons/hcl.svg")),
                 },
             ],
+            components: vec![oxide_workbench::components::Component {
+                id: "terraform-ls",
+                name: "terraform-ls",
+                description: "Terraform's language server",
+                language: "HCL",
+                command: "terraform-ls",
+                source: oxide_workbench::components::Source::HashiCorp {
+                    product: "terraform-ls",
+                },
+                home: "https://github.com/hashicorp/terraform-ls",
+            }],
             ..Default::default()
         }
     }

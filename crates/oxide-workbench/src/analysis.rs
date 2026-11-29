@@ -2838,6 +2838,20 @@ impl Analysis {
     /// opened on the new one by the next `sync`, and requests to the old
     /// one are forgotten. The old process is shut down on a thread (that
     /// waits for it to exit), never on the UI thread.
+    /// Start again every server whose program `command` wasn't found
+    /// (just installed from Settings ▸ Components, D-570).
+    pub fn restart_missing(&mut self, command: &str, waker: &Waker) {
+        let missing: Vec<usize> = (0..self.servers.len())
+            .filter(|&i| {
+                self.servers[i].client.is_none()
+                    && self.specs[self.servers[i].spec].command == command
+            })
+            .collect();
+        for i in missing {
+            self.restart(i, waker);
+        }
+    }
+
     pub fn restart(&mut self, i: usize, waker: &Waker) {
         let Some(server) = self.servers.get_mut(i) else {
             return;

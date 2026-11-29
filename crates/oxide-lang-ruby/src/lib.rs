@@ -100,7 +100,9 @@ impl Language for Ruby {
                 program_for: None,
                 launch_for: None,
                 init_for: None,
-                install_hint: Some("gem install ruby-lsp"),
+                install_hint: Some(
+                    "install it from Settings ▸ Components, or gem install ruby-lsp",
+                ),
                 init_options: None,
                 settings: serde_json::json!({}),
                 on_start: None,
@@ -124,6 +126,18 @@ impl Language for Ruby {
                 names: NAMES.to_vec(),
                 extensions: EXTENSIONS.to_vec(),
                 icon: icon(),
+            }],
+            components: vec![oxide_workbench::components::Component {
+                id: "ruby-lsp",
+                name: "ruby-lsp",
+                description: "Ruby's language server",
+                language: "Ruby",
+                command: "ruby-lsp",
+                source: oxide_workbench::components::Source::Command {
+                    program: "gem",
+                    args: vec!["install", "ruby-lsp"],
+                },
+                home: "https://github.com/Shopify/ruby-lsp",
             }],
             ..Default::default()
         }

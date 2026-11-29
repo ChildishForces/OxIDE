@@ -614,6 +614,76 @@ mod tests {
         assert_eq!(kotlin.requires(), ["java"]);
     }
 
+    /// Every component (D-570) has its own id, gives a program one of the
+    /// languages' servers runs, and a downloadable one has a build for
+    /// both kinds of Mac.
+    #[test]
+    fn components_fit_their_servers() {
+        use oxide_workbench::components::Source;
+        let c = oxide_workbench::language::contributions(&builtin_languages());
+        let servers: Vec<&str> = c
+            .language_servers
+            .iter()
+            .map(|s| s.command.as_str())
+            .collect();
+        let mut ids = std::collections::HashSet::new();
+        assert!(c.components.len() >= 9, "{}", c.components.len());
+        for comp in &c.components {
+            assert!(ids.insert(comp.id), "{} twice", comp.id);
+            assert!(
+                servers.contains(&comp.command),
+                "{}: no server runs it",
+                comp.id
+            );
+            if let Source::GitHub { assets, .. } = &comp.source {
+                for arch in ["aarch64", "x86_64"] {
+                    assert!(
+                        assets.iter().any(|a| a.os == "macos" && a.arch == arch),
+                        "{}: no macOS {arch} build",
+                        comp.id
+                    );
+                }
+            }
+        }
+    }
+
+    /// Against the real sources (the network; run by hand with
+    /// `--ignored`): every downloadable component's latest release
+    /// installed into a temporary folder and asked for its version.
+    #[test]
+    #[ignore]
+    fn components_install_from_their_sources() {
+        use oxide_workbench::components;
+        let c = oxide_workbench::language::contributions(&builtin_languages());
+        let root = std::env::temp_dir().join(format!("oxide-components-{}", std::process::id()));
+        let mut failed = Vec::new();
+        for comp in c.components.iter().filter(|c| c.downloads()) {
+            let result = components::latest(comp)
+                .and_then(|r| components::install(comp, &r, &root, &|_| {}));
+            match result {
+                Ok(i) => {
+                    let out = std::process::Command::new(&i.program)
+                        .arg("--version")
+                        .output();
+                    let first = out
+                        .map(|o| {
+                            let t = format!(
+                                "{}{}",
+                                String::from_utf8_lossy(&o.stdout),
+                                String::from_utf8_lossy(&o.stderr)
+                            );
+                            t.lines().next().unwrap_or("").to_string()
+                        })
+                        .unwrap_or_else(|e| format!("can't run: {e}"));
+                    eprintln!("{}: {} → {first}", comp.id, i.version);
+                }
+                Err(e) => failed.push(format!("{}: {e}", comp.id)),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
     /// The languages bring the tooling that were profiles (ADR 0021): the
     /// eight, Gradle before Maven.
     #[test]

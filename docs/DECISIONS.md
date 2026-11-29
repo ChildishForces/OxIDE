@@ -8396,6 +8396,42 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
 - **The fix:** winit's view class is given `mouseDownCanMoveWindow` answering no (`platform::set_title_bar`, added once with `class_addMethod`; winit's class doesn't define it, and a failure would be printed). Every window's drag is then OxIDE's own: `drag_window` from a title bar press no widget took (D-560), and the secondary windows' headers (Settings, Find in Files, the docs window) as before.
 - **Verified:** a live window started with the method added (no failure printed, no crash); fmt, clippy, tests. **Not verified:** a real drag from a button and from empty space, which needs a real mouse (as D-560). Please try both.
 
+### D-570 · Settings ▸ Components: installing tools from their own projects (user)
+
+- **Chris:** "Please also create the component installer (for things like wgsl-analyzer) etc. We aren't doing the language plugins, but we can do the deps." This is ADR 0020's part 4 (tools); its native language libraries stay on hold (D-567).
+- **Chris's choices:**
+  - **No index of OxIDE's:** asked whether pinned versions and checksums should be built into the app or kept in a signed index, Chris answered: "These are tools that are got from external sources, so probably not either, right?" So a language names only **where** each tool is published. Install and Update take the project's latest release and check it against the SHA-256 the project itself publishes. A release that publishes none is refused.
+  - **Both kinds:** binary releases, which OxIDE downloads into its own folder, and package-manager installs, which run their command.
+  - **The place:** its own page, Settings ▸ Components, after Plugins.
+- **The components:**
+
+  | Component | Language | Source |
+  |---|---|---|
+  | wgsl-analyzer | Shaders | GitHub `wgsl-analyzer/wgsl-analyzer` (a `.gz` of the program) |
+  | glsl_analyzer | Shaders | GitHub `nolanderc/glsl_analyzer` (a zip with `bin/`) |
+  | lua-language-server | Lua | GitHub `LuaLS/lua-language-server` (a tarball; the program needs its folder) |
+  | starpls | Starlark | GitHub `withered-magic/starpls` (the program itself) |
+  | terraform-ls | HCL | HashiCorp's releases API and its SHA256SUMS |
+  | gopls | Go | `go install golang.org/x/tools/gopls@latest` |
+  | ruby-lsp | Ruby | `gem install ruby-lsp` |
+  | esbonio | reStructuredText | `pipx install esbonio` (pip itself refuses Homebrew's Python, PEP 668) |
+  | nil | Nix | `nix profile install nixpkgs#nil` |
+- **How it works** (`components.rs`, `components_page.rs`; `workbench.md`):
+  - Releases are found through curl, as server downloads are (D-463). For GitHub that's its API's `digest` for each asset; for HashiCorp, its API and the release's checksum file.
+  - A download is checked, unpacked into `components/<id>/<version>/`, marked executable and recorded in `installed.json`. Older versions are deleted. Servers use that copy first.
+  - The page shows each tool's state: OxIDE's copy and its version, where it was found otherwise, or not installed. It offers Install, Update (a newer release, or the command again), Install Here (OxIDE's own copy of a tool found elsewhere), Remove (OxIDE's copy) and Project Page. Progress and errors show on the card.
+  - Latest versions are asked for once a session, when the page first shows (one request per downloadable tool; GitHub allows 60 an hour without a token).
+  - When an install finishes, servers that weren't found start (`Analysis::restart_missing`). The "isn't installed" notices now begin "install it from Settings ▸ Components, or …".
+- **Verified:**
+  - Unit tests: reading GitHub and HashiCorp releases (the machine's asset, the version from the tag, a missing build, a release without a digest refused); installing through curl from `file://` (a `.gz` and a zip, executable, recorded, an update replacing the older version, a wrong digest leaving nothing); the page's state lines; every component's id unique, its command one a server runs, and a build for both kinds of Mac.
+  - **Against the real sources** (an ignored test, `cargo test -p oxide-app -- --ignored components_install_from_their_sources`, into a temporary folder that's then deleted): every downloadable component installed and ran. wgsl-analyzer 2026-11-02 ("wgsl-analyzer 0.11.538-standalone"), glsl_analyzer 1.7.1, lua-language-server 3.19.2 and terraform-ls 0.39.1 answered `--version`; starpls 0.1.22 ran but takes no `--version`.
+  - A snapshot of Settings ▸ Components with an empty state folder: gopls found at `~/go/bin/gopls` (Update), the rest Not installed (Install).
+- **Not verified:**
+  - Clicking Install in the live window. The snapshot can't click in the Settings window, but the same `latest` and `install` ran against the network.
+  - The package-manager commands, which I didn't run on this machine.
+  - The Windows assets' program paths (`wgsl-analyzer.exe` at the zip's top, `bin/glsl_analyzer.exe`), which come from the projects' naming and weren't opened.
+- **Revisit:** if a tool stops publishing checksums, or GitHub's rate limit is hit by people with many tools. Signed indexes (ADR 0020 §5) remain for OxIDE's own native components, should they come back.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -68,14 +68,29 @@ Most code insight comes from each language's language server, a separate program
 A server starts when you open the first file it handles, and each project root it works in gets its own. OxIDE looks for the server's program:
 
 1. where the language says to look (a language may pick a program for your project, such as one installed in the project itself);
-2. on your `PATH`, and in the usual places programs are installed (your package managers' folders and the like), so it's found even when OxIDE was started from the Dock or the Finder;
-3. for a server distributed as a package, OxIDE can fetch and run it with your package manager when it isn't installed.
+2. the copy installed from **Settings ▸ Components** (see [Installing servers and tools](#installing-servers-and-tools));
+3. on your `PATH`, and in the usual places programs are installed (your package managers' folders and the like), so it's found even when OxIDE was started from the Dock or the Finder;
+4. for a server distributed as a package, OxIDE can fetch and run it with your package manager when it isn't installed.
 
 A server that can't be found or fetched shows as not found, and where the language knows how to install it, a notification says how. Language-specific details, such as which setting holds the server's path, are on each profile's page.
 
 Some servers aren't programs you install but downloads OxIDE manages. The first time you open a file such a server handles, OxIDE asks "Download …?", saying what it is, how big it is and where it comes from. If you agree, OxIDE downloads it in the background, checks it against its published checksum, unpacks it into OxIDE's own data folder, and starts the server when it's ready; notifications say when it starts and if it fails. Nothing is installed anywhere else, and the download is kept for next time. If you choose **Not Now**, OxIDE remembers that until a newer version of the download is needed.
 
 A language server that comes from a [plugin](doc:plugins) asks first: OxIDE shows "Allow … to run a program?" with the command it would run, and remembers your answer until the plugin's version or the command changes.
+
+### Installing servers and tools
+
+**Settings ▸ Components** lists the tools the languages can install for you, grouped by language, such as the language servers for WGSL, GLSL, Lua, Starlark and Terraform. Each one says what it's for, whether it's installed, and where it comes from.
+
+- **Install** downloads the latest release from the tool's own project, checks it against the SHA-256 checksum the project publishes, and keeps it in OxIDE's data folder. OxIDE uses that copy before any other. Nothing is installed anywhere else.
+- **Update** appears when the project has published a newer release than the copy OxIDE installed.
+- **Install Here** appears when the tool is already installed somewhere else (on your `PATH`, say) and you'd rather have OxIDE's own copy.
+- **Remove** deletes OxIDE's copy.
+- **Project Page** opens the tool's website.
+
+Some tools are installed with a package manager instead, such as `go install` for gopls or `gem install` for Ruby's server. For these, the card shows the command, and **Install** (or **Update**) runs it. The command's own output is shown if it fails.
+
+A server that wasn't found when you opened a file starts as soon as its tool is installed. The "isn't installed" notification also points to this page.
 
 ### Language Services
 

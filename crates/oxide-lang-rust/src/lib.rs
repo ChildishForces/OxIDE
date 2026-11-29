@@ -68,6 +68,7 @@ impl Language for Rust {
             file_types: Vec::new(),
             fetcher: None,
             docs: Vec::new(),
+            components: Vec::new(),
             comments: vec![CommentContribution {
                 extensions: vec!["rs"],
                 line: Some("//"),

@@ -122,6 +122,9 @@ pub struct LanguageContributions {
     pub fetcher: Option<crate::agents::Fetcher>,
     /// Its pages in the documentation (D-431).
     pub docs: Vec<crate::docs::DocPage>,
+    /// Tools it can install from Settings ▸ Components (D-570): its
+    /// servers' programs, from where their projects publish them.
+    pub components: Vec<crate::components::Component>,
 }
 
 /// A file's rows as a table (D-387): its header (if its first row is
@@ -1078,6 +1081,14 @@ fn server_command_bare(s: &LanguageServer, root: &Path) -> oxide_lsp::ServerComm
             };
         }
     }
+    // Installed from Settings ▸ Components (D-570): that one first.
+    if let Some(p) = crate::components::program(&s.command) {
+        return oxide_lsp::ServerCommand {
+            program: p.to_string_lossy().into_owned(),
+            args,
+            env: Vec::new(),
+        };
+    }
     // Found where agents are, or in the server's own folders (an app
     // started from the Finder has a short PATH; D-330).
     let mut dirs = crate::agents::program_dirs();
@@ -1154,8 +1165,13 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.previews.extend(c.previews);
         all.shader_previews.extend(c.shader_previews);
         all.docs.extend(c.docs);
+        all.components.extend(c.components);
     }
     register_file_types(all.file_types.clone());
+    crate::components::register(all.components.clone());
+    for s in &all.language_servers {
+        crate::components::register_home_dirs(&s.command, &s.home_dirs);
+    }
     if let Some(f) = all.fetcher {
         crate::agents::set_fetcher(f);
     }
