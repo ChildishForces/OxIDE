@@ -1,6 +1,6 @@
 # ADR 0020: Components: official add-ons installed from Settings, to slim the bundle
 
-- **Status:** proposed (2026-11-29), with the choices Chris made (D-562). The split described in "Decision" 2 is a recommendation for Chris to confirm.
+- **Status:** on hold (Chris, 2026-11-29, D-567). Proposed with the choices Chris made (D-562). Since then: languages own their tooling (ADR 0021); third-party plugins are WASM and OxIDE's own native (D-566); the native interface (C ABI or Rust ABI) is undecided (D-567).
 - **Builds on:**
   - ADR 0006, D-070 (languages and profiles);
   - ADR 0018 (the plugin API: WASM grammars);

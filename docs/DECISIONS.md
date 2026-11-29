@@ -8363,11 +8363,29 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
 - **Signing:** on macOS, a hardened-runtime app loads only libraries signed by its own team (library validation), whatever their ABI. OxIDE's own plugins are signed and notarised by OxIDE, which is why third parties' code stays WASM.
 - **Next:** the ADR for the native plugin interface (and how it mirrors the WASM one), for Chris to accept before code.
 
+### D-567 · Native core-language plugins on hold (user)
+
+- **Chris:** "Let's bench the core language plugins for now."
+- **Where it stands, to pick up from:**
+  - **Goal:** components installable separately from the IDE (ADR 0020), and a plugin framework that can contribute tool windows, UI and languages, fast.
+  - **Settled:**
+    - each language crate owns its tooling (ADR 0021, D-564);
+    - third-party plugins are WASM, with a declarative widget tree plus surfaces for UI (D-565);
+    - OxIDE's own components are native plugins, signed by OxIDE so macOS's library validation loads them (D-566).
+  - **Open: the native interface.**
+    - **C ABI** (Rust inside, `extern "C"` at the edge, panics caught there): components build and patch independently of the app, but the API needs a C-shaped design.
+    - **Rust ABI** (Chris leaned this way): language crates become components almost as they are, and panics can unwind into the IDE to be caught there.
+    - **The Rust ABI's costs:** the app split into shared libraries (`std` and the platform crates); app and components released in lockstep, with a fingerprint check refusing mismatches; Windows' limit of 65,535 exported symbols per DLL to prove against.
+  - **Proposed before deciding:** a spike, with one language crate loaded as a Rust `dylib` on macOS, its panic caught and its fingerprint checked, and the same build tried on Windows.
+  - **Crash recovery** (Chris's wish, either ABI): a caught panic offers Disable, Roll back or Report; a hard crash is recognised at the next launch from a marker set around calls into a plugin.
+- ADR 0020 is marked on hold, and the open items below list it.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
 
 - [x] Plugin ABI decision: WASM components + WIT on wasmtime (D-043)
+- [ ] On hold: OxIDE's own languages as native components installed separately (ADR 0020, D-562 to D-567): the native interface (C ABI or Rust ABI) undecided; a Rust-dylib spike proposed first
 - [x] Threading/snapshot model + salsa prototype (D-029 to D-033)
 - [x] Durability for library inputs; revalidation cost measured and fixed (D-041, D-042)
 - [x] Wire the three-tier model (D-033) into a UI spike: `editor-spike` (D-035 to D-037)
