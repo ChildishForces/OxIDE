@@ -10,14 +10,14 @@
 pub mod dialogs;
 pub mod recent;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use oxide_ui::kit::taffy::{
     AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Rect, Size, Style,
 };
-use oxide_ui::kit::widgets::{Button, ContextMenu, Label, MenuEntry, MenuRow, Panel, SearchField};
+use oxide_ui::kit::widgets::{Button, Label, Panel, SearchField};
 use oxide_ui::kit::{
     Action, ActionRegistry, Keymap, MenuBar, MenuItem, WidgetId, WidgetTree, WindowDelegate,
     actions,
@@ -25,7 +25,7 @@ use oxide_ui::kit::{
 use oxide_ui::{Cx, theme};
 
 pub use dialogs::{CloneDialog, NewProjectDialog};
-use recent::{Entry, RecentList, Requests, RowRequest};
+use recent::{Entry, RecentList, Requests, RowChoice, RowMenu, RowRequest};
 
 use crate::language::ProjectTemplate;
 use crate::workbench_actions::{CLONE_REPOSITORY, NEW_PROJECT, OPEN_PROJECT};
@@ -39,8 +39,8 @@ pub struct Welcome {
     status: WidgetId,
     requests: Requests,
     query: Rc<RefCell<Option<String>>>,
-    /// A row's menu: its project, and the choice.
-    menu: Option<(PathBuf, Rc<Cell<Option<usize>>>)>,
+    /// A row's menu.
+    menu: Option<RowMenu>,
     templates: Vec<ProjectTemplate>,
     new: Option<NewProjectDialog>,
     clone: Option<CloneDialog>,
@@ -253,40 +253,7 @@ impl Welcome {
     }
 
     fn row_menu(&mut self, tree: &mut WidgetTree, path: PathBuf, at: (f32, f32)) {
-        let reveal = if cfg!(target_os = "macos") {
-            "Show in Finder"
-        } else {
-            "Show in Files"
-        };
-        let exists = path.is_dir();
-        let entries = vec![
-            MenuEntry::Item(MenuRow::new("Open", 0).enabled(exists)),
-            MenuEntry::Item(MenuRow::new(reveal, 1).enabled(exists)),
-            MenuEntry::Item(MenuRow::new("Copy Path", 2)),
-            MenuEntry::Separator,
-            MenuEntry::Item(MenuRow::new("Remove from Recent Projects", 3)),
-        ];
-        let chosen: Rc<Cell<Option<usize>>> = Rc::default();
-        ContextMenu::show(tree, entries, at, chosen.clone());
-        self.menu = Some((path, chosen));
-    }
-
-    fn menu_chosen(&mut self, tree: &mut WidgetTree, path: PathBuf, choice: usize) {
-        match choice {
-            0 => self.open(tree, path),
-            1 => {
-                oxide_ui::reveal_in_file_manager(&path);
-            }
-            2 => oxide_ui::clipboard::set(&path.to_string_lossy()),
-            3 => {
-                let _ = crate::state::forget(&path);
-                if let Some(l) = tree.get_mut::<RecentList>(self.list) {
-                    l.remove(&path);
-                }
-                self.say(tree, "");
-            }
-            _ => {}
-        }
+        self.menu = Some(RowMenu::show(tree, path, at));
     }
 
     fn list_height(&self, tree: &WidgetTree) -> f32 {
@@ -346,12 +313,18 @@ impl WindowDelegate for Welcome {
                 RowRequest::Menu(p, at) => self.row_menu(tree, p, at),
             }
         }
-        if let Some((path, chosen)) = &self.menu
-            && let Some(c) = chosen.take()
-        {
-            let path = path.clone();
+        if let Some(choice) = self.menu.as_ref().and_then(RowMenu::take) {
             self.menu = None;
-            self.menu_chosen(tree, path, c);
+            match choice {
+                RowChoice::Open(p) => self.open(tree, p),
+                RowChoice::Removed(p) => {
+                    if let Some(l) = tree.get_mut::<RecentList>(self.list) {
+                        l.remove(&p);
+                    }
+                    self.say(tree, "");
+                }
+                RowChoice::Done => {}
+            }
         }
         if std::mem::take(&mut self.open_asked) {
             let (chosen, waker) = (self.open_chosen.clone(), cx.waker());

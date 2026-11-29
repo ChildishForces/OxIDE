@@ -67,6 +67,7 @@ mod preview_panel;
 mod problems;
 pub mod profile;
 pub mod profiles;
+mod project_widget;
 mod rename;
 mod run;
 pub mod run_configs;
@@ -187,6 +188,9 @@ pub mod workbench_actions {
     /// File ▸ Close Project (D-376): the window closes and the welcome
     /// screen opens.
     pub const CLOSE_PROJECT: Action = Action::new("ide.closeProject");
+    /// File ▸ Welcome Screen (D-568): the welcome screen in a window of
+    /// its own, this project left open.
+    pub const SHOW_WELCOME: Action = Action::new("ide.showWelcome");
 }
 use workbench_actions::*;
 
@@ -845,7 +849,11 @@ pub struct Workbench {
     /// What the agents' open-files list was last made for: the active
     /// file and every tab's.
     open_files_for: (Option<PathBuf>, Vec<PathBuf>),
-    title_label: WidgetId,
+    /// The title bar's project widget (D-568), where it was clicked, and
+    /// its popup.
+    project_widget: WidgetId,
+    project_clicked: Rc<std::cell::Cell<Option<oxide_render::Rect>>>,
+    project_popup: Option<project_widget::ProjectPopup>,
     /// The left and right tool window stripes.
     stripes: [WidgetId; 2],
     /// The row under it: stripes and the islands' splits.
@@ -1484,6 +1492,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (NEW_PROJECT, "New Project…"),
         (CLONE_REPOSITORY, "Clone Repository…"),
         (CLOSE_PROJECT, "Close Project"),
+        (SHOW_WELCOME, "Welcome Screen"),
         (agents::NEW_SESSION, "New Agent Session"),
         (agents::ADD_TO_CHAT, "Add to Agent Chat"),
         (DOCUMENTATION, "OxIDE Documentation"),
@@ -1531,12 +1540,9 @@ impl Workbench {
             || root_dir.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         );
-        let title_label = tree.add_child(
-            title_row,
-            Label::new(project_name).color(theme::TEXT).size(13.0),
-        );
-        // The left group (D-560): the Git branch (D-257), then the
-        // project's profiles (D-345), past the window's controls.
+        // The left group (D-560): the project (D-568), the Git branch
+        // (D-257), then the project's profiles (D-345), past the window's
+        // controls.
         let left_group = tree.add_child(
             title_row,
             Panel::new(Style {
@@ -1556,6 +1562,11 @@ impl Workbench {
                 ..Default::default()
             })
             .pass_through(),
+        );
+        let project_clicked: Rc<std::cell::Cell<Option<oxide_render::Rect>>> = Rc::default();
+        let project_widget = tree.add_child(
+            left_group,
+            project_widget::ProjectWidget::new(project_name, project_clicked.clone()),
         );
         let branch_clicked: Rc<std::cell::Cell<Option<branch_widget::Click>>> = Rc::default();
         let branch_widget = tree.add_child(
@@ -2125,7 +2136,9 @@ impl Workbench {
             title_height: 0.0,
             open_files_for: (None, Vec::new()),
             preview_waits: Vec::new(),
-            title_label,
+            project_widget,
+            project_clicked,
+            project_popup: None,
             stripes: [left_stripe, right_stripe],
             main,
             primaries: std::collections::HashMap::new(),
@@ -2569,10 +2582,8 @@ impl Workbench {
         if let Some(p) = tree.get_mut::<Panel>(self.title_row) {
             p.style.size.height = Dimension::length(header);
         }
-        let font = if theme::compact() { 12.0 } else { 13.0 };
-        if let Some(l) = tree.get_mut::<Label>(self.title_label) {
-            l.set_text_style(oxide_ui::kit::widgets::ui_style(font));
-        }
+        // Its font follows the density: measured again.
+        let _ = tree.get_mut::<project_widget::ProjectWidget>(self.project_widget);
         // The islands sit half their gap below the header (a whole gap
         // from the window's top without one); the stripes start at it.
         let top = if header > 0.0 {
@@ -6509,6 +6520,49 @@ impl Workbench {
         }
     }
 
+    /// The title bar's project widget (D-568): a click opens (or closes)
+    /// the projects popup under it; what's chosen there is done.
+    fn run_project_widget(&mut self, tree: &mut WidgetTree) {
+        if let Some(anchor) = self.project_clicked.take() {
+            match self.project_popup.take() {
+                Some(mut p) if p.is_open(tree) => p.close(tree),
+                _ => {
+                    let entries = project_widget::entries(state::recent(), &self.root_dir);
+                    self.project_popup =
+                        Some(project_widget::ProjectPopup::open(tree, anchor, entries));
+                }
+            }
+        }
+        let outcome = self.project_popup.as_mut().and_then(|p| p.sync(tree));
+        if self
+            .project_popup
+            .as_ref()
+            .is_some_and(|p| !p.is_open(tree))
+        {
+            self.project_popup = None;
+        }
+        let open = self.project_popup.is_some();
+        if tree
+            .get_mut_quiet::<project_widget::ProjectWidget>(self.project_widget)
+            .is_some_and(|w| w.set_open(open))
+        {
+            let f = tree.frame(self.project_widget);
+            tree.invalidate(f);
+        }
+        match outcome {
+            Some(project_widget::Outcome::Open(path)) => {
+                if let Err(e) = oxide_ui::open_instance(&path) {
+                    self.notice = Some(format!("Can't open {}: {e}", path.display()));
+                }
+            }
+            Some(project_widget::Outcome::Action(a)) => {
+                self.perform_action_without_cx(tree, &a);
+            }
+            Some(project_widget::Outcome::Notice(n)) => self.notice = Some(n),
+            None => {}
+        }
+    }
+
     fn run_title_widget(&mut self, tree: &mut WidgetTree) {
         // The project's suggested configurations (D-175).
         if !self.run_detect_started {
@@ -9670,13 +9724,20 @@ impl Workbench {
                     .any(|i| matches!(i, MenuItem::Action(a) if *a == OPEN_PROJECT))
             {
                 // And New Project…, Clone Repository…, Close Project (D-376).
-                for (i, a) in [NEW_PROJECT, OPEN_PROJECT, CLONE_REPOSITORY, CLOSE_PROJECT]
-                    .into_iter()
-                    .enumerate()
+                // And Welcome Screen (D-568).
+                for (i, a) in [
+                    NEW_PROJECT,
+                    OPEN_PROJECT,
+                    CLONE_REPOSITORY,
+                    SHOW_WELCOME,
+                    CLOSE_PROJECT,
+                ]
+                .into_iter()
+                .enumerate()
                 {
                     file.items.insert(i, MenuItem::Action(a));
                 }
-                file.items.insert(4, MenuItem::Separator);
+                file.items.insert(5, MenuItem::Separator);
             }
             // Plugins' actions in the Edit or Code menu (D-380).
             for a in &self.extensions.actions {
@@ -12441,6 +12502,12 @@ impl Workbench {
             self.close_asked = true;
             return true;
         }
+        if *action == SHOW_WELCOME {
+            if let Err(e) = oxide_ui::open_instance_with(&[std::ffi::OsStr::new("--welcome")]) {
+                self.notice = Some(format!("Can't show the welcome screen: {e}"));
+            }
+            return true;
+        }
         if *action == LOCAL_HISTORY || *action == LOCAL_HISTORY_REVERT {
             let Some(d) = self.editors.active() else {
                 return false;
@@ -13148,6 +13215,8 @@ impl WindowDelegate for Workbench {
         }
         // + ▸ Files…: the picker as a sheet; what's chosen comes back
         // through `chosen` and a wake (D-285).
+        // The title bar's projects popup (D-568), before Open… below.
+        self.run_project_widget(tree);
         // File ▸ Open… (D-375): a folder, then another window on it.
         if std::mem::take(&mut self.open_asked) {
             let (chosen, waker) = (self.open_chosen.clone(), cx.waker());

@@ -421,7 +421,7 @@ fn previewed(
         pane,
         SplitOptions {
             min: 120.0,
-            line: theme::BORDER.into(),
+            line: theme::SHELL.into(),
             ..SplitOptions::new(Axis::Horizontal, Side::Trailing, 400.0)
         },
     );

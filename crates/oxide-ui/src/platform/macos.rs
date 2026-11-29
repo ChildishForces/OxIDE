@@ -579,6 +579,41 @@ pub fn set_title_bar(window: &winit::window::Window, height: f32) -> f32 {
     // a press anywhere in it, on a dropdown too. A press nothing takes
     // starts it instead (`KitWindow`, `drag_window`).
     ns_window.setMovable(height <= 0.0);
+    // That wasn't enough for buttons (D-569): AppKit asks the view under a
+    // press whether it can move the window (`mouseDownCanMoveWindow`, yes
+    // for a view that isn't opaque, as winit's) and lets the window server
+    // start the drag before the press reaches us. Dropdowns escaped only
+    // because their list opened at once. winit's view class doesn't answer
+    // it, so ours is added, once: no, for every view of that class (every
+    // window's drag is `drag_window`, from a press nothing took).
+    static NO_MOVE: std::sync::Once = std::sync::Once::new();
+    NO_MOVE.call_once(|| {
+        use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
+        extern "C-unwind" fn no(_this: *const AnyObject, _sel: Sel) -> Bool {
+            Bool::NO
+        }
+        let class: &AnyClass = view.class();
+        #[cfg(target_arch = "aarch64")]
+        let types = c"B@:";
+        #[cfg(not(target_arch = "aarch64"))]
+        let types = c"c@:";
+        // SAFETY: a `-(BOOL)mouseDownCanMoveWindow` method on the class
+        // winit made, which doesn't define it (if it did, this fails and
+        // leaves winit's); BOOL's encoding per architecture.
+        unsafe {
+            let imp: Imp =
+                std::mem::transmute(no as extern "C-unwind" fn(*const AnyObject, Sel) -> Bool);
+            let added = objc2::ffi::class_addMethod(
+                class as *const AnyClass as *mut AnyClass,
+                objc2::sel!(mouseDownCanMoveWindow),
+                imp,
+                types.as_ptr(),
+            );
+            if !added.as_bool() {
+                eprintln!("oxide: the view already answers mouseDownCanMoveWindow");
+            }
+        }
+    });
     title_bar(&ns_window, height as f64)
 }
 

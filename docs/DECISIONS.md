@@ -8380,6 +8380,22 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Crash recovery** (Chris's wish, either ABI): a caught panic offers Disable, Roll back or Report; a hard crash is recognised at the next launch from a marker set around calls into a plugin.
 - ADR 0020 is marked on hold, and the open items below list it.
 
+### D-568 · The title bar's project widget and a Welcome Screen action
+
+- **Chris:** "Let's do a recent project picker like in RustRover, and I actually haven't seen a way to open the welcome dialog."
+- **The project widget** (`project_widget.rs`) is the first thing in the title bar's left group, before the branch, as in RustRover: the project's initials on its colour (the welcome screen's icon), its name (600 weight) and a chevron, hovered and pressed as the branch widget. It replaces the centred project name, which RustRover doesn't have either.
+- **Its popup** (under it, the branches popup's frame and colours): a search field, then New Project…, Open… and Clone Repository… (the File menu's actions, run through the workbench's own action handling), then the recent projects. The list is the welcome screen's `RecentList` (initials, name, folder, "Not found"), drawn on the popup's background and filtered by the field. The current project is left out. ↑, ↓ and Enter work from the field, and Escape closes. A double-click or Enter opens a project in its own window (`open_instance`). The row menu (Open, Show in Finder, Copy Path, Remove from Recent Projects) is now `recent::RowMenu`, shared with the welcome screen. The list's height is fixed when it opens (up to 8 rows) and doesn't shrink while filtering.
+- **The welcome screen was reachable only by File ▸ Close Project** (or by starting with no project and "Reopen last project" off). Added **File ▸ Welcome Screen** (`ide.showWelcome`): it starts `oxide --welcome` beside the open project, which stays open.
+- **Verified:** unit tests: the current project left out; ↓ then Enter opens the second project; an action row gives its action. Snapshots against `fixtures/axum-service`, with a state folder of four recent projects (one missing): the widget in the title bar; the popup opened by a click (three projects, the missing one "Not found"); typing "view" leaves one. **Not verified live:** opening a project from the popup and File ▸ Welcome Screen (each starts another instance; snapshots don't).
+
+### D-569 · Previews' divider in the shell's colour; title bar buttons don't drag the window
+
+- **Chris:** "Make the split divider for all the previews (shader, etc) SHELL, not the brighter colour." And: "Make a button press in the title bar cancel window drag" ("you managed to stop the dropdowns initiating a drag").
+- **The divider:** the editor/preview split (`editors.rs`), used by Markdown, tables and shader previews, drew its line in `BORDER`. It's now `SHELL`, as every other split's (D-236, D-433). Checked in a snapshot of `fixtures/viewers/shaders/plasma.wgsl`.
+- **Dragging, why D-560 wasn't enough:** AppKit asks the view under a press whether it may move the window (`mouseDownCanMoveWindow`: yes for a view that isn't opaque, as winit's is). With that yes, the window server starts the drag itself before the press reaches us, `setMovable(false)` notwithstanding. A dropdown escaped only because its list opened at once and took the mouse; a button (Run, the gear, the branch) did not.
+- **The fix:** winit's view class is given `mouseDownCanMoveWindow` answering no (`platform::set_title_bar`, added once with `class_addMethod`; winit's class doesn't define it, and a failure would be printed). Every window's drag is then OxIDE's own: `drag_window` from a title bar press no widget took (D-560), and the secondary windows' headers (Settings, Find in Files, the docs window) as before.
+- **Verified:** a live window started with the method added (no failure printed, no crash); fmt, clippy, tests. **Not verified:** a real drag from a button and from empty space, which needs a real mouse (as D-560). Please try both.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

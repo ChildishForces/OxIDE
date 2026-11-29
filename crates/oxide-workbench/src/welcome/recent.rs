@@ -4,14 +4,16 @@
 //! double-click or Enter opens, a right-click asks for the row's menu.
 //! Folders that are gone show "Not found" instead of opening.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use oxide_render::{Quad, Rect, ShapedLine};
 use oxide_ui::kit::taffy::{self, Dimension, Style};
-use oxide_ui::kit::widgets::ui_style;
-use oxide_ui::kit::{AccessCx, Action, DrawCx, Event, EventCx, Widget, actions};
+use oxide_ui::kit::widgets::{ContextMenu, MenuEntry, MenuRow, ui_style};
+use oxide_ui::kit::{
+    AccessCx, Action, DrawCx, Event, EventCx, Widget, WidgetId, WidgetTree, actions,
+};
 use oxide_ui::theme;
 use winit::event::MouseButton;
 
@@ -99,6 +101,76 @@ pub enum RowRequest {
 
 pub type Requests = Rc<RefCell<Vec<RowRequest>>>;
 
+/// A row's menu (the welcome screen's and the title bar's projects
+/// popup's): Open, Show in Finder, Copy Path, Remove from Recent Projects.
+pub struct RowMenu {
+    path: PathBuf,
+    overlay: WidgetId,
+    chosen: Rc<Cell<Option<usize>>>,
+}
+
+/// What's left to the menu's owner once a choice is made.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RowChoice {
+    Open(PathBuf),
+    /// Forgotten (`state::forget`): take it out of the list.
+    Removed(PathBuf),
+    /// Done here (revealed, copied).
+    Done,
+}
+
+impl RowMenu {
+    /// Show `path`'s menu at `at` (window px).
+    pub fn show(tree: &mut WidgetTree, path: PathBuf, at: (f32, f32)) -> Self {
+        let reveal = if cfg!(target_os = "macos") {
+            "Show in Finder"
+        } else {
+            "Show in Files"
+        };
+        let exists = path.is_dir();
+        let entries = vec![
+            MenuEntry::Item(MenuRow::new("Open", 0).enabled(exists)),
+            MenuEntry::Item(MenuRow::new(reveal, 1).enabled(exists)),
+            MenuEntry::Item(MenuRow::new("Copy Path", 2)),
+            MenuEntry::Separator,
+            MenuEntry::Item(MenuRow::new("Remove from Recent Projects", 3)),
+        ];
+        let chosen: Rc<Cell<Option<usize>>> = Rc::default();
+        let overlay = ContextMenu::show(tree, entries, at, chosen.clone());
+        Self {
+            path,
+            overlay,
+            chosen,
+        }
+    }
+
+    /// The choice, once made: revealing and copying done here, the rest
+    /// for the owner.
+    pub fn take(&self) -> Option<RowChoice> {
+        let path = self.path.clone();
+        Some(match self.chosen.take()? {
+            0 => RowChoice::Open(path),
+            1 => {
+                oxide_ui::reveal_in_file_manager(&path);
+                RowChoice::Done
+            }
+            2 => {
+                oxide_ui::clipboard::set(&path.to_string_lossy());
+                RowChoice::Done
+            }
+            3 => {
+                let _ = crate::state::forget(&path);
+                RowChoice::Removed(path)
+            }
+            _ => RowChoice::Done,
+        })
+    }
+
+    pub fn close(&self, tree: &mut WidgetTree) {
+        tree.close_overlay(self.overlay);
+    }
+}
+
 pub struct RecentList {
     all: Vec<Entry>,
     /// Indices into `all` that the filter keeps.
@@ -111,6 +183,7 @@ pub struct RecentList {
     /// Each shown row's (name, folder) lines, as shaped at `shaped_scale`.
     shaped: Vec<Option<(ShapedLine, ShapedLine, ShapedLine)>>,
     shaped_scale: f32,
+    background: theme::Token,
 }
 
 impl RecentList {
@@ -125,9 +198,17 @@ impl RecentList {
             requests,
             shaped: Vec::new(),
             shaped_scale: 0.0,
+            background: theme::BG,
         };
         l.refilter();
         l
+    }
+
+    /// What it's drawn on (the window's background unless set: a
+    /// popup's, D-568).
+    pub fn background(mut self, token: theme::Token) -> Self {
+        self.background = token;
+        self
     }
 
     fn refilter(&mut self) {
@@ -313,7 +394,7 @@ impl Widget for RecentList {
             self.shaped.iter_mut().for_each(|x| *x = None);
             self.shaped_scale = s;
         }
-        cx.scene.quad(Quad::fill(b, theme::BG.get()));
+        cx.scene.quad(Quad::fill(b, self.background.get()));
         if self.shown.is_empty() {
             self.draw_empty(cx, b);
             return;

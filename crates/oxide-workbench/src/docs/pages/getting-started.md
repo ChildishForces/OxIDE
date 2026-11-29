@@ -41,7 +41,9 @@ The welcome screen is the window OxIDE shows when no project is open. It lists y
 
 The buttons at the top are **New Project**, **Open** and **Clone Repository**. Opening or creating a project closes the welcome screen and opens the project's window.
 
-To go back to the welcome screen from a project, choose **File ▸ Close Project** ({{action:ide.closeProject}}). OxIDE saves your files and the project's state first.
+To see the welcome screen while a project is open, choose **File ▸ Welcome Screen** ({{action:ide.showWelcome}}): it opens in a window of its own, and the project stays open. To close the project and go back to the welcome screen, choose **File ▸ Close Project** ({{action:ide.closeProject}}). OxIDE saves your files and the project's state first.
+
+The title bar's project popup offers the same recent projects, search and buttons without leaving the project.
 
 ## Creating a new project
 
@@ -70,7 +72,7 @@ A project window has these parts:
 
 | Part | Where | What it's for |
 |---|---|---|
-| **Title bar** | top | the Git branch, the project's name, the profile picker, the run widget and the gear menu |
+| **Title bar** | top | the project, the Git branch, the profile picker, the run widget and the gear menu |
 | **Tool window stripes** | left and right edges | a button for each tool window: Project, Commit, Structure, Terminal and the rest |
 | **Editor area** | centre | your open files as tabs; split it to see several at once |
 | **Tool windows** | left, right and bottom, around the editor | panels such as the Project tree, Problems, Terminal and Run |
@@ -78,11 +80,13 @@ A project window has these parts:
 
 ### The title bar
 
-- **The Git branch**, at the left: click it for the Branches popup. See [Git](doc:git).
-- **The project's name**, centred. Double-click an empty part of the title bar to zoom the window (or whatever macOS's settings say a double-click does).
+- **The project**, at the left: its initials and name. Click it for the projects popup: **Search projects**, **New Project…**, **Open…**, **Clone Repository…**, and your [recent projects](doc:getting-started#the-welcome-screen) (this one left out). Click a project, or select it with ↑ and ↓ and press Enter, to open it in a window of its own. Right-click one for **Open**, **Show in Finder**, **Copy Path** and **Remove from Recent Projects**.
+- **The Git branch**, after the project: click it for the Branches popup. See [Git](doc:git).
 - **The profile picker**, after the branch: **Automatic** uses every [profile](doc:languages-and-profiles) that fits the project; choose one profile to use only that one. The choice is remembered with the project and applies at once.
 - **The run widget**, at the right: the selected run configuration, with Run, Debug and Stop. See [Run configurations](doc:run-configurations).
 - **The gear**, at the far right: **Settings…**, **Theme ▸**, **Keymap ▸** and **View Mode ▸ Full Screen**.
+
+Double-click an empty part of the title bar to zoom the window (or whatever macOS's settings say a double-click does).
 
 ### Tool window stripes
 
