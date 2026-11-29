@@ -192,6 +192,9 @@ impl MenuBar {
                         A(GOTO_TYPE_DECLARATION),
                         A(GOTO_SUPER_METHOD),
                         Sep,
+                        A(NEXT_ERROR),
+                        A(PREVIOUS_ERROR),
+                        Sep,
                         MenuItem::Submenu(Menu::new(
                             "Bookmarks",
                             vec![A(TOGGLE_BOOKMARK), A(SHOW_BOOKMARKS)],

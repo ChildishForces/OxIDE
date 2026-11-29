@@ -8607,6 +8607,24 @@ D-581's ADR track is replaced as follows:
 - **Not done:** `<>` (an operator as often as generics, so it would need the syntax tree), IntelliJ's balance check before stepping over a closer, and a lexer to tell strings from comments; quotes go by counting on the line.
 - **Verified:** unit tests in `oxide-text` (pairs, step-over, surround, Backspace, Enter, several carets, one undo step), `oxide-lang-rust` (raw strings, prefixes) and the workbench (per language, settings). A live snapshot typed `fn demo` `(` `{` Enter `let s = r` `#` `"` `x` into a copy of `axum-service` and showed `fn demo({ / let s = r#"x"# / })`.
 
+### D-584 · F2 / ⇧F2: Next and Previous Highlighted Error (S1)
+
+- **What:** `editor.gotoNextError` (F2) and `editor.gotoPreviousError` (⇧F2), IntelliJ's GotoNextError and GotoPreviousError, in the **Navigate** menu (GAPS §1 and §3, High):
+  - the caret goes to the start of the next (or previous) problem the editor underlines (errors and warnings), going round past the end;
+  - the view scrolls to it, and the problem's message shows under it, using the editor's own hover tooltip;
+  - the message stays while the caret and text are as F2 left them (`EditorView::problem_shown`);
+  - a new set of problems clears it.
+- **F2 is shared with the debugger's Set Value,** as in IntelliJ, where the key does what the focused view says:
+  - `oxide-ui`'s keymap binds F2 to Next Highlighted Error ahead of the workbench's Set Value, and the keymap tries a key's actions in order;
+  - an editor with problems takes F2; one without declines it (`validate`);
+  - in the Variables tree there's no editor in the responder chain, so Set Value gets the key.
+- **Order:** by position only. IntelliJ's option to visit errors before warnings needs each problem's severity in `EditorDiagnostic`, which it doesn't carry yet.
+- **Damage:** the jump repaints the whole editor once, because the tooltip can fall on rows a scroll just blitted. It's a single command, not a per-frame cost. Hiding the tooltip goes through the view state's `hover` as before, and `invalidate_changes` now works out `hover` from the mouse or F2's problem before taking the snapshot.
+- **Verified:**
+  - a unit test (problems given out of order; forward, round the end, back; the tooltip; F2 declined without problems);
+  - a live snapshot on a copy of `axum-service` with a type error added: F2 went to 63:5 and showed "expected u32, found &'static str".
+  - `editor-spike --verify-partial` stops at a step that was already failing: "`*/` recolours the rows below it (0 rows)", line 1574. It fails the same way on `caeea72`, before S1, so it isn't from this change. The steps after it didn't run.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -62,7 +62,7 @@
 
 **Needs:** Nothing.
 
-- [ ] **Next/Previous Highlighted Error (F2 / ⇧F2)** (§1 Keyboard shortcuts; High)
+- [x] **Next/Previous Highlighted Error (F2 / ⇧F2)** (§1 Keyboard shortcuts; High) (D-584)
 - [ ] Complete Current Statement (⇧⌘⏎) (§1 Keyboard shortcuts; Medium)
 - [ ] Preview tab and Space quick-preview (§2 Project tool window; Medium)
 - [x] **Auto-closing brackets and quotes** (§3 Editing basics; High) (D-583)
@@ -74,7 +74,7 @@
 - [ ] Pin tabs (§3 Editor window, tabs and splits; Medium)
 - [ ] Reopen Closed Tab (§3 Editor window, tabs and splits; Medium)
 - [ ] Preview tab (§3 Editor window, tabs and splits; Medium)
-- [ ] **Next / Previous Highlighted Error** (§3 Navigation; High)
+- [x] **Next / Previous Highlighted Error** (§3 Navigation; High) (D-584)
 - [ ] **Last Edit Location** (§3 Navigation; High)
 - [ ] Recent Locations (§3 Navigation; Medium)
 - [ ] Next / Previous Change (§3 Navigation; Medium)

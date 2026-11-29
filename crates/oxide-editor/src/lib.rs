@@ -502,6 +502,9 @@ pub struct EditorView {
     diag_hitboxes: Vec<(Rect, usize)>,
     /// Diagnostic whose tooltip is showing, and where it was drawn.
     hover: Option<usize>,
+    /// The problem F2 went to (D-584): its tooltip shows while the caret
+    /// and text stay as F2 left them. (Its index, the caret, the version.)
+    problem_shown: Option<(usize, usize, u64)>,
     tooltip_rect: Option<Rect>,
     dragging: bool,
     /// Dragging the scrollbar thumb: where in the thumb it was grabbed.
@@ -1943,6 +1946,7 @@ impl EditorView {
             diag_hitboxes: Vec::new(),
             hover: None,
             tooltip_rect: None,
+            problem_shown: None,
             dragging: false,
             thumb_grab: None,
         }
@@ -2189,6 +2193,9 @@ impl EditorView {
                 rects.push(t);
             }
             self.hover = None;
+        }
+        if self.diagnostics != diagnostics {
+            self.problem_shown = None;
         }
         self.diagnostics = diagnostics;
         rects
@@ -3633,6 +3640,7 @@ impl EditorView {
         if self.scroll_x > self.max_scroll_x() {
             self.scroll_x = self.snap(self.max_scroll_x());
         }
+        self.hover = self.hover_now();
         let after = self.state();
         if after == before.clone() {
             return;
@@ -3842,6 +3850,66 @@ impl EditorView {
         }
     }
 
+    /// The problem whose tooltip shows: the one under the mouse, else the
+    /// one F2 went to while the caret and text are as it left them.
+    fn hover_now(&self) -> Option<usize> {
+        let mouse = self.mouse.and_then(|(mx, my)| {
+            self.diag_hitboxes
+                .iter()
+                .find(|(r, _)| mx >= r.x && mx <= r.x + r.w && my >= r.y && my < r.y + r.h)
+                .map(|(_, i)| *i)
+        });
+        mouse.or_else(|| {
+            let (i, caret, version) = self.problem_shown?;
+            (caret == self.buffer.caret()
+                && version == self.buffer.version()
+                && i < self.diagnostics.len())
+            .then_some(i)
+        })
+    }
+
+    /// Each problem's start (chars) and its index, in the text's order.
+    fn problem_starts(&self) -> Vec<(usize, usize)> {
+        let rope = self.buffer.rope();
+        let mut starts: Vec<(usize, usize)> = self
+            .diagnostics
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.line < rope.len_lines())
+            .map(|(i, d)| {
+                let line = rope.line(d.line);
+                let byte = d.start.min(line.len_bytes());
+                (rope.line_to_char(d.line) + line.byte_to_char(byte), i)
+            })
+            .collect();
+        starts.sort();
+        starts
+    }
+
+    /// F2 / ⇧F2 (D-584): the caret to the next (or previous) problem's
+    /// start after (or before) it, round past the end, with its message
+    /// shown there. False without problems.
+    fn go_to_problem(&mut self, forward: bool) -> bool {
+        let starts = self.problem_starts();
+        let caret = self.buffer.caret();
+        let found = if forward {
+            starts.iter().find(|(at, _)| *at > caret).or(starts.first())
+        } else {
+            starts
+                .iter()
+                .rev()
+                .find(|(at, _)| *at < caret)
+                .or(starts.last())
+        };
+        let Some(&(at, i)) = found else {
+            return false;
+        };
+        self.buffer.set_caret(at, false);
+        self.reveal_caret();
+        self.problem_shown = Some((i, at, self.buffer.version()));
+        true
+    }
+
     /// Where the tooltip for diagnostic `i` will be drawn (estimated before
     /// painting from the monospace cell width; generous on purpose).
     fn tooltip_bounds(&self, i: usize) -> Rect {
@@ -4023,6 +4091,9 @@ impl EditorView {
         if self.fold_command(action) {
             self.reveal_caret();
             return true;
+        }
+        if *action == NEXT_ERROR || *action == PREVIOUS_ERROR {
+            return self.go_to_problem(*action == NEXT_ERROR);
         }
         if *action == COLUMN_MODE {
             self.column_mode = !self.column_mode;
@@ -5417,12 +5488,7 @@ impl Widget for EditorView {
         }
 
         // Hover tooltip for a diagnostic, on its own layer.
-        self.hover = self.mouse.and_then(|(mx, my)| {
-            self.diag_hitboxes
-                .iter()
-                .find(|(r, _)| mx >= r.x && mx <= r.x + r.w && my >= r.y && my < r.y + r.h)
-                .map(|(_, i)| *i)
-        });
+        self.hover = self.hover_now();
         if let Some(i) = self.hover
             && let Some((r, _)) = self.diag_hitboxes.iter().find(|(_, j)| *j == i).copied()
         {
@@ -5921,6 +5987,11 @@ impl Widget for EditorView {
         self.blink_epoch = Instant::now();
         let folds = self.fold_generation;
         let handled = self.command(action);
+        // Its tooltip may fall on rows a scroll blitted: draw it all.
+        use oxide_ui::kit::actions::{NEXT_ERROR, PREVIOUS_ERROR};
+        if handled && (*action == NEXT_ERROR || *action == PREVIOUS_ERROR) {
+            cx.set_needs_display();
+        }
         self.sync_wrap();
         self.check_snippet();
         self.open_folds_at_carets();
@@ -5950,6 +6021,10 @@ impl Widget for EditorView {
         }
         if *action == UNSELECT_OCCURRENCE {
             return self.buffer.has_extra_carets();
+        }
+        // Without problems, F2 goes on to whoever else has it (D-584).
+        if *action == NEXT_ERROR || *action == PREVIOUS_ERROR {
+            return !self.diagnostics.is_empty();
         }
         if *action == EXPAND_REGION {
             let line = self.buffer.char_to_line_col(self.buffer.caret()).0;
@@ -6968,6 +7043,55 @@ mod tests {
         );
         // Flush, or not touching: none.
         assert!(selection_fillets(r, Some((40.0, 60.0)), Some((60.0, 90.0))).is_empty());
+    }
+
+    /// F2 / ⇧F2 (D-584): the caret to the next or previous problem,
+    /// round past the end, its message shown until the caret moves; with
+    /// none, F2 isn't the editor's.
+    #[test]
+    fn f2_goes_to_the_next_and_previous_problem() {
+        use oxide_ui::kit::actions::*;
+        let (mut tree, id) = in_tree("let a = 1;\nlet bb = 2;\nlet c = 3;\n");
+        assert!(
+            tree.perform_action(&NEXT_ERROR).is_none(),
+            "no problems: not the editor's"
+        );
+        let problem = |line, start, end, message: &str| EditorDiagnostic {
+            line,
+            start,
+            end,
+            message: message.into(),
+        };
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        // Out of order, as servers send them.
+        e.set_diagnostics(vec![
+            problem(2, 4, 5, "c unused"),
+            problem(1, 4, 6, "bb unused"),
+        ]);
+        let caret = |tree: &mut oxide_ui::kit::WidgetTree| {
+            let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+            e.buffer.char_to_line_col(e.buffer.caret())
+        };
+        tree.perform_action(&NEXT_ERROR);
+        assert_eq!(caret(&mut tree), (1, 4));
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(
+            e.hover_now()
+                .map(|i| e.diagnostics[i].message.clone())
+                .as_deref(),
+            Some("bb unused")
+        );
+        tree.perform_action(&NEXT_ERROR);
+        assert_eq!(caret(&mut tree), (2, 4));
+        // Round past the end, and back.
+        tree.perform_action(&NEXT_ERROR);
+        assert_eq!(caret(&mut tree), (1, 4));
+        tree.perform_action(&PREVIOUS_ERROR);
+        assert_eq!(caret(&mut tree), (2, 4));
+        // Moving on hides the message.
+        tree.perform_action(&MOVE_RIGHT);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.hover_now(), None);
     }
 
     /// Typing pairs brackets and quotes (D-583), a character at a time

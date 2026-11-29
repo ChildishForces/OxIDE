@@ -146,6 +146,10 @@ pub mod actions {
     pub const GOTO_TYPE_DECLARATION: Action = Action::new("editor.gotoTypeDeclaration");
     /// What the member at the caret implements or overrides (D-482).
     pub const GOTO_SUPER_METHOD: Action = Action::new("editor.gotoSuperMethod");
+    /// F2 / ⇧F2: the caret to the next or previous problem in the file,
+    /// its message shown there (D-584), IntelliJ's GotoNextError.
+    pub const NEXT_ERROR: Action = Action::new("editor.gotoNextError");
+    pub const PREVIOUS_ERROR: Action = Action::new("editor.gotoPreviousError");
     pub const NAVIGATE_BACK: Action = Action::new("ide.back");
     pub const NAVIGATE_FORWARD: Action = Action::new("ide.forward");
     /// ⌃Space (D-083).
@@ -512,18 +516,22 @@ impl Keymap {
             ("cmd+alt+b", GOTO_IMPLEMENTATION),     // GotoImplementation
             ("cmd+shift+b", GOTO_TYPE_DECLARATION), // GotoTypeDeclaration
             ("cmd+u", GOTO_SUPER_METHOD),           // GotoSuperMethod
-            ("cmd+[", NAVIGATE_BACK),               // Back
-            ("cmd+]", NAVIGATE_FORWARD),            // Forward
-            ("ctrl+space", CODE_COMPLETION),        // CodeCompletion
-            ("f1", QUICK_DOCUMENTATION),            // QuickJavaDoc
-            ("cmd+p", PARAMETER_INFO),              // ParameterInfo
-            ("alt+enter", SHOW_INTENTION_ACTIONS),  // ShowIntentionActions
-            ("cmd+alt+t", SURROUND_WITH),           // SurroundWith
-            ("cmd+shift+delete", UNWRAP),           // Unwrap
-            ("shift+f6", RENAME),                   // RenameElement
-            ("alt+tab", NEXT_SPLITTER),             // NextSplitter
-            ("cmd+f", FIND),                        // Find
-            ("cmd+r", REPLACE),                     // Replace
+            // Before the debugger's Set Value, which F2 is in its
+            // Variables (D-584): an editor takes it first.
+            ("f2", NEXT_ERROR),                    // GotoNextError
+            ("shift+f2", PREVIOUS_ERROR),          // GotoPreviousError
+            ("cmd+[", NAVIGATE_BACK),              // Back
+            ("cmd+]", NAVIGATE_FORWARD),           // Forward
+            ("ctrl+space", CODE_COMPLETION),       // CodeCompletion
+            ("f1", QUICK_DOCUMENTATION),           // QuickJavaDoc
+            ("cmd+p", PARAMETER_INFO),             // ParameterInfo
+            ("alt+enter", SHOW_INTENTION_ACTIONS), // ShowIntentionActions
+            ("cmd+alt+t", SURROUND_WITH),          // SurroundWith
+            ("cmd+shift+delete", UNWRAP),          // Unwrap
+            ("shift+f6", RENAME),                  // RenameElement
+            ("alt+tab", NEXT_SPLITTER),            // NextSplitter
+            ("cmd+f", FIND),                       // Find
+            ("cmd+r", REPLACE),                    // Replace
             // F3 is Toggle Bookmark on macOS (D-251).
             ("cmd+g", FIND_NEXT),              // FindNext
             ("cmd+shift+g", FIND_PREVIOUS),    // FindPrevious
@@ -660,6 +668,8 @@ impl ActionRegistry {
             (GOTO_IMPLEMENTATION, "Implementation(s)"),
             (GOTO_TYPE_DECLARATION, "Type Declaration"),
             (GOTO_SUPER_METHOD, "Super Method"),
+            (NEXT_ERROR, "Next Highlighted Error"),
+            (PREVIOUS_ERROR, "Previous Highlighted Error"),
             (NAVIGATE_BACK, "Back"),
             (NAVIGATE_FORWARD, "Forward"),
             (CODE_COMPLETION, "Basic Completion"),

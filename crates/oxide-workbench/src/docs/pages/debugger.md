@@ -98,7 +98,7 @@ To hear when the debugger stops at a breakpoint or exception, choose a sound for
 
 ## Set a value
 
-While the program is stopped, select a variable in the Variables tree and press {{action:debug.setValue}} to change its value: type the new one (an expression) over it in place and press Enter, or Escape to leave it. The program goes on with the new value. Not every debugger can set values; one that can't says so.
+While the program is stopped, select a variable in the Variables tree and press {{action:debug.setValue}} to change its value (in the editor, the same key goes to the next problem): type the new one (an expression) over it in place and press Enter, or Escape to leave it. The program goes on with the new value. Not every debugger can set values; one that can't says so.
 
 ## Reload changed code
 

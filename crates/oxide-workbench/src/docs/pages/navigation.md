@@ -3,7 +3,7 @@ id: navigation
 title: Navigating code
 group: Navigation
 order: 31
-summary: Going to declarations, implementations and usages, the Find tool window, Back and Forward, File Structure and the Structure tool window, breadcrumbs, bookmarks, and moving between tabs.
+summary: Going to declarations, implementations and usages, the Find tool window, the next problem, Back and Forward, File Structure and the Structure tool window, breadcrumbs, bookmarks, and moving between tabs.
 ---
 OxIDE's code navigation follows IntelliJ's: the same commands, keys and popups. Most of it is in the **Navigate** menu. Going to declarations and usages asks the file's language server, so it works in any language whose server is running; File Structure, the Structure tool window and breadcrumbs come from the file's syntax and work as soon as the file opens.
 
@@ -93,6 +93,12 @@ Down the left side of the window:
 Each search's results are a tab in the window's header. A new Find Usages replaces the current tab; close a tab with its ×. [Find in Files](doc:find-replace) can also send its results here, in the current tab or a new one.
 
 Without any results, the Find window isn't available: its stripe button is hidden and its shortcut does nothing until you search.
+
+## The next problem in the file
+
+{{action:editor.gotoNextError}} moves the caret to the next problem (an error or warning underlined in the file) and shows its message under it; {{action:editor.gotoPreviousError}} goes to the one before. Past the last problem they go round to the first. The message stays until the caret moves or the text changes. Both are in the **Navigate** menu as **Next Highlighted Error** and **Previous Highlighted Error**.
+
+In the debugger's Variables tree, {{keys:debug.setValue}} sets a value instead (see [the debugger](doc:debugger)).
 
 ## Going back and forward
 
