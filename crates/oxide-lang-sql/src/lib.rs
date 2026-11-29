@@ -29,6 +29,11 @@ impl Language for Sql {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // What types in pairs (D-583).
+            pairs: vec![oxide_workbench::language::PairsContribution::quotes(
+                EXTENSIONS.to_vec(),
+                &['"', '\''],
+            )],
             // New ▸ in the project view (D-426).
             new_files: vec![oxide_workbench::language::NewFileType {
                 title: "SQL File",

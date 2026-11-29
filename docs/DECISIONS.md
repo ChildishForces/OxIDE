@@ -8587,6 +8587,26 @@ D-581's ADR track is replaced as follows:
 - **Updates and distribution:** **the very last stage (S20),** after the Low sweep (now S19). It starts with an ADR on signing, hosting and updating.
 - **Revisit:** loop back to AI in the editor once the stages are under way.
 
+### D-583 · Brackets and quotes type in pairs (S1)
+
+- **What:** typing an opener or a quote adds its closer after the caret, as IntelliJ's smart keys do (GAPS §3, "Auto-closing brackets and quotes" and "Pair insertion settings and Rust's raw-string `#` pairing"):
+  - **pairs** only where nothing but space, a closer, `,`, `;` or `:` follows; a quote also needs no letter, digit, `_`, `\` or the same quote just before it, and the caret outside a string of that quote;
+  - **a typed closer steps over** the same character after the caret; for a quote, only when the caret is inside a string (an odd number of unescaped quotes before it on the line);
+  - **Backspace in an empty pair** deletes both (a quote only where it opens the string, so `"a"|"b"` loses one);
+  - **Enter between a pair** (`{|}`, `(|)`, `[|]`) puts the closer on a line of its own at the line's indent, with the caret indented between;
+  - **typed over a selection**, an opener or quote surrounds it and keeps it selected.
+- **Where:** `oxide_text::Pairs`, kept on the text (every view of it), applied per caret in `Buffer::type_text`, which the editor's key path and one-character IME commits use. `Buffer::insert` (paste, completion, longer compositions) is unchanged. The pair and Enter edits join the typing's undo step.
+- **Which characters (per language):** `LanguageContributions::pairs` (`PairsContribution`). A file a grammar highlights gets `()[]{}` and `"` unless its language says otherwise; a file no grammar highlights gets none.
+  - single quotes too: Python, Starlark, Lua, Ruby, Perl, PowerShell, SQL, CSS/SCSS/LESS, HTML, XML, YAML, TOML, Groovy, Kotlin, Java, C/C++, C#, Protocol Buffers, Make, Dockerfiles, properties and `.env`;
+  - single quotes and backticks: JS/TS, Svelte/Vue/Astro, Go, shell scripts, justfiles;
+  - brackets and backticks, no `"`: Markdown and reStructuredText (prose);
+  - nothing: diffs, ignore files;
+  - Rust: the usual, without `'`, since it starts lifetimes as often as chars.
+- **A language's own typing:** `PairsContribution::typed`, an `oxide_text::TypedHook` tried first, returns edits for a typed character. Rust's (`oxide_lang_rust::typing`, after intellij-rust's raw-literal hash inserter) pairs a raw string's `#`s (`r|"a"` → `r#|"a"#`) and pairs `"` after a string prefix (`r#|` → `r#"|"#`, `b|` → `b"|"`).
+- **Settings:** a new **Editor ▸ Smart Keys** page, with **Insert paired brackets**, **Insert pair quote** (which also turns off a language's own typing) and **Surround selection on typing quote or brace**, all on by default and applied to open editors at once.
+- **Not done:** `<>` (an operator as often as generics, so it would need the syntax tree), IntelliJ's balance check before stepping over a closer, and a lexer to tell strings from comments; quotes go by counting on the line.
+- **Verified:** unit tests in `oxide-text` (pairs, step-over, surround, Backspace, Enter, several carets, one undo step), `oxide-lang-rust` (raw strings, prefixes) and the workbench (per language, settings). A live snapshot typed `fn demo` `(` `{` Enter `let s = r` `#` `"` `x` into a copy of `axum-service` and showed `fn demo({ / let s = r#"x"# / })`.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

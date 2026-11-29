@@ -52,6 +52,11 @@ impl Language for Kotlin {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // What types in pairs (D-583).
+            pairs: vec![oxide_workbench::language::PairsContribution::quotes(
+                EXTENSIONS.to_vec(),
+                &['"', '\''],
+            )],
             // OxIDE's own ⌥Enter intentions, Surround With, Unwrap (D-512).
             intentions: intentions(),
             // The gutter's implements / implemented markers (D-495).

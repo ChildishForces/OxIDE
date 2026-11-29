@@ -148,6 +148,11 @@ impl Language for TypeScript {
             .copied()
             .collect();
         LanguageContributions {
+            // What types in pairs (D-583).
+            pairs: vec![oxide_workbench::language::PairsContribution::quotes(
+                [JS_EXTENSIONS, TS_EXTENSIONS, TSX_EXTENSIONS].concat(),
+                &['"', '\'', '`'],
+            )],
             // New ▸ in the project view (D-426).
             new_files: vec![
                 oxide_workbench::language::NewFileType {

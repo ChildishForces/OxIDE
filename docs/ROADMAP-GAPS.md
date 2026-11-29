@@ -65,7 +65,7 @@
 - [ ] **Next/Previous Highlighted Error (F2 / ⇧F2)** (§1 Keyboard shortcuts; High)
 - [ ] Complete Current Statement (⇧⌘⏎) (§1 Keyboard shortcuts; Medium)
 - [ ] Preview tab and Space quick-preview (§2 Project tool window; Medium)
-- [ ] **Auto-closing brackets and quotes** (§3 Editing basics; High)
+- [x] **Auto-closing brackets and quotes** (§3 Editing basics; High) (D-583)
 - [ ] Start New Line / Start New Line Before Current (§3 Editing basics; Medium)
 - [ ] Complete Current Statement (§3 Editing basics; Medium)
 - [ ] Paste from History (§3 Editing basics; Medium)
@@ -81,7 +81,7 @@
 - [ ] **Highlight usages of the element at the caret** (§3 Navigation; High)
 - [ ] Move caret to the matching brace (§3 Navigation; Medium)
 - [ ] Next / Previous Method (§3 Navigation; Medium)
-- [ ] **Pair insertion settings and Rust's raw-string `#` pairing** (§3 Paired characters; High)
+- [x] **Pair insertion settings and Rust's raw-string `#` pairing** (§3 Paired characters; High) (D-583)
 - [ ] Next/Previous Change in the editor (§4 Change tracking in the editor and file status; Medium)
 
 ### S2. Editor appearance and settings

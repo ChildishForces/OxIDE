@@ -54,6 +54,11 @@ impl Language for Python {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // What types in pairs (D-583).
+            pairs: vec![oxide_workbench::language::PairsContribution::quotes(
+                EXTENSIONS.to_vec(),
+                &['"', '\''],
+            )],
             // OxIDE's own ⌥Enter intentions, Surround With, Unwrap and add
             // import (pyright offers none, D-504, D-510).
             intentions: vec![intentions()],

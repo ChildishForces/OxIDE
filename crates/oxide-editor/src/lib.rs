@@ -4210,7 +4210,8 @@ impl EditorView {
                     && !t.is_empty()
                     && t.chars().all(|c| !c.is_control()) =>
             {
-                self.buffer.insert(t);
+                // What the keyboard types pairs brackets and quotes (D-583).
+                self.buffer.type_text(t);
                 self.reveal_caret();
                 true
             }
@@ -5499,7 +5500,9 @@ impl Widget for EditorView {
                     }
                     Ime::Commit(text) => {
                         self.preedit = None;
-                        self.buffer.insert(text);
+                        // One character pairs as typed does (a dead key's
+                        // quote, D-583); longer text goes in as it is.
+                        self.buffer.type_text(text);
                         self.reveal_caret();
                     }
                     Ime::Disabled => self.preedit = None,
@@ -6965,6 +6968,29 @@ mod tests {
         );
         // Flush, or not touching: none.
         assert!(selection_fillets(r, Some((40.0, 60.0)), Some((60.0, 90.0))).is_empty());
+    }
+
+    /// Typing pairs brackets and quotes (D-583), a character at a time
+    /// through the editor's events; Enter between them opens a line.
+    #[test]
+    fn typing_pairs_brackets_in_the_editor() {
+        use oxide_ui::kit::actions::*;
+        let (mut tree, id) = in_tree("");
+        tree.get_mut_quiet::<EditorView>(id)
+            .unwrap()
+            .buffer
+            .set_pairs(oxide_text::Pairs::code());
+        for c in ["f", "(", "{"] {
+            tree.key_event(&Event::Ime(Ime::Commit(c.into())));
+        }
+        tree.perform_action(&INSERT_NEWLINE);
+        tree.key_event(&Event::Ime(Ime::Commit("x".into())));
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.buffer.text(), "f({\n    x\n})");
+        // Longer text (a composition) goes in as it is.
+        tree.key_event(&Event::Ime(Ime::Commit("((".into())));
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.buffer.text(), "f({\n    x((\n})");
     }
 
     /// The editor's part of the editing essentials (D-251): ⌘/ with the

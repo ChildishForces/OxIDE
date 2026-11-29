@@ -21,6 +21,11 @@ impl Language for Markdown {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // Prose (D-583): brackets and code spans' backticks, no `"`.
+            pairs: vec![oxide_workbench::language::PairsContribution::quotes(
+                vec!["md"],
+                &['`'],
+            )],
             // New ▸ in the project view (D-426).
             new_files: vec![oxide_workbench::language::NewFileType {
                 title: "Markdown File",

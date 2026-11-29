@@ -35,6 +35,11 @@ impl Language for Rst {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // Prose (D-583): brackets and backticks, no `"`.
+            pairs: vec![oxide_workbench::language::PairsContribution::quotes(
+                EXTENSIONS.to_vec(),
+                &['`'],
+            )],
             new_files: vec![oxide_workbench::language::NewFileType {
                 title: "reStructuredText File",
                 extension: "rst",

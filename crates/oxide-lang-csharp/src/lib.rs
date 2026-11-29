@@ -260,6 +260,11 @@ impl Language for CSharp {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // What types in pairs (D-583).
+            pairs: vec![oxide_workbench::language::PairsContribution::quotes(
+                EXTENSIONS.to_vec(),
+                &['"', '\''],
+            )],
             // OxIDE's own ⌥Enter intentions, Surround With, Unwrap (D-511).
             intentions: intentions(),
             // The gutter's implements / implemented markers (D-494): up by

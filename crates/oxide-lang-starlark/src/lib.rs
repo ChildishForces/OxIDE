@@ -50,6 +50,11 @@ impl Language for Starlark {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // What types in pairs (D-583).
+            pairs: vec![oxide_workbench::language::PairsContribution::quotes(
+                EXTENSIONS.to_vec(),
+                &['"', '\''],
+            )],
             grammars: vec![GrammarContribution {
                 names: vec!["starlark", "bzl", "bazel", "python-starlark"],
                 extensions: EXTENSIONS.to_vec(),

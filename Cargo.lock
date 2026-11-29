@@ -5206,8 +5206,10 @@ dependencies = [
  "oxide-lang-markdown",
  "oxide-render",
  "oxide-syntax",
+ "oxide-text",
  "oxide-ui",
  "oxide-workbench",
+ "ropey",
  "serde_json",
  "tree-sitter-language",
 ]

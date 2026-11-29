@@ -101,6 +101,9 @@ pub struct LanguageContributions {
     pub config_types: Vec<crate::run_configs::ConfigType>,
     /// Its comment syntax (D-251).
     pub comments: Vec<CommentContribution>,
+    /// What types in pairs in its files, where not the usual `()[]{}`
+    /// and `"` (D-583).
+    pub pairs: Vec<PairsContribution>,
     /// A preview of its files beside their editor (D-316).
     pub previews: Vec<PreviewContribution>,
     /// Shaders drawn live beside their editors (D-555).
@@ -609,6 +612,95 @@ pub struct CommentContribution {
     pub extensions: Vec<&'static str>,
     pub line: Option<&'static str>,
     pub block: Option<(&'static str, &'static str)>,
+}
+
+/// What types in pairs in a language's files (D-583), for those whose
+/// aren't the usual `()`, `[]`, `{}` and `"` (`Pairs::code`, what any
+/// file a grammar highlights gets): single quotes, backticks, or nothing;
+/// and its own typing before them (raw strings' delimiters, say).
+#[derive(Clone)]
+pub struct PairsContribution {
+    pub extensions: Vec<&'static str>,
+    pub brackets: Vec<(char, char)>,
+    pub quotes: Vec<char>,
+    pub typed: Option<oxide_text::TypedHook>,
+}
+
+impl PairsContribution {
+    /// The usual brackets with these quotes.
+    pub fn quotes(extensions: Vec<&'static str>, quotes: &[char]) -> Self {
+        Self {
+            extensions,
+            brackets: oxide_text::Pairs::code().brackets,
+            quotes: quotes.to_vec(),
+            typed: None,
+        }
+    }
+
+    /// With the language's own typing, tried first.
+    pub fn with_typed(mut self, typed: oxide_text::TypedHook) -> Self {
+        self.typed = Some(typed);
+        self
+    }
+
+    /// Nothing types in pairs (diffs, tables).
+    pub fn none(extensions: Vec<&'static str>) -> Self {
+        Self {
+            extensions,
+            brackets: Vec::new(),
+            quotes: Vec::new(),
+            typed: None,
+        }
+    }
+}
+
+/// The language's own typing for `path` (D-583), unless the Smart Keys
+/// settings turn quotes off.
+pub fn typed_hook_for(
+    pairs: &[PairsContribution],
+    path: &Path,
+    settings: &crate::settings::Settings,
+) -> Option<oxide_text::TypedHook> {
+    let ext = file_ext(path);
+    let ext = ext.as_deref().unwrap_or("");
+    settings
+        .bool("editor.smart_keys.pair_quotes")
+        .then_some(())?;
+    pairs
+        .iter()
+        .find(|c| c.extensions.contains(&ext))?
+        .typed
+        .clone()
+}
+
+/// What types in pairs in `path` (D-583): its language's say, else the
+/// usual ones where a grammar highlights it (`highlighted`), else none;
+/// then what the Smart Keys settings leave on.
+pub fn pairs_for(
+    pairs: &[PairsContribution],
+    path: &Path,
+    highlighted: bool,
+    settings: &crate::settings::Settings,
+) -> oxide_text::Pairs {
+    let ext = file_ext(path);
+    let ext = ext.as_deref().unwrap_or("");
+    let mut p = match pairs.iter().find(|c| c.extensions.contains(&ext)) {
+        Some(c) => oxide_text::Pairs {
+            brackets: c.brackets.clone(),
+            quotes: c.quotes.clone(),
+            surround: true,
+        },
+        None if highlighted => oxide_text::Pairs::code(),
+        None => oxide_text::Pairs::default(),
+    };
+    if !settings.bool("editor.smart_keys.pair_brackets") {
+        p.brackets.clear();
+    }
+    if !settings.bool("editor.smart_keys.pair_quotes") {
+        p.quotes.clear();
+    }
+    p.surround = settings.bool("editor.smart_keys.surround");
+    p
 }
 
 /// Files a language owns that their extension doesn't say (D-396), as
@@ -1162,6 +1254,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         }
         all.config_types.extend(c.config_types);
         all.comments.extend(c.comments);
+        all.pairs.extend(c.pairs);
         all.previews.extend(c.previews);
         all.shader_previews.extend(c.shader_previews);
         all.docs.extend(c.docs);
@@ -1263,6 +1356,36 @@ pub fn run_markers(
 
 #[cfg(test)]
 mod tests {
+    /// What types in pairs (D-583): a language's own, else the usual
+    /// where a grammar highlights the file, else none; the Smart Keys
+    /// settings turn brackets, quotes and surrounding off.
+    #[test]
+    fn pairs_by_language_and_settings() {
+        use crate::settings::{Scope, Settings, platform};
+        use serde_json::Value;
+        let mut settings = Settings::new(platform());
+        let langs = vec![PairsContribution::quotes(vec!["py"], &['"', '\''])];
+        let py = pairs_for(&langs, Path::new("a.py"), true, &settings);
+        assert_eq!(py.quotes, vec!['"', '\'']);
+        assert_eq!(py.brackets.len(), 3);
+        let rs = pairs_for(&langs, Path::new("a.rs"), true, &settings);
+        assert_eq!(rs, oxide_text::Pairs::code());
+        assert!(pairs_for(&langs, Path::new("notes.txt"), false, &settings).is_empty());
+        settings.set(
+            "editor.smart_keys.pair_quotes",
+            Some(Value::Bool(false)),
+            Scope::Global,
+        );
+        settings.set(
+            "editor.smart_keys.surround",
+            Some(Value::Bool(false)),
+            Scope::Global,
+        );
+        let rs = pairs_for(&langs, Path::new("a.rs"), true, &settings);
+        assert!(rs.quotes.is_empty() && !rs.surround);
+        assert_eq!(rs.brackets.len(), 3);
+    }
+
     /// Files by name and by `#!` (D-396): `.zshrc` and `PKGBUILD` take
     /// their type's extension, an extensionless script its interpreter's,
     /// a file with an extension keeps it.

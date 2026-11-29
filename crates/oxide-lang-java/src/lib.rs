@@ -110,6 +110,10 @@ impl Language for Java {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // What types in pairs (D-583).
+            pairs: vec![
+                oxide_workbench::language::PairsContribution::quotes(EXTENSIONS.to_vec(), &['"', '\'']),
+            ],
             // The gutter's implements / implemented markers (D-500).
             hierarchy: vec![hierarchy()],
             // OxIDE's own ⌥Enter intentions, Surround With, Unwrap (D-514);

@@ -100,6 +100,17 @@ impl Language for Config {
             interpreters: Vec::new(),
         };
         LanguageContributions {
+            // D-583: quotes in properties and `.env`; ignore files' patterns as typed.
+            pairs: vec![
+                oxide_workbench::language::PairsContribution::quotes(
+                    vec!["properties", "env"],
+                    &['"', '\''],
+                ),
+                oxide_workbench::language::PairsContribution::none(vec![
+                    "gitignore",
+                    "gitattributes",
+                ]),
+            ],
             new_files: Vec::new(),
             grammars: vec![
                 GrammarContribution {

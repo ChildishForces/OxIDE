@@ -93,6 +93,10 @@ impl Language for Css {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // What types in pairs (D-583).
+            pairs: vec![
+                oxide_workbench::language::PairsContribution::quotes(vec!["css", "scss", "less"], &['"', '\'']),
+            ],
             // New ▸ in the project view (D-426).
             new_files: vec![
                 oxide_workbench::language::NewFileType {

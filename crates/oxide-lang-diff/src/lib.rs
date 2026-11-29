@@ -24,6 +24,10 @@ impl Language for Diff {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // A patch's lines are typed as they are (D-583).
+            pairs: vec![oxide_workbench::language::PairsContribution::none(
+                EXTENSIONS.to_vec(),
+            )],
             new_files: Vec::new(),
             grammars: vec![GrammarContribution {
                 names: vec!["diff", "patch"],

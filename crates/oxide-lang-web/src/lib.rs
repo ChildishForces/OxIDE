@@ -103,6 +103,11 @@ impl Language for Web {
     fn contributions(&self) -> LanguageContributions {
         let all = vec!["vue", "svelte", "astro"];
         LanguageContributions {
+            // What types in pairs (D-583).
+            pairs: vec![oxide_workbench::language::PairsContribution::quotes(
+                vec!["svelte", "vue", "astro"],
+                &['"', '\'', '`'],
+            )],
             // New ▸ in the project view (D-426).
             new_files: vec![
                 oxide_workbench::language::NewFileType {

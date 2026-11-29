@@ -1093,6 +1093,8 @@ pub struct Workbench {
     file_icons: Rc<RefCell<Rc<Vec<language::FileIcon>>>>,
     /// Languages' comment syntax (D-251).
     comments: Vec<language::CommentContribution>,
+    /// What types in pairs, by language (D-583).
+    pairs: Vec<language::PairsContribution>,
     /// Files shown in an editor, most recent first (D-251): Recent Files.
     recent_files: Vec<PathBuf>,
     /// Bookmarked lines (D-251), by file.
@@ -2268,6 +2270,7 @@ impl Workbench {
             commit,
             file_icons,
             comments: Vec::new(),
+            pairs: Vec::new(),
             recent_files: Vec::new(),
             bookmarks: Vec::new(),
             bookmarks_shown: Default::default(),
@@ -2733,6 +2736,15 @@ impl Workbench {
             }
         }
         self.analysis.inlay_hints = hints;
+        for (editor, path) in self.all_docs() {
+            let pairs = self.pairs_for(&path);
+            let hook = language::typed_hook_for(&self.pairs, &path, &self.settings);
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+                e.buffer.set_pairs(pairs);
+                e.buffer.set_typed_hook(hook);
+            }
+        }
+        let s = &self.settings;
         oxide_git::cli::set_git_path(&s.text("git.path"));
         let colors = s.bool("git.status_colors");
         let markers = s.bool("git.change_markers");
@@ -8277,6 +8289,23 @@ impl Workbench {
         self.comments = comments;
     }
 
+    /// Languages' pairs (D-583), for files opened from now (and every
+    /// open one when the settings change).
+    pub fn set_pairs(&mut self, pairs: Vec<language::PairsContribution>) {
+        self.pairs = pairs;
+    }
+
+    /// What types in pairs in `path`'s editor, from its language and the
+    /// Smart Keys settings (D-583).
+    fn pairs_for(&self, path: &Path) -> oxide_text::Pairs {
+        language::pairs_for(
+            &self.pairs,
+            path,
+            self.syntax.has_grammar(path),
+            &self.settings,
+        )
+    }
+
     /// Languages' previews (D-316), for files opened from now.
     /// Table languages (CSV, TSV; D-387), for files opened from now. All
     /// groups' tables queue their right-clicks in one place.
@@ -10250,8 +10279,12 @@ impl Workbench {
             let editor = self.editors.docs[i].editor;
             self.indent_from_settings(tree, editor);
             let tokens = language::comment_tokens(&self.comments, path);
+            let pairs = self.pairs_for(path);
+            let hook = language::typed_hook_for(&self.pairs, path, &self.settings);
             if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
                 e.set_comment_tokens(tokens);
+                e.buffer.set_pairs(pairs);
+                e.buffer.set_typed_hook(hook);
             }
         }
         Ok(i)

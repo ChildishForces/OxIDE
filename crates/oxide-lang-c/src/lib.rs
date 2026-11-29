@@ -73,6 +73,11 @@ impl Language for CFamily {
             .filter(|e| !HEADERS.contains(e))
             .collect();
         LanguageContributions {
+            // What types in pairs (D-583).
+            pairs: vec![oxide_workbench::language::PairsContribution::quotes(
+                [C_EXTENSIONS, CPP_EXTENSIONS].concat(),
+                &['"', '\''],
+            )],
             // OxIDE's own ⌥Enter intentions, Surround With, Unwrap (D-511).
             intentions: intentions(),
             // The gutter's implements / implemented markers, for C++ (C

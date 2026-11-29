@@ -702,6 +702,27 @@ pub fn platform() -> Vec<SettingDef> {
             10,
         ),
         SettingDef::bool("editor.caret_blink", "Caret blinks", "Editor/General", true),
+        // Smart keys (D-583), IntelliJ's Editor ▸ General ▸ Smart Keys.
+        SettingDef::bool(
+            "editor.smart_keys.pair_brackets",
+            "Insert paired brackets (), [], {}",
+            "Editor/Smart Keys",
+            true,
+        )
+        .help("Typing an opening bracket adds its closing one after the caret, where nothing but space or a closer follows. Typing the closer steps over it, Backspace between them deletes both, and Enter between them puts the closer on a line of its own."),
+        SettingDef::bool(
+            "editor.smart_keys.pair_quotes",
+            "Insert pair quote",
+            "Editor/Smart Keys",
+            true,
+        )
+        .help("Typing a quote where a string can start adds the closing quote; typing it at a string's end steps over it."),
+        SettingDef::bool(
+            "editor.smart_keys.surround",
+            "Surround selection on typing quote or brace",
+            "Editor/Smart Keys",
+            true,
+        ),
         SettingDef::text(
             "editor.soft_wrap_files",
             "Soft-wrap these files",

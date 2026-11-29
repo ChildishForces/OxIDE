@@ -656,6 +656,7 @@ fn project_window(
     wb.set_run_config_types(config_types);
     wb.set_grammars(languages.grammars);
     wb.set_comments(std::mem::take(&mut languages.comments));
+    wb.set_pairs(std::mem::take(&mut languages.pairs));
     wb.set_previews(std::mem::take(&mut languages.previews));
     wb.set_shader_previews(std::mem::take(&mut languages.shader_previews));
     wb.set_tables(std::mem::take(&mut languages.tables));

@@ -20,6 +20,7 @@ pub mod highlight;
 pub mod run;
 pub mod runnables;
 pub mod templates;
+pub mod typing;
 
 use std::path::{Path, PathBuf};
 
@@ -74,6 +75,12 @@ impl Language for Rust {
                 line: Some("//"),
                 block: Some(("/*", "*/")),
             }],
+            // The usual pairs (D-583): no `'`, which starts lifetimes as
+            // often as chars; raw strings pair their `#`s.
+            pairs: vec![
+                oxide_workbench::language::PairsContribution::quotes(vec!["rs"], &['"'])
+                    .with_typed(std::sync::Arc::new(typing::typed)),
+            ],
             // intellij-rust's New UI icon (MIT; see icons/README.md).
             file_icons: vec![FileIcon {
                 names: vec![],

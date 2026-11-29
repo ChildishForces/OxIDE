@@ -10,6 +10,7 @@ The editor is where you read and change files. Its keys and behaviour follow Int
 ## Typing and moving the caret
 
 - **Moving:** the arrow keys move the caret; with ⌥ they move by word, and with ⌘ to the start or end of the line ({{keys:moveToBeginningOfLine}}, {{keys:moveToEndOfLine}}) or of the file ({{keys:moveToBeginningOfDocument}}, {{keys:moveToEndOfDocument}}). Home goes to the line's first non-blank character, then to the start of the line.
+- **Brackets and quotes in pairs:** typing `(`, `[`, `{` or `"` adds the closing one after the caret, where only space or a closing bracket follows. Typing the closing one steps over it, Backspace between an empty pair deletes both, and Enter between a pair puts the closing one on a line of its own. Typed with text selected, they surround it instead. Each language says which characters pair (single quotes and backticks too in many; none in plain text). Turn them off in **Settings ▸ Editor ▸ Smart Keys**.
 - **Indenting:** Tab, Enter and Backspace follow the file's indent: Enter after an opening brace indents the new line, and Backspace in a line's leading spaces removes one indent step. The indent the file uses shows in the status bar (see [File format in the status bar](doc:editor#file-format-in-the-status-bar)).
 - **Deleting:** {{action:deleteWordBackward}} deletes back to the start of the word.
 - **Undo and redo:** {{action:undo}} and {{action:redo}}. Commands that change several places at once (a rename, Replace All, a reformat) undo in one step.

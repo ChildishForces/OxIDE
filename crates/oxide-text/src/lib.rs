@@ -51,6 +51,80 @@ impl Selection {
     }
 }
 
+/// Characters typed in pairs (D-583, IntelliJ's smart keys): a typed
+/// opener or quote gets its closer after the caret, a typed closer steps
+/// over the one already there, Backspace in an empty pair deletes both,
+/// and Enter between a pair puts the closer on a line of its own. The
+/// language says which (none for a file no language owns).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pairs {
+    /// Openers and their closers, e.g. `('(', ')')`.
+    pub brackets: Vec<(char, char)>,
+    /// Quotes, each its own closer, e.g. `'"'`.
+    pub quotes: Vec<char>,
+    /// Typing an opener or quote over a selection surrounds it (IntelliJ's
+    /// "Surround selection on typing quote or brace").
+    pub surround: bool,
+}
+
+impl Pairs {
+    /// Most languages': `()`, `[]`, `{}` and `"`, surrounding selections.
+    pub fn code() -> Self {
+        Self {
+            brackets: vec![('(', ')'), ('[', ']'), ('{', '}')],
+            quotes: vec!['"'],
+            surround: true,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.brackets.is_empty() && self.quotes.is_empty()
+    }
+
+    fn closer(&self, open: char) -> Option<char> {
+        self.brackets
+            .iter()
+            .find(|(o, _)| *o == open)
+            .map(|(_, c)| *c)
+            .or_else(|| self.quotes.contains(&open).then_some(open))
+    }
+
+    fn is_closer(&self, c: char) -> bool {
+        self.brackets.iter().any(|(_, cl)| *cl == c)
+    }
+}
+
+/// A language's own typing (D-583), before the usual pairs: given the
+/// text, the caret (with no selection) and the character typed, the edits
+/// to make instead, or `None` for the usual: a language's raw strings
+/// pairing their delimiters, say.
+pub type TypedHook = std::sync::Arc<dyn Fn(&Rope, usize, char) -> Option<Typed> + Send + Sync>;
+
+/// What a [`TypedHook`] does instead: `edits` (ranges in the text before
+/// any of them, not overlapping) and where the caret goes after them all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Typed {
+    pub edits: Vec<(Range<usize>, String)>,
+    pub caret: usize,
+}
+
+/// Whether the caret, `col` chars into `line`, is inside a string quoted
+/// by `q`: an odd number of unescaped `q`s before it.
+fn in_quotes(line: &str, col: usize, q: char) -> bool {
+    let mut escaped = false;
+    let mut odd = false;
+    for c in line.chars().take(col) {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == q {
+            odd = !odd;
+        }
+    }
+    odd
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {
     Left,
@@ -196,6 +270,10 @@ struct Text {
     /// changed separator is a change to save.
     format: FileFormat,
     saved_format: FileFormat,
+    /// What types in pairs (D-583), for every view of the text.
+    pairs: Pairs,
+    /// The language's own typing, if any (D-583).
+    typed_hook: Option<TypedHook>,
 }
 
 /// A view of a text buffer: its own selection (and the column it aims
@@ -315,6 +393,8 @@ impl Buffer {
                 seq: 0,
                 format: FileFormat::default(),
                 saved_format: FileFormat::default(),
+                pairs: Pairs::default(),
+                typed_hook: None,
             })),
             sel: Selection::default(),
             goal_col: None,
@@ -452,6 +532,20 @@ impl Buffer {
     /// the text shares it).
     pub fn set_format(&mut self, format: FileFormat) {
         self.doc.borrow_mut().format = format;
+    }
+
+    /// What types in pairs (D-583), for every view of the text.
+    pub fn pairs(&self) -> Pairs {
+        self.doc.borrow().pairs.clone()
+    }
+
+    pub fn set_pairs(&mut self, pairs: Pairs) {
+        self.doc.borrow_mut().pairs = pairs;
+    }
+
+    /// The language's own typing (D-583), for every view of the text.
+    pub fn set_typed_hook(&mut self, hook: Option<TypedHook>) {
+        self.doc.borrow_mut().typed_hook = hook;
     }
 
     /// The text as it is now has been saved (or is what's on disk, after
@@ -1512,6 +1606,115 @@ impl Buffer {
         });
     }
 
+    /// Type one keystroke's `text` at each caret, pairing brackets and
+    /// quotes (D-583): what the keyboard types, where [`Buffer::insert`]
+    /// is text put in as it is.
+    pub fn type_text(&mut self, text: &str) {
+        let mut chars = text.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            self.insert(text);
+            return;
+        };
+        let pairs = self.pairs();
+        let hook = self.doc.borrow().typed_hook.clone();
+        if (pairs.is_empty() && hook.is_none()) || self.virtual_col.is_some() {
+            self.insert(text);
+            return;
+        }
+        self.each_caret(|b, _| b.type_one(c, &pairs, hook.as_ref()));
+    }
+
+    fn type_one(&mut self, c: char, pairs: &Pairs, hook: Option<&TypedHook>) {
+        self.catch_up();
+        if self.read_only() {
+            return;
+        }
+        let range = self.sel.range();
+        if self.sel.is_empty()
+            && let Some(hook) = hook
+        {
+            let typed = hook(&self.rope(), range.start, c);
+            if let Some(mut t) = typed {
+                // Back to front, so each range is still where it was.
+                t.edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+                for (r, text) in &t.edits {
+                    self.replace(r.clone(), text, EditKind::Typing);
+                }
+                self.doc.borrow_mut().typed = true;
+                self.land(Selection::caret(t.caret.min(self.len_chars())));
+                return;
+            }
+        }
+        let (prev, next) = {
+            let rope = self.rope();
+            let prev = (range.start > 0).then(|| rope.char(range.start - 1));
+            let next = (range.end < rope.len_chars()).then(|| rope.char(range.end));
+            (prev, next)
+        };
+        let closer = pairs.closer(c);
+        let quote = pairs.quotes.contains(&c);
+        if !self.sel.is_empty() {
+            match closer {
+                Some(close) if pairs.surround => {
+                    let inner = self.rope().slice(range.clone()).to_string();
+                    let n = inner.chars().count();
+                    let forward = self.sel.head >= self.sel.anchor;
+                    self.replace(
+                        range.clone(),
+                        &format!("{c}{inner}{close}"),
+                        EditKind::Other,
+                    );
+                    let (a, h) = (range.start + 1, range.start + 1 + n);
+                    let sel = if forward {
+                        Selection { anchor: a, head: h }
+                    } else {
+                        Selection { anchor: h, head: a }
+                    };
+                    self.land(sel);
+                }
+                _ => self.insert_one(&c.to_string()),
+            }
+            return;
+        }
+        let at = range.start;
+        let (line, col) = self.char_to_line_col(at);
+        let text = self.line(line);
+        let in_string = quote && in_quotes(&text, col, c);
+        // A closer (or a string's closing quote) over the same one: step
+        // past it.
+        if next == Some(c) && (pairs.is_closer(c) || in_string) {
+            self.land(Selection::caret(at + 1));
+            return;
+        }
+        let free_after = next.is_none_or(|n| {
+            n.is_whitespace() || pairs.is_closer(n) || matches!(n, ',' | ';' | ':')
+        });
+        let free_before = !quote
+            || prev.is_none_or(|p| !(p.is_alphanumeric() || p == '_' || p == '\\' || p == c));
+        match closer {
+            Some(close) if free_after && free_before && !in_string => {
+                self.replace(at..at, &format!("{c}{close}"), EditKind::Typing);
+                self.doc.borrow_mut().typed = true;
+                self.land(Selection::caret(at + 1));
+            }
+            _ => self.insert_one(&c.to_string()),
+        }
+    }
+
+    /// Put the selection at `sel` after an edit at this caret, keeping the
+    /// undo step's "after" (so typing on joins it).
+    fn land(&mut self, sel: Selection) {
+        let old = self.sel;
+        self.sel = sel;
+        self.goal_col = None;
+        if self.multi.is_none()
+            && let Some(g) = self.doc.borrow_mut().undo.last_mut()
+            && g.after == [old]
+        {
+            g.after = vec![sel];
+        }
+    }
+
     /// The column carets past their line's end stand at (column
     /// selection), if any.
     pub fn virtual_col(&self) -> Option<usize> {
@@ -1575,7 +1778,34 @@ impl Buffer {
             .take_while(|c| *c == ' ' || *c == '\t')
             .collect();
         let before: String = text.chars().take(col).collect();
-        let extra = if before.trim_end().ends_with('{') {
+        let end = self.sel.range().end;
+        let (_, end_col) = self.char_to_line_col(end);
+        let after: String = self.line(line).chars().skip(end_col.max(col)).collect();
+        // Between a pair (`{|}`): the closer on its own line (D-583).
+        let pairs = self.pairs();
+        let brackets = if pairs.brackets.is_empty() {
+            vec![('{', '}')]
+        } else {
+            pairs.brackets
+        };
+        let (b, a) = (before.trim_end(), after.trim_start());
+        if self.char_to_line_col(end).0 == line
+            && brackets
+                .iter()
+                .any(|(o, c)| b.ends_with(*o) && a.starts_with(*c))
+        {
+            let unit = self.format().indent.unit();
+            let start = self.sel.range().start;
+            self.replace(
+                self.sel.range(),
+                &format!("\n{indent}{unit}\n{indent}"),
+                EditKind::Other,
+            );
+            let caret = start + 1 + indent.chars().count() + unit.chars().count();
+            self.land(Selection::caret(caret));
+            return;
+        }
+        let extra = if b.ends_with('{') {
             self.format().indent.unit()
         } else {
             String::new()
@@ -1623,6 +1853,23 @@ impl Buffer {
         let at = self.sel.head;
         if at == 0 {
             return;
+        }
+        // In an empty pair, both (D-583).
+        let pairs = self.pairs();
+        if !pairs.is_empty() && at < self.len_chars() {
+            let (p, n) = {
+                let rope = self.rope();
+                (rope.char(at - 1), rope.char(at))
+            };
+            // A quote only where it opens the string (not `"a"|"b"`).
+            let opens = !pairs.quotes.contains(&p) || {
+                let (line, col) = self.char_to_line_col(at - 1);
+                !in_quotes(&self.line(line), col, p)
+            };
+            if pairs.closer(p) == Some(n) && opens {
+                self.replace(at - 1..at + 1, "", EditKind::Delete);
+                return;
+            }
         }
         // In leading whitespace, delete back to the previous tab stop.
         let (line, col) = self.char_to_line_col(at);
@@ -2722,6 +2969,89 @@ mod tests {
         b.insert("y");
         b.newline();
         assert_eq!(b.line(2), "        ");
+    }
+
+    fn paired(text: &str, at: usize) -> Buffer {
+        let mut b = buf(text, at);
+        b.set_pairs(Pairs::code());
+        b
+    }
+
+    #[test]
+    fn brackets_and_quotes_type_in_pairs() {
+        let mut b = paired("", 0);
+        for c in ["f", "(", "\"", "a"] {
+            b.type_text(c);
+        }
+        assert_eq!(shown(&b), "f(\"a|\")");
+        // The closers step over the ones already there.
+        b.type_text("\"");
+        b.type_text(")");
+        assert_eq!(shown(&b), "f(\"a\")|");
+        // One undo step for the lot.
+        b.undo();
+        assert_eq!(b.text(), "");
+    }
+
+    #[test]
+    fn pairs_only_where_nothing_follows() {
+        // Before a word, an opener types alone.
+        let mut b = paired("x", 0);
+        b.type_text("(");
+        assert_eq!(shown(&b), "(|x");
+        // A quote after a word char (`b"`, `it's`) types alone.
+        let mut b = paired("it", 2);
+        b.type_text("\"");
+        assert_eq!(shown(&b), "it\"|");
+        // A quote inside a string closes it, unpaired.
+        let mut b = paired("\"ab ", 4);
+        b.type_text("\"");
+        assert_eq!(shown(&b), "\"ab \"|");
+        // Without pairs, typing is plain.
+        let mut b = buf("", 0);
+        b.type_text("(");
+        assert_eq!(shown(&b), "(|");
+    }
+
+    #[test]
+    fn typing_an_opener_over_a_selection_surrounds_it() {
+        let mut b = paired("let x = a + b;", 8);
+        b.set_caret(13, true);
+        b.type_text("(");
+        assert_eq!(b.text(), "let x = (a + b);");
+        assert_eq!(b.sel.range(), 9..14);
+    }
+
+    #[test]
+    fn backspace_in_an_empty_pair_deletes_both() {
+        let mut b = paired("f()", 2);
+        b.backspace();
+        assert_eq!(shown(&b), "f|");
+        let mut b = paired("\"\"", 1);
+        b.backspace();
+        assert_eq!(shown(&b), "|");
+        // Between two strings it's one quote.
+        let mut b = paired("\"a\"\"b\"", 3);
+        b.backspace();
+        assert_eq!(shown(&b), "\"a|\"b\"");
+    }
+
+    #[test]
+    fn enter_between_a_pair_puts_the_closer_on_its_own_line() {
+        let mut b = paired("    fn x() {}", 12);
+        b.newline();
+        assert_eq!(shown(&b), "    fn x() {\n        |\n    }");
+        let mut b = paired("f()", 2);
+        b.newline();
+        assert_eq!(shown(&b), "f(\n    |\n)");
+    }
+
+    #[test]
+    fn pairs_type_at_every_caret() {
+        let mut b = paired("a\nb", 1);
+        b.toggle_caret(3);
+        b.type_text("[");
+        assert_eq!(b.text(), "a[]\nb[]");
     }
 
     #[test]

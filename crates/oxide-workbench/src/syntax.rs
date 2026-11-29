@@ -254,6 +254,15 @@ impl Syntax {
         }
     }
 
+    /// Whether a grammar highlights `path`'s files (without loading it).
+    pub fn has_grammar(&self, path: &Path) -> bool {
+        crate::language::file_ext(path).is_some_and(|ext| {
+            self.grammars
+                .iter()
+                .any(|e| e.extensions.contains(&ext.as_str()))
+        })
+    }
+
     fn grammar_for(&self, path: &Path) -> Option<Arc<Grammar>> {
         let ext = crate::language::file_ext(path)?;
         let ext = ext.as_str();

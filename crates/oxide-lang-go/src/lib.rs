@@ -139,6 +139,11 @@ impl Language for Go {
             interpreters: Vec::new(),
         };
         LanguageContributions {
+            // What types in pairs (D-583).
+            pairs: vec![oxide_workbench::language::PairsContribution::quotes(
+                vec!["go"],
+                &['"', '\'', '`'],
+            )],
             // The gutter's implements / implemented markers (D-497).
             hierarchy: vec![hierarchy()],
             // ⌥Enter without gopls's browsers and commands, which aren't

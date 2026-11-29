@@ -34,6 +34,11 @@ impl Language for Perl {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // What types in pairs (D-583).
+            pairs: vec![oxide_workbench::language::PairsContribution::quotes(
+                EXTENSIONS.to_vec(),
+                &['"', '\''],
+            )],
             new_files: vec![oxide_workbench::language::NewFileType {
                 title: "Perl Script",
                 extension: "pl",

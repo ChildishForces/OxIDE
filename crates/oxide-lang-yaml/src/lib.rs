@@ -45,6 +45,10 @@ impl Language for Yaml {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // What types in pairs (D-583).
+            pairs: vec![
+                oxide_workbench::language::PairsContribution::quotes(vec!["yaml", "yml"], &['"', '\'']),
+            ],
             // New ▸ in the project view (D-426).
             new_files: vec![
                 oxide_workbench::language::NewFileType {

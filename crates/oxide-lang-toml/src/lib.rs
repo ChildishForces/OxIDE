@@ -113,6 +113,10 @@ impl Language for Toml {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // What types in pairs (D-583).
+            pairs: vec![
+                oxide_workbench::language::PairsContribution::quotes(vec!["toml"], &['"', '\'']),
+            ],
             // New ▸ in the project view (D-426).
             new_files: vec![
                 oxide_workbench::language::NewFileType {

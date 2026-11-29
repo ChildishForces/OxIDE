@@ -186,6 +186,13 @@ To use a different lldb-dap, set **Debugger (lldb-dap)** in **Settings ▸ Langu
 
 The package name comes from the folder name: lower case, with other characters turned into `-`. For example, "My App" becomes `my-app`. The manifest uses edition 2024, and `.gitignore` ignores `/target`.
 
+## Typing strings
+
+Brackets and double quotes pair as they do in every language (see [the editor](doc:editor#typing-and-moving-the-caret)); single quotes don't, since they start lifetimes as often as characters. Rust's strings add two things:
+
+- **Prefixes:** a `"` typed after `b`, `c`, `r`, `br` or `cr` pairs too, with a raw string's `#`s: typing `"` after `r#` gives `r#"…"#`.
+- **Raw strings' `#`s:** a `#` typed between a raw string's `r` and its opening quote adds one after the closing quote as well, so `r"a"` becomes `r#"a"#`.
+
 ## Highlighting and doc comments
 
 Rust files are highlighted with a tree-sitter grammar whose colours follow IntelliJ's. rust-analyzer's semantic highlighting is layered on top of the grammar's colours, so lifetimes, mutable variables, macros, attributes and similar items get their own colours. Code inside macro calls and `macro_rules!` is highlighted as Rust.

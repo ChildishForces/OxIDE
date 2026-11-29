@@ -39,6 +39,11 @@ impl Language for Just {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // What types in pairs (D-583).
+            pairs: vec![oxide_workbench::language::PairsContribution::quotes(
+                EXTENSIONS.to_vec(),
+                &['"', '\'', '`'],
+            )],
             new_files: Vec::new(),
             grammars: vec![GrammarContribution {
                 names: vec!["just", "justfile"],
