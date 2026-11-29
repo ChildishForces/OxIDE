@@ -83,6 +83,8 @@ oxide-dap = { path = "crates/oxide-dap" }
 oxide-index = { path = "crates/oxide-index" }
 core-spike = { path = "spikes/core-spike" }
 wgpu = "30"
+# The shader preview's compiler (D-552): wgpu's own, at its version.
+naga = "30"
 winit = "0.30"
 parley = "0.13"
 swash = "0.2"

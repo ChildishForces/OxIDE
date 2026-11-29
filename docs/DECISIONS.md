@@ -8051,6 +8051,22 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
 - **Docs:** `file-previews.md`, `viewers/font.rs`'s module doc.
 - **Verified:** the section test now expects Preview, Example, Repertoire. fmt, clippy (zero warnings), all tests.
 
+### D-552 · A shader preview: the plan, Chris's choices, and its fixtures
+
+- **What (Chris):** "I'm keen to try to make a shader editor. I'd quite like to support common fragment and mesh shader formats; add some examples to the viewers fixture. The preview should have controls to switch between a 2d plane and a sphere (maybe model later) and it should identify the uniforms and make those available to edit in a bottom vertical split." The live preview of PLAN.md §2.16.
+- **Chris's choices (asked):**
+  - **Vertex + fragment shaders,** not the GPU's task/mesh stage.
+  - **GLSL:** Vulkan-style GLSL 450, and the Book of Shaders / WebGL style (rewritten into 450 by OxIDE); not Shadertoy's `mainImage`.
+  - **Metal** through macOS's own compiler, on macOS only.
+  - **Uniforms' values stay in the preview,** never written into the source.
+  - **HLSL** isn't previewed (it would need a C++ compiler and a decision first).
+- **The plan:** `docs/shader-preview-plan.md`. It has the conventions (the mesh's attributes, OxIDE's vertex stage on bind group 3, built-in uniforms by name, everything else starting at 1), where each part lives across the language boundary, and chunks S1 to S6.
+- **S1, done here:**
+  - **The fixtures:** `fixtures/viewers/shaders`, ten files, one per format and convention, listed in its README.
+  - **naga:** in the workspace at wgpu's version (30), in `oxide-lang-shaders` with `wgsl-in`, `glsl-in` and `wgsl-out`.
+  - **A test** (`tests/fixtures_compile.rs`): every WGSL and GLSL 450 fixture parses and validates, and `broken.wgsl` doesn't. The Book of Shaders file waits for S3's rewrite, and Metal for S5.
+- **Verified:** that test; fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

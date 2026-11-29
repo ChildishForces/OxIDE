@@ -10,4 +10,20 @@ A project to try OxIDE's viewers on (D-532, D-538): open this folder and open ea
 | `archives/` | `sample.zip`, `sample.tar`, `sample.tar.gz`, `sample.tgz`: the same tree (folders five deep, an empty folder, a 293 KB entry, a name in three scripts). Zip's kin by extension: `app.jar`, `sample_pkg-1.0-py3-none-any.whl`, `book.epub`. `many-entries.zip` (1,000 files in 20 folders), `empty.zip`, `broken.zip` |
 | `binary/` | The hex view: `every-byte.bin` (0x00 to 0xFF, four times), `mixed.dat` (a header, numbers, ASCII), `no-extension` (binary by its content), `over-4mib.bin` (4.25 MiB, over the view's 4 MiB limit). `actually-text.bin` is text, and should open in the text editor |
 
+## Shaders (`shaders/`, D-552)
+
+Hand-written, not made by `generate.py`. Each tries a format or a convention of the shader preview (`docs/shader-preview-plan.md`):
+
+| File | What it tries |
+|---|---|
+| `plasma.wgsl` | A fragment shader on its own (OxIDE's vertex stage); `time` filled in; `speed`, `scale`, `tint` in the Uniforms panel |
+| `wave.wgsl` | Vertex and fragment in one file: the vertex stage moves the mesh (`mvp` filled in) |
+| `uniforms.wgsl` | One of each kind of control: `f32`, `i32`, `u32`, `vec2f`, a colour (`vec3f` named `color`), `vec4f`; `mouse` filled in |
+| `broken.wgsl` | A compile error, shown in the preview and the editor |
+| `checker.frag` | GLSL 450 (Vulkan-style), fragment only |
+| `lit.vert` + `lit.frag` | A vertex shader and its fragment shader, paired by name; two uniform blocks |
+| `book-of-shaders.frag` | The Book of Shaders / WebGL style: `gl_FragColor`, loose `u_time`, `u_resolution`, `u_mouse` |
+| `rings.metal` | Metal, a fragment function on its own (macOS) |
+| `twist.metal` | Metal, a vertex and a fragment function (macOS) |
+
 Not covered: an OpenType font with CFF outlines (`.otf`); the only fonts in the repo are TrueType.

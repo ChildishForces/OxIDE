@@ -19,3 +19,6 @@ oxide-lang-c.workspace = true
 tree-sitter-wgsl-bevy = "0.1"
 tree-sitter-glsl = "0.2"
 tree-sitter-cpp = "0.23"
+# The preview (D-552): WGSL and GLSL read, checked and written as WGSL
+# for the preview's renderer; wgpu's naga, pure Rust.
+naga = { workspace = true, features = ["wgsl-in", "glsl-in", "wgsl-out"] }
