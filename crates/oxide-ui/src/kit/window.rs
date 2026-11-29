@@ -449,7 +449,9 @@ impl<D: WindowDelegate> KitWindow<D> {
                 o.cursor = Some(pos);
                 cx.cursor = Some(pos);
             }
-            WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } => {
+            WindowEvent::MouseInput { .. }
+            | WindowEvent::MouseWheel { .. }
+            | WindowEvent::PinchGesture { .. } => {
                 if let Some(p) = o.cursor {
                     cx.cursor = Some(p);
                 }
@@ -879,6 +881,10 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                     MouseScrollDelta::LineDelta(x, y) => (-x * 40.0, -y * 40.0, false),
                 };
                 self.tree.scroll(pos, dx, dy, precise)
+            }
+            WindowEvent::PinchGesture { delta, .. } => {
+                let Some(pos) = cx.cursor else { return };
+                self.tree.magnify(pos, *delta as f32)
             }
             WindowEvent::KeyboardInput { event: key, .. } if key.state == ElementState::Pressed => {
                 // ADR 0002: a keystroke the keymap knows is a command;

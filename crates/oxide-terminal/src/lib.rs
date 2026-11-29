@@ -1475,6 +1475,7 @@ impl Widget for TerminalView {
                 }
                 true
             }
+            Event::Magnify { .. } => false,
             Event::Scroll { dy, .. } if self.wants_mouse(cx.modifiers().shift_key()) => {
                 // Programs that want the mouse get the wheel too.
                 self.scroll_acc += dy / self.line_h;

@@ -153,6 +153,13 @@ pub enum Event {
     },
     MouseEntered,
     MouseExited,
+    /// A trackpad's pinch (D-542), to the widget under `pos`: `delta` is
+    /// how much it magnified since the last (positive: spreading, zoom in;
+    /// scale by `1 + delta`).
+    Magnify {
+        pos: (f32, f32),
+        delta: f32,
+    },
     /// Logical px; positive `dy` scrolls content up (towards the end).
     Scroll {
         dx: f32,

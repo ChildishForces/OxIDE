@@ -7917,6 +7917,25 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - Snapshot: the fitted 4000×3000 image shows all 40 columns and 30 rows of its grid evenly, where your screenshot had them missing.
   - fmt, clippy (zero warnings), all tests.
 
+### D-542 · Pictures zoom with a mouse's wheel and a trackpad's pinch, about the pointer
+
+- **What (Chris):**
+  - "Mouse scroll with transforms relative to location, so that the area I scroll is the area that we move in on."
+  - "For multi touch trackpads, pinch to zoom (no rotate needed)."
+  - "Scroll to zoom should do nothing if scroll initiated from a multi touch touchpad."
+- **The kit:** a new `Event::Magnify { pos, delta }`, from winit's `PinchGesture`, also forwarded from overlay windows. `WidgetTree::magnify` sends it to the widget under the pointer and bubbles it. The terminal and the table, which match every event, ignore it.
+- **The picture viewer:**
+  - **A wheel:** `Scroll` with `precise: false` (line steps) zooms 1.2× a notch, about the pointer.
+  - **A trackpad:** a two-finger scroll (`precise: true`, pixel deltas) still pans, and never zooms. A pinch zooms by `1 + delta` about where it is.
+  - **The anchor:** `Picture::zoom_about` keeps the share of the picture under the anchor there, and the next layout clamps the offset as before. The buttons zoom about the view's centre, as in D-540.
+  - **A fix found by the test:** zoom steps arriving before a draw now build on each other (`current_zoom`). Before, they started from the zoom last drawn, so several notches or pinch updates in one frame lost all but the last.
+- **What can't be told apart:** macOS sends line steps for a wheel and pixel deltas for a trackpad. A Magic Mouse sends pixel deltas, so it pans as a trackpad does. So might a wheel mouse whose driver smooths its scrolling (Logi Options, for example).
+- **Docs:** `file-previews.md`; `ui.md` (input).
+- **Verified:**
+  - A unit test through the tree's own scroll and magnify paths: a precise scroll doesn't zoom, a notch is 1.2×, a pinch of 0.5 is 1.5×, and the point under the anchor stays within 0.2 %.
+  - kit-spike's `--verify-partial` (0 differing pixels in all 60 steps); fmt, clippy (zero warnings), all tests; the workspace rebuilt after the host change.
+- **Not verified:** a live wheel or pinch. Snapshots can only script a trackpad's scroll.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

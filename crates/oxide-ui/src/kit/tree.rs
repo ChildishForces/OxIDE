@@ -2177,6 +2177,19 @@ impl WidgetTree {
             .is_some()
     }
 
+    /// A trackpad's pinch at `pos` (D-542): to the widget under it, then
+    /// its ancestors until one takes it.
+    pub fn magnify(&mut self, pos: (f32, f32), delta: f32) -> bool {
+        if delta == 0.0 {
+            return true;
+        }
+        self.hide_expansion();
+        let Some(hit) = self.hit_test(pos) else {
+            return false;
+        };
+        self.bubble(hit, &Event::Magnify { pos, delta }).is_some()
+    }
+
     /// Send an action along the responder chain (ADR 0002): key-taking
     /// overlays (deepest-first), then the first responder and its
     /// ancestors. Returns the widget that handled it. The window and its

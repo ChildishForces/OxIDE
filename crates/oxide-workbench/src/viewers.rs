@@ -179,6 +179,8 @@ pub struct Picture {
     pannable: bool,
     /// Panning: where the mouse went down, and the offset then.
     drag: Option<((f32, f32), (f32, f32))>,
+    /// Where the pointer is (window px), for the wheel's zoom.
+    pointer: Option<(f32, f32)>,
 }
 
 impl Picture {
@@ -202,6 +204,7 @@ impl Picture {
             view: Rect::new(0.0, 0.0, 0.0, 0.0),
             pannable: false,
             drag: None,
+            pointer: None,
         }
     }
 
@@ -315,32 +318,43 @@ impl Picture {
         Some(now + SHRINK_POLL)
     }
 
+    /// The zoom it's at: as set, else as fitted at the last draw (zoom
+    /// steps before the next draw build on each other).
+    fn current_zoom(&self) -> f32 {
+        self.zoom.unwrap_or(self.shown_zoom)
+    }
+
     pub fn zoom_by(&mut self, factor: f32) {
-        self.zoom_to((self.shown_zoom * factor).clamp(0.05, 32.0));
+        self.zoom_about(self.current_zoom() * factor, None);
     }
 
     pub fn actual_size(&mut self) {
-        self.zoom_to(1.0);
+        self.zoom_about(1.0, None);
     }
 
-    /// Zoom to `z`, keeping what's at the view's centre there.
-    fn zoom_to(&mut self, z: f32) {
+    /// Zoom to `z` (kept within 5 % and 3,200 %), keeping what's at
+    /// `anchor` (window px; the view's centre when `None`) under it: a
+    /// wheel or a pinch zooms in on what's under the pointer (D-542).
+    fn zoom_about(&mut self, z: f32, anchor: Option<(f32, f32)>) {
+        let z = z.clamp(0.05, 32.0);
         let b = self.view;
-        let old = self.shown_zoom;
-        let axis = |offset: f32, view: f32, size: f32| {
-            let (was, now) = (size * old, size * z);
-            // The share of the picture at the view's centre (its middle
-            // when it fitted on this axis).
-            let f = if was + 2.0 * PICTURE_PAD > view && was > 0.0 {
-                ((offset + view / 2.0 - PICTURE_PAD) / was).clamp(0.0, 1.0)
+        let r = self.placed(b);
+        let anchor = anchor.unwrap_or((b.x + b.w / 2.0, b.y + b.h / 2.0));
+        let axis = |at: f32, start: f32, from: f32, shown: f32, size: f32| {
+            // The share of the picture under the anchor now (past its
+            // edges when the anchor's in the room around it).
+            let f = if shown > 0.0 {
+                (at - from) / shown
             } else {
                 0.5
             };
-            f * now + PICTURE_PAD - view / 2.0
+            // The offset that puts that share under it at the new size
+            // (clamped by the next layout).
+            PICTURE_PAD - (at - start) + f * size * z
         };
         self.offset = (
-            axis(self.offset.0, b.w, self.size.0),
-            axis(self.offset.1, b.h, self.size.1),
+            axis(anchor.0, b.x, r.x, r.w, self.size.0),
+            axis(anchor.1, b.y, r.y, r.h, self.size.1),
         );
         self.zoom = Some(z);
     }
@@ -608,13 +622,36 @@ impl Widget for Picture {
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         match event {
+            // A mouse's wheel zooms on what's under the pointer, 1.2× a
+            // notch (D-542); a trackpad's two fingers (precise) pan.
+            Event::Scroll {
+                dy, precise: false, ..
+            } => {
+                let notches = -dy / 40.0;
+                if notches != 0.0 {
+                    self.zoom_about(self.current_zoom() * 1.2f32.powf(notches), self.pointer);
+                    cx.set_needs_display();
+                }
+                true
+            }
             Event::Scroll { dx, dy, .. } => {
                 self.offset.0 += dx;
                 self.offset.1 += dy;
                 cx.set_needs_display();
                 true
             }
-            Event::MouseEntered | Event::MouseMoved { .. } => {
+            // A trackpad's pinch zooms on what's between the fingers.
+            Event::Magnify { pos, delta } => {
+                self.zoom_about(self.current_zoom() * (1.0 + delta), Some(*pos));
+                cx.set_needs_display();
+                true
+            }
+            Event::MouseMoved { pos } => {
+                self.pointer = Some(*pos);
+                self.set_cursor(cx);
+                false
+            }
+            Event::MouseEntered => {
                 self.set_cursor(cx);
                 false
             }
@@ -1373,6 +1410,35 @@ mod tests {
             (at.0 - now.0).abs() < 0.002 && (at.1 - now.1).abs() < 0.002,
             "{at:?} {now:?}"
         );
+        // About a point (a wheel, a pinch): what's under it stays there.
+        let (px, py) = (120.0, 300.0);
+        let r = p.placed(view);
+        let at = ((px - r.x) / r.w, (py - r.y) / r.h);
+        p.zoom_about(p.shown_zoom * 1.5, Some((px, py)));
+        let r = p.placed(view);
+        let now = ((px - r.x) / r.w, (py - r.y) / r.h);
+        assert!(
+            (at.0 - now.0).abs() < 0.002 && (at.1 - now.1).abs() < 0.002,
+            "{at:?} {now:?}"
+        );
+        // The wheel zooms, a trackpad's scroll doesn't: through events.
+        let mut tree = WidgetTree::new();
+        let id = tree.add(p);
+        tree.set_root(id);
+        tree.layout((532.0, 400.0), 1.0, &mut oxide_render::TextSystem::new());
+        let z0 = tree.get_mut_quiet::<Picture>(id).unwrap().shown_zoom;
+        tree.scroll((100.0, 100.0), 0.0, -40.0, true);
+        assert_eq!(
+            tree.get_mut_quiet::<Picture>(id).unwrap().zoom,
+            Some(z0),
+            "panned"
+        );
+        tree.scroll((100.0, 100.0), 0.0, -40.0, false);
+        let z1 = tree.get_mut_quiet::<Picture>(id).unwrap().zoom.unwrap();
+        assert!((z1 / z0 - 1.2).abs() < 0.001, "a notch: {z0} → {z1}");
+        tree.magnify((100.0, 100.0), 0.5);
+        let z2 = tree.get_mut_quiet::<Picture>(id).unwrap().zoom.unwrap();
+        assert!((z2 / z1 - 1.5).abs() < 0.001, "a pinch: {z1} → {z2}");
     }
 
     /// Shrinking averages every source pixel in (D-541): a 1 px black
