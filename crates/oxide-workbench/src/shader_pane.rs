@@ -925,6 +925,44 @@ mod tests {
         assert!(!is_colour("tint", FieldKind::Scalar(Scalar::F32)));
     }
 
+    /// Dragging a handle changes its number, shown in its field.
+    #[test]
+    fn a_handle_scrubs_its_number() {
+        let mut tree = WidgetTree::new();
+        let rows = tree.add(Panel::new(Style {
+            flex_direction: FlexDirection::Column,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::length(600.0),
+                height: Dimension::length(200.0),
+            },
+            ..Default::default()
+        }));
+        tree.set_root(rows);
+        let input: Rc<RefCell<Input>> = Rc::default();
+        row(
+            &mut tree,
+            rows,
+            &input,
+            "speed",
+            FieldKind::Scalar(Scalar::F32),
+        );
+        tree.layout((600.0, 200.0), 1.0, &mut oxide_render::TextSystem::new());
+        let r = tree.children(rows)[0];
+        let handle = tree.children(r)[1];
+        let field = tree.children(r)[2];
+        let f = tree.frame(handle);
+        let (x, y) = (f.x + f.w / 2.0, f.y + f.h / 2.0);
+        tree.mouse_down((x, y), winit::event::MouseButton::Left, 1);
+        tree.mouse_moved((x + 50.0, y));
+        tree.mouse_up((x + 50.0, y), winit::event::MouseButton::Left);
+        let v = input.borrow().values["speed"][0];
+        assert!((v - 1.5).abs() < 1e-4, "{v}");
+        assert_eq!(
+            tree.get_mut_quiet::<TextField>(field).unwrap().text(),
+            "1.5"
+        );
+    }
+
     /// A drag on the sphere turns it; on the plane it only moves the
     /// mouse.
     #[test]

@@ -8150,7 +8150,7 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - `OXIDE_TRACE_STALLS=1` with the animated `lit` pair: no stalls while it played; the only slow steps were opening the file.
   - Unit tests: the number format, colours by name, dragging turns only the sphere.
   - fmt, clippy (zero warnings), all tests (twice).
-- **Not verified:** dragging a handle and typing in a field. Snapshots can click but not drag or type into a field in the panel, so these are unit-tested at the value level only.
+- **Typing and dragging,** checked after the commit above: a snapshot that clicks `tint`'s first field and types (an input-method commit) shows the picture's red change at once. A test drags `speed`'s handle 50 px through the tree's own mouse path, from 1 to 1.5, with its field reading "1.5". A snapshot's press, move and release on the handle didn't land, so that drag isn't seen live.
 
 ## Open Phase 0 items
 
