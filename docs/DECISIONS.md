@@ -7864,6 +7864,23 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
     - The TTC viewer says "3 faces" but shows samples of the first only.
   - These are left for a fix.
 
+### D-539 · Viewers: unreadable files open, broken SVGs say why, collections show every face
+
+- **What (Chris):** "Yes please": fix the three viewer bugs the fixture found (D-538).
+- **Unreadable files** (a broken or empty image, font or archive) opened nothing, with no tab and no message. `viewers::open` returned the error, and opening a file dropped it.
+  - Now they open a tab: the info line says "Can't read this as an image: …" (the decoder's error, cut at 90 characters, since the image crate's run long), or "Empty file", then the file's bytes in the hex view.
+- **A broken SVG's preview** was a blank bar. `svg_preview` handed back the source when it didn't parse, and that drew nothing.
+  - Now it returns usvg's error, which the document preview already shows in red under the source ("Can't draw this diagram: … expected 'circle' tag, not 'svg' at 4:1").
+- **A font collection** said "3 faces" and showed only the first.
+  - Now each face (up to 8, since the picture's raster grows with each) has its name, then the alphabet and the sentence at 18 and 28 px, each in its own weight and style.
+  - The info line is the family and the count. "the first 8 shown" is added when there are more.
+  - A single font is unchanged.
+- **Docs:** `file-previews.md`.
+- **Verified:**
+  - Unit tests: broken PNG, empty PNG, broken zip and broken TTF each open with their reason; a collection's SVG names and styles each face.
+  - Snapshots on `fixtures/viewers`: `broken.png`, `broken.zip`, `empty.png`, `broken.svg` and `Inter-Family.ttc` look right.
+  - fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

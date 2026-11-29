@@ -352,6 +352,62 @@ impl Widget for Picture {
 
 /// A viewer for `path`: its tab's container, and what the info line says.
 pub fn open(tree: &mut WidgetTree, path: &Path, kind: Kind) -> Result<WidgetId, String> {
+    match open_as(tree, path, kind) {
+        Ok(tab) => Ok(tab),
+        // A file its viewer can't read (broken, empty, cut short) still
+        // opens (D-539): what was wrong, and its bytes.
+        Err(e) if kind != Kind::Binary => unreadable(tree, path, kind, &e),
+        Err(e) => Err(e),
+    }
+}
+
+/// The tab for a file its viewer couldn't read: why, then its bytes in the
+/// hex view.
+fn unreadable(
+    tree: &mut WidgetTree,
+    path: &Path,
+    kind: Kind,
+    error: &str,
+) -> Result<WidgetId, String> {
+    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let len = f.metadata().map_err(|e| e.to_string())?.len();
+    let mut data = Vec::new();
+    f.by_ref()
+        .take(HEX_LIMIT as u64)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    let what = match kind {
+        Kind::Image => "an image",
+        Kind::Font => "a font",
+        Kind::Archive => "an archive",
+        Kind::Binary => "a file",
+    };
+    let info = if len == 0 {
+        "Empty file \u{b7} 0 B".to_string()
+    } else {
+        // Decoders' errors run long (a chunk's whole debug form): the
+        // start of it.
+        let mut why: String = error.trim_end_matches('.').chars().take(90).collect();
+        if why.len() < error.trim_end_matches('.').len() {
+            why.push('\u{2026}');
+        }
+        format!(
+            "Can't read this as {what}: {why} \u{b7} {} \u{b7} shown as bytes",
+            bytes_text(len)
+        )
+    };
+    let view = EditorView::new(&hex_dump(&data), None, Box::new(|_| Vec::new()))
+        .read_only()
+        .no_scroll_past_end();
+    Ok(with_bar(
+        tree,
+        &info,
+        None,
+        Some(Other::Editor(Box::new(view))),
+    ))
+}
+
+fn open_as(tree: &mut WidgetTree, path: &Path, kind: Kind) -> Result<WidgetId, String> {
     let name = path
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -394,23 +450,34 @@ pub fn open(tree: &mut WidgetTree, path: &Path, kind: Kind) -> Result<WidgetId, 
                 return Err("not a font this viewer can read".into());
             };
             let style = face_style(&first);
-            let info = format!(
-                "{} {style} \u{b7} {} face{} \u{b7} {}",
-                first.family,
-                faces.len(),
-                if faces.len() == 1 { "" } else { "s" },
-                bytes_text(len)
-            );
-            let (width, height) = (1800.0_f32, samples_height());
-            let svg_for = {
-                let first = first.clone();
-                move || {
-                    samples_svg(
-                        &first,
-                        width,
-                        hex(theme::TEXT.get()),
-                        hex(theme::TEXT_MUTED.get()),
-                    )
+            let mut info = if faces.len() == 1 {
+                format!("{} {style} \u{b7} {}", first.family, bytes_text(len))
+            } else {
+                format!(
+                    "{} \u{b7} {} faces \u{b7} {}",
+                    first.family,
+                    faces.len(),
+                    bytes_text(len)
+                )
+            };
+            // A collection: each face's name and a few lines, up to
+            // MAX_FACES of them (D-539).
+            let shown: Vec<_> = faces.iter().take(MAX_FACES).cloned().collect();
+            if faces.len() > MAX_FACES {
+                info.push_str(&format!(" \u{b7} the first {MAX_FACES} shown"));
+            }
+            let width = 1800.0_f32;
+            let height = if shown.len() == 1 {
+                samples_height()
+            } else {
+                collection_height(shown.len())
+            };
+            let svg_for = move || {
+                let (text, muted) = (hex(theme::TEXT.get()), hex(theme::TEXT_MUTED.get()));
+                if shown.len() == 1 {
+                    samples_svg(&shown[0], width, text, muted)
+                } else {
+                    collection_svg(&shown, width, &text, &muted)
                 }
             };
             let drawn = Source::Drawn(Box::new(move || {
@@ -541,6 +608,69 @@ fn samples_svg(face: &oxide_render::FontFace, width: f32, text: String, muted: S
         y += size * 1.4 + 8.0;
         line(16.0, 12.0, &muted, &format!("{size}"), y);
         line(56.0, *size, &text, SAMPLE, y);
+    }
+    out.push_str("</svg>");
+    out
+}
+
+/// A collection shows at most this many faces (its picture's raster grows
+/// with each).
+const MAX_FACES: usize = 8;
+/// Each face's part of a collection: its name, the alphabet, two sizes.
+const FACE_SIZES: &[f32] = &[18.0, 28.0];
+
+fn face_height() -> f32 {
+    28.0 + 36.0 + FACE_SIZES.iter().map(|s| s * 1.4 + 8.0).sum::<f32>() + 20.0
+}
+
+fn collection_height(faces: usize) -> f32 {
+    16.0 + faces as f32 * face_height()
+}
+
+/// A collection's faces, one after another, each in itself.
+fn collection_svg(faces: &[oxide_render::FontFace], width: f32, text: &str, muted: &str) -> String {
+    let mut out = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{}\">",
+        collection_height(faces.len())
+    );
+    let mut y = 16.0;
+    for face in faces {
+        let family = xml_escape(&face.family);
+        let mut line = |size: f32, fill: &str, s: &str, y: f32, own: bool| {
+            let font = if own {
+                format!(
+                    "font-family=\"{family}\" font-weight=\"{}\" font-style=\"{}\"",
+                    face.weight,
+                    if face.style.is_empty() {
+                        "normal"
+                    } else {
+                        "italic"
+                    }
+                )
+            } else {
+                String::new()
+            };
+            out.push_str(&format!(
+                "<text x=\"16\" y=\"{y}\" {font} font-size=\"{size}\" fill=\"{fill}\">{}</text>",
+                xml_escape(s)
+            ));
+        };
+        y += 28.0;
+        let name = format!("{} {}", face.family, face_style(face));
+        line(18.0, muted, &name, y, false);
+        y += 36.0;
+        line(
+            24.0,
+            text,
+            "ABCDEFGHIJKLM abcdefghijklm 0123456789",
+            y,
+            true,
+        );
+        for size in FACE_SIZES {
+            y += size * 1.4 + 8.0;
+            line(*size, text, SAMPLE, y, true);
+        }
+        y += 20.0;
     }
     out.push_str("</svg>");
     out
@@ -834,5 +964,58 @@ mod tests {
         );
         assert_eq!(bytes_text(512), "512 B");
         assert_eq!(bytes_text(12_700), "12.4 KB");
+    }
+
+    /// A broken or empty file still opens (D-539): a tab saying why, with
+    /// its bytes.
+    #[test]
+    fn unreadable_files_open_with_why() {
+        let dir = std::env::temp_dir().join(format!("oxide-viewers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut tree = WidgetTree::new();
+        for (name, data, kind) in [
+            ("broken.png", &b"\x89PNG\r\n\x1a\njunk"[..], Kind::Image),
+            ("empty.png", &b""[..], Kind::Image),
+            ("broken.zip", &b"PK\x03\x04truncated"[..], Kind::Archive),
+            ("broken.ttf", &b"\0\x01\0\0\xff\xff"[..], Kind::Font),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, data).unwrap();
+            assert!(open_as(&mut tree, &path, kind).is_err(), "{name} is broken");
+            let tab = open(&mut tree, &path, kind).expect(name);
+            // The info bar's label: the tab's first child's first.
+            let bar = tree.children(tab)[0];
+            let info = tree.children(bar)[0];
+            let label = tree
+                .get_mut_quiet::<Label>(info)
+                .map(|l| l.text().to_string())
+                .unwrap_or_default();
+            if data.is_empty() {
+                assert!(label.starts_with("Empty file"), "{label}");
+            } else {
+                assert!(label.starts_with("Can't read this as "), "{label}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A collection shows each face, each in itself.
+    #[test]
+    fn collections_show_every_face() {
+        let face = |weight, style: &str| oxide_render::FontFace {
+            family: "Fam".into(),
+            post_script: String::new(),
+            weight,
+            style: style.into(),
+            monospaced: false,
+        };
+        let faces = [face(400, ""), face(700, ""), face(400, "Italic")];
+        let svg = collection_svg(&faces, 800.0, "#fff", "#888");
+        for name in ["Fam Regular", "Fam Bold", "Fam Italic"] {
+            assert!(svg.contains(name), "{name}: {svg}");
+        }
+        assert!(svg.contains("font-weight=\"700\""));
+        assert!(svg.contains("font-style=\"italic\""));
+        assert!(oxide_render::SvgImage::parse(&svg).is_ok());
     }
 }

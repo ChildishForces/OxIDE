@@ -47,9 +47,10 @@ An SVG file opens as its XML, with the picture beside it, as a Markdown file's p
 Files that aren't text open in a viewer in their tab instead of the editor. The line at the top says what the file is.
 
 - **Images** (PNG, JPEG, GIF, WebP, BMP, ICO) are fitted to the tab when they're larger, and shown at their own size when they're not. Transparent parts show a checkerboard. **Zoom In**, **Zoom Out**, **1:1** and **Fit** are beside the info line. Once zoomed past the tab, scroll to move around the picture.
-- **Fonts** (TTF, OTF, TTC) show the alphabet, the digits and a sample sentence at several sizes, drawn in the font itself, with the font's family, style and number of faces.
+- **Fonts** (TTF, OTF, TTC) show the alphabet, the digits and a sample sentence at several sizes, drawn in the font itself, with the font's family, style and number of faces. A collection (TTC) shows each face, named, with the alphabet and the sentence at two sizes: up to 8 faces.
 - **Archives** (zip, jar, war, whl, nupkg, vsix, apk, epub, tar, tar.gz) list their files and folders, with each file's unpacked size.
 - **Any other file that isn't text** opens in a hex view: each row is the offset, 16 bytes in hexadecimal, and those bytes as ASCII. You can select, copy and search in it, but not edit it. For a file larger than 4 MB, the first 4 MB are shown.
+- **A file its viewer can't read** (a broken image, font or archive, or an empty one) still opens: the line at the top says what was wrong, and the file's bytes are shown in the hex view.
 
 Viewers aren't reopened with the project's other tabs when you open it again.
 
