@@ -113,6 +113,12 @@ impl ListView {
         self.rows
     }
 
+    /// The rows' text changed (their colours, D-592): shaped again, the
+    /// selection and scroll kept. Repaint the list after.
+    pub fn refresh(&mut self) {
+        self.labels.clear();
+    }
+
     fn row_rect(&self, b: Rect, row: usize) -> Rect {
         Rect::new(
             b.x,

@@ -15,7 +15,17 @@ pub const DEFAULT: &str = "Dark";
 
 /// Where the user's themes are: `themes` beside `settings.toml`.
 pub fn dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(d) = TEST_DIR.with(|d| d.borrow().clone()) {
+        return Some(d);
+    }
     crate::state::data_dir().map(|d| d.join("themes"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own themes folder (never the user's), for this thread.
+    pub static TEST_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Read the user's themes again. Returns their problems, one message each

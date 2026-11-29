@@ -8763,6 +8763,22 @@ The Medium gaps left in S1 (GAPS §1–§4), with IntelliJ's macOS keys.
 - **Live check:** a snapshot at 125% with Menlo as the UI font. Everything is bigger, and the header, tabs, status bar and Project tree are in Menlo. The first run left the tree in Inter, since it built its style once; fixed.
 - **Not verified live:** windows of their own (popups as separate windows, `OXIDE_OVERLAY_WINDOWS`) at a zoom other than 100%, and the switch when macOS changes appearance; snapshots don't make native windows. They follow the same conversions, but nobody has seen them.
 
+### D-592 · The colour scheme editor (S2)
+
+- **What:** **Settings ▸ Editor ▸ Color Scheme** (GAPS §1, D-588), IntelliJ's colour scheme page, on OxIDE's themes (ADR 0017):
+  - **the scheme in use:** a popup of the themes, **Duplicate…**, and for the user's own themes **Rename** (from a **Name** field), **Restore Defaults** and **Delete**;
+  - **the list:** every syntax capture the theme styles, then every colour key, with a swatch in its colour (syntax rows in their style), searchable by words;
+  - **the selected row:** a colour well (the kit's picker with alpha), **Bold / Italic / Underline / Strikethrough** for syntax, and **Use the Base Scheme's**;
+  - **the preview:** a language's demo code in the scheme's colours. `LanguageContributions::scheme_demos` is new, Rust contributes one, and the code styler highlights it.
+- **Files:** `color_scheme` reads a user theme as TOML, changes one key and writes it back. Built-in themes aren't edited: the first change copies one as **Dark copy** (`extends = "Dark"`, nothing else), which the theme setting then uses. That's in both the settings and the Settings window's draft, so OK keeps it. **Restore Defaults** keeps only the name, appearance and base. **Delete** goes back to Dark or Light.
+- **Live:** each change writes the file, reloads the themes and re-applies the theme, so the whole IDE previews it, the page with it.
+- **Kept simple:** a hand-written theme's comments and palette references don't survive an edit here (the file is written back as plain TOML; the docs say so). Renaming doesn't follow other themes that `extend` the old name. Language Defaults inheritance (IntelliJ's) is OxIDE's prefix fallback for captures, which the page doesn't show.
+- **Tests:**
+  - `color_scheme`: duplicate, set, take back and restore, rename, a copy of a user theme, file names and free names;
+  - the workbench: the page's asks applied in a themes folder of the test's own (a per-thread override, never the user's): a built-in copied on the first change and used, a style, restore, rename and delete;
+  - the page: its rows and filter, selection, a colour asked for, its pane drawn.
+- **Live check:** a snapshot of the Settings window on the page (the scheme row, the list with swatches, the preview). The first showed the selected row's pane empty with nothing selected; fixed.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

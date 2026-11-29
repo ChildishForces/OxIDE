@@ -27,6 +27,8 @@ mod breadcrumbs;
 mod build;
 mod bulb;
 mod code_vision;
+pub mod color_scheme;
+pub mod color_scheme_page;
 mod commit;
 mod completion;
 pub mod components;
@@ -1050,6 +1052,8 @@ pub struct Workbench {
     plugins_page: Option<plugins_page::PluginsPage>,
     /// Settings ▸ Components while it shows, and the installs (D-570).
     components_page: Option<components_page::ComponentsPage>,
+    /// Settings ▸ Editor ▸ Color Scheme while it shows (D-592).
+    color_scheme_page: Option<color_scheme_page::ColorSchemePage>,
     component_jobs: components::Jobs,
     restart_asked: bool,
     chosen: Rc<RefCell<Vec<Chosen>>>,
@@ -1200,6 +1204,8 @@ pub struct Workbench {
     pairs: Vec<language::PairsContribution>,
     /// How statements end, by language (D-587).
     statements: Vec<language::StatementsContribution>,
+    /// Code to preview colour schemes on (D-592).
+    scheme_demos: Vec<language::SchemeDemo>,
     /// Files shown in an editor, most recent first (D-251): Recent Files.
     recent_files: Vec<PathBuf>,
     /// Bookmarked lines (D-251), by file.
@@ -2325,6 +2331,7 @@ impl Workbench {
             diagrams: None,
             plugins_page: None,
             components_page: None,
+            color_scheme_page: None,
             component_jobs: Default::default(),
             restart_asked: false,
             chosen: Rc::default(),
@@ -2391,6 +2398,7 @@ impl Workbench {
             comments: Vec::new(),
             pairs: Vec::new(),
             statements: Vec::new(),
+            scheme_demos: Vec::new(),
             recent_files: Vec::new(),
             bookmarks: Vec::new(),
             bookmarks_shown: Default::default(),
@@ -2665,6 +2673,22 @@ impl Workbench {
                 }
             }
             Some(settings_dialog::PageEvent::HideComponents) => self.components_page = None,
+            Some(settings_dialog::PageEvent::ShowColorScheme(parent)) => {
+                let current = themes::find(&self.theme_name);
+                let names = themes::all().into_iter().map(|t| t.name).collect();
+                let styler = self.syntax.code_styler();
+                if let Some(t) = self.settings_dialog.tree(tree) {
+                    self.color_scheme_page = Some(color_scheme_page::ColorSchemePage::build(
+                        t,
+                        parent,
+                        &current,
+                        names,
+                        &self.scheme_demos,
+                        styler,
+                    ));
+                }
+            }
+            Some(settings_dialog::PageEvent::HideColorScheme) => self.color_scheme_page = None,
             None => {}
         }
         if let (Some(p), Some(w)) = (&mut self.components_page, &self.waker)
@@ -2680,6 +2704,26 @@ impl Workbench {
             && let Some(t) = self.settings_dialog.tree(tree)
         {
             p.sync(t);
+        }
+        // The colour scheme page's asks (D-592): the theme files changed
+        // and applied, the page shown again.
+        let asks = match (&mut self.color_scheme_page, self.settings_dialog.tree(tree)) {
+            (Some(p), Some(t)) => p.sync(t),
+            _ => Vec::new(),
+        };
+        if !asks.is_empty() {
+            for a in asks {
+                if let Err(e) = self.scheme_ask(tree, a) {
+                    self.notice = Some(format!("Can't change the colour scheme: {e}"));
+                }
+            }
+            let current = themes::find(&self.theme_name);
+            let names = themes::all().into_iter().map(|t| t.name).collect();
+            if let (Some(p), Some(t)) =
+                (&mut self.color_scheme_page, self.settings_dialog.tree(tree))
+            {
+                p.refresh(t, &current, names);
+            }
         }
         if let (Some(p), Some(m)) = (&mut self.plugins_page, &self.plugin_manager)
             && let Some(t) = self.settings_dialog.tree(tree)
@@ -2715,6 +2759,7 @@ impl Workbench {
         self.keymap_page = None;
         self.plugins_page = None;
         self.components_page = None;
+        self.color_scheme_page = None;
         self.settings_dialog.close(tree);
         if self.persist {
             self.save_state(tree);
@@ -2733,6 +2778,92 @@ impl Workbench {
     }
 
     /// The Keymap page (D-162), built into the dialog.
+    /// What the colour scheme page asked (D-592): theme files written
+    /// (`color_scheme`), read again and applied. A change to a built-in
+    /// scheme first makes a copy of it, the user's own, to change.
+    fn scheme_ask(
+        &mut self,
+        tree: &mut WidgetTree,
+        ask: color_scheme_page::Ask,
+    ) -> std::io::Result<()> {
+        use color_scheme_page::Ask;
+        let dir = themes::dir().ok_or_else(|| std::io::Error::other("no settings folder"))?;
+        let current = themes::find(&self.theme_name);
+        let taken: Vec<String> = themes::all().into_iter().map(|t| t.name).collect();
+        // The scheme to change: the user's own, a copy of a built-in.
+        let own = |wb: &mut Self, tree: &mut WidgetTree| -> std::io::Result<std::path::PathBuf> {
+            if let Some(p) = &current.path {
+                return Ok(p.clone());
+            }
+            let name = color_scheme::free_name(&format!("{} copy", current.name), &taken);
+            let path = color_scheme::duplicate(&current, &name, &dir)?;
+            themes::reload();
+            wb.use_theme(tree, &name);
+            Ok(path)
+        };
+        match ask {
+            Ask::Use(name) => self.use_theme(tree, &name),
+            Ask::Duplicate => {
+                let name = color_scheme::free_name(&format!("{} copy", current.name), &taken);
+                color_scheme::duplicate(&current, &name, &dir)?;
+                themes::reload();
+                self.use_theme(tree, &name);
+            }
+            Ask::Rename(name) => {
+                if let Some(p) = &current.path
+                    && name != current.name
+                    && !taken.contains(&name)
+                {
+                    color_scheme::rename(p, &name)?;
+                    themes::reload();
+                    self.use_theme(tree, &name);
+                }
+            }
+            Ask::Delete => {
+                if let Some(p) = &current.path {
+                    std::fs::remove_file(p)?;
+                    themes::reload();
+                    let back = if current.dark { "Dark" } else { "Light" };
+                    self.use_theme(tree, back);
+                }
+            }
+            Ask::RestoreDefaults => {
+                if let Some(p) = &current.path {
+                    color_scheme::restore_defaults(p)?;
+                    themes::reload();
+                    self.apply_theme(tree, true);
+                }
+            }
+            Ask::Color(key, c) => {
+                let p = own(self, tree)?;
+                color_scheme::set_color(&p, &key, c)?;
+                themes::reload();
+                self.apply_theme(tree, true);
+            }
+            Ask::Syntax(name, s) => {
+                let p = own(self, tree)?;
+                color_scheme::set_syntax(&p, &name, s)?;
+                themes::reload();
+                self.apply_theme(tree, true);
+            }
+        }
+        Ok(())
+    }
+
+    /// Use the theme called `name` (D-592): the setting, saved, and the
+    /// Settings window's draft (so OK keeps it), applied.
+    fn use_theme(&mut self, tree: &mut WidgetTree, name: &str) {
+        let v = Some(serde_json::Value::from(name));
+        self.settings
+            .set("appearance.theme", v.clone(), settings::Scope::Global);
+        if let Some(d) = self.settings_dialog.draft() {
+            d.borrow_mut()
+                .set("appearance.theme", v, settings::Scope::Global);
+        }
+        self.save_settings();
+        self.apply_theme(tree, true);
+    }
+
     fn build_keymap_page(&mut self, tree: &mut WidgetTree, parent: WidgetId) {
         let (Some(data), Some(draft)) = (self.keymap_data.clone(), self.settings_dialog.draft())
         else {
@@ -8654,6 +8785,11 @@ impl Workbench {
     /// open one when the settings change).
     pub fn set_pairs(&mut self, pairs: Vec<language::PairsContribution>) {
         self.pairs = pairs;
+    }
+
+    /// Languages' code for the colour scheme preview (D-592).
+    pub fn set_scheme_demos(&mut self, demos: Vec<language::SchemeDemo>) {
+        self.scheme_demos = demos;
     }
 
     /// Languages' statement styles (D-587), for files opened from now.
@@ -15617,6 +15753,106 @@ mod tests {
         wb.apply_theme(&mut tree, false);
         assert_eq!(wb.theme_name, "Dark");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The colour scheme page's asks (D-592), in a themes folder of the
+    /// test's own: a colour changed on a built-in makes a copy and uses
+    /// it; a style, restore, rename and delete act on that copy.
+    #[test]
+    fn colour_scheme_asks_edit_theme_files() {
+        use color_scheme_page::Ask;
+        let (mut tree, mut wb, dir) = bench();
+        let themes_dir = dir.join("themes");
+        themes::TEST_DIR.with(|d| *d.borrow_mut() = Some(themes_dir.clone()));
+        wb.apply_theme(&mut tree, true);
+        assert_eq!(wb.theme_name, "Dark");
+        let red = oxide_render::Color::hex(0xff0000);
+        wb.scheme_ask(&mut tree, Ask::Color("editor.selection".into(), Some(red)))
+            .unwrap();
+        assert_eq!(wb.theme_name, "Dark copy", "a built-in is copied first");
+        assert_eq!(theme::EDITOR_SELECTION.get(), red, "applied");
+        let bold = theme::SyntaxStyle {
+            bold: true,
+            ..Default::default()
+        };
+        wb.scheme_ask(&mut tree, Ask::Syntax("keyword".into(), Some(bold)))
+            .unwrap();
+        assert_eq!(
+            themes::find("Dark copy").syntax("keyword"),
+            Some(Some(bold))
+        );
+        wb.scheme_ask(&mut tree, Ask::RestoreDefaults).unwrap();
+        assert_ne!(theme::EDITOR_SELECTION.get(), red);
+        wb.scheme_ask(&mut tree, Ask::Rename("Mine".into()))
+            .unwrap();
+        assert_eq!(wb.theme_name, "Mine");
+        assert!(
+            themes_dir.join("dark-copy.toml").exists(),
+            "renamed in place"
+        );
+        wb.scheme_ask(&mut tree, Ask::Delete).unwrap();
+        assert_eq!(wb.theme_name, "Dark");
+        assert!(!themes_dir.join("dark-copy.toml").exists());
+        themes::TEST_DIR.with(|d| *d.borrow_mut() = None);
+        themes::reload();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The colour scheme page (D-592): its rows (syntax first, then every
+    /// colour key), filtered by search words; a row selected shows its
+    /// well; a colour asked for the selected key.
+    #[test]
+    fn the_colour_scheme_page_lists_and_asks() {
+        let dark = theme::builtin("Dark").unwrap();
+        let all = color_scheme_page::rows(dark, "");
+        assert!(all[0].key.starts_with("syntax."));
+        assert!(all.iter().any(|r| r.key == "editor.selection"));
+        let found = color_scheme_page::rows(dark, "editor sel");
+        assert!(
+            found
+                .iter()
+                .all(|r| r.key.starts_with("editor.") && r.key.contains("sel"))
+        );
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let styler: oxide_ui::kit::widgets::CodeStyler = Rc::new(|_: &str, _: &str| Vec::new());
+        let demos = [language::SchemeDemo {
+            language: "x",
+            title: "X",
+            text: "let a = 1;\nlet b = 2;",
+        }];
+        let mut page = color_scheme_page::ColorSchemePage::build(
+            &mut tree,
+            root,
+            dark,
+            vec!["Dark".into(), "Light".into()],
+            &demos,
+            styler,
+        );
+        tree.layout((900.0, 700.0), 1.0, &mut oxide_render::TextSystem::new());
+        let i = page
+            .shown_rows()
+            .iter()
+            .position(|r| r.key == "editor.selection")
+            .unwrap();
+        // Select it as the list would.
+        page.select_for_tests(i);
+        assert!(page.sync(&mut tree).is_empty());
+        assert_eq!(page.selected(), Some("editor.selection"));
+        // Its pane drawn: the well and the way back to the base.
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((900.0, 700.0), 1.0, &mut text);
+        tree.paint(&mut oxide_render::Scene::new(1.0), &mut text);
+        let red = oxide_render::Color::hex(0xff0000);
+        page.color_for_tests(red);
+        assert_eq!(
+            page.sync(&mut tree),
+            [color_scheme_page::Ask::Color(
+                "editor.selection".into(),
+                Some(red)
+            )]
+        );
     }
 
     /// Reopen Closed Tab (D-587): the last tab closed comes back with

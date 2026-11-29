@@ -87,6 +87,14 @@ impl Theme {
         self.syntax.get(name).copied()
     }
 
+    /// Every capture name the theme styles, sorted (the colour scheme
+    /// editor's syntax rows, D-592).
+    pub fn syntax_names(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.syntax.keys().cloned().collect();
+        v.sort();
+        v
+    }
+
     /// Parse a theme file. `base` finds the theme it extends by name.
     /// Returns the theme and its warnings (unknown keys, bad colours: the
     /// rest still loads), or an error when it can't load at all.

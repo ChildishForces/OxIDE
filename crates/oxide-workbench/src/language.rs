@@ -106,6 +106,8 @@ pub struct LanguageContributions {
     pub pairs: Vec<PairsContribution>,
     /// How its statements end, for Complete Current Statement (D-587).
     pub statements: Vec<StatementsContribution>,
+    /// Code to show colour schemes on (D-592).
+    pub scheme_demos: Vec<SchemeDemo>,
     /// A preview of its files beside their editor (D-316).
     pub previews: Vec<PreviewContribution>,
     /// Shaders drawn live beside their editors (D-555).
@@ -673,6 +675,15 @@ pub fn typed_hook_for(
         .find(|c| c.extensions.contains(&ext))?
         .typed
         .clone()
+}
+
+/// Code the colour scheme editor shows its preview on (D-592): the name
+/// its grammar answers to (for highlighting), a title, and the code.
+#[derive(Clone, Debug)]
+pub struct SchemeDemo {
+    pub language: &'static str,
+    pub title: &'static str,
+    pub text: &'static str,
 }
 
 /// How a language's statements end (D-587), for Complete Current
@@ -1285,6 +1296,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.comments.extend(c.comments);
         all.pairs.extend(c.pairs);
         all.statements.extend(c.statements);
+        all.scheme_demos.extend(c.scheme_demos);
         all.previews.extend(c.previews);
         all.shader_previews.extend(c.shader_previews);
         all.docs.extend(c.docs);

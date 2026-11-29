@@ -47,6 +47,8 @@ pub const KEYMAP_PAGE: &str = "Keymap";
 pub const PLUGINS_PAGE: &str = "Plugins";
 /// Settings ▸ Components (D-570).
 pub const COMPONENTS_PAGE: &str = "Components";
+/// Settings ▸ Editor ▸ Color Scheme (D-592), built by the workbench.
+pub const COLOR_SCHEME_PAGE: &str = "Editor/Color Scheme";
 
 /// The window's size (OpenIDEA's), its smallest, and its sidebar's share.
 const SIZE: (f32, f32) = (980.0, 720.0);
@@ -119,6 +121,7 @@ fn page_paths(defs: &[SettingDef]) -> Vec<String> {
         KEYMAP_PAGE.to_string(),
         PLUGINS_PAGE.to_string(),
         COMPONENTS_PAGE.to_string(),
+        COLOR_SCHEME_PAGE.to_string(),
     ];
     for d in defs {
         let parts: Vec<&str> = d.page.split('/').collect();
@@ -181,6 +184,9 @@ fn page_text(defs: &[SettingDef], path: &str) -> String {
     }
     if path == COMPONENTS_PAGE {
         t.push_str(" install download tools language servers update");
+    }
+    if path == COLOR_SCHEME_PAGE {
+        t.push_str(" colours colors theme syntax highlighting bold italic scheme");
     }
     for d in defs.iter().filter(|d| d.page == path) {
         for s in [d.title, d.help, d.section] {
@@ -1472,6 +1478,8 @@ struct Open {
     pub plugins: Option<WidgetId>,
     /// The Components page's parent while it shows.
     pub components: Option<WidgetId>,
+    /// The Color Scheme page's parent while it shows (D-592).
+    pub color_scheme: Option<WidgetId>,
     reqs: Reqs,
     draft: Draft,
     /// The values as last applied (what Cancel and Reset go back to).
@@ -1506,6 +1514,9 @@ pub enum PageEvent {
     /// The Components page was selected, or left (D-570).
     ShowComponents(WidgetId),
     HideComponents,
+    /// The Color Scheme page was selected, or left (D-592).
+    ShowColorScheme(WidgetId),
+    HideColorScheme,
 }
 
 #[derive(Default)]
@@ -1859,6 +1870,7 @@ impl SettingsDialog {
             keymap: None,
             plugins: None,
             components: None,
+            color_scheme: None,
             reqs,
             draft: Draft(Rc::new(RefCell::new(settings.clone()))),
             original: settings.clone(),
@@ -2166,6 +2178,9 @@ impl SettingsDialog {
             if o.components.take().is_some() {
                 event = Some(PageEvent::HideComponents);
             }
+            if o.color_scheme.take().is_some() {
+                event = Some(PageEvent::HideColorScheme);
+            }
             for c in tree.children(o.doc).to_vec() {
                 tree.remove(c);
             }
@@ -2182,7 +2197,22 @@ impl SettingsDialog {
                 .filter(|d| d.page == path)
                 .cloned()
                 .collect();
-            if path == COMPONENTS_PAGE {
+            if path == COLOR_SCHEME_PAGE {
+                let parent = tree.add_child(
+                    o.doc,
+                    panel(Style {
+                        flex_direction: FlexDirection::Column,
+                        flex_grow: 1.0,
+                        gap: oxide_ui::kit::taffy::Size {
+                            width: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
+                            height: oxide_ui::kit::taffy::LengthPercentage::length(10.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                o.color_scheme = Some(parent);
+                event = Some(PageEvent::ShowColorScheme(parent));
+            } else if path == COMPONENTS_PAGE {
                 let parent = tree.add_child(
                     o.doc,
                     panel(Style {

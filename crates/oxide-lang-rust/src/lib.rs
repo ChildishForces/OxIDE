@@ -50,6 +50,12 @@ impl Language for Rust {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // The colour scheme editor's preview (D-592).
+            scheme_demos: vec![oxide_workbench::language::SchemeDemo {
+                language: "rust",
+                title: "Rust",
+                text: include_str!("../demo/scheme.rs"),
+            }],
             // How statements end, for Complete Current Statement (D-587).
             statements: vec![oxide_workbench::language::StatementsContribution {
                 extensions: vec!["rs"],

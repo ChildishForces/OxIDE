@@ -3,7 +3,7 @@ id: appearance
 title: Appearance
 group: Customizing
 order: 81
-summary: Themes (built-in and your own, and following the system), Zoom IDE and the UI font, compact mode, the editor's font, the minimap and other display options, and alert sounds.
+summary: Themes (built-in and your own, edited in Settings, and following the system), Zoom IDE and the UI font, compact mode, the editor's font, the minimap and other display options, and alert sounds.
 ---
 This page covers how OxIDE looks and sounds: its theme, its density, the editor's font, and the small display options that go with them. Everything here applies at once, in every window, without a restart.
 
@@ -30,6 +30,18 @@ Turn on **Sync with OS** in the same settings, and OxIDE uses **Preferred light 
 **View ▸ Zoom IDE** has **Zoom In IDE**, **Zoom Out IDE** and **Reset IDE Zoom**. They make everything bigger or smaller at once (menus, tool windows, the editor, popups), as a browser zooms a page, in steps from 80% to 250%. The step is the **Zoom IDE** setting in **Settings ▸ Appearance & Behavior ▸ Appearance**, kept until you change it.
 
 **UI font** in the same settings sets the font of menus, tool windows and the rest of the UI (the editor has its own; see [The editor font](doc:appearance#the-editor-font)). Its default is Inter, which comes with OxIDE. To make the UI's text bigger, zoom the IDE.
+
+## Editing colours in Settings
+
+**Settings ▸ Editor ▸ Color Scheme** edits the theme in use without writing a file by hand:
+
+- **The list** has every code colour (**Syntax ▸ keyword**, **Syntax ▸ comment**, …) and then every colour of the editor and UI (**Editor ▸ selection**, **UI ▸ background**, …), each with a swatch. Type in **Search colours** to narrow it.
+- **The selected colour:** click its swatch to choose a colour (with its alpha). For code colours, turn on **Bold**, **Italic**, **Underline** or **Strikethrough**. **Use the Base Scheme's** takes back the colour of the theme yours started from.
+- **The preview** at the bottom shows code in the theme as it is now. Every change shows at once, in the whole IDE.
+- **Built-in themes** aren't changed: your first change to Dark or Light makes a copy, **Dark copy**, which becomes the theme in use and gets the change.
+- **The scheme's buttons:** **Duplicate…** copies the theme in use as one of yours. For your own themes, **Rename** gives it the name in **Name**, **Restore Defaults** takes back every change (it's the theme it started from again), and **Delete** removes it and goes back to Dark or Light.
+
+Each of your themes is a file in the `themes` folder (see below), with only what you changed in it. Comments you wrote in a theme file by hand don't survive editing it here.
 
 ## Making your own theme
 

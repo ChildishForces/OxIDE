@@ -94,11 +94,13 @@
 
 **Needs:** Nothing.
 
+**Done** (D-588 to D-592).
+
 - [x] Custom UI font and size (§1 Accessibility; Medium) (D-591)
 - [x] Editor font zoom with ⌘/Ctrl+wheel or pinch (§1 Accessibility; Medium) (D-589)
 - [x] Smart keys and completion toggles (§1 Accessibility; Medium) (D-590)
 - [x] Sync theme with OS (§1 UI themes, colours and fonts; Medium) (D-591)
-- [ ] Colour scheme editor (§1 UI themes, colours and fonts; Medium)
+- [x] Colour scheme editor (§1 UI themes, colours and fonts; Medium) (D-592)
 - [x] **Editor font family (with fallback and ligatures)** (§1 UI themes, colours and fonts; High) (D-589)
 - [x] Zoom IDE (§1 IDE zoom level; Medium) (D-591)
 - [x] Fold selection and custom folding regions (§3 Code folding; Medium) (D-590)
