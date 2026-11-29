@@ -55,6 +55,7 @@ impl Language for Rust {
             }],
             highlighters: Vec::new(),
             previews: Vec::new(),
+            shader_previews: Vec::new(),
             project_templates: crate::templates::all(),
             diagrams: Vec::new(),
             tables: Vec::new(),

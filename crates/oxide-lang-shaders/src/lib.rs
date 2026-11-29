@@ -144,6 +144,16 @@ impl Language for Shaders {
                     settings_for: None,
                 },
             ],
+            // Drawn live beside the editor (D-552 to D-555): vertex and
+            // fragment shaders; GLSL's other stages aren't drawn.
+            docs: vec![oxide_workbench::docs::page(
+                "shader-preview",
+                include_str!("../docs/shader-preview.md"),
+            )],
+            shader_previews: vec![oxide_workbench::language::ShaderPreviewContribution {
+                extensions: ["wgsl", "glsl", "vert", "frag", "vs", "fs", "metal"].to_vec(),
+                prepare: preview::prepare,
+            }],
             comments: vec![CommentContribution {
                 extensions: all.clone(),
                 line: Some("//"),

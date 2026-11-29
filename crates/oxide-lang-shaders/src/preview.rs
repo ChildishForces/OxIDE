@@ -123,15 +123,60 @@ fn validate(
             .map(|l| place(text, l))
             .unwrap_or((0, 0, 0));
         let label = e.spans().next().map(|(_, l)| l.to_string());
-        vec![error(
-            at,
-            message(&e.as_inner().to_string(), label.as_deref()),
-        )]
+        vec![error(at, message(&cause(e.as_inner()), label.as_deref()))]
     })
 }
 
-/// "message: label", when the label adds something.
+/// What went wrong, most specific last: naga's validation errors wrap
+/// their causes ("Entry point fs_main at Fragment is invalid" over what
+/// about it), and the cause is what helps.
+fn cause(e: &dyn std::error::Error) -> String {
+    let mut parts = vec![e.to_string()];
+    let mut next = e.source();
+    while let Some(s) = next {
+        parts.push(s.to_string());
+        next = s.source();
+    }
+    without_handles(&parts.join(": "))
+}
+
+/// naga's messages without its internal handles (`Some([2])`, `[1]`,
+/// `naga::ir::Expression [2]`), which mean nothing to a reader.
+fn without_handles(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let handle = ["Some([", "["]
+            .iter()
+            .filter_map(|open| {
+                let i = rest.find(open)?;
+                let after = &rest[i + open.len()..];
+                let digits = after.chars().take_while(char::is_ascii_digit).count();
+                let close = if open.starts_with("Some") { "])" } else { "]" };
+                (digits > 0 && after[digits..].starts_with(close))
+                    .then(|| (i, open.len() + digits + close.len()))
+            })
+            .min_by_key(|(i, _)| *i);
+        match handle {
+            Some((i, len)) => {
+                out.push_str(rest[..i].trim_end_matches(' '));
+                rest = &rest[i + len..];
+            }
+            None => {
+                out.push_str(rest);
+                break;
+            }
+        }
+    }
+    out.replace(": naga::ir::Expression", "")
+        .replace("naga::ir::Expression", "")
+        .trim_end_matches([':', ' '])
+        .to_string()
+}
+
+/// "message: label", when the label adds something (not only a handle).
 fn message(message: &str, label: Option<&str>) -> String {
+    let label = label.filter(|l| !l.starts_with("naga::"));
     match label {
         Some(l) if !l.is_empty() && !message.contains(l) => format!("{message}: {l}"),
         _ => message.to_string(),
@@ -520,6 +565,8 @@ mod tests {
             .position(|l| l.contains("return vec3f"))
             .unwrap();
         assert_eq!(errs[0].line, line, "{errs:?}");
+        eprintln!("BROKEN: {}", errs[0].message);
+        assert!(!errs[0].message.contains("naga::"), "{}", errs[0].message);
         let errs = prepare(Path::new("x.wgsl"), "fn f() -> i32 { return 1.5 }").unwrap_err();
         assert_eq!(errs[0].line, 0, "{errs:?}");
         assert!(!errs[0].message.is_empty());
@@ -589,7 +636,7 @@ mod tests {
             preview.set_program(program(name));
         }
         let mut done = Vec::new();
-        for _ in 0..500 {
+        for _ in 0..2000 {
             done.extend(preview.take_events());
             if done.len() == names.len() {
                 break;

@@ -695,17 +695,35 @@ const IDENTITY: [f32; 16] = [
 impl Matrices {
     fn new(view: &View, (w, h): (u32, u32)) -> Self {
         match view.mesh {
-            // The plane fills the picture.
-            Mesh::Plane => Self {
-                mvp: IDENTITY,
-                model: IDENTITY,
-                view: IDENTITY,
-                projection: IDENTITY,
-            },
+            // The plane fills the picture, halfway into the depth range,
+            // so a vertex stage can move it either way (by up to 2) and
+            // stay in view.
+            Mesh::Plane => {
+                let mut projection = IDENTITY;
+                projection[10] = 0.25;
+                projection[14] = 0.5;
+                Self {
+                    mvp: projection,
+                    model: IDENTITY,
+                    view: IDENTITY,
+                    projection,
+                }
+            }
             Mesh::Sphere => {
                 let model = mul(&rotate_x(view.pitch), &rotate_y(view.yaw));
-                let camera = translate(0.0, 0.0, -3.4);
-                let projection = perspective(0.6, w as f32 / h.max(1) as f32, 0.1, 20.0);
+                // Back far enough that the sphere fills about three
+                // quarters of the picture's shorter side.
+                let camera = translate(0.0, 0.0, -4.2);
+                let aspect = w as f32 / h.max(1) as f32;
+                let fov = 0.6_f32;
+                // A tall picture: the field of view widened so the sphere
+                // fits across.
+                let fov = if aspect < 1.0 {
+                    2.0 * ((fov / 2.0).tan() / aspect).atan()
+                } else {
+                    fov
+                };
+                let projection = perspective(fov, aspect, 0.1, 20.0);
                 let mvp = mul(&projection, &mul(&camera, &model));
                 Self {
                     mvp,
@@ -1099,7 +1117,8 @@ struct P { mvp: mat4x4f }
             ..Default::default()
         });
         let mut events = Vec::new();
-        for _ in 0..200 {
+        // Making a device can take seconds while other tests use the GPU.
+        for _ in 0..1000 {
             events.extend(p.take_events());
             if events.len() >= 2 {
                 break;

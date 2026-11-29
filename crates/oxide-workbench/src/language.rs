@@ -93,6 +93,8 @@ pub struct LanguageContributions {
     pub comments: Vec<CommentContribution>,
     /// A preview of its files beside their editor (D-316).
     pub previews: Vec<PreviewContribution>,
+    /// Shaders drawn live beside their editors (D-555).
+    pub shader_previews: Vec<ShaderPreviewContribution>,
     /// New Project's templates for the language (D-376).
     pub project_templates: Vec<ProjectTemplate>,
     /// Draws the language's code blocks in documents as pictures (a
@@ -222,6 +224,23 @@ pub struct ProjectTemplate {
 /// IntelliJ's). `to_markup` gives the text to show as the doc renderer's
 /// markup (CommonMark, as language servers' hovers): a markup language's
 /// own text as it is, another's converted.
+/// A shading language's live preview (D-555, `docs/shader-preview-plan.md`):
+/// its files drawn on a plane or a sphere beside their editors, their
+/// uniforms editable under the picture. `prepare` turns a file's text (it
+/// may read the file's pair beside it) into the renderer's program, or
+/// its errors where they are.
+#[derive(Clone)]
+pub struct ShaderPreviewContribution {
+    pub extensions: Vec<&'static str>,
+    pub prepare: fn(
+        &std::path::Path,
+        &str,
+    ) -> Result<
+        oxide_render::shader_preview::Program,
+        Vec<oxide_render::shader_preview::CompileError>,
+    >,
+}
+
 pub struct PreviewContribution {
     pub extensions: Vec<&'static str>,
     pub to_markup: fn(&str) -> String,
@@ -1123,6 +1142,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.config_types.extend(c.config_types);
         all.comments.extend(c.comments);
         all.previews.extend(c.previews);
+        all.shader_previews.extend(c.shader_previews);
         all.docs.extend(c.docs);
     }
     register_file_types(all.file_types.clone());

@@ -42,6 +42,10 @@ A wide diagram is scaled down to fit the preview's width.
 
 An SVG file opens as its XML, with the picture beside it, as a Markdown file's preview is. The picture is redrawn as you edit. A small picture (an icon) is drawn larger than its own size so you can see it.
 
+## Shaders
+
+A shader file whose language has a live preview opens with the shader drawn beside it, on a plane or a sphere, with its uniforms editable in a panel under the picture. Its language's page in the Languages group says which files are drawn and how.
+
 ## Images, fonts, archives and binary files
 
 Files that aren't text open in a viewer in their tab instead of the editor. The line at the top says what the file is.

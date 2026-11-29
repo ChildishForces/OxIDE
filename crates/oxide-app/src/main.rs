@@ -474,6 +474,7 @@ fn main() {
     wb.set_grammars(languages.grammars);
     wb.set_comments(std::mem::take(&mut languages.comments));
     wb.set_previews(std::mem::take(&mut languages.previews));
+    wb.set_shader_previews(std::mem::take(&mut languages.shader_previews));
     wb.set_tables(std::mem::take(&mut languages.tables));
     wb.set_symbol_icons(languages.symbol_icons);
     wb.set_doc_pages(doc_pages, doc_actions);

@@ -77,6 +77,7 @@ mod semantic;
 mod services;
 pub mod settings;
 mod settings_dialog;
+pub mod shader_pane;
 pub mod sounds;
 pub mod state;
 mod status;
@@ -8088,6 +8089,15 @@ impl Workbench {
         }
     }
 
+    /// Languages' shader previews (D-555), for files opened from now.
+    pub fn set_shader_previews(&mut self, shaders: Vec<language::ShaderPreviewContribution>) {
+        let shaders = Rc::new(shaders);
+        self.editors.shaders = shaders.clone();
+        for g in &mut self.other_groups {
+            g.shaders = shaders.clone();
+        }
+    }
+
     /// Profiles' live previews (D-333), for files opened from now; their
     /// markers in the gutter.
     pub fn set_live_previews(&mut self, live: Vec<live_preview::LivePreviewContribution>) {
@@ -8640,6 +8650,7 @@ impl Workbench {
         group.icons = self.editors.icons.clone();
         group.previews = self.editors.previews.clone();
         group.tables = self.editors.tables.clone();
+        group.shaders = self.editors.shaders.clone();
         group.table_menus = self.editors.table_menus.clone();
         group.live = self.editors.live.clone();
         group.colors = self.editors.colors.clone();
@@ -13450,10 +13461,44 @@ impl WindowDelegate for Workbench {
         // Code blocks coloured by their language (D-384); a cheap handle.
         let styler = self.syntax.code_styler();
         let diagrams = self.diagrams.clone();
-        self.editors.sync_previews(tree, &styler, diagrams.as_ref());
+        let mut shader_errors =
+            self.editors
+                .sync_previews(tree, &styler, diagrams.as_ref(), wake.as_ref(), cx.scale);
         step.done("editors.sync_previews");
         for g in &mut self.other_groups {
-            g.sync_previews(tree, &styler, diagrams.as_ref());
+            shader_errors.extend(g.sync_previews(
+                tree,
+                &styler,
+                diagrams.as_ref(),
+                wake.as_ref(),
+                cx.scale,
+            ));
+        }
+        // A shader preview's compile errors, in the editor and Problems
+        // (D-555).
+        for (editor, errors) in shader_errors {
+            let found = errors
+                .into_iter()
+                .map(|e| {
+                    let at = |c: usize| oxide_lsp::Position {
+                        line: e.line as u32,
+                        character: c as u32,
+                    };
+                    oxide_lsp::Diagnostic {
+                        range: oxide_lsp::Range {
+                            start: at(e.column),
+                            end: at(e.column + e.length.max(1)),
+                        },
+                        severity: oxide_lsp::Severity::Error,
+                        message: e.message,
+                        code: None,
+                        source: Some("shader preview".into()),
+                        data: None,
+                    }
+                })
+                .collect();
+            self.analysis
+                .set_local(tree, editor, "shader preview", found);
         }
         // The Preview tool window (D-352): its file's editor if it's open,
         // its session running while it shows.

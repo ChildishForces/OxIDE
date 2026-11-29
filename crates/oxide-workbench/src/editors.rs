@@ -82,6 +82,8 @@ pub enum PreviewContent {
         extension: String,
         filter: Rc<std::cell::RefCell<Option<String>>>,
     },
+    /// A shader drawn live, its uniforms under it (D-555).
+    Shader(Box<crate::shader_pane::ShaderPane>),
 }
 
 /// What a preview pane is made of (a profile's live previews are in the
@@ -89,6 +91,7 @@ pub enum PreviewContent {
 enum PaneKind {
     Markup(fn(&str) -> String),
     Table(crate::language::TableContribution, String, TableMenus),
+    Shader(crate::language::ShaderPreviewContribution),
 }
 
 /// Tables' right-clicks (D-387): the table, where, and on what; the
@@ -288,6 +291,8 @@ pub struct EditorArea {
     pub icons: Rc<Vec<crate::language::FileIcon>>,
     /// Languages' previews (D-316), by extension.
     pub previews: Rc<Vec<crate::language::PreviewContribution>>,
+    /// Shader previews (D-555), by extension.
+    pub shaders: Rc<Vec<crate::language::ShaderPreviewContribution>>,
     /// Table languages (CSV, TSV; D-387), and their tables' right-clicks.
     pub tables: Rc<Vec<crate::language::TableContribution>>,
     pub table_menus: TableMenus,
@@ -333,10 +338,13 @@ fn previewed(
     let pane = tree.add(Panel::new(fill_column()).background(theme::BG));
     // The view menu's titles: a table's text is "Text" (D-387).
     let titles: [&str; 3] = match kind {
-        PaneKind::Markup(_) => ["Editor", "Editor and Preview", "Preview"],
+        PaneKind::Markup(_) | PaneKind::Shader(_) => ["Editor", "Editor and Preview", "Preview"],
         PaneKind::Table(..) => ["Text", "Text and Table", "Table"],
     };
     let content = match kind {
+        PaneKind::Shader(c) => PreviewContent::Shader(Box::new(
+            crate::shader_pane::ShaderPane::build(tree, pane, c),
+        )),
         // A filter over an editable table (D-387).
         PaneKind::Table(table, extension, menus) => {
             use oxide_ui::kit::widgets::{SearchField, TableView};
@@ -532,6 +540,7 @@ impl EditorArea {
             icons: Rc::default(),
             previews: Rc::default(),
             tables: Rc::default(),
+            shaders: Rc::default(),
             table_menus: Rc::default(),
             live: Rc::default(),
             colors: Rc::default(),
@@ -578,10 +587,16 @@ impl EditorArea {
         // Live previews (a profile's) aren't in the tab: they go to the
         // Preview tool window from the gutter (D-352).
         let kind = self
-            .tables
+            .shaders
             .iter()
-            .find(|t| t.extensions.iter().any(|x| x.eq_ignore_ascii_case(ext)))
-            .map(|t| PaneKind::Table(t.clone(), ext.to_string(), self.table_menus.clone()))
+            .find(|s| s.extensions.iter().any(|x| x.eq_ignore_ascii_case(ext)))
+            .map(|s| PaneKind::Shader(s.clone()))
+            .or_else(|| {
+                self.tables
+                    .iter()
+                    .find(|t| t.extensions.iter().any(|x| x.eq_ignore_ascii_case(ext)))
+                    .map(|t| PaneKind::Table(t.clone(), ext.to_string(), self.table_menus.clone()))
+            })
             .or_else(|| {
                 self.previews
                     .iter()
@@ -729,12 +744,16 @@ impl EditorArea {
 
     /// Each frame: previews follow their view menus and their texts
     /// (D-316), rendered again only when the text changed while shown.
+    /// Shader previews' errors that changed come back, by editor (D-555).
     pub fn sync_previews(
         &mut self,
         tree: &mut WidgetTree,
         styler: &oxide_ui::kit::widgets::CodeStyler,
         diagrams: Option<&oxide_ui::kit::widgets::DiagramRenderer>,
-    ) {
+        wake: Option<&crate::shader_pane::Wake>,
+        scale: f32,
+    ) -> Vec<(WidgetId, Vec<oxide_render::shader_preview::CompileError>)> {
+        let mut errors = Vec::new();
         for d in &mut self.docs {
             let (Some(p), Some(host)) = (d.preview.as_mut(), d.host) else {
                 continue;
@@ -774,6 +793,12 @@ impl EditorArea {
                 sync_table(tree, d.editor, &mut p.content);
                 continue;
             }
+            if let PreviewContent::Shader(s) = &mut p.content {
+                if let Some(e) = s.sync(tree, d.editor, &d.path, shown, wake, scale) {
+                    errors.push((d.editor, e));
+                }
+                continue;
+            }
             let PreviewContent::Markup {
                 view,
                 version: version_seen,
@@ -803,6 +828,7 @@ impl EditorArea {
             }
             tree.set_needs_layout();
         }
+        errors
     }
 
     /// Render every preview again on its next sync (the theme changed:
@@ -1045,7 +1071,7 @@ mod tests {
         let path = Path::new("/p/a.csv");
         let e = EditorView::new(text, Some(path.into()), Box::new(|_| Vec::new()));
         let i = area.add_view(&mut tree, path, e);
-        area.sync_previews(&mut tree, &no_styler(), None);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0);
         let editor = area.docs[i].editor;
         let Some(Preview {
             content: PreviewContent::Table { view, model, .. },
@@ -1061,24 +1087,24 @@ mod tests {
         assert_eq!(model.borrow().cell(1, 0), "Grace");
         // The table edited: one edit to the text, undone whole.
         model.borrow_mut().set_cell(0, 1, "37");
-        area.sync_previews(&mut tree, &no_styler(), None);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0);
         let e = tree.get_mut::<EditorView>(editor).unwrap();
         assert_eq!(e.buffer.text(), "name,age\nAda,37\nGrace,85\n");
         e.buffer.undo();
         assert_eq!(e.buffer.text(), text);
-        area.sync_previews(&mut tree, &no_styler(), None);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0);
         assert_eq!(model.borrow().cell(0, 1), "36", "undo reaches the table");
         // Typing in the text: the table read again.
         let e = tree.get_mut::<EditorView>(editor).unwrap();
         let end = e.buffer.len_chars();
         e.buffer
             .apply_edits(vec![(end..end, "Alan,41\n".into())], end);
-        area.sync_previews(&mut tree, &no_styler(), None);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0);
         assert_eq!(model.borrow().rows(), 3);
         // Through the view: a row inserted is written too.
         let t = tree.get_mut::<TableView>(view).unwrap();
         t.insert_row(true);
-        area.sync_previews(&mut tree, &no_styler(), None);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0);
         let e = tree.get_mut::<EditorView>(editor).unwrap();
         assert_eq!(e.buffer.text().lines().count(), 5);
     }
@@ -1110,7 +1136,7 @@ mod tests {
         );
         assert!(area.docs[rs].host.is_none() && area.docs[rs].preview.is_none());
         area.select(&mut tree, i);
-        area.sync_previews(&mut tree, &no_styler(), None);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0);
         let d = &area.docs[i];
         let (host, editor) = (d.host.unwrap(), d.editor);
         assert!(
@@ -1125,22 +1151,22 @@ mod tests {
         let e = tree.get_mut::<EditorView>(editor).unwrap();
         let end = e.buffer.len_chars();
         e.buffer.apply_edits(vec![(end..end, "More\n".into())], end);
-        area.sync_previews(&mut tree, &no_styler(), None);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0);
         let p = area.docs[i].preview.as_ref().unwrap();
         assert_eq!(plain(&mut tree, p), "Title\nBody More");
         // Preview alone: the editor's side hidden.
         p.asked.set(Some(PreviewMode::Preview));
-        area.sync_previews(&mut tree, &no_styler(), None);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0);
         let split = area.docs[i].preview.as_ref().unwrap().split;
         assert!(!is_flex_visible(&mut tree, split) && is_pane_visible(&mut tree, split));
         // The editor alone: the preview hidden, and not rendered while so.
         let p = area.docs[i].preview.as_ref().unwrap();
         p.asked.set(Some(PreviewMode::Editor));
-        area.sync_previews(&mut tree, &no_styler(), None);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0);
         assert!(is_flex_visible(&mut tree, split) && !is_pane_visible(&mut tree, split));
         let e = tree.get_mut::<EditorView>(editor).unwrap();
         e.buffer.apply_edits(vec![(0..0, "x".into())], 0);
-        area.sync_previews(&mut tree, &no_styler(), None);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0);
         let p = area.docs[i].preview.as_ref().unwrap();
         assert_eq!(plain(&mut tree, p), "Title\nBody More");
         // Closed: the host goes with it.

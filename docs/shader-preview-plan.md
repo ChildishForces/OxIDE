@@ -11,7 +11,7 @@ A shader file gets a live preview beside its editor, as Markdown's does (PLAN.md
   - the Book of Shaders / WebGL style (GLSL ES: `gl_FragColor`, loose `uniform`s, no `#version`), rewritten into GLSL 450 by OxIDE;
   - Metal, compiled by macOS's own Metal, on macOS only.
   - HLSL isn't previewed. It needs a C++ compiler, which would need a decision first.
-- **Uniform values stay in the preview.** They're remembered per file in the project's state folder, and the shader's text never changes.
+- **Uniform values stay in the preview.** They'll be remembered per file in the project's state folder (S6), and the shader's text never changes.
 
 ## Conventions the preview defines
 
@@ -46,7 +46,7 @@ A shader file gets a live preview beside its editor, as Markdown's does (PLAN.md
 | S3 | The language side | `oxide-lang-shaders::preview`: WGSL and GLSL 450 to WGSL, the Book of Shaders rewrite, pairing, uniform reflection, naga's errors as positions. Tests on every fixture |
 | S4 | The pane | The contribution, the Editor and Preview pane's shader kind, its toolbar, the Uniforms panel (a row per uniform: a number field you can drag to scrub for floats and integers, a field per component for vectors, a colour swatch for `color`/`colour`/`tint` vectors), the built-ins fed, the mouse from the picture, the sphere turned by dragging, the values remembered, errors in the editor and Problems, recompiling 300 ms after typing stops. The docs page. Snapshots of each fixture |
 | S5 | Metal | macOS only: the Metal path in `oxide-render` (`platform` module, objc2's Metal: the library from source, the pipeline, the same meshes and read-back), Metal's uniforms read from its source. Elsewhere the preview says it needs macOS |
-| S6 | Polish | A model from the project (OBJ) later, as PLAN.md has it. Whatever the snapshots show |
+| S6 | Polish | Uniform values remembered per file in the project's state folder (S4 keeps them while the file's open). A model from the project (OBJ) later, as PLAN.md has it. Whatever the snapshots show |
 
 ## Verification, each chunk
 

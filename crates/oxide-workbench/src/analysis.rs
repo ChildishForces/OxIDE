@@ -525,8 +525,11 @@ pub struct Analysis {
     download_known: HashMap<(usize, String), bool>,
     /// Failed downloads already said (each once).
     download_failed: std::collections::HashSet<usize>,
-    /// Plugins' inspections' problems, by editor (D-380): shown with the
-    /// server's, or alone for a file no server has.
+    /// Problems from sources other than servers, by editor: plugins'
+    /// inspections (D-380), a shader preview's compiler (D-555); shown
+    /// with the server's, or alone for a file no server has. Each source's
+    /// own, and all of them merged.
+    local: HashMap<WidgetId, Vec<(&'static str, Vec<oxide_lsp::Diagnostic>)>>,
     inspected: HashMap<WidgetId, Vec<oxide_lsp::Diagnostic>>,
     /// Companion servers (spec, root) that aren't installed: not looked
     /// for again this run (D-519).
@@ -629,6 +632,7 @@ impl Analysis {
             downloads: Default::default(),
             download_known: HashMap::new(),
             download_failed: Default::default(),
+            local: HashMap::new(),
             inspected: HashMap::new(),
             missing_companions: Default::default(),
             commands_pending: Vec::new(),
@@ -938,6 +942,8 @@ impl Analysis {
             .map(|(id, _)| *id)
             .collect();
         self.inspected
+            .retain(|id, _| open_docs.iter().any(|(d, _)| d == id));
+        self.local
             .retain(|id, _| open_docs.iter().any(|(d, _)| d == id));
         for id in gone {
             let doc = self.docs.remove(&id).unwrap();
@@ -2934,7 +2940,29 @@ impl Analysis {
         id: WidgetId,
         found: Vec<oxide_lsp::Diagnostic>,
     ) {
-        self.inspected.insert(id, found);
+        self.set_local(tree, id, "inspections", found);
+    }
+
+    /// `source` (not a server: inspections, a shader's compiler) found
+    /// `found` in the editor's document: shown with its other problems,
+    /// replacing what that source found before (D-555).
+    pub fn set_local(
+        &mut self,
+        tree: &mut WidgetTree,
+        id: WidgetId,
+        source: &'static str,
+        found: Vec<oxide_lsp::Diagnostic>,
+    ) {
+        let sources = self.local.entry(id).or_default();
+        match sources.iter_mut().find(|(s, _)| *s == source) {
+            Some(e) => e.1 = found,
+            None => sources.push((source, found)),
+        }
+        let merged: Vec<oxide_lsp::Diagnostic> = sources
+            .iter()
+            .flat_map(|(_, f)| f.iter().cloned())
+            .collect();
+        self.inspected.insert(id, merged);
         if self.docs.contains_key(&id) {
             self.show_diagnostics(tree, id);
             return;

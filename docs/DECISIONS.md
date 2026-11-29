@@ -8116,6 +8116,42 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - Every fixture's program compiles on the GPU through the renderer's thread.
   - fmt, clippy (zero warnings), all tests.
 
+### D-555 · Shader preview S4: the pane
+
+- **What:** chunk S4 of the shader preview (D-552): a shader file opens with its live preview beside it.
+- **The contribution:** `LanguageContributions::shader_previews` (`ShaderPreviewContribution { extensions, prepare }`). The shaders crate contributes `preview::prepare` (D-554) for `wgsl`, `glsl`, `vert`, `frag`, `vs`, `fs` and `metal`. The workbench hands it to every editor group (`set_shader_previews`).
+- **The pane** (`shader_pane.rs`) is the Editor and Preview pane's third kind, after Markup and Table.
+  - **The toolbar:** Plane / Sphere (a segmented control, 150 px), Pause / Play and Restart (an icon bar), kept clear of the view menu.
+  - **The picture:** a `SurfaceView` of the renderer's frames (D-553). The pointer over it is the shader's `mouse`, and dragging turns the sphere.
+  - **The Uniforms panel** is under the picture in a vertical split (200 px, the line in the shell's colour), with a row per uniform the preview doesn't fill in:
+    - a field to type a number and a drag handle per component (a hundredth per pixel, a tenth for integers, Shift for finer);
+    - a swatch for a colour (`color`, `colour`, `tint`, `albedo`);
+    - a matrix noted as the identity;
+    - Reset.
+    - Values are kept by name while the file is open, through recompiles. Saving them in the state folder moves to S6.
+- **Compiling** happens 300 ms after typing stops, and at once when the file opens.
+  - **On errors:** the last program that compiled keeps drawing, dimmed. The first error shows over the picture, and all of them go to the editor and the Problems window.
+  - **How errors get there:** through `Analysis::set_local(editor, source, found)`, a per-source map of problems that aren't a server's. Plugins' inspections (D-380) are now one source of it, so a source replaces only its own.
+- **Frames:** one is asked for only when the view would differ from the last, never while one is in flight. A playing shader that reads `time` asks once per frame, paced by the frames' arrival; a still one is drawn once.
+- **Fixes from the snapshots:**
+  - **The plane** sits mid-depth (`projection` maps z by 0.25 about 0.5). A vertex stage lifting it backwards was being clipped.
+  - **The sphere's camera** is at 4.2 and its field of view widens in a tall picture, so it fits with room around it.
+  - **naga's validation errors** show their cause, without its internal handles: "The `return` expression does not match the declared return type", not "…: naga::ir::Expression [2]".
+- **The GPU tests** that wait on the preview's thread wait up to 10 s (20 s for the fixtures). Made beside other GPU tests in a workspace run, the device can take seconds.
+- **Docs:** a page from the shaders crate (`shader-preview`: what's drawn, the toolbar, uniforms and the built-ins' names, errors, cost); a section in the platform's `file-previews.md`; `workbench.md`; the plan.
+- **Verified:**
+  - Snapshots on `fixtures/viewers/shaders`:
+    - `plasma.wgsl` animating on the plane, with speed, scale and tint (swatch) rows;
+    - `wave.wgsl` on the sphere, its vertex stage lifting the top;
+    - the `lit` pair from `lit.vert` and `lit.frag` on the sphere, both blocks' uniforms listed;
+    - `uniforms.wgsl`'s rows, one of each kind;
+    - `book-of-shaders.frag` with its ring under the pointer, so the bottom-up coordinates and the mouse agree;
+    - `broken.wgsl`'s error over the picture, underlined in the editor, "1 problem" in the status bar.
+  - `OXIDE_TRACE_STALLS=1` with the animated `lit` pair: no stalls while it played; the only slow steps were opening the file.
+  - Unit tests: the number format, colours by name, dragging turns only the sphere.
+  - fmt, clippy (zero warnings), all tests (twice).
+- **Not verified:** dragging a handle and typing in a field. Snapshots can click but not drag or type into a field in the panel, so these are unit-tested at the value level only.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
