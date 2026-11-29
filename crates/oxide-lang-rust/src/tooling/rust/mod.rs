@@ -9,6 +9,7 @@
 //! - `cargo run` / `cargo test` for the language's runnables (D-142);
 //! - Clippy on save, as rust-analyzer settings (D-125).
 
+mod fmt;
 mod window;
 
 use std::path::{Path, PathBuf};
@@ -161,8 +162,14 @@ impl LanguageProfile for RustProfile {
                     window::content(tree, shown.clone())
                 }),
             }],
-            actions: vec![(SYNC, "Sync Cargo Project".into(), None)],
-            tasks: vec![Box::new(CargoSync::new(root.to_path_buf(), view))],
+            actions: vec![
+                (SYNC, "Sync Cargo Project".into(), None),
+                (fmt::FMT, "Reformat Cargo Project with Rustfmt".into(), None),
+            ],
+            tasks: vec![
+                Box::new(CargoSync::new(root.to_path_buf(), view)),
+                Box::new(fmt::CargoFmt::new(root.to_path_buf())),
+            ],
             live_previews: Vec::new(),
             project_views: Vec::new(),
         }

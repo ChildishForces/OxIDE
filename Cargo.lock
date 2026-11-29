@@ -5398,6 +5398,7 @@ dependencies = [
 name = "oxide-text"
 version = "0.1.0"
 dependencies = [
+ "imara-diff",
  "ropey",
 ]
 

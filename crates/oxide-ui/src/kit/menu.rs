@@ -254,6 +254,8 @@ impl MenuBar {
                         )),
                         Sep,
                         A(REFORMAT_CODE),
+                        A(REFORMAT_FILE),
+                        A(OPTIMIZE_IMPORTS),
                         Sep,
                         A(COMMENT_LINE),
                         A(COMMENT_BLOCK),

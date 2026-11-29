@@ -8779,6 +8779,39 @@ The Medium gaps left in S1 (GAPS §1–§4), with IntelliJ's macOS keys.
   - the page: its rows and filter, selection, a colour asked for, its pane drawn.
 - **Live check:** a snapshot of the Settings window on the page (the scheme row, the list with swatches, the preview). The first showed the selected row's pane empty with nothing selected; fixed.
 
+### D-593 · Actions on Save, Optimize Imports, Reformat File, trailing spaces, rustfmt (S3)
+
+Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on, saving's.
+
+- **Actions on Save** (GAPS §3, High): **Settings ▸ Tools ▸ Actions on Save ▸ Reformat code** and **Optimize imports**, both off by default (so D-124's "not on save" holds unless you turn them on), per project.
+  - ⌘S puts the changed files through a *format run* (`FormatRun`), one at a time: imports optimized, then the whole file formatted, then saved.
+  - Each step waits for its server's answer at most 3 seconds, then leaves the file as it is and saves it.
+  - Requests go only right after a frame's edits have reached the servers, so a format is never asked of older text: after an imports edit, the format waits for the next frame.
+  - Autosaves (app switch, tab close, quit) don't run them, so leaving the window is never held up.
+- **⌘S is Save All now:** the focused editor used to handle ⌘S and save only its own file. Workbench editors now leave it to the workbench (`EditorView::set_owner_saves`), which saves every changed file, as IntelliJ's Save All does. The spikes' standalone editors still save themselves.
+- **Optimize Imports** (⌃⌥O, **Code ▸ Optimize Imports**): the code actions over the whole file. The action used is the standard `source.organizeImports`, or the one a language names (`LanguageContributions::imports`). rust-analyzer has no organize imports; asked live on `axum-service`, it offers **Remove all unused imports** (a quick fix) for the whole file, which Rust names.
+- **Reformat File…** (⌥⇧⌘L): a dialog with **Only the selected text** and **Optimize imports**, remembered for next time, then the same run without saving.
+- **Trailing spaces:**
+  - every save, autosaves included, strips them off the lines changed since the file was last saved (a line diff of the saved text against the current), as IntelliJ's default;
+  - never off the carets' lines; never in `*.md; *.markdown`, where two trailing spaces break a line;
+  - **Editor ▸ General ▸ On Save** chooses Modified lines, All lines or None, and the files kept.
+  - **This changes behaviour for everyone:** files saved from now lose the trailing spaces on the lines you changed.
+- **Rustfmt (Rust):**
+  - **Rust ▸ Rustfmt ▸ Additional arguments** go to rust-analyzer's `rustfmt.extraArgs` and to `cargo fmt`;
+  - **Reformat Cargo Project with Rustfmt** (`cargo.fmt`, the Cargo tooling's) runs `cargo fmt --all`, its output in the Build window.
+  - **Not done:** the rustfmt channel (stable or nightly; rust-analyzer's override command would need each package's edition), environment variables, installing rustfmt, reformatting a folder from the Project view, and a menu place for the profile's action (Find Action has it).
+- **Tests:**
+  - `oxide-text`: changed lines, the spaces to cut, and stripping (changed lines only, the caret's kept, never-saved files, one undo step);
+  - the workbench:
+    - ⌘S strips changed lines, but not a Markdown file's;
+    - with Actions on Save and no server, files are still saved through the run;
+    - Optimize Imports and Reformat File say there's no server;
+    - the imports action is chosen by title or kind, never a disabled one;
+  - `oxide-lang-rust`: `cargo fmt`'s arguments.
+- **Live checks:**
+  - Actions on Save on a copy of `axum-service`, `state.rs` starting with an unused `use std::fmt::Write;` and ending with `fn   messy( a:u32 )->u32{a+1}`: after an edit and ⌘S, the file on disk had the import removed and `messy` formatted by rustfmt;
+  - Reformat Cargo Project formatted a file nobody had open.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

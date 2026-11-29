@@ -7,4 +7,6 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+# Modified lines since saving, for stripping trailing spaces (D-593).
+imara-diff = "0.2"
 ropey.workspace = true

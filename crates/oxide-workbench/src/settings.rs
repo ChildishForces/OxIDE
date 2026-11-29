@@ -872,6 +872,28 @@ pub fn platform() -> Vec<SettingDef> {
             "Editor/Smart Keys",
             true,
         ),
+        // On save (D-593), IntelliJ's Editor ▸ General ▸ On Save.
+        SettingDef::choice(
+            "editor.strip_trailing",
+            "Remove trailing spaces on",
+            "Editor/General",
+            &[("modified", "Modified lines"), ("all", "All lines"), ("none", "None")],
+            "modified",
+        )
+        .help("When a file is saved, the spaces and tabs at its lines' ends go: those of the lines changed since it was last saved, or every line."),
+        SettingDef::bool(
+            "editor.strip_keep_caret",
+            "Keep trailing spaces on the caret line",
+            "Editor/General",
+            true,
+        ),
+        SettingDef::text(
+            "editor.strip_skip",
+            "Keep trailing spaces in these files",
+            "Editor/General",
+            "*.md; *.markdown",
+        )
+        .help("Name patterns (`*.md`), separated by `;`: files where trailing spaces mean something (two at a line's end break a Markdown line)."),
         SettingDef::text(
             "editor.soft_wrap_files",
             "Soft-wrap these files",
@@ -923,6 +945,24 @@ pub fn platform() -> Vec<SettingDef> {
             "Editor/Code Style",
             true,
         )
+        .per_project(),
+        // Actions on Save (D-593), IntelliJ's Tools ▸ Actions on Save:
+        // on an explicit save (⌘S), per project.
+        SettingDef::bool(
+            "save.reformat",
+            "Reformat code",
+            "Tools/Actions on Save",
+            false,
+        )
+        .help("When you save with ⌘S, each changed file is reformatted first, by its language's formatter.")
+        .per_project(),
+        SettingDef::bool(
+            "save.optimize_imports",
+            "Optimize imports",
+            "Tools/Actions on Save",
+            false,
+        )
+        .help("When you save with ⌘S, each changed file's unused imports go first (and its imports are sorted, where its language does that).")
         .per_project(),
         // Version Control.
         SettingDef::text(
@@ -981,6 +1021,9 @@ pub fn platform() -> Vec<SettingDef> {
         ("editor.sticky_lines", "Sticky Lines"),
         ("editor.sticky_lines_max", "Sticky Lines"),
         ("editor.soft_wrap_files", "Soft Wraps"),
+        ("editor.strip_trailing", "On Save"),
+        ("editor.strip_keep_caret", "On Save"),
+        ("editor.strip_skip", "On Save"),
         ("editor.indent.kind", "Indents"),
         ("editor.indent.size", "Indents"),
         ("editor.indent.detect", "Indents"),

@@ -508,6 +508,12 @@ pub struct EditorView {
     visuals: Visuals,
     /// Lines with a separator over them (functions, D-589).
     separators: Vec<usize>,
+    /// Saving strips trailing spaces (D-593): off every line or only the
+    /// changed ones, and whether the carets' lines keep theirs.
+    strip_on_save: Option<(bool, bool)>,
+    /// ⌘S is the owner's (Save All, with Actions on Save; D-593), not this
+    /// editor's alone.
+    owner_saves: bool,
     /// The editors' shared font zoom in points, changed by ⌘-wheel and
     /// pinch where `zoom_gestures` (D-589); the owner applies it.
     font_zoom: Option<std::rc::Rc<std::cell::Cell<f32>>>,
@@ -2097,6 +2103,8 @@ impl EditorView {
             usages: Vec::new(),
             gutter: true,
             visuals: Visuals::default(),
+            strip_on_save: None,
+            owner_saves: false,
             separators: Vec::new(),
             font_zoom: None,
             placeholder: None,
@@ -2239,6 +2247,12 @@ impl EditorView {
         view.scopes = self.scopes.clone();
         view.diagnostics = self.diagnostics.clone();
         view.comments = self.comments.clone();
+        // Saving's settings (D-593).
+        view.strip_on_save = self.strip_on_save;
+        view.owner_saves = self.owner_saves;
+        view.all_diagnostics = self.all_diagnostics.clone();
+        view.problem_level = self.problem_level;
+        view.visuals = self.visuals.clone();
         // The hints as they stand (fresh ones reach every view).
         let len = self.buffer.len_chars();
         let hints: Vec<Inlay> = self
@@ -3465,6 +3479,17 @@ impl EditorView {
             .any(|(m, _)| self.hint_line(*m) == Some(line))
     }
 
+    /// Whether saving strips trailing spaces (D-593): `Some((all,
+    /// keep_caret_lines))`, or not at all.
+    pub fn set_strip_on_save(&mut self, strip: Option<(bool, bool)>) {
+        self.strip_on_save = strip;
+    }
+
+    /// Leave ⌘S to the owner (D-593): it saves every file.
+    pub fn set_owner_saves(&mut self, on: bool) {
+        self.owner_saves = on;
+    }
+
     /// Lines to draw a separator over (functions, D-589), in any order.
     /// Returns whether they changed (repaint the editor then).
     pub fn set_separators(&mut self, mut lines: Vec<usize>) -> bool {
@@ -4630,6 +4655,10 @@ impl EditorView {
             self.status = Some("No file to save to (start with a path to edit a file)".into());
             return;
         };
+        // Trailing spaces go first, as the settings say (D-593).
+        if let Some((all, keep)) = self.strip_on_save {
+            self.buffer.strip_trailing_spaces(all, keep);
+        }
         // In the file's own line separator and encoding (D-146).
         let bytes = oxide_text::encode(&self.buffer.text(), &self.buffer.format());
         match std::fs::write(path, bytes) {
@@ -4864,6 +4893,10 @@ impl EditorView {
         } else if *a == TOGGLE_CASE {
             self.buffer.toggle_case();
         } else if *a == SAVE_ALL {
+            // Its owner saves every file, with its actions on save (D-593).
+            if self.owner_saves {
+                return false;
+            }
             self.save();
             return true;
         } else {

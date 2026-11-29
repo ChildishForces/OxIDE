@@ -186,6 +186,14 @@ To use a different lldb-dap, set **Debugger (lldb-dap)** in **Settings ▸ Langu
 
 The package name comes from the folder name: lower case, with other characters turned into `-`. For example, "My App" becomes `my-app`. The manifest uses edition 2024, and `.gitignore` ignores `/target`.
 
+## Formatting with rustfmt
+
+Reformat Code ({{keys:editor.reformatCode}}), Reformat File and Reformat code on save all use rustfmt, through rust-analyzer, with your project's `rustfmt.toml`.
+
+- **Additional arguments** in **Settings ▸ Languages & Frameworks ▸ Rust ▸ Rustfmt** are given to rustfmt each time, for example `--config max_width=80`.
+- **Reformat Cargo Project with Rustfmt** ({{action:cargo.fmt}}, in Find Action) runs `cargo fmt --all` in the project, with those arguments, and shows its output in the Build tool window. Open files show the changes as they happen on disk.
+- **Optimize Imports** ({{keys:editor.optimizeImports}}) removes unused imports with rust-analyzer's quick fix; rustfmt sorts the imports when it reformats.
+
 ## Typing strings
 
 Brackets and double quotes pair as they do in every language (see [the editor](doc:editor#typing-and-moving-the-caret)); single quotes don't, since they start lifetimes as often as characters. Rust's strings add two things:

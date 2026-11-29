@@ -76,7 +76,29 @@ To rename a file or folder, use the [Project view](doc:project-view): renaming o
 - The changes are one undo step, and the caret stays with the code it was on.
 - If the file is formatted already, the status bar says "Already formatted".
 
-Saving never reformats a file.
+### Reformat File and Optimize Imports
+
+- {{action:editor.reformatFile}} (**Code ▸ Reformat File…**) asks how: **Only the selected text** (when there's a selection) and **Optimize imports** too. It remembers your choices for next time.
+- {{action:editor.optimizeImports}} (**Code ▸ Optimize Imports**) removes the file's unused imports, through its language server (the server's organize imports action, or the action its language names instead; see its language's page). If there's nothing to do, the status bar says "Imports are already optimized".
+
+### Actions on Save
+
+Saving can tidy files first. In **Settings ▸ Tools ▸ Actions on Save**:
+
+| Setting | Default | What it does |
+|---|---|---|
+| **Reformat code** | off | Reformats each changed file when you save it |
+| **Optimize imports** | off | Optimizes each changed file's imports when you save it |
+
+They run when you save with {{action:file.saveAll}}, which saves every changed file, each once its language server has answered. A server that doesn't answer within three seconds leaves the file as it is, saved. Saves made for you (switching to another app, closing a tab, quitting) don't run them. Both settings can differ per project.
+
+### Trailing spaces
+
+Every save removes the spaces and tabs at the ends of the lines you've changed since the file was last saved, but never on the line the caret is on, so you don't lose the space you just typed. In **Settings ▸ Editor ▸ General ▸ On Save**:
+
+- **Remove trailing spaces on**: **Modified lines** (the default), **All lines** or **None**;
+- **Keep trailing spaces on the caret line** (on);
+- **Keep trailing spaces in these files** (`*.md; *.markdown`): files where trailing spaces mean something, such as the two that end a line in Markdown.
 
 ## Problems in the editor
 

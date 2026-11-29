@@ -1132,7 +1132,13 @@ impl EditorArea {
             if let Some(e) = tree.get_mut_quiet::<EditorView>(d.editor)
                 && e.is_dirty()
             {
+                let version = e.buffer.version();
                 e.save();
+                // Trailing spaces stripped (D-593): shown.
+                if e.buffer.version() != version {
+                    let f = tree.frame(d.editor);
+                    tree.invalidate(f);
+                }
             }
         }
     }

@@ -770,6 +770,47 @@ impl Buffer {
         });
     }
 
+    /// Strip trailing spaces (D-593), as saving does: off every line
+    /// (`all`), or off those changed since the text was last saved (all of
+    /// them if it never was); never off the carets' lines when
+    /// `keep_caret_lines`. One undo step; the caret stays where it was in
+    /// its text. Returns whether anything went.
+    pub fn strip_trailing_spaces(&mut self, all: bool, keep_caret_lines: bool) -> bool {
+        self.catch_up();
+        if self.read_only() {
+            return false;
+        }
+        let lines: Vec<usize> = if all {
+            (0..self.line_count()).collect()
+        } else {
+            match self.saved_text() {
+                Some((saved, _)) => smart::changed_lines(&saved.to_string(), &self.text()),
+                None => (0..self.line_count()).collect(),
+            }
+        };
+        let keep: Vec<usize> = if keep_caret_lines {
+            self.selections()
+                .iter()
+                .map(|s| self.char_to_line_col(s.head).0)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let lines: Vec<usize> = lines.into_iter().filter(|l| !keep.contains(l)).collect();
+        let cuts = smart::trailing_space_edits(&self.rope(), &lines);
+        if cuts.is_empty() {
+            return false;
+        }
+        let caret = self.caret();
+        let before: usize = cuts
+            .iter()
+            .map(|r| r.end.min(caret).saturating_sub(r.start))
+            .sum();
+        let edits = cuts.into_iter().map(|r| (r, String::new())).collect();
+        self.apply_edits(edits, caret - before);
+        true
+    }
+
     /// The language's own typing (D-583), for every view of the text.
     pub fn set_typed_hook(&mut self, hook: Option<TypedHook>) {
         self.doc.borrow_mut().typed_hook = hook;
@@ -3377,6 +3418,37 @@ mod tests {
         let mut b = buf("    ", 4);
         b.paste_smart("a\n        b", false);
         assert_eq!(b.text(), "    a\n        b");
+    }
+
+    /// Trailing spaces stripped as saving does (D-593): off changed lines
+    /// only (all of them before a first save), the caret's line kept, one
+    /// undo step.
+    #[test]
+    fn trailing_spaces_strip_from_changed_lines() {
+        let mut b = buf("a  \nb\nc\n", 0);
+        b.mark_saved();
+        b.set_caret(5, false); // the end of line 1
+        b.insert("x  ");
+        b.set_caret(10, false); // the end of line 2
+        b.insert("y  ");
+        assert_eq!(b.text(), "a  \nbx  \ncy  \n");
+        // The caret on line 2: kept; line 0 wasn't changed.
+        assert!(b.strip_trailing_spaces(false, true));
+        assert_eq!(b.text(), "a  \nbx\ncy  \n");
+        assert_eq!(
+            b.char_to_line_col(b.caret()),
+            (2, 4),
+            "the caret where it was"
+        );
+        b.undo();
+        assert_eq!(b.text(), "a  \nbx  \ncy  \n");
+        assert!(b.strip_trailing_spaces(true, false));
+        assert_eq!(b.text(), "a\nbx\ncy\n");
+        assert!(!b.strip_trailing_spaces(true, false), "nothing left");
+        // Never saved: every line counts.
+        let mut b = buf("p \nq \n", 0);
+        assert!(b.strip_trailing_spaces(false, false));
+        assert_eq!(b.text(), "p\nq\n");
     }
 
     #[test]

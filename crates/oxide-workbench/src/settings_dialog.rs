@@ -2454,6 +2454,7 @@ mod tests {
                 "Mouse Control",
                 "Editor Tabs",
                 "Highlight on Caret Movement",
+                "On Save",
                 "Soft Wraps"
             ]
         );

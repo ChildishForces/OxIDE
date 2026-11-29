@@ -72,6 +72,7 @@ mod problems;
 pub mod profile;
 pub mod profiles;
 mod project_widget;
+pub mod reformat_dialog;
 mod rename;
 mod run;
 pub mod run_configs;
@@ -802,6 +803,64 @@ impl EditorLook {
     }
 }
 
+/// Files reformatted and their imports optimized, one at a time, before
+/// saving them (Actions on Save) or as Reformat File and Optimize Imports
+/// ask (D-593). Each step waits for its server's answer, at most
+/// [`RUN_WAIT`]; a file that can't be done is left (and saved) as it is.
+struct FormatRun {
+    queue: std::collections::VecDeque<WidgetId>,
+    /// The file being done, what for, and since when.
+    step: Option<(WidgetId, RunStep, std::time::Instant)>,
+    imports: bool,
+    reformat: bool,
+    /// Only the selected text (Reformat File).
+    selection: bool,
+    save: bool,
+    /// Say what happened (a command), else quiet (saving).
+    tell: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunStep {
+    /// The imports action asked for.
+    Imports,
+    /// Its edit asked for (resolve).
+    Resolve,
+    /// Formatting to ask for, on the next frame (once an edit made has
+    /// reached the server).
+    FormatNext,
+    /// Formatting asked for.
+    Format,
+}
+
+/// How long a format run waits for a server's answer.
+const RUN_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+impl FormatRun {
+    /// Actions on Save.
+    fn saving(reformat: bool, imports: bool) -> Self {
+        Self {
+            queue: Default::default(),
+            step: None,
+            imports,
+            reformat,
+            selection: false,
+            save: true,
+            tell: false,
+        }
+    }
+
+    /// Reformat File or Optimize Imports.
+    fn asked(reformat: bool, imports: bool, selection: bool) -> Self {
+        Self {
+            save: false,
+            tell: true,
+            selection,
+            ..Self::saving(reformat, imports)
+        }
+    }
+}
+
 /// Next / Previous Method's stop from byte `at` (D-587): the first
 /// start after it, or the last before it.
 fn next_stop(starts: &[usize], at: usize, down: bool) -> Option<usize> {
@@ -1052,6 +1111,14 @@ pub struct Workbench {
     plugins_page: Option<plugins_page::PluginsPage>,
     /// Settings ▸ Components while it shows, and the installs (D-570).
     components_page: Option<components_page::ComponentsPage>,
+    /// Files being reformatted or having imports optimized, before saving
+    /// or for Reformat File and Optimize Imports (D-593).
+    format_run: Option<FormatRun>,
+    /// Reformat File's dialog, and its last choices.
+    reformat_dialog: Option<reformat_dialog::ReformatDialog>,
+    reformat_choice: reformat_dialog::Choice,
+    /// How Optimize Imports is asked, by language (D-593).
+    imports: Vec<language::ImportsContribution>,
     /// Settings ▸ Editor ▸ Color Scheme while it shows (D-592).
     color_scheme_page: Option<color_scheme_page::ColorSchemePage>,
     component_jobs: components::Jobs,
@@ -2332,6 +2399,10 @@ impl Workbench {
             plugins_page: None,
             components_page: None,
             color_scheme_page: None,
+            format_run: None,
+            reformat_dialog: None,
+            reformat_choice: Default::default(),
+            imports: Vec::new(),
             component_jobs: Default::default(),
             restart_asked: false,
             chosen: Rc::default(),
@@ -2850,6 +2921,218 @@ impl Workbench {
         Ok(())
     }
 
+    /// Start `run` on `editors` (D-593), after any run under way.
+    fn start_format_run(
+        &mut self,
+        tree: &mut WidgetTree,
+        editors: Vec<WidgetId>,
+        mut run: FormatRun,
+    ) {
+        match &mut self.format_run {
+            Some(r) if r.save == run.save && r.tell == run.tell => r.queue.extend(editors),
+            _ => {
+                run.queue.extend(editors);
+                if let Some(old) = self.format_run.replace(run) {
+                    // A run of another kind under way: its files saved now.
+                    self.finish_run_files(tree, &old);
+                }
+            }
+        }
+        tree.invalidate_at(
+            oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0),
+            std::time::Instant::now(),
+        );
+    }
+
+    /// A replaced run's files: saved if it was saving them.
+    fn finish_run_files(&mut self, tree: &mut WidgetTree, run: &FormatRun) {
+        if !run.save {
+            return;
+        }
+        let editors = run
+            .step
+            .iter()
+            .map(|s| s.0)
+            .chain(run.queue.iter().copied());
+        for e in editors.collect::<Vec<_>>() {
+            self.save_editor(tree, e);
+        }
+    }
+
+    /// Save one editor's file, showing any trailing spaces it stripped.
+    fn save_editor(&mut self, tree: &mut WidgetTree, editor: WidgetId) {
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
+            && e.is_dirty()
+        {
+            e.save();
+            let f = tree.frame(editor);
+            tree.invalidate(f);
+        }
+    }
+
+    /// The next step of `run` for `editor` (D-593): imports asked for, or
+    /// formatting, or (nothing left to wait for) the file finished.
+    fn run_step(
+        &mut self,
+        tree: &mut WidgetTree,
+        run: &FormatRun,
+        editor: WidgetId,
+        step: RunStep,
+    ) -> Option<(WidgetId, RunStep, std::time::Instant)> {
+        let now = std::time::Instant::now();
+        let path = self.path_of(editor);
+        if step == RunStep::Imports && run.imports {
+            let title = path
+                .as_deref()
+                .and_then(|p| language::imports_title(&self.imports, p));
+            if self.analysis.optimize_imports(tree, editor, title) {
+                return Some((editor, RunStep::Imports, now));
+            }
+            if run.tell {
+                self.notice = Some("No language server to optimize this file's imports".into());
+            }
+        }
+        if run.reformat {
+            if step == RunStep::FormatNext {
+                return Some((editor, RunStep::FormatNext, now));
+            }
+            if self.analysis.save_format(tree, editor, run.selection) {
+                return Some((editor, RunStep::Format, now));
+            }
+            if run.tell {
+                self.notice = Some("No formatter for this file".into());
+            }
+        }
+        if run.save {
+            self.save_editor(tree, editor);
+        }
+        None
+    }
+
+    /// Each frame, after the edits reached the servers: the format run's
+    /// answers taken and its next steps asked (D-593).
+    fn run_formats(&mut self, tree: &mut WidgetTree) {
+        let Some(mut run) = self.format_run.take() else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        for _ in 0..64 {
+            let Some((editor, step, since)) = run.step else {
+                let Some(e) = run.queue.pop_front() else {
+                    break;
+                };
+                run.step = self.run_step(tree, &run, e, RunStep::Imports);
+                continue;
+            };
+            let late = now >= since + RUN_WAIT;
+            match step {
+                RunStep::Imports => {
+                    let got = self.analysis.imports_result.take_if(|(e, _)| *e == editor);
+                    match got {
+                        Some((_, Some(action))) => match &action.edit {
+                            Some(edit) => {
+                                self.apply_edit(tree, edit);
+                                run.step = self.run_step(tree, &run, editor, RunStep::FormatNext);
+                            }
+                            None => {
+                                self.analysis.resolve_code_action(tree, editor, &action);
+                                run.step = Some((editor, RunStep::Resolve, now));
+                            }
+                        },
+                        Some((_, None)) => {
+                            if run.tell && !run.reformat {
+                                self.notice = Some("Imports are already optimized".into());
+                            }
+                            run.step = self.run_step(tree, &run, editor, RunStep::Format);
+                            continue;
+                        }
+                        None if late => {
+                            run.step = self.run_step(tree, &run, editor, RunStep::Format);
+                            continue;
+                        }
+                        None => {}
+                    }
+                    break;
+                }
+                RunStep::Resolve => {
+                    // Its edit applied (with what it asked) before going on.
+                    if (!self.analysis.resolving_busy() && self.analysis.action_resolved.is_none())
+                        || late
+                    {
+                        run.step = self.run_step(tree, &run, editor, RunStep::FormatNext);
+                    }
+                    break;
+                }
+                RunStep::FormatNext => {
+                    run.step = self.run_step(tree, &run, editor, RunStep::Format);
+                    break;
+                }
+                RunStep::Format => {
+                    let got = self
+                        .analysis
+                        .save_format_result
+                        .take_if(|(e, _)| *e == editor);
+                    match got {
+                        Some((_, Some(edits))) => {
+                            if edits.is_empty() && run.tell {
+                                self.notice = Some("Already formatted".into());
+                            }
+                            if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
+                                && !edits.is_empty()
+                            {
+                                let edits = workspace_edit::char_edits(&e.buffer, &edits);
+                                for r in e.apply_edits_keeping_caret(edits) {
+                                    tree.invalidate(r);
+                                }
+                            }
+                        }
+                        Some((_, None)) => {
+                            if run.tell {
+                                self.notice = Some(
+                                    "Can't reformat: the server refused, or the file changed"
+                                        .into(),
+                                );
+                            }
+                        }
+                        None if late => {}
+                        None => break,
+                    }
+                    if run.save {
+                        self.save_editor(tree, editor);
+                    }
+                    run.step = None;
+                }
+            }
+        }
+        if run.step.is_some() || !run.queue.is_empty() {
+            // Woken to go on, if no answer comes.
+            let deadline = run.step.map_or(now, |s| s.2 + RUN_WAIT);
+            tree.invalidate_at(oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0), deadline);
+            self.format_run = Some(run);
+        }
+    }
+
+    /// Reformat File's answer (D-593): the run it asks for, its choices
+    /// kept for next time.
+    fn run_reformat_dialog(&mut self, tree: &mut WidgetTree) {
+        let Some(d) = &mut self.reformat_dialog else {
+            return;
+        };
+        let Some(answer) = d.sync(tree) else {
+            return;
+        };
+        let editor = d.editor;
+        self.reformat_dialog = None;
+        if let Some(c) = answer {
+            self.reformat_choice = c;
+            self.start_format_run(
+                tree,
+                vec![editor],
+                FormatRun::asked(true, c.optimize_imports, c.selection),
+            );
+        }
+    }
+
     /// Use the theme called `name` (D-592): the setting, saved, and the
     /// Settings window's draft (so OK keeps it), applied.
     fn use_theme(&mut self, tree: &mut WidgetTree, name: &str) {
@@ -3018,9 +3301,11 @@ impl Workbench {
         for (editor, path) in self.all_docs() {
             let pairs = self.pairs_for(&path);
             let hook = language::typed_hook_for(&self.pairs, &path, &self.settings);
+            let strip = self.strip_for(&path);
             if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
                 e.buffer.set_pairs(pairs);
                 e.buffer.set_typed_hook(hook);
+                e.set_strip_on_save(strip);
             }
         }
         let s = &self.settings;
@@ -3144,6 +3429,9 @@ impl Workbench {
         let notices = std::mem::take(&mut self.analysis.notices);
         self.notify_all(notices);
         self.poll_move(tree);
+        // Formatting and imports for saving, Reformat File and Optimize
+        // Imports (D-593): asked once this frame's edits reached servers.
+        self.run_formats(tree);
         self.apply_semantic(tree);
         self.run_navigation(tree);
         self.run_intentions(tree);
@@ -8787,6 +9075,11 @@ impl Workbench {
         self.pairs = pairs;
     }
 
+    /// Languages' ways of optimizing imports (D-593).
+    pub fn set_imports(&mut self, imports: Vec<language::ImportsContribution>) {
+        self.imports = imports;
+    }
+
     /// Languages' code for the colour scheme preview (D-592).
     pub fn set_scheme_demos(&mut self, demos: Vec<language::SchemeDemo>) {
         self.scheme_demos = demos;
@@ -10916,11 +11209,28 @@ impl Workbench {
         Ok(i)
     }
 
+    /// How saving `path` strips trailing spaces (D-593), from the
+    /// settings: `(all lines, keep the caret's)`, or not at all.
+    fn strip_for(&self, path: &Path) -> Option<(bool, bool)> {
+        let s = &self.settings;
+        let mode = s.text("editor.strip_trailing");
+        if mode == "none" || name_matches(path, &s.text("editor.strip_skip")) {
+            return None;
+        }
+        Some((mode == "all", s.bool("editor.strip_keep_caret")))
+    }
+
     /// A file just opened in tab `i`: its indent, comments, pairs and
     /// statements from settings and its language.
     fn set_up_editor(&mut self, tree: &mut WidgetTree, i: usize, path: &Path) {
         {
             let editor = self.editors.docs[i].editor;
+            let strip = self.strip_for(path);
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+                e.set_strip_on_save(strip);
+                // ⌘S is Save All, the workbench's (D-593).
+                e.set_owner_saves(true);
+            }
             self.indent_from_settings(tree, editor);
             let tokens = language::comment_tokens(&self.comments, path);
             let pairs = self.pairs_for(path);
@@ -13875,7 +14185,52 @@ impl Workbench {
             }
             self.focus_editor(tree);
         } else if *action == actions::SAVE_ALL {
-            self.save_all(tree);
+            // Actions on Save (D-593): changed files reformatted and their
+            // imports optimized first, as the settings say; else saved.
+            let reformat = self.settings.bool("save.reformat");
+            let imports = self.settings.bool("save.optimize_imports");
+            if reformat || imports {
+                let (docs, _) = self.primaries();
+                let dirty: Vec<WidgetId> = docs
+                    .into_iter()
+                    .map(|(editor, _)| editor)
+                    .filter(|&e| {
+                        tree.get_mut_quiet::<EditorView>(e)
+                            .is_some_and(|e| e.is_dirty())
+                    })
+                    .collect();
+                // The run saves each file once it's done.
+                self.start_format_run(tree, dirty, FormatRun::saving(reformat, imports));
+            } else {
+                self.save_all(tree);
+            }
+        } else if *action == actions::OPTIMIZE_IMPORTS {
+            let Some(d) = self.editors.active() else {
+                return false;
+            };
+            let editor = d.editor;
+            self.start_format_run(tree, vec![editor], FormatRun::asked(false, true, false));
+        } else if *action == actions::REFORMAT_FILE {
+            let Some(d) = self.editors.active() else {
+                return false;
+            };
+            let (editor, name) = (
+                d.editor,
+                d.path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            );
+            let selected = tree
+                .get_mut_quiet::<EditorView>(editor)
+                .is_some_and(|e| !e.buffer.selected_range().is_empty());
+            self.reformat_dialog = Some(reformat_dialog::ReformatDialog::show(
+                tree,
+                editor,
+                &name,
+                selected,
+                self.reformat_choice,
+            ));
         } else if *action == actions::PARAMETER_INFO {
             let Some(d) = self.editors.active() else {
                 return false;
@@ -14090,6 +14445,8 @@ impl WindowDelegate for Workbench {
             .contains(action)
                 && self.editors.active().is_some())
             || (*action == actions::RECENT_FILES && !self.recent_files.is_empty())
+            || ((*action == actions::OPTIMIZE_IMPORTS || *action == actions::REFORMAT_FILE)
+                && self.editors.active().is_some())
             || (*action == actions::GOTO_CUSTOM_REGION && self.editors.active().is_some())
             || ([actions::INCREASE_FONT_SIZE, actions::DECREASE_FONT_SIZE].contains(action)
                 && self.editors.active().is_some())
@@ -14467,6 +14824,7 @@ impl WindowDelegate for Workbench {
         self.run_profiles(tree);
         self.run_branches_popup(tree);
         self.run_branch_dialogs(tree);
+        self.run_reformat_dialog(tree);
         self.run_commits_popup(tree);
         step.done("run_title_widget");
         self.run_crumbs(tree);
@@ -14740,6 +15098,17 @@ impl WindowDelegate for Workbench {
         let notices = std::mem::take(&mut self.analysis.notices);
         self.notify_all(notices);
         self.poll_move(tree);
+        // An answer for a format run (D-593): a frame to go on in.
+        if self.format_run.is_some()
+            && (self.analysis.imports_result.is_some()
+                || self.analysis.save_format_result.is_some()
+                || !self.analysis.resolving_busy())
+        {
+            tree.invalidate_at(
+                oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0),
+                std::time::Instant::now(),
+            );
+        }
         step.done("wake: analysis.poll");
         self.apply_semantic(tree);
         step.done("wake: apply_semantic");
@@ -15853,6 +16222,122 @@ mod tests {
                 Some(red)
             )]
         );
+    }
+
+    /// Saving (D-593): trailing spaces go from changed lines (not the
+    /// caret's, not a Markdown file's); with Actions on Save on and no
+    /// server to ask, files are still saved, as they are. Optimize Imports
+    /// and Reformat File say there's no server.
+    #[test]
+    fn saving_strips_spaces_and_runs_actions_on_save() {
+        use serde_json::Value;
+        use settings::Scope;
+        let (mut tree, mut wb, dir) = bench();
+        std::fs::write(dir.join("n.md"), "x\n").unwrap();
+        wb.apply_settings(&mut tree);
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        let a = wb.editors.active().unwrap().editor;
+        {
+            let e = tree.get_mut::<EditorView>(a).unwrap();
+            e.buffer.set_caret(5, false);
+            e.buffer.insert("  \nmore  ");
+            // On the last (empty) line: neither changed line is the caret's.
+            let end = e.buffer.len_chars();
+            e.buffer.set_caret(end, false);
+        }
+        perform(&mut wb, &mut tree, &actions::SAVE_ALL);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "alpha\nmore\n"
+        );
+        wb.open(&mut tree, &dir.join("n.md")).unwrap();
+        let n = wb.editors.active().unwrap().editor;
+        tree.get_mut::<EditorView>(n)
+            .unwrap()
+            .buffer
+            .insert("line  ");
+        perform(&mut wb, &mut tree, &actions::SAVE_ALL);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("n.md")).unwrap(),
+            "line  x\n",
+            "kept in Markdown"
+        );
+        // Actions on Save, no server: saved as they are once the run goes.
+        wb.settings
+            .set("save.reformat", Some(Value::Bool(true)), Scope::Global);
+        wb.settings.set(
+            "save.optimize_imports",
+            Some(Value::Bool(true)),
+            Scope::Global,
+        );
+        tree.get_mut::<EditorView>(n).unwrap().buffer.insert("y");
+        perform(&mut wb, &mut tree, &actions::SAVE_ALL);
+        assert!(wb.format_run.is_some(), "a run, before saving");
+        wb.run_formats(&mut tree);
+        assert!(wb.format_run.is_none());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("n.md")).unwrap(),
+            "line  yx\n"
+        );
+        perform(&mut wb, &mut tree, &actions::OPTIMIZE_IMPORTS);
+        wb.run_formats(&mut tree);
+        assert!(
+            wb.notice
+                .as_deref()
+                .is_some_and(|n| n.contains("No language server"))
+        );
+        perform(&mut wb, &mut tree, &actions::REFORMAT_FILE);
+        let d = wb.reformat_dialog.as_ref().unwrap();
+        d.choose_for_tests(0);
+        wb.run_reformat_dialog(&mut tree);
+        wb.run_formats(&mut tree);
+        assert_eq!(wb.notice.as_deref(), Some("No formatter for this file"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Optimize Imports' action (D-593): a language's title, else the
+    /// standard kind; never a disabled one.
+    #[test]
+    fn the_imports_action_by_title_or_kind() {
+        let act = |title: &str, kind: &str, disabled: bool| oxide_lsp::CodeAction {
+            title: title.into(),
+            kind: Some(kind.into()),
+            disabled: disabled.then(|| "no".into()),
+            preferred: false,
+            edit: None,
+            raw: serde_json::Value::Null,
+            server: 0,
+        };
+        let all = vec![
+            act("Remove all unused imports", "quickfix", false),
+            act("Organize Imports", "source.organizeImports", false),
+        ];
+        assert_eq!(
+            analysis::imports_action(all.clone(), Some("Remove all unused imports"))
+                .unwrap()
+                .title,
+            "Remove all unused imports"
+        );
+        assert_eq!(
+            analysis::imports_action(all, None).unwrap().title,
+            "Organize Imports"
+        );
+        assert!(
+            analysis::imports_action(
+                vec![act("Organize Imports", "source.organizeImports", true)],
+                None
+            )
+            .is_none()
+        );
+        let langs = [language::ImportsContribution {
+            extensions: vec!["rs"],
+            title: "Remove all unused imports",
+        }];
+        assert_eq!(
+            language::imports_title(&langs, Path::new("a.rs")),
+            Some("Remove all unused imports")
+        );
+        assert_eq!(language::imports_title(&langs, Path::new("a.ts")), None);
     }
 
     /// Reopen Closed Tab (D-587): the last tab closed comes back with

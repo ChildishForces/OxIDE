@@ -166,6 +166,22 @@ fn semantic_style(capture: &str, modifiers: &[&str]) -> Option<Highlight> {
     Some(h)
 }
 
+/// Of a file's code actions, the one that optimizes its imports (D-593):
+/// titled `title`, else of kind `source.organizeImports`; not one the
+/// server disabled.
+pub fn imports_action(actions: Vec<CodeAction>, title: Option<&str>) -> Option<CodeAction> {
+    actions.into_iter().find(|a| {
+        a.disabled.is_none()
+            && match title {
+                Some(t) => a.title == t,
+                None => a
+                    .kind
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("source.organizeImports")),
+            }
+    })
+}
+
 /// Whether to ask for completion (D-590), from what the user did
 /// (`Completion::changed`: nothing, typed, or only moved): ⌃Space always;
 /// typing when suggestions show as you type, or a lookup is open to
@@ -177,6 +193,9 @@ fn wants_completion(changed: Option<bool>, explicit: bool, auto: bool, open: boo
         None => None,
     }
 }
+
+/// A server's text edits (LSP ranges and their new text).
+pub type TextEdits = Vec<(oxide_lsp::Range, String)>;
 
 /// A document highlight answer (D-586): the editor, the version and caret
 /// it's for, and the uses (chars, and whether each writes).
@@ -525,6 +544,17 @@ pub struct Analysis {
     /// A reformat in flight (D-124): server, id, editor, version, and
     /// whether it asked for a range only.
     formatting: Option<(usize, RequestId, WidgetId, u64, bool)>,
+    /// Formatting asked for by saving (D-593): server, id, editor, version.
+    save_formatting: Option<(usize, RequestId, WidgetId, u64)>,
+    /// Its answer: the editor and its edits (`None`: no edits to make,
+    /// the server failed or the text changed).
+    pub save_format_result: Option<(WidgetId, Option<TextEdits>)>,
+    /// Optimize Imports' code actions in flight (D-593): server, id,
+    /// editor, version, and the action's title (else the standard kind).
+    imports_pending: Option<(usize, RequestId, WidgetId, u64, Option<&'static str>)>,
+    /// Its answer: the editor and the action that optimizes its imports,
+    /// if the server offered one.
+    pub imports_result: Option<(WidgetId, Option<CodeAction>)>,
     /// Its edits, if the text hasn't changed: (editor, edits).
     pub format_result: Option<(WidgetId, Vec<(oxide_lsp::Range, String)>)>,
     /// Why it couldn't reformat (the server's words).
@@ -619,6 +649,10 @@ impl Analysis {
             probe_pending: None,
             probe_result: None,
             hover_pending: None,
+            save_formatting: None,
+            save_format_result: None,
+            imports_pending: None,
+            imports_result: None,
             highlight_pending: None,
             highlight_result: None,
             hover_result: None,
@@ -1729,6 +1763,78 @@ impl Analysis {
         true
     }
 
+    /// Reformat `editor`'s file (its selection, if `selection` and it has
+    /// one), for saving or Reformat File (D-593): the answer lands in
+    /// `save_format_result`, quietly (no notices). False if no server
+    /// formats it.
+    pub fn save_format(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        selection: bool,
+    ) -> bool {
+        let Some(doc) = self.docs.get(&self.primary(editor)) else {
+            return false;
+        };
+        let servers = &self.servers;
+        let formats = |d: &&Doc| {
+            servers[d.server]
+                .client
+                .as_ref()
+                .is_some_and(|c| c.supports("documentFormattingProvider"))
+        };
+        let Some(doc) = std::iter::once(doc).chain(&doc.companions).find(formats) else {
+            return false;
+        };
+        let Some(c) = &self.servers[doc.server].client else {
+            return false;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return false;
+        };
+        let sel = e.buffer.selected_range();
+        let range = (selection && !sel.is_empty()).then(|| {
+            (
+                e.buffer.utf16_position(sel.start),
+                e.buffer.utf16_position(sel.end),
+            )
+        });
+        let id = c.formatting(&doc.uri, range);
+        self.save_formatting = Some((doc.server, id, editor, e.buffer.version()));
+        true
+    }
+
+    /// Optimize Imports (D-593): the code actions over the whole file,
+    /// for the one that optimizes imports: titled `title` (a language's,
+    /// e.g. a quick fix removing unused imports), else of the standard
+    /// kind `source.organizeImports`. The answer lands in
+    /// `imports_result`. False if no server serves the file.
+    pub fn optimize_imports(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        title: Option<&'static str>,
+    ) -> bool {
+        let Some(doc) = self.docs.get(&self.primary(editor)) else {
+            return false;
+        };
+        let Some(c) = &self.servers[doc.server].client else {
+            return false;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return false;
+        };
+        let end = e.buffer.utf16_position(e.buffer.len_chars());
+        let id = c.code_actions(&doc.uri, ((0, 0), end), &[]);
+        self.imports_pending = Some((doc.server, id, editor, e.buffer.version(), title));
+        true
+    }
+
+    /// Whether a chosen action's edit is still being asked for.
+    pub fn resolving_busy(&self) -> bool {
+        self.resolving.is_some()
+    }
+
     /// Fill in a chosen action's edit; the answer lands in
     /// `action_resolved` if the text hasn't changed.
     pub fn resolve_code_action(
@@ -2600,6 +2706,16 @@ impl Analysis {
                     self.goto_result = Some((editor, self.goto_kind, locations));
                 }
             }
+            LspEvent::CodeActions { id, actions }
+                if self.imports_pending.is_some_and(|p| (p.0, p.1) == (s, id)) =>
+            {
+                let (_, _, editor, version, title) = self.imports_pending.take().expect("there");
+                let current = tree
+                    .get_mut_quiet::<EditorView>(editor)
+                    .is_some_and(|e| e.buffer.version() == version);
+                let found = current.then(|| imports_action(actions, title)).flatten();
+                self.imports_result = Some((editor, found));
+            }
             LspEvent::CodeActions { id, actions } => self.actions_answered(tree, s, id, actions),
             LspEvent::ApplyEdit { edit } => self.applied_edits.push(edit),
             LspEvent::RenameAt { uri, at } => self.rename_at = Some((uri, at)),
@@ -2664,6 +2780,15 @@ impl Analysis {
                     at: (r.start.line, r.start.character),
                     name,
                 });
+            }
+            LspEvent::Formatted { id, edits }
+                if self.save_formatting.is_some_and(|f| (f.0, f.1) == (s, id)) =>
+            {
+                let (_, _, editor, version) = self.save_formatting.take().expect("there");
+                let current = tree
+                    .get_mut_quiet::<EditorView>(editor)
+                    .is_some_and(|e| e.buffer.version() == version);
+                self.save_format_result = Some((editor, current.then_some(edits)));
             }
             LspEvent::Formatted { id, edits } => {
                 let Some((server, want, editor, version, _)) = self.formatting else {
@@ -2731,6 +2856,23 @@ impl Analysis {
                     .unwrap();
                 let (_, _, tag) = self.usages_pending.remove(i);
                 self.usage_results.push((tag, None));
+            }
+            // Saving's and Optimize Imports' asks (D-593): answered with
+            // nothing.
+            LspEvent::RequestFailed { id, .. }
+                if self.save_formatting.is_some_and(|f| (f.0, f.1) == (s, id))
+                    || self.imports_pending.is_some_and(|p| (p.0, p.1) == (s, id)) =>
+            {
+                if let Some((_, _, editor, _)) =
+                    self.save_formatting.take_if(|f| (f.0, f.1) == (s, id))
+                {
+                    self.save_format_result = Some((editor, None));
+                }
+                if let Some((_, _, editor, _, _)) =
+                    self.imports_pending.take_if(|p| (p.0, p.1) == (s, id))
+                {
+                    self.imports_result = Some((editor, None));
+                }
             }
             LspEvent::RequestFailed { id, message } => {
                 if let Some(i) = self.asks_pending.iter().position(|a| (a.0, a.1) == (s, id)) {
@@ -3002,6 +3144,13 @@ impl Analysis {
         }
         if self.action_resolving.is_some_and(|(s, ..)| s == i) {
             self.action_resolving = None;
+        }
+        // Saving's and Optimize Imports' asks (D-593): answered with nothing.
+        if let Some((_, _, editor, _)) = self.save_formatting.take_if(|f| f.0 == i) {
+            self.save_format_result = Some((editor, None));
+        }
+        if let Some((_, _, editor, _, _)) = self.imports_pending.take_if(|p| p.0 == i) {
+            self.imports_result = Some((editor, None));
         }
         if self.renaming.is_some_and(|(s, ..)| s == i) {
             self.renaming = None;

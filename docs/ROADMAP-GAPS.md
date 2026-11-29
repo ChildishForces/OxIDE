@@ -117,13 +117,15 @@
 
 **Needs:** Nothing.
 
-- [ ] **Rustfmt settings and Reformat File options** (§1 Quick start guide; High)
-- [ ] Strip trailing spaces on save (§3 Fonts and editor settings; Medium)
-- [ ] **Reformat on save (Actions on Save)** (§3 Formatting; High)
-- [ ] Optimize Imports (§3 Formatting; Medium)
-- [ ] Reformat File dialog and reformatting folders or the whole Cargo project (§3 Formatting; Medium)
-- [ ] Rustfmt settings (§3 Formatting; Medium)
-- [ ] **Actions on Save** (§3 Save and revert; High)
+**Done** (D-593).
+
+- [x] **Rustfmt settings and Reformat File options** (§1 Quick start guide; High) (D-593)
+- [x] Strip trailing spaces on save (§3 Fonts and editor settings; Medium) (D-593)
+- [x] **Reformat on save (Actions on Save)** (§3 Formatting; High) (D-593)
+- [x] Optimize Imports (§3 Formatting; Medium) (D-593)
+- [x] Reformat File dialog and reformatting folders or the whole Cargo project (§3 Formatting; Medium) (D-593)
+- [x] Rustfmt settings (§3 Formatting; Medium) (D-593)
+- [x] **Actions on Save** (§3 Save and revert; High) (D-593)
 
 ### S4. Rust intelligence
 

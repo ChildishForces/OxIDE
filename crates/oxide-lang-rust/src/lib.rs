@@ -50,6 +50,12 @@ impl Language for Rust {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // rust-analyzer has no organize imports; its quick fix over
+            // the whole file removes the unused ones (D-593).
+            imports: vec![oxide_workbench::language::ImportsContribution {
+                extensions: vec!["rs"],
+                title: "Remove all unused imports",
+            }],
             // The colour scheme editor's preview (D-592).
             scheme_demos: vec![oxide_workbench::language::SchemeDemo {
                 language: "rust",
@@ -182,6 +188,14 @@ impl Language for Rust {
                 SettingDef::bool("rust.inlay.chaining", "Method chain hints", PAGE, true)
                     .section("Inlay Hints"),
                 SettingDef::text(
+                    "rust.rustfmt.extra_args",
+                    "Additional arguments",
+                    PAGE,
+                    "",
+                )
+                .help("Given to rustfmt when it formats (⌥⌘L, Reformat File, saving) and to Reformat Cargo Project, e.g. `--config max_width=80`.")
+                .section("Rustfmt"),
+                SettingDef::text(
                     "rust.debugger.path",
                     "Debugger (lldb-dap)",
                     PAGE,
@@ -231,6 +245,16 @@ fn configure(s: &Settings, server: &mut LanguageServer) {
             "parameterHints": { "enable": s.bool("rust.inlay.parameters") },
             "chainingHints": { "enable": s.bool("rust.inlay.chaining") },
         } }),
+    );
+    // rustfmt's extra arguments (D-593).
+    let extra: Vec<String> = s
+        .text("rust.rustfmt.extra_args")
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    oxide_workbench::language::merge(
+        &mut server.settings,
+        &json!({ "rustfmt": { "extraArgs": extra } }),
     );
 }
 

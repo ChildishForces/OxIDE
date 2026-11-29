@@ -238,6 +238,10 @@ pub mod actions {
     pub const ZOOM_IDE_IN: Action = Action::new("ide.zoomIn");
     pub const ZOOM_IDE_OUT: Action = Action::new("ide.zoomOut");
     pub const ZOOM_IDE_RESET: Action = Action::new("ide.zoomReset");
+    /// ⌃⌥O and ⌥⇧⌘L (D-593): IntelliJ's OptimizeImports and
+    /// ShowReformatFileDialog.
+    pub const OPTIMIZE_IMPORTS: Action = Action::new("editor.optimizeImports");
+    pub const REFORMAT_FILE: Action = Action::new("editor.reformatFile");
     pub const INCREASE_FONT_SIZE: Action = Action::new("editor.increaseFontSize");
     pub const DECREASE_FONT_SIZE: Action = Action::new("editor.decreaseFontSize");
     pub const RESET_FONT_SIZE: Action = Action::new("editor.resetFontSize");
@@ -518,6 +522,8 @@ impl Keymap {
             ("cmd+shift+t", REOPEN_CLOSED_TAB),
             ("cmd+shift+e", RECENT_LOCATIONS),
             ("alt+shift+.", INCREASE_FONT_SIZE),
+            ("ctrl+alt+o", OPTIMIZE_IMPORTS),
+            ("cmd+alt+shift+l", REFORMAT_FILE),
             ("cmd+.", COLLAPSE_SELECTION),
             ("cmd+alt+.", GOTO_CUSTOM_REGION),
             ("alt+shift+,", DECREASE_FONT_SIZE),
@@ -780,6 +786,8 @@ impl ActionRegistry {
             (PIN_TAB, "Pin Tab"),
             (RECENT_LOCATIONS, "Recent Locations"),
             (INCREASE_FONT_SIZE, "Increase Font Size"),
+            (OPTIMIZE_IMPORTS, "Optimize Imports"),
+            (REFORMAT_FILE, "Reformat File…"),
             (ZOOM_IDE_IN, "Zoom In IDE"),
             (ZOOM_IDE_OUT, "Zoom Out IDE"),
             (ZOOM_IDE_RESET, "Reset IDE Zoom"),

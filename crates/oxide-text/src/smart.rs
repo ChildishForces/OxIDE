@@ -263,6 +263,43 @@ pub fn reindent_pasted(text: &str, before: &str, indent: &str) -> String {
     out
 }
 
+/// The lines of `new` that differ from `old` (0-based, in order): those
+/// added or changed since it was `old` (D-593).
+pub fn changed_lines(old: &str, new: &str) -> Vec<usize> {
+    use imara_diff::{Algorithm, Diff, InternedInput};
+    let input = InternedInput::new(old, new);
+    let mut diff = Diff::compute(Algorithm::Histogram, &input);
+    diff.postprocess_lines(&input);
+    diff.hunks()
+        .flat_map(|h| h.after.start as usize..h.after.end as usize)
+        .collect()
+}
+
+/// The trailing spaces and tabs on `lines` of `rope` (D-593), as char
+/// ranges to delete, in the lines' order.
+pub fn trailing_space_edits(rope: &Rope, lines: &[usize]) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    for &l in lines {
+        if l >= rope.len_lines() {
+            continue;
+        }
+        let line = rope.line(l);
+        let mut len = line.len_chars();
+        while len > 0 && matches!(line.char(len - 1), '\n' | '\r') {
+            len -= 1;
+        }
+        let mut end = len;
+        while end > 0 && matches!(line.char(end - 1), ' ' | '\t') {
+            end -= 1;
+        }
+        if end < len {
+            let start = rope.line_to_char(l);
+            out.push(start + end..start + len);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +350,16 @@ mod tests {
         let (a, b) = element_and_neighbour(&t, 7, &BRACKETS, true).unwrap();
         assert_eq!((s(a), s(b)), ("b".into(), "c".into()));
         assert!(element_and_neighbour(&t, 2, &BRACKETS, false).is_none());
+    }
+
+    #[test]
+    fn changed_lines_and_trailing_spaces() {
+        assert_eq!(changed_lines("a\nb\nc\n", "a\nB  \nc\nd \n"), [1, 3]);
+        let t = r("x  \ny\t\nz\r\n  \n");
+        assert_eq!(
+            trailing_space_edits(&t, &[0, 1, 2, 3, 9]),
+            [1..3, 5..6, 10..12]
+        );
     }
 
     #[test]

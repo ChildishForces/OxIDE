@@ -108,6 +108,9 @@ pub struct LanguageContributions {
     pub statements: Vec<StatementsContribution>,
     /// Code to show colour schemes on (D-592).
     pub scheme_demos: Vec<SchemeDemo>,
+    /// How Optimize Imports is asked of its server, where not the
+    /// standard `source.organizeImports` action (D-593).
+    pub imports: Vec<ImportsContribution>,
     /// A preview of its files beside their editor (D-316).
     pub previews: Vec<PreviewContribution>,
     /// Shaders drawn live beside their editors (D-555).
@@ -675,6 +678,26 @@ pub fn typed_hook_for(
         .find(|c| c.extensions.contains(&ext))?
         .typed
         .clone()
+}
+
+/// Optimize Imports in a language's files (D-593): the title of the code
+/// action its server offers for the whole file that does it (a quick fix
+/// removing unused imports), for servers without `source.organizeImports`.
+#[derive(Clone, Debug)]
+pub struct ImportsContribution {
+    pub extensions: Vec<&'static str>,
+    pub title: &'static str,
+}
+
+/// The title Optimize Imports looks for in `path`'s server's actions, if
+/// its language names one (else the standard kind).
+pub fn imports_title(imports: &[ImportsContribution], path: &Path) -> Option<&'static str> {
+    let ext = file_ext(path);
+    let ext = ext.as_deref().unwrap_or("");
+    imports
+        .iter()
+        .find(|c| c.extensions.contains(&ext))
+        .map(|c| c.title)
 }
 
 /// Code the colour scheme editor shows its preview on (D-592): the name
@@ -1297,6 +1320,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.pairs.extend(c.pairs);
         all.statements.extend(c.statements);
         all.scheme_demos.extend(c.scheme_demos);
+        all.imports.extend(c.imports);
         all.previews.extend(c.previews);
         all.shader_previews.extend(c.shader_previews);
         all.docs.extend(c.docs);
