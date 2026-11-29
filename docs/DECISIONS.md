@@ -8546,6 +8546,19 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - The Finder's and `open -a`'s opens, which need the app bundle (`tools/make-app.sh`).
   - Restart, which is only reachable from Settings ▸ Plugins' button. It uses the same `--reopen` path as the test above.
 
+### D-580 · One app, measured (ADR 0022, stage 5)
+
+- **How:** `OXIDE_TRACE_STALLS` now prints, for each window opened after the first, how long the app took to make it and how long until its first frame was on screen. It was measured live on this Mac, on temporary copies of `axum-service` and `swift-package`, each with its own state folder.
+- **Opening a second project:**
+  - in the running app, the Swift project's window took 6 ms to make (its workbench and window) and was on screen 66 ms after it was asked for;
+  - as a process of its own (`--new-instance`), its first frame was at 198 ms after `main` began, plus macOS launching the process before that.
+- **Memory** (resident, the app's process only; language servers are processes of their own either way):
+  - one project: 213 MB;
+  - a second project in the same app: 225 MB, so 12 MB more;
+  - the second project as a process of its own: 210 MB.
+- **Idle CPU:** with two windows open and settled, 0.0% (`top`, 5 s samples), the same as a process of its own.
+- **Conclusion:** a second project costs about a third of the time to open and a seventeenth of the memory. There's no idle cost, so the ADR's choice holds.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

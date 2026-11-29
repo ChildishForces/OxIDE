@@ -555,6 +555,9 @@ struct Top {
     paced_until: Option<Instant>,
     /// When it was first shown (see `about_to_wait_inner`).
     shown_at: Option<Instant>,
+    /// When it was asked for, until its first frame shows
+    /// (`OXIDE_TRACE_STALLS`: how long a window takes to open).
+    asked_at: Option<Instant>,
 }
 
 struct Host {
@@ -818,6 +821,7 @@ impl Host {
             zooming: None,
             paced_until: None,
             shown_at: None,
+            asked_at: None,
         });
         self.key = Some(id);
         if !headless {
@@ -850,12 +854,23 @@ impl Host {
         like: Option<TopId>,
     ) -> Option<TopId> {
         let id = self.next_id;
+        let asked = Instant::now();
         match self.app.open(id, &args) {
             Opened::New(view, options) => {
+                if trace_stalls() {
+                    eprintln!(
+                        "window {id}: made in {:.0} ms",
+                        asked.elapsed().as_secs_f32() * 1000.0
+                    );
+                }
                 let like = like
                     .and_then(|l| self.top_index(l))
                     .map(|i| self.tops[i].cx.window.clone());
-                self.add_top(event_loop, view, options, None, like.as_deref())
+                let made = self.add_top(event_loop, view, options, None, like.as_deref());
+                if let Some(t) = made.and_then(|m| self.top_index(m)) {
+                    self.tops[t].asked_at = Some(asked);
+                }
+                made
             }
             Opened::Focus(id) => {
                 self.focus_top(id);
@@ -1390,6 +1405,13 @@ impl Host {
             FIRST.call_once(|| {
                 eprintln!("startup: first frame presented at {:.0} ms", since_start())
             });
+            if let Some(at) = top.asked_at.take() {
+                eprintln!(
+                    "window {}: first frame presented {:.0} ms after it was asked for",
+                    top.id,
+                    at.elapsed().as_secs_f32() * 1000.0
+                );
+            }
         }
         cx.timer
             .record(build + Duration::from_secs_f32(encode_ms / 1000.0));
