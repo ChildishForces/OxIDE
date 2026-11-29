@@ -7897,6 +7897,26 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - fmt, clippy (zero warnings), all tests.
 - **Not verified:** the drag itself. The snapshot input has no press-and-drag step, so I couldn't drive it by hand.
 
+### D-541 · Pictures shrunk by area averaging, off the UI thread
+
+- **What (Chris):** fine lines in `huge-4000x3000.png` disappeared when it was fitted. "I think we need to choose a better algorithm for shrinking."
+- **Why they disappeared:** the picture's surface was drawn by the GPU's bilinear sampler with no mipmaps. Shrunk about 4×, each screen pixel reads 2×2 of the roughly 4×4 source pixels under it, so a 1 px line falls between samples and goes.
+- **Now:** `viewers::shrink` makes a copy at exactly the device size the picture is drawn at, by area averaging.
+  - **The filter:** each pixel is the average of every source pixel it covers, with partly covered ones counted in part. It averages in linear light, premultiplied by alpha, and is separable. A 1 px line shrunk 4× becomes a faint line, never a gap.
+  - **The copies:** a pyramid of halvings (also by averaging, down to about 64 px) is made the first time the picture is shown smaller. The exact copy is shrunk from the smallest halving at least as large as wanted.
+  - **Where it runs:** on a worker thread. Measured in release on a 4000×3000 image:
+    - making the halvings: about 45 ms of the 94 ms its checkerboard and halvings take;
+    - shrinking exactly from the full image to 2100×1575: 47 ms;
+    - from the 2000×1500 halving to 1100×825: 11 ms.
+  - **While it works:** the nearest ready copy (or the full picture) stands in, scaled by the GPU as before. The view looks for the result every 16 ms (a timed redraw, only while a job is out).
+  - **Live resizes:** while the size changes every frame, no job starts until it has held for 120 ms. A single change (a zoom, the first draw) starts one at once. A job for a size no longer wanted is dropped.
+- **Zooming in or at 1:1** shows the picture itself, as before. Both images and fonts' samples go through this.
+- **Also:** `docs/workbench.md`'s line on the chat's fade, stale since D-535 and D-536, is updated.
+- **Verified:**
+  - Unit tests: a 1 px black line shrunk 4× is a grey column at 3/4 of white's light; flat stays flat and opaque stays opaque; the halvings run 1000×600 down to 63×38; the first draw stands in and the worker's copy is the exact size.
+  - Snapshot: the fitted 4000×3000 image shows all 40 columns and 30 rows of its grid evenly, where your screenshot had them missing.
+  - fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -23,6 +23,8 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use oxide_editor::EditorView;
 use oxide_render::{Color, Quad, Rect};
@@ -148,6 +150,19 @@ pub struct Picture {
     /// The frame shown and the theme's checker colours it was made with.
     surface: Option<oxide_render::Surface>,
     made_for: Option<(Color, Color)>,
+    /// The picture at full size.
+    full: Option<oxide_render::Frame>,
+    /// Then halved again and again (each by area averaging, D-541), made on
+    /// a worker the first time it's shown smaller: where a smaller copy is
+    /// shrunk from, and what stands in while it's made.
+    levels: Arc<OnceLock<Vec<oxide_render::Frame>>>,
+    /// The size (device px) of the frame the surface holds.
+    shown: Option<(u32, u32)>,
+    /// The size last wanted, and since when: shrinking exactly waits until
+    /// it stops changing (a live resize).
+    asked: Option<((u32, u32), Instant)>,
+    /// The exact copy being made on a worker, for this size.
+    job: Option<((u32, u32), std::sync::mpsc::Receiver<oxide_render::Frame>)>,
     /// `None`: fit (never larger than 100%).
     zoom: Option<f32>,
     /// Scrolled, when larger than the view (logical px).
@@ -174,6 +189,11 @@ impl Picture {
             size,
             surface: None,
             made_for: None,
+            full: None,
+            levels: Arc::default(),
+            shown: None,
+            asked: None,
+            job: None,
             zoom: None,
             offset: (0.0, 0.0),
             shown_zoom: 1.0,
@@ -199,12 +219,100 @@ impl Picture {
             } => Some(checkered(rgba, *width, *height, colors)),
             Source::Drawn(draw) => draw(),
         };
-        let s = oxide_render::Surface::new();
-        if let Some(f) = frame {
-            s.set_frame(f);
-        }
-        self.surface = Some(s);
+        self.full = frame;
+        self.levels = Arc::default();
+        self.surface = Some(oxide_render::Surface::new());
+        self.shown = None;
+        self.asked = None;
+        self.job = None;
         self.made_for = Some(colors);
+    }
+
+    /// The surface holds the picture at `target` device px, when that's
+    /// smaller than the picture: averaged down to exactly that size on a
+    /// worker, so fine lines fade rather than vanish (D-541). Until it's
+    /// ready the nearest halved copy (or the picture) stands in, scaled by
+    /// the GPU; while the size keeps changing (a live resize) nothing is
+    /// made until it settles. `Some(when)` asks for a redraw then.
+    fn show_at(&mut self, target: (u32, u32)) -> Option<Instant> {
+        let (Some(surface), Some(full)) = (&self.surface, &self.full) else {
+            return None;
+        };
+        let want = if target.0 >= full.width || target.1 >= full.height {
+            (full.width, full.height)
+        } else {
+            (target.0.max(1), target.1.max(1))
+        };
+        if self.shown == Some(want) {
+            return None;
+        }
+        let now = Instant::now();
+        if let Some((size, rx)) = &self.job {
+            if *size == want {
+                match rx.try_recv() {
+                    Ok(f) => {
+                        surface.set_frame(f);
+                        self.shown = Some(want);
+                        self.job = None;
+                        return None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return Some(now + SHRINK_POLL),
+                    Err(_) => {
+                        self.job = None;
+                        return None;
+                    }
+                }
+            }
+            // For a size no longer wanted: its result is dropped.
+            self.job = None;
+        }
+        // What stands in: the smallest ready copy at least as large.
+        let stand_in = self
+            .levels
+            .get()
+            .and_then(|ls| {
+                ls.iter()
+                    .rev()
+                    .find(|l| l.width >= want.0 && l.height >= want.1)
+            })
+            .unwrap_or(full);
+        let stand_size = (stand_in.width, stand_in.height);
+        if self.shown != Some(stand_size) {
+            surface.set_frame(stand_in.clone());
+            self.shown = Some(stand_size);
+        }
+        if stand_size == want {
+            return None;
+        }
+        match self.asked {
+            Some((size, since)) if size == want => {
+                if now.duration_since(since) < SHRINK_SETTLE {
+                    return Some(since + SHRINK_SETTLE);
+                }
+            }
+            before => {
+                // Right away after a pause (a zoom, the first draw); after
+                // the size settles while it's changing.
+                let quiet = before.is_none_or(|(_, at)| now.duration_since(at) >= SHRINK_SETTLE);
+                self.asked = Some((want, now));
+                if !quiet {
+                    return Some(now + SHRINK_SETTLE);
+                }
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (full, levels) = (full.clone(), self.levels.clone());
+        std::thread::spawn(move || {
+            let levels = levels.get_or_init(|| halvings(full));
+            let from = levels
+                .iter()
+                .rev()
+                .find(|l| l.width >= want.0 && l.height >= want.1)
+                .unwrap_or(&levels[0]);
+            tx.send(shrink(from, want.0, want.1)).ok();
+        });
+        self.job = Some((want, rx));
+        Some(now + SHRINK_POLL)
     }
 
     pub fn zoom_by(&mut self, factor: f32) {
@@ -298,6 +406,134 @@ impl Picture {
     }
 }
 
+/// How long the size a picture is drawn at must hold before it's shrunk
+/// exactly (D-541): a live resize changes it every frame.
+const SHRINK_SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
+/// How often a picture looks for its exact copy while a worker makes it
+/// (tens of ms for a large image).
+const SHRINK_POLL: std::time::Duration = std::time::Duration::from_millis(16);
+
+/// `full`, then halved again and again down to about 64 px.
+fn halvings(full: oxide_render::Frame) -> Vec<oxide_render::Frame> {
+    let mut out = Vec::new();
+    let mut f = full;
+    while f.width > 64 && f.height > 64 {
+        let half = shrink(&f, f.width.div_ceil(2), f.height.div_ceil(2));
+        out.push(f);
+        f = half;
+    }
+    out.push(f);
+    out
+}
+
+/// `src` shrunk to `w`×`h` by area averaging (D-541): each pixel is the
+/// average of the source pixels it covers (partly covered ones in part),
+/// in linear light and premultiplied by alpha, so a 1 px line shrunk four
+/// times is a quarter as strong, never skipped as a sampling filter would.
+/// Separable: rows, then columns.
+fn shrink(src: &oxide_render::Frame, w: u32, h: u32) -> oxide_render::Frame {
+    use std::sync::OnceLock;
+    static TABLES: OnceLock<(Vec<f32>, Vec<u8>)> = OnceLock::new();
+    const OUT: usize = 4096;
+    let (to_linear, to_srgb) = TABLES.get_or_init(|| {
+        let lin = |c: f32| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let srgb = |l: f32| {
+            if l <= 0.003_130_8 {
+                l * 12.92
+            } else {
+                1.055 * l.powf(1.0 / 2.4) - 0.055
+            }
+        };
+        (
+            (0..256).map(|i| lin(i as f32 / 255.0)).collect(),
+            (0..OUT)
+                .map(|i| (srgb(i as f32 / (OUT - 1) as f32) * 255.0).round() as u8)
+                .collect(),
+        )
+    });
+    // Each output pixel's source pixels and their shares, along an axis.
+    let spans = |from: u32, to: u32| -> Vec<(usize, Vec<f32>)> {
+        let k = from as f64 / to as f64;
+        (0..to)
+            .map(|i| {
+                let (a, b) = (i as f64 * k, ((i + 1) as f64 * k).min(from as f64));
+                let first = a.floor() as usize;
+                let last = (b.ceil() as usize).min(from as usize).max(first + 1);
+                let weights = (first..last)
+                    .map(|p| ((b.min(p as f64 + 1.0) - a.max(p as f64)) / (b - a)) as f32)
+                    .collect();
+                (first, weights)
+            })
+            .collect()
+    };
+    let (sw, sh) = (src.width as usize, src.height as usize);
+    let (cols, rows) = (spans(src.width, w), spans(src.height, h));
+    // Rows first: every source row, `w` wide, premultiplied linear.
+    let mut tmp = vec![0.0f32; w as usize * sh * 4];
+    let mut line = vec![0.0f32; sw * 4];
+    for y in 0..sh {
+        let row = &src.pixels[y * sw * 4..(y + 1) * sw * 4];
+        for x in 0..sw {
+            let a = row[x * 4 + 3] as f32 / 255.0;
+            for c in 0..3 {
+                line[x * 4 + c] = to_linear[row[x * 4 + c] as usize] * a;
+            }
+            line[x * 4 + 3] = a;
+        }
+        let out = &mut tmp[y * w as usize * 4..(y + 1) * w as usize * 4];
+        for (x, (first, weights)) in cols.iter().enumerate() {
+            let mut acc = [0.0f32; 4];
+            for (j, wt) in weights.iter().enumerate() {
+                let p = &line[(first + j) * 4..(first + j) * 4 + 4];
+                for c in 0..4 {
+                    acc[c] += p[c] * wt;
+                }
+            }
+            out[x * 4..x * 4 + 4].copy_from_slice(&acc);
+        }
+    }
+    // Then columns, back to straight sRGB.
+    let wu = w as usize;
+    let mut px = vec![0u8; wu * h as usize * 4];
+    let mut acc = vec![0.0f32; wu * 4];
+    for (y, (first, weights)) in rows.iter().enumerate() {
+        acc.fill(0.0);
+        // Whole rows at a time, in memory's order.
+        for (j, wt) in weights.iter().enumerate() {
+            let row = &tmp[(first + j) * wu * 4..(first + j + 1) * wu * 4];
+            for (a, p) in acc.iter_mut().zip(row) {
+                *a += p * wt;
+            }
+        }
+        for x in 0..wu {
+            let acc = &acc[x * 4..x * 4 + 4];
+            let o = &mut px[(y * wu + x) * 4..(y * wu + x) * 4 + 4];
+            let a = acc[3];
+            for c in 0..3 {
+                let l = if a > 0.0 {
+                    (acc[c] / a).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                o[c] = to_srgb[(l * (OUT - 1) as f32).round() as usize];
+            }
+            o[3] = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+    }
+    oxide_render::Frame {
+        width: w,
+        height: h,
+        pixels: px.into(),
+        dirty: None,
+    }
+}
+
 /// Straight RGBA over a checkerboard of 8 px squares (opaque, so it can be
 /// scaled as one picture).
 fn checkered(
@@ -350,6 +586,11 @@ impl Widget for Picture {
         let b = cx.bounds();
         self.make();
         let r = self.placed(b);
+        let s = cx.scale;
+        let target = ((r.w * s).round() as u32, (r.h * s).round() as u32);
+        if let Some(at) = self.show_at(target) {
+            cx.set_needs_display_at(at);
+        }
         if let Some(s) = &self.surface {
             cx.scene.surface(s.id(), r, 1.0, 0.0);
         }
@@ -1132,6 +1373,59 @@ mod tests {
             (at.0 - now.0).abs() < 0.002 && (at.1 - now.1).abs() < 0.002,
             "{at:?} {now:?}"
         );
+    }
+
+    /// Shrinking averages every source pixel in (D-541): a 1 px black
+    /// line in white, shrunk 4×, is a grey column where a sampler might
+    /// skip it; flat colour stays flat; the halved copies go down to 64 px.
+    #[test]
+    fn shrinking_keeps_fine_lines() {
+        let (w, h) = (64u32, 8u32);
+        let mut px = vec![255u8; (w * h * 4) as usize];
+        for y in 0..h {
+            let i = ((y * w + 9) * 4) as usize;
+            px[i..i + 3].copy_from_slice(&[0, 0, 0]);
+        }
+        let f = oxide_render::Frame {
+            width: w,
+            height: h,
+            pixels: px.into(),
+            dirty: None,
+        };
+        let s = shrink(&f, 16, 2);
+        let at = |x: usize| s.pixels[x * 4];
+        assert_eq!(at(0), 255, "white stays white");
+        // Column 2 covers source 8..12, one of them black: 3/4 of white's
+        // light, in sRGB.
+        assert!((220..=228).contains(&at(2)), "the line: {}", at(2));
+        assert_eq!(s.pixels[3], 255, "opaque stays opaque");
+
+        let mut p = Picture::new(
+            Source::Pixels {
+                rgba: vec![200; 1000 * 600 * 4],
+                width: 1000,
+                height: 600,
+            },
+            (1000.0, 600.0),
+            true,
+            "x".into(),
+        );
+        p.make();
+        // The first draw: the picture stands in while a worker shrinks it.
+        assert!(p.show_at((300, 180)).is_some());
+        assert_eq!(p.shown, Some((1000, 600)));
+        let (_, rx) = p.job.take().expect("a worker shrinks it");
+        let exact = rx.recv().unwrap();
+        assert_eq!((exact.width, exact.height), (300, 180));
+        let sizes: Vec<_> = p
+            .levels
+            .get()
+            .unwrap()
+            .iter()
+            .map(|l| (l.width, l.height))
+            .collect();
+        assert_eq!(sizes.first(), Some(&(1000, 600)));
+        assert_eq!(sizes.last(), Some(&(63, 38)));
     }
 
     /// A collection shows each face, each in itself.
