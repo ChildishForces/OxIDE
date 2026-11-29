@@ -95,17 +95,17 @@
 **Needs:** Nothing.
 
 - [ ] Custom UI font and size (§1 Accessibility; Medium)
-- [ ] Editor font zoom with ⌘/Ctrl+wheel or pinch (§1 Accessibility; Medium)
+- [x] Editor font zoom with ⌘/Ctrl+wheel or pinch (§1 Accessibility; Medium) (D-589)
 - [ ] Smart keys and completion toggles (§1 Accessibility; Medium)
 - [ ] Sync theme with OS (§1 UI themes, colours and fonts; Medium)
 - [ ] Colour scheme editor (§1 UI themes, colours and fonts; Medium)
-- [ ] **Editor font family (with fallback and ligatures)** (§1 UI themes, colours and fonts; High)
+- [x] **Editor font family (with fallback and ligatures)** (§1 UI themes, colours and fonts; High) (D-589)
 - [ ] Zoom IDE (§1 IDE zoom level; Medium)
 - [ ] Fold selection and custom folding regions (§3 Code folding; Medium)
 - [ ] Error stripe interaction and the inspections widget (§3 Editor window, tabs and splits; Medium)
-- [ ] **Editor font family** (§3 Fonts and editor settings; High)
-- [ ] Change the font size from the editor (§3 Fonts and editor settings; Medium)
-- [ ] Show line numbers, whitespace, method separators and a right margin (hard wrap guide) (§3 Fonts and editor settings; Medium)
+- [x] **Editor font family** (§3 Fonts and editor settings; High) (D-589)
+- [x] Change the font size from the editor (§3 Fonts and editor settings; Medium) (D-589)
+- [x] Show line numbers, whitespace, method separators and a right margin (hard wrap guide) (§3 Fonts and editor settings; Medium) (D-589)
 
 ### S3. Save and format
 

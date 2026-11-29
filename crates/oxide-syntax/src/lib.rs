@@ -975,6 +975,26 @@ pub fn statement_swap(
 /// Method's stops. Functions are the symbols whose label ends with a
 /// call's `)`, the suffix grammars give them.
 pub fn method_starts(children: impl Fn(Option<usize>) -> Vec<Symbol>) -> Vec<usize> {
+    let mut out: Vec<usize> = method_symbols(children).iter().map(|s| s.start).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The first lines (attributes included) of the symbols
+/// [`method_starts`] stops at, in order: where method separators go
+/// (D-589).
+pub fn method_head_lines(children: impl Fn(Option<usize>) -> Vec<Symbol>) -> Vec<usize> {
+    let mut out: Vec<usize> = method_symbols(children)
+        .iter()
+        .map(|s| s.head_line)
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn method_symbols(children: impl Fn(Option<usize>) -> Vec<Symbol>) -> Vec<Symbol> {
     let mut out = Vec::new();
     let mut stack: Vec<Option<usize>> = vec![None];
     while let Some(parent) = stack.pop() {
@@ -984,12 +1004,10 @@ pub fn method_starts(children: impl Fn(Option<usize>) -> Vec<Symbol>) -> Vec<usi
                 stack.push(Some(s.start));
             }
             if has_children || s.label.ends_with(')') {
-                out.push(s.start);
+                out.push(s);
             }
         }
     }
-    out.sort_unstable();
-    out.dedup();
     out
 }
 
@@ -1022,6 +1040,11 @@ impl SyntaxDoc {
     /// left out.
     pub fn method_starts(&self, rope: &Rope) -> Vec<usize> {
         method_starts(|parent| self.symbol_children(rope, parent))
+    }
+
+    /// See [`method_head_lines`].
+    pub fn method_head_lines(&self, rope: &Rope) -> Vec<usize> {
+        method_head_lines(|parent| self.symbol_children(rope, parent))
     }
 
     /// See [`scopes_at`].

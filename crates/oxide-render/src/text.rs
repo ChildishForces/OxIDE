@@ -35,6 +35,9 @@ pub struct TextStyle {
     pub cell_grid: bool,
     /// Font weight, CSS-style: 400 regular, 500 medium, 700 bold (D-128).
     pub weight: f32,
+    /// The font's ligatures (`liga` and `calt`; JetBrains Mono's `->`
+    /// arrows). Off sets both features off (D-589).
+    pub ligatures: bool,
 }
 
 /// How a range of text looks: colour, font style and decorations.
@@ -222,6 +225,11 @@ pub struct ShapedLine {
 }
 
 impl ShapedLine {
+    /// Its glyphs' ids, in order (tests of shaping).
+    pub fn glyph_ids(&self) -> Vec<u32> {
+        self.glyphs.iter().map(|g| g.id).collect()
+    }
+
     /// X offset (physical px) of the caret before `byte`. Bytes inside a
     /// cluster map to the cluster's start.
     pub fn x_for_byte(&self, byte: usize) -> f32 {
@@ -387,6 +395,48 @@ pub struct TextSystem {
     /// Axis values for the next shaping only (`shape_line_varied`), as
     /// CSS's `font-variation-settings`.
     variations: Option<String>,
+}
+
+/// The installed font families whose regular face is fixed-pitch (the
+/// font's own `post` table says so), sorted without case (D-589): the
+/// editor font's choices. Read once, the first time it's asked (the
+/// fonts' tables are memory-mapped, not parsed whole); [`warm_fonts`]
+/// asks on a thread of its own so a Settings window opened later finds
+/// it ready.
+pub fn monospace_families() -> &'static [String] {
+    static FAMILIES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    FAMILIES.get_or_init(|| {
+        let mut c = parley::fontique::Collection::new(Default::default());
+        let names: Vec<String> = c.family_names().map(str::to_string).collect();
+        let mut out: Vec<String> = names
+            .into_iter()
+            // System-private families (`.SF NS Mono`).
+            .filter(|n| !n.starts_with('.'))
+            .filter(|n| {
+                let Some(family) = c.family_by_name(n) else {
+                    return false;
+                };
+                let Some(font) = family.default_font() else {
+                    return false;
+                };
+                let Some(blob) = font.load(None) else {
+                    return false;
+                };
+                swash::FontRef::from_index(blob.as_ref(), font.index() as usize)
+                    .is_some_and(|f| f.metrics(&[]).is_monospace)
+            })
+            .collect();
+        out.sort_by_key(|n| n.to_lowercase());
+        out.dedup();
+        out
+    })
+}
+
+/// Read [`monospace_families`] on a thread of its own (at startup).
+pub fn warm_fonts() {
+    let _ = std::thread::Builder::new().name("fonts".into()).spawn(|| {
+        monospace_families();
+    });
 }
 
 /// Fonts that ship with OxIDE (D-135): Inter, the UI font of IntelliJ's
@@ -703,6 +753,12 @@ impl TextSystem {
         }
         if style.weight != 400.0 {
             builder.push_default(StyleProperty::FontWeight(FontWeight::new(style.weight)));
+        }
+        // Ligatures off (D-589): both of the features fonts use for them.
+        if !style.ligatures {
+            builder.push_default(StyleProperty::FontFeatures(parley::FontFeatures::from(
+                "\"liga\" 0, \"calt\" 0",
+            )));
         }
         builder.push_default(StyleProperty::LineHeight(if style.line_height > 0.0 {
             LineHeight::FontSizeRelative(style.line_height)
@@ -1103,6 +1159,44 @@ fn fit_to_chars(text: &str, range: &Range<usize>) -> Option<Range<usize>> {
 
 #[cfg(test)]
 mod tests {
+    /// The editor's font choices (D-589): fixed-pitch families only, in
+    /// order. Menlo ships with macOS; Helvetica isn't fixed-pitch.
+    #[test]
+    fn monospace_families_are_fixed_pitch() {
+        let all = monospace_families();
+        let lower: Vec<String> = all.iter().map(|n| n.to_lowercase()).collect();
+        assert!(lower.windows(2).all(|w| w[0] <= w[1]), "sorted");
+        #[cfg(target_os = "macos")]
+        {
+            assert!(all.iter().any(|n| n == "Menlo"), "{all:?}");
+            assert!(!all.iter().any(|n| n == "Helvetica"));
+        }
+    }
+
+    /// Ligatures off (D-589): JetBrains Mono's `->` is drawn with other
+    /// glyphs than with them on (where the font is installed).
+    #[test]
+    fn ligatures_can_be_turned_off() {
+        let mut t = TextSystem::new();
+        if !monospace_families().iter().any(|n| n == "JetBrains Mono") {
+            return;
+        }
+        let mut style = TextStyle {
+            family: "JetBrains Mono".into(),
+            size: 13.0,
+            line_height: 1.3,
+            cell_grid: true,
+            weight: 400.0,
+            ligatures: true,
+        };
+        let white = Color::hex(0xffffff);
+        let on = t.shape_line("a->b", &[], white, &style, 2.0);
+        style.ligatures = false;
+        let off = t.shape_line("a->b", &[], white, &style, 2.0);
+        // Its arrows are contextual alternates: other glyphs, as many.
+        assert_ne!(on.glyph_ids(), off.glyph_ids());
+    }
+
     use super::*;
 
     /// A variable font (D-557): its axes read; heavier at 900 than at 100,
@@ -1124,6 +1218,7 @@ mod tests {
             line_height: 1.2,
             cell_grid: false,
             weight: 400.0,
+            ligatures: true,
         };
         let thin =
             text.shape_line_varied("Wide", Color::hex(0xffffff), &style, "\"wght\" 100", 1.0);
@@ -1225,6 +1320,7 @@ mod tests {
             line_height: 1.5,
             cell_grid: false,
             weight: 400.0,
+            ligatures: true,
         };
         let (mut checked, mut held) = (0, 0usize);
         for st in [proportional, style()] {
@@ -1258,6 +1354,7 @@ mod tests {
             line_height: 1.5,
             cell_grid: false,
             weight: 400.0,
+            ligatures: true,
         }
     }
 
@@ -1273,6 +1370,7 @@ mod tests {
             line_height: 1.5,
             cell_grid: true,
             weight: 400.0,
+            ligatures: true,
         };
         let line = text.shape_line(&ascii, &[], Color::hex(0xffffff), &style, 2.0);
         let ink = |text: &mut TextSystem, dilate: u16, g: &ShapedGlyph| -> u64 {
@@ -1311,6 +1409,7 @@ mod tests {
             line_height: 1.5,
             cell_grid: true,
             weight: 400.0,
+            ligatures: true,
         };
         let s = "iiiiiiiiii info";
         let free = text.shape_line(

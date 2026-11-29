@@ -54,16 +54,23 @@ Compact mode is IntelliJ's compact density: a lower title bar, smaller tool wind
 
 Turn it on or off with **View ▸ Appearance ▸ Compact Mode** ({{action:ide.toggleCompactMode}}) or **Settings ▸ Appearance & Behavior ▸ Appearance ▸ Compact mode**. It's off by default and switches live.
 
-## Editor font size and line height
+## The editor font
 
 In **Settings ▸ Editor ▸ Font**:
 
-| Setting | Default | Range |
+| Setting | Default | What it does |
 |---|---|---|
-| **Font size** | 13 | 8 to 32 |
-| **Line height (px)** | 20 | 12 to 48 |
+| **Font** | Default (JetBrains Mono) | The editor's font, from the fixed-pitch fonts installed on your computer. |
+| **Fallback font** | none | Where characters the font lacks come from, before JetBrains Mono and Menlo. |
+| **Enable ligatures** | on | Joins pairs such as `->` and `!=` into one symbol, where the font has them. |
+| **Font size** | 13 | 8 to 32. |
+| **Line height (px)** | 20 | 12 to 48. Keep it at least a little more than the font size. |
 
-They apply to every editor, diff views included. Keep the line height at least a little more than the font size. OxIDE doesn't offer a choice of font family.
+They apply to every editor, diff views included.
+
+### Zooming the editor font
+
+{{action:editor.increaseFontSize}} and {{action:editor.decreaseFontSize}} make every editor's font a point bigger or smaller, and **View ▸ Reset Font Size** puts it back to the size in Settings. With **Settings ▸ Editor ▸ General ▸ Change font size with ⌘ + mouse wheel and pinch** (on), holding ⌘ while you scroll, or pinching on a trackpad, does the same. The status bar shows the new size. Zooming stays within 6 to 72 points and lasts until you reset it or quit.
 
 ## The minimap
 
@@ -87,6 +94,10 @@ In **Settings ▸ Editor ▸ General**:
 | Setting | Default | What it does |
 |---|---|---|
 | **Caret blinks** | on | Whether the editor's caret blinks. |
+| **Show line numbers** | on | The numbers in the editor's gutter. |
+| **Show whitespaces** | off | A faint dot for each space and a line for each tab. |
+| **Show method separators** | off | A line over each function and type, where the file's language has a grammar. |
+| **Show the right margin** | on | A vertical guide at **Right margin (columns)** (120). |
 | **Show sticky lines** | on | The first lines of the blocks you're inside stay at the top of the editor as you scroll. |
 | **Sticky lines at most** | 5 | How many sticky lines can stack up (1 to 10). |
 | **Soft-wrap these files** | `*.md; *.txt; *.rst; *.adoc` | Files that open with long lines wrapped, as name patterns separated by `;`. **View ▸ Soft-Wrap** turns wrapping on or off in one editor. |

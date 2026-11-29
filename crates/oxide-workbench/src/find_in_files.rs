@@ -522,6 +522,7 @@ impl Widget for ResultList {
             line_height: 1.2,
             cell_grid: false,
             weight: 400.0,
+            ligatures: true,
         };
         let detail_style = ui_style(12.0);
         let first = (self.scroll / ROW) as usize;

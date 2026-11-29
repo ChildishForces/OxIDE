@@ -242,6 +242,11 @@ tokens! {
     /// Uses of the symbol at the caret (D-586): reads, and writes.
     EDITOR_USAGE = "editor.usage";
     EDITOR_USAGE_WRITE = "editor.usage_write";
+    /// Whitespace shown, the right margin, and the line over a function
+    /// (D-589).
+    EDITOR_WHITESPACE = "editor.whitespace";
+    EDITOR_RIGHT_MARGIN = "editor.right_margin";
+    EDITOR_SEPARATOR = "editor.method_separator";
     INLAY_TEXT = "editor.inlay_text";
     INLAY_BACKGROUND = "editor.inlay_background";
     /// Snippet stops: the current one and the others.

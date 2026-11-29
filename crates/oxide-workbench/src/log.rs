@@ -671,6 +671,7 @@ impl Details {
                 line_height: 1.5,
                 cell_grid: false,
                 weight: 400.0,
+                ligatures: true,
             };
             let fg = theme::UI_TEXT.get();
             let block = text.shape_block(

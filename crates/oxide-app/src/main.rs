@@ -350,6 +350,8 @@ fn main() {
         reopen,
         new_instance,
     } = Start::parse(std::env::args().skip(1));
+    // The editor font's choices, read off the UI thread (D-589).
+    oxide_workbench::warm_fonts();
     // One app (ADR 0022): a copy already running takes this launch's
     // folders (or the welcome screen), and this one is done.
     let socket = oxide_workbench::state::instance_socket();

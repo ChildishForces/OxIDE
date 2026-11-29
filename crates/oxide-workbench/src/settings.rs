@@ -606,6 +606,18 @@ pub fn reopen_last_project() -> bool {
     s.bool(STARTUP_REOPEN)
 }
 
+/// The editor font's choices (D-589): the default, then the installed
+/// fixed-pitch fonts.
+fn font_choices(_: Option<&Path>) -> Vec<(String, String)> {
+    std::iter::once((String::new(), "Default (JetBrains Mono)".to_string()))
+        .chain(
+            oxide_render::monospace_families()
+                .iter()
+                .map(|f| (f.clone(), f.clone())),
+        )
+        .collect()
+}
+
 /// The platform's own settings (D-160).
 pub fn platform() -> Vec<SettingDef> {
     let defs = vec![
@@ -675,6 +687,28 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .help("Where a project opened from a project's window opens. This window closes the project that's open there (saved) and opens the new one in its place."),
         // Editor.
+        SettingDef::choice_with(
+            "editor.font.family",
+            "Font",
+            "Editor/Font",
+            font_choices,
+            "",
+        )
+        .help("The installed fixed-pitch fonts. Characters it lacks come from the fallback font, then JetBrains Mono and Menlo."),
+        SettingDef::choice_with(
+            "editor.font.fallback",
+            "Fallback font",
+            "Editor/Font",
+            font_choices,
+            "",
+        ),
+        SettingDef::bool(
+            "editor.font.ligatures",
+            "Enable ligatures",
+            "Editor/Font",
+            true,
+        )
+        .help("Joins character pairs such as -> and != into one symbol, where the font has them."),
         SettingDef::int("editor.font.size", "Font size", "Editor/Font", 13, 8, 32),
         SettingDef::int(
             "editor.font.line_height",
@@ -702,6 +736,38 @@ pub fn platform() -> Vec<SettingDef> {
             10,
         ),
         SettingDef::bool("editor.caret_blink", "Caret blinks", "Editor/General", true),
+        // What the editor shows besides text (D-589), IntelliJ's Editor ▸
+        // General ▸ Appearance.
+        SettingDef::bool("editor.line_numbers", "Show line numbers", "Editor/General", true),
+        SettingDef::bool("editor.whitespace", "Show whitespaces", "Editor/General", false),
+        SettingDef::bool(
+            "editor.method_separators",
+            "Show method separators",
+            "Editor/General",
+            false,
+        )
+        .help("A line over each function and type, where the file's language has a grammar."),
+        SettingDef::bool(
+            "editor.right_margin.show",
+            "Show the right margin",
+            "Editor/General",
+            true,
+        ),
+        SettingDef::int(
+            "editor.right_margin",
+            "Right margin (columns)",
+            "Editor/General",
+            120,
+            20,
+            400,
+        ),
+        SettingDef::bool(
+            "editor.font.zoom_gestures",
+            "Change font size with ⌘ + mouse wheel and pinch",
+            "Editor/General",
+            true,
+        )
+        .help("In every editor at once, until you reset it (View ▸ Reset Font Size)."),
         SettingDef::bool(
             "editor.preview_tab",
             "Enable preview tab",
@@ -835,6 +901,12 @@ pub fn platform() -> Vec<SettingDef> {
         (crate::viewers::TRACKPAD_PANS_KEY, "UI Options"),
         ("editor.minimap", "Appearance"),
         ("editor.caret_blink", "Appearance"),
+        ("editor.line_numbers", "Appearance"),
+        ("editor.whitespace", "Appearance"),
+        ("editor.method_separators", "Appearance"),
+        ("editor.right_margin.show", "Appearance"),
+        ("editor.right_margin", "Appearance"),
+        ("editor.font.zoom_gestures", "Mouse Control"),
         ("editor.highlight_usages", "Highlight on Caret Movement"),
         ("editor.preview_tab", "Editor Tabs"),
         ("editor.sticky_lines", "Sticky Lines"),

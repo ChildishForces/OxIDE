@@ -122,6 +122,7 @@ impl App {
                 line_height: LINE_HEIGHT,
                 cell_grid: false,
                 weight: 400.0,
+                ligatures: true,
             },
             modifiers: ModifiersState::empty(),
             scroll: 0.0,

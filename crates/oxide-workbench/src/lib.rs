@@ -735,6 +735,71 @@ type OpenTabMenu = (
     Vec<TabMenu>,
 );
 
+/// How editors look, from the settings (D-589): the font family list
+/// (the user's choice, their fallback, then the default), ligatures, the
+/// size before zoom and what's shown besides text.
+#[derive(Clone, Debug, PartialEq)]
+struct EditorLook {
+    family: String,
+    ligatures: bool,
+    size: f32,
+    line_height: f32,
+    visuals: oxide_editor::Visuals,
+    separators: bool,
+}
+
+impl Default for EditorLook {
+    fn default() -> Self {
+        Self {
+            family: theme::MONO_FONT.to_string(),
+            ligatures: true,
+            size: 13.0,
+            line_height: 20.0,
+            visuals: oxide_editor::Visuals::default(),
+            separators: false,
+        }
+    }
+}
+
+/// The smallest and largest font sizes zooming reaches (points).
+const ZOOM_SIZES: (f32, f32) = (6.0, 72.0);
+
+impl EditorLook {
+    fn from_settings(s: &settings::Settings) -> Self {
+        let family = [
+            s.text("editor.font.family"),
+            s.text("editor.font.fallback"),
+            theme::MONO_FONT.to_string(),
+        ]
+        .into_iter()
+        .filter(|f| !f.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+        Self {
+            family,
+            ligatures: s.bool("editor.font.ligatures"),
+            size: s.int("editor.font.size") as f32,
+            line_height: s.int("editor.font.line_height") as f32,
+            visuals: oxide_editor::Visuals {
+                line_numbers: s.bool("editor.line_numbers"),
+                whitespace: s.bool("editor.whitespace"),
+                right_margin: s
+                    .bool("editor.right_margin.show")
+                    .then(|| s.int("editor.right_margin").max(1) as usize),
+                zoom_gestures: s.bool("editor.font.zoom_gestures"),
+            },
+            separators: s.bool("editor.method_separators"),
+        }
+    }
+
+    /// The font size and line height with `zoom` points added, the line
+    /// height growing in step.
+    fn size(&self, zoom: f32) -> (f32, f32) {
+        let size = (self.size + zoom).clamp(ZOOM_SIZES.0, ZOOM_SIZES.1).round();
+        (size, (self.line_height * size / self.size.max(1.0)).round())
+    }
+}
+
 /// Next / Previous Method's stop from byte `at` (D-587): the first
 /// start after it, or the last before it.
 fn next_stop(starts: &[usize], at: usize, down: bool) -> Option<usize> {
@@ -744,6 +809,9 @@ fn next_stop(starts: &[usize], at: usize, down: bool) -> Option<usize> {
         starts.iter().rev().copied().find(|&s| s < at)
     }
 }
+
+/// Read the editor font's choices off the UI thread (D-589), at startup.
+pub use oxide_render::warm_fonts;
 
 /// A file and a position in it (line, UTF-16 column).
 type Goto = (PathBuf, (u32, u32));
@@ -1005,6 +1073,15 @@ pub struct Workbench {
     nav: navigation::Navigation,
     /// The active editor and its text's version last frame (D-585).
     edit_seen: Option<(WidgetId, u64)>,
+    /// How editors look, from the settings (D-589).
+    look: EditorLook,
+    /// The editors' font zoom in points (⌘-wheel, pinch, ⌥⇧. / ⌥⇧,) and
+    /// the zoom last applied.
+    font_zoom: Rc<std::cell::Cell<f32>>,
+    zoom_applied: f32,
+    /// Method separators were worked out for this many parses and
+    /// documents (D-589).
+    separators_seen: Option<(u64, usize)>,
     /// A go-to asked for this frame, sent after the frame's edits.
     pending_goto: Option<(oxide_lsp::Goto, WidgetId)>,
     /// The last ⌘-hover word asked about (editor, char).
@@ -2259,6 +2336,10 @@ impl Workbench {
             excluded: Vec::new(),
             nav: navigation::Navigation::default(),
             edit_seen: None,
+            look: EditorLook::default(),
+            font_zoom: Rc::default(),
+            zoom_applied: 0.0,
+            separators_seen: None,
             pending_goto: None,
             intentions: intentions::Intentions::default(),
             pending_actions: None,
@@ -2764,6 +2845,8 @@ impl Workbench {
             tree.invalidate_all();
         }
         viewers::set_trackpad_pans(s.bool(viewers::TRACKPAD_PANS_KEY));
+        self.look = EditorLook::from_settings(s);
+        self.separators_seen = None;
         let hints = s.bool("editor.inlay_hints");
         if self.analysis.inlay_hints && !hints {
             for (editor, _) in self.all_docs() {
@@ -12642,8 +12725,14 @@ impl Workbench {
             0
         };
         let blink = self.settings.bool("editor.caret_blink");
-        let font = self.settings.int("editor.font.size") as f32;
-        let line = self.settings.int("editor.font.line_height") as f32;
+        self.apply_font_zoom();
+        let look = self.look.clone();
+        let (font, line) = look.size(self.font_zoom.get());
+        let zoom = self.font_zoom.clone();
+        let apply = move |e: &mut EditorView| {
+            e.set_font_zoom(zoom.clone());
+            e.set_typeface(&look.family, look.ligatures) | e.set_visuals(look.visuals.clone())
+        };
         let panes: Vec<WidgetId> = self
             .diffs
             .iter()
@@ -12652,7 +12741,7 @@ impl Workbench {
             .collect();
         for editor in panes {
             if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
-                && (e.set_behaviour(0, blink) | e.set_font(font, line))
+                && (e.set_behaviour(0, blink) | e.set_font(font, line) | apply(e))
             {
                 let f = tree.frame(editor);
                 tree.invalidate(f);
@@ -12667,7 +12756,60 @@ impl Workbench {
                 e.set_minimap(self.minimap);
             }
             if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
-                && (e.set_behaviour(sticky, blink) | e.set_font(font, line))
+                && (e.set_behaviour(sticky, blink) | e.set_font(font, line) | apply(e))
+            {
+                let f = tree.frame(editor);
+                tree.invalidate(f);
+            }
+        }
+    }
+
+    /// The font zoom changed (⌘-wheel, pinch, the zoom actions; D-589):
+    /// kept within the sizes zooming reaches, and the size shown in the
+    /// status bar.
+    fn apply_font_zoom(&mut self) {
+        let z = self.font_zoom.get();
+        if z == self.zoom_applied {
+            return;
+        }
+        let lo = ZOOM_SIZES.0 - self.look.size;
+        let hi = ZOOM_SIZES.1 - self.look.size;
+        let z = z.clamp(lo, hi);
+        self.font_zoom.set(z);
+        let (size, _) = self.look.size(z);
+        if size != self.look.size(self.zoom_applied).0 {
+            self.notice = Some(if z.round() == 0.0 {
+                format!("Editor font size: {size} pt")
+            } else {
+                format!(
+                    "Editor font size: {size} pt (View ▸ Reset Font Size for {} pt)",
+                    self.look.size
+                )
+            });
+        }
+        self.zoom_applied = z;
+    }
+
+    /// Method separators (D-589): each editor's functions' lines, from its
+    /// syntax tree, worked out again when a parse lands or the documents
+    /// change; none with the setting off.
+    fn sync_method_separators(&mut self, tree: &mut WidgetTree) {
+        let docs = self.all_docs();
+        let key = (self.syntax.parses, docs.len());
+        if self.separators_seen == Some(key) {
+            return;
+        }
+        self.separators_seen = Some(key);
+        for (editor, _) in docs {
+            let lines = match tree.get_mut_quiet::<EditorView>(editor) {
+                Some(e) if self.look.separators => {
+                    let rope = e.buffer.rope().clone();
+                    self.syntax.method_head_lines(editor, &rope)
+                }
+                _ => Vec::new(),
+            };
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
+                && e.set_separators(lines)
             {
                 let f = tree.frame(editor);
                 tree.invalidate(f);
@@ -13167,6 +13309,22 @@ impl Workbench {
         // The rest of S1 (D-587).
         if *action == actions::RECENT_LOCATIONS {
             self.show_recent_locations(tree);
+            return true;
+        }
+        // The editors' font size (D-589): a point at a time, or back.
+        if *action == actions::INCREASE_FONT_SIZE || *action == actions::DECREASE_FONT_SIZE {
+            let step = if *action == actions::INCREASE_FONT_SIZE {
+                1.0
+            } else {
+                -1.0
+            };
+            self.font_zoom.set(self.font_zoom.get().round() + step);
+            self.sync_minimap(tree);
+            return true;
+        }
+        if *action == actions::RESET_FONT_SIZE {
+            self.font_zoom.set(0.0);
+            self.sync_minimap(tree);
             return true;
         }
         if (*action == actions::METHOD_DOWN || *action == actions::METHOD_UP)
@@ -13710,6 +13868,9 @@ impl WindowDelegate for Workbench {
             .contains(action)
                 && self.editors.active().is_some())
             || (*action == actions::RECENT_FILES && !self.recent_files.is_empty())
+            || ([actions::INCREASE_FONT_SIZE, actions::DECREASE_FONT_SIZE].contains(action)
+                && self.editors.active().is_some())
+            || (*action == actions::RESET_FONT_SIZE && self.font_zoom.get() != 0.0)
             || (*action == actions::RECENT_LOCATIONS
                 && !self.nav.recent_places(false).is_empty())
             || ([
@@ -14084,6 +14245,7 @@ impl WindowDelegate for Workbench {
         self.run_status(tree);
         step.done("run_status");
         self.sync_minimap(tree);
+        self.sync_method_separators(tree);
         step.done("sync_minimap");
         self.run_git(tree);
         step.done("run_git");
@@ -15260,6 +15422,51 @@ mod tests {
             measure(&mut tree, &mut text, &wb),
             (40.0, (37.0, 40.0), 40.0)
         );
+    }
+
+    /// How editors look (D-589): the font settings become a family list
+    /// (choice, fallback, default) and ligatures; the zoom actions change
+    /// every editor's size within its bounds, Reset puts it back, and the
+    /// status bar says the size.
+    #[test]
+    fn editor_font_settings_and_zoom() {
+        use serde_json::Value;
+        let (mut tree, mut wb, dir) = bench();
+        use settings::Scope;
+        wb.settings.set(
+            "editor.font.family",
+            Some(Value::from("Menlo")),
+            Scope::Global,
+        );
+        wb.settings.set(
+            "editor.font.ligatures",
+            Some(Value::Bool(false)),
+            Scope::Global,
+        );
+        wb.settings.set(
+            "editor.line_numbers",
+            Some(Value::Bool(false)),
+            Scope::Global,
+        );
+        wb.apply_settings(&mut tree);
+        assert_eq!(wb.look.family, format!("Menlo, {}", theme::MONO_FONT));
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        wb.sync_minimap(&mut tree);
+        let a = wb.editors.active().unwrap().editor;
+        let size = |tree: &mut WidgetTree| tree.get_mut::<EditorView>(a).unwrap().font_size();
+        assert_eq!(size(&mut tree), 13.0);
+        perform(&mut wb, &mut tree, &actions::INCREASE_FONT_SIZE);
+        perform(&mut wb, &mut tree, &actions::INCREASE_FONT_SIZE);
+        assert_eq!(size(&mut tree), 15.0);
+        assert!(wb.notice.as_deref().is_some_and(|n| n.contains("15 pt")));
+        for _ in 0..100 {
+            perform(&mut wb, &mut tree, &actions::DECREASE_FONT_SIZE);
+        }
+        assert_eq!(size(&mut tree), ZOOM_SIZES.0, "no smaller than that");
+        perform(&mut wb, &mut tree, &actions::RESET_FONT_SIZE);
+        assert_eq!(size(&mut tree), 13.0);
+        assert!(!wb.validate_action(&actions::RESET_FONT_SIZE));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Reopen Closed Tab (D-587): the last tab closed comes back with

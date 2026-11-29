@@ -689,6 +689,7 @@ impl TreeView {
                 cell_grid: false,
                 // Inter, as IntelliJ: regular weight (D-135).
                 weight: 400.0,
+                ligatures: true,
             },
             label: "Project".into(),
             on_open: None,

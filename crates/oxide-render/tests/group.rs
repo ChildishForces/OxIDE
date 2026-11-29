@@ -41,6 +41,7 @@ fn content(s: &mut Scene, text: &mut TextSystem) {
         line_height: 1.2,
         cell_grid: false,
         weight: 400.0,
+        ligatures: true,
     };
     let line = text.shape_line(
         "Fade",

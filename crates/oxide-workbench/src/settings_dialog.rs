@@ -2371,10 +2371,11 @@ mod tests {
         // Every word must be found; the label's matches lit.
         let t = terms("edit font");
         let rows = tree_rows(&paths, &d, &HashSet::new(), &t);
-        // The Terminal's page has a font and mentions the editor (D-453).
+        // The Terminal's page has a font and mentions the editor (D-453);
+        // General changes the editor's font size by gestures (D-589).
         assert_eq!(
             shape(&rows),
-            ["v Editor", "  Font", "v Tools", "  Terminal"]
+            ["v Editor", "  Font", "  General", "v Tools", "  Terminal"]
         );
         assert_eq!(rows[0].lit.first(), Some(&(0..4)));
         assert_eq!(rows[1].lit.first(), Some(&(0..4)));
@@ -2411,6 +2412,7 @@ mod tests {
             [
                 "Appearance",
                 "Sticky Lines",
+                "Mouse Control",
                 "Editor Tabs",
                 "Highlight on Caret Movement",
                 "Soft Wraps"

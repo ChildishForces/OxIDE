@@ -71,6 +71,7 @@ impl Font {
             line_height: 1.25,
             cell_grid: false,
             weight: face.weight,
+            ligatures: true,
         }
     }
 }

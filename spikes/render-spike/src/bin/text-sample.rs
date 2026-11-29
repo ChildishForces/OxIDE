@@ -50,6 +50,7 @@ fn main() {
         line_height: 1.5,
         cell_grid: false,
         weight: 400.0,
+        ligatures: true,
     };
     for (i, l) in LINES.iter().enumerate() {
         let line = text.shape_line(l, &[], fg, &style, scale);

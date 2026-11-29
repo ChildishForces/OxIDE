@@ -299,6 +299,7 @@ impl BranchList {
             line_height: 1.2,
             cell_grid: false,
             weight: 400.0,
+            ligatures: true,
         };
         let base = match &r.kind {
             RowKind::Group { .. } => SECONDARY,

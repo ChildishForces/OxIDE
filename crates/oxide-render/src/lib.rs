@@ -25,4 +25,7 @@ pub use icon::{Icon, set_icon_palette};
 pub use renderer::{FrameStats, Renderer};
 pub use scene::{Backdrop, Color, Group, Quad, Rect, Scene, Sprite, SurfaceQuad};
 pub use surface::{Frame, Surface, SurfaceId};
-pub use text::{GlyphRendering, ShapedLine, SpanStyle, TextBlock, TextStyle, TextSystem};
+pub use text::{
+    GlyphRendering, ShapedLine, SpanStyle, TextBlock, TextStyle, TextSystem, monospace_families,
+    warm_fonts,
+};

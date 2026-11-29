@@ -560,7 +560,15 @@ mod highlight_tests {
                 at("fn helper"),
                 at("enum E"),
             ]
+        ); // Separators go over their first lines, attributes included.
+        let src2 = "#[derive(Debug)]\nstruct S { a: u8 }\n\nfn g() {}\n";
+        let rope2 = oxide_syntax::Rope::from_str(src2);
+        let doc2 = SyntaxDoc::new(
+            std::sync::Arc::new(rust_grammar().unwrap()),
+            &oxide_syntax::Languages::none(),
+            &rope2,
         );
+        assert_eq!(doc2.method_head_lines(&rope2), [0, 3]);
     }
 
     /// Where hints over a symbol go (D-481): above its attributes (their

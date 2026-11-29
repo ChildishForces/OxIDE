@@ -1416,6 +1416,7 @@ impl DocPopup {
             line_height: 1.35,
             cell_grid: false,
             weight: 400.0,
+            ligatures: true,
         };
         let inner = self.max_w - 2.0 * self.pad();
         // A popup is at least 120 px wide; fitted text as narrow as it is.

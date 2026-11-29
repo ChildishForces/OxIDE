@@ -52,6 +52,7 @@ impl InlineEdit {
                 line_height: height / size,
                 cell_grid: true,
                 weight: 400.0,
+                ligatures: true,
             },
             height,
             min_w: 0.0,

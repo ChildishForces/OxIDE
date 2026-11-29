@@ -176,6 +176,30 @@ pub fn clipboard_history() -> Vec<String> {
     HISTORY.with(|h| h.borrow().clone())
 }
 
+/// What an editor shows besides its text (D-589), IntelliJ's Editor ▸
+/// General ▸ Appearance.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Visuals {
+    pub line_numbers: bool,
+    /// A dot for each space, a line for each tab.
+    pub whitespace: bool,
+    /// A vertical guide at this column.
+    pub right_margin: Option<usize>,
+    /// ⌘-wheel and pinch change the font size.
+    pub zoom_gestures: bool,
+}
+
+impl Default for Visuals {
+    fn default() -> Self {
+        Self {
+            line_numbers: true,
+            whitespace: false,
+            right_margin: None,
+            zoom_gestures: false,
+        }
+    }
+}
+
 /// A problem to underline. Positions are byte offsets within the line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditorDiagnostic {
@@ -373,6 +397,13 @@ pub struct EditorView {
     /// Line numbers and the gutter (off for a plain text box, e.g. a
     /// commit message; D-154), and the hint shown while it's empty.
     gutter: bool,
+    /// What the text shows besides itself (settings, D-589).
+    visuals: Visuals,
+    /// Lines with a separator over them (functions, D-589).
+    separators: Vec<usize>,
+    /// The editors' shared font zoom in points, changed by ⌘-wheel and
+    /// pinch where `zoom_gestures` (D-589); the owner applies it.
+    font_zoom: Option<std::rc::Rc<std::cell::Cell<f32>>>,
     placeholder: Option<String>,
     /// Blame annotations (D-156): a label per line (`None` for lines not
     /// committed yet), shown before the line numbers; their column's
@@ -1908,6 +1939,9 @@ impl EditorView {
             char_bgs: Vec::new(),
             usages: Vec::new(),
             gutter: true,
+            visuals: Visuals::default(),
+            separators: Vec::new(),
+            font_zoom: None,
             placeholder: None,
             annotations: None,
             sticky_max: MAX_STICKY,
@@ -1989,6 +2023,7 @@ impl EditorView {
                 line_height: LINE_HEIGHT / FONT_SIZE,
                 cell_grid: true,
                 weight: 400.0,
+                ligatures: true,
             },
             scroll_y: 0.0,
             scroll_x: 0.0,
@@ -2503,6 +2538,20 @@ impl EditorView {
             if !cx.scene.shows(Rect::new(clip.x, y, clip.w, self.line_h)) {
                 continue;
             }
+            // The right margin and a separator over its line (D-589).
+            if let Some(col) = self.visuals.right_margin {
+                let x = ((self.text_x() + col as f32 * self.char_w) * s).round() / s;
+                cx.scene.quad(Quad::fill(
+                    Rect::new(x, y, (1.0 / s).max(1.0), self.line_h),
+                    theme::EDITOR_RIGHT_MARGIN.get(),
+                ));
+            }
+            if line > 0 && self.separators.binary_search(&line).is_ok() {
+                cx.scene.quad(Quad::fill(
+                    Rect::new(clip.x, y, clip.w, (1.0 / s).max(1.0)),
+                    theme::EDITOR_SEPARATOR.get(),
+                ));
+            }
             let Some(parts) = parts_of.get(&line) else {
                 continue;
             };
@@ -2844,6 +2893,7 @@ impl EditorView {
                 .max()
                 .unwrap_or(0)
                 .max(3),
+            None if !self.visuals.line_numbers => 0,
             None => self.buffer.line_count().to_string().len().max(3),
         } as f32;
         digits * self.char_w + 4.0 + self.number_right() + self.annotation_w + self.fold_w()
@@ -3056,6 +3106,58 @@ impl EditorView {
         self.numbers.clear();
         self.line_spans.clear();
         true
+    }
+
+    /// The editor's font family (a CSS-style list, the user's first) and
+    /// whether it shows ligatures (settings, D-589). Returns whether
+    /// anything changed (repaint the editor then).
+    pub fn set_typeface(&mut self, family: &str, ligatures: bool) -> bool {
+        if self.style.family == family && self.style.ligatures == ligatures {
+            return false;
+        }
+        self.style.family = family.to_string().into();
+        self.style.ligatures = ligatures;
+        self.cache_scale = 0.0;
+        self.lines.clear();
+        self.numbers.clear();
+        self.line_spans.clear();
+        true
+    }
+
+    /// What the text shows besides itself (D-589). Returns whether it
+    /// changed (repaint the editor then).
+    pub fn set_visuals(&mut self, visuals: Visuals) -> bool {
+        if self.visuals == visuals {
+            return false;
+        }
+        self.visuals = visuals;
+        self.numbers.clear();
+        true
+    }
+
+    /// Whether hints get a row over `line` (where its separator goes).
+    fn has_hint_row(&self, line: usize) -> bool {
+        self.line_hints
+            .iter()
+            .any(|(m, _)| self.hint_line(*m) == Some(line))
+    }
+
+    /// Lines to draw a separator over (functions, D-589), in any order.
+    /// Returns whether they changed (repaint the editor then).
+    pub fn set_separators(&mut self, mut lines: Vec<usize>) -> bool {
+        lines.sort_unstable();
+        lines.dedup();
+        if lines == self.separators {
+            return false;
+        }
+        self.separators = lines;
+        true
+    }
+
+    /// The editors' shared font zoom (D-589): ⌘-wheel and pinch change it
+    /// when `visuals.zoom_gestures`; the owner applies it to every editor.
+    pub fn set_font_zoom(&mut self, zoom: std::rc::Rc<std::cell::Cell<f32>>) {
+        self.font_zoom = Some(zoom);
     }
 
     /// Each line's height (logical px).
@@ -4514,16 +4616,18 @@ impl EditorView {
                     theme::SHELL.get(),
                 ));
             }
-            let style = self.number_style();
-            let number_text = self.number_text(line);
-            let number_right = self.number_right();
-            let num = self.numbers.entry((line, false)).or_insert_with(|| {
-                cx.text
-                    .shape_line(&number_text, &[], theme::LINE_NUMBER.get(), &style, s)
-            });
-            let nx = b.x + gutter - fold_w - number_right - num.width / s;
-            let ny = ((y + (self.line_h - num.height / s) / 2.0) * s).round() / s;
-            cx.text.paint_line(cx.scene, num, (nx, ny));
+            if self.visuals.line_numbers {
+                let style = self.number_style();
+                let number_text = self.number_text(line);
+                let number_right = self.number_right();
+                let num = self.numbers.entry((line, false)).or_insert_with(|| {
+                    cx.text
+                        .shape_line(&number_text, &[], theme::LINE_NUMBER.get(), &style, s)
+                });
+                let nx = b.x + gutter - fold_w - number_right - num.width / s;
+                let ny = ((y + (self.line_h - num.height / s) / 2.0) * s).round() / s;
+                cx.text.paint_line(cx.scene, num, (nx, ny));
+            }
             cx.scene.push_clip(self.text_rect());
             let disp = self.display(line);
             let shaped = self.shaped(cx, line, &disp);
@@ -5089,7 +5193,7 @@ impl Widget for EditorView {
             // the caret's line; a breakpoint's dot instead, and while the
             // mouse is over it a faint dot fading in as the number fades
             // out (D-242).
-            if self.gutter && sub == 0 && bp.is_none() {
+            if self.gutter && self.visuals.line_numbers && sub == 0 && bp.is_none() {
                 let current = caret_rows.contains(&line);
                 let color = if current {
                     LINE_NUMBER_CURRENT
@@ -5197,6 +5301,26 @@ impl Widget for EditorView {
             }
 
             cx.scene.push_clip(text_clip);
+            // The right margin (D-589): its column, unshifted by wraps.
+            if let Some(col) = self.visuals.right_margin {
+                let x = ((text_x + col as f32 * self.char_w) * s).round() / s;
+                cx.scene.quad(Quad::fill(
+                    Rect::new(x, y, (1.0 / s).max(1.0), self.line_h),
+                    theme::EDITOR_RIGHT_MARGIN.get(),
+                ));
+            }
+            // A separator over a function (D-589), on its first row (or
+            // over the hints above it, `draw_hints`).
+            if sub == 0
+                && line > 0
+                && self.separators.binary_search(&line).is_ok()
+                && !self.has_hint_row(line)
+            {
+                cx.scene.quad(Quad::fill(
+                    Rect::new(text_clip.x, y, text_clip.w, (1.0 / s).max(1.0)),
+                    theme::EDITOR_SEPARATOR.get(),
+                ));
+            }
             let line_start = self.buffer.rope().line_to_char(line);
             let line_len = self.buffer.line_len(line);
             // Hints spliced in (none while composing on the caret line).
@@ -5268,6 +5392,28 @@ impl Widget for EditorView {
                     Rect::new(text_x + x0, y, (x1 - x0).max(1.0), self.line_h),
                     color.get(),
                 ));
+            }
+
+            // Whitespace (D-589): a dot for each space, a line for a tab.
+            if self.visuals.whitespace {
+                let text = self.buffer.line(line);
+                let color = theme::EDITOR_WHITESPACE.get();
+                for (c, ch) in text.chars().enumerate() {
+                    if (ch != ' ' && ch != '\t') || !on_row(c) {
+                        continue;
+                    }
+                    let b = self.buffer.line_col_to_byte(line, c);
+                    let x0 = text_x + shaped_plain.x_for_byte(tp(b)) / s;
+                    let x1 = text_x + shaped_plain.x_for_byte(ep(b + 1)) / s;
+                    let mid = y + self.line_h / 2.0;
+                    let r = if ch == ' ' {
+                        let d = 2.0;
+                        Rect::new((x0 + x1 - d) / 2.0, mid - d / 2.0, d, d)
+                    } else {
+                        Rect::new(x0 + 2.0, mid - 0.5, (x1 - x0 - 4.0).max(1.0), 1.0)
+                    };
+                    cx.scene.quad(Quad::fill(r, color).rounded(1.0));
+                }
             }
 
             // Uses of the symbol at the caret (D-586), under find matches.
@@ -5766,6 +5912,29 @@ impl Widget for EditorView {
                 }
                 if *dx != 0.0 {
                     self.scroll_by(*dx, 0.0);
+                }
+                cx.set_needs_display();
+                true
+            }
+            // ⌘-wheel zooms the font (D-589): a point a notch, or a point
+            // per 30 px of a trackpad's scroll.
+            Event::Scroll { dy, precise, .. }
+                if cx.modifiers().super_key()
+                    && self.visuals.zoom_gestures
+                    && self.font_zoom.is_some() =>
+            {
+                let step = if *precise { -dy / 30.0 } else { -dy.signum() };
+                if let Some(z) = &self.font_zoom {
+                    z.set(z.get() + step);
+                }
+                cx.set_needs_display();
+                true
+            }
+            Event::Magnify { delta, .. }
+                if self.visuals.zoom_gestures && self.font_zoom.is_some() =>
+            {
+                if let Some(z) = &self.font_zoom {
+                    z.set(z.get() + *delta * 20.0);
                 }
                 cx.set_needs_display();
                 true
@@ -7331,6 +7500,49 @@ mod tests {
         remember_copied("X", false);
         e.paste_text("X");
         assert_eq!(e.buffer.text(), "one\nzero\ntXwo");
+    }
+
+    /// What the editor shows (D-589): without line numbers the gutter is
+    /// only its icons' and folds' width; the typeface and visuals report
+    /// a change once; ⌘-wheel and pinch change the shared zoom only where
+    /// gestures are on.
+    #[test]
+    fn visuals_typeface_and_zoom_gestures() {
+        let (mut tree, id) = in_tree("fn a() {}\n");
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let with_numbers = e.gutter_width();
+        let mut v = Visuals {
+            line_numbers: false,
+            whitespace: true,
+            right_margin: Some(80),
+            zoom_gestures: false,
+        };
+        assert!(e.set_visuals(v.clone()));
+        assert!(!e.set_visuals(v.clone()), "once");
+        assert!(e.gutter_width() < with_numbers - 2.0 * e.char_w);
+        assert!(e.set_typeface("Menlo, JetBrains Mono", false));
+        assert!(!e.set_typeface("Menlo, JetBrains Mono", false));
+        assert!(!e.style.ligatures);
+        assert!(e.set_separators(vec![3, 0, 3]));
+        assert_eq!(e.separators, [0, 3]);
+        let zoom: std::rc::Rc<std::cell::Cell<f32>> = Default::default();
+        e.set_font_zoom(zoom.clone());
+        let mid = (400.0, 300.0);
+        tree.set_modifiers(winit::keyboard::ModifiersState::SUPER);
+        tree.scroll(mid, 0.0, -3.0, false);
+        assert_eq!(zoom.get(), 0.0, "gestures off: a scroll");
+        v.zoom_gestures = true;
+        tree.get_mut_quiet::<EditorView>(id).unwrap().set_visuals(v);
+        tree.scroll(mid, 0.0, -3.0, false);
+        assert_eq!(zoom.get(), 1.0, "a notch up: a point bigger");
+        tree.set_modifiers(winit::keyboard::ModifiersState::empty());
+        tree.magnify(mid, 0.1);
+        assert_eq!(zoom.get(), 3.0, "a pinch outwards");
+        // Painting with every visual on doesn't fail.
+        tree.paint(
+            &mut oxide_render::Scene::new(1.0),
+            &mut oxide_render::TextSystem::new(),
+        );
     }
 
     /// Usage highlights (D-586): kept in order, the rows of the old and

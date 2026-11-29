@@ -5435,6 +5435,7 @@ impl Widget for DiffView {
             line_height: 1.2,
             cell_grid: false,
             weight: 400.0,
+            ligatures: true,
         };
         let ui = oxide_ui::kit::widgets::ui_style(12.0);
         let mut y = b.y + 4.0;

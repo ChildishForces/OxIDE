@@ -380,6 +380,11 @@ impl DocSyntax {
         crate::method_starts(|parent| self.symbol_children(rope, parent))
     }
 
+    /// Method separators' lines (D-589): see [`crate::method_head_lines`].
+    pub fn method_head_lines(&self, rope: &Rope) -> Vec<usize> {
+        crate::method_head_lines(|parent| self.symbol_children(rope, parent))
+    }
+
     /// Whether a tree has arrived yet.
     pub fn ready(&self) -> bool {
         self.tree.is_some()

@@ -1057,6 +1057,21 @@ mod verify {
         n
     }
 
+    /// The first visible line that starts a function with `room` visible
+    /// lines below it (else the first that starts one).
+    fn code_line_with_room(t: &mut WidgetTree, editor: WidgetId, room: usize) -> usize {
+        let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+        let rows = e.visible_lines();
+        let starts = |l: usize| {
+            let text = e.buffer.line(l);
+            let text = text.trim_start();
+            text.starts_with("pub fn ") || text.starts_with("fn ")
+        };
+        rows.clone()
+            .find(|&l| starts(l) && l + room < rows.end)
+            .unwrap_or_else(|| code_line(t, editor))
+    }
+
     /// The first visible line that starts a function (real code, not a
     /// comment).
     fn code_line(t: &mut WidgetTree, editor: WidgetId) -> usize {
@@ -1552,10 +1567,23 @@ mod verify {
                     // becomes comment; `*/` three lines below it ends it
                     // (typing may have scrolled the view, so not three
                     // below the first function in view).
+                    // With room below for `*/` three lines on: the view's
+                    // last rows are under its horizontal scrollbar.
+                    // Three lines on, if they're in view (not under the
+                    // view's bottom edge); else on the same line.
+                    let visible_end = t
+                        .get_mut_quiet::<EditorView>(editor)
+                        .unwrap()
+                        .visible_lines()
+                        .end;
                     let line = if text == "*/" {
-                        opened.get() + 3
+                        if opened.get() + 5 < visible_end {
+                            opened.get() + 3
+                        } else {
+                            opened.get()
+                        }
                     } else {
-                        let l = code_line(t, editor);
+                        let l = code_line_with_room(t, editor, 6);
                         opened.set(l);
                         l
                     };
@@ -1565,9 +1593,13 @@ mod verify {
                         .get_mut_quiet::<EditorView>(editor)
                         .unwrap()
                         .rows_rect(line..line + 1);
-                    let p = (ef.x + 120.0, row.y + row.h / 2.0);
-                    t.mouse_down(p, MouseButton::Left, 1);
-                    t.mouse_up(p, MouseButton::Left);
+                    // `*/` on the line `/*` went on: right after it, where
+                    // the caret is (`/**/`, the code around it intact).
+                    if !(text == "*/" && line == opened.get()) {
+                        let p = (ef.x + 120.0, row.y + row.h / 2.0);
+                        t.mouse_down(p, MouseButton::Left, 1);
+                        t.mouse_up(p, MouseButton::Left);
+                    }
                     t.key_event(&Event::Ime(Ime::Commit(text.into())));
                     let doc = syntax.borrow().clone().unwrap();
                     let rows = reparse(t, editor, &doc);

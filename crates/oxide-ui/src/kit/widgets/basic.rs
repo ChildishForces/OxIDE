@@ -15,6 +15,7 @@ pub fn ui_style(size: f32) -> TextStyle {
         line_height: 1.3,
         cell_grid: false,
         weight: 400.0,
+        ligatures: true,
     }
 }
 

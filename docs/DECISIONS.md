@@ -8685,6 +8685,42 @@ The Medium gaps left in S1 (GAPS §1–§4), with IntelliJ's macOS keys.
   - the workbench: Reopen Closed Tab, pinning and its menu rules, the preview tab and the Project view's queue, Recent Locations, Paste from History, the method stop choice, and statement styles.
 - **Live check:** a snapshot of `axum-service` with `state.rs` pinned (its pin showing) and `Cargo.lock` previewed with Space (italic, the focus still in the Project view). The first run showed the pin missing on an unselected tab, because the tab bar's reveal target didn't count pins. That's fixed, and the tab bar test now checks it.
 
+### D-588 · S2's choices (user)
+
+- **Ligatures:** they become a setting, **on by default**, as OxIDE has shown them so far (IntelliJ ships them off). This settles the open item from the Phase 0 font notes.
+- **Zoom IDE scales everything,** as a browser's zoom does: one zoom level, layouts unchanged. The UI font's family becomes a setting, but its size isn't a separate one.
+- **The colour scheme editor is in S2, in full:** every syntax and UI colour with a picker and font styles, Duplicate, Rename and Restore Defaults, saved as the user's own theme file.
+
+### D-589 · The editor font: family, fallback, ligatures, zoom; line numbers, whitespace, separators, the right margin (S2)
+
+- **Font family (GAPS §1 and §3, High):**
+  - **Editor ▸ Font ▸ Font** offers the installed fixed-pitch fonts: `oxide_render::monospace_families`, every family whose regular face's `post` table says fixed-pitch, read once on a thread at startup (`warm_fonts`);
+  - **Fallback font** comes next, then the default (`JetBrains Mono, Menlo, monospace`), as one family list in `TextStyle`;
+  - **Enable ligatures** (on, D-588): `TextStyle::ligatures`, a new field (every literal in the workspace sets it), which turns `liga` and `calt` off when it's off;
+  - `EditorView::set_typeface` applies them to every editor, diffs included.
+- **Font zoom (GAPS §1 and §3):** one zoom for every editor (IntelliJ's "all editors"), in points over the setting's size:
+  - **Increase / Decrease / Reset Font Size** (⌥⇧. / ⌥⇧, / no key) in the View menu;
+  - ⌘-wheel (a point a notch, or per 30 px of a trackpad's scroll) and pinch, with **Change font size with ⌘ + mouse wheel and pinch** (on; IntelliJ's is off, but its pinch zoom is on and OxIDE makes them one setting);
+  - the line height grows in step, the size stays within 6 to 72 points, and the status bar says the new size;
+  - the editors share an `Rc<Cell<f32>>`, which the workbench compares and applies each frame (one comparison; nothing at rest).
+- **Display options (GAPS §3):** in **Editor ▸ General**:
+  - **Show line numbers** (on): off, the gutter is only its icons' and folds' width;
+  - **Show whitespaces** (off): a dot for each space and a line for each tab;
+  - **Show method separators** (off): a line over each function and container, from the syntax tree's symbols (`method_head_lines`: a symbol's first line, attributes included), placed over its hints' row when it has one, worked out again when a parse lands;
+  - **Show the right margin** (on, at **Right margin (columns)**, 120, as IntelliJ).
+  - All are drawn per row inside the row's rect (hint rows too), so row repaints and blits stay exact. There are three new theme colours: `editor.whitespace`, `editor.right_margin` and `editor.method_separator`.
+- **Tests:**
+  - `oxide-render`: the font list (Menlo in, Helvetica out, sorted); ligatures off changing JetBrains Mono's glyphs for `->`;
+  - `oxide-editor`: the gutter without numbers, the typeface and visuals reporting a change once, separators, and ⌘-wheel and pinch changing the shared zoom only where gestures are on;
+  - `oxide-lang-rust`: separators' head lines;
+  - the workbench: the family list from the settings, and the zoom actions with their bounds, reset and status.
+- **The editor's damage check works again:**
+  - `editor-spike --verify-partial` had stopped at "`*/` recolours the rows below it" since before S1 (D-584).
+  - The verifier was at fault, not the editor: the only function in view was on the view's last line, so its click for `*/` three lines on fell past the visible rows and moved no caret.
+  - It now picks a function with room below, else types `*/` right after the `/*` (an empty comment, the code intact, still recolouring every row below).
+  - All 334 steps match a full redraw, sticky headers show in 5 of 7 steps, and kit-spike (60) and ui-spike (19) match too.
+- **Live check:** a snapshot of `axum-service` with Menlo, ligatures off, whitespace, separators and a margin at 80, after Increase Font Size. The first run showed two faults, both fixed and checked again: the margin broke on code vision's rows, and separators sat under attributes instead of over them.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

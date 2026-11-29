@@ -435,6 +435,16 @@ impl Syntax {
             .unwrap_or_default()
     }
 
+    /// Where method separators go in `editor` (D-589): its functions' and
+    /// containers' first lines.
+    pub fn method_head_lines(&self, editor: WidgetId, rope: &Rope) -> Vec<usize> {
+        self.docs
+            .get(&editor)
+            .and_then(|d| d.parse.as_ref())
+            .map(|(_, s)| s.borrow().method_head_lines(rope))
+            .unwrap_or_default()
+    }
+
     /// The name of `editor`'s grammar (to find its language's symbol
     /// icons).
     pub fn grammar_name(&self, editor: WidgetId) -> Option<&'static str> {

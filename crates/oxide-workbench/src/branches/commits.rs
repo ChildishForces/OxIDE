@@ -210,6 +210,7 @@ impl Widget for CommitList {
             line_height: 1.2,
             cell_grid: false,
             weight: 400.0,
+            ligatures: true,
         };
         let mid = |y: f32, lh: f32| ((y + (h - lh) / 2.0) * scale).round() / scale;
         for (i, item) in s.items.iter().enumerate() {

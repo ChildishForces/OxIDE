@@ -228,6 +228,11 @@ pub mod actions {
     pub const REOPEN_CLOSED_TAB: Action = Action::new("ide.reopenClosedTab");
     pub const PIN_TAB: Action = Action::new("editor.pinTab");
     pub const RECENT_LOCATIONS: Action = Action::new("ide.recentLocations");
+    /// The editors' font size, zoomed (D-589): IntelliJ's
+    /// EditorIncreaseFontSize, EditorDecreaseFontSize, EditorResetFontSize.
+    pub const INCREASE_FONT_SIZE: Action = Action::new("editor.increaseFontSize");
+    pub const DECREASE_FONT_SIZE: Action = Action::new("editor.decreaseFontSize");
+    pub const RESET_FONT_SIZE: Action = Action::new("editor.resetFontSize");
 }
 
 /// A key plus modifiers, e.g. `cmd+shift+z`. `key` is the base key, without
@@ -504,6 +509,8 @@ impl Keymap {
             ("ctrl+up", METHOD_UP),
             ("cmd+shift+t", REOPEN_CLOSED_TAB),
             ("cmd+shift+e", RECENT_LOCATIONS),
+            ("alt+shift+.", INCREASE_FONT_SIZE),
+            ("alt+shift+,", DECREASE_FONT_SIZE),
             ("tab", INSERT_TAB),
             ("shift+tab", INSERT_BACKTAB),
             ("escape", CANCEL),
@@ -762,6 +769,9 @@ impl ActionRegistry {
             (REOPEN_CLOSED_TAB, "Reopen Closed Tab"),
             (PIN_TAB, "Pin Tab"),
             (RECENT_LOCATIONS, "Recent Locations"),
+            (INCREASE_FONT_SIZE, "Increase Font Size"),
+            (DECREASE_FONT_SIZE, "Decrease Font Size"),
+            (RESET_FONT_SIZE, "Reset Font Size"),
             (FLASH_REPAINTS, "Flash Repainted Regions (Debug)"),
         ] {
             r.register(a, t);

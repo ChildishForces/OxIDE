@@ -782,6 +782,7 @@ impl TerminalView {
                 line_height: 0.0,
                 cell_grid: true,
                 weight: 400.0,
+                ligatures: true,
             },
             char_w: 8.0,
             line_h: 16.0,

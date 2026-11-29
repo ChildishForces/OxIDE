@@ -102,6 +102,7 @@ fn over_quads_under_text_and_clipped() {
         line_height: 1.2,
         cell_grid: false,
         weight: 700.0,
+        ligatures: true,
     };
     let line = text.shape_line("MM", &[], Color::rgba(0.0, 0.0, 0.0, 1.0), &style, 1.0);
     text.paint_line(&mut s, &line, (2.0, 2.0));
