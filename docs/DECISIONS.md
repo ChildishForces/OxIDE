@@ -7949,6 +7949,20 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - The unit test now covers both: a trackpad's 40 px zooms 1.2× with the setting off, and pans with it on; a notch is 1.2×; a pinch is 1.5×.
   - fmt, clippy (zero warnings), all tests.
 
+### D-544 · The viewers' toolbar: small icon buttons, and a hairline under it
+
+- **What (Chris):** "Make the image/font viewer toolbar buttons small icon buttons, and add a border to the toolbar."
+- **The buttons:** Zoom Out, Zoom In, 1:1 and Fit, which were compact text buttons, are now an `IconBar` with `small_hover()`: 16 px icons, tooltips with their names, and 1:1's tooltip "Actual Size".
+- **The icons:**
+  - OpenIDEA's `general/zoomIn`, `zoomOut` and `actualZoom` (Apache-2.0, already a source of ours). They are recoloured to the dark variant's `#CED0D6`, since OpenIDEA ships only the light ones; credited as modified in `icons/README.md`.
+  - Fit is OxIDE's own, in the same style: four corners round a small square.
+  - All four are registered in `icons.rs` as `general_zoom_in` and so on.
+- **The border:** a 1 px `border` line under every viewer's info bar (images, fonts, archives, the hex view), between the bar and the content.
+- **Docs:** `file-previews.md`.
+- **Verified:**
+  - A snapshot of `ring-transparent.png`: the four icons at the bar's right (the hover fill showing on 1:1), the line under the bar, and the icons legible in an enlarged crop.
+  - fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

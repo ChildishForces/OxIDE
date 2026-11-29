@@ -29,7 +29,7 @@ use std::time::Instant;
 use oxide_editor::EditorView;
 use oxide_render::{Color, Quad, Rect};
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentage, Style};
-use oxide_ui::kit::widgets::{Button, ButtonSize, Label, Panel};
+use oxide_ui::kit::widgets::{IconBar, Label, Panel};
 use oxide_ui::kit::{AccessCx, DrawCx, Event, EventCx, Widget, WidgetId, WidgetTree};
 use oxide_ui::theme;
 use oxide_ui::tree::{FileTree, Node, TreeView};
@@ -1246,28 +1246,50 @@ fn with_bar(
             ..Default::default()
         }),
     );
+    // A hairline under the bar (D-544).
+    tree.add_child(
+        host,
+        Panel::new(Style {
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(1.0),
+            },
+            ..Default::default()
+        })
+        .background(theme::BORDER),
+    );
     match (picture, other) {
         (Some(p), _) => {
             let view = tree.add_child(host, p);
-            let zoom: [(&str, ZoomAct); 4] = [
-                ("Zoom Out", |p| p.zoom_by(1.0 / 1.25)),
-                ("Zoom In", |p| p.zoom_by(1.25)),
-                ("1:1", Picture::actual_size),
-                ("Fit", Picture::fit),
+            // Small icon buttons, with their names as tooltips (D-544).
+            let acts: [ZoomAct; 4] = [
+                |p| p.zoom_by(1.0 / 1.25),
+                |p| p.zoom_by(1.25),
+                Picture::actual_size,
+                Picture::fit,
             ];
-            for (title, act) in zoom {
-                tree.add_child(
-                    bar,
-                    Button::new(title)
-                        .size(ButtonSize::Compact)
-                        .not_focusable()
-                        .on_click(move |cx| {
-                            if let Some(p) = cx.widget_mut::<Picture>(view) {
-                                act(p);
-                            }
-                        }),
-                );
-            }
+            tree.add_child(
+                bar,
+                IconBar::new(vec![
+                    (
+                        oxide_ui::icons::general_zoom_out().clone(),
+                        "Zoom Out".into(),
+                    ),
+                    (oxide_ui::icons::general_zoom_in().clone(), "Zoom In".into()),
+                    (
+                        oxide_ui::icons::general_actual_zoom().clone(),
+                        "Actual Size".into(),
+                    ),
+                    (oxide_ui::icons::general_fit_content().clone(), "Fit".into()),
+                ])
+                .small_hover()
+                .on_click(move |cx, i| {
+                    if let Some(p) = cx.widget_mut::<Picture>(view) {
+                        acts[i](p);
+                    }
+                }),
+            );
         }
         (None, Some(Other::Tree(t))) => {
             tree.add_child(host, *t);

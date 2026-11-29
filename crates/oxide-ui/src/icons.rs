@@ -148,6 +148,12 @@ icon!(run_rerun_on_fill, "runRerunOnFill.svg");
 icon!(run_stop_on_fill, "runStopOnFill.svg");
 icon!(general_search, "generalSearch.svg");
 icon!(general_scroll_down, "generalScrollDown.svg");
+// The image and font viewers' toolbar (D-544): OpenIDEA's zoomIn, zoomOut
+// and actualZoom (dark), and OxIDE's own fit.
+icon!(general_zoom_in, "generalZoomIn.svg");
+icon!(general_zoom_out, "generalZoomOut.svg");
+icon!(general_actual_zoom, "generalActualZoom.svg");
+icon!(general_fit_content, "generalFitContent.svg");
 icon!(general_delete, "generalDelete.svg");
 icon!(general_settings, "generalSettings.svg");
 // The Problems window's toolbar (D-445): IntelliJ's `general/show` (View

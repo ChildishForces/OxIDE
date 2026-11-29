@@ -76,3 +76,5 @@ Folders' kinds (D-382): `nodes/sourceRoot`, `testRoot`, `resourcesRoot`,
 the expui set). `testResourcesRoot.svg` is **modified**: `resourcesRoot`
 with its lines in the test colour (`#57965C`), as the New UI has no test
 resources icon.
+
+For the image and font viewers' toolbar (D-544): OpenIDEA's (Apache License 2.0) `openidea/general/zoomIn`, `zoomOut` and `actualZoom`, as `generalZoomIn.svg`, `generalZoomOut.svg` and `generalActualZoom.svg`, **modified**: recoloured from the light variant's `#6C707E` to the dark one's `#CED0D6`, as OpenIDEA has only light ones. `generalFitContent.svg` (corners round a picture: fit it to the view) is OxIDE's own, in the same style.
