@@ -215,6 +215,7 @@ impl Language for Shaders {
                         ],
                     },
                     home: "https://github.com/wgsl-analyzer/wgsl-analyzer",
+                    ..Default::default()
                 },
                 oxide_workbench::components::Component {
                     id: "glsl_analyzer",
@@ -264,6 +265,7 @@ impl Language for Shaders {
                         ],
                     },
                     home: "https://github.com/nolanderc/glsl_analyzer",
+                    ..Default::default()
                 },
             ],
             ..Default::default()

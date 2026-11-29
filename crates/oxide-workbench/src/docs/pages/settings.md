@@ -112,5 +112,5 @@ A few settings have a menu command or action as well, which changes the same set
 - **Appearance & Behavior ▸ System Settings ▸ Reopen last project on startup** (on by default): opened with no folder, OxIDE reopens the last project. Turn it off to see the welcome screen with your recent projects instead.
 - **Keymap**: your keyboard shortcuts. See [Keymap](doc:keymap).
 - **Plugins**: the installed plugins. See [Plugins](doc:plugins).
-- **Components**: language servers and other tools OxIDE can install for you. See [Installing servers and tools](doc:languages-and-profiles#installing-servers-and-tools).
+- **Components**: each language's bundle of tools (language servers, debuggers, and the runtimes they need), which OxIDE can install for you. See [Installing servers and tools](doc:languages-and-profiles#installing-servers-and-tools).
 - **Appearance & Behavior ▸ Appearance** and **Sounds**: see [Appearance](doc:appearance).

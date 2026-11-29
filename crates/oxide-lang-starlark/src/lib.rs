@@ -140,6 +140,7 @@ impl Language for Starlark {
                     ],
                 },
                 home: "https://github.com/withered-magic/starpls",
+                ..Default::default()
             }],
             ..Default::default()
         }

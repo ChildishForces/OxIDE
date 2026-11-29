@@ -193,6 +193,61 @@ impl Language for Python {
                 ],
                 launch: |_| serde_json::json!({}),
             }],
+            // uv (D-575): installs Python tools such as esbonio (and the
+            // Python they run on) into OxIDE's folder.
+            components: vec![oxide_workbench::components::Component {
+                id: "uv",
+                name: "uv",
+                description: "Python's package and tool installer",
+                language: "Python",
+                command: "uv",
+                source: oxide_workbench::components::Source::GitHub {
+                    repo: "astral-sh/uv",
+                    assets: vec![
+                        oxide_workbench::components::Asset {
+                            os: "macos",
+                            arch: "aarch64",
+                            name: "uv-aarch64-apple-darwin.tar.gz",
+                            bin: "uv-aarch64-apple-darwin/uv",
+                        },
+                        oxide_workbench::components::Asset {
+                            os: "macos",
+                            arch: "x86_64",
+                            name: "uv-x86_64-apple-darwin.tar.gz",
+                            bin: "uv-x86_64-apple-darwin/uv",
+                        },
+                        oxide_workbench::components::Asset {
+                            os: "linux",
+                            arch: "x86_64",
+                            name: "uv-x86_64-unknown-linux-gnu.tar.gz",
+                            bin: "uv-x86_64-unknown-linux-gnu/uv",
+                        },
+                        oxide_workbench::components::Asset {
+                            os: "linux",
+                            arch: "aarch64",
+                            name: "uv-aarch64-unknown-linux-gnu.tar.gz",
+                            bin: "uv-aarch64-unknown-linux-gnu/uv",
+                        },
+                        oxide_workbench::components::Asset {
+                            os: "windows",
+                            arch: "x86_64",
+                            name: "uv-x86_64-pc-windows-msvc.zip",
+                            bin: "uv.exe",
+                        },
+                        oxide_workbench::components::Asset {
+                            os: "windows",
+                            arch: "aarch64",
+                            name: "uv-aarch64-pc-windows-msvc.zip",
+                            bin: "uv.exe",
+                        },
+                    ],
+                },
+                home: "https://docs.astral.sh/uv/",
+                kind: oxide_workbench::components::Kind::Tool,
+                provides: vec!["uvx"],
+                search: vec!["~/.local/bin", "~/.cargo/bin"],
+                ..Default::default()
+            }],
             ..Default::default()
         }
     }

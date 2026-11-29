@@ -23,6 +23,7 @@ pub mod tooling;
 
 pub mod run;
 mod runnables;
+mod toolchain;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -100,6 +101,12 @@ fn go_bin(command: &str, _root: &Path) -> Option<String> {
 /// Delve: on PATH, else where `go install` put it (`$GOBIN`, `$GOPATH/bin`,
 /// `~/go/bin`).
 fn dlv() -> String {
+    // OxIDE's copy or one on PATH (D-575: a bare name would miss OxIDE's).
+    if let Some(p) =
+        oxide_workbench::agents::find_program(if cfg!(windows) { "dlv.exe" } else { "dlv" })
+    {
+        return p.to_string_lossy().into_owned();
+    }
     if let Some(p) = go_bin("dlv", Path::new("/")) {
         return p;
     }
@@ -235,18 +242,57 @@ impl Language for Go {
                 exception_filters: Vec::new(),
                 launch: |_| serde_json::json!({}),
             }],
-            components: vec![oxide_workbench::components::Component {
-                id: "gopls",
-                name: "gopls",
-                description: "Go's language server",
-                language: "Go",
-                command: "gopls",
-                source: oxide_workbench::components::Source::Command {
-                    program: "go",
-                    args: vec!["install", "golang.org/x/tools/gopls@latest"],
+            // Go's bundle (D-575): the toolchain, then what `go install`
+            // puts in OxIDE's folder with it.
+            components: vec![
+                oxide_workbench::components::Component {
+                    id: "go",
+                    name: "Go",
+                    description: "Go's toolchain: go, gofmt",
+                    language: "Go",
+                    command: "go",
+                    source: oxide_workbench::components::Source::Latest {
+                        find: toolchain::latest,
+                    },
+                    home: "https://go.dev/dl/",
+                    kind: oxide_workbench::components::Kind::Runtime,
+                    provides: vec!["gofmt"],
+                    search: vec!["/usr/local/go/bin"],
+                    ..Default::default()
                 },
-                home: "https://pkg.go.dev/golang.org/x/tools/gopls",
-            }],
+                oxide_workbench::components::Component {
+                    id: "gopls",
+                    name: "gopls",
+                    description: "Go's language server",
+                    language: "Go",
+                    command: "gopls",
+                    source: oxide_workbench::components::Source::Command {
+                        program: "go",
+                        args: vec!["install", "golang.org/x/tools/gopls@latest"],
+                        env: vec![("GOBIN", "{bin}")],
+                    },
+                    home: "https://pkg.go.dev/golang.org/x/tools/gopls",
+                    requires: vec!["go"],
+                    ..Default::default()
+                },
+                oxide_workbench::components::Component {
+                    id: "dlv",
+                    name: "Delve",
+                    description: "Go's debugger",
+                    language: "Go",
+                    command: "dlv",
+                    source: oxide_workbench::components::Source::Command {
+                        program: "go",
+                        args: vec!["install", "github.com/go-delve/delve/cmd/dlv@latest"],
+                        env: vec![("GOBIN", "{bin}")],
+                    },
+                    home: "https://github.com/go-delve/delve",
+                    kind: oxide_workbench::components::Kind::Debugger,
+                    requires: vec!["go"],
+                    search: vec!["~/go/bin"],
+                    ..Default::default()
+                },
+            ],
             ..Default::default()
         }
     }

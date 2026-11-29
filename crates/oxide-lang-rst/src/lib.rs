@@ -93,11 +93,16 @@ impl Language for Rst {
                 description: "reStructuredText's (Sphinx's) language server",
                 language: "reStructuredText",
                 command: "esbonio",
+                // Installed with uv (Python's bundle, D-575) into OxIDE's
+                // folder; uv brings the Python it runs on.
                 source: oxide_workbench::components::Source::Command {
-                    program: "pipx",
-                    args: vec!["install", "esbonio"],
+                    program: "uv",
+                    args: vec!["tool", "install", "--upgrade", "--force", "esbonio"],
+                    env: vec![("UV_TOOL_BIN_DIR", "{bin}")],
                 },
                 home: "https://github.com/swyddfa/esbonio",
+                requires: vec!["uv"],
+                ..Default::default()
             }],
             ..Default::default()
         }

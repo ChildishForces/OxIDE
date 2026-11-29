@@ -7,6 +7,18 @@
 //! look first. A tool installed by a package manager (a language's own,
 //! or a system's) is installed by running its command, which updates it
 //! too, and is found where that puts it.
+//!
+//! **Bundles** (D-575): a language's components are its bundle, with the
+//! components they require (a runtime such as Go's toolchain, or a tool
+//! installer such as uv), wherever those are declared. Installing one
+//! installs what it requires first; Install All installs everything a
+//! bundle is missing, in order. A command that can put its program in a
+//! folder of OxIDE's (`{bin}` in its arguments or environment: `GOBIN`,
+//! `gem --bindir`, `UV_TOOL_BIN_DIR`) runs with the required runtime's
+//! copy of its program and installs there, so it's found as OxIDE's. A
+//! runtime with no release of its own comes from the system's package
+//! manager (Homebrew, winget); one that needs an administrator (Nix) is
+//! installed by hand from its page.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -28,6 +40,70 @@ pub struct Component {
     pub source: Source,
     /// Its project's page.
     pub home: &'static str,
+    /// What it is in its bundle.
+    pub kind: Kind,
+    /// The components it needs installed first (their ids; a runtime or a
+    /// tool installer, possibly another language's).
+    pub requires: Vec<&'static str>,
+    /// Other programs it gives, beside `command` (Go's `gofmt`).
+    pub provides: Vec<&'static str>,
+    /// Folders it's looked for in beyond the usual (`~/` for home; e.g.
+    /// Homebrew's keg-only Ruby).
+    pub search: Vec<&'static str>,
+    /// Folders where a copy doesn't count (macOS's own Ruby 2.6, too old).
+    pub not_in: Vec<&'static str>,
+}
+
+impl Default for Component {
+    fn default() -> Self {
+        Self {
+            id: "",
+            name: "",
+            description: "",
+            language: "",
+            command: "",
+            source: Source::Manual { url: "" },
+            home: "",
+            kind: Kind::default(),
+            requires: Vec::new(),
+            provides: Vec::new(),
+            search: Vec::new(),
+            not_in: Vec::new(),
+        }
+    }
+}
+
+/// What a component is in its bundle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Server,
+    Debugger,
+    /// A toolchain or interpreter others need (Go, Ruby).
+    Runtime,
+    /// Installs or runs others (uv).
+    Tool,
+}
+
+impl Kind {
+    /// Its place in a bundle's list.
+    fn rank(self) -> u8 {
+        match self {
+            Kind::Runtime => 0,
+            Kind::Tool => 1,
+            Kind::Server => 2,
+            Kind::Debugger => 3,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Kind::Server => "Language server",
+            Kind::Debugger => "Debugger",
+            Kind::Runtime => "Runtime",
+            Kind::Tool => "Tool",
+        }
+    }
 }
 
 /// Where a component comes from.
@@ -43,11 +119,31 @@ pub enum Source {
     /// build for this machine, checked against the release's SHA256SUMS.
     HashiCorp { product: &'static str },
     /// A package manager's command (`go install …`), which installs and
-    /// updates it; run with the user's say-so, its output shown.
+    /// updates it; run with the user's say-so, its output shown. `program`
+    /// is looked for beside a required component's first. `{bin}` in
+    /// `args` or `env` is OxIDE's folder for it (`components/<id>/bin`):
+    /// what's installed there is OxIDE's.
     Command {
         program: &'static str,
         args: Vec<&'static str>,
+        env: Vec<(&'static str, &'static str)>,
     },
+    /// The system's package manager: Homebrew's formula on macOS,
+    /// winget's package id on Windows, apt's package on Linux (named for
+    /// the user to install: it needs an administrator).
+    Package {
+        brew: Option<&'static str>,
+        winget: Option<&'static str>,
+        apt: Option<&'static str>,
+    },
+    /// The latest release as the language finds it (a project with its
+    /// own listing, such as go.dev's): a file with its SHA-256, installed
+    /// as a GitHub release's is.
+    Latest {
+        find: fn(os: &str, arch: &str) -> Result<Release, String>,
+    },
+    /// Installed by hand from `url` (it needs an administrator).
+    Manual { url: &'static str },
 }
 
 /// A release's file for one platform.
@@ -66,22 +162,60 @@ pub struct Asset {
 }
 
 impl Component {
-    /// Installed by OxIDE (into its data folder), not by a package manager.
+    /// Downloaded by OxIDE (into its data folder) from a release.
     pub fn downloads(&self) -> bool {
-        !matches!(self.source, Source::Command { .. })
+        matches!(
+            self.source,
+            Source::GitHub { .. } | Source::HashiCorp { .. } | Source::Latest { .. }
+        )
     }
 
-    /// The command line a `Command` source runs, as shown.
+    /// OxIDE can install it (it isn't one to install by hand).
+    pub fn installable(&self) -> bool {
+        !matches!(self.source, Source::Manual { .. })
+    }
+
+    /// The command line a `Command` or `Package` source runs, as shown.
     pub fn command_line(&self) -> Option<String> {
         match &self.source {
-            Source::Command { program, args } => Some(
+            Source::Command { program, args, .. } => Some(
                 std::iter::once(*program)
                     .chain(args.iter().copied())
                     .collect::<Vec<_>>()
                     .join(" "),
             ),
+            Source::Package { .. } => package_command(&self.source)
+                .map(|(p, a)| std::iter::once(p).chain(a).collect::<Vec<_>>().join(" ")),
             _ => None,
         }
+    }
+}
+
+/// A `Package` source's command on this system: the program and its
+/// arguments.
+fn package_command(source: &Source) -> Option<(String, Vec<String>)> {
+    let Source::Package { brew, winget, apt } = source else {
+        return None;
+    };
+    let own = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+    if cfg!(target_os = "macos") {
+        brew.map(|f| ("brew".to_string(), own(&["install", f])))
+    } else if cfg!(windows) {
+        winget.map(|id| {
+            (
+                "winget".to_string(),
+                own(&[
+                    "install",
+                    "--exact",
+                    "--id",
+                    id,
+                    "--accept-source-agreements",
+                    "--accept-package-agreements",
+                ]),
+            )
+        })
+    } else {
+        apt.map(|p| ("sudo".to_string(), own(&["apt", "install", p])))
     }
 }
 
@@ -163,12 +297,17 @@ fn installed_in(root: &Path, id: &str) -> Option<Installed> {
 pub fn program(command: &str) -> Option<PathBuf> {
     let root = dir()?;
     let r = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
-    r.as_ref()?
-        .components
-        .iter()
-        .filter(|c| c.command == command)
-        .find_map(|c| installed_in(&root, c.id))
-        .map(|i| i.program)
+    r.as_ref()?.components.iter().find_map(|c| {
+        let i = installed_in(&root, c.id)?;
+        if c.command == command {
+            return Some(i.program);
+        }
+        // A program it gives beside its own (Go's `gofmt`).
+        c.provides
+            .contains(&command)
+            .then(|| i.program.with_file_name(exe(command)))
+            .filter(|p| p.is_file())
+    })
 }
 
 /// Where `c`'s program is, however it was installed: OxIDE's, else on
@@ -177,14 +316,67 @@ pub fn found(c: &Component) -> Option<PathBuf> {
     if let Some(i) = installed(c.id) {
         return Some(i.program);
     }
-    let mut dirs = crate::agents::program_dirs();
-    if let Some(home) = std::env::var_os("HOME") {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut dirs: Vec<PathBuf> = c
+        .search
+        .iter()
+        .filter_map(|d| match d.strip_prefix("~/") {
+            Some(rest) => home.as_ref().map(|h| h.join(rest)),
+            None => Some(PathBuf::from(d)),
+        })
+        .collect();
+    dirs.extend(crate::agents::program_dirs());
+    if let Some(home) = &home {
         let r = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(extra) = r.as_ref().and_then(|r| r.home_dirs.get(c.command)) {
-            dirs.extend(extra.iter().map(|d| Path::new(&home).join(d)));
+            dirs.extend(extra.iter().map(|d| home.join(d)));
         }
     }
+    dirs.retain(|d| !c.not_in.iter().any(|n| d == Path::new(n)));
     crate::agents::find_program_in(&dirs, &exe(c.command))
+}
+
+/// The component with id `id`, among the registered.
+pub fn by_id(id: &str) -> Option<Component> {
+    let r = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    r.as_ref()?.components.iter().find(|c| c.id == id).cloned()
+}
+
+/// The parts of `language`'s bundle: its components and, before each,
+/// what it requires (another language's too), each once, in the order
+/// they're installed.
+pub fn bundle(language: &str, all: &[Component]) -> Vec<Component> {
+    let mut own: Vec<&Component> = all.iter().filter(|c| c.language == language).collect();
+    // Runtimes and tools first, then servers, then debuggers.
+    own.sort_by_key(|c| (c.kind.rank(), c.name.to_lowercase()));
+    let mut out: Vec<Component> = Vec::new();
+    for c in own {
+        with_requirements(c, all, &mut out, 0);
+    }
+    out
+}
+
+/// `c` after what it requires (depth-first; each once).
+fn with_requirements(c: &Component, all: &[Component], out: &mut Vec<Component>, depth: usize) {
+    if depth > 8 || out.iter().any(|o| o.id == c.id) {
+        return;
+    }
+    for r in &c.requires {
+        if let Some(rc) = all.iter().find(|a| a.id == *r) {
+            with_requirements(rc, all, out, depth + 1);
+        }
+    }
+    if !out.iter().any(|o| o.id == c.id) {
+        out.push(c.clone());
+    }
+}
+
+/// What installing `c` installs, in order: what it requires (each run
+/// only if it isn't there yet), then itself.
+pub fn plan(c: &Component, all: &[Component]) -> Vec<Component> {
+    let mut out = Vec::new();
+    with_requirements(c, all, &mut out, 0);
+    out
 }
 
 fn exe(name: &str) -> String {
@@ -238,7 +430,8 @@ fn get(url: &str) -> Result<Vec<u8>, String> {
     Ok(out.stdout)
 }
 
-fn json(url: &str) -> Result<serde_json::Value, String> {
+/// `url`'s JSON, through curl (for a `Latest` source's listing).
+pub fn json(url: &str) -> Result<serde_json::Value, String> {
     serde_json::from_slice(&get(url)?).map_err(|e| format!("{url} answered oddly: {e}"))
 }
 
@@ -262,7 +455,11 @@ pub fn latest(c: &Component) -> Result<Release, String> {
                 .ok_or_else(|| format!("{} isn't in the release's checksums", r.file))?;
             Ok(r)
         }
-        Source::Command { .. } => Err("it's installed by its package manager".into()),
+        Source::Latest { find } => find(os, arch),
+        Source::Command { .. } | Source::Package { .. } => {
+            Err("it's installed by its package manager".into())
+        }
+        Source::Manual { url } => Err(format!("it's installed by hand, from {url}")),
     }
 }
 
@@ -358,6 +555,8 @@ fn sum_for(sums: &str, file: &str) -> Option<String> {
 /// A job's state, as the page shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Job {
+    /// Queued behind what it requires.
+    Waiting,
     /// Asking for the latest release.
     Checking,
     /// How much has come (0 to 1), when the size is known.
@@ -481,17 +680,71 @@ fn unpack_any(archive: &Path, name: &str, into: &Path, bin: &str) -> Result<(), 
     }
 }
 
-/// Run a `Command` source's command; its output's last lines on failure.
-pub fn run_command(c: &Component) -> Result<String, String> {
-    let Source::Command { program, args } = &c.source else {
-        return Err("it isn't installed by a command".into());
+/// `program` beside a required component's (the `gem` beside the Ruby
+/// it needs, OxIDE's Go's `go`).
+fn beside_requirement(c: &Component, program: &str, all: &[Component]) -> Option<PathBuf> {
+    c.requires.iter().find_map(|r| {
+        let p = found(all.iter().find(|a| a.id == *r)?)?.with_file_name(exe(program));
+        p.is_file().then_some(p)
+    })
+}
+
+/// Run a `Command` or `Package` source's command (in `root`'s folder for
+/// it when it takes one); its output's last lines on failure.
+/// `all`: the components, for finding what it requires.
+pub fn run_command(
+    c: &Component,
+    root: Option<&Path>,
+    all: &[Component],
+) -> Result<String, String> {
+    let bin = root.map(|r| r.join(c.id).join("bin"));
+    let fill = |s: &str| match &bin {
+        Some(b) => s.replace("{bin}", &b.to_string_lossy()),
+        None => s.to_string(),
     };
-    let path = crate::agents::find_program(&exe(program))
+    let mut into_ours = false;
+    let (program, args, env) = match &c.source {
+        Source::Command { program, args, env } => {
+            into_ours = args
+                .iter()
+                .chain(env.iter().map(|(_, v)| v))
+                .any(|a| a.contains("{bin}"));
+            if into_ours && bin.is_none() {
+                return Err("there's no data folder to install it in".into());
+            }
+            (
+                program.to_string(),
+                args.iter().map(|a| fill(a)).collect::<Vec<_>>(),
+                env.iter()
+                    .map(|(k, v)| (k.to_string(), fill(v)))
+                    .collect::<Vec<_>>(),
+            )
+        }
+        Source::Package { .. } => {
+            let (p, a) = package_command(&c.source)
+                .ok_or_else(|| format!("{} has no package for this system", c.name))?;
+            if p == "sudo" {
+                return Err(format!(
+                    "it needs an administrator: run `{}` in a terminal",
+                    c.command_line().unwrap_or_default()
+                ));
+            }
+            (p, a, Vec::new())
+        }
+        _ => return Err("it isn't installed by a command".into()),
+    };
+    let path = beside_requirement(c, &program, all)
+        .or_else(|| crate::agents::find_program(&exe(&program)))
         .ok_or_else(|| format!("{program} isn't installed, so {} can't be", c.name))?;
-    let mut cmd = crate::agents::command_at(&path, args);
+    if let Some(b) = bin.as_ref().filter(|_| into_ours) {
+        std::fs::create_dir_all(b).map_err(|e| e.to_string())?;
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut cmd = crate::agents::command_at(&path, &refs);
     let out = std::process::Command::new(&cmd.program)
         .args(std::mem::take(&mut cmd.args))
         .envs(cmd.env)
+        .envs(env)
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("can't run {program}: {e}"))?;
@@ -502,30 +755,46 @@ pub fn run_command(c: &Component) -> Result<String, String> {
     );
     let tail: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     let tail = tail[tail.len().saturating_sub(3)..].join("\n");
-    if out.status.success() {
-        Ok(tail)
-    } else {
-        Err(if tail.is_empty() {
+    if !out.status.success() {
+        return Err(if tail.is_empty() {
             format!("{program} failed ({})", out.status)
         } else {
             tail
-        })
+        });
     }
+    // Installed into OxIDE's folder: recorded as OxIDE's.
+    if let (true, Some(root)) = (into_ours, root) {
+        let rel = format!("bin/{}", exe(c.command));
+        if root.join(c.id).join(&rel).is_file() {
+            let record = serde_json::json!({ "version": "", "program": rel, "command": c.command });
+            std::fs::write(root.join(c.id).join("installed.json"), record.to_string())
+                .map_err(|e| e.to_string())?;
+        } else {
+            return Err(format!(
+                "{program} finished, but {} isn't in OxIDE's folder",
+                c.command
+            ));
+        }
+    }
+    Ok(tail)
 }
+
+/// Each component's job, shared with the workers that run them.
+type JobTable = Arc<Mutex<HashMap<&'static str, Arc<Mutex<Job>>>>>;
 
 /// The installs under way or done this session, and the latest versions
 /// asked for, by component.
 #[derive(Default)]
 pub struct Jobs {
-    jobs: HashMap<&'static str, Arc<Mutex<Job>>>,
+    table: JobTable,
     latest: Arc<Mutex<HashMap<&'static str, Result<String, String>>>>,
     asked: bool,
 }
 
 impl Jobs {
     pub fn job(&self, id: &str) -> Option<Job> {
-        self.jobs
-            .get(id)
+        let t = self.table.lock().ok()?;
+        t.get(id)
             .map(|j| j.lock().map(|j| j.clone()).unwrap_or(Job::Checking))
     }
 
@@ -559,53 +828,138 @@ impl Jobs {
             });
     }
 
-    /// Install (or update) `c` on a worker; `wake` as it goes. A finished
-    /// or failed job can be started again.
-    pub fn start(&mut self, c: &Component, wake: impl Fn() + Send + Sync + 'static) {
-        if self
-            .job(c.id)
-            .is_some_and(|j| !matches!(j, Job::Done(_) | Job::Failed(_)))
-        {
+    /// Whether `id` is being installed (or waits to be).
+    pub fn busy(&self, id: &str) -> bool {
+        matches!(
+            self.job(id),
+            Some(Job::Waiting | Job::Checking | Job::Downloading(_) | Job::Running)
+        )
+    }
+
+    /// Install (or update) `c` on a worker, after what it requires that
+    /// isn't there yet; `wake` as it goes. A finished or failed job can be
+    /// started again.
+    pub fn start(
+        &mut self,
+        c: &Component,
+        all: &[Component],
+        wake: impl Fn() + Send + Sync + 'static,
+    ) {
+        let steps = plan(c, all)
+            .into_iter()
+            .map(|p| {
+                let explicit = p.id == c.id;
+                (p, explicit)
+            })
+            .collect();
+        self.run(steps, wake);
+    }
+
+    /// Install everything `parts` (a bundle, in order) is missing.
+    pub fn start_all(&mut self, parts: &[Component], wake: impl Fn() + Send + Sync + 'static) {
+        self.run(parts.iter().map(|p| (p.clone(), false)).collect(), wake);
+    }
+
+    /// Run `steps` in order on one worker: each explicit one, and each
+    /// other that isn't there yet; one whose requirements aren't there
+    /// fails saying so.
+    fn run(&mut self, steps: Vec<(Component, bool)>, wake: impl Fn() + Send + Sync + 'static) {
+        let steps: Vec<(Component, bool, Arc<Mutex<Job>>)> = steps
+            .into_iter()
+            .filter(|(c, _)| !self.busy(c.id))
+            .map(|(c, explicit)| {
+                let job = Arc::new(Mutex::new(Job::Waiting));
+                (c, explicit, job)
+            })
+            .collect();
+        if steps.is_empty() {
             return;
         }
-        let job = Arc::new(Mutex::new(Job::Checking));
-        self.jobs.insert(c.id, job.clone());
-        let (c, versions) = (c.clone(), self.latest.clone());
+        // Each shows as waiting; one that's already there is dropped when
+        // its turn comes (the worker asks the disk).
+        let shared = self.jobs_shared();
+        if let Ok(mut t) = shared.lock() {
+            for (c, _, job) in &steps {
+                t.insert(c.id, job.clone());
+            }
+        }
+        let versions = self.latest.clone();
         let _ = std::thread::Builder::new()
             .name("component-install".into())
             .spawn(move || {
-                let set = |j: Job| {
-                    if let Ok(mut s) = job.lock() {
-                        *s = j;
-                    }
-                    wake();
-                };
-                let result = if c.downloads() {
-                    match (latest(&c), dir()) {
-                        (Ok(r), Some(root)) => {
-                            set(Job::Downloading(None));
-                            if let Ok(mut l) = versions.lock() {
-                                l.insert(c.id, Ok(r.version.clone()));
-                            }
-                            install(&c, &r, &root, &|p| set(Job::Downloading(p))).map(|i| i.version)
+                for (c, explicit, job) in steps {
+                    if !explicit && found(&c).is_some() {
+                        if let Ok(mut t) = shared.lock()
+                            && t.get(c.id).is_some_and(|j| Arc::ptr_eq(j, &job))
+                        {
+                            t.remove(c.id);
                         }
-                        (Err(e), _) => Err(e),
-                        (_, None) => Err("there's no data folder to keep it in".into()),
+                        wake();
+                        continue;
                     }
-                } else {
-                    set(Job::Running);
-                    run_command(&c)
-                };
-                set(match result {
-                    Ok(v) => Job::Done(v),
-                    Err(e) => Job::Failed(e),
-                });
+                    let set = |j: Job| {
+                        if let Ok(mut s) = job.lock() {
+                            *s = j;
+                        }
+                        wake();
+                    };
+                    set(Job::Checking);
+                    let result = install_one(&c, &versions, &|j| set(j));
+                    set(match result {
+                        Ok(v) => Job::Done(v),
+                        Err(e) => Job::Failed(e),
+                    });
+                }
             });
+    }
+
+    /// The table of jobs, shared with workers (they add the steps they
+    /// run).
+    fn jobs_shared(&mut self) -> JobTable {
+        self.table.clone()
     }
 
     /// Forget `id`'s finished job (after Remove).
     pub fn forget(&mut self, id: &str) {
-        self.jobs.remove(id);
+        if let Ok(mut t) = self.table.lock() {
+            t.remove(id);
+        }
+    }
+}
+
+/// Install `c` (its requirements already there, or it fails saying
+/// which isn't): a download, or its command.
+fn install_one(
+    c: &Component,
+    versions: &Arc<Mutex<HashMap<&'static str, Result<String, String>>>>,
+    set: &dyn Fn(Job),
+) -> Result<String, String> {
+    for r in &c.requires {
+        let Some(rc) = by_id(r) else { continue };
+        if found(&rc).is_none() {
+            return Err(match rc.source {
+                Source::Manual { url } => format!(
+                    "it needs {}, which is installed by hand from {url}",
+                    rc.name
+                ),
+                _ => format!("it needs {}, which isn't installed", rc.name),
+            });
+        }
+    }
+    let root = dir();
+    if c.downloads() {
+        let root = root.ok_or("there's no data folder to keep it in")?;
+        let r = latest(c)?;
+        set(Job::Downloading(None));
+        if let Ok(mut l) = versions.lock() {
+            l.insert(c.id, Ok(r.version.clone()));
+        }
+        install(c, &r, &root, &|p| set(Job::Downloading(p))).map(|i| i.version)
+    } else if let Source::Manual { url } = c.source {
+        Err(format!("it's installed by hand, from {url}"))
+    } else {
+        set(Job::Running);
+        run_command(c, root.as_deref(), &registered())
     }
 }
 
@@ -707,7 +1061,7 @@ mod tests {
                 repo: "x/y",
                 assets: Vec::new(),
             },
-            home: "",
+            ..Default::default()
         };
         // A .gz of the program.
         let gz = d.join("tool.gz");
@@ -771,6 +1125,84 @@ mod tests {
         assert!(e.contains("checksum"), "{e}");
         assert!(!root.join("tool/3.0").exists());
         assert_eq!(installed_in(&root, "tool").unwrap().version, "2.0");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// A bundle lists runtimes first, then servers, then debuggers, each
+    /// after what it requires (another language's too), each once.
+    #[test]
+    fn bundles_put_requirements_first() {
+        let c =
+            |id: &'static str, language: &'static str, kind: Kind, requires: Vec<&'static str>| {
+                Component {
+                    id,
+                    name: id,
+                    language,
+                    kind,
+                    requires,
+                    ..Default::default()
+                }
+            };
+        let all = vec![
+            c("dbg", "L", Kind::Debugger, vec!["rt"]),
+            c("server", "L", Kind::Server, vec!["rt", "installer"]),
+            c("rt", "L", Kind::Runtime, Vec::new()),
+            c("installer", "Other", Kind::Tool, Vec::new()),
+        ];
+        let ids = |v: Vec<Component>| v.into_iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(ids(bundle("L", &all)), ["rt", "installer", "server", "dbg"]);
+        assert_eq!(ids(plan(&all[0], &all)), ["rt", "dbg"]);
+    }
+
+    /// A command with `{bin}` runs with the program beside what it
+    /// requires (not one on PATH), installs into OxIDE's folder, and is
+    /// recorded there as OxIDE's.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_installs_into_oxides_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = temp("command");
+        let runtime = d.join("runtime");
+        std::fs::create_dir_all(&runtime).unwrap();
+        let script = |path: &Path, body: &str| {
+            std::fs::write(path, body).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        script(&runtime.join("rt-oxide-test"), "#!/bin/sh\n");
+        script(
+            &runtime.join("pm-oxide-test"),
+            "#!/bin/sh\nmkdir -p \"$OUT\" && printf x > \"$OUT/tool-oxide-test\" && echo \"put $1\"\n",
+        );
+        let dir: &'static str = Box::leak(runtime.to_string_lossy().into_owned().into_boxed_str());
+        let rt = Component {
+            id: "rt",
+            name: "Runtime",
+            command: "rt-oxide-test",
+            kind: Kind::Runtime,
+            search: vec![dir],
+            ..Default::default()
+        };
+        let tool = Component {
+            id: "tool",
+            name: "tool",
+            command: "tool-oxide-test",
+            source: Source::Command {
+                program: "pm-oxide-test",
+                args: vec!["it"],
+                env: vec![("OUT", "{bin}")],
+            },
+            requires: vec!["rt"],
+            ..Default::default()
+        };
+        let root = d.join("components");
+        let all = vec![rt, tool.clone()];
+        assert_eq!(run_command(&tool, Some(&root), &all).unwrap(), "put it");
+        let i = installed_in(&root, "tool").unwrap();
+        assert_eq!(i.version, "");
+        assert_eq!(i.program, root.join("tool/bin/tool-oxide-test"));
+        // Without what it requires, its program isn't found.
+        let e = run_command(&tool, Some(&root), &all[1..]).unwrap_err();
+        assert!(e.contains("isn't installed"), "{e}");
         std::fs::remove_dir_all(d).unwrap();
     }
 }

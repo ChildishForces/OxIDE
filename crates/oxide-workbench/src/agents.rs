@@ -147,7 +147,10 @@ impl Attachment {
 /// first) for `name`: an app opened from the Finder lacks the shell's
 /// `PATH` (D-260).
 pub fn find_program(name: &str) -> Option<PathBuf> {
-    find_program_in(&program_dirs(), name)
+    find_program_in(&program_dirs(), name).or_else(|| {
+        // Else one OxIDE installed (Settings ▸ Components, D-575).
+        crate::components::program(name.strip_suffix(".exe").unwrap_or(name))
+    })
 }
 
 /// `name` in the first of `dirs` that has it.

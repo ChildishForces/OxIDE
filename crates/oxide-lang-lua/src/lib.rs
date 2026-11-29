@@ -138,6 +138,7 @@ impl Language for Lua {
                     ],
                 },
                 home: "https://github.com/LuaLS/lua-language-server",
+                ..Default::default()
             }],
             ..Default::default()
         }

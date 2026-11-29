@@ -127,18 +127,53 @@ impl Language for Ruby {
                 extensions: EXTENSIONS.to_vec(),
                 icon: icon(),
             }],
-            components: vec![oxide_workbench::components::Component {
-                id: "ruby-lsp",
-                name: "ruby-lsp",
-                description: "Ruby's language server",
-                language: "Ruby",
-                command: "ruby-lsp",
-                source: oxide_workbench::components::Source::Command {
-                    program: "gem",
-                    args: vec!["install", "ruby-lsp"],
+            // Ruby's bundle (D-575): a current Ruby (macOS's own is 2.6,
+            // too old for ruby-lsp), then the server, its gem installed
+            // with that Ruby into OxIDE's folder.
+            components: vec![
+                oxide_workbench::components::Component {
+                    id: "ruby",
+                    name: "Ruby",
+                    description: "Ruby 3, which ruby-lsp needs",
+                    language: "Ruby",
+                    command: "ruby",
+                    source: oxide_workbench::components::Source::Package {
+                        brew: Some("ruby"),
+                        winget: Some("RubyInstallerTeam.RubyWithDevKit.3.4"),
+                        apt: Some("ruby-full"),
+                    },
+                    home: "https://www.ruby-lang.org/en/downloads/",
+                    kind: oxide_workbench::components::Kind::Runtime,
+                    provides: vec!["gem", "bundle"],
+                    // Homebrew's is keg-only (not on PATH).
+                    search: vec![
+                        "/opt/homebrew/opt/ruby/bin",
+                        "/usr/local/opt/ruby/bin",
+                        "C:\\Ruby34-x64\\bin",
+                    ],
+                    not_in: if cfg!(target_os = "macos") {
+                        vec!["/usr/bin"]
+                    } else {
+                        Vec::new()
+                    },
+                    ..Default::default()
                 },
-                home: "https://github.com/Shopify/ruby-lsp",
-            }],
+                oxide_workbench::components::Component {
+                    id: "ruby-lsp",
+                    name: "ruby-lsp",
+                    description: "Ruby's language server",
+                    language: "Ruby",
+                    command: "ruby-lsp",
+                    source: oxide_workbench::components::Source::Command {
+                        program: "gem",
+                        args: vec!["install", "ruby-lsp", "--bindir", "{bin}"],
+                        env: Vec::new(),
+                    },
+                    home: "https://github.com/Shopify/ruby-lsp",
+                    requires: vec!["ruby"],
+                    ..Default::default()
+                },
+            ],
             ..Default::default()
         }
     }

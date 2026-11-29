@@ -110,18 +110,40 @@ impl Language for Nix {
                 icon: oxide_render::Icon::from_svg(include_bytes!("../icons/nix.svg"))
                     .expect("bundled icon is valid SVG"),
             }],
-            components: vec![oxide_workbench::components::Component {
-                id: "nil",
-                name: "nil",
-                description: "Nix's language server",
-                language: "Nix",
-                command: "nil",
-                source: oxide_workbench::components::Source::Command {
-                    program: "nix",
-                    args: vec!["profile", "install", "nixpkgs#nil"],
+            // Nix's bundle (D-575): Nix itself needs an administrator, so
+            // it's installed by hand; nil then with Nix.
+            components: vec![
+                oxide_workbench::components::Component {
+                    id: "nix",
+                    name: "Nix",
+                    description: "The Nix package manager, which installs nil",
+                    language: "Nix",
+                    command: "nix",
+                    source: oxide_workbench::components::Source::Manual {
+                        url: "https://nixos.org/download/",
+                    },
+                    home: "https://nixos.org/download/",
+                    kind: oxide_workbench::components::Kind::Runtime,
+                    search: vec!["/nix/var/nix/profiles/default/bin", "~/.nix-profile/bin"],
+                    ..Default::default()
                 },
-                home: "https://github.com/oxalica/nil",
-            }],
+                oxide_workbench::components::Component {
+                    id: "nil",
+                    name: "nil",
+                    description: "Nix's language server",
+                    language: "Nix",
+                    command: "nil",
+                    source: oxide_workbench::components::Source::Command {
+                        program: "nix",
+                        args: vec!["profile", "install", "nixpkgs#nil"],
+                        env: Vec::new(),
+                    },
+                    home: "https://github.com/oxalica/nil",
+                    requires: vec!["nix"],
+                    search: vec!["~/.nix-profile/bin"],
+                    ..Default::default()
+                },
+            ],
             ..Default::default()
         }
     }

@@ -614,12 +614,13 @@ mod tests {
         assert_eq!(kotlin.requires(), ["java"]);
     }
 
-    /// Every component (D-570) has its own id, gives a program one of the
-    /// languages' servers runs, and a downloadable one has a build for
-    /// both kinds of Mac.
+    /// Every component (D-570) has its own id; a server gives a program
+    /// one of the languages' servers runs; what one requires is another
+    /// component (D-575), never itself; a downloadable one has a build
+    /// for both kinds of Mac.
     #[test]
     fn components_fit_their_servers() {
-        use oxide_workbench::components::Source;
+        use oxide_workbench::components::{Kind, Source};
         let c = oxide_workbench::language::contributions(&builtin_languages());
         let servers: Vec<&str> = c
             .language_servers
@@ -630,11 +631,21 @@ mod tests {
         assert!(c.components.len() >= 9, "{}", c.components.len());
         for comp in &c.components {
             assert!(ids.insert(comp.id), "{} twice", comp.id);
-            assert!(
-                servers.contains(&comp.command),
-                "{}: no server runs it",
-                comp.id
-            );
+            if comp.kind == Kind::Server {
+                assert!(
+                    servers.contains(&comp.command),
+                    "{}: no server runs it",
+                    comp.id
+                );
+            }
+            for r in &comp.requires {
+                assert_ne!(*r, comp.id, "{} requires itself", comp.id);
+                assert!(
+                    c.components.iter().any(|o| o.id == *r),
+                    "{} requires {r}, which isn't a component",
+                    comp.id
+                );
+            }
             if let Source::GitHub { assets, .. } = &comp.source {
                 for arch in ["aarch64", "x86_64"] {
                     assert!(

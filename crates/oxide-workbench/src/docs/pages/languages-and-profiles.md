@@ -80,17 +80,26 @@ A language server that comes from a [plugin](doc:plugins) asks first: OxIDE show
 
 ### Installing servers and tools
 
-**Settings ▸ Components** lists the tools the languages can install for you, grouped by language, such as the language servers for WGSL, GLSL, Lua, Starlark and Terraform. Each one says what it's for, whether it's installed, and where it comes from.
+**Settings ▸ Components** has a card for each language that has tools to install: its *bundle*. A bundle is everything the language uses, such as its language server and debugger, plus what those need to run, such as Go's toolchain for gopls and Delve, Ruby 3 for ruby-lsp, or uv for esbonio. Each card says **Ready** when everything is there, or what's missing.
 
-- **Install** downloads the latest release from the tool's own project, checks it against the SHA-256 checksum the project publishes, and keeps it in OxIDE's data folder. OxIDE uses that copy before any other. Nothing is installed anywhere else.
-- **Update** appears when the project has published a newer release than the copy OxIDE installed.
-- **Install Here** appears when the tool is already installed somewhere else (on your `PATH`, say) and you'd rather have OxIDE's own copy.
-- **Remove** deletes OxIDE's copy.
-- **Project Page** opens the tool's website.
+- **Install All** installs everything the bundle is missing, in order: what a tool needs comes first.
+- **Show Parts** lists each part: what it is (runtime, language server, debugger or tool), whether it's installed and where, and where it comes from. Each part has its own buttons:
+  - **Install** installs it, after anything it needs that isn't there yet.
+  - **Update** appears when there's a newer release than the copy OxIDE installed, or for a tool a package manager installs, which updates it.
+  - **Install Here** appears when a server or debugger is already installed somewhere else (on your `PATH`, say) and you'd rather have OxIDE's own copy.
+  - **Remove** deletes OxIDE's copy.
+  - **Project Page** opens the tool's website.
 
-Some tools are installed with a package manager instead, such as `go install` for gopls or `gem install` for Ruby's server. For these, the card shows the command, and **Install** (or **Update**) runs it. The command's own output is shown if it fails.
+A button that started an install spins until it's done, and the part says how it's going ("Downloading… 40%") or why it failed.
 
-A server that wasn't found when you opened a file starts as soon as its tool is installed. The "isn't installed" notification also points to this page.
+Where OxIDE gets each part:
+
+- **Releases:** most tools, and Go's toolchain and uv, are downloaded from the latest release of their own project. Each download is checked against the SHA-256 checksum the project publishes (a release without one is refused) and kept in OxIDE's data folder.
+- **A language's installer:** some tools are installed with what they need, into OxIDE's folder: gopls and Delve with `go install`, ruby-lsp with `gem install`, esbonio with `uv tool install`. OxIDE uses the copy of Go, Ruby or uv the bundle installed or found.
+- **Your system's package manager:** a runtime with no release of its own comes from Homebrew on macOS or winget on Windows, such as Ruby. On Linux the card shows the `apt` command to run yourself, since it needs an administrator. macOS's own Ruby is too old for ruby-lsp, so it isn't counted.
+- **By hand:** Nix needs an administrator to install, so its part has **Get It…**, which opens its download page. nil waits until Nix is installed.
+
+OxIDE uses its own copies first for language servers. For other programs, such as the `go` a run configuration runs, the one on your `PATH` comes first and OxIDE's copy is used when there's none. A server that wasn't found when you opened a file starts as soon as its tool is installed. The "isn't installed" notification also points to this page.
 
 ### Language Services
 

@@ -8457,6 +8457,23 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
 - **Why:** Chris asked for it.
 - **Verified:** a snapshot of the Settings window shows both lines. Clippy clean, tests pass.
 
+### D-575 · Components as language bundles, with what they need (user)
+
+- **What Chris asked:** several components failed because something they need was missing (pipx for esbonio; a Ruby new enough for ruby-lsp, as macOS's is 2.6; Nix for nil). He wanted language bundles that make sure everything needed is installed. His choices:
+  - **Prerequisites:** hybrid. OxIDE downloads official, checksummed builds into its own folder where they exist (Go from go.dev, uv from its GitHub releases); otherwise the system's package manager (Homebrew, winget); Nix, which needs an administrator, is installed by hand from its page.
+  - **Contents:** everything a language uses (server, debugger) plus what those need.
+  - **Layout:** a card per language with Install All and its state, expanding to list each part.
+- **What was built:**
+  - **Model:** components gain a kind, requirements by id (across languages), programs they provide, extra search folders and folders that don't count. Sources gain `Package`, `Latest` (a language's own listing: Go's toolchain from go.dev's JSON, with its SHA-256) and `Manual`.
+  - **Installing into OxIDE's folder:** a command with `{bin}` (`GOBIN`, `gem --bindir`, `UV_TOOL_BIN_DIR`) runs the requirement's copy of its program and installs into `components/<id>/bin/`, recorded as OxIDE's.
+  - **Bundles:** Go = Go's toolchain, gopls, Delve. Ruby = Ruby (Homebrew `ruby`, keg-only and searched where it is; winget `RubyInstallerTeam.RubyWithDevKit.3.4`; apt `ruby-full`), ruby-lsp. reStructuredText = uv (declared by Python) and esbonio (`uv tool install --upgrade --force esbonio`, replacing pipx). Nix = Nix (by hand), nil. Python = uv. The single-server bundles (HCL, Lua, Shaders, Starlark) are as before.
+  - **Installing:** Install installs what a part needs first; Install All a bundle's missing parts in order; a part needing something installed by hand is blocked, saying so. `find_program` falls back to OxIDE's programs after `PATH`, so a run configuration prefers your own Go.
+  - **Page:** a card per bundle ("Ready", or "Missing …"), Show Parts, Install All; buttons spin while their install runs (D-573). It looks at the disk only when a job ends, rebuilds only when its buttons change, else updates in place.
+  - **A fix found on the way:** Delve was looked up as a bare `dlv` whenever it was found by search, so OxIDE's copy would have been missed; it's now the found path.
+- **Verified:** unit tests: bundle order and plans, a `{bin}` command run with its requirement's program and recorded as OxIDE's (and failing without it), each source's buttons, a blocked part, go.dev's listing read (stable archive, digest, `go/bin/go`). The app's test: requirements exist and servers' components match a server. Snapshots of Settings ▸ Components on this Mac: Go Ready (Homebrew's Go, gopls and Delve in `~/go/bin`, Install Here offered for those two but not for Go); Nix missing, with Get It… for Nix and nil blocked; Python and reStructuredText missing uv; Ruby with Homebrew's Ruby found and ruby-lsp missing. Metadata only: uv's and go.dev's latest releases list the assets named, with SHA-256s. Clippy clean, all tests pass.
+- **Not verified:** the installs themselves, since they download a lot (see the network test). Winget and apt names haven't been tried, nor `nix profile install` (no Nix here). `uv tool install --upgrade --force` is from uv's documentation, not run.
+- **Revisit:** other languages' servers and debuggers that download through their own flows (Python's, TypeScript's, Java's, Kotlin's) could become parts of bundles too.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -108,6 +108,7 @@ impl Language for Hcl {
                     product: "terraform-ls",
                 },
                 home: "https://github.com/hashicorp/terraform-ls",
+                ..Default::default()
             }],
             ..Default::default()
         }
