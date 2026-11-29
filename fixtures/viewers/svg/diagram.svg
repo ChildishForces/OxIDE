@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 220" width="480" height="220"
+     font-family="sans-serif" font-size="14">
+  <rect width="480" height="220" fill="none"/>
+  <g stroke="#888" stroke-width="2" fill="none">
+    <path d="M150 70 H230"/>
+    <path d="M330 70 H400 V140"/>
+  </g>
+  <g>
+    <rect x="30" y="40" width="120" height="60" rx="10" fill="#2d6cdf"/>
+    <text x="90" y="75" fill="white" text-anchor="middle">Editor</text>
+    <rect x="230" y="40" width="100" height="60" rx="10" fill="#2fa36b"/>
+    <text x="280" y="75" fill="white" text-anchor="middle">Server</text>
+    <rect x="340" y="140" width="120" height="60" rx="10" fill="#d9822b" opacity="0.8"/>
+    <text x="400" y="175" fill="white" text-anchor="middle">Diagnostics</text>
+  </g>
+</svg>

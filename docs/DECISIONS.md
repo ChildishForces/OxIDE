@@ -7844,6 +7844,26 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
 - **Done:** the log's document has 12 px more padding at its end (`LOG_END_GAP`, the same as the gap between messages): 48 px, was 36. Scrolled to the end, the last message now sits 18 px above the pills' top, was 6. The fade and the pills' row are unchanged.
 - **Verified:** fmt, clippy (zero warnings), all tests. Not seen in a live chat (see D-535).
 
+### D-538 · A fixture for the viewers
+
+- **What (Chris):** "Can you add a project to fixtures that I can use to test all the viewers?"
+- **Done:** `fixtures/viewers/`, made by its `generate.py` (Python's standard library, `sips`, `cwebp`), with a README of what each file tries:
+  - **Images:** every format; transparency; fitted vs 1:1; zooming and scrolling.
+  - **SVGs.**
+  - **Fonts:** Inter's TTFs and a three-face TTC built from them. Inter is OFL, and its licence is copied with them.
+  - **Archives:** zip and its kin, tar, tar.gz, tgz; deep, empty and Unicode-named entries; 1,000 entries.
+  - **The hex view:** every byte, a file with no extension, one over the 4 MiB limit, and a text file named `.bin`.
+  - **Broken and empty files** of each kind.
+- **Size:** 8.3 MB on disk. Most of it is `over-4mib.bin`, a repeating pattern that git compresses.
+- **Not covered:** a CFF `.otf`. The repo has no such font, and Apple's aren't ours to ship.
+- **Checked with snapshots:**
+  - **Work:** the transparent PNG (checkerboard), the TTC, `sample.tar.gz`'s tree and `mixed.dat`'s hex.
+  - **Found:**
+    - `broken.png`, `empty.png`, `broken.zip` and `broken.ttf` open nothing: no tab and no message.
+    - `broken.svg`'s preview is a blank bar, not an error.
+    - The TTC viewer says "3 faces" but shows samples of the first only.
+  - These are left for a fix.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
