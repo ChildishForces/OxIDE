@@ -1005,7 +1005,9 @@ impl Widget for Pill {
         let q = if hovered {
             Quad::fill(b, PILL_HOVER.get()).border(1.0, PILL_HOVER_EDGE.get())
         } else {
-            Quad::fill(b, Color::TRANSPARENT).border(1.0, PILL_EDGE.get())
+            // The island's colour: the log fading out under it doesn't
+            // show through (D-535).
+            Quad::fill(b, oxide_ui::theme::BG.get()).border(1.0, PILL_EDGE.get())
         };
         cx.scene.quad(q.rounded(6.0));
         let mut x = b.x + PILL_PAD;

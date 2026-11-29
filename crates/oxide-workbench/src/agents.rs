@@ -4386,11 +4386,14 @@ const PROMPT_QUEUE: &str = "Queue a follow-up: it's sent when the agent is done"
 /// OpenIDEA's); the composer below keeps to it too (D-271).
 const LOG_WIDTH: f32 = 960.0;
 
-/// How far the log fades out into the background at its foot, under the
-/// pills and Jump to Latest (D-468), and their row's room under them.
-const LOG_FADE: f32 = 44.0;
+/// The pills' and Jump to Latest's row over the log's foot (D-468), and
+/// the room under it.
 const LOG_FADE_FOOT: f32 = 6.0;
 const LOG_PILLS_H: f32 = 24.0;
+/// How far the log fades out into the background at its foot (D-535): from
+/// the composer's top to the row's top and as much room again above it,
+/// eased all the way.
+const LOG_FADE: f32 = LOG_FADE_FOOT + LOG_PILLS_H + LOG_FADE_FOOT;
 
 /// The chat's header and the Changes sidebar's title row: one height, so
 /// their hairlines line up (D-303).
@@ -4688,7 +4691,8 @@ fn chat_widgets(
             Some(oxide_ui::icons::general_scroll_down().clone()),
             vec![("Jump to Latest".into(), theme::UI_TEXT.into())],
             move || jc.borrow_mut().push(ChatClick::JumpToLatest),
-        ),
+        )
+        .backed(),
     );
     tree.set_hidden(jump, true);
     // The agent's question, when it asks one (D-322).
@@ -4942,6 +4946,9 @@ struct FlatButton {
     trailing: Option<Icon>,
     /// Always filled with this (the send button), else tinted on hover.
     fill: Option<Color>,
+    /// On the island's colour when not filled, so what's under it doesn't
+    /// show through (Jump to Latest over the log's foot, D-535).
+    backed: bool,
     /// Nothing to do yet (send with nothing typed, D-273): outlined, its
     /// icon dimmed, clicks ignored.
     disabled: bool,
@@ -4973,6 +4980,7 @@ impl FlatButton {
             icon,
             trailing: None,
             fill: None,
+            backed: false,
             disabled: false,
             runs,
             on_click: Box::new(f),
@@ -5000,6 +5008,12 @@ impl FlatButton {
     /// Enabled or not; returns whether that changed (repaint it then).
     fn set_disabled(&mut self, disabled: bool) -> bool {
         std::mem::replace(&mut self.disabled, disabled) != disabled
+    }
+
+    /// On the island's colour (see [`FlatButton::backed`]).
+    fn backed(mut self) -> Self {
+        self.backed = true;
+        self
     }
 
     /// Filled with `color` (rounded), whether hovered or not.
@@ -5093,11 +5107,17 @@ impl Widget for FlatButton {
                 };
                 cx.scene.quad(oxide_render::Quad::fill(b, c).rounded(5.0));
             }
-            None if cx.is_hovered() => {
-                cx.scene
-                    .quad(oxide_render::Quad::fill(b, oxide_ui::theme::FILL.get()).rounded(4.0));
+            None => {
+                if self.backed {
+                    cx.scene
+                        .quad(oxide_render::Quad::fill(b, oxide_ui::theme::BG.get()).rounded(4.0));
+                }
+                if cx.is_hovered() {
+                    cx.scene.quad(
+                        oxide_render::Quad::fill(b, oxide_ui::theme::FILL.get()).rounded(4.0),
+                    );
+                }
             }
-            None => {}
         }
         let mut x = b.x
             + if self.runs.is_empty() {

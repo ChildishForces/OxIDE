@@ -318,9 +318,10 @@ impl Widget for ScrollView {
                 self.hairline_color.get(),
             ));
         }
-        // The fade: a row a device pixel tall at a time, eased in, solid
-        // for its last quarter; on a layer of its own, over the content's
-        // text (a layer draws its quads under its glyphs).
+        // The fade: a row a device pixel tall at a time, eased over its
+        // whole height to the colour at its foot (D-535); on a layer of its
+        // own, over the content's text (a layer draws its quads under its
+        // glyphs).
         if let (Some(f), Some((_, color))) = (self.fade_rect(), self.bottom_fade)
             && cx.scene.shows(f)
         {
@@ -329,7 +330,7 @@ impl Widget for ScrollView {
             let s = self.scale.max(1.0);
             let rows = (f.h * s).round().max(1.0) as usize;
             for k in 0..rows {
-                let t = ((k as f32 + 0.5) / rows as f32 / 0.75).min(1.0);
+                let t = ((k as f32 + 1.0) / rows as f32).min(1.0);
                 let a = t * t * (3.0 - 2.0 * t);
                 let y = f.y + k as f32 / s;
                 cx.scene.quad(oxide_render::Quad::fill(

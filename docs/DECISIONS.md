@@ -7808,6 +7808,21 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Checks:** fmt, clippy (zero warnings), all tests.
 - **Phase 4 now:** done, but for PHP (D-528: a server of OxIDE's own in Rust, later) and what waits on TypeScript 7.1 (content mappers for Vue and Astro, and their hierarchy markers).
 
+### D-535 · The chat's pills on the island's colour; a gentler fade above the composer
+
+- **What (Chris):**
+  - "The buttons appearing above the composer (references, artifacts, etc) have no background until hovered, this allows the content below to show through. Please make the background the colour of the islands."
+  - "The gradient is too harsh and sudden. We should start the gradient from the very top of the composer, and end it at distance of the top of the buttons, if the buttons container had the same bottom padding at the top."
+- **The pills:** References and Artifacts (`agents/panes.rs`) are filled with the islands' colour (`ui.background`), outline kept. Jump to Latest (`FlatButton::backed`) has it under its hover tint. The log's text no longer shows through them.
+- **The fade** (`ScrollView::fade_bottom`, used only by the chat's log):
+  - **Height:** it's as tall as the pills' row plus its 6 px room below, and the same 6 px again above the row: 36 px (`LOG_FADE` from `LOG_FADE_FOOT + LOG_PILLS_H + LOG_FADE_FOOT`), was 44.
+  - **Shape:** eased (smoothstep) over its whole height to the island's colour at its foot, the composer's top. Before, it was eased over three quarters, then solid for the last quarter, which made the hard band.
+  - **Padding:** the document's bottom padding follows `LOG_FADE`, so its last line still clears the fade.
+- **Verified:**
+  - fmt, clippy (zero warnings), all tests;
+  - kit-spike's `--verify-partial` (0 differing pixels in every step).
+- **Not verified:** a snapshot of a chat with pills. It needs a live agent session, and there's no fixture to fake one.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
