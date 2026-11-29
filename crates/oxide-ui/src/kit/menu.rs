@@ -181,6 +181,8 @@ impl MenuBar {
                     vec![
                         A(NAVIGATE_BACK),
                         A(NAVIGATE_FORWARD),
+                        A(LAST_EDIT_LOCATION),
+                        A(NEXT_EDIT_LOCATION),
                         Sep,
                         A(GOTO_CLASS),
                         A(GOTO_FILE),

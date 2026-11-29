@@ -8625,6 +8625,21 @@ D-581's ADR track is replaced as follows:
   - a live snapshot on a copy of `axum-service` with a type error added: F2 went to 63:5 and showed "expected u32, found &'static str".
   - `editor-spike --verify-partial` stops at a step that was already failing: "`*/` recolours the rows below it (0 rows)", line 1574. It fails the same way on `caeea72`, before S1, so it isn't from this change. The steps after it didn't run.
 
+### D-585 · Last Edit Location (⇧⌘⌫) and Next Edit Location (S1)
+
+- **What:** IntelliJ's JumpToLastChange and JumpToNextChange, as `ide.lastEditLocation` (⇧⌘⌫, the key D-507 kept free) and `ide.nextEditLocation` (no key, as on IntelliJ's macOS keymap), in the **Navigate** menu under Back and Forward (GAPS §3, High).
+- **Where you edit:** the workbench's `will_draw` compares the active editor's text version with the last frame's. When it moved on in the same editor, the caret's place (path, line, UTF-16 column) is recorded in `Navigation::edits`:
+  - up to 100 places;
+  - an edit within 2 lines of the last place in the same file moves that place rather than adding one, as IntelliJ merges nearby changes;
+  - the check costs one version compare a frame, and nothing that grows with the project (D-367).
+- **Walking them:**
+  - Last Edit Location goes to the latest place, skipping one on the caret's own line, then to the one before each time it's pressed again;
+  - Next Edit Location walks back towards the latest;
+  - a new edit starts again from the latest;
+  - each jump goes through `jump`, so Back returns.
+- **Kept simple:** places are positions, not markers, so an older place can drift when the text above it changes later. The latest place, the one used most, is always exact. Edits made in the active editor by something else (a code action, a reload from disk) count as yours.
+- **Verified:** a unit test of the history (merging, skipping the caret's line, Next, a new edit restarting) and a workbench test (edit `a.txt`, open `b.txt`, ⇧⌘⌫ returns to just after the edit, Back goes to `b.txt`).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

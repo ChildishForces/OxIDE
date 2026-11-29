@@ -1,6 +1,7 @@
 //! Code navigation (D-082): where Go to Declaration / Implementation /
-//! Type Declaration land, the chooser when there are several targets, and
-//! the Back / Forward history (⌘[ / ⌘]).
+//! Type Declaration land, the chooser when there are several targets, the
+//! Back / Forward history (⌘[ / ⌘]), and where you edited (Last Edit
+//! Location, ⇧⌘⌫, D-585).
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,11 @@ use oxide_ui::kit::{OverlayOptions, WidgetId, WidgetTree};
 
 /// How many places Back remembers.
 const HISTORY: usize = 100;
+/// How many places you edited are remembered (D-585).
+const EDITS: usize = 100;
+/// An edit within this many lines of the last one, in its file, moves
+/// that place rather than adding one (IntelliJ merges nearby changes).
+const NEAR: u32 = 2;
 
 /// A place to go back to: a file and an LSP position (line, UTF-16
 /// column).
@@ -52,6 +58,11 @@ type Chooser = (WidgetId, Vec<Place>, Rc<Cell<Option<usize>>>);
 pub struct Navigation {
     back: Vec<Place>,
     forward: Vec<Place>,
+    /// Where you edited, oldest first (D-585).
+    edits: Vec<Place>,
+    /// Last Edit Location's place in `edits` while you walk them (until
+    /// the next edit).
+    edit_at: Option<usize>,
     /// The "choose a target" popup: popup id, its targets, and the choice.
     chooser: Option<Chooser>,
 }
@@ -86,6 +97,57 @@ impl Navigation {
 
     pub fn can_go_back(&self) -> bool {
         !self.back.is_empty()
+    }
+
+    /// You edited at `p` (D-585): a new place, or the last one moved
+    /// there if it's near it in the same file.
+    pub fn edited(&mut self, p: Place) {
+        self.edit_at = None;
+        if let Some(last) = self.edits.last_mut()
+            && last.path == p.path
+            && last.line.abs_diff(p.line) <= NEAR
+        {
+            *last = p;
+            return;
+        }
+        self.edits.push(p);
+        if self.edits.len() > EDITS {
+            self.edits.remove(0);
+        }
+    }
+
+    /// Last Edit Location (⇧⌘⌫): the latest place you edited, skipping
+    /// one on `here`'s line; pressed again, the one before, and so on.
+    pub fn last_edit(&mut self, here: Option<&Place>) -> Option<Place> {
+        let first = self.edit_at.is_none();
+        let mut i = self.edit_at.unwrap_or(self.edits.len());
+        while i > 0 {
+            i -= 1;
+            let p = &self.edits[i];
+            if first && here.is_some_and(|h| h.path == p.path && h.line == p.line) {
+                continue;
+            }
+            self.edit_at = Some(i);
+            return Some(p.clone());
+        }
+        None
+    }
+
+    /// Next Edit Location: back towards the latest, after Last Edit
+    /// Location.
+    pub fn next_edit(&mut self) -> Option<Place> {
+        let i = self.edit_at? + 1;
+        let p = self.edits.get(i)?.clone();
+        self.edit_at = Some(i);
+        Some(p)
+    }
+
+    pub fn has_edits(&self) -> bool {
+        !self.edits.is_empty()
+    }
+
+    pub fn can_go_to_next_edit(&self) -> bool {
+        self.edit_at.is_some_and(|i| i + 1 < self.edits.len())
     }
 
     pub fn can_go_forward(&self) -> bool {
@@ -184,5 +246,28 @@ mod tests {
         n.leaving(at(5));
         assert!(!n.can_go_forward());
         assert!(n.can_go_back());
+    }
+
+    /// Last Edit Location (D-585): latest first, nearby edits merged, the
+    /// caret's own line skipped, Next going back towards the latest.
+    #[test]
+    fn edit_locations_walk_back_and_forth() {
+        let mut n = Navigation::default();
+        assert_eq!(n.last_edit(at(0).as_ref()), None);
+        n.edited(at(10).unwrap());
+        n.edited(at(11).unwrap()); // near 10: moves it
+        n.edited(at(40).unwrap());
+        n.edited(at(80).unwrap());
+        // On line 80 already: the one before.
+        assert_eq!(n.last_edit(at(80).as_ref()), at(40));
+        assert_eq!(n.last_edit(at(40).as_ref()), at(11));
+        assert_eq!(n.last_edit(at(11).as_ref()), None);
+        assert_eq!(n.next_edit(), at(40));
+        assert_eq!(n.next_edit(), at(80));
+        assert_eq!(n.next_edit(), None);
+        // A new edit starts again from the latest.
+        n.edited(at(200).unwrap());
+        assert_eq!(n.last_edit(at(0).as_ref()), at(200));
+        assert!(!n.can_go_to_next_edit());
     }
 }

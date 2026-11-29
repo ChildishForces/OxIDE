@@ -75,7 +75,7 @@
 - [ ] Reopen Closed Tab (§3 Editor window, tabs and splits; Medium)
 - [ ] Preview tab (§3 Editor window, tabs and splits; Medium)
 - [x] **Next / Previous Highlighted Error** (§3 Navigation; High) (D-584)
-- [ ] **Last Edit Location** (§3 Navigation; High)
+- [x] **Last Edit Location** (§3 Navigation; High) (D-585)
 - [ ] Recent Locations (§3 Navigation; Medium)
 - [ ] Next / Previous Change (§3 Navigation; Medium)
 - [ ] **Highlight usages of the element at the caret** (§3 Navigation; High)

@@ -109,6 +109,10 @@ In the debugger's Variables tree, {{keys:debug.setValue}} sets a value instead (
 
 Every jump is remembered: Go to Declaration, a usage, a Search Everywhere result, a bookmark, a line from Go to Line. OxIDE keeps up to 100 places. Making a new jump after going back clears the Forward history, as in IntelliJ. Both commands are in the **Navigate** menu.
 
+### Where you last edited
+
+{{action:ide.lastEditLocation}} takes you to where you last changed a file, in any file you've edited since the project opened. Press it again for the place before that. **Next Edit Location** ({{action:ide.nextEditLocation}}) goes the other way. Edits a couple of lines apart count as one place. Like any jump, Back returns you to where you were.
+
 ## File Structure popup
 
 {{action:ide.fileStructure}} (**Navigate ▸ File Structure**) opens a popup near the top of the window with the current file's structure as a tree: its types with their fields, functions, methods, constants, modules and so on, nested as they are in the file. The symbol around the caret is selected.

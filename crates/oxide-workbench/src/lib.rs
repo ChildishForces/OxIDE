@@ -985,6 +985,8 @@ pub struct Workbench {
     excluded: Vec<String>,
     /// Go to declaration, Back/Forward (D-082).
     nav: navigation::Navigation,
+    /// The active editor and its text's version last frame (D-585).
+    edit_seen: Option<(WidgetId, u64)>,
     /// A go-to asked for this frame, sent after the frame's edits.
     pending_goto: Option<(oxide_lsp::Goto, WidgetId)>,
     /// The last ⌘-hover word asked about (editor, char).
@@ -2226,6 +2228,7 @@ impl Workbench {
             conflict: None,
             excluded: Vec::new(),
             nav: navigation::Navigation::default(),
+            edit_seen: None,
             pending_goto: None,
             intentions: intentions::Intentions::default(),
             pending_actions: None,
@@ -8478,6 +8481,27 @@ impl Workbench {
         navigation::Place::of(tree, d.editor, &d.path)
     }
 
+    /// Where you edit, for Last Edit Location (D-585): the active editor's
+    /// caret whenever its text's version moved on since the last frame.
+    /// (A version compare a frame; nothing while you don't type.)
+    fn track_edits(&mut self, tree: &mut WidgetTree) {
+        let Some(d) = self.editors.active() else {
+            self.edit_seen = None;
+            return;
+        };
+        let editor = d.editor;
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return;
+        };
+        let version = e.buffer.version();
+        let seen = self.edit_seen.replace((editor, version));
+        if seen.is_some_and(|(id, v)| id == editor && v != version)
+            && let Some(p) = self.here(tree)
+        {
+            self.nav.edited(p);
+        }
+    }
+
     /// Navigate: remember where we were, then open `path` at `at`.
     fn jump(&mut self, tree: &mut WidgetTree, path: &Path, at: Option<(u32, u32)>) {
         let here = self.here(tree);
@@ -13185,6 +13209,15 @@ impl Workbench {
             self.usages_for = None;
             // Sent after this frame's edits reach the server.
             self.pending_goto = Some((kind, d.editor));
+        } else if *action == actions::LAST_EDIT_LOCATION || *action == actions::NEXT_EDIT_LOCATION {
+            let here = self.here(tree);
+            let to = if *action == actions::LAST_EDIT_LOCATION {
+                self.nav.last_edit(here.as_ref())
+            } else {
+                self.nav.next_edit()
+            };
+            let Some(p) = to else { return false };
+            self.jump(tree, &p.path, Some((p.line, p.column)));
         } else if *action == actions::NAVIGATE_BACK || *action == actions::NAVIGATE_FORWARD {
             let here = self.here(tree);
             let to = if *action == actions::NAVIGATE_BACK {
@@ -13356,6 +13389,8 @@ impl WindowDelegate for Workbench {
                 || *action == actions::FIND_USAGES)
                 && self.editors.active().is_some())
             || (*action == actions::NAVIGATE_BACK && self.nav.can_go_back())
+            || (*action == actions::LAST_EDIT_LOCATION && self.nav.has_edits())
+            || (*action == actions::NEXT_EDIT_LOCATION && self.nav.can_go_to_next_edit())
             || (*action == actions::NAVIGATE_FORWARD && self.nav.can_go_forward())
             || ([CLOSE_TAB, NEXT_TAB, PREVIOUS_TAB].contains(action)
                 && !self.editors.docs.is_empty())
@@ -13383,6 +13418,8 @@ impl WindowDelegate for Workbench {
         }
         // Plugins' inspections and actions (D-380).
         self.run_extensions(tree);
+        // Where you edit, for Last Edit Location (D-585).
+        self.track_edits(tree);
         // Stripe buttons dragged (D-383).
         if !self.stripe_drags.borrow().is_empty() {
             self.run_stripe_drags(tree);
@@ -14847,6 +14884,32 @@ mod tests {
             measure(&mut tree, &mut text, &wb),
             (40.0, (37.0, 40.0), 40.0)
         );
+    }
+
+    /// Last Edit Location (D-585): an edit in one file, a move to
+    /// another, and ⇧⌘⌫ brings you back to the edit; Back returns.
+    #[test]
+    fn last_edit_location_goes_back_to_the_edit() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        wb.track_edits(&mut tree);
+        let a = wb.editors.active().unwrap().editor;
+        {
+            let e = tree.get_mut::<EditorView>(a).unwrap();
+            e.buffer.set_caret(3, false);
+            e.buffer.insert("X");
+        }
+        wb.track_edits(&mut tree);
+        wb.open(&mut tree, &dir.join("b.txt")).unwrap();
+        wb.track_edits(&mut tree);
+        perform(&mut wb, &mut tree, &actions::LAST_EDIT_LOCATION);
+        let d = wb.editors.active().unwrap();
+        assert_eq!(d.path, dir.join("a.txt"));
+        let e = tree.get_mut::<EditorView>(d.editor).unwrap();
+        assert_eq!(e.buffer.caret(), 4, "after the edit");
+        perform(&mut wb, &mut tree, &actions::NAVIGATE_BACK);
+        assert_eq!(wb.editors.active().unwrap().path, dir.join("b.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

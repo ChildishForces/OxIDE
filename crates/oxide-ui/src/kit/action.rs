@@ -152,6 +152,10 @@ pub mod actions {
     pub const PREVIOUS_ERROR: Action = Action::new("editor.gotoPreviousError");
     pub const NAVIGATE_BACK: Action = Action::new("ide.back");
     pub const NAVIGATE_FORWARD: Action = Action::new("ide.forward");
+    /// ⇧⌘⌫: where you last edited, then the edit before (D-585),
+    /// IntelliJ's JumpToLastChange; Next Edit Location goes the other way.
+    pub const LAST_EDIT_LOCATION: Action = Action::new("ide.lastEditLocation");
+    pub const NEXT_EDIT_LOCATION: Action = Action::new("ide.nextEditLocation");
     /// ⌃Space (D-083).
     pub const CODE_COMPLETION: Action = Action::new("editor.completeCode");
     /// ⌘P (D-090).
@@ -518,20 +522,21 @@ impl Keymap {
             ("cmd+u", GOTO_SUPER_METHOD),           // GotoSuperMethod
             // Before the debugger's Set Value, which F2 is in its
             // Variables (D-584): an editor takes it first.
-            ("f2", NEXT_ERROR),                    // GotoNextError
-            ("shift+f2", PREVIOUS_ERROR),          // GotoPreviousError
-            ("cmd+[", NAVIGATE_BACK),              // Back
-            ("cmd+]", NAVIGATE_FORWARD),           // Forward
-            ("ctrl+space", CODE_COMPLETION),       // CodeCompletion
-            ("f1", QUICK_DOCUMENTATION),           // QuickJavaDoc
-            ("cmd+p", PARAMETER_INFO),             // ParameterInfo
-            ("alt+enter", SHOW_INTENTION_ACTIONS), // ShowIntentionActions
-            ("cmd+alt+t", SURROUND_WITH),          // SurroundWith
-            ("cmd+shift+delete", UNWRAP),          // Unwrap
-            ("shift+f6", RENAME),                  // RenameElement
-            ("alt+tab", NEXT_SPLITTER),            // NextSplitter
-            ("cmd+f", FIND),                       // Find
-            ("cmd+r", REPLACE),                    // Replace
+            ("f2", NEXT_ERROR),                          // GotoNextError
+            ("shift+f2", PREVIOUS_ERROR),                // GotoPreviousError
+            ("cmd+[", NAVIGATE_BACK),                    // Back
+            ("cmd+]", NAVIGATE_FORWARD),                 // Forward
+            ("cmd+shift+backspace", LAST_EDIT_LOCATION), // JumpToLastChange
+            ("ctrl+space", CODE_COMPLETION),             // CodeCompletion
+            ("f1", QUICK_DOCUMENTATION),                 // QuickJavaDoc
+            ("cmd+p", PARAMETER_INFO),                   // ParameterInfo
+            ("alt+enter", SHOW_INTENTION_ACTIONS),       // ShowIntentionActions
+            ("cmd+alt+t", SURROUND_WITH),                // SurroundWith
+            ("cmd+shift+delete", UNWRAP),                // Unwrap
+            ("shift+f6", RENAME),                        // RenameElement
+            ("alt+tab", NEXT_SPLITTER),                  // NextSplitter
+            ("cmd+f", FIND),                             // Find
+            ("cmd+r", REPLACE),                          // Replace
             // F3 is Toggle Bookmark on macOS (D-251).
             ("cmd+g", FIND_NEXT),              // FindNext
             ("cmd+shift+g", FIND_PREVIOUS),    // FindPrevious
@@ -672,6 +677,8 @@ impl ActionRegistry {
             (PREVIOUS_ERROR, "Previous Highlighted Error"),
             (NAVIGATE_BACK, "Back"),
             (NAVIGATE_FORWARD, "Forward"),
+            (LAST_EDIT_LOCATION, "Last Edit Location"),
+            (NEXT_EDIT_LOCATION, "Next Edit Location"),
             (CODE_COMPLETION, "Basic Completion"),
             (QUICK_DOCUMENTATION, "Quick Documentation"),
             (PARAMETER_INFO, "Parameter Info"),
