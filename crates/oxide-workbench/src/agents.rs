@@ -4403,13 +4403,16 @@ const LOG_WIDTH: f32 = 960.0;
 /// the room under it.
 const LOG_FADE_FOOT: f32 = 6.0;
 const LOG_PILLS_H: f32 = 24.0;
-/// How far the log fades out into the background at its foot (D-535): from
-/// the composer's top to the row's top and as much room again above it,
-/// eased all the way.
 /// The fade's opacity at its foot: the log is still faintly there under
 /// the pills (D-536).
 const LOG_FADE_PEAK: f32 = 0.9;
+/// How far the log fades out into the background at its foot (D-535): from
+/// the composer's top to the row's top and as much room again above it,
+/// eased all the way.
 const LOG_FADE: f32 = LOG_FADE_FOOT + LOG_PILLS_H + LOG_FADE_FOOT;
+/// More room between the log's last message and the fade (D-537), as
+/// much as between messages.
+const LOG_END_GAP: f32 = 12.0;
 
 /// The chat's header and the Changes sidebar's title row: one height, so
 /// their hairlines line up (D-303).
@@ -4549,8 +4552,9 @@ fn chat_widgets(
             left: pad(30.0),
             right: pad(30.0),
             top: pad(8.0),
-            // Its end clear of the fade (D-468).
-            bottom: pad(LOG_FADE),
+            // Its end clear of the fade (D-468), and a gap more above the
+            // pills (D-537).
+            bottom: pad(LOG_FADE + LOG_END_GAP),
         },
         gap: oxide_ui::kit::taffy::Size {
             width: pad(0.0),

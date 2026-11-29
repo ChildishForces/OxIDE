@@ -7838,6 +7838,12 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - kit-spike's `--verify-partial` (0 differing pixels).
 - **Not verified:** a live chat, as with D-535. It needs a real agent session.
 
+### D-537 · More room between the chat's last message and the pills
+
+- **What (Chris):** "Just a bit more of a gap between the buttons and the first message please (padding **inside** the scrollview)."
+- **Done:** the log's document has 12 px more padding at its end (`LOG_END_GAP`, the same as the gap between messages): 48 px, was 36. Scrolled to the end, the last message now sits 18 px above the pills' top, was 6. The fade and the pills' row are unchanged.
+- **Verified:** fmt, clippy (zero warnings), all tests. Not seen in a live chat (see D-535).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
