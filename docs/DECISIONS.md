@@ -8044,6 +8044,13 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
 - **Done:** the 1 px line under every viewer's toolbar (images, fonts, archives, the hex view) is `theme::SHELL`, as the tool windows' header hairline and the tab strip's are, instead of `theme::BORDER`. The toolbar's background is unchanged.
 - **Verified:** a snapshot of `Inter-Regular.ttf`: the line under the toolbar matches the one under the tabs. fmt, clippy (zero warnings), all tests.
 
+### D-551 · The font viewer's sample section is "Example"
+
+- **What (Chris):** "Make the Quick Brown Fox section title be named 'Example'."
+- **Done:** the font page's second section (the sentence at sizes from 12 to 72 px, D-545) is titled **Example**; its accessibility label too. Its content is unchanged.
+- **Docs:** `file-previews.md`, `viewers/font.rs`'s module doc.
+- **Verified:** the section test now expects Preview, Example, Repertoire. fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

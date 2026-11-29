@@ -4,7 +4,7 @@
 //! the same name never stands in):
 //!
 //! - **Preview:** the alphabet, both cases, and the digits, large;
-//! - **Quick Brown Fox:** the sentence at sizes from 12 to 72 px;
+//! - **Example:** "The quick brown fox…" at sizes from 12 to 72 px;
 //! - **Repertoire:** every character the face has a glyph for, on tiles in
 //!   a grid; only the rows a frame's damage touches are drawn.
 //!
@@ -136,14 +136,14 @@ pub(super) fn open(tree: &mut WidgetTree, data: &[u8], len: u64) -> Result<Widge
     let fox = section(
         tree,
         doc,
-        "Quick Brown Fox",
+        "Example",
         FontLines::new(
             font.clone(),
             SAMPLE_SIZES
                 .iter()
                 .map(|&s| (Some(format!("{s}")), SAMPLE.to_string(), s))
                 .collect(),
-            "Quick Brown Fox",
+            "Example",
         ),
     );
     let repertoire = section(tree, doc, "Repertoire", Repertoire::new(font.clone()));
@@ -515,7 +515,7 @@ mod tests {
             }
             stack.extend(tree.children(id).iter().rev());
         }
-        assert_eq!(titles, ["Preview", "Quick Brown Fox", "Repertoire"]);
+        assert_eq!(titles, ["Preview", "Example", "Repertoire"]);
         let r = tree
             .get_mut_quiet::<Repertoire>(repertoire.unwrap())
             .unwrap();
