@@ -10233,19 +10233,20 @@ impl Workbench {
             });
             blame_gen.wrapping_mul(1_000_003).wrapping_add(sig)
         };
-        let authors = |editor: WidgetId, path: &PathBuf, n: usize| -> Vec<Option<String>> {
-            let Some((lines, commits)) = blames.get(path) else {
-                return Vec::new();
+        let authors =
+            |editor: WidgetId, path: &PathBuf, n: usize| -> Vec<Option<(String, usize)>> {
+                let Some((lines, commits)) = blames.get(path) else {
+                    return Vec::new();
+                };
+                let h = hunks.get(&editor).cloned().unwrap_or_default();
+                git::head_lines(&h, n)
+                    .into_iter()
+                    .map(|h| {
+                        let c = *lines.get(h?)?;
+                        Some((commits.get(c)?.author.clone(), c))
+                    })
+                    .collect()
             };
-            let h = hunks.get(&editor).cloned().unwrap_or_default();
-            git::head_lines(&h, n)
-                .into_iter()
-                .map(|h| {
-                    let c = *lines.get(h?)?;
-                    Some(commits.get(c)?.author.clone())
-                })
-                .collect()
-        };
         let (next, ask) = self.code_vision.sync(
             tree,
             &self.syntax,

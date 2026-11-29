@@ -8005,6 +8005,23 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - A snapshot: "Aa" on `Inter-Bold.ttf`'s tab and in the breadcrumbs.
   - fmt, clippy (zero warnings), all tests.
 
+### D-548 · Code vision's author marks: once for each commit
+
+- **What (Chris):** "For the contributor marks, it only adds them for unique commits in a file, i.e. not every line in this SVG needs to have a contributor line." (His screenshot: `diagram.svg`, every element under its own "Chris Schofield" row.)
+- **Now** (`code_vision::author_labels`):
+  - **One mark per commit:** a declaration's author mark is shown only if it's the first declaration, in the file's order, of its main commit (`main_commit`: the commit that wrote most of its lines, the first met on a tie). The mark says the same as before ("Ann +2").
+  - **The result:** a file written in one commit has one mark, at its top. A later change gets its own over the first declaration it mostly wrote. In Rust, a run of functions from one commit has the mark once.
+  - **The data:** the workbench's `LineAuthors` gives each line's commit (an index into the file's blame) with its author.
+- **Rows:**
+  - A declaration with usages to count keeps its row, empty until the count comes, as D-481 has it, so the text doesn't jump.
+  - One that could only have had an author's mark, and doesn't, now takes no row. Before, every declaration kept a row, so an SVG's elements were each spaced by an empty one.
+  - **The cost:** a file without usages (XML) moves down a row when its blame arrives and the first mark appears.
+- **Docs:** `editor.md`; `code_vision.rs`'s module doc.
+- **Verified:**
+  - Unit tests: `main_commit`; `author_labels` on an SVG-shaped file (one commit, then a line by Bo in another): marks only on `<svg>` ("Ann +1") and Bo's line.
+  - Snapshots in this repository: `diagram.svg` has one "Chris Schofield" over line 1 and no empty rows; `code_vision.rs` keeps empty rows for usages while rust-analyzer indexes, with one author mark.
+  - fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

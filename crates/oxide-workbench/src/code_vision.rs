@@ -1,9 +1,12 @@
 //! Code vision (D-481): IntelliJ's hints over declarations, on a line of
 //! their own above each one the Structure window lists: how many places
 //! use it ("3 usages", the language server's references) and who wrote
-//! most of it (Git's blame, "Ann Lee +2" when others changed it too).
+//! most of it (Git's blame, "Ann Lee +2" when others changed it too),
+//! only over the first declaration of each commit, so a file written in
+//! one commit has one author's mark (D-548).
 //!
-//! Every declaration gets its row at once, empty until its counts come, so
+//! Every declaration with usages to count gets its row at once, empty
+//! until its counts come, so
 //! the text doesn't jump as they do. Usages are counted only for the
 //! declarations in view (and a screen around them), a few at a time, once
 //! the server has loaded the project and the text has rested after an
@@ -74,9 +77,10 @@ struct Built {
     shows: (bool, bool),
 }
 
-/// An editor's lines' authors (`None` where unknown): (editor, its
-/// path, its line count).
-pub type LineAuthors<'a> = dyn Fn(WidgetId, &PathBuf, usize) -> Vec<Option<String>> + 'a;
+/// An editor's lines' authors and commits (`None` where unknown; the
+/// commit as an index into the file's blame): (editor, its path, its line
+/// count).
+pub type LineAuthors<'a> = dyn Fn(WidgetId, &PathBuf, usize) -> Vec<Option<(String, usize)>> + 'a;
 
 /// What a click on a hint asks for.
 pub enum Click {
@@ -110,6 +114,50 @@ pub fn author(authors: &[Option<&str>]) -> Option<(String, usize)> {
         .iter()
         .max_by(|a, b| a.1.cmp(&b.1).then(std::cmp::Ordering::Greater))?;
     Some((top.to_string(), by.len() - 1))
+}
+
+/// The commit that wrote most of a range of lines (the first met wins a
+/// tie), `None` if no line has one.
+pub fn main_commit(commits: &[Option<usize>]) -> Option<usize> {
+    let mut by: Vec<(usize, usize)> = Vec::new();
+    for &c in commits.iter().flatten() {
+        match by.iter_mut().find(|(k, _)| *k == c) {
+            Some(e) => e.1 += 1,
+            None => by.push((c, 1)),
+        }
+    }
+    by.iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then(std::cmp::Ordering::Greater))
+        .map(|e| e.0)
+}
+
+/// Each declaration's author mark ("Ann", "Ann +2"), from its lines'
+/// authors and commits: only on the first declaration (in the file's
+/// order; `ranges` are sorted) of each commit, by the commit that wrote
+/// most of it (D-548). A file written in one commit has one mark, at its
+/// top, and a later change gets its own where it is.
+pub fn author_labels(
+    ranges: &[(usize, usize)],
+    line_authors: &[Option<(String, usize)>],
+) -> Vec<Option<String>> {
+    let mut marked = std::collections::HashSet::new();
+    ranges
+        .iter()
+        .map(|&(from, to)| {
+            let lines = || (from..=to).map(|l| line_authors.get(l).and_then(|a| a.as_ref()));
+            let commits: Vec<Option<usize>> = lines().map(|a| a.map(|a| a.1)).collect();
+            if !main_commit(&commits).is_some_and(|c| marked.insert(c)) {
+                return None;
+            }
+            let names: Vec<Option<&str>> = lines().map(|a| a.map(|a| a.0.as_str())).collect();
+            let (who, others) = author(&names)?;
+            Some(if others > 0 {
+                format!("{who} +{others}")
+            } else {
+                who
+            })
+        })
+        .collect()
 }
 
 /// "3 usages", "1 usage", "no usages".
@@ -249,10 +297,19 @@ impl CodeVision {
                 Vec::new()
             };
             let user = oxide_ui::icons::general_user();
+            let labels = if show_authors {
+                author_labels(
+                    &v.decls.iter().map(|d| d.lines).collect::<Vec<_>>(),
+                    &line_authors,
+                )
+            } else {
+                Vec::new()
+            };
             let hints: Vec<(usize, Vec<HintPart>)> = v
                 .decls
                 .iter()
-                .map(|d| {
+                .enumerate()
+                .filter_map(|(i, d)| {
                     let mut parts = Vec::new();
                     if show_usages
                         && d.name_at.is_some()
@@ -263,22 +320,18 @@ impl CodeVision {
                             icon: None,
                         });
                     }
-                    if show_authors {
-                        let names: Vec<Option<&str>> = (d.lines.0..=d.lines.1)
-                            .map(|l| line_authors.get(l).and_then(|a| a.as_deref()))
-                            .collect();
-                        if let Some((who, others)) = author(&names) {
-                            parts.push(HintPart {
-                                text: if others > 0 {
-                                    format!("{who} +{others}")
-                                } else {
-                                    who
-                                },
-                                icon: Some(user.clone()),
-                            });
-                        }
+                    if let Some(Some(text)) = labels.get(i) {
+                        parts.push(HintPart {
+                            text: text.clone(),
+                            icon: Some(user.clone()),
+                        });
                     }
-                    (d.head, parts)
+                    // Its row is kept while its usages are to come (an
+                    // empty row: the text doesn't jump when they arrive,
+                    // D-481); one that could only have had an author's
+                    // mark, and hasn't, takes none (D-548).
+                    let keep = !parts.is_empty() || (show_usages && d.name_at.is_some());
+                    keep.then_some((d.head, parts))
                 })
                 .collect();
             if hints != v.shown {
@@ -376,6 +429,40 @@ mod tests {
 
     /// Who wrote most of a declaration, and how many others did; lines
     /// changed since HEAD don't count; a tie goes to the first met.
+    #[test]
+    fn one_author_mark_per_commit() {
+        let by = |who: &str, c: usize| Some((who.to_string(), c));
+        // An SVG: <svg> over lines 0-9, its elements one a line; written
+        // in commit 0, but for line 6, changed by Bo in commit 1.
+        let mut lines: Vec<_> = (0..10).map(|_| by("Ann", 0)).collect();
+        lines[6] = by("Bo", 1);
+        let ranges = [(0, 9), (1, 1), (2, 4), (3, 3), (6, 6), (7, 7)];
+        assert_eq!(
+            author_labels(&ranges, &lines),
+            [
+                Some("Ann +1".to_string()),
+                None,
+                None,
+                None,
+                Some("Bo".to_string()),
+                None
+            ]
+        );
+        // Lines changed since HEAD (no commit) get no mark.
+        assert_eq!(author_labels(&[(0, 1)], &[None, None]), [None]);
+    }
+
+    #[test]
+    fn the_main_commit_is_the_one_with_most_lines() {
+        assert_eq!(main_commit(&[Some(2), Some(5), Some(5), None]), Some(5));
+        assert_eq!(
+            main_commit(&[Some(2), Some(5)]),
+            Some(2),
+            "a tie: the first"
+        );
+        assert_eq!(main_commit(&[None, None]), None);
+    }
+
     #[test]
     fn the_author_is_who_wrote_most() {
         assert_eq!(

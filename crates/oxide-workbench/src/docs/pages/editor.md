@@ -110,7 +110,7 @@ Turn them off in **Settings ▸ Editor ▸ Inlay Hints ▸ Show inlay hints**. A
 
 ## Usages and authors over declarations
 
-Over each function, type, field and other declaration the Structure window lists, a line shows how many places use it ("3 usages", as the language server counts them) and who wrote most of it, from Git's blame ("Ann Lee +2" when two others changed it too). Click the usages to find them, or the author to show blame for the file; click the author again to hide it.
+Over each function, type, field and other declaration the Structure window lists, a line shows how many places use it ("3 usages", as the language server counts them) and who wrote most of it, from Git's blame ("Ann Lee +2" when two others changed it too). The author is shown once for each commit: over the first declaration that commit wrote most of, so a file written in one go has its author once, at the top, and a later change shows its author where it is. Click the usages to find them, or the author to show blame for the file; click the author again to hide it.
 
 Usages are counted for what's on screen once the language server has loaded the project, and again a moment after you stop typing. The caret goes over these lines; they aren't text.
 

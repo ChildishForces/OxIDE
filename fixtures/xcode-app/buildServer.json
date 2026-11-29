@@ -10,7 +10,7 @@
     "cpp"
   ],
   "argv": [
-    "/Users/chris/Development/OxIDE/target/debug/oxide",
+    "/Users/chris/Development/OxIDE/target/release/oxide",
     "--bsp",
     "Notes.xcworkspace"
   ]
