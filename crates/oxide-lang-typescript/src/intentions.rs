@@ -72,7 +72,7 @@ pub(crate) fn unit(text: &str) -> &str {
 }
 
 /// Whether `n` uses `this` or `arguments` outside nested functions.
-fn uses_this(n: Node, text: &str) -> bool {
+pub(crate) fn uses_this(n: Node, text: &str) -> bool {
     let mut stack = vec![n];
     while let Some(x) = stack.pop() {
         match x.kind() {
@@ -97,7 +97,7 @@ fn uses_this(n: Node, text: &str) -> bool {
     false
 }
 
-fn is_async(n: Node) -> bool {
+pub(crate) fn is_async(n: Node) -> bool {
     let mut c = n.walk();
     n.children(&mut c).any(|k| k.kind() == "async")
 }
@@ -314,7 +314,7 @@ fn split(decl: Node, text: &str, out: &mut Vec<Intention>) {
 }
 
 /// Whether `n` holds one of `kinds` outside nested functions.
-fn contains_kind(n: Node, kinds: &[&str]) -> bool {
+pub(crate) fn contains_kind(n: Node, kinds: &[&str]) -> bool {
     let mut stack = vec![n];
     while let Some(x) = stack.pop() {
         if x.id() != n.id() && kinds.contains(&x.kind()) {

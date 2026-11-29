@@ -145,6 +145,7 @@ Besides the TypeScript language server's quick fixes (such as adding a missing i
 - **Convert to optional chain expression** (`a && a.b && a.b.c` to `a?.b?.c`) and **Replace with '??'** (`a != null ? a : b`, or both `null` and `undefined` tested with `===`);
 - **Introduce object destructuring** and **Introduce array destructuring** from neighbouring declarations that read one object's properties (`const a = o.a; const b = o.b;`) or one array's first elements;
 - **Convert require to import** for a top-level `require`;
+- **Convert to async function** on a function's head, when it returns (or ends with) a promise chain: each `.then` becomes an `await`, a `.catch` and `.finally` a `try` around them. It isn't offered where the result could differ: a `.then` with two callbacks, a callback that returns early or uses `this`;
 - in JSX, **Wrap attribute value in braces** and **Remove braces from attribute value**, and **Wrap in fragment** on an element's opening tag.
 
 The TypeScript 7 server offers no refactorings of its own yet; see [TypeScript 6 beside TypeScript 7](doc:profile-typescript#typescript-6-beside-typescript-7) for how to get them.

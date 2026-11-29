@@ -1404,6 +1404,47 @@ mod intention_tests {
     }
 
     #[test]
+    fn promise_chains_become_async() {
+        assert_eq!(
+            one(
+                "ts",
+                "to-async",
+                "function |load(id: string) {\n  return fetch(url(id))\n    .then((res) => res.json())\n    .then((data) => {\n      log(data);\n      return data.items;\n    });\n}"
+            ),
+            "async function load(id: string) {\n  const res = await fetch(url(id));\n  const data = await res.json();\n  log(data);\n  return data.items;\n}"
+        );
+        assert_eq!(
+            one(
+                "js",
+                "to-async",
+                "const save = (|x) => {\n  return put(x).then(() => done()).catch((e) => fallback(e)).finally(() => close());\n};"
+            ),
+            "const save = async (x) => {\n  try {\n    await put(x);\n    return await done();\n  } catch (e) {\n    return fallback(e);\n  } finally {\n    close();\n  }\n};"
+        );
+        assert!(
+            none(
+                "js",
+                "to-async",
+                "function |f() {\n  return p.then(ok, fail);\n}"
+            ),
+            "then with two callbacks"
+        );
+        assert!(
+            none(
+                "js",
+                "to-async",
+                "function |f() {\n  return p.then((x) => { if (x) return 1; return 2; });\n}"
+            ),
+            "an early return"
+        );
+        assert!(none(
+            "js",
+            "to-async",
+            "async function |f() {\n  return p.then((x) => x);\n}"
+        ));
+    }
+
+    #[test]
     fn jsx_wraps_in_a_fragment() {
         assert_eq!(
             one("tsx", "wrap-fragment", "const e = <|A b={1} />;"),

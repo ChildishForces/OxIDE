@@ -26,7 +26,7 @@
 use oxide_syntax::tree_sitter::Node;
 use oxide_workbench::language::Intention;
 
-use crate::intentions::{indent_of, op, src, unit};
+use crate::intentions::{contains_kind, indent_of, is_async, op, src, unit, uses_this};
 
 /// The intentions here, walking out from `here`.
 pub fn find(here: Node, text: &str, at: usize, out: &mut Vec<Intention>) {
@@ -77,6 +77,14 @@ pub fn find(here: Node, text: &str, at: usize, out: &mut Vec<Intention>) {
             }
             "ternary_expression" if first("ternary") => nullish(n, text, out),
             "jsx_attribute" if first("jsx") => jsx_attribute(n, text, out),
+            "function_declaration"
+            | "function_expression"
+            | "arrow_function"
+            | "method_definition"
+                if first("async") =>
+            {
+                to_async(n, text, at, out);
+            }
             "jsx_element" | "jsx_self_closing_element" if first("fragment") => {
                 wrap_in_fragment(n, text, at, out);
             }
@@ -1423,6 +1431,294 @@ fn wrap_in_fragment(e: Node, text: &str, at: usize, out: &mut Vec<Intention>) {
         id: "wrap-fragment",
         title: "Wrap in fragment".into(),
         edits: vec![(e.byte_range(), wrapped)],
+        caret: None,
+    });
+}
+
+/// One link of a promise chain: `then`, `catch` or `finally`, and its
+/// callback.
+struct Link<'a> {
+    method: &'a str,
+    callback: Node<'a>,
+}
+
+/// A promise chain's start and links (`p.then(a).catch(b)`), innermost
+/// first; `None` if it isn't one this conversion takes.
+fn chain<'a>(e: Node<'a>, text: &'a str) -> Option<(Node<'a>, Vec<Link<'a>>)> {
+    let mut links = Vec::new();
+    let mut x = e;
+    loop {
+        if x.kind() != "call_expression" {
+            break;
+        }
+        let f = x.child_by_field_name("function")?;
+        if f.kind() != "member_expression" {
+            break;
+        }
+        let method = f.child_by_field_name("property").map(|p| src(p, text))?;
+        if !matches!(method, "then" | "catch" | "finally") {
+            break;
+        }
+        let args = named(x.child_by_field_name("arguments")?);
+        // `then(ok, fail)` isn't taken.
+        let [cb] = args.as_slice() else { return None };
+        if !matches!(cb.kind(), "arrow_function" | "function_expression") {
+            return None;
+        }
+        links.push(Link {
+            method,
+            callback: *cb,
+        });
+        x = f.child_by_field_name("object")?;
+    }
+    links.reverse();
+    // `then`s, then at most one `catch`, then at most one `finally`.
+    let rank = |m: &str| match m {
+        "then" => 0,
+        "catch" => 1,
+        _ => 2,
+    };
+    let ordered = links.windows(2).all(|w| {
+        let (a, b) = (rank(w[0].method), rank(w[1].method));
+        a < b || (a == 0 && b == 0)
+    });
+    (!links.is_empty() && ordered).then_some((x, links))
+}
+
+/// A callback's parameter (its pattern, without a type) and body: its
+/// statements before a last `return`, and that return's value.
+struct Callback {
+    param: Option<String>,
+    lines: Vec<String>,
+    value: Option<String>,
+}
+
+fn callback(cb: Node, text: &str) -> Option<Callback> {
+    if cb.kind() == "function_expression" && uses_this(cb, text) {
+        return None;
+    }
+    let param = match (
+        cb.child_by_field_name("parameter"),
+        cb.child_by_field_name("parameters"),
+    ) {
+        (Some(p), _) => Some(src(p, text).to_string()),
+        (None, Some(ps)) => match named(ps).as_slice() {
+            [] => None,
+            [one] => {
+                Some(src(one.child_by_field_name("pattern").unwrap_or(*one), text).to_string())
+            }
+            _ => return None,
+        },
+        _ => None,
+    };
+    let body = cb.child_by_field_name("body")?;
+    if body.kind() != "statement_block" {
+        let v = src(body, text);
+        let v = v
+            .strip_prefix('(')
+            .and_then(|v| v.strip_suffix(')'))
+            .filter(|_| body.kind() == "parenthesized_expression")
+            .unwrap_or(v);
+        return Some(Callback {
+            param,
+            lines: Vec::new(),
+            value: Some(v.to_string()),
+        });
+    }
+    let stmts: Vec<Node> = named(body)
+        .into_iter()
+        .filter(|s| s.kind() != "comment")
+        .collect();
+    // Only a last `return` (one elsewhere would leave the callback early).
+    let (last_return, rest) = match stmts.split_last() {
+        Some((last, rest)) if last.kind() == "return_statement" => (Some(*last), rest),
+        _ => (None, stmts.as_slice()),
+    };
+    if rest
+        .iter()
+        .any(|s| s.kind() == "return_statement" || contains_kind(*s, &["return_statement"]))
+    {
+        return None;
+    }
+    let lines = rest
+        .iter()
+        .flat_map(|s| {
+            let own = indent_of(text, s.start_byte());
+            src(*s, text)
+                .lines()
+                .enumerate()
+                .map(|(k, l)| {
+                    if k == 0 {
+                        l.to_string()
+                    } else {
+                        l.strip_prefix(own).unwrap_or(l).to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let value = last_return
+        .and_then(|r| r.named_child(0))
+        .map(|v| src(v, text).to_string());
+    Some(Callback {
+        param,
+        lines,
+        value,
+    })
+}
+
+/// A function returning (or ending with) a promise chain → `async`, its
+/// links awaited in turn (D-533, tsserver's "Convert to async function"):
+/// `return p.then(x => f(x))` becomes `const x = await p; return f(x);`, a
+/// `catch` and a `finally` a `try` around them. Offered from the function's
+/// head, when every link's callback can be inlined.
+fn to_async(f: Node, text: &str, at: usize, out: &mut Vec<Intention>) {
+    let Some(body) = f
+        .child_by_field_name("body")
+        .filter(|b| b.kind() == "statement_block")
+    else {
+        return;
+    };
+    if at >= body.start_byte() || is_async(f) {
+        return;
+    }
+    let stmts: Vec<Node> = named(body)
+        .into_iter()
+        .filter(|s| s.kind() != "comment")
+        .collect();
+    let Some(last) = stmts.last().copied() else {
+        return;
+    };
+    let (returned, expr) = match last.kind() {
+        "return_statement" => (true, last.named_child(0)),
+        "expression_statement" => (false, last.named_child(0)),
+        _ => return,
+    };
+    let Some((start, links)) = expr.and_then(|e| chain(e, text)) else {
+        return;
+    };
+    let mut steps = Vec::new();
+    for l in &links {
+        let Some(cb) = callback(l.callback, text) else {
+            return;
+        };
+        steps.push((l.method, cb));
+    }
+    // Names a later `then` gives its value mustn't repeat.
+    let mut names: Vec<&str> = steps
+        .iter()
+        .filter_map(|(_, c)| c.param.as_deref())
+        .collect();
+    names.sort_unstable();
+    if names.windows(2).any(|w| w[0] == w[1]) {
+        return;
+    }
+    let u = unit(text);
+    let indent = indent_of(text, last.start_byte());
+    let guarded = steps.iter().any(|(m, _)| *m != "then");
+    let inner = if guarded {
+        format!("{indent}{u}")
+    } else {
+        indent.to_string()
+    };
+    let mut body_lines: Vec<String> = Vec::new();
+    // The value the next link awaits: the chain's start, then each
+    // `then`'s result.
+    let mut value = Some(src(start, text).to_string());
+    let mut catch = None;
+    let mut finally = None;
+    for (method, cb) in steps {
+        match method {
+            "then" => {
+                let Some(v) = value.take() else {
+                    // The value a callback without `return` gives: none to name.
+                    if cb.param.is_some() {
+                        return;
+                    }
+                    body_lines.extend(cb.lines);
+                    value = cb.value;
+                    continue;
+                };
+                body_lines.push(match &cb.param {
+                    Some(p) => format!("const {p} = await {v};"),
+                    None => format!("await {v};"),
+                });
+                body_lines.extend(cb.lines);
+                value = cb.value;
+            }
+            "catch" => catch = Some(cb),
+            _ => finally = Some(cb),
+        }
+    }
+    match (value, returned) {
+        (Some(v), true) if guarded => body_lines.push(format!("return await {v};")),
+        (Some(v), true) => body_lines.push(format!("return {v};")),
+        (Some(v), false) => body_lines.push(format!("await {v};")),
+        (None, _) => {}
+    }
+    let indented = |lines: &[String], at: &str| -> String {
+        lines.iter().map(|l| format!("{at}{l}\n")).collect()
+    };
+    let new = if guarded {
+        let mut s = format!("try {{\n{}", indented(&body_lines, &inner));
+        if let Some(c) = catch {
+            let mut lines = c.lines;
+            if let Some(v) = c.value {
+                lines.push(if returned {
+                    format!("return {v};")
+                } else {
+                    format!("{v};")
+                });
+            }
+            let p = c.param.map_or(String::new(), |p| format!(" ({p})"));
+            s.push_str(&format!(
+                "{indent}}} catch{p} {{\n{}",
+                indented(&lines, &inner)
+            ));
+        }
+        if let Some(fin) = finally {
+            if fin.param.is_some() {
+                return;
+            }
+            let mut lines = fin.lines;
+            if let Some(v) = fin.value {
+                lines.push(format!("{v};"));
+            }
+            s.push_str(&format!(
+                "{indent}}} finally {{\n{}",
+                indented(&lines, &inner)
+            ));
+        }
+        s.push_str(&format!("{indent}}}"));
+        s
+    } else {
+        let mut s = String::new();
+        for (k, l) in body_lines.iter().enumerate() {
+            if k > 0 {
+                s.push('\n');
+                s.push_str(indent);
+            }
+            s.push_str(l);
+        }
+        s
+    };
+    // `async` where the function starts (after `static` and the like in a
+    // class, before its name).
+    let at_async = match f.kind() {
+        "method_definition" => f
+            .child_by_field_name("name")
+            .map_or(f.start_byte(), |n| n.start_byte()),
+        _ => f.start_byte(),
+    };
+    let mut edits = vec![
+        (at_async..at_async, "async ".to_string()),
+        (last.byte_range(), new),
+    ];
+    edits.sort_by_key(|e| e.0.start);
+    out.push(Intention {
+        id: "to-async",
+        title: "Convert to async function".into(),
+        edits,
         caret: None,
     });
 }

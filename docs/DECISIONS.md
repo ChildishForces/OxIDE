@@ -7784,6 +7784,30 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Checks:** fmt, clippy (zero warnings), all tests.
 - **Left of the leftovers:** `.then()` chains → `async`/`await`.
 
+### D-534 · Convert to async function (JavaScript, TypeScript)
+
+- **What:** the last of the code-sense leftovers (D-518, D-533): WebStorm's and tsserver's "Convert to async function", OxIDE's own (`oxide-lang-typescript/src/rewrites.rs`). TypeScript 7 offers none, and TypeScript 6 projects keep only tsserver's, since the title is the same (D-518's duplicate rule).
+- **Where it's offered:** on a function's head (declaration, expression, arrow or method, not already `async`) whose last statement is `return <chain>` or `<chain>;`.
+- **What counts as a chain:** a start, then any number of `.then`s, then an optional `.catch` and an optional `.finally`, each with one callback (an arrow function or function expression) of at most one parameter.
+- **What it writes:**
+  - each `then` becomes `const x = await <the value before>;` (or `await …;` when the callback names none), then the callback's statements, and its returned value is what the next link awaits;
+  - the chain's result is `return …` (`return await …` inside a `try`, so `catch` still sees a rejection), or `await …;` when it wasn't returned;
+  - a `catch (e)` and a `finally` become a `try` around the rest, the catch's value returned when the chain was;
+  - `async` goes before the function (before a method's name, after `static`).
+- **Refused where the meaning could change:**
+  - a `then` with two callbacks;
+  - a callback with a `return` anywhere but its end;
+  - a function expression callback that uses `this`;
+  - two callbacks naming their value the same;
+  - a `then` after one that returns nothing, naming that value;
+  - a `finally` with a parameter;
+  - links out of order.
+- **Docs:** the JavaScript and TypeScript page.
+- **Verified:**
+  - **Tests:** a two-`then` chain with a block callback (statements inlined, its return the result); an arrow with `then`/`catch`/`finally` (the `try`, `return await`); refused for two callbacks, an early return, and an `async` function.
+  - **Checks:** fmt, clippy (zero warnings), all tests.
+- **Phase 4 now:** done, but for PHP (D-528: a server of OxIDE's own in Rust, later) and what waits on TypeScript 7.1 (content mappers for Vue and Astro, and their hierarchy markers).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
