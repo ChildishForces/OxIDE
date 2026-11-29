@@ -86,10 +86,11 @@ pub struct UniformBuffer {
     pub fields: Vec<Field>,
 }
 
-/// A stage: WGSL and its entry point.
+/// A stage: its source and entry point.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stage {
-    pub wgsl: String,
+    /// WGSL, or the GPU's own language for a native program.
+    pub source: String,
     pub entry: String,
 }
 
@@ -125,6 +126,12 @@ pub struct Program {
     /// The mouse's (and, for the program, the fragment position's) y
     /// runs up from the bottom, as GLSL ES's does.
     pub y_up: bool,
+    /// Its stages are in the GPU's own shading language, not WGSL (on
+    /// macOS, Metal's; D-556), compiled by the platform as they are: both
+    /// stages from one source, its uniforms at group 0 with each binding
+    /// the buffer slot it reads (the mesh is at slot 30). Only where the
+    /// device takes such sources (`ShaderPreview` says so if not).
+    pub native: bool,
 }
 
 impl Program {
@@ -189,7 +196,7 @@ impl Default for View {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PreviewEvent {
     /// The program given last compiled, or why not.
-    Compiled(Result<(), String>),
+    Compiled(Result<(), Vec<CompileError>>),
     /// A frame is in the surface: its size in device pixels.
     Frame { width: u32, height: u32 },
 }
@@ -316,7 +323,9 @@ fn run(
         for (i, msg) in msgs.into_iter().enumerate() {
             let r = gpu.get_or_insert_with(Renderer::new);
             match msg {
-                Msg::Program(p) => push(PreviewEvent::Compiled(r.compile(p))),
+                Msg::Program(p) => push(PreviewEvent::Compiled(
+                    r.compile(p).map_err(|e| native_errors(&e)),
+                )),
                 Msg::Render(view) if Some(i) == last_render => {
                     if let Some(frame) = r.render(&view) {
                         let (width, height) = (frame.width, frame.height);
@@ -392,8 +401,21 @@ struct Renderer {
 impl Renderer {
     fn new() -> Self {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let ctx = block_on(crate::GpuContext::new(instance, None));
-        let device = ctx.device;
+        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .expect("no GPU adapter for the shader preview");
+        // The platform's own shading language where the adapter takes it
+        // (Metal's on macOS, D-556).
+        let native = adapter.features() & wgpu::Features::PASSTHROUGH_SHADERS;
+        let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("shader-preview"),
+            required_features: native,
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            ..Default::default()
+        }))
+        .expect("a device for the shader preview");
         // A shader's mistakes are reported through error scopes, never a
         // panic on this thread.
         device.on_uncaptured_error(Arc::new(|e| eprintln!("shader preview: {e}")));
@@ -401,7 +423,7 @@ impl Renderer {
         let sphere = upload(&device, &sphere_mesh(64, 32));
         Self {
             device,
-            queue: ctx.queue,
+            queue,
             plane,
             sphere,
             compiled: None,
@@ -412,22 +434,60 @@ impl Renderer {
     fn compile(&mut self, program: Program) -> Result<(), String> {
         self.compiled = None;
         let device = &self.device;
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let fragment = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("preview fragment"),
-            source: wgpu::ShaderSource::Wgsl(program.fragment.wgsl.clone().into()),
-        });
         let own_vertex = program.vertex.is_none();
-        let vertex = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("preview vertex"),
-            source: wgpu::ShaderSource::Wgsl(
-                program
-                    .vertex
-                    .as_ref()
-                    .map_or(OXIDE_VERTEX.to_string(), |v| v.wgsl.clone())
-                    .into(),
-            ),
-        });
+        if program.native
+            && !device
+                .features()
+                .contains(wgpu::Features::PASSTHROUGH_SHADERS)
+        {
+            return Err("This GPU doesn't take shaders in its own language here: Metal shaders are drawn on macOS.".into());
+        }
+        // A native source through the platform's compiler first, for its
+        // errors in its own words (wgpu says only that it failed).
+        if program.native {
+            check_native(&program.fragment.source)?;
+        }
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        // A native source's compile errors are the platform compiler's,
+        // reported as internal errors.
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let (vertex, fragment) = if program.native {
+            let Some(v) = &program.vertex else {
+                return Err("A native program brings its own vertex function.".into());
+            };
+            let entry = |name: &str| wgpu::PassthroughShaderEntryPoint {
+                name: name.to_string().into(),
+                workgroup_size: (0, 0, 0),
+            };
+            // SAFETY: the source goes to the platform's compiler as it is;
+            // its errors come back through the error scope. Its buffer
+            // slots are the layout's (D-556).
+            let module = unsafe {
+                device.create_shader_module_passthrough(wgpu::ShaderModuleDescriptorPassthrough {
+                    label: Some("preview (native)"),
+                    entry_points: vec![entry(&v.entry), entry(&program.fragment.entry)].into(),
+                    msl: Some(program.fragment.source.clone().into()),
+                    ..Default::default()
+                })
+            };
+            (module.clone(), module)
+        } else {
+            let fragment = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("preview fragment"),
+                source: wgpu::ShaderSource::Wgsl(program.fragment.source.clone().into()),
+            });
+            let vertex = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("preview vertex"),
+                source: wgpu::ShaderSource::Wgsl(
+                    program
+                        .vertex
+                        .as_ref()
+                        .map_or(OXIDE_VERTEX.to_string(), |v| v.source.clone())
+                        .into(),
+                ),
+            });
+            (vertex, fragment)
+        };
         let vertex_entry = program
             .vertex
             .as_ref()
@@ -559,7 +619,9 @@ impl Renderer {
                 })
             })
             .collect();
-        if let Some(e) = block_on(scope.pop()) {
+        let internal = block_on(internal.pop());
+        let validation = block_on(scope.pop());
+        if let Some(e) = internal.or(validation) {
             return Err(e.to_string());
         }
         self.compiled = Some(Compiled {
@@ -678,6 +740,59 @@ impl Renderer {
             dirty: None,
         })
     }
+}
+
+/// A native source compiled by the platform (macOS: Metal), its errors in
+/// the compiler's own words (`program_source:12:5: error: …`).
+#[cfg(target_os = "macos")]
+fn check_native(source: &str) -> Result<(), String> {
+    use objc2_foundation::NSString;
+    use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice};
+    let Some(device) = MTLCreateSystemDefaultDevice() else {
+        return Ok(());
+    };
+    device
+        .newLibraryWithSource_options_error(&NSString::from_str(source), None)
+        .map(|_| ())
+        .map_err(|e| e.localizedDescription().to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn check_native(_source: &str) -> Result<(), String> {
+    Ok(())
+}
+
+/// A compiler's message as errors on their lines: the Metal compiler's
+/// `program_source:12:5: error: …` lines each on line 12, column 5 (each
+/// with its notes after it); anything else, one error at the start.
+fn native_errors(message: &str) -> Vec<CompileError> {
+    let mut out: Vec<CompileError> = Vec::new();
+    for line in message.lines() {
+        let placed = line
+            .find("program_source:")
+            .map(|i| &line[i + "program_source:".len()..])
+            .and_then(|rest| {
+                let mut parts = rest.splitn(4, ':');
+                let l: usize = parts.next()?.trim().parse().ok()?;
+                let c: usize = parts.next()?.trim().parse().ok()?;
+                let kind = parts.next()?.trim().to_string();
+                let text = parts.next()?.trim().to_string();
+                Some((l, c, kind, text))
+            });
+        match placed {
+            Some((l, c, kind, text)) if kind == "error" => out.push(CompileError {
+                line: l.saturating_sub(1),
+                column: c.saturating_sub(1),
+                length: 1,
+                message: text,
+            }),
+            _ => {}
+        }
+    }
+    if out.is_empty() {
+        out.push(CompileError::general(message.trim()));
+    }
+    out
 }
 
 /// The frame's matrices (column-major, as WGSL's).
@@ -989,7 +1104,7 @@ struct P { time: f32, tint: vec3f }
         Program {
             vertex: None,
             fragment: Stage {
-                wgsl: wgsl.into(),
+                source: wgsl.into(),
                 entry: "fs".into(),
             },
             uniforms: vec![UniformBuffer {
@@ -1011,6 +1126,7 @@ struct P { time: f32, tint: vec3f }
                 ],
             }],
             y_up: false,
+            native: false,
         }
     }
 
@@ -1085,11 +1201,11 @@ struct P { mvp: mat4x4f }
 @fragment fn fs() -> @location(0) vec4f { return vec4f(0.0, 1.0, 0.0, 1.0); }";
         let program = Program {
             vertex: Some(Stage {
-                wgsl: wgsl.into(),
+                source: wgsl.into(),
                 entry: "vs".into(),
             }),
             fragment: Stage {
-                wgsl: wgsl.into(),
+                source: wgsl.into(),
                 entry: "fs".into(),
             },
             uniforms: vec![UniformBuffer {
@@ -1107,6 +1223,7 @@ struct P { mvp: mat4x4f }
                 }],
             }],
             y_up: false,
+            native: false,
         };
         assert!(!program.animated());
         assert_eq!(program.user_fields().count(), 0, "mvp is a built-in");
@@ -1162,6 +1279,16 @@ struct P { mvp: mat4x4f }
             "1600x1200 sphere, rendered and read back: median {:.2} ms, worst {:.2} ms",
             times[15], times[29]
         );
+    }
+
+    #[test]
+    fn compilers_messages_are_placed() {
+        let m = "Compilation failed: \n\nprogram_source:21:42: error: no member named 'nope' in 'Params'\n    float v = params.nope;\n";
+        let e = native_errors(m);
+        assert_eq!(e.len(), 1);
+        assert_eq!((e[0].line, e[0].column), (20, 41));
+        assert_eq!(e[0].message, "no member named 'nope' in 'Params'");
+        assert_eq!(native_errors("Validation Error")[0].line, 0);
     }
 
     #[test]

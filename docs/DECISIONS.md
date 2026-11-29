@@ -8152,6 +8152,29 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - fmt, clippy (zero warnings), all tests (twice).
 - **Typing and dragging,** checked after the commit above: a snapshot that clicks `tint`'s first field and types (an input-method commit) shows the picture's red change at once. A test drags `speed`'s handle 50 px through the tree's own mouse path, from 1 to 1.5, with its field reading "1.5". A snapshot's press, move and release on the handle didn't land, so that drag isn't seen live.
 
+### D-556 · Shader preview S5: Metal on macOS
+
+- **What:** chunk S5 of the shader preview (D-552): Metal shaders drawn with macOS's own Metal compiler, as Chris chose.
+- **How:** wgpu's shader passthrough, not a second renderer. A `Program` with `native` set holds Metal source for both stages, and the same meshes, pipeline and read-back draw it. The preview's device asks for `PASSTHROUGH_SHADERS` where the adapter has it; elsewhere the preview says Metal needs a Mac.
+- **Buffer slots:** wgpu-hal's Metal backend gives each stage's buffers slots in the layout's order (bind groups, then entries) and puts vertex buffer *i* at slot 30 − *i*. So a Metal uniform at `[[buffer(n)]]` is group 0, binding *n*; skipped slots get small empty buffers; and the mesh is at slot 30, as the plan's convention has it.
+- **The language side** (`oxide-lang-shaders::metal`, read with `regex`):
+  - **Entry points:** the first `fragment` function, and a `vertex` function if there is one.
+  - **Uniforms:** each `constant T &name [[buffer(n)]]` (or `*name`), with struct `T` laid out by Metal's rules: `float3` is 16 bytes aligned to 16, `packed_float3` 12, matrices are columns of vectors, the struct rounded up to its largest alignment. A clash between the two functions is an error.
+  - **OxIDE's vertex function** is appended when the file has none (`oxide_vertex`, attributes 0 to 2, out `uv` as `[[user(locn0)]]` and the normal as `[[user(locn1)]]`). Its matrices go in a buffer after the shader's own, named `mvp` and `model` so the built-ins fill them.
+- **Errors in Metal's words:** wgpu reports a failed passthrough compile only as "Failed to generate the backend-specific code". So the renderer first compiles the source through the Metal API itself (`check_native`; `objc2-metal` and `objc2-foundation`, macOS only, at wgpu-hal's versions) and takes the compiler's message. Its `program_source:L:C: error: …` lines become `CompileError`s on those lines. `PreviewEvent::Compiled` now carries `CompileError`s, not a string, so the platform never learns Metal's format.
+- **An unexplained finding, reported as found:** without that first compile through the Metal API, wgpu's passthrough compile of the same valid source failed every time (2 of 2 runs). With it, it succeeds (6 of 6). `xcrun metal` compiles the generated source cleanly. The cause isn't pinned down; my guess is that Metal's runtime compiler wants the system default device made first in a process. The first compile stays: it's needed for the messages anyway.
+- **Docs:** `rendering.md` §7.1, the shaders page, the plan.
+- **Verified:**
+  - Tests:
+    - Metal layouts (`float3`, `packed_float3`, matrices, a struct's offsets and size);
+    - `rings.metal` gets OxIDE's vertex function at slot 1 after its own slot 0, with `rings` and `tint` as user fields;
+    - `twist.metal`'s offsets (`mvp` 0, `time` 64, `twist` 68, size 80);
+    - both fixtures compiled by Metal and drawn through the thread;
+    - a misspelt member reported by Metal on its line;
+    - the compiler's message parsed.
+  - Snapshots: `rings.metal`'s rings with its uniforms, and `twist.metal` twisting the plane through its own vertex function.
+  - fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

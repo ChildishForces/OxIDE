@@ -19,6 +19,13 @@ pollster.workspace = true
 # rustybuzz with the bundled fonts only; no system fonts, no raster images.
 resvg = { version = "0.50", default-features = false, features = ["text"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# A native (Metal) shader preview's source compiled once more through the
+# Metal API, for its own error messages (wgpu reports only that it failed;
+# D-556). The versions wgpu-hal uses.
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice", "MTLLibrary"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSError"] }
+
 [dev-dependencies]
 # GPU tests (backdrop blur, D-138) need a device; blocking is fine there.
 pollster.workspace = true

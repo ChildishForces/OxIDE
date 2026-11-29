@@ -17,6 +17,8 @@ A shader file opens with its preview beside it, as Markdown does: the shader dra
 | A `.frag` with no `#version` | The Book of Shaders' (WebGL) style: loose `uniform`s, `gl_FragColor`, and `gl_FragCoord` measured from the bottom, as in a browser |
 | `.metal` | Metal, compiled by macOS's own Metal compiler; drawn on macOS only |
 
+**Metal:** the first `fragment` function is drawn, with the `vertex` function if there is one. The uniforms are the structs the functions take as `constant T &name [[buffer(n)]]`. A vertex function gets the mesh's attributes at `[[attribute(0)]]` (position), `(1)` (normal) and `(2)` (texture coordinates). A fragment function on its own gets the preview's vertex function, which hands it `uv` as `[[user(locn0)]]` and the normal as `[[user(locn1)]]`. Metal's own error messages are shown on their lines.
+
 A fragment shader on its own gets the preview's vertex stage. That stage hands it the texture coordinates at location 0 (a `vec2`, 0 to 1 from the top left) and the normal at location 1. It uses bind group 3, so the shader's own uniforms go in groups 0 to 2. A vertex shader gets the mesh's position at location 0, its normal at 1 and its texture coordinates at 2.
 
 ## The toolbar

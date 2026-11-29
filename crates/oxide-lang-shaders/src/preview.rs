@@ -14,7 +14,8 @@
 //!   GLSL), its group, binding and size, and its fields' names, offsets and
 //!   types, as naga lays them out.
 //!
-//! Metal is macOS's and comes later (S5).
+//! - **Metal** is read for its entry points and uniforms and compiled by
+//!   macOS's own Metal (`crate::metal`, D-556).
 
 use std::path::Path;
 
@@ -30,9 +31,7 @@ pub fn prepare(path: &Path, text: &str) -> Result<Program, Vec<CompileError>> {
         .unwrap_or_default();
     match ext.as_str() {
         "wgsl" => wgsl(text),
-        "metal" => Err(vec![CompileError::general(
-            "Metal shaders are previewed on macOS, with Metal's own compiler (coming next).",
-        )]),
+        "metal" => crate::metal::prepare(text),
         _ => glsl(path, &ext, text),
     }
 }
@@ -72,7 +71,7 @@ fn from_module(
         )]);
     };
     let vertex = entry(naga::ShaderStage::Vertex).map(|entry| Stage {
-        wgsl: vertex_wgsl.to_string(),
+        source: vertex_wgsl.to_string(),
         entry,
     });
     let uniforms = uniforms(module);
@@ -80,11 +79,12 @@ fn from_module(
     Ok(Program {
         vertex,
         fragment: Stage {
-            wgsl: fragment_wgsl.to_string(),
+            source: fragment_wgsl.to_string(),
             entry: fragment,
         },
         uniforms,
         y_up,
+        native: false,
     })
 }
 
@@ -362,7 +362,7 @@ fn glsl(path: &Path, ext: &str, text: &str) -> Result<Program, Vec<CompileError>
             .map(|e| e.name.clone())
             .unwrap_or_else(|| "main".into());
         program.vertex = Some(Stage {
-            wgsl: to_wgsl(&v)?,
+            source: to_wgsl(&v)?,
             entry,
         });
         // Both stages' uniforms, one buffer per group and binding.

@@ -369,9 +369,9 @@ impl ShaderPane {
                     self.last = None;
                     self.rebuild_rows(tree);
                 }
-                PreviewEvent::Compiled(Err(message)) => {
+                PreviewEvent::Compiled(Err(errors)) => {
                     self.pending = None;
-                    self.errors = vec![CompileError::general(message)];
+                    self.errors = errors;
                     errors_changed = true;
                 }
                 PreviewEvent::Frame { width, height } => {

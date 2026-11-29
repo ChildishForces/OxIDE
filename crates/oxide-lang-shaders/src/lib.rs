@@ -19,6 +19,7 @@
 //! glsl_analyzer for GLSL. Metal has no language server (Xcode's checks
 //! aren't one).
 
+mod metal;
 pub mod preview;
 
 use std::sync::Arc;

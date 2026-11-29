@@ -5222,6 +5222,7 @@ dependencies = [
  "oxide-render",
  "oxide-syntax",
  "oxide-workbench",
+ "regex",
  "serde_json",
  "tree-sitter-cpp",
  "tree-sitter-glsl",
@@ -5444,6 +5445,8 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "etagere",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
  "parley",
  "pollster",
  "resvg",

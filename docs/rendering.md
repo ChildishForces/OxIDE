@@ -333,6 +333,11 @@ A shader file's live preview (`docs/shader-preview-plan.md`) is drawn off screen
   - **Errors:** validation errors (a stage that doesn't link, an interface mismatch) are caught in error scopes and reported. The device's uncaptured-error handler only logs, so nothing panics on the thread.
 - **The meshes.** The plane is 64×64 quads over clip space, filling the picture with `mvp` the identity. The sphere is a 64×32 UV sphere, turned by the view's yaw and pitch and drawn in perspective with a depth buffer. Both have their position, normal and uv at locations 0, 1 and 2.
 - **Built-ins by name.** `time`, `resolution`, `mouse`, `frame`, `mvp`, `model`, `view` and `projection` are filled in wherever a buffer declares them (case, underscores and a `u_`, `u` or `i` prefix aside). Every other field takes the view's value by name, else 1 in every component (a matrix: the identity). Matrix columns are written at their stride: 16 bytes for 3- and 4-row columns.
+- **Native programs (D-556).** A `Program` with `native` set is in the GPU's own shading language (on macOS, Metal's). It's created through wgpu's shader passthrough, on a device that asks for `PASSTHROUGH_SHADERS` where the adapter has it.
+  - **Stages:** both come from one source.
+  - **Buffer slots:** its uniforms are group 0, binding *n* for buffer slot *n*, since wgpu-hal's Metal backend gives each stage's buffers slots in the layout's order. The mesh is vertex buffer 0, which is slot 30.
+  - **Compiling:** before wgpu sees it, the source is compiled once through the Metal API (`check_native`, objc2-metal), for the compiler's own messages (`program_source:L:C: error: …`, placed by `native_errors`), because wgpu reports only that it failed. Without that first compile, wgpu's passthrough compile of the same, valid source failed every time in our tests; with it, it succeeds. The cause isn't pinned down.
+  - **Errors** come back as `CompileError`s on their lines.
 - **Read back** into the `Surface` as RGBA8 (`Rgba8Unorm`, sRGB-encoded values as everywhere). A 1600×1200 sphere renders and reads back in a median 1.02 ms (worst 1.24) on an M-series GPU (the ignored `bench_a_frame`).
 
 ## 8. Limitations and planned work
