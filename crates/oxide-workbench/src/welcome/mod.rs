@@ -4,7 +4,7 @@
 //! window for it (another instance, D-375) and closes this one.
 //!
 //! It shows when the app opens with no project to reopen (none on disk,
-//! or "Reopen last project on startup" off), and after File ▸ Close
+//! or "Reopen projects on startup" off), and after File ▸ Close
 //! Project.
 
 pub mod dialogs;

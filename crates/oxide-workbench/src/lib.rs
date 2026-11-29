@@ -2558,8 +2558,8 @@ impl Workbench {
                     w.wake();
                 }
             });
-            // Restart OxIDE (D-381): saved as on quitting, then this
-            // project in a new instance.
+            // Restart OxIDE (D-381): saved as on quitting, then the app
+            // again with every open project (ADR 0022).
             if asked == Some(plugins_page::PageOutcome::Restart) {
                 self.restart_asked = true;
             }
@@ -13466,13 +13466,11 @@ impl WindowDelegate for Workbench {
             self.analysis.consent_answered(spec, c == 1);
         }
         self.debugger_download(tree);
-        // Restart OxIDE (Settings ▸ Plugins, D-381): this project again
-        // in a new instance, then this one quits (every window saved).
+        // Restart OxIDE (Settings ▸ Plugins, D-381): the app quits (every
+        // window saved, the open projects remembered) and starts again
+        // with them all (ADR 0022).
         if std::mem::take(&mut self.restart_asked) {
-            match oxide_ui::open_instance(&self.root_dir) {
-                Ok(()) => cx.exit(),
-                Err(e) => self.notice = Some(format!("Can't restart: {e}")),
-            }
+            cx.relaunch(vec!["--reopen".into()]);
         }
         // File ▸ Close Project (D-376, ADR 0022): this window closes,
         // saved as on quitting; the welcome screen shows if it was the

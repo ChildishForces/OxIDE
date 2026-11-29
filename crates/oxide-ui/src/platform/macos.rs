@@ -1014,3 +1014,71 @@ pub fn system_sounds() -> Vec<(std::path::PathBuf, String)> {
     }
     out
 }
+
+/// What the app does with folders and files the system hands it (ADR 0022).
+static OPEN_PATHS: std::sync::OnceLock<Box<dyn Fn(Vec<String>) + Send + Sync>> =
+    std::sync::OnceLock::new();
+
+/// Folders and files the Finder, the Dock or `open -a` hand the running app
+/// (`application:openURLs:`, which winit's app delegate doesn't answer):
+/// `f` gets their paths. Call once, after the event loop is made (it sets
+/// the delegate) and before it runs (they come at launch too).
+pub fn on_open_paths(f: Box<dyn Fn(Vec<String>) + Send + Sync>) {
+    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
+    use objc2_foundation::{MainThreadMarker, NSArray, NSURL};
+    if OPEN_PATHS.set(f).is_err() {
+        return;
+    }
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+    let Some(delegate) = app.delegate() else {
+        eprintln!("oxide: no app delegate to take the system's opens");
+        return;
+    };
+    extern "C-unwind" fn open(
+        _this: *const AnyObject,
+        _sel: Sel,
+        _app: *const AnyObject,
+        urls: *const NSArray<NSURL>,
+    ) {
+        // SAFETY: AppKit passes the array of URLs it opens.
+        let Some(urls) = (unsafe { urls.as_ref() }) else {
+            return;
+        };
+        let paths: Vec<String> = urls
+            .iter()
+            .filter_map(|u| u.path().map(|p| p.to_string()))
+            .collect();
+        if let Some(f) = OPEN_PATHS.get()
+            && !paths.is_empty()
+        {
+            f(paths);
+        }
+    }
+    let object: &AnyObject = delegate.as_ref();
+    let class: &AnyClass = object.class();
+    // SAFETY: a `-(void)application:openURLs:` method on winit's delegate
+    // class, which doesn't define it (if it did, this fails and leaves
+    // winit's).
+    unsafe {
+        let imp: Imp = std::mem::transmute(
+            open as extern "C-unwind" fn(
+                *const AnyObject,
+                Sel,
+                *const AnyObject,
+                *const NSArray<NSURL>,
+            ),
+        );
+        let added = objc2::ffi::class_addMethod(
+            class as *const AnyClass as *mut AnyClass,
+            objc2::sel!(application:openURLs:),
+            imp,
+            c"v@:@@".as_ptr(),
+        );
+        if !added.as_bool() {
+            eprintln!("oxide: the app delegate already answers application:openURLs:");
+        }
+    }
+}

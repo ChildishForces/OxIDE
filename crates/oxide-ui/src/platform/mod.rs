@@ -77,6 +77,10 @@ pub fn local_utc_offset() -> i32 {
 /// No-ops elsewhere.
 #[cfg(not(target_os = "macos"))]
 mod other {
+    /// Folders and files the system hands the running app (macOS's open
+    /// event): none elsewhere yet.
+    pub fn on_open_paths(_f: Box<dyn Fn(Vec<String>) + Send + Sync>) {}
+
     /// Not yet here (D-285): nothing chosen.
     pub fn choose_files(
         _window: &winit::window::Window,

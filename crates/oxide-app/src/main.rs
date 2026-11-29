@@ -344,7 +344,26 @@ fn main() {
         paths,
         snapshot,
         welcome,
+        reopen,
+        new_instance,
     } = Start::parse(std::env::args().skip(1));
+    // One app (ADR 0022): a copy already running takes this launch's
+    // folders (or the welcome screen), and this one is done.
+    let socket = oxide_workbench::state::instance_socket();
+    if snapshot.is_none() && !new_instance {
+        let mut args: Vec<String> = paths
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        if welcome {
+            args.push("--welcome".into());
+        }
+        if let Some(s) = &socket
+            && oxide_ui::instance::forward(s, &args)
+        {
+            return;
+        }
+    }
     // Opened as an app (from the Dock or the Finder, where the folder is
     // `/`) with no folder named: the last project still on disk, unless
     // that's turned off; else the welcome screen (D-375, D-376).
@@ -357,10 +376,22 @@ fn main() {
             .into_iter()
             .find(|p| p.is_dir())
     };
+    // Every project open at the last quit (ADR 0022), still on disk: the
+    // first opens now, the rest once it shows.
+    let mut reopened: Vec<PathBuf> =
+        if reopen || (as_app && oxide_workbench::settings::reopen_last_project()) {
+            oxide_workbench::state::open_projects()
+                .into_iter()
+                .filter(|p| p.is_dir())
+                .collect()
+        } else {
+            Vec::new()
+        };
     let start = match paths.first() {
         _ if welcome => None,
         Some(p) => Some(p.clone()),
-        None if as_app => oxide_workbench::settings::reopen_last_project()
+        None if !reopened.is_empty() => Some(reopened.remove(0)),
+        None if as_app || reopen => oxide_workbench::settings::reopen_last_project()
             .then(last)
             .flatten(),
         None => Some(cwd),
@@ -370,6 +401,8 @@ fn main() {
         projects: std::collections::HashMap::new(),
         welcome: None,
         last_was_welcome: false,
+        socket: socket.filter(|_| snapshot.is_none() && !new_instance),
+        reopened,
     };
     // The first window is window 1 (ADR 0022).
     let (view, options) = match start {
@@ -391,6 +424,10 @@ struct Start {
     paths: Vec<PathBuf>,
     snapshot: Option<PathBuf>,
     welcome: bool,
+    /// Open every project open at the last quit (Restart, ADR 0022).
+    reopen: bool,
+    /// Run as a copy of its own, not handing over to a running one.
+    new_instance: bool,
 }
 
 impl Start {
@@ -400,12 +437,16 @@ impl Start {
             paths: Vec::new(),
             snapshot: None,
             welcome: false,
+            reopen: false,
+            new_instance: false,
         };
         while let Some(a) = args.next() {
             match a.as_str() {
                 "--snapshot" => start.snapshot = args.next().map(PathBuf::from),
                 // The welcome screen, not a project (Close Project, D-376).
                 "--welcome" => start.welcome = true,
+                "--reopen" => start.reopen = true,
+                "--new-instance" => start.new_instance = true,
                 // Old macOS's process serial number, from a Finder launch.
                 a if a.starts_with("-psn_") => {}
                 _ => start.paths.extend(std::fs::canonicalize(&a).ok()),
@@ -433,10 +474,47 @@ struct OxideApp {
     /// The last window closed was the welcome screen: nothing to show
     /// instead, so the app quits.
     last_was_welcome: bool,
+    /// Where other launches hand over (not in snapshots or with
+    /// `--new-instance`).
+    socket: Option<PathBuf>,
+    /// The rest of the projects to open again once the first shows.
+    reopened: Vec<PathBuf>,
 }
 
 impl oxide_ui::App for OxideApp {
+    fn started(&mut self, open: oxide_ui::OpenSender) -> Vec<Vec<String>> {
+        if let Some(s) = &self.socket {
+            oxide_ui::instance::listen(s, move |args| open.open(args));
+        }
+        std::mem::take(&mut self.reopened)
+            .into_iter()
+            .map(|p| vec![p.to_string_lossy().into_owned()])
+            .collect()
+    }
+
+    /// Quitting: the projects still open, to open again next time; other
+    /// launches run on their own from now.
+    fn quitting(&mut self) {
+        if !self.snapshot {
+            let mut open: Vec<(&oxide_ui::TopId, &PathBuf)> = self.projects.iter().collect();
+            open.sort();
+            let list: Vec<PathBuf> = open.into_iter().map(|(_, p)| p.clone()).collect();
+            oxide_workbench::state::remember_open_projects(&list);
+        }
+        if let Some(s) = &self.socket {
+            oxide_ui::instance::stop(s);
+        }
+    }
+
     fn open(&mut self, id: oxide_ui::TopId, args: &[String]) -> oxide_ui::Opened {
+        // Another launch with nothing to open (the app opened again): the
+        // newest window comes forward.
+        if args.is_empty() {
+            let newest = self.projects.keys().chain(self.welcome.iter()).max();
+            if let Some(&w) = newest {
+                return oxide_ui::Opened::Focus(w);
+            }
+        }
         let start = Start::parse(args.iter().cloned());
         if start.welcome || start.paths.is_empty() {
             if let Some(w) = self.welcome {

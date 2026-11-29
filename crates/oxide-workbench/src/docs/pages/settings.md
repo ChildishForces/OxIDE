@@ -109,7 +109,7 @@ A few settings have a menu command or action as well, which changes the same set
 
 ## Other pages in Settings
 
-- **Appearance & Behavior ▸ System Settings ▸ Reopen last project on startup** (on by default): opened with no folder, OxIDE reopens the last project. Turn it off to see the welcome screen with your recent projects instead.
+- **Appearance & Behavior ▸ System Settings ▸ Reopen projects on startup** (on by default): opened with no folder, OxIDE reopens the projects that were open when it last quit, else the last project. Turn it off to see the welcome screen with your recent projects instead.
 - **Appearance & Behavior ▸ System Settings ▸ Open project in** (Ask by default): where a project you open from a project's window goes. **New window** keeps both open; **This window** closes the open project (saved) and opens the new one in its place. See [Opening projects](doc:getting-started).
 - **Keymap**: your keyboard shortcuts. See [Keymap](doc:keymap).
 - **Plugins**: the installed plugins. See [Plugins](doc:plugins).

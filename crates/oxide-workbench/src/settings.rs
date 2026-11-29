@@ -661,11 +661,11 @@ pub fn platform() -> Vec<SettingDef> {
         .help("In the image viewer, scrolling zooms in on what's under the pointer. On: scrolling with two fingers on a trackpad (or a Magic Mouse) moves the picture instead, and pinching zooms. A mouse's wheel always zooms."),
         SettingDef::bool(
             STARTUP_REOPEN,
-            "Reopen last project on startup",
+            "Reopen projects on startup",
             "Appearance & Behavior/System Settings",
             true,
         )
-        .help("Opened with no folder, OxIDE reopens the last project. Off: the welcome screen, with the recent projects."),
+        .help("Opened with no folder, OxIDE reopens the projects that were open when it last quit (else the last project). Off: the welcome screen, with the recent projects."),
         SettingDef::choice(
             OPEN_PROJECT_IN,
             "Open project in",

@@ -11,9 +11,11 @@ This page takes you from opening a project to finding your way around the window
 
 Choose **File ▸ Open…** ({{action:ide.openProject}}) and pick a folder. The project opens in a window of its own, so you can have several projects open at once, each in its own window.
 
-When you start OxIDE from the Dock or the Finder without naming a folder, it reopens the most recent project that's still on disk. If there isn't one, or you've turned that off, you see the [welcome screen](doc:getting-started#the-welcome-screen) instead.
+When you start OxIDE from the Dock or the Finder without naming a folder, it reopens the projects that were open when you last quit it, each in its window (or the most recent project, if none were). If there isn't one, or you've turned that off, you see the [welcome screen](doc:getting-started#the-welcome-screen) instead.
 
-To start on the welcome screen every time, turn off **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Reopen last project on startup**.
+To start on the welcome screen every time, turn off **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Reopen projects on startup**.
+
+OxIDE runs once: starting it again while it's running (`oxide <folder>` in a terminal, say) opens that folder as a window of the OxIDE that's running, or brings its window forward if it's already open.
 
 When a project opens again, OxIDE puts back what you had: the open tabs with each caret and scroll position, the selected tab, and which tool windows were showing and how big they were. Files that no longer exist are skipped.
 

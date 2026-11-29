@@ -274,6 +274,49 @@ impl Workspace {
 }
 
 /// Recent projects, newest first.
+/// The projects open when the app last quit, in their windows' order
+/// (ADR 0022), to open again.
+pub fn open_projects() -> Vec<PathBuf> {
+    data_dir()
+        .and_then(|d| read(&d.join("open-projects.json")))
+        .and_then(|v| {
+            v["projects"].as_array().map(|a| {
+                a.iter()
+                    .filter_map(|p| p.as_str().map(PathBuf::from))
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
+}
+
+/// Remember the projects open as the app quits.
+pub fn remember_open_projects(projects: &[PathBuf]) {
+    if let Some(d) = data_dir() {
+        let list: Vec<String> = projects
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let _ = write(
+            &d.join("open-projects.json"),
+            &serde_json::json!({ "projects": list }),
+        );
+    }
+}
+
+/// Where a launch hands its arguments to the running app (ADR 0022): one
+/// per program (by its path), so a development build run from OxIDE runs
+/// on its own rather than handing over to the OxIDE it was run from.
+pub fn instance_socket() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+    // FNV-1a: the same name from one build to the next.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in exe.to_string_lossy().bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    data_dir().map(|d| d.join(format!("instance-{h:016x}.sock")))
+}
+
 pub fn recent() -> Vec<PathBuf> {
     data_dir()
         .and_then(|d| read(&d.join("recent.json")))

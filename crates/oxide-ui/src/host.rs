@@ -100,6 +100,22 @@ pub enum UiEvent {
     Wake,
     /// A native menu item was chosen; the payload is its id.
     Menu(String),
+    /// A window asked for from outside (another launch, the Finder): a
+    /// command line for [`App::open`].
+    Open(Vec<String>),
+}
+
+/// Asks the app for a window from any thread (another launch handed over,
+/// the Finder's open): [`App::open`] answers on the UI thread.
+#[derive(Clone)]
+pub struct OpenSender(Arc<std::sync::Mutex<EventLoopProxy<UiEvent>>>);
+
+impl OpenSender {
+    pub fn open(&self, args: Vec<String>) {
+        if let Ok(p) = self.0.lock() {
+            let _ = p.send_event(UiEvent::Open(args));
+        }
+    }
 }
 
 /// Wakes the UI thread from any thread; the host then calls [`View::wake`].
@@ -172,6 +188,8 @@ pub struct Cx {
     open: std::cell::RefCell<Vec<Vec<String>>>,
     /// A window asked for in this one's place (This Window).
     replace: std::cell::RefCell<Option<Vec<String>>>,
+    /// Quit, then start the app again with these arguments.
+    relaunch: std::cell::RefCell<Option<Vec<String>>>,
     close: std::cell::Cell<bool>,
     focus: std::cell::Cell<Option<TopId>>,
 }
@@ -189,6 +207,13 @@ impl Cx {
 
     /// Quit the app: every window's view saves (`View::will_exit`).
     pub fn exit(&self) {
+        self.exit.set(true);
+    }
+
+    /// Quit (every view saves, the app remembers its windows), then start
+    /// the app again with `args` (Restart).
+    pub fn relaunch(&self, args: Vec<String>) {
+        *self.relaunch.borrow_mut() = Some(args);
         self.exit.set(true);
     }
 
@@ -290,6 +315,18 @@ pub trait App: 'static {
     fn closed(&mut self, id: TopId) {
         let _ = id;
     }
+
+    /// The first window shows: more windows to open (the rest of the
+    /// projects open when it last quit), and a sender for windows asked for
+    /// from outside.
+    fn started(&mut self, open: OpenSender) -> Vec<Vec<String>> {
+        let _ = open;
+        Vec::new()
+    }
+
+    /// The app is quitting with these windows still open (before their
+    /// views save): remember them.
+    fn quitting(&mut self) {}
 
     /// Every window closed: one to show instead (a welcome screen), to be
     /// window `id`, or `None` to quit.
@@ -544,6 +581,8 @@ struct Host {
     repeat_delays: Vec<f32>,
     /// The text system, being made on a thread from the start (D-206).
     text: Option<std::thread::JoinHandle<TextSystem>>,
+    /// Start the app again with these, once quit (`Cx::relaunch`).
+    relaunch: Option<Vec<String>>,
 }
 
 /// Open a window and run `view` until it exits: an app of one window.
@@ -564,6 +603,12 @@ pub fn run_app(app: impl App, view: Box<dyn View>, options: HostOptions) {
         .build()
         .expect("event loop");
     event_loop.set_control_flow(ControlFlow::Wait);
+    // Folders the Finder or `open -a` hand the running app (macOS's open
+    // event; from the start, as they come at launch too).
+    if options.snapshot.is_none() {
+        let sender = OpenSender(Arc::new(std::sync::Mutex::new(event_loop.create_proxy())));
+        crate::platform::on_open_paths(Box::new(move |paths| sender.open(paths)));
+    }
     let mut host = Host {
         app: Box::new(app),
         tops: Vec::new(),
@@ -583,6 +628,7 @@ pub fn run_app(app: impl App, view: Box<dyn View>, options: HostOptions) {
             .name("fonts".into())
             .spawn(TextSystem::new)
             .ok(),
+        relaunch: None,
     };
     event_loop.run_app(&mut host).expect("run app");
 }
@@ -657,6 +703,13 @@ impl Host {
         if let Some(path) = snapshot {
             self.snapshot(event_loop, &path);
             event_loop.exit();
+            return;
+        }
+        // The rest of the windows to open (the projects open at the last
+        // quit), the first's keys kept by the last opened.
+        let sender = OpenSender(Arc::new(std::sync::Mutex::new(self.proxy.clone())));
+        for args in self.app.started(sender) {
+            self.open_requested(event_loop, args, None);
         }
     }
 
@@ -737,6 +790,7 @@ impl Host {
             top: id,
             open: Default::default(),
             replace: Default::default(),
+            relaunch: Default::default(),
             close: Default::default(),
             focus: Default::default(),
         };
@@ -1692,6 +1746,7 @@ impl Host {
             let top = &mut self.tops[t];
             let cx = &mut top.cx;
             if cx.exit.get() {
+                self.relaunch = cx.relaunch.borrow_mut().take();
                 event_loop.exit();
                 return;
             }
@@ -1824,8 +1879,16 @@ impl ApplicationHandler<UiEvent> for Host {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.app.quitting();
         for top in &mut self.tops {
             top.view.will_exit();
+        }
+        // Restart: the app again, now that everything's saved.
+        if let Some(args) = self.relaunch.take() {
+            let args: Vec<&std::ffi::OsStr> = args.iter().map(std::ffi::OsStr::new).collect();
+            if let Err(e) = crate::platform::open_instance_with(&args) {
+                eprintln!("oxide: can't start again: {e}");
+            }
         }
         if trace_stalls() && !self.repeat_gaps.is_empty() {
             let g = crate::stats::Summary::of(&self.repeat_gaps);
@@ -1998,6 +2061,10 @@ impl Host {
                 for top in &mut self.tops {
                     top.view.wake(&mut top.cx);
                 }
+            }
+            // A window asked for from outside: as a window's request.
+            UiEvent::Open(args) => {
+                self.open_requested(event_loop, args, None);
             }
             // A menu's choice goes to the window with the keys.
             UiEvent::Menu(id) => {

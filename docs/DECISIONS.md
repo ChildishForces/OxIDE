@@ -8527,6 +8527,25 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - **Live:** with a project and the welcome screen open, the Window menu listed "axum — OxIDE" and "Welcome to OxIDE". Choosing the welcome screen brought it forward, with its own File menu. Quit closed both.
   - **Checks:** a unit test; clippy clean; all tests pass.
 
+### D-579 · One app: launches hand over, the system's opens, every project reopened (ADR 0022, stage 4)
+
+- **What:**
+  - **Launches hand over:** a launch with OxIDE already running hands it its folders (or `--welcome`) and exits. It goes over a Unix socket in the data folder, one per program (a hash of the executable's path). So a development build run from OxIDE runs on its own rather than opening its folder in the OxIDE it was run from. `--new-instance` skips hand-over; snapshots never hand over or listen. A project already open comes forward; a launch with nothing to open brings the newest window forward.
+  - **The system's opens:** macOS's (the Finder, the Dock, `open -a`) arrive through `application:openURLs:`, added to winit's app delegate class, which doesn't answer it.
+  - **Quitting:** quitting saves every window, remembers the open projects in order (`open-projects.json`) and removes the socket.
+  - **Starting:** opened with no folder ("Reopen projects on startup", renamed from "Reopen last project on startup") or with `--reopen`, the app opens them all again, else the last project as before.
+  - **Restart:** Restart (Settings ▸ Plugins) quits, then starts the program again with `--reopen` (`Cx::relaunch`, after everything's saved). Every open project comes back.
+  - **Windows:** none yet (no socket), so launches there run on their own.
+- **Verified (live,** in a temporary state folder with its own socket):
+  - With the axum copy open, `oxide <swift copy>` returned in 7 ms. The running copy opened Swift as its second window (one process).
+  - `oxide <axum copy>` again brought axum's window forward.
+  - Quit wrote both to `open-projects.json` and removed the socket.
+  - `oxide --reopen` opened both windows again.
+  - Unit test: a launch's arguments reach the listening copy; with none listening, or once stopped, the launch runs on its own. Clippy clean; all tests pass.
+- **Not verified:**
+  - The Finder's and `open -a`'s opens, which need the app bundle (`tools/make-app.sh`).
+  - Restart, which is only reachable from Settings ▸ Plugins' button. It uses the same `--reopen` path as the test above.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
