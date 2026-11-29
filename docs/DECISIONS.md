@@ -8721,6 +8721,30 @@ The Medium gaps left in S1 (GAPS §1–§4), with IntelliJ's macOS keys.
   - All 334 steps match a full redraw, sticky headers show in 5 of 7 steps, and kit-spike (60) and ui-spike (19) match too.
 - **Live check:** a snapshot of `axum-service` with Menlo, ligatures off, whitespace, separators and a margin at 80, after Increase Font Size. The first run showed two faults, both fixed and checked again: the margin broke on code vision's rows, and separators sat under attributes instead of over them.
 
+### D-590 · Completion as you type, folding a selection and custom regions, the error stripe and the problems widget (S2)
+
+- **Smart keys and completion toggles (GAPS §1):**
+  - S1's pair settings (D-583) covered brackets and quotes;
+  - **Editor ▸ Smart Keys ▸ Show suggestions as you type** (on) is new. Off, completion opens only with ⌃Space, and typing narrows a lookup already open (`analysis::wants_completion`).
+  - **Not done:** IntelliJ's "insert the suggestion with a space or a dot", which OxIDE doesn't do in the first place.
+- **Fold Selection (⌘.)** folds the selected lines under the first; a selection within one line declines (IntelliJ folds characters too).
+- **Custom regions:**
+  - `EditorView::custom_regions` finds comments starting `region` and `endregion` (in the language's line comment, `/*`, `<!--` or `#`), nested; C#'s `#region`; and NetBeans' `<editor-fold desc="…">`;
+  - they're cached by text version and fold like blocks;
+  - **Custom Folding…** (⌥⌘.) lists them in the workbench's list popup, to go to one.
+  - **Not done:** Surround With's region template.
+- **The error stripe:** resting the mouse on a mark shows its problem's message beside the track; clicking it puts the caret on the problem with its message shown, as F2 does.
+- **The problems widget:**
+  - shown at the top right of the text while a file has problems, or shows fewer than all: error and warning counts, the level, ⌃ and ⌄;
+  - the counts go to the next problem;
+  - the level steps through **All**, **Errors** and **Off**, IntelliJ's highlighting level. It filters what's underlined, marked and visited by F2, and the counts still count everything. `EditorDiagnostic` now says whether a problem is an error.
+  - The widget and the stripe's message are fixed over scrolling text. Scroll blits and the one-line insert or delete blit repaint them where they were and wherever the blit laid their pixels, as sticky headers are. `set_diagnostics` repaints the widget only when the counts change.
+  - **Not done:** IntelliJ's popup for the level (OxIDE's click cycles it), and a per-file level remembered across sessions.
+- **Tests:**
+  - `oxide-editor`: region finding (nesting, the three spellings, `regional` not a region), Fold Selection, regions as blocks, the widget's parts, the levels and F2, the stripe's hover and click, and the repaint counts;
+  - the workbench: Custom Folding's list and jump, and the completion decision.
+- **Verified:** `editor-spike --verify-partial` passes (334 steps, no differing pixels) with problems on screen from step 25 on, scrolls and line blits included. A live snapshot shows the widget over `axum-service`'s `state.rs` with a type error.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

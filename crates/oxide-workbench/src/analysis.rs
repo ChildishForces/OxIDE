@@ -166,6 +166,18 @@ fn semantic_style(capture: &str, modifiers: &[&str]) -> Option<Highlight> {
     Some(h)
 }
 
+/// Whether to ask for completion (D-590), from what the user did
+/// (`Completion::changed`: nothing, typed, or only moved): ⌃Space always;
+/// typing when suggestions show as you type, or a lookup is open to
+/// narrow. `None`: nothing to do; `Some(false)`: moved (the lookup goes).
+fn wants_completion(changed: Option<bool>, explicit: bool, auto: bool, open: bool) -> Option<bool> {
+    match changed {
+        Some(typed) => Some((typed && (auto || open)) || explicit),
+        None if explicit => Some(true),
+        None => None,
+    }
+}
+
 /// A document highlight answer (D-586): the editor, the version and caret
 /// it's for, and the uses (chars, and whether each writes).
 pub type HighlightResult = (WidgetId, u64, usize, Vec<(Range<usize>, bool)>);
@@ -412,6 +424,9 @@ pub struct Analysis {
     waker: Option<Waker>,
     /// Ask for inlay hints (the editor's setting, D-160).
     pub inlay_hints: bool,
+    /// Typing opens completion (D-590); off, only ⌃Space does (and typing
+    /// refines a lookup already open).
+    pub auto_completion: bool,
     /// Files outside it are served by an existing server (D-082).
     pub project_root: Option<PathBuf>,
     /// Why servers couldn't start (`LanguageServer::init_for`, D-408),
@@ -585,6 +600,7 @@ impl Analysis {
             held_timer: false,
             waker: None,
             inlay_hints: true,
+            auto_completion: true,
             project_root: None,
             notices: Vec::new(),
             servers: Vec::new(),
@@ -1076,10 +1092,10 @@ impl Analysis {
         // Completion for the active editor (as you type, or ⌃Space).
         let Some(active) = active else { return };
         let explicit = std::mem::take(&mut self.complete_now);
-        let typed = match self.completion.changed(tree, active) {
-            Some(typed) => typed || explicit,
-            None if explicit => true,
-            None => return,
+        let open = self.completion.is_open();
+        let changed = self.completion.changed(tree, active);
+        let Some(typed) = wants_completion(changed, explicit, self.auto_completion, open) else {
+            return;
         };
         if let Some((s, id, ..)) = self.pending.take()
             && let Some(c) = &self.servers[s].client
@@ -1314,6 +1330,7 @@ impl Analysis {
                     start,
                     end,
                     message: d.message.clone(),
+                    error: d.severity == Severity::Error,
                 }
             })
             .collect::<Vec<_>>();
@@ -3056,6 +3073,7 @@ impl Analysis {
                     start,
                     end,
                     message: d.message.clone(),
+                    error: d.severity == Severity::Error,
                 }
             })
             .collect();
@@ -3085,6 +3103,28 @@ impl Analysis {
 
 #[cfg(test)]
 mod tests {
+    /// Completion as you type, or not (D-590).
+    #[test]
+    fn completion_as_you_type_or_only_on_request() {
+        assert_eq!(wants_completion(Some(true), false, true, false), Some(true));
+        assert_eq!(
+            wants_completion(Some(true), false, false, false),
+            Some(false),
+            "off: no popup"
+        );
+        assert_eq!(
+            wants_completion(Some(true), false, false, true),
+            Some(true),
+            "open: narrowed"
+        );
+        assert_eq!(
+            wants_completion(None, true, false, false),
+            Some(true),
+            "⌃Space"
+        );
+        assert_eq!(wants_completion(None, false, true, true), None);
+    }
+
     use super::*;
 
     /// Code actions from a document's servers (D-519): merged once all

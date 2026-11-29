@@ -114,6 +114,7 @@ fn analysis_thread(
                     start: d.start as usize,
                     end: d.end as usize,
                     message: d.message,
+                    error: true,
                 })
                 .collect();
             let _ = results.send(Result::File {
@@ -1146,6 +1147,7 @@ mod verify {
             start,
             end,
             message: format!("Problem on line {}", line + 1),
+            error: true,
         };
 
         let items = |n: usize| -> Vec<oxide_ui::kit::widgets::PopupItem> {

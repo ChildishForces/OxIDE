@@ -230,6 +230,10 @@ pub mod actions {
     pub const RECENT_LOCATIONS: Action = Action::new("ide.recentLocations");
     /// The editors' font size, zoomed (D-589): IntelliJ's
     /// EditorIncreaseFontSize, EditorDecreaseFontSize, EditorResetFontSize.
+    /// Folding a selection and custom regions (D-590): IntelliJ's
+    /// CollapseSelection and GotoCustomRegion (the workbench's list).
+    pub const COLLAPSE_SELECTION: Action = Action::new("editor.collapseSelection");
+    pub const GOTO_CUSTOM_REGION: Action = Action::new("editor.gotoCustomRegion");
     pub const INCREASE_FONT_SIZE: Action = Action::new("editor.increaseFontSize");
     pub const DECREASE_FONT_SIZE: Action = Action::new("editor.decreaseFontSize");
     pub const RESET_FONT_SIZE: Action = Action::new("editor.resetFontSize");
@@ -510,6 +514,8 @@ impl Keymap {
             ("cmd+shift+t", REOPEN_CLOSED_TAB),
             ("cmd+shift+e", RECENT_LOCATIONS),
             ("alt+shift+.", INCREASE_FONT_SIZE),
+            ("cmd+.", COLLAPSE_SELECTION),
+            ("cmd+alt+.", GOTO_CUSTOM_REGION),
             ("alt+shift+,", DECREASE_FONT_SIZE),
             ("tab", INSERT_TAB),
             ("shift+tab", INSERT_BACKTAB),
@@ -770,6 +776,8 @@ impl ActionRegistry {
             (PIN_TAB, "Pin Tab"),
             (RECENT_LOCATIONS, "Recent Locations"),
             (INCREASE_FONT_SIZE, "Increase Font Size"),
+            (COLLAPSE_SELECTION, "Fold Selection"),
+            (GOTO_CUSTOM_REGION, "Custom Folding…"),
             (DECREASE_FONT_SIZE, "Decrease Font Size"),
             (RESET_FONT_SIZE, "Reset Font Size"),
             (FLASH_REPAINTS, "Flash Repainted Regions (Debug)"),

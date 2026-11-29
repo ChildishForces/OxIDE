@@ -2858,6 +2858,7 @@ impl Workbench {
             }
         }
         self.analysis.inlay_hints = hints;
+        self.analysis.auto_completion = s.bool("editor.completion.auto_popup");
         for (editor, path) in self.all_docs() {
             let pairs = self.pairs_for(&path);
             let hook = language::typed_hook_for(&self.pairs, &path, &self.settings);
@@ -13311,6 +13312,38 @@ impl Workbench {
             self.show_recent_locations(tree);
             return true;
         }
+        // Custom Folding… (D-590): the file's regions, to go to one.
+        if *action == actions::GOTO_CUSTOM_REGION
+            && let Some(d) = self.editors.active()
+        {
+            let (editor, path) = (d.editor, d.path.clone());
+            let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+                return false;
+            };
+            let regions = e.custom_regions();
+            if regions.is_empty() {
+                self.notice = Some("No custom folding regions in this file".into());
+                return true;
+            }
+            let rows = regions
+                .iter()
+                .map(|r| list_popup::Row {
+                    name: if r.name.is_empty() {
+                        format!("Region at line {}", r.first + 1)
+                    } else {
+                        r.name.clone()
+                    },
+                    detail: format!("{}–{}", r.first + 1, r.last + 1),
+                    icon: None,
+                })
+                .collect();
+            let targets = regions
+                .iter()
+                .map(|r| (path.clone(), Some(r.first)))
+                .collect();
+            self.show_list(tree, "Custom Folding Regions", rows, 0, targets);
+            return true;
+        }
         // The editors' font size (D-589): a point at a time, or back.
         if *action == actions::INCREASE_FONT_SIZE || *action == actions::DECREASE_FONT_SIZE {
             let step = if *action == actions::INCREASE_FONT_SIZE {
@@ -13868,6 +13901,7 @@ impl WindowDelegate for Workbench {
             .contains(action)
                 && self.editors.active().is_some())
             || (*action == actions::RECENT_FILES && !self.recent_files.is_empty())
+            || (*action == actions::GOTO_CUSTOM_REGION && self.editors.active().is_some())
             || ([actions::INCREASE_FONT_SIZE, actions::DECREASE_FONT_SIZE].contains(action)
                 && self.editors.active().is_some())
             || (*action == actions::RESET_FONT_SIZE && self.font_zoom.get() != 0.0)
@@ -15466,6 +15500,32 @@ mod tests {
         perform(&mut wb, &mut tree, &actions::RESET_FONT_SIZE);
         assert_eq!(size(&mut tree), 13.0);
         assert!(!wb.validate_action(&actions::RESET_FONT_SIZE));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Custom Folding… (D-590): the file's regions listed by name; Enter
+    /// goes to the one chosen.
+    #[test]
+    fn custom_folding_lists_the_regions() {
+        let (mut tree, mut wb, dir) = bench();
+        let f = dir.join("r.txt");
+        std::fs::write(
+            &f,
+            "/* region One */\na\n/* endregion */\n/* region Two */\nb\n/* endregion */\n",
+        )
+        .unwrap();
+        wb.open(&mut tree, &f).unwrap();
+        perform(&mut wb, &mut tree, &actions::GOTO_CUSTOM_REGION);
+        assert_eq!(
+            wb.list_popup.as_ref().unwrap().1,
+            [(f.clone(), Some(0)), (f.clone(), Some(3))]
+        );
+        tree.perform_action(&actions::MOVE_DOWN);
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        wb.run_list_popup(&mut tree);
+        let e = wb.editors.active().unwrap().editor;
+        let b = &tree.get_mut::<EditorView>(e).unwrap().buffer;
+        assert_eq!(b.char_to_line_col(b.caret()).0, 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

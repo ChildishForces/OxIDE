@@ -200,6 +200,60 @@ impl Default for Visuals {
     }
 }
 
+/// A custom folding region (D-590): its `region` and `endregion` lines,
+/// and its description.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Region {
+    pub first: usize,
+    pub last: usize,
+    pub name: String,
+}
+
+/// Custom folding regions in `lines` (D-590), IntelliJ's: a comment (by
+/// `comment`, the language's line comment, or `/*`, `<!--`) starting with
+/// `region` and one with `endregion`, nested; C#'s `#region`; NetBeans'
+/// `<editor-fold desc="…">`. In order of their first lines.
+pub fn find_regions(lines: impl Iterator<Item = String>, comment: Option<&str>) -> Vec<Region> {
+    let mut open: Vec<(usize, String)> = Vec::new();
+    let mut out = Vec::new();
+    for (i, line) in lines.enumerate() {
+        let mut t = line.trim();
+        for token in comment.into_iter().chain(["/*", "<!--", "#"]) {
+            if let Some(rest) = t.strip_prefix(token) {
+                t = rest.trim_start();
+                break;
+            }
+        }
+        let t = t.trim_end_matches("-->").trim_end_matches("*/").trim();
+        let word = |w: &str| {
+            t.strip_prefix(w)
+                .filter(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
+                .map(str::trim)
+        };
+        if let Some(name) = word("region") {
+            open.push((i, name.to_string()));
+        } else if word("endregion").is_some() || t.starts_with("</editor-fold") {
+            if let Some((first, name)) = open.pop()
+                && i > first
+            {
+                out.push(Region {
+                    first,
+                    last: i,
+                    name,
+                });
+            }
+        } else if let Some(rest) = t.strip_prefix("<editor-fold") {
+            let name = rest
+                .split_once("desc=\"")
+                .and_then(|(_, d)| d.split_once('"'))
+                .map_or("", |(d, _)| d);
+            open.push((i, name.to_string()));
+        }
+    }
+    out.sort_by_key(|r| r.first);
+    out
+}
+
 /// A problem to underline. Positions are byte offsets within the line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditorDiagnostic {
@@ -207,7 +261,52 @@ pub struct EditorDiagnostic {
     pub start: usize,
     pub end: usize,
     pub message: String,
+    /// An error, else a warning (D-590).
+    pub error: bool,
 }
+
+/// Which problems an editor shows (D-590), IntelliJ's highlighting
+/// level: all of them, errors only, or none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProblemLevel {
+    #[default]
+    All,
+    Errors,
+    Off,
+}
+
+impl ProblemLevel {
+    fn next(self) -> Self {
+        match self {
+            Self::All => Self::Errors,
+            Self::Errors => Self::Off,
+            Self::Off => Self::All,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Errors => "Errors",
+            Self::Off => "Off",
+        }
+    }
+
+    fn shows(self, d: &EditorDiagnostic) -> bool {
+        match self {
+            Self::All => true,
+            Self::Errors => d.error,
+            Self::Off => false,
+        }
+    }
+}
+
+/// The problems widget's parts (D-590): the counts (to the next problem),
+/// the level (to the next level), previous, next.
+const WIDGET_COUNTS: f32 = 84.0;
+const WIDGET_LEVEL: f32 = 46.0;
+const WIDGET_ARROW: f32 = 18.0;
+const WIDGET_H: f32 = 20.0;
 
 pub type Highlighter = Box<dyn Fn(&str) -> Vec<(Range<usize>, Color)>>;
 
@@ -347,6 +446,14 @@ pub struct EditorView {
     pub buffer: Buffer,
     pub path: Option<PathBuf>,
     diagnostics: Vec<EditorDiagnostic>,
+    /// Every problem, of which `diagnostics` are those the level shows
+    /// (D-590).
+    all_diagnostics: Vec<EditorDiagnostic>,
+    problem_level: ProblemLevel,
+    /// The problem whose stripe mark the mouse is on, and where its
+    /// message was drawn (D-590).
+    stripe_hover: Option<usize>,
+    stripe_tip: Option<Rect>,
     highlight: Highlighter,
     /// Styles for rows, pulled from `styles` when drawing (D-077),
     /// overriding `highlight`.
@@ -455,6 +562,9 @@ pub struct EditorView {
     scroll_sink: Option<std::rc::Rc<std::cell::Cell<f32>>>,
     /// The language server's folding ranges (D-214), by first line.
     fold_ranges: Vec<(usize, usize)>,
+    /// Custom folding regions (D-590), for the text's version they were
+    /// found in.
+    regions: std::cell::RefCell<Option<(u64, Vec<Region>)>>,
     /// Doc comments shown rendered (D-215): markers over their lines; the
     /// renders of their Markdown by (its hash, columns); what colours code
     /// blocks in them; links clicked in them, for the owner.
@@ -732,6 +842,12 @@ impl EditorView {
             None => Vec::new(),
         };
         let n = self.buffer.line_count();
+        // Custom regions (D-590).
+        for r in self.custom_regions() {
+            if lines.contains(&r.first) && !out.iter().any(|o| o.0 == r.first) {
+                out.push((r.first, r.last));
+            }
+        }
         let from = self.fold_ranges.partition_point(|r| r.0 < lines.start);
         for &(a, b) in self.fold_ranges[from..]
             .iter()
@@ -743,6 +859,26 @@ impl EditorView {
         }
         out.sort_unstable();
         out
+    }
+
+    /// The file's custom folding regions (D-590): `region` / `endregion`
+    /// comments (and `#region`, `<editor-fold>`), found again when the
+    /// text changes.
+    pub fn custom_regions(&self) -> Vec<Region> {
+        let version = self.buffer.version();
+        if let Some((v, r)) = &*self.regions.borrow()
+            && *v == version
+        {
+            return r.clone();
+        }
+        let rope = self.buffer.rope();
+        let found = find_regions(
+            rope.lines().map(|l| l.to_string()),
+            self.comments.line.as_deref(),
+        );
+        drop(rope);
+        *self.regions.borrow_mut() = Some((version, found.clone()));
+        found
     }
 
     /// Bumped whenever the folds change (for remembering them).
@@ -1482,6 +1618,23 @@ impl EditorView {
             }
             return true;
         }
+        // Fold Selection (D-590): the selected lines, under the first.
+        if *action == COLLAPSE_SELECTION {
+            let r = self.buffer.sel.range();
+            let (first, last) = (
+                self.buffer.char_to_line_col(r.start).0,
+                self.buffer.char_to_line_col(r.end).0,
+            );
+            if last <= first {
+                return false;
+            }
+            self.collapse(first, last);
+            let end = self
+                .buffer
+                .line_col_to_char(first, self.buffer.line_len(first));
+            self.buffer.set_caret(end, false);
+            return true;
+        }
         if *action == TOGGLE_RENDERED_DOC {
             return self.toggle_rendered_doc();
         }
@@ -1918,6 +2071,10 @@ impl EditorView {
             buffer: Buffer::new(text),
             path,
             diagnostics: Vec::new(),
+            all_diagnostics: Vec::new(),
+            problem_level: ProblemLevel::All,
+            stripe_hover: None,
+            stripe_tip: None,
             highlight,
             line_spans: HashMap::new(),
             restyle_all: false,
@@ -1964,6 +2121,7 @@ impl EditorView {
             line_bgs_in_gutter: false,
             scroll_sink: None,
             fold_ranges: Vec::new(),
+            regions: Default::default(),
             pending_folds: Vec::new(),
             pending_tries: 0,
             soft_wrap: false,
@@ -2277,6 +2435,18 @@ impl EditorView {
             }
             m
         }
+        // What the level shows (D-590); the widget's counts may change.
+        let widget = self.problems_widget();
+        let counts = |ds: &[EditorDiagnostic]| (ds.len(), ds.iter().filter(|d| d.error).count());
+        let counts_before = counts(&self.all_diagnostics);
+        self.all_diagnostics = diagnostics;
+        let counts_changed = counts(&self.all_diagnostics) != counts_before;
+        let diagnostics: Vec<EditorDiagnostic> = self
+            .all_diagnostics
+            .iter()
+            .filter(|d| self.problem_level.shows(d))
+            .cloned()
+            .collect();
         let (old, new) = (by_line(&self.diagnostics), by_line(&diagnostics));
         let changed: HashSet<usize> = old
             .keys()
@@ -2298,7 +2468,158 @@ impl EditorView {
             self.problem_shown = None;
         }
         self.diagnostics = diagnostics;
+        if counts_changed {
+            rects.extend(widget);
+            rects.extend(self.problems_widget());
+        }
+        if !changed.is_empty() {
+            if let Some(t) = self.stripe_tip.take() {
+                rects.push(t);
+            }
+            self.stripe_hover = None;
+        }
         rects
+    }
+
+    /// Which problems show (D-590). Returns whether it changed (repaint
+    /// the editor then).
+    pub fn set_problem_level(&mut self, level: ProblemLevel) -> bool {
+        if level == self.problem_level {
+            return false;
+        }
+        self.problem_level = level;
+        let all = std::mem::take(&mut self.all_diagnostics);
+        self.diagnostics.clear();
+        self.set_diagnostics(all);
+        true
+    }
+
+    pub fn problem_level(&self) -> ProblemLevel {
+        self.problem_level
+    }
+
+    /// The problems widget at the top right of the text (D-590): while
+    /// the file has problems or shows fewer than all.
+    fn problems_widget(&self) -> Option<Rect> {
+        if !self.gutter
+            || (self.all_diagnostics.is_empty() && self.problem_level == ProblemLevel::All)
+        {
+            return None;
+        }
+        let t = self.text_rect();
+        let w = WIDGET_COUNTS + WIDGET_LEVEL + 2.0 * WIDGET_ARROW + 8.0;
+        let r = Rect::new(t.x + t.w - w - 8.0, self.bounds.y + 4.0, w, WIDGET_H);
+        (r.x > t.x).then_some(r)
+    }
+
+    /// Draw the problems widget (D-590): error and warning counts, the
+    /// level, previous and next.
+    fn draw_problems_widget(&mut self, cx: &mut DrawCx) {
+        let Some(r) = self.problems_widget() else {
+            return;
+        };
+        let s = cx.scale;
+        cx.scene.push_layer();
+        cx.scene.quad(
+            Quad::fill(r, theme::POPUP.get())
+                .rounded(5.0)
+                .border(1.0, theme::BORDER.get()),
+        );
+        let style = oxide_ui::kit::widgets::ui_style(12.0);
+        let errors = self.all_diagnostics.iter().filter(|d| d.error).count();
+        let warnings = self.all_diagnostics.len() - errors;
+        let mid = |h: f32| ((r.y + (r.h - h) / 2.0) * s).round() / s;
+        let mut x = r.x + 6.0;
+        for (icon, n) in [
+            (oxide_ui::icons::problem_error(), errors),
+            (oxide_ui::icons::problem_warning(), warnings),
+        ] {
+            cx.text
+                .paint_icon(cx.scene, icon, ((x * s).round() / s, mid(14.0)), 14.0, 1.0);
+            let t = cx
+                .text
+                .shape_line(&n.to_string(), &[], theme::TEXT.get(), &style, s);
+            cx.text
+                .paint_line(cx.scene, &t, (x + 17.0, mid(t.height / s)));
+            x += WIDGET_COUNTS / 2.0;
+        }
+        let level = cx.text.shape_line(
+            self.problem_level.label(),
+            &[],
+            theme::TEXT_MUTED.get(),
+            &style,
+            s,
+        );
+        cx.text.paint_line(
+            cx.scene,
+            &level,
+            (r.x + 4.0 + WIDGET_COUNTS, mid(level.height / s)),
+        );
+        let ax = r.x + 4.0 + WIDGET_COUNTS + WIDGET_LEVEL;
+        for (i, icon) in [
+            oxide_ui::icons::chevron_up(),
+            oxide_ui::icons::chevron_down(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let at = (
+                ((ax + i as f32 * WIDGET_ARROW + 2.0) * s).round() / s,
+                mid(14.0),
+            );
+            cx.text.paint_icon(cx.scene, icon, at, 14.0, 1.0);
+        }
+    }
+
+    /// What a click at `pos` in the widget does: 0 counts, 1 level,
+    /// 2 previous, 3 next.
+    fn widget_part(&self, pos: (f32, f32)) -> Option<usize> {
+        let r = self.problems_widget()?;
+        if !contains(&r, pos) {
+            return None;
+        }
+        let x = pos.0 - r.x - 4.0;
+        let ends = [
+            WIDGET_COUNTS,
+            WIDGET_COUNTS + WIDGET_LEVEL,
+            WIDGET_COUNTS + WIDGET_LEVEL + WIDGET_ARROW,
+        ];
+        Some(ends.iter().position(|&e| x < e).unwrap_or(3))
+    }
+
+    /// The problem whose stripe mark is at `pos` (with a little slack).
+    fn stripe_problem_at(&self, pos: (f32, f32)) -> Option<usize> {
+        let track = self.track_rect();
+        if pos.0 < track.x || pos.0 >= track.x + track.w {
+            return None;
+        }
+        self.diagnostics.iter().position(|d| {
+            let m = self.stripe_mark(d.line);
+            pos.1 >= m.y - 2.0 && pos.1 < m.y + m.h + 2.0
+        })
+    }
+
+    /// Where a stripe mark's message shows: left of the track, at the
+    /// mark (estimated generously from its length, to erase exactly).
+    fn stripe_tip_rect(&self, i: usize) -> Option<Rect> {
+        let d = self.diagnostics.get(i)?;
+        let m = self.stripe_mark(d.line);
+        let track = self.track_rect();
+        let w = (d.message.chars().count() as f32 * 7.5 + 24.0).min(track.x - self.bounds.x - 8.0);
+        let y = (m.y - 10.0).clamp(self.bounds.y, self.bounds.y + self.bounds.h - 24.0);
+        Some(Rect::new(track.x - w - 4.0, y, w, 24.0))
+    }
+
+    /// Put the caret on problem `i` and show its message there (a stripe
+    /// mark clicked; D-590).
+    fn go_to_problem_at(&mut self, i: usize) -> bool {
+        let Some(&(at, _)) = self.problem_starts().iter().find(|(_, j)| *j == i) else {
+            return false;
+        };
+        self.buffer.set_caret(at, false);
+        self.center_caret = true;
+        self.problem_shown = Some((i, at, self.buffer.version()));
+        true
     }
 
     /// A plain text box (D-154): no gutter or minimap, `placeholder` shown
@@ -2763,6 +3084,8 @@ impl EditorView {
 
     /// The language's comment syntax, for ⌘/ and ⌥⌘/ (D-251).
     pub fn set_comment_tokens(&mut self, tokens: CommentTokens) {
+        // Regions are found by comments (D-590).
+        *self.regions.borrow_mut() = None;
         self.comments = tokens;
     }
 
@@ -3788,6 +4111,23 @@ impl EditorView {
                 }
             }
         }
+        // The problems widget and a stripe mark's message are fixed too
+        // (D-590): repainted where they are and where a blit lays them.
+        if dsx != 0.0 || dsy != 0.0 {
+            let c = self.content_rect();
+            for a in self.problems_widget().into_iter().chain(self.stripe_tip) {
+                cx.set_needs_display_in(a);
+                for moved in [
+                    Rect::new(a.x, a.y - dsy, a.w, a.h),
+                    Rect::new(a.x - dsx, a.y, a.w, a.h),
+                ] {
+                    let moved = moved.intersect(&c);
+                    if moved.w > 0.0 && moved.h > 0.0 {
+                        cx.set_needs_display_in(moved);
+                    }
+                }
+            }
+        }
         if dsy != 0.0 {
             cx.scroll_rect(self.above_h_bar(self.content_rect()), 0.0, -dsy);
         }
@@ -3864,7 +4204,7 @@ impl EditorView {
             let first_shift = changed + 1;
             // Squiggles below the edit move with their text, like
             // IntelliJ's range markers, until fresh analysis arrives.
-            for d in &mut self.diagnostics {
+            for d in self.diagnostics.iter_mut().chain(&mut self.all_diagnostics) {
                 if d.line >= first_shift {
                     d.line = (d.line as isize + delta).max(0) as usize;
                 }
@@ -3932,6 +4272,16 @@ impl EditorView {
                 // (not the gutter: line numbers stay put).
                 let below = self.rows_from(first_shift).intersect(&self.text_rect());
                 cx.scroll_rect(self.above_h_bar(below), 0.0, delta as f32 * self.line_h);
+                // Fixed things the blit moved (D-590): where they are, and
+                // where their pixels went.
+                for a in self.problems_widget().into_iter().chain(self.stripe_tip) {
+                    cx.set_needs_display_in(a);
+                    let moved = Rect::new(a.x, a.y + delta as f32 * self.line_h, a.w, a.h)
+                        .intersect(&below);
+                    if moved.w > 0.0 && moved.h > 0.0 {
+                        cx.set_needs_display_in(moved);
+                    }
+                }
                 if let Some(bar) = self.h_bar_row() {
                     cx.set_needs_display_in(bar);
                 }
@@ -5809,6 +6159,25 @@ impl Widget for EditorView {
             );
         }
 
+        // The problems widget and a stripe mark's message (D-590), over
+        // the text on a layer of their own.
+        self.draw_problems_widget(cx);
+        if let (Some(i), Some(t)) = (self.stripe_hover, self.stripe_tip) {
+            cx.scene.push_layer();
+            let style = oxide_ui::kit::widgets::ui_style(12.0);
+            let msg = self.diagnostics.get(i).map_or("", |d| d.message.as_str());
+            let line = cx.text.shape_line(msg, &[], theme::TEXT.get(), &style, s);
+            cx.scene.quad(
+                Quad::fill(t, theme::POPUP.get())
+                    .rounded(5.0)
+                    .border(1.0, theme::BORDER.get()),
+            );
+            cx.scene.push_clip(t);
+            let y = t.y + (t.h - line.height / s) / 2.0;
+            cx.text.paint_line(cx.scene, &line, (t.x + 10.0, y));
+            cx.scene.pop_clip();
+        }
+
         // Hover tooltip for a diagnostic, on its own layer.
         self.hover = self.hover_now();
         if let Some(i) = self.hover
@@ -5994,6 +6363,32 @@ impl Widget for EditorView {
                 if let Some((x, _)) = self.bars.drag(&self.h_geometry(), *pos) {
                     self.scroll_x = self.snap(x);
                 }
+                true
+            }
+            // The problems widget (D-590): the counts go to the next
+            // problem, the level steps on, the arrows go back and on.
+            Event::MouseDown { pos, .. } if self.widget_part(*pos).is_some() => {
+                match self.widget_part(*pos) {
+                    Some(1) => {
+                        let next = self.problem_level.next();
+                        self.set_problem_level(next);
+                    }
+                    Some(2) => {
+                        self.go_to_problem(false);
+                    }
+                    _ => {
+                        self.go_to_problem(true);
+                    }
+                }
+                cx.set_needs_display();
+                true
+            }
+            // A stripe mark: to its problem, its message shown (D-590).
+            Event::MouseDown { pos, .. } if self.stripe_problem_at(*pos).is_some() => {
+                if let Some(i) = self.stripe_problem_at(*pos) {
+                    self.go_to_problem_at(i);
+                }
+                cx.set_needs_display();
                 true
             }
             // The scrollbar: grab the thumb where pressed, or centre it on
@@ -6190,6 +6585,18 @@ impl Widget for EditorView {
             Event::MouseMoved { pos } => {
                 self.mouse = Some(*pos);
                 self.set_hint_hover(cx, Some(*pos));
+                // Over a stripe mark: its message beside it (D-590).
+                let over_mark = self.stripe_problem_at(*pos);
+                if over_mark != self.stripe_hover {
+                    if let Some(t) = self.stripe_tip.take() {
+                        cx.set_needs_display_in(t);
+                    }
+                    self.stripe_hover = over_mark;
+                    self.stripe_tip = over_mark.and_then(|i| self.stripe_tip_rect(i));
+                    if let Some(t) = self.stripe_tip {
+                        cx.set_needs_display_in(t);
+                    }
+                }
                 let in_gutter = contains(&self.content_rect(), *pos)
                     && pos.0 < self.bounds.x + self.gutter_width();
                 self.set_gutter_hover(cx, in_gutter);
@@ -6366,6 +6773,9 @@ impl Widget for EditorView {
         }
         if *action == UNSELECT_OCCURRENCE {
             return self.buffer.has_extra_carets();
+        }
+        if *action == COLLAPSE_SELECTION {
+            return !self.buffer.sel.is_empty();
         }
         // A plain text box keeps ⇧⏎ a newline at the caret (D-587).
         if *action == START_NEW_LINE {
@@ -7545,6 +7955,129 @@ mod tests {
         );
     }
 
+    /// The problems widget and the error stripe (D-590): the level cuts
+    /// what shows (and what F2 visits) to errors, then none, then back;
+    /// the counts go to the next problem; a stripe mark shows its message
+    /// under the mouse and, clicked, puts the caret on its problem.
+    #[test]
+    fn problems_widget_levels_and_stripe_marks() {
+        use oxide_ui::kit::actions::*;
+        use winit::event::MouseButton;
+        let text: String = (0..40).map(|i| format!("line {i}\n")).collect();
+        let (mut tree, id) = in_tree(&text);
+        let p = |line, error| EditorDiagnostic {
+            line,
+            start: 0,
+            end: 4,
+            message: if error {
+                "an error".into()
+            } else {
+                "a warning".into()
+            },
+            error,
+        };
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert!(e.problems_widget().is_none(), "no problems, no widget");
+        e.set_diagnostics(vec![p(5, false), p(20, true)]);
+        let w = e.problems_widget().expect("the widget");
+        let at = |part: f32| (w.x + 4.0 + part, w.y + w.h / 2.0);
+        // The level: errors only.
+        tree.mouse_down(at(WIDGET_COUNTS + 5.0), MouseButton::Left, 1);
+        tree.mouse_up(at(WIDGET_COUNTS + 5.0), MouseButton::Left);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.problem_level(), ProblemLevel::Errors);
+        assert_eq!(e.diagnostics().len(), 1);
+        tree.perform_action(&NEXT_ERROR);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(
+            e.buffer.char_to_line_col(e.buffer.caret()).0,
+            20,
+            "F2: errors only"
+        );
+        // Off, then all again; the widget stays to switch back.
+        e.set_problem_level(ProblemLevel::Off);
+        assert!(e.diagnostics().is_empty() && e.problems_widget().is_some());
+        e.set_problem_level(ProblemLevel::All);
+        e.buffer.set_caret(0, false);
+        // The counts: to the next problem.
+        tree.mouse_down(at(10.0), MouseButton::Left, 1);
+        tree.mouse_up(at(10.0), MouseButton::Left);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.buffer.char_to_line_col(e.buffer.caret()).0, 5);
+        // A stripe mark: its message on hover, its problem on a click.
+        let m = e.stripe_mark(20);
+        let pos = (m.x + 5.0, m.y + 2.0);
+        tree.mouse_moved(pos);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.stripe_hover, Some(1));
+        assert!(e.stripe_tip.is_some());
+        tree.mouse_down(pos, MouseButton::Left, 1);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.buffer.char_to_line_col(e.buffer.caret()).0, 20);
+        assert_eq!(e.hover_now(), Some(1), "its message at the caret");
+        tree.paint(
+            &mut oxide_render::Scene::new(1.0),
+            &mut oxide_render::TextSystem::new(),
+        );
+    }
+
+    /// Custom folding regions (D-590): comments in a language's own line
+    /// comment or a block comment, C#'s `#region`, NetBeans' editor-fold;
+    /// nested; an unclosed one left out.
+    #[test]
+    fn custom_regions_are_found_in_comments() {
+        let text = "// region Imports\nuse a;\n// region inner\nuse b;\n// endregion\n// endregion\n\
+                    #region C#\nx\n#endregion\n<!-- <editor-fold desc=\"Old\"> -->\ny\n<!-- </editor-fold> -->\n\
+                    // region never closed\n";
+        let found = find_regions(text.lines().map(str::to_string), Some("//"));
+        let r = |first, last, name: &str| Region {
+            first,
+            last,
+            name: name.into(),
+        };
+        assert_eq!(
+            found,
+            [
+                r(0, 5, "Imports"),
+                r(2, 4, "inner"),
+                r(6, 8, "C#"),
+                r(9, 11, "Old")
+            ]
+        );
+        // `regional` isn't a region.
+        assert!(
+            find_regions(
+                ["// regional".into(), "// endregion".into()].into_iter(),
+                Some("//")
+            )
+            .is_empty()
+        );
+    }
+
+    /// Fold Selection (D-590): the selected lines fold under the first;
+    /// a custom region folds like a block (Collapse at the caret).
+    #[test]
+    fn fold_selection_and_regions_fold() {
+        use oxide_ui::kit::actions::*;
+        let (mut tree, id) = in_tree("a\nb\nc\nd\n// region R\ne\n// endregion\n");
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.set_comment_tokens(CommentTokens {
+            line: Some("//".into()),
+            block: None,
+        });
+        e.buffer.set_caret(0, false);
+        e.buffer.set_caret(5, true); // a..c
+        assert!(e.validate(&COLLAPSE_SELECTION));
+        tree.perform_action(&COLLAPSE_SELECTION);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.collapsed_lines(), [(0, 2)]);
+        assert_eq!(e.custom_regions()[0].name, "R");
+        assert!(
+            e.blocks_in(0..7).contains(&(4, 6)),
+            "a region is a block to fold"
+        );
+    }
+
     /// Usage highlights (D-586): kept in order, the rows of the old and
     /// new ones repainted, nothing when they're the same.
     #[test]
@@ -7578,6 +8111,7 @@ mod tests {
             start,
             end,
             message: message.into(),
+            error: true,
         };
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
         // Out of order, as servers send them.
@@ -8396,13 +8930,22 @@ mod tests {
             start: 0,
             end: 1,
             message: "x".into(),
+            error: true,
         };
         let rects = e.set_diagnostics(vec![d(1), d(3)]);
-        assert_eq!(rects.len(), 4, "rows 1 and 3 plus their error-stripe marks");
+        assert_eq!(
+            rects.len(),
+            5,
+            "rows 1 and 3 plus their error-stripe marks, and the problems widget (D-590)"
+        );
         let rects = e.set_diagnostics(vec![d(1), d(3)]);
         assert!(rects.is_empty(), "unchanged diagnostics repaint nothing");
         let rects = e.set_diagnostics(vec![d(1)]);
-        assert_eq!(rects.len(), 2, "row 3 and its stripe mark");
+        assert_eq!(
+            rects.len(),
+            4,
+            "row 3 and its stripe mark, and the widget's counts"
+        );
         assert_eq!(rects[0], e.row_rect(3));
     }
 }

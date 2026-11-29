@@ -83,7 +83,8 @@ Saving never reformats a file.
 The language server's errors and warnings show in the editor as you work:
 
 - **A wavy underline** marks the code with the problem. Rest the mouse on it to read the message.
-- **Marks on the scrollbar** show where the file's problems are, so you can see them in a long file at a glance. They stay even when the scrollbar's thumb is hidden.
+- **Marks on the scrollbar** show where the file's problems are, so you can see them in a long file at a glance. They stay even when the scrollbar's thumb is hidden. Rest the mouse on a mark to read its problem beside it, and click it to go there.
+- **The problems widget** at the top right of the editor counts the file's errors and warnings. Click the counts to go to the next problem, or its ⌃ and ⌄ to go back and on. Click the level (**All**) to show **Errors** only, then **Off** to hide every problem in this editor, then all of them again; the level also decides what {{keys:editor.gotoNextError}} visits.
 - **The status bar** shows how many problems the current file has.
 
 OxIDE shows the problems reported for the text on screen, and asks the server again after you edit, so they follow your changes within moments. Some checks run only when a file is saved, so a problem they find can take a moment to appear or go.

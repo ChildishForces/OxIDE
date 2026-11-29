@@ -798,6 +798,13 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .help("Typing a quote where a string can start adds the closing quote; typing it at a string's end steps over it."),
         SettingDef::bool(
+            "editor.completion.auto_popup",
+            "Show suggestions as you type",
+            "Editor/Smart Keys",
+            true,
+        )
+        .help("Off, code completion opens only with Basic Completion (⌃Space); typing then narrows it as usual."),
+        SettingDef::bool(
             "editor.smart_keys.surround",
             "Surround selection on typing quote or brace",
             "Editor/Smart Keys",

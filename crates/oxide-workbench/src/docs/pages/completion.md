@@ -11,7 +11,7 @@ OxIDE asks the file's language server for completions, signatures and documentat
 
 Completion suggests what you might type next: names in scope, members, keywords and snippets.
 
-- **As you type:** the list opens by itself when you type part of a name, or a `.` or `::` after one.
+- **As you type:** the list opens by itself when you type part of a name, or a `.` or `::` after one. To open it only on demand, turn off **Settings ▸ Editor ▸ Smart Keys ▸ Show suggestions as you type**; typing still narrows a list you've opened.
 - **On demand:** {{action:editor.completeCode}} (**Code** menu) opens it at the caret.
 
 In the list:

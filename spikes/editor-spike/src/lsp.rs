@@ -252,6 +252,7 @@ impl LspMode {
                                     end_col.min(b.line_len(line).max(col + 1)),
                                 ),
                                 message: d.message.clone(),
+                                error: true,
                             }
                         })
                         .collect();

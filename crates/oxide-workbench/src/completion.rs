@@ -118,6 +118,11 @@ impl Completion {
         self.doc = Some((doc, selected));
     }
 
+    /// Whether the lookup is showing.
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
     /// The editor an accepted item just inserted a call into, once.
     pub fn take_accepted_call(&mut self) -> Option<WidgetId> {
         self.accepted_call.take()

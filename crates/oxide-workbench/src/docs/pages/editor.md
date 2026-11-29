@@ -81,9 +81,11 @@ Folding hides a block so you see the code around it. The commands are in **Code 
 | {{action:editor.expandRegion}} | unfolds the fold on the caret's line |
 | {{action:editor.collapseAllRegions}} | folds every block in the file |
 | {{action:editor.expandAllRegions}} | unfolds everything |
+| {{action:editor.collapseSelection}} | folds the selected lines under the first of them |
+| {{action:editor.gotoCustomRegion}} | lists the file's custom regions, to go to one |
 
 - **The gutter:** with the mouse over the gutter, ▾ marks every block you can fold; click it to fold. A folded block shows ▸; click it to unfold.
-- **What folds:** blocks that span lines, runs of comments and imports, and anything else the language or its language server marks as foldable. A multi-line signature stays in view: a block folds from its opening line.
+- **What folds:** blocks that span lines, runs of comments and imports, and anything else the language or its language server marks as foldable. So do **custom regions**: a comment starting `region` (with a name after it, if you like) and a later one starting `endregion`, such as `// region Helpers` … `// endregion`; regions nest. C#'s `#region` and NetBeans' `<editor-fold desc="…">` work too. A multi-line signature stays in view: a block folds from its opening line.
 - **A folded block** shows as a chip on its first line, such as `{...}`. Click the chip to unfold it.
 - **Moving past folds:** ↑, ↓ and the page keys skip over folded lines; ← and → jump across a fold. A caret that lands inside a fold some other way (a search, a go-to) opens it.
 - **Remembered:** folds are kept per file, and reopening a file folds the same blocks again.
