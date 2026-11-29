@@ -42,7 +42,7 @@ use oxide_ui::kit::widgets::{
     Axis, IconBar, Label, Panel, SegmentedControl, Side, SplitOptions, SurfaceInput, SurfaceView,
     TextField,
 };
-use oxide_ui::kit::{AccessCx, DrawCx, Event, EventCx, Widget, WidgetId, WidgetTree};
+use oxide_ui::kit::{AccessCx, DrawCx, Widget, WidgetId, WidgetTree};
 use oxide_ui::theme;
 
 use crate::language::ShaderPreviewContribution;
@@ -615,25 +615,6 @@ fn is_colour(name: &str, kind: FieldKind) -> bool {
             .any(|c| n.contains(c))
 }
 
-/// A number as it's shown in its field.
-fn format(v: f32, kind: FieldKind) -> String {
-    match kind {
-        FieldKind::Scalar(Scalar::I32 | Scalar::U32)
-        | FieldKind::Vector(_, Scalar::I32 | Scalar::U32) => {
-            format!("{}", v.round() as i64)
-        }
-        _ => {
-            let s = format!("{v:.3}");
-            let s = s.trim_end_matches('0').trim_end_matches('.');
-            if matches!(s, "" | "-" | "-0") {
-                "0".into()
-            } else {
-                s.into()
-            }
-        }
-    }
-}
-
 /// A uniform's row: its name, a swatch for a colour, and a field and a
 /// drag handle per number (a matrix: its name and "the identity").
 fn row(
@@ -695,48 +676,49 @@ fn row(
             },
         )
     });
+    let integer = matches!(
+        kind,
+        FieldKind::Scalar(Scalar::I32 | Scalar::U32)
+            | FieldKind::Vector(_, Scalar::I32 | Scalar::U32)
+    );
+    let unsigned = matches!(
+        kind,
+        FieldKind::Scalar(Scalar::U32) | FieldKind::Vector(_, Scalar::U32)
+    );
     for (c, v) in values.iter().enumerate().take(kind.components()) {
-        let handle = tree.add_child(
-            r,
-            Scrub {
-                input: input.clone(),
-                name: name.to_string(),
-                component: c,
-                kind,
-                field: None,
-                swatch,
-                from: None,
-            },
-        );
         let i = input.clone();
         let n = name.to_string();
-        let field = tree.add_child(
+        // A number field (D-561): type, click its stepper, or drag it.
+        let mut field = TextField::number(*v, if integer { 1.0 } else { 0.1 })
+            .small()
+            .width(76.0);
+        if integer {
+            field = field.integer();
+        }
+        if unsigned {
+            field = field.range(0.0, f32::INFINITY);
+        }
+        if is_colour(name, kind) {
+            field = field.range(0.0, 1.0);
+        }
+        tree.add_child(
             r,
-            TextField::new("0")
-                .small()
-                .width(64.0)
-                .on_change(move |cx, text| {
-                    if let Ok(v) = text.trim().parse::<f32>() {
-                        let mut i = i.borrow_mut();
-                        if let Some(vs) = i.values.get_mut(&n)
-                            && let Some(x) = vs.get_mut(c)
-                        {
-                            *x = v;
-                        }
-                        i.changed = true;
-                        drop(i);
-                        if let Some(s) = swatch {
-                            cx.widget_mut::<Swatch>(s);
-                        }
+            field.on_change(move |cx, text| {
+                if let Ok(v) = text.trim().parse::<f32>() {
+                    let mut i = i.borrow_mut();
+                    if let Some(vs) = i.values.get_mut(&n)
+                        && let Some(x) = vs.get_mut(c)
+                    {
+                        *x = v;
                     }
-                }),
+                    i.changed = true;
+                    drop(i);
+                    if let Some(s) = swatch {
+                        cx.widget_mut::<Swatch>(s);
+                    }
+                }
+            }),
         );
-        if let Some(f) = tree.get_mut_quiet::<TextField>(field) {
-            f.set_text(format(*v, kind));
-        }
-        if let Some(h) = tree.get_mut_quiet::<Scrub>(handle) {
-            h.field = Some(field);
-        }
     }
 }
 
@@ -791,169 +773,21 @@ impl Widget for Swatch {
     oxide_ui::impl_as_any!();
 }
 
-/// A number's drag handle: dragging sideways changes the number (a
-/// hundredth a pixel, a tenth with an integer; Shift for a tenth of that),
-/// and its field shows it.
-struct Scrub {
-    input: Rc<RefCell<Input>>,
-    name: String,
-    component: usize,
-    kind: FieldKind,
-    field: Option<WidgetId>,
-    swatch: Option<WidgetId>,
-    /// The drag: where it started, and the number then.
-    from: Option<(f32, f32)>,
-}
-
-impl Scrub {
-    fn value(&self) -> f32 {
-        self.input
-            .borrow()
-            .values
-            .get(&self.name)
-            .and_then(|v| v.get(self.component).copied())
-            .unwrap_or(1.0)
-    }
-}
-
-impl Widget for Scrub {
-    fn style(&self) -> Style {
-        Style {
-            flex_shrink: 0.0,
-            size: oxide_ui::kit::taffy::Size {
-                width: Dimension::length(14.0),
-                height: Dimension::length(22.0),
-            },
-            ..Default::default()
-        }
-    }
-
-    fn draw(&mut self, cx: &mut DrawCx) {
-        // Two small arrows, left and right.
-        let b = cx.bounds();
-        let c = if cx.is_hovered() || self.from.is_some() {
-            theme::TEXT.get()
-        } else {
-            theme::TEXT_MUTED.get()
-        };
-        let (mx, my) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
-        for (x, dir) in [(mx - 3.5, -1.0), (mx + 3.5, 1.0)] {
-            for k in 0..3 {
-                let k = k as f32;
-                let h = 5.0 - 2.0 * k;
-                cx.scene.quad(Quad::fill(
-                    Rect::new(x + dir * k - 0.5, my - h / 2.0, 1.0, h),
-                    c,
-                ));
-            }
-        }
-    }
-
-    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
-        match event {
-            Event::MouseEntered | Event::MouseMoved { .. } => {
-                if let Some(w) = cx.window() {
-                    w.set_cursor(winit::window::CursorIcon::EwResize);
-                }
-                cx.set_needs_display();
-                false
-            }
-            Event::MouseExited => {
-                if self.from.is_none()
-                    && let Some(w) = cx.window()
-                {
-                    w.set_cursor(winit::window::CursorIcon::Default);
-                }
-                cx.set_needs_display();
-                false
-            }
-            Event::MouseDown { pos, .. } => {
-                self.from = Some((pos.0, self.value()));
-                true
-            }
-            Event::MouseDragged { pos } => {
-                let Some((x0, v0)) = self.from else {
-                    return false;
-                };
-                let integer = matches!(
-                    self.kind,
-                    FieldKind::Scalar(Scalar::I32 | Scalar::U32)
-                        | FieldKind::Vector(_, Scalar::I32 | Scalar::U32)
-                );
-                let mut step = if integer { 0.1 } else { 0.01 };
-                if cx.modifiers().shift_key() {
-                    step *= 0.1;
-                }
-                let mut v = v0 + (pos.0 - x0) * step;
-                if integer {
-                    v = v.round();
-                }
-                if matches!(
-                    self.kind,
-                    FieldKind::Scalar(Scalar::U32) | FieldKind::Vector(_, Scalar::U32)
-                ) {
-                    v = v.max(0.0);
-                }
-                {
-                    let mut i = self.input.borrow_mut();
-                    if let Some(x) = i
-                        .values
-                        .get_mut(&self.name)
-                        .and_then(|vs| vs.get_mut(self.component))
-                    {
-                        *x = v;
-                    }
-                    i.changed = true;
-                }
-                if let Some(f) = self.field
-                    && let Some(t) = cx.widget_mut::<TextField>(f)
-                {
-                    t.set_text(format(v, self.kind));
-                }
-                if let Some(s) = self.swatch {
-                    cx.widget_mut::<Swatch>(s);
-                }
-                true
-            }
-            Event::MouseUp { .. } => {
-                self.from = None;
-                cx.set_needs_display();
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn accessibility(&mut self, cx: &mut AccessCx) {
-        cx.node.set_role(accesskit::Role::Slider);
-        cx.node
-            .set_label(format!("{} {}", self.name, self.component + 1));
-        cx.node.set_numeric_value(self.value() as f64);
-    }
-
-    oxide_ui::impl_as_any!();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn numbers_and_colours() {
-        let f = FieldKind::Scalar(Scalar::F32);
-        assert_eq!(format(1.0, f), "1");
-        assert_eq!(format(0.25, f), "0.25");
-        assert_eq!(format(-0.0004, f), "0");
-        assert_eq!(format(2.6, FieldKind::Scalar(Scalar::I32)), "3");
         assert!(is_colour("tint", FieldKind::Vector(3, Scalar::F32)));
         assert!(is_colour("baseColor", FieldKind::Vector(4, Scalar::F32)));
         assert!(!is_colour("light", FieldKind::Vector(3, Scalar::F32)));
         assert!(!is_colour("tint", FieldKind::Scalar(Scalar::F32)));
     }
 
-    /// Dragging a handle changes its number, shown in its field.
+    /// A number field's stepper changes its uniform (D-561).
     #[test]
-    fn a_handle_scrubs_its_number() {
+    fn a_number_field_sets_its_uniform() {
         let mut tree = WidgetTree::new();
         let rows = tree.add(Panel::new(Style {
             flex_direction: FlexDirection::Column,
@@ -974,18 +808,16 @@ mod tests {
         );
         tree.layout((600.0, 200.0), 1.0, &mut oxide_render::TextSystem::new());
         let r = tree.children(rows)[0];
-        let handle = tree.children(r)[1];
-        let field = tree.children(r)[2];
-        let f = tree.frame(handle);
-        let (x, y) = (f.x + f.w / 2.0, f.y + f.h / 2.0);
-        tree.mouse_down((x, y), winit::event::MouseButton::Left, 1);
-        tree.mouse_moved((x + 50.0, y));
-        tree.mouse_up((x + 50.0, y), winit::event::MouseButton::Left);
+        let field = tree.children(r)[1];
+        let f = tree.frame(field);
+        let up = (f.x + f.w - 9.0, f.y + 4.0);
+        tree.mouse_down(up, winit::event::MouseButton::Left, 1);
+        tree.mouse_up(up, winit::event::MouseButton::Left);
         let v = input.borrow().values["speed"][0];
-        assert!((v - 1.5).abs() < 1e-4, "{v}");
+        assert!((v - 1.1).abs() < 1e-4, "{v}");
         assert_eq!(
             tree.get_mut_quiet::<TextField>(field).unwrap().text(),
-            "1.5"
+            "1.1"
         );
     }
 

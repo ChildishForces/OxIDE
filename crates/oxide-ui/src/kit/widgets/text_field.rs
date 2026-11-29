@@ -6,6 +6,12 @@
 //! wraps its text instead and grows a line at a time up to `max_lines`,
 //! then scrolls up and down; Up and Down move between its lines. The text
 //! is still one paragraph (a paste's line breaks become spaces).
+//!
+//! A number field (`number`, D-561): a stepper in the box's right end,
+//! behind a separator, an up chevron over a down one. A click on one steps
+//! the number; a drag up or down along the stepper scrubs it (Shift for
+//! finer); ↑ and ↓ step it from the keyboard. Values are kept in a range
+//! and rounded for an integer field; `on_change` gets the new text.
 
 use std::time::{Duration, Instant};
 
@@ -60,7 +66,24 @@ pub struct TextField {
     small: bool,
     /// Recessed: the darker fill and border (D-432).
     dark: bool,
+    /// A number field's stepper (D-561).
+    stepper: Option<Stepper>,
 }
+
+/// A number field's stepper and its range (D-561).
+#[derive(Clone, Copy, Debug)]
+struct Stepper {
+    step: f32,
+    min: f32,
+    max: f32,
+    integer: bool,
+    /// A press on it: where, the number then, which half, and whether
+    /// it's become a drag.
+    press: Option<(f32, f32, bool, bool)>,
+}
+
+/// The stepper's column, at the box's right.
+const STEPPER_W: f32 = 18.0;
 
 impl TextField {
     pub fn new(placeholder: impl Into<String>) -> Self {
@@ -81,6 +104,81 @@ impl TextField {
             mouse: None,
             small: false,
             dark: false,
+            stepper: None,
+        }
+    }
+
+    /// A number field (D-561): `value` in the field, and a stepper that
+    /// moves it by `step` (a click), or scrubs it (a drag). Unbounded and
+    /// fractional until `range` and `integer` say otherwise.
+    pub fn number(value: f32, step: f32) -> Self {
+        let mut f = Self::new("0");
+        f.stepper = Some(Stepper {
+            step: if step > 0.0 { step } else { 1.0 },
+            min: f32::NEG_INFINITY,
+            max: f32::INFINITY,
+            integer: false,
+            press: None,
+        });
+        f.set_text(format_number(value, false));
+        f
+    }
+
+    /// A number field's range: values outside it are brought in.
+    pub fn range(mut self, min: f32, max: f32) -> Self {
+        if let Some(st) = &mut self.stepper {
+            (st.min, st.max) = (min.min(max), max.max(min));
+        }
+        self
+    }
+
+    /// A number field of whole numbers.
+    pub fn integer(mut self) -> Self {
+        if let Some(st) = &mut self.stepper {
+            st.integer = true;
+        }
+        let v = self.number_value();
+        self.set_text(format_number(v, true));
+        self
+    }
+
+    /// A number field's number (its text read; 0 if it isn't one).
+    pub fn number_value(&self) -> f32 {
+        self.input.text.trim().parse().unwrap_or(0.0)
+    }
+
+    /// The box minus the stepper's column: where the text goes.
+    fn text_box(&self, b: Rect) -> Rect {
+        match self.stepper {
+            Some(_) => Rect::new(b.x, b.y, (b.w - STEPPER_W).max(1.0), b.h),
+            None => b,
+        }
+    }
+
+    fn stepper_rect(&self, b: Rect) -> Option<Rect> {
+        self.stepper
+            .map(|_| Rect::new(b.x + b.w - STEPPER_W, b.y, STEPPER_W, b.h))
+    }
+
+    /// The number set to `v` (kept in range, rounded if whole), its text
+    /// replaced and `on_change` told.
+    fn set_number(&mut self, cx: &mut EventCx, v: f32) {
+        let Some(st) = self.stepper else {
+            return;
+        };
+        let mut v = v.clamp(st.min, st.max);
+        if st.integer {
+            v = v.round();
+        }
+        let text = format_number(v, st.integer);
+        if text == self.input.text {
+            return;
+        }
+        self.set_text(text);
+        cx.set_needs_display();
+        cx.accessibility_changed();
+        if let Some(f) = &mut self.on_change {
+            f(cx, &self.input.text);
         }
     }
 
@@ -252,6 +350,73 @@ impl TextField {
     }
 }
 
+impl TextField {
+    /// A press, drag or release on a number field's stepper (D-561): a
+    /// click steps (the upper half up), a drag up or down scrubs (a
+    /// quarter of a step a pixel; Shift a tenth of that).
+    fn stepper_event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        let Some(mut st) = self.stepper else {
+            return false;
+        };
+        let b = cx.bounds();
+        let Some(r) = self.stepper_rect(b) else {
+            return false;
+        };
+        let handled = match event {
+            Event::MouseDown { pos, .. }
+                if pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h =>
+            {
+                let up = pos.1 < r.y + r.h / 2.0;
+                st.press = Some((pos.1, self.number_value(), up, false));
+                cx.set_needs_display();
+                true
+            }
+            Event::MouseDragged { pos } if st.press.is_some() => {
+                let (y0, v0, up, moved) = st.press.unwrap();
+                let dy = y0 - pos.1;
+                if moved || dy.abs() > 2.0 {
+                    st.press = Some((y0, v0, up, true));
+                    let mut per = st.step / 4.0;
+                    if cx.modifiers().shift_key() {
+                        per /= 10.0;
+                    }
+                    self.stepper = Some(st);
+                    self.set_number(cx, v0 + dy * per);
+                    return true;
+                }
+                true
+            }
+            Event::MouseUp { .. } if st.press.is_some() => {
+                let (_, v0, up, moved) = st.press.take().unwrap();
+                self.stepper = Some(st);
+                if !moved {
+                    self.set_number(cx, v0 + if up { st.step } else { -st.step });
+                }
+                cx.set_needs_display();
+                return true;
+            }
+            _ => false,
+        };
+        self.stepper = Some(st);
+        handled
+    }
+}
+
+/// A number as a number field shows it: whole for an integer field, else
+/// up to three decimals with no trailing zeros.
+fn format_number(v: f32, integer: bool) -> String {
+    if integer {
+        return format!("{}", v.round() as i64);
+    }
+    let s = format!("{v:.3}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if matches!(s, "" | "-" | "-0") {
+        "0".into()
+    } else {
+        s.into()
+    }
+}
+
 impl Widget for TextField {
     /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
@@ -308,6 +473,41 @@ impl Widget for TextField {
         };
         cx.scene.quad(Quad::fill(b, fill.get()).rounded(4.0));
         self.focus.draw(cx, b, 4.0, border.get());
+        // A number field's stepper (D-561): a separator, then an up
+        // chevron over a down one, the pressed one brighter.
+        if let (Some(st), Some(r)) = (self.stepper, self.stepper_rect(b)) {
+            cx.scene.quad(Quad::fill(
+                Rect::new(r.x, b.y + 4.0, 1.0, b.h - 8.0),
+                border.get(),
+            ));
+            let hovered = cx.is_hovered();
+            let held = st.press.map(|p| p.2);
+            for (up, icon) in [
+                (true, crate::icons::chevron_up()),
+                (false, crate::icons::chevron_down()),
+            ] {
+                let y = if up {
+                    b.y + b.h / 2.0 - 11.0
+                } else {
+                    b.y + b.h / 2.0 - 1.0
+                };
+                let alpha = if held == Some(up) {
+                    1.0
+                } else if hovered {
+                    0.9
+                } else {
+                    0.75
+                };
+                cx.text.paint_icon(
+                    cx.scene,
+                    icon,
+                    (r.x + (r.w - 12.0) / 2.0 + 0.5, y),
+                    12.0,
+                    alpha,
+                );
+            }
+        }
+        let b = self.text_box(b);
         let style = ui_style(theme::UI_FONT_SIZE);
         let (display, preedit, caret) = self.input.display();
         let wrap = self.multiline.is_some();
@@ -419,6 +619,9 @@ impl Widget for TextField {
     }
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        if self.stepper.is_some() && self.stepper_event(cx, event) {
+            return true;
+        }
         match event {
             // A click places the caret (⇧ extends the selection), a drag
             // selects, a double-click selects a word, a triple-click all
@@ -427,7 +630,7 @@ impl Widget for TextField {
                 pos, click_count, ..
             } => {
                 if self.input.preedit.is_none() {
-                    let at = self.byte_at(cx.bounds(), *pos);
+                    let at = self.byte_at(self.text_box(cx.bounds()), *pos);
                     let shift = cx.modifiers().shift_key();
                     self.mouse = Some(self.input.mouse_down(at, *pos, *click_count, shift));
                 }
@@ -441,7 +644,7 @@ impl Widget for TextField {
             // jitter changes nothing (D-413).
             Event::MouseDragged { pos } => {
                 if self.input.preedit.is_none() {
-                    let at = self.byte_at(cx.bounds(), *pos);
+                    let at = self.byte_at(self.text_box(cx.bounds()), *pos);
                     if let Some(m) = &mut self.mouse
                         && self.input.mouse_drag(m, at, *pos)
                     {
@@ -459,7 +662,7 @@ impl Widget for TextField {
             // line, up and down for several. Otherwise it goes on to
             // what holds the field.
             Event::Scroll { dx, dy, .. } => {
-                let b = cx.bounds();
+                let b = self.text_box(cx.bounds());
                 let (delta, view) = if self.multiline.is_some() {
                     (*dy, b.h - 2.0 * self.pad_y())
                 } else {
@@ -519,6 +722,19 @@ impl Widget for TextField {
 
     fn perform(&mut self, cx: &mut EventCx, action: &crate::kit::Action) -> bool {
         use crate::kit::actions::*;
+        // ↑ and ↓ step a number field (D-561).
+        if let Some(st) = self.stepper
+            && (*action == MOVE_UP || *action == MOVE_DOWN)
+        {
+            let d = if *action == MOVE_UP {
+                st.step
+            } else {
+                -st.step
+            };
+            let v = self.number_value() + d;
+            self.set_number(cx, v);
+            return true;
+        }
         let vertical = [MOVE_UP, MOVE_DOWN, MOVE_UP_SEL, MOVE_DOWN_SEL].contains(action);
         let result = if self.multiline.is_some() && vertical && self.input.preedit.is_none() {
             let down = *action == MOVE_DOWN || *action == MOVE_DOWN_SEL;
@@ -549,6 +765,7 @@ impl Widget for TextField {
     fn validate(&self, action: &crate::kit::Action) -> bool {
         use crate::kit::actions::*;
         TextInput::validates(action)
+            || (self.stepper.is_some() && [MOVE_UP, MOVE_DOWN].contains(action))
             || (self.multiline.is_some()
                 && [MOVE_UP, MOVE_DOWN, MOVE_UP_SEL, MOVE_DOWN_SEL].contains(action))
     }
@@ -607,6 +824,47 @@ mod tests {
 
     fn get(tree: &mut WidgetTree, id: WidgetId) -> &mut TextField {
         tree.get_mut_quiet::<TextField>(id).unwrap()
+    }
+
+    /// A number field (D-561): its stepper's halves step, a drag up
+    /// scrubs, ↑ ↓ step, the range holds, an integer field stays whole.
+    #[test]
+    fn a_number_field_steps_and_scrubs() {
+        use winit::event::MouseButton::Left;
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let s2 = seen.clone();
+        let (mut tree, id, mut text) = field(
+            TextField::number(1.0, 0.5)
+                .width(100.0)
+                .range(0.0, 3.0)
+                .on_change(move |_, t| *s2.borrow_mut() = t.to_string()),
+        );
+        frame(&mut tree, &mut text);
+        let f = tree.frame(id);
+        let (x, top, bottom) = (f.x + f.w - 9.0, f.y + 5.0, f.y + f.h - 5.0);
+        tree.mouse_down((x, top), Left, 1);
+        tree.mouse_up((x, top), Left);
+        assert_eq!(*seen.borrow(), "1.5", "the upper half steps up");
+        tree.mouse_down((x, bottom), Left, 1);
+        tree.mouse_up((x, bottom), Left);
+        assert_eq!(get(&mut tree, id).text(), "1");
+        // A drag up 8 px: two steps' worth (a quarter step a pixel).
+        tree.mouse_down((x, bottom), Left, 1);
+        tree.mouse_moved((x, bottom - 8.0));
+        tree.mouse_up((x, bottom - 8.0), Left);
+        assert_eq!(get(&mut tree, id).text(), "2");
+        tree.perform_action(&crate::kit::actions::MOVE_UP);
+        tree.perform_action(&crate::kit::actions::MOVE_UP);
+        tree.perform_action(&crate::kit::actions::MOVE_UP);
+        assert_eq!(get(&mut tree, id).text(), "3", "kept in range");
+        let mut whole = TextField::number(2.6, 1.0).integer();
+        assert_eq!(whole.text(), "3");
+        whole.set_text("7");
+        assert_eq!(whole.number_value(), 7.0);
+        // A click in the text still places the caret, not the stepper.
+        tree.mouse_down((f.x + 10.0, f.y + f.h / 2.0), Left, 1);
+        tree.mouse_up((f.x + 10.0, f.y + f.h / 2.0), Left);
+        assert_eq!(get(&mut tree, id).text(), "3");
     }
 
     /// A line longer than the field scrolls to keep the caret in view,

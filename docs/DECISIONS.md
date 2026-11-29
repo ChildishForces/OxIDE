@@ -8237,6 +8237,30 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - fmt, clippy (zero warnings), all tests; `kit-spike --verify-partial` (0 differing pixels); the workspace rebuilt after the host change.
 - **Not verified:** dragging the window from the title bar's empty space, and not from a dropdown. It needs a real mouse drag, which neither snapshots nor this machine's scripting can make. `performWindowDragWithEvent` is documented to work on a window that isn't movable, as the JetBrains Runtime relies on.
 
+### D-561 · A number field: a stepper in the box
+
+- **What (Chris):** "Let's make a prettier number input component. Let's make the icon up and down, instead of left and right, and have it be integrated into the input container with a separator like the popup button."
+- **The kit:** `TextField::number(value, step)`, a text field with a stepper in its box's right end (18 px) behind a 1 px separator in the field's border colour, an up chevron over a down one.
+  - **Stepping:** a click on the upper half steps up, the lower half down; ↑ and ↓ step from the keyboard.
+  - **Scrubbing:** a drag up or down along the stepper scrubs, a quarter of a step a pixel, Shift a tenth of that.
+  - **Bounds and format:** `.range(min, max)` holds it in bounds and `.integer()` keeps it whole. `number_value()` reads it; `on_change` gets the text as for any field.
+  - **Text area:** the text, clicks, selection and scrolling keep to the box minus the stepper.
+  - **Why built into `TextField`:** it's the text field's own typing, IME and focus border, with the stepper added in place, rather than a second widget forwarding every text-input method.
+  - **The kitchen sink:** a Number field page (decimal or integer, a range, small), placed with the inputs.
+  - The framed pop-up button has no separator of its own (its chevron sits in the box's end), so the separator follows a split button's.
+- **The shader preview's Uniforms panel** uses it: a small number field per number (76 px), whole for integer uniforms, kept at 0 or above for unsigned ones and between 0 and 1 for a colour's. The left/right drag handle (`Scrub`, D-555) is gone.
+- **Docs:** `ui-kit.md`, `workbench.md`, the shaders page.
+- **Verified:**
+  - Tests:
+    - a click on each half;
+    - an 8 px drag up scrubbing two steps;
+    - ↑ held at the range's end;
+    - an integer field rounding;
+    - a click in the text placing the caret, not stepping;
+    - the shader panel's field setting its uniform.
+  - Snapshots: the kitchen sink's page, enlarged; the shader panel's rows for `uniforms.wgsl`.
+  - fmt, clippy (zero warnings), all tests, `kit-spike --verify-partial` (0 differing pixels).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

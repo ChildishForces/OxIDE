@@ -300,6 +300,30 @@ pub fn stories() -> Vec<Story> {
         },
         Story {
             group: "Inputs",
+            name: "Number field",
+            icon: icons::chevron_up,
+            lead: "A number to type or step: a field with a stepper in its right end, behind a separator. Click the up or down chevron to step, drag up or down along it to scrub (Shift for finer), or press ↑ and ↓. A range keeps it in bounds; an integer field stays whole.",
+            api: "kit::widgets::TextField::number",
+            refs: &["D-561"],
+            knobs: &[
+                Knob::Choice("Kind", &["Decimal", "Integer"], 0),
+                Knob::Choice("Range", &["Unbounded", "0 to 1"], 0),
+                Knob::Choice("Size", &["Regular", "Small"], 1),
+            ],
+            play: Some(play_number_field),
+            code: code_number_field,
+            gallery: Some(number_fields),
+            dos: &[
+                "Pick a step people will want: a tenth for a fraction, one for a count.",
+                "Give it a range when values outside one mean nothing (a colour's 0 to 1).",
+            ],
+            donts: &[
+                "Use it for a value people judge by eye rather than by number: use a slider.",
+                "Make the step so small that stepping takes many clicks.",
+            ],
+        },
+        Story {
+            group: "Inputs",
             name: "Slider",
             icon: icons::chevron_right,
             lead: "A value in a range, chosen by dragging: a font's weight, an amount. Click the track to jump, ← and → to nudge (a hundredth of the range, or its step).",
@@ -1297,6 +1321,59 @@ fn popup_buttons(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
     tree.add_child(b, with_icon);
     let b = section(tree, doc, "Small (a toolbar's)");
     tree.add_child(b, PopUpButton::new(profiles(), 0).small());
+}
+
+// ── Number field ───────────────────────────────────────────────────────
+
+fn number_field(k: &Knobs) -> TextField {
+    let integer = k.pick("Kind") == 1;
+    let mut f = TextField::number(
+        if integer { 3.0 } else { 0.5 },
+        if integer { 1.0 } else { 0.1 },
+    )
+    .width(96.0);
+    if integer {
+        f = f.integer();
+    }
+    if k.pick("Range") == 1 {
+        f = f.range(0.0, 1.0);
+    }
+    if k.pick("Size") == 1 {
+        f = f.small();
+    }
+    f
+}
+
+fn play_number_field(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let r = cx.requests.clone();
+    tree.add_child(
+        at,
+        number_field(k).on_change(move |_, t| log(&r, format!("Number: {t}"))),
+    );
+}
+
+fn code_number_field(k: &Knobs) -> String {
+    let integer = k.pick("Kind") == 1;
+    let mut s = if integer {
+        "TextField::number(3.0, 1.0)\n.width(96.0)\n.integer()".to_string()
+    } else {
+        "TextField::number(0.5, 0.1)\n.width(96.0)".to_string()
+    };
+    if k.pick("Range") == 1 {
+        s += "\n.range(0.0, 1.0)";
+    }
+    if k.pick("Size") == 1 {
+        s += "\n.small()";
+    }
+    s += "\n.on_change(|cx, text| { /* the number as text */ });";
+    s
+}
+
+fn number_fields(tree: &mut WidgetTree, doc: WidgetId, _cx: &Ctx) {
+    let b = section(tree, doc, "Decimal, integer, small");
+    tree.add_child(b, TextField::number(0.25, 0.05).width(96.0).range(0.0, 1.0));
+    tree.add_child(b, TextField::number(4.0, 1.0).width(96.0).integer());
+    tree.add_child(b, TextField::number(1.5, 0.1).small().width(76.0));
 }
 
 // ── Slider ─────────────────────────────────────────────────────────────

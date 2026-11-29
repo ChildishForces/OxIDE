@@ -40,7 +40,7 @@ The preview fills in these uniforms wherever the shader declares them, by name (
 
 Every other uniform has a row in the **Uniforms** panel under the picture:
 
-- **Numbers:** type a number in a field, or drag the arrows beside it sideways (hold Shift for finer steps). Integers move by whole numbers.
+- **Numbers:** type a number in a field, click the up or down chevron at its right end to step it, or drag up or down along the chevrons to scrub it (hold Shift for finer steps). ↑ and ↓ step it too. Integers move by whole numbers, and a colour's numbers stay between 0 and 1.
 - **Colours:** a uniform named like a colour (`color`, `colour`, `tint`, `albedo`) shows a swatch.
 - **Starting values:** each number starts at 1, and a matrix at the identity.
 - **Reset** puts them all back.
