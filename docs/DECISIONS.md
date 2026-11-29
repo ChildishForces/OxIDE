@@ -8336,6 +8336,21 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - A snapshot of this repository: the picker reads "Automatic (Rust + Swift)" and lists the eight.
   - fmt, clippy (zero warnings), all tests; the whole workspace builds.
 
+### D-565 · Plugins and components: what each way of running code can do (open)
+
+- **What (Chris):** "I want the components to be installable separately from the IDE itself, and to create a framework for being able to create plugins that can be added later … tool windows, UI, languages, etc, and I want it to be high performance." He was concerned that WASM couldn't do things like Swift's previews.
+- **Proposed:** three ways for a plugin's code to run, and all installable separately from the IDE: data; WASM components; native helpers out of process.
+  - **Swift previews** keep their native preview process and full-speed frames through shared surfaces; the WASM part orchestrates.
+  - **Official native libraries** (C ABI) where speed needs it.
+- **Chris chose:** plugin UI is **a declarative widget tree plus surfaces**, rendered natively by the host.
+- **Open, for want of information:** grammars (native for official, or WASM for all), whether OxIDE's own languages become plugins, and who may ship native helpers.
+  - **The facts:** `docs/plugin-architecture-options.md` sets out each way's limits:
+    - WASM: 1.5 µs a call (D-043); grammars 2× slower to open, the same for typing (D-373); no OS libraries; one thread; data copied.
+    - Native libraries: no sandbox; per-platform builds; macOS library validation allows only OxIDE-signed libraries in process.
+    - Helpers: process cost; Gatekeeper needs notarised third-party executables.
+  - **What depends on them,** and a spike to close the gaps: plugin UI update cost, copying data across the boundary, a helper's round trip, a native grammar loaded from disk.
+- **Not started:** code waits for those choices.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
