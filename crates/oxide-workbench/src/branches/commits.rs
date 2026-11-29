@@ -407,7 +407,7 @@ impl CommitsPopup {
             }),
         );
         tree.add_child(header, Label::new(title).color(STRONG).bold());
-        tree.add_child(overlay, Hairline(BORDER.get()));
+        tree.add_child(overlay, Hairline(BORDER.into()));
         let body = tree.add_child(
             overlay,
             Panel::new(Style {
@@ -457,7 +457,7 @@ impl CommitsPopup {
             ))
         };
         if let Some(f) = footer {
-            tree.add_child(overlay, Hairline(BORDER.get()));
+            tree.add_child(overlay, Hairline(BORDER.into()));
             let row = tree.add_child(
                 overlay,
                 Panel::new(Style {

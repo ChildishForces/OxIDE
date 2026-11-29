@@ -2615,7 +2615,7 @@ fn compaction_line(
                 ..Default::default()
             }),
         );
-        tree.add_child(side, oxide_ui::kit::widgets::Hairline(theme::BORDER.get()));
+        tree.add_child(side, oxide_ui::kit::widgets::Hairline(theme::BORDER.into()));
     };
     rule(tree);
     match status {

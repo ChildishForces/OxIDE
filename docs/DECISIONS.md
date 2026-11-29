@@ -8451,6 +8451,12 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
 - **Why:** Chris asked for it: the content fades out, a spinner fades in, and it can't be pressed.
 - **Verified:** a unit test (no clicks, menu or keys while loading; the title gone and a spinner drawn; clicks again when done; its size unchanged). Kitchen sink snapshots: the playground's Loading option, and a gallery row whose Toggle Loading button starts three variants loading: 70 ms in, title and spinner crossfading; settled, spinners only; clicks on them logged nothing and didn't focus them. `kit-spike --verify-partial` passes. Not watched live.
 
+### D-574 · Settings: hairlines under the title and over the buttons
+
+- **What:** the Settings window has a 1 device px `SHELL` line between its title bar and the settings, and between the settings and the buttons (Cancel, Apply, OK). `Hairline` now keeps a `theme::Paint` (`Hairline(theme::SHELL.into())`) instead of a colour, so a live theme switch reaches it; its nine uses were changed to match.
+- **Why:** Chris asked for it.
+- **Verified:** a snapshot of the Settings window shows both lines. Clippy clean, tests pass.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

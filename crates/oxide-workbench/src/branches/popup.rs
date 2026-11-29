@@ -757,7 +757,7 @@ impl BranchesPopup {
                 });
             }),
         );
-        tree.add_child(overlay, oxide_ui::kit::widgets::Hairline(BORDER.get()));
+        tree.add_child(overlay, oxide_ui::kit::widgets::Hairline(BORDER.into()));
         // The list, 4 px above and below its rows, scrolling.
         let list_host = tree.add_child(
             overlay,

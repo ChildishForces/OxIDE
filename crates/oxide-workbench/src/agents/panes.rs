@@ -114,7 +114,7 @@ pub(super) fn changes_pane(
     );
     // Divided from what's under it by a hairline, as the chat's header
     // (D-302).
-    tree.add_child(pane, oxide_ui::kit::widgets::Hairline(theme::SHELL.get()));
+    tree.add_child(pane, oxide_ui::kit::widgets::Hairline(theme::SHELL.into()));
     // Whole Session | Last Turn, as Air's (D-302): a segmented control the
     // pane's width, its fill sliding to the chosen one.
     let modes = tree.add_child(

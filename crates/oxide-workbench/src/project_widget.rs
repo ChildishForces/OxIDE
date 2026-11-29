@@ -534,7 +534,7 @@ impl ProjectPopup {
                         || *a == actions::INSERT_NEWLINE
                 }),
         );
-        tree.add_child(overlay, Hairline(BORDER.get()));
+        tree.add_child(overlay, Hairline(BORDER.into()));
         tree.add_child(
             overlay,
             ActionRows {
@@ -543,7 +543,7 @@ impl ProjectPopup {
                 shaped: None,
             },
         );
-        tree.add_child(overlay, Hairline(BORDER.get()));
+        tree.add_child(overlay, Hairline(BORDER.into()));
         let rows = entries.len().clamp(1, MAX_ROWS);
         let host = tree.add_child(
             overlay,

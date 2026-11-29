@@ -3,7 +3,7 @@
 //! zoom off), its 40 px header the title; the search and the tree of pages
 //! on the left of a split; on the right the page's header (breadcrumb,
 //! Reset, the "Global | This project" scope, Back and Forward) over the
-//! page; Cancel / Apply / OK below. Pages are generated from the settings'
+//! page; Cancel / Apply / OK below, hairlines over and under the body. Pages are generated from the settings'
 //! declarations (declarative views, ADR 0003): sections as titled
 //! separators, a checkbox or a label and its control per setting, its help
 //! under it. A group without settings of its own is OpenIDEA's group page:
@@ -28,7 +28,8 @@ use oxide_ui::kit::view::{
     toggle,
 };
 use oxide_ui::kit::widgets::{
-    Axis, Button, Label, Panel, SearchField, Side, SplitOptions, scroll_view, split, ui_style,
+    Axis, Button, Hairline, Label, Panel, SearchField, Side, SplitOptions, scroll_view, split,
+    ui_style,
 };
 use oxide_ui::kit::{
     AccessCx, Action, DrawCx, Event, EventCx, Widget, WidgetId, WidgetTree, WinId, WindowSpec,
@@ -1578,6 +1579,9 @@ impl SettingsDialog {
         let tree = main.window_tree(win).expect("just opened");
         let root = tree.root().expect("its root");
         tree.add_child(root, TitleBar);
+        // Hairlines between the title and the settings, and the settings
+        // and the buttons (D-574).
+        tree.add_child(root, Hairline(oxide_ui::theme::SHELL.into()));
         // The body: the sidebar and the page, split.
         let body = tree.add_child(
             root,
@@ -1773,6 +1777,7 @@ impl SettingsDialog {
                 ..Default::default()
             }),
         );
+        tree.add_child(root, Hairline(oxide_ui::theme::SHELL.into()));
         // The footer: the file at the left; Cancel, Apply, OK (macOS's
         // order) at the right.
         let footer = tree.add_child(

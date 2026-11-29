@@ -551,8 +551,9 @@ impl Widget for Label {
 
 /// A line one device pixel tall along the top of its 1 px row, full width,
 /// in its colour (the chat header's divider, D-276; under the window's
-/// header, D-301).
-pub struct Hairline(pub Color);
+/// header, D-301). A theme colour (`Hairline(theme::SHELL.into())`), so
+/// a theme switch reaches it.
+pub struct Hairline(pub Paint);
 
 impl Widget for Hairline {
     fn style(&self) -> Style {
@@ -569,7 +570,7 @@ impl Widget for Hairline {
         let b = cx.bounds();
         let h = 1.0 / cx.scale;
         cx.scene
-            .quad(Quad::fill(Rect::new(b.x, b.y, b.w, h), self.0));
+            .quad(Quad::fill(Rect::new(b.x, b.y, b.w, h), self.0.get()));
     }
     fn accessibility(&mut self, cx: &mut AccessCx) {
         cx.node.set_role(accesskit::Role::Splitter);

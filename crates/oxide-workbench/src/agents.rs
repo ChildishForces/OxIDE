@@ -4491,7 +4491,7 @@ fn chat_widgets(
         }),
     );
     // Divided from the log by a hairline (D-276).
-    let divider = tree.add_child(conv, oxide_ui::kit::widgets::Hairline(theme::SHELL.get()));
+    let divider = tree.add_child(conv, oxide_ui::kit::widgets::Hairline(theme::SHELL.into()));
     tree.add_child(
         header,
         Label::new(project.to_string()).color(theme::UI_TEXT),

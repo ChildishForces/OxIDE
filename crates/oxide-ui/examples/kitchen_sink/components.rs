@@ -2462,7 +2462,7 @@ fn progress(tree: &mut WidgetTree, doc: WidgetId, _: &Ctx) {
     tree.add_child(b, s);
     let b = section(tree, doc, "Hairline");
     let holder = tree.add_child(b, Panel::new(sized(300.0, 1.0)));
-    tree.add_child(holder, Hairline(theme::BORDER.get()));
+    tree.add_child(holder, Hairline(theme::BORDER.into()));
 }
 
 // ── Progress bar ───────────────────────────────────────────────────────
