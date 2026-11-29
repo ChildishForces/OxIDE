@@ -8514,6 +8514,19 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - reopening every open project on launch;
   - the measurements.
 
+### D-578 · This Window / New Window, and the Window menu (ADR 0022, stage 3)
+
+- **What:**
+  - **Where it opens:** a project opened from a project's window (the title bar's popup, File ▸ Open…, New Project, Clone, a worktree's Open) asks "Open Project: Open <name> in this window, or in a new one?". The buttons are Cancel, This Window and New Window (the default), with "Remember, don't ask again". As Chris chose, it asks each time by default.
+  - **The setting:** the answer can be kept in the new Settings ▸ Appearance & Behavior ▸ System Settings ▸ Open project in (`system.open_project_in`: Ask, New window, This window).
+  - **This Window:** the new project opens where the current window is, at its size (`Cx::open_window_here`; the host gives the new window the asking one's frame), and the current project then closes, saved. If the project is already open, that window comes forward and this one stays.
+  - **Window menu:** it lists the open windows. Each window's menu bar re-sets its Window and Help menus as the system's when it gains focus, so AppKit's window list follows.
+- **Not done:** the welcome screen opens a project in a new window and closes itself (no prompt, as IntelliJ's).
+- **Verified:**
+  - **Snapshots** (temporary copies of `axum-service` and `swift-package`, a temporary state folder with both as recent projects): the title bar's popup, then Enter on the other project, showed the prompt. This Window left one window, the Swift project. Remember with New Window wrote `open_project_in = "new"` and opened a second window. With that setting, the next open went straight to a new window.
+  - **Live:** with a project and the welcome screen open, the Window menu listed "axum — OxIDE" and "Welcome to OxIDE". Choosing the welcome screen brought it forward, with its own File menu. Quit closed both.
+  - **Checks:** a unit test; clippy clean; all tests pass.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

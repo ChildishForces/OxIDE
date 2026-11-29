@@ -170,6 +170,8 @@ pub struct Cx {
     /// one, or bring another forward: asked from anywhere a view has the
     /// context, drawing too.
     open: std::cell::RefCell<Vec<Vec<String>>>,
+    /// A window asked for in this one's place (This Window).
+    replace: std::cell::RefCell<Option<Vec<String>>>,
     close: std::cell::Cell<bool>,
     focus: std::cell::Cell<Option<TopId>>,
 }
@@ -200,6 +202,14 @@ impl Cx {
     /// one already showing it.
     pub fn open_window(&self, args: Vec<String>) {
         self.open.borrow_mut().push(args);
+    }
+
+    /// Open a window as [`open_window`](Self::open_window) does, in this
+    /// one's place: where it is and its size, this one closing (saved) once
+    /// the new one is made. One already showing it is brought forward and
+    /// this one stays.
+    pub fn open_window_here(&self, args: Vec<String>) {
+        *self.replace.borrow_mut() = Some(args);
     }
 
     /// Close this window (its view saves first); the app quits, or shows
@@ -643,7 +653,7 @@ impl Host {
             text,
         });
         let snapshot = options.snapshot.clone();
-        self.add_top(event_loop, view, options, Some((window, surface)));
+        self.add_top(event_loop, view, options, Some((window, surface)), None);
         if let Some(path) = snapshot {
             self.snapshot(event_loop, &path);
             event_loop.exit();
@@ -658,12 +668,21 @@ impl Host {
         view: Box<dyn View>,
         options: HostOptions,
         made: Option<(Arc<Window>, wgpu::Surface<'static>)>,
+        like: Option<&Window>,
     ) -> Option<TopId> {
         let gfx = self.gfx.as_ref()?;
         let (window, surface) = match made {
             Some(m) => m,
             None => {
-                let window = Arc::new(event_loop.create_window(top_attributes(&options)).ok()?);
+                let mut attrs = top_attributes(&options);
+                // In another's place: its frame.
+                if let Some(w) = like {
+                    attrs = attrs.with_inner_size(w.inner_size());
+                    if let Ok(p) = w.outer_position() {
+                        attrs = attrs.with_position(p);
+                    }
+                }
+                let window = Arc::new(event_loop.create_window(attrs).ok()?);
                 let surface = gfx.gpu.instance.create_surface(window.clone()).ok()?;
                 (window, surface)
             }
@@ -717,6 +736,7 @@ impl Host {
             a11y_dirty: true,
             top: id,
             open: Default::default(),
+            replace: Default::default(),
             close: Default::default(),
             focus: Default::default(),
         };
@@ -767,15 +787,27 @@ impl Host {
             .or_else(|| (!self.tops.is_empty()).then_some(0))
     }
 
-    /// The app's answer to window `i`'s requests for windows.
-    fn open_requested(&mut self, event_loop: &ActiveEventLoop, args: Vec<String>) {
+    /// The app's answer to a request for a window (in the place of window
+    /// `like`, when given): the new window's id, if one was made.
+    fn open_requested(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        args: Vec<String>,
+        like: Option<TopId>,
+    ) -> Option<TopId> {
         let id = self.next_id;
         match self.app.open(id, &args) {
             Opened::New(view, options) => {
-                self.add_top(event_loop, view, options, None);
+                let like = like
+                    .and_then(|l| self.top_index(l))
+                    .map(|i| self.tops[i].cx.window.clone());
+                self.add_top(event_loop, view, options, None, like.as_deref())
             }
-            Opened::Focus(id) => self.focus_top(id),
-            Opened::Nothing => {}
+            Opened::Focus(id) => {
+                self.focus_top(id);
+                None
+            }
+            Opened::Nothing => None,
         }
     }
 
@@ -814,7 +846,7 @@ impl Host {
         if self.tops.is_empty() {
             match self.app.all_closed(self.next_id) {
                 Some((view, options)) => {
-                    self.add_top(event_loop, view, options, None);
+                    self.add_top(event_loop, view, options, None, None);
                 }
                 None => event_loop.exit(),
             }
@@ -935,8 +967,12 @@ impl Host {
     fn snapshot_requests(&mut self, event_loop: &ActiveEventLoop) {
         let mut opens = Vec::new();
         let mut closes = Vec::new();
+        let mut replaces = Vec::new();
         for top in &mut self.tops {
             opens.append(&mut top.cx.open.borrow_mut());
+            if let Some(args) = top.cx.replace.borrow_mut().take() {
+                replaces.push((top.id, args));
+            }
             if top.cx.close.take() {
                 closes.push(top.id);
             }
@@ -945,7 +981,12 @@ impl Host {
             }
         }
         for args in opens {
-            self.open_requested(event_loop, args);
+            self.open_requested(event_loop, args, None);
+        }
+        for (id, args) in replaces {
+            if self.open_requested(event_loop, args, Some(id)).is_some() {
+                closes.push(id);
+            }
         }
         for id in closes {
             if let Some(i) = self.top_index(id)
@@ -1643,6 +1684,7 @@ impl Host {
     /// Apply requests the views made while handling an event.
     fn flush(&mut self, event_loop: &ActiveEventLoop) {
         let mut opens = Vec::new();
+        let mut replaces = Vec::new();
         let mut closes = Vec::new();
         let mut focus = None;
         for t in 0..self.tops.len() {
@@ -1654,6 +1696,9 @@ impl Host {
                 return;
             }
             opens.append(&mut cx.open.borrow_mut());
+            if let Some(args) = cx.replace.borrow_mut().take() {
+                replaces.push((top.id, args));
+            }
             if cx.close.take() {
                 closes.push(top.id);
             }
@@ -1667,7 +1712,13 @@ impl Host {
             }
         }
         for args in opens {
-            self.open_requested(event_loop, args);
+            self.open_requested(event_loop, args, None);
+        }
+        // This Window: the new one in its place, then it closes.
+        for (id, args) in replaces {
+            if self.open_requested(event_loop, args, Some(id)).is_some() {
+                closes.push(id);
+            }
         }
         if let Some(f) = focus {
             self.focus_top(f);

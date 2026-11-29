@@ -592,6 +592,10 @@ impl Settings {
 /// screen, D-376).
 pub const STARTUP_REOPEN: &str = "system.reopen_last_project";
 
+/// Where a project opened from a project's window opens (ADR 0022):
+/// `ask`, `new` or `this`.
+pub const OPEN_PROJECT_IN: &str = "system.open_project_in";
+
 /// Whether the app reopens the last project, from the global settings
 /// file (read before any window exists).
 pub fn reopen_last_project() -> bool {
@@ -662,6 +666,14 @@ pub fn platform() -> Vec<SettingDef> {
             true,
         )
         .help("Opened with no folder, OxIDE reopens the last project. Off: the welcome screen, with the recent projects."),
+        SettingDef::choice(
+            OPEN_PROJECT_IN,
+            "Open project in",
+            "Appearance & Behavior/System Settings",
+            &[("ask", "Ask"), ("new", "New window"), ("this", "This window")],
+            "ask",
+        )
+        .help("Where a project opened from a project's window opens. This window closes the project that's open there (saved) and opens the new one in its place."),
         // Editor.
         SettingDef::int("editor.font.size", "Font size", "Editor/Font", 13, 8, 32),
         SettingDef::int(

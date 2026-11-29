@@ -551,6 +551,14 @@ enum CtxAct {
 type ConsentDialog = (usize, WidgetId, Rc<std::cell::Cell<Option<usize>>>);
 
 /// File ▸ New Project… or Clone Repository…'s dialog (D-376).
+/// This Window / New Window asked about a project (ADR 0022).
+struct OpenPrompt {
+    path: PathBuf,
+    overlay: WidgetId,
+    choice: Rc<std::cell::Cell<Option<usize>>>,
+    remember: Rc<std::cell::Cell<bool>>,
+}
+
 enum ProjectDialog {
     New(welcome::NewProjectDialog),
     Clone(welcome::CloneDialog),
@@ -930,6 +938,12 @@ pub struct Workbench {
     /// Windows asked for (ADR 0022): each a command line for the app (a
     /// folder, `--welcome`), handed to the host when next drawn.
     windows_asked: Vec<Vec<String>>,
+    /// Projects to open, each in a new window or this one as the setting
+    /// says, else as asked (`open_prompt`).
+    projects_to_open: Vec<PathBuf>,
+    /// This Window / New Window asked about a project: its folder, the
+    /// dialog, the choice and "don't ask again".
+    open_prompt: Option<OpenPrompt>,
     /// Asking whether a plugin may run its language server (D-379): the
     /// server's spec, the dialog, and the answer.
     consent_dialog: Option<ConsentDialog>,
@@ -2187,6 +2201,8 @@ impl Workbench {
             project_dialog: None,
             close_asked: false,
             windows_asked: Vec::new(),
+            projects_to_open: Vec::new(),
+            open_prompt: None,
             consent_dialog: None,
             debug_waiting: None,
             debug_consent: None,
@@ -6553,11 +6569,95 @@ impl Workbench {
 
     /// The title bar's project widget (D-568): a click opens (or closes)
     /// the projects popup under it; what's chosen there is done.
-    /// Open `path` in a window of its own (ADR 0022): the app brings
-    /// forward the one already showing it.
+    /// Open `path` in a new window or this one (ADR 0022), as the setting
+    /// says or as asked; the app brings forward a window already showing
+    /// it.
     fn open_project(&mut self, path: &std::path::Path) {
-        self.windows_asked
-            .push(vec![path.to_string_lossy().into_owned()]);
+        self.projects_to_open.push(path.to_path_buf());
+    }
+
+    /// The next project to open: to the host, or asked about first
+    /// (This Window / New Window, with "don't ask again").
+    fn run_open_project(&mut self, tree: &mut WidgetTree, cx: &Cx) {
+        if let Some(p) = &self.open_prompt
+            && let Some(c) = p.choice.take()
+        {
+            let p = self.open_prompt.take().expect("just seen");
+            tree.close_overlay(p.overlay);
+            let here = match c {
+                1 => Some(true),
+                2 => Some(false),
+                _ => None,
+            };
+            if let Some(here) = here {
+                if p.remember.get() {
+                    self.settings.set(
+                        settings::OPEN_PROJECT_IN,
+                        Some(serde_json::Value::String(
+                            if here { "this" } else { "new" }.into(),
+                        )),
+                        settings::Scope::Global,
+                    );
+                    self.save_settings();
+                }
+                let args = vec![p.path.to_string_lossy().into_owned()];
+                if here {
+                    cx.open_window_here(args);
+                } else {
+                    cx.open_window(args);
+                }
+            }
+        }
+        if self.open_prompt.is_some() || self.projects_to_open.is_empty() {
+            return;
+        }
+        let path = self.projects_to_open.remove(0);
+        let args = vec![path.to_string_lossy().into_owned()];
+        match self.settings.text(settings::OPEN_PROJECT_IN).as_str() {
+            "new" => cx.open_window(args),
+            "this" => cx.open_window_here(args),
+            _ => {
+                let name = path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                );
+                let remember = Rc::new(std::cell::Cell::new(false));
+                let r = remember.clone();
+                let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show_with(
+                    tree,
+                    "Open Project",
+                    &[&format!("Open {name} in this window, or in a new one?")],
+                    Some(Box::new(move |tree, body| {
+                        let gap = tree.add_child(
+                            body,
+                            oxide_ui::kit::widgets::Panel::new(oxide_ui::kit::taffy::Style {
+                                padding: oxide_ui::kit::taffy::Rect {
+                                    left: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
+                                    right: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
+                                    top: oxide_ui::kit::taffy::LengthPercentage::length(12.0),
+                                    bottom: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
+                                },
+                                ..Default::default()
+                            }),
+                        );
+                        tree.add_child(
+                            gap,
+                            oxide_ui::kit::widgets::Toggle::new("Remember, don't ask again", false)
+                                .on_change(move |_, on| r.set(on)),
+                        );
+                    })),
+                    &["Cancel", "This Window", "New Window"],
+                    2,
+                    0,
+                );
+                self.open_prompt = Some(OpenPrompt {
+                    path,
+                    overlay,
+                    choice,
+                    remember,
+                });
+            }
+        }
     }
 
     fn run_project_widget(&mut self, tree: &mut WidgetTree) {
@@ -13098,7 +13198,11 @@ impl WindowDelegate for Workbench {
         let handled = self.perform_action_without_cx(tree, action);
         // A window asked for, closed or restarted: handed to the host when
         // next drawn, so draw (ADR 0022).
-        if !self.windows_asked.is_empty() || self.close_asked || self.restart_asked {
+        if !self.windows_asked.is_empty()
+            || !self.projects_to_open.is_empty()
+            || self.close_asked
+            || self.restart_asked
+        {
             cx.request_redraw();
         }
         handled
@@ -13380,6 +13484,7 @@ impl WindowDelegate for Workbench {
         for args in self.windows_asked.drain(..) {
             cx.open_window(args);
         }
+        self.run_open_project(tree, cx);
         if let Some(chat) = self.choose_files.take() {
             let (chosen, waker) = (self.chosen.clone(), cx.waker());
             oxide_ui::choose_files(&cx.window, "Attach", IMAGE_TYPES, move |paths| {
@@ -16267,7 +16372,7 @@ mod tests {
         wb.perform_action_without_cx(&mut tree, &SHOW_WELCOME);
         assert_eq!(wb.windows_asked, vec![vec!["--welcome".to_string()]]);
         wb.open_project(std::path::Path::new("/p/other"));
-        assert_eq!(wb.windows_asked[1], vec!["/p/other".to_string()]);
+        assert_eq!(wb.projects_to_open, [PathBuf::from("/p/other")]);
     }
 
     #[test]

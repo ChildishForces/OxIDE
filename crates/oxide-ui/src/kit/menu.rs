@@ -300,6 +300,9 @@ mod native {
     pub(crate) struct NativeMenu {
         _menu: muda::Menu,
         items: Vec<(Action, muda::MenuItem, bool)>,
+        /// Its Window and Help menus, made the system's again when it's
+        /// activated (ADR 0022: the Window menu lists the app's windows).
+        _roles: Vec<(MenuRole, Submenu)>,
     }
 
     fn accelerator(k: &Keystroke) -> Option<KeyAccelerator> {
@@ -361,6 +364,7 @@ mod native {
         keymap: &Keymap,
         registry: &ActionRegistry,
         items: &mut Vec<(Action, muda::MenuItem, bool)>,
+        roles: &mut Vec<(MenuRole, Submenu)>,
     ) -> Submenu {
         let sub = Submenu::new(&menu.title, true);
         for item in &menu.items {
@@ -378,7 +382,7 @@ mod native {
                 }
                 MenuItem::Separator => sub.append(&PredefinedMenuItem::separator()),
                 MenuItem::Submenu(m) => {
-                    sub.append(&build(m, keymap, registry, items) as &dyn IsMenuItem)
+                    sub.append(&build(m, keymap, registry, items, roles) as &dyn IsMenuItem)
                 }
                 MenuItem::System(s) => sub.append(&system(*s)),
             };
@@ -389,6 +393,9 @@ mod native {
             MenuRole::Window => sub.set_as_windows_menu_for_nsapp(),
             MenuRole::Help => sub.set_as_help_menu_for_nsapp(),
             MenuRole::App | MenuRole::Normal => {}
+        }
+        if matches!(menu.role, MenuRole::Window | MenuRole::Help) {
+            roles.push((menu.role, sub.clone()));
         }
         sub
     }
@@ -406,12 +413,13 @@ mod native {
         ) -> Self {
             let menu = muda::Menu::new();
             let mut items = Vec::new();
+            let mut roles = Vec::new();
             for m in &bar.menus {
                 #[cfg(not(target_os = "macos"))]
                 if m.role == MenuRole::App {
                     continue; // macOS only; Windows puts About/Quit elsewhere
                 }
-                let _ = menu.append(&build(m, keymap, registry, &mut items));
+                let _ = menu.append(&build(m, keymap, registry, &mut items, &mut roles));
             }
             muda::MenuEvent::set_event_handler(Some(move |e: muda::MenuEvent| on_action(e.id.0)));
             #[cfg(target_os = "macos")]
@@ -430,7 +438,11 @@ mod native {
                     let _ = unsafe { menu.init_for_hwnd(w.hwnd.get()) };
                 }
             }
-            Self { _menu: menu, items }
+            Self {
+                _menu: menu,
+                items,
+                _roles: roles,
+            }
         }
 
         /// Make it the app's menu bar again: its window has the keys
@@ -438,7 +450,16 @@ mod native {
         /// view).
         pub(crate) fn activate(&self) {
             #[cfg(target_os = "macos")]
-            self._menu.init_for_nsapp();
+            {
+                self._menu.init_for_nsapp();
+                for (role, sub) in &self._roles {
+                    match role {
+                        MenuRole::Window => sub.set_as_windows_menu_for_nsapp(),
+                        MenuRole::Help => sub.set_as_help_menu_for_nsapp(),
+                        MenuRole::App | MenuRole::Normal => {}
+                    }
+                }
+            }
         }
 
         /// Update enabled states; touches only items whose state changed.
