@@ -2607,6 +2607,7 @@ impl Workbench {
             oxide_ui::kit::widgets::scrollbars::set_shown(bars);
             tree.invalidate_all();
         }
+        viewers::set_trackpad_pans(s.bool(viewers::TRACKPAD_PANS_KEY));
         let hints = s.bool("editor.inlay_hints");
         if self.analysis.inlay_hints && !hints {
             for (editor, _) in self.all_docs() {

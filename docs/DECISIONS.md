@@ -7936,6 +7936,19 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   - kit-spike's `--verify-partial` (0 differing pixels in all 60 steps); fmt, clippy (zero warnings), all tests; the workspace rebuilt after the host change.
 - **Not verified:** a live wheel or pinch. Snapshots can only script a trackpad's scroll.
 
+### D-543 · Trackpad scrolling zooms pictures too; panning instead is opt-in
+
+- **What (Chris):** "We'd better have the 'no scroll on trackpads' be an opt in thing." Supersedes D-542's rule that a precise scroll always pans.
+- **Why:** a Magic Mouse, and wheels whose drivers smooth their scrolling, scroll in pixels as a trackpad does. Under D-542 they could never zoom.
+- **Now:** scrolling zooms pictures about the pointer whatever scrolls: 1.2× per 40 px, a wheel's notch.
+  - **The setting:** Settings ▸ Appearance & Behavior ▸ Appearance ▸ UI Options ▸ "Trackpad scrolling moves images instead of zooming" (`appearance.trackpad_pans_pictures`, off by default; `viewers::set_trackpad_pans`, applied with the other appearance settings).
+  - **With it on:** a precise scroll pans, as in D-542. Pinching zooms and dragging pans either way.
+- **The setting's help** doesn't say "font": the settings search finds a page by its words, and the Appearance page would then match "edit font" (its test).
+- **Docs:** `file-previews.md`. The settings reference is generated.
+- **Verified:**
+  - The unit test now covers both: a trackpad's 40 px zooms 1.2× with the setting off, and pans with it on; a notch is 1.2×; a pinch is 1.5×.
+  - fmt, clippy (zero warnings), all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

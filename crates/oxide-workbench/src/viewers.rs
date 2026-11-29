@@ -135,6 +135,21 @@ enum Source {
     Drawn(Box<dyn Fn() -> Option<oxide_render::Frame>>),
 }
 
+/// The setting (D-543): a trackpad's scroll pans pictures instead of
+/// zooming them. Off by default: a Magic Mouse and smoothed wheels scroll
+/// in pixels as a trackpad does, and would never zoom.
+pub const TRACKPAD_PANS_KEY: &str = "appearance.trackpad_pans_pictures";
+static TRACKPAD_PANS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From Settings (see [`TRACKPAD_PANS_KEY`]).
+pub fn set_trackpad_pans(on: bool) {
+    TRACKPAD_PANS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn trackpad_pans() -> bool {
+    TRACKPAD_PANS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Room kept between the view's edges and the picture: when it's fitted,
 /// and at the ends of panning when it's larger (D-540).
 const PICTURE_PAD: f32 = 16.0;
@@ -622,22 +637,21 @@ impl Widget for Picture {
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         match event {
-            // A mouse's wheel zooms on what's under the pointer, 1.2× a
-            // notch (D-542); a trackpad's two fingers (precise) pan.
-            Event::Scroll {
-                dy, precise: false, ..
-            } => {
+            // Scrolling zooms on what's under the pointer, 1.2× a wheel's
+            // notch (40 px), whatever scrolls (D-542, D-543); with the
+            // setting on, a trackpad's two fingers (precise) pan instead.
+            Event::Scroll { dx, dy, precise } if *precise && trackpad_pans() => {
+                self.offset.0 += dx;
+                self.offset.1 += dy;
+                cx.set_needs_display();
+                true
+            }
+            Event::Scroll { dy, .. } => {
                 let notches = -dy / 40.0;
                 if notches != 0.0 {
                     self.zoom_about(self.current_zoom() * 1.2f32.powf(notches), self.pointer);
                     cx.set_needs_display();
                 }
-                true
-            }
-            Event::Scroll { dx, dy, .. } => {
-                self.offset.0 += dx;
-                self.offset.1 += dy;
-                cx.set_needs_display();
                 true
             }
             // A trackpad's pinch zooms on what's between the fingers.
@@ -1427,12 +1441,23 @@ mod tests {
         tree.set_root(id);
         tree.layout((532.0, 400.0), 1.0, &mut oxide_render::TextSystem::new());
         let z0 = tree.get_mut_quiet::<Picture>(id).unwrap().shown_zoom;
+        // The setting on: a trackpad's scroll pans.
+        set_trackpad_pans(true);
         tree.scroll((100.0, 100.0), 0.0, -40.0, true);
+        set_trackpad_pans(false);
         assert_eq!(
             tree.get_mut_quiet::<Picture>(id).unwrap().zoom,
             Some(z0),
             "panned"
         );
+        // Off (the default): it zooms, as the wheel does.
+        tree.scroll((100.0, 100.0), 0.0, -40.0, true);
+        let zt = tree.get_mut_quiet::<Picture>(id).unwrap().zoom.unwrap();
+        assert!(
+            (zt / z0 - 1.2).abs() < 0.001,
+            "a trackpad's 40 px: {z0} → {zt}"
+        );
+        tree.get_mut_quiet::<Picture>(id).unwrap().zoom = Some(z0);
         tree.scroll((100.0, 100.0), 0.0, -40.0, false);
         let z1 = tree.get_mut_quiet::<Picture>(id).unwrap().zoom.unwrap();
         assert!((z1 / z0 - 1.2).abs() < 0.001, "a notch: {z0} → {z1}");

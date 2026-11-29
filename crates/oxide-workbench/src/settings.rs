@@ -649,6 +649,13 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .help("A vertical bar where content is taller than its view, a horizontal one where it's wider."),
         SettingDef::bool(
+            crate::viewers::TRACKPAD_PANS_KEY,
+            "Trackpad scrolling moves images instead of zooming",
+            "Appearance & Behavior/Appearance",
+            false,
+        )
+        .help("In the image viewer, scrolling zooms in on what's under the pointer. On: scrolling with two fingers on a trackpad (or a Magic Mouse) moves the picture instead, and pinching zooms. A mouse's wheel always zooms."),
+        SettingDef::bool(
             STARTUP_REOPEN,
             "Reopen last project on startup",
             "Appearance & Behavior/System Settings",
@@ -778,6 +785,7 @@ pub fn platform() -> Vec<SettingDef> {
         ("appearance.blur_panel_edges", "UI Options"),
         ("appearance.tree_indent_guides", "UI Options"),
         ("appearance.scrollbars", "UI Options"),
+        (crate::viewers::TRACKPAD_PANS_KEY, "UI Options"),
         ("editor.minimap", "Appearance"),
         ("editor.caret_blink", "Appearance"),
         ("editor.sticky_lines", "Sticky Lines"),
