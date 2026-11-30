@@ -9197,7 +9197,14 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
 - **Live:** right-clicking `src/main.rs` of a copy showed **Run 'Run okrun'** (⌃⇧R) and **Debug 'Run okrun'** (⌃⇧D); Run built, then ran it ("hello from okrun").
 - **Not done:** running a file's, folder's or package's tests from the tree (the roadmap's "Run tests in a folder / file from the Project view", the next part of S5), and **Run with Coverage** (stage S14).
 
-## Open Phase 0 items
+### D-621 · Run a file's or folder's tests from the Project tree
+
+- **What:** RustRover's **Run 'Test …'** on a file or folder in the Project tree (and ⌃⇧R with it selected): after the file's program (D-620), a file with tests offers **Run '…'** and **Debug '…'** for all its tests, a folder **Run '…'** where the profile knows how. When the file has no program, the tests' rows take the ⌃⇧R/⌃⇧D keys, and Run Context Configuration with the focus in the tree runs the selection's program, else its tests.
+- **Platform:** `Contributions::tests_in` (a profile's `fn(&Path) -> Option<RunRequest>`), asked about a folder, or a file whose ▶s include a test (read from disk, under 1 MB, as D-620's).
+- **Rust (`run::tests_in`), as intellij-rust's `CargoTestRunConfigurationProducer`:** a file is its module, `Test routes` (`test --package P --lib -- routes`; a module named `tests` by its parent too, `Test routes::tests`); a target's own root (`src/lib.rs`, `tests/api.rs`) the whole target (`--lib`, `--test api`); a folder only under a package's `tests` (intellij-rust offers folders whose source root is named after the command's plural), as `Tests in 'tests'` with a `--test` for each test target in it (`tests/*.rs` for the folder itself, `tests/NAME/main.rs` below it). `src` and the package's own folder offer nothing, as in RustRover.
+- **Live** (a copy in `/tmp/oxide-s1/s5b`, `--snapshot`): right-clicking `tests` showed **Run 'Tests in 'tests''** (⌃⇧R); choosing it ran `cargo test --package s5b --test api` and the test runner showed `api_adds` passed.
+- **Not done:** several selected files at once (intellij-rust's "Test multiple selected files"); Debug for a folder (several test binaries can't be debugged as one).
+
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
 

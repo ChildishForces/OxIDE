@@ -247,6 +247,8 @@ impl LanguageProfile for RustProfile {
                 configuration: crate::run::anything,
                 action: Some(EXECUTE),
             }],
+            // The Project tree's Run 'Test …' (D-621).
+            tests_in: Some(crate::run::tests_in),
         }
     }
 }

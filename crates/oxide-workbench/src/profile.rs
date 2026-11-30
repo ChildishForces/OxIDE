@@ -132,6 +132,10 @@ pub struct Contributions {
     pub build: Option<ProjectBuild>,
     /// Commands Run Anything offers and runs (D-618).
     pub run_anything: Vec<RunAnything>,
+    /// The configuration running the tests in a file or folder (D-621):
+    /// the Project tree's Run '…'. Asked about a file only when its ▶s
+    /// include a test.
+    pub tests_in: Option<fn(&std::path::Path) -> Option<RunRequest>>,
 }
 
 /// How a project builds (see [`Contributions::build`]).

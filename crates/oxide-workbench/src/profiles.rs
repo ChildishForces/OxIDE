@@ -227,6 +227,10 @@ impl Workbench {
             .iter()
             .flat_map(|p| p.contributions.run_anything.iter().cloned())
             .collect();
+        self.tests_in = parts
+            .iter()
+            .filter_map(|p| p.contributions.tests_in)
+            .collect();
         let live: Vec<live_preview::LivePreviewContribution> = parts
             .iter()
             .flat_map(|p| p.contributions.live_previews.iter().cloned())

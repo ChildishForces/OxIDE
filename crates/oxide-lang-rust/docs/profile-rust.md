@@ -152,6 +152,18 @@ Click a ▶ to open a menu with **Run '…'** and **Debug '…'**. Choosing one 
 
 {{action:run.runContext}} and {{action:debug.debugContext}} run or debug the ▶ at or above the caret. See [Run configurations](doc:run-configurations).
 
+## Running tests from the Project view
+
+Right-click a Rust file that has tests, or a folder under a package's `tests`, in the [Project view](doc:project-view) and choose **Run '…'** (or select it and press {{action:run.runContext}}). As in RustRover:
+
+| Selected | Configuration name | Cargo arguments |
+|---|---|---|
+| a module's file (`src/routes/mod.rs`) | Test *module* | `test --package P --lib -- routes` |
+| a target's own file (`src/lib.rs`, `tests/api.rs`) | Test *target* | `test --package P --lib` (or `--test api`) |
+| the `tests` folder, or a folder in it | Tests in '*folder*' | `test --package P --test A --test B…`, each test target in it |
+
+`src` and other folders don't offer one: run the package's tests with its `cargo test` configuration instead.
+
 ## The Cargo run configuration
 
 **Cargo** is the Rust language's run configuration type. Create or edit Cargo configurations in {{action:run.editConfigurations}}. A Cargo configuration has these fields:

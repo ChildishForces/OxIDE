@@ -1524,6 +1524,8 @@ pub struct Workbench {
     builder: builds::Builder,
     project_builds: Vec<profile::ProjectBuild>,
     run_anything: Vec<profile::RunAnything>,
+    /// Profiles' configurations for a file's or folder's tests (D-621).
+    tests_in: Vec<fn(&Path) -> Option<profile::RunRequest>>,
     /// The Build window was shown for the build under way.
     build_shown: bool,
     /// Configurations waiting on their steps before launch (D-615).
@@ -2753,6 +2755,7 @@ impl Workbench {
             builder: builds::Builder::default(),
             project_builds: Vec::new(),
             run_anything: Vec::new(),
+            tests_in: Vec::new(),
             build_shown: false,
             launching: Vec::new(),
             launch_seq: 0,
@@ -4876,8 +4879,41 @@ impl Workbench {
             entries.push(MenuRow::new("Delete…", acts.len() - 1).keys("⌫").into());
         }
         // Run and Debug a file's program (D-620), as IntelliJ's.
-        if one && let Some(m) = self.file_main_marker(path) {
+        let program = if one {
+            self.file_main_marker(path)
+        } else {
+            None
+        };
+        // And its tests, or a folder's (D-621).
+        let tests = if one { self.tests_in_path(path) } else { None };
+        if program.is_some() || tests.is_some() {
             entries.push(MenuEntry::Separator);
+        }
+        if let Some(r) = tests {
+            let m = profile::RunMarker {
+                line: 0,
+                kind: r.kind,
+                name: r.name,
+                values: r.values,
+                test: None,
+            };
+            // The context keys go to the tests when there's no program.
+            let keys = program.is_none();
+            acts.push(CtxAct::RunMarker(m.clone(), false));
+            let row = MenuRow::new(format!("Run '{}'", m.name), acts.len() - 1);
+            entries.push(if keys { row.keys("⌃⇧R") } else { row }.into());
+            if path.is_file()
+                && self
+                    .run_configs
+                    .kind(&m.kind)
+                    .is_some_and(|t| t.debug.is_some())
+            {
+                acts.push(CtxAct::RunMarker(m.clone(), true));
+                let row = MenuRow::new(format!("Debug '{}'", m.name), acts.len() - 1);
+                entries.push(if keys { row.keys("⌃⇧D") } else { row }.into());
+            }
+        }
+        if let Some(m) = program {
             acts.push(CtxAct::RunMarker(m.clone(), false));
             entries.push(
                 MenuRow::new(format!("Run '{}'", m.name), acts.len() - 1)
@@ -8041,7 +8077,12 @@ impl Workbench {
             self.run_configs.current().map(|c| c.name.clone())
         };
         let name = name.or_else(|| {
-            let m = self.context_marker(tree)?;
+            let m = if context {
+                self.tree_context_marker(tree)
+            } else {
+                None
+            };
+            let m = m.or_else(|| self.context_marker(tree))?;
             Some(self.marker_configuration(&m))
         });
         match name {
@@ -9410,6 +9451,56 @@ impl Workbench {
         find.markers(path, &text)
             .into_iter()
             .find(|m| m.test.is_none())
+    }
+
+    /// The configuration running a file's or folder's tests (D-621): a
+    /// profile's, for a folder, or a file whose ▶s include a test.
+    fn tests_in_path(&self, path: &Path) -> Option<profile::RunRequest> {
+        if self.tests_in.is_empty() {
+            return None;
+        }
+        if path.is_file() {
+            let ext = path.extension().and_then(|x| x.to_str()).unwrap_or("");
+            let (_, find) = self.run_markers.iter().find(|(e, _)| e.contains(&ext))?;
+            if std::fs::metadata(path).ok()?.len() > 1 << 20 {
+                return None;
+            }
+            let text = std::fs::read_to_string(path).ok()?;
+            if !find.markers(path, &text).iter().any(|m| m.test.is_some()) {
+                return None;
+            }
+        } else if !path.is_dir() {
+            return None;
+        }
+        self.tests_in.iter().find_map(|f| f(path))
+    }
+
+    /// Run Context Configuration in the Project tree (D-621): the
+    /// selected file's program, else its tests or a folder's.
+    fn tree_context_marker(&self, tree: &mut WidgetTree) -> Option<profile::RunMarker> {
+        let view = self.project_tree_view(tree)?;
+        let focus = tree.focused()?;
+        if !tree.is_descendant_or_self(focus, view) {
+            return None;
+        }
+        let selected = tree
+            .get_mut_quiet::<oxide_ui::tree::TreeView>(view)
+            .map(|v| v.selected_paths())
+            .unwrap_or_default();
+        let [path] = selected.as_slice() else {
+            return None;
+        };
+        if let Some(m) = self.file_main_marker(path) {
+            return Some(m);
+        }
+        let r = self.tests_in_path(path)?;
+        Some(profile::RunMarker {
+            line: 0,
+            kind: r.kind,
+            name: r.name,
+            values: r.values,
+            test: None,
+        })
     }
 
     /// The run marker at the caret's line or the nearest above it in the

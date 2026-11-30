@@ -829,6 +829,69 @@ pub fn anything(line: &str) -> Option<oxide_workbench::profile::RunRequest> {
     })
 }
 
+/// Running a file's or folder's tests from the Project tree (D-621), as
+/// intellij-rust's test producer does: a file is its module (`Test
+/// routes`: the target, then the module path as a filter; a target's own
+/// root, `tests/api.rs` or `src/lib.rs`, the whole target), a folder under
+/// a package's `tests` the test targets in it (`Tests in 'tests'`). The
+/// platform asks about a file only when it has tests.
+pub fn tests_in(path: &Path) -> Option<oxide_workbench::profile::RunRequest> {
+    let request = |name: String, args: Vec<String>, cwd: &Path| {
+        let mut values = cargo_values(&join_args(&args));
+        values.insert(CWD.into(), cwd.to_string_lossy().into_owned());
+        Some(oxide_workbench::profile::RunRequest {
+            kind: "cargo".into(),
+            name,
+            values,
+        })
+    };
+    if path.is_dir() {
+        // The package the folder is in (its own manifest's, or above).
+        let (pkg_dir, pkg) = read_package(&path.join("Cargo.toml"))?;
+        let tests = pkg_dir.join("tests");
+        if !path.starts_with(&tests) {
+            return None;
+        }
+        let mut targets: Vec<String> = Vec::new();
+        for e in std::fs::read_dir(&tests).ok()?.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            if p.is_file() && name.ends_with(".rs") && path == tests {
+                targets.push(name.trim_end_matches(".rs").to_string());
+            } else if p.is_dir() && p.join("main.rs").is_file() && p.starts_with(path) {
+                targets.push(name);
+            }
+        }
+        if targets.is_empty() {
+            return None;
+        }
+        targets.sort();
+        let mut args = vec!["test".to_string(), "--package".into(), pkg];
+        for t in targets {
+            args.extend(["--test".to_string(), t]);
+        }
+        let dir = path.file_name()?.to_string_lossy().into_owned();
+        return request(format!("Tests in '{dir}'"), args, &pkg_dir);
+    }
+    let (pkg_dir, pkg) = read_package(path)?;
+    let (target, module) = locate(&pkg_dir, &pkg, path)?;
+    let mut args = vec!["test".to_string(), "--package".into(), pkg.clone()];
+    args.extend(target.args());
+    let name = match module.as_slice() {
+        [] => match &target {
+            Target::Lib => pkg,
+            Target::Bin(n) | Target::Test(n) | Target::Example(n) => n.clone(),
+        },
+        // `tests` modules by their parent too, as intellij-rust names them.
+        [.., parent, last] if last == "tests" || last == "test" => format!("{parent}::{last}"),
+        [.., last] => last.clone(),
+    };
+    if !module.is_empty() {
+        args.extend(["--".to_string(), module.join("::")]);
+    }
+    request(format!("Test {name}"), args, &pkg_dir)
+}
+
 /// Cargo's commands Run Anything suggests (D-618), before the project's
 /// own (its targets').
 pub const COMMANDS: &[&str] = &[
@@ -1484,6 +1547,39 @@ mod tests {
         );
         // A plain fn isn't a marker; neither is `main` inside a module.
         assert!(markers(&dir.join("src/routes/mod.rs"), "fn main() {}\n").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Project tree's tests (D-621): a module file, a target's root,
+    /// the `tests` folder; not `src` or `examples`.
+    #[test]
+    fn a_files_or_folders_tests() {
+        let dir = package_dir(true);
+        std::fs::create_dir_all(dir.join("tests/big")).unwrap();
+        std::fs::write(dir.join("tests/api.rs"), "").unwrap();
+        std::fs::write(dir.join("tests/big/main.rs"), "").unwrap();
+        std::fs::write(dir.join("tests/helper.txt"), "").unwrap();
+        let args = |r: &oxide_workbench::profile::RunRequest| r.values["args"].clone();
+        let r = tests_in(&dir.join("src/routes/mod.rs")).unwrap();
+        assert_eq!(r.name, "Test routes");
+        assert_eq!(args(&r), "test --package svc --lib -- routes");
+        assert_eq!(r.values[CWD], dir.to_string_lossy());
+        let r = tests_in(&dir.join("src/routes/tests.rs")).unwrap();
+        assert_eq!(r.name, "Test routes::tests");
+        let r = tests_in(&dir.join("src/lib.rs")).unwrap();
+        assert_eq!(
+            (r.name.as_str(), args(&r).as_str()),
+            ("Test svc", "test --package svc --lib")
+        );
+        let r = tests_in(&dir.join("tests/api.rs")).unwrap();
+        assert_eq!(args(&r), "test --package svc --test api");
+        let r = tests_in(&dir.join("tests")).unwrap();
+        assert_eq!(r.name, "Tests in 'tests'");
+        assert_eq!(args(&r), "test --package svc --test api --test big");
+        let r = tests_in(&dir.join("tests/big")).unwrap();
+        assert_eq!(args(&r), "test --package svc --test big");
+        assert!(tests_in(&dir.join("src")).is_none());
+        assert!(tests_in(&dir).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

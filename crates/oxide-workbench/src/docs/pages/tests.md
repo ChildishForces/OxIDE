@@ -11,6 +11,7 @@ When a run configuration runs tests, OxIDE shows its results in a test runner in
 
 - **From the gutter:** click the ▶ beside a test, or beside a group of tests (such as a module of tests), and choose **Run '…'** or **Debug '…'**. A group's ▶ runs every test in it.
 - **From the caret:** {{action:run.runContext}} runs the test or group at or above the caret; {{action:debug.debugContext}} debugs it. The editor's context menu offers both.
+- **From the Project view:** right-click a file with tests, or a folder of tests, and choose **Run '…'**, or select it and press {{action:run.runContext}}. Which folders count depends on the language's tooling. See [Project view](doc:project-view).
 - **A test configuration:** select a configuration that runs tests in the title bar and click **Run**, or press {{keys:run.run}}. Configurations the project suggests often include one per test suite. See [Run configurations](doc:run-configurations).
 
 The results open in the **Run** tool window ({{action:toolwindow.run}}), in that configuration's tab.
