@@ -311,6 +311,10 @@ The diff opens in a tab, the old version on the left (read-only) and yours on th
 |---|---|
 | {{action:diff.next}} | Goes to the next change |
 | {{action:diff.previous}} | Goes to the previous change |
+| {{action:editor.nextTab}} / {{action:editor.previousTab}} | In a diff of one of several files, goes to the next or previous file |
+| {{action:diff.jumpToSource}} | Opens the file at the caret's line |
+
+A diff opened from a list of files moves through that list. The lists are a commit's changes in the log or a History tab, a comparison's files, and the Commit window's changes. The next file's diff takes the current one's place. {{action:diff.next}} past the last change goes on to the next file, and {{action:diff.previous}} before the first goes back to the previous one. At the first or last file, those keys switch tabs as usual.
 
 The toolbar shows where you are ("2 of 4 differences") and has these options:
 

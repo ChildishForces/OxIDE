@@ -226,7 +226,7 @@
 - [x] Get from Branch / Get from Revision (§4 Merge, rebase and cherry-pick; Medium)
 - [x] New Branch from a commit (§4 Branches; Medium)
 - [x] **Compare with Revision / Branch or Tag, for a file or folder** (§4 Diff viewer; High)
-- [ ] Moving across files (§4 Diff viewer; Medium)
+- [x] Moving across files (§4 Diff viewer; Medium)
 - [x] **A commit context menu in the log** (§4 Log and history investigation; High)
 - [x] **File history (Show History)** (§4 Log and history investigation; High)
 - [x] Show History for Selection (§4 Log and history investigation; Medium)

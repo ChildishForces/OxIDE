@@ -34,11 +34,13 @@ use crate::{Anchor, ToolWindow};
 pub enum Request {
     /// A commit was selected: load its files.
     Select(String),
-    /// Show what `commit` changed in `path` (against `parent`).
+    /// Show what `commit` changed in `path` (against `parent`); `files`,
+    /// all it changed, to move through (D-661).
     Diff {
         commit: String,
         parent: Option<String>,
         path: PathBuf,
+        files: Vec<PathBuf>,
     },
     /// Create Git Repository… (D-158).
     Init,
@@ -1292,10 +1294,13 @@ impl Changes {
     fn diff(&self, shown: &std::path::Path) -> Option<Request> {
         let c = self.commit.as_ref()?;
         let path = self.files.get(shown)?;
+        let mut files: Vec<PathBuf> = self.files.values().cloned().collect();
+        files.sort();
         Some(Request::Diff {
             commit: c.id.clone(),
             parent: c.parents.first().cloned(),
             path: path.clone(),
+            files,
         })
     }
 }
@@ -2816,6 +2821,9 @@ mod tests {
                 commit: "c1".into(),
                 parent: Some("p1".into()),
                 path: want.clone(),
+                files: (0..40)
+                    .map(|i| root.join(format!("src/f{i:02}.rs")))
+                    .collect(),
             })
         );
         assert_eq!(log.changes.borrow().diff(&root.join("src")), None);

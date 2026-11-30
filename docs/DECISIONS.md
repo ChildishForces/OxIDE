@@ -9735,6 +9735,24 @@ IntelliJ's Compare with Revision… and Compare with Branch or Tag… for a file
     - Get from Revision rewrote a file that wasn't open.
   - **Live snapshots:** the popup with `notes.txt`'s two commits. Enter opened `beea1db6 (Read-only)` against Your version, with two differences.
 
+### D-661 · Moving across files in a diff, and Jump to Source
+
+IntelliJ's Compare Previous/Next File, F7 continuing into the next file, and Jump to Source (F4).
+
+- **The list:** a diff opened from a list of files keeps that list (`DiffTab::chain`, `DiffSource`). Where the lists come from:
+  - a commit's changes, in the log or a History tab, sorted by path;
+  - the "differs from the working tree" and Compare Versions popups;
+  - the Commit window: the changed files, or, with the staging area, the group's files.
+- **Next and previous file:**
+  - The keys are ⌘⇧] and ⌘⇧[, IntelliJ's macOS keymap for Compare Next/Previous File, which applies in a diff. Elsewhere those keys still select the next or previous tab.
+  - The next file's diff replaces the current one when it opens. Its texts are read off the UI thread, and `attach_chain` closes the old tab then.
+  - At either end the keys fall through to the tabs, with a notice.
+- **F7 past the last change** (⇧F7 before the first) opens the next (previous) file at once. IntelliJ asks for a second press first; that isn't built.
+- **Jump to Source (F4):** opens the diff's file at the line of the right pane's caret. F4 was unbound.
+- **Verified:**
+  - **Workbench test:** a diff knew its three files; ⌘⇧] replaced it with the second; F7 past its one change asked for the third; past the last file there was no step.
+  - **Live, on a copy with two unstaged files:** README.md's staging diff from the Commit window, then ⌘⇧] showed `Diff: notes.txt` in its place, with one diff tab.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

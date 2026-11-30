@@ -198,6 +198,9 @@ pub mod workbench_actions {
     /// In a diff: the next and previous difference (F7, ⇧F7; D-297).
     pub const DIFF_NEXT: Action = Action::new("diff.next");
     pub const DIFF_PREV: Action = Action::new("diff.previous");
+    /// In a diff: the file at the caret's line (IntelliJ's Jump to Source,
+    /// F4; D-661).
+    pub const DIFF_JUMP_TO_SOURCE: Action = Action::new("diff.jumpToSource");
     /// Git ▸ Fetch, Pull, Push… (IntelliJ's ⌘⇧K; D-152).
     pub const GIT_FETCH: Action = Action::new("git.fetch");
     pub const GIT_PULL: Action = Action::new("git.pull");
@@ -1642,6 +1645,9 @@ pub struct Workbench {
     /// Compare Versions' file diffs asked for (D-658): the file, the newer
     /// commit and the older, to title the diff by both.
     version_pairs: Vec<(PathBuf, String, String)>,
+    /// A diff of one of several files asked for (D-661): the files, which,
+    /// and the diff it replaces.
+    pending_chain: Option<(Rc<Vec<diff::DiffSource>>, usize, Option<WidgetId>)>,
 
     /// A conflict without lines to merge, being asked about (D-310): the
     /// file, the dialog, its answer, and what each button does.
@@ -2135,6 +2141,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         // A diff's own first (D-297): F7 steps into code elsewhere.
         ("f7", DIFF_NEXT, "Next Difference"),
         ("shift+f7", DIFF_PREV, "Previous Difference"),
+        ("f4", DIFF_JUMP_TO_SOURCE, "Jump to Source"),
         ("f8", debug::STEP_OVER, "Step Over"),
         ("f7", debug::STEP_INTO, "Step Into"),
         ("shift+f8", debug::STEP_OUT, "Step Out"),
@@ -3065,6 +3072,7 @@ impl Workbench {
             threeways: Vec::new(),
             index_written: std::collections::HashMap::new(),
             version_pairs: Vec::new(),
+            pending_chain: None,
 
             resolution: None,
             diff_wanted: Vec::new(),
@@ -15943,7 +15951,23 @@ impl Workbench {
                     commit,
                     parent,
                     path,
-                } => self.git.pair(&path, parent, &commit),
+                    files,
+                } => {
+                    let chain: Vec<diff::DiffSource> = files
+                        .into_iter()
+                        .map(|p| diff::DiffSource::Commit {
+                            commit: commit.clone(),
+                            parent: parent.clone(),
+                            path: p,
+                        })
+                        .collect();
+                    let src = diff::DiffSource::Commit {
+                        commit,
+                        parent,
+                        path,
+                    };
+                    self.open_in_chain(tree, chain, src);
+                }
                 log::Request::Commit(op) => self.commit_op(tree, op),
                 log::Request::FileMenu {
                     commit,
@@ -15971,8 +15995,16 @@ impl Workbench {
         self.merges.retain(|m| open.contains(&m.container));
         self.run_three_ways(tree, &open);
         self.git.retain(&open);
+        let mut past = Vec::new();
         for d in &mut self.diffs {
             d.sync(tree);
+            if let Some(forward) = d.past_end.take() {
+                past.push((d.container, forward));
+            }
+        }
+        // F7 past the last change: the next file (D-661).
+        for (c, forward) in past {
+            self.diff_file_step(tree, c, forward);
         }
         self.git_log.sync(tree);
         self.run_resolution(tree);
@@ -16320,6 +16352,104 @@ impl Workbench {
         let container = tab.container;
         self.editors.add_widget(tree, &title, container);
         self.diffs.push(tab);
+        self.attach_chain(tree);
+    }
+
+    /// Open `src`, one of `chain`'s files (D-661): its diff will know the
+    /// others.
+    fn open_in_chain(
+        &mut self,
+        tree: &mut WidgetTree,
+        chain: Vec<diff::DiffSource>,
+        src: diff::DiffSource,
+    ) {
+        let at = chain.iter().position(|s| *s == src);
+        match at {
+            Some(i) => {
+                self.pending_chain = Some((Rc::new(chain), i, None));
+            }
+            None => self.pending_chain = None,
+        }
+        self.open_source(tree, &src);
+    }
+
+    /// Ask for `src`'s diff.
+    fn open_source(&mut self, tree: &mut WidgetTree, src: &diff::DiffSource) {
+        match src.clone() {
+            diff::DiffSource::Commit {
+                commit,
+                parent,
+                path,
+            } => self.git.pair(&path, parent, &commit),
+            diff::DiffSource::Rev { rev, title, path } => {
+                self.diff_wanted
+                    .push((path.clone(), Some(rev.clone()), title));
+                self.git.text(&path, Some(rev));
+            }
+            diff::DiffSource::Versions { old, new, path } => {
+                self.version_pairs
+                    .push((path.clone(), new.clone(), old.clone()));
+                self.git.pair(&path, Some(old), &new);
+            }
+            diff::DiffSource::Local(path) => self.show_diff(tree, &path),
+            diff::DiffSource::Stage { path, staged } => self.stage_diff(path, staged, false),
+        }
+    }
+
+    /// A diff just opened: if it's the chain's file asked for, it gets
+    /// the chain, and the diff it replaces closes (D-661).
+    fn attach_chain(&mut self, tree: &mut WidgetTree) {
+        let Some((files, i, old)) = self.pending_chain.take() else {
+            return;
+        };
+        let Some(d) = self.diffs.last_mut() else {
+            return;
+        };
+        if d.file.as_deref() != Some(files[i].path()) {
+            self.pending_chain = Some((files, i, old));
+            return;
+        }
+        d.chain = Some((files, i));
+        if let Some(old) = old
+            && old != d.container
+        {
+            self.close_tab(tree, old);
+        }
+    }
+
+    /// Compare Next/Previous File (⌘⇧] ⌘⇧[, D-661) in the diff `container`
+    /// shows: the chain's next file in its place. Whether there was one.
+    fn diff_file_step(
+        &mut self,
+        tree: &mut WidgetTree,
+        container: WidgetId,
+        forward: bool,
+    ) -> bool {
+        let Some((files, i)) = self
+            .diffs
+            .iter()
+            .find(|d| d.container == container)
+            .and_then(|d| d.chain.clone())
+        else {
+            return false;
+        };
+        let next = if forward {
+            (i + 1 < files.len()).then_some(i + 1)
+        } else {
+            i.checked_sub(1)
+        };
+        let Some(next) = next else {
+            self.notice = Some(if forward {
+                "The last file".into()
+            } else {
+                "The first file".into()
+            });
+            return false;
+        };
+        let src = files[next].clone();
+        self.pending_chain = Some((files, next, Some(container)));
+        self.open_source(tree, &src);
+        true
     }
 
     /// The Commit window's requests (D-154).
@@ -16339,7 +16469,19 @@ impl Workbench {
                 {
                     self.show_merge(tree, &p);
                 }
-                commit::Request::Diff(p) => self.show_diff(tree, &p),
+                commit::Request::Diff(p) => {
+                    // The changed files, to move through (D-661).
+                    let mut files: Vec<PathBuf> = self
+                        .git
+                        .status
+                        .iter()
+                        .filter(|(_, k)| **k != oxide_git::StatusKind::Conflicted)
+                        .map(|(p, _)| p.clone())
+                        .collect();
+                    files.sort();
+                    let chain = files.into_iter().map(diff::DiffSource::Local).collect();
+                    self.open_in_chain(tree, chain, diff::DiffSource::Local(p));
+                }
                 commit::Request::Rollback => {
                     let files = self.commit.for_rollback(tree);
                     if files.is_empty() {
@@ -16377,7 +16519,25 @@ impl Workbench {
                     self.stage_files(paths, true);
                 }
                 commit::Request::Unstage(paths) => self.stage_files(paths, false),
-                commit::Request::StageDiff(p, staged) => self.stage_diff(p, staged, false),
+                commit::Request::StageDiff(p, staged) => {
+                    // The group's files, to move through (D-661).
+                    let chain = self
+                        .stage_entries
+                        .iter()
+                        .filter(|e| {
+                            if staged {
+                                e.staged.is_some()
+                            } else {
+                                e.unstaged.is_some() || e.untracked
+                            }
+                        })
+                        .map(|e| diff::DiffSource::Stage {
+                            path: e.path.clone(),
+                            staged,
+                        })
+                        .collect();
+                    self.open_in_chain(tree, chain, diff::DiffSource::Stage { path: p, staged });
+                }
                 commit::Request::Included(p) => {
                     if let Some(pc) = self.partials.get(&p) {
                         *pc.selection.borrow_mut() = Default::default();
@@ -17004,6 +17164,7 @@ impl Workbench {
         let container = tab.container;
         self.editors.add_widget(tree, &title, container);
         self.diffs.push(tab);
+        self.attach_chain(tree);
     }
 
     /// Annotate with Git Blame (D-156): toggle the active editor's.
@@ -17895,6 +18056,14 @@ impl Workbench {
             Some(Outcome::Chosen(i)) | Some(Outcome::Footer(Some(i))) => p.item(i),
             _ => None,
         };
+        // The list's files, to move through from the one chosen (D-661).
+        let listed: Vec<String> = (0..)
+            .map_while(|i| p.item(i))
+            .filter_map(|it| match it {
+                Item::File { path, .. } => Some(path),
+                _ => None,
+            })
+            .collect();
         let kind = self.commits_popup.as_ref().map(|(_, k)| k.clone());
         if !open {
             self.commits_popup = None;
@@ -17924,35 +18093,33 @@ impl Workbench {
                 let path = abs(self, &path);
                 self.get_from_revision(path, commit);
             }
-            (Some(Item::Commit(c)), _) => {
-                self.git_log.select(tree, &c.id);
-                self.show_tool_window(tree, &Action(String::from("toolwindow.git").into()), false);
-            }
             (
                 Some(Item::File { path, .. }),
                 Some(git::ListKind::WorkingTree { rev, commit, .. }),
             ) => {
-                let path = self
-                    .git
-                    .repo
-                    .as_ref()
-                    .map_or_else(|| std::path::PathBuf::from(&path), |r| r.root().join(&path));
-                self.diff_wanted.push((
-                    path.clone(),
-                    Some(commit.clone()),
-                    format!("{rev} (Read-only)"),
-                ));
-                self.git.text(&path, Some(commit));
+                let title = format!("{rev} (Read-only)");
+                let src = |p: &str| diff::DiffSource::Rev {
+                    rev: commit.clone(),
+                    title: title.clone(),
+                    path: abs(self, p),
+                };
+                let chain = listed.iter().map(|p| src(p)).collect();
+                let chosen = src(&path);
+                self.open_in_chain(tree, chain, chosen);
             }
             (Some(Item::File { path, .. }), Some(git::ListKind::Versions { old, new })) => {
-                let path = self
-                    .git
-                    .repo
-                    .as_ref()
-                    .map_or_else(|| std::path::PathBuf::from(&path), |r| r.root().join(&path));
-                self.version_pairs
-                    .push((path.clone(), new.clone(), old.clone()));
-                self.git.pair(&path, Some(old), &new);
+                let src = |p: &str| diff::DiffSource::Versions {
+                    old: old.clone(),
+                    new: new.clone(),
+                    path: abs(self, p),
+                };
+                let chain = listed.iter().map(|p| src(p)).collect();
+                let chosen = src(&path);
+                self.open_in_chain(tree, chain, chosen);
+            }
+            (Some(Item::Commit(c)), _) => {
+                self.git_log.select(tree, &c.id);
+                self.show_tool_window(tree, &Action(String::from("toolwindow.git").into()), false);
             }
             _ => {}
         }
@@ -19071,6 +19238,39 @@ impl Workbench {
             self.editors.set_pinned(tree, i, !pinned);
             return true;
         }
+        // Jump to Source (F4) from a diff (D-661): the file, at the line.
+        if *action == DIFF_JUMP_TO_SOURCE {
+            let Some(active) = self.editors.active().map(|d| d.editor) else {
+                return false;
+            };
+            let Some((path, right)) = self
+                .diffs
+                .iter()
+                .find(|d| d.container == active)
+                .and_then(|d| Some((d.file.clone()?, d.panes()[1])))
+            else {
+                return false;
+            };
+            let line = tree
+                .get_mut_quiet::<EditorView>(right)
+                .map_or(0, |e| e.buffer.char_to_line_col(e.buffer.caret()).0);
+            if !path.is_file() {
+                self.notice = Some("The file isn't there".into());
+                return true;
+            }
+            if let Err(e) = self.open(tree, &path) {
+                self.notice = Some(format!("Can't open {}: {e}", path.display()));
+                return true;
+            }
+            if let Some(editor) = self.editors.active().map(|d| d.editor) {
+                if let Some(e) = tree.get_mut::<EditorView>(editor) {
+                    let line = line.min(e.buffer.line_count().saturating_sub(1));
+                    e.go_to(line as u32, 0);
+                }
+                tree.set_focus(Some(editor));
+            }
+            return true;
+        }
         // Next and previous difference in the diff on screen (D-297).
         if *action == DIFF_NEXT || *action == DIFF_PREV {
             let Some(active) = self.editors.active().map(|d| d.editor) else {
@@ -19405,6 +19605,18 @@ impl Workbench {
                 if self.editors.docs.is_empty() {
                     self.remove_current_group(tree);
                 }
+            }
+        } else if (*action == NEXT_TAB || *action == PREVIOUS_TAB)
+            && let Some(active) = self.editors.active().map(|d| d.editor)
+            && self
+                .diffs
+                .iter()
+                .any(|d| d.container == active && d.chain.is_some())
+        {
+            // In a diff of several files: Compare Next/Previous File, as
+            // IntelliJ's diff (D-661); past the ends, the tabs.
+            if !self.diff_file_step(tree, active, *action == NEXT_TAB) {
+                self.editors.cycle(tree, *action == NEXT_TAB);
             }
         } else if *action == NEXT_TAB {
             self.editors.cycle(tree, true);
@@ -19925,7 +20137,12 @@ impl WindowDelegate for Workbench {
         if let Some(a) = self.extensions.actions.iter().find(|a| a.action == *action) {
             return self.editors.active().is_some_and(|d| a.applies_to(&d.path));
         }
-        ((*action == DIFF_NEXT || *action == DIFF_PREV)
+        (*action == DIFF_JUMP_TO_SOURCE
+            && self
+                .editors
+                .active()
+                .is_some_and(|a| self.diffs.iter().any(|d| d.container == a.editor)))
+            || ((*action == DIFF_NEXT || *action == DIFF_PREV)
             && self.editors.active().is_some_and(|a| {
                 self.diffs.iter().any(|d| d.container == a.editor)
                     || self.merges.iter().any(|m| m.container == a.editor)
@@ -22034,6 +22251,72 @@ mod tests {
                 .text(),
             "ONE\ntwo\nthree\nfour\n"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Moving across files (D-661): a diff of one of several files knows
+    /// them; ⌘⇧] opens the next in its place, F7 past the last change
+    /// asks for the next, and past the last file the tabs switch.
+    #[test]
+    fn diffs_move_across_their_files() {
+        let dir = std::env::temp_dir().join(format!("oxide-chain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["a", "b", "c"] {
+            std::fs::write(dir.join(format!("{n}.txt")), "x\n").unwrap();
+        }
+        let dir = dir.canonicalize().unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let mut text = oxide_render::TextSystem::new();
+        let src = |n: &str| diff::DiffSource::Versions {
+            old: "o".into(),
+            new: "n".into(),
+            path: dir.join(format!("{n}.txt")),
+        };
+        let chain: Vec<diff::DiffSource> = ["a", "b", "c"].iter().map(|n| src(n)).collect();
+        // The texts arrive as the worker would send them.
+        let arrive = |wb: &mut Workbench, tree: &mut WidgetTree, n: &str| {
+            let p = dir.join(format!("{n}.txt"));
+            wb.open_diff_texts(tree, &p, "one\n".into(), "two\n".into(), "o", "n");
+        };
+        wb.pending_chain = Some((Rc::new(chain), 0, None));
+        arrive(&mut wb, &mut tree, "a");
+        assert_eq!(
+            wb.diffs.last().unwrap().chain.as_ref().map(|c| c.1),
+            Some(0)
+        );
+        let first = wb.diffs.last().unwrap().container;
+        // ⌘⇧]: b in a's place.
+        perform(&mut wb, &mut tree, &NEXT_TAB);
+        assert_eq!(wb.pending_chain.as_ref().map(|c| c.1), Some(1));
+        arrive(&mut wb, &mut tree, "b");
+        let open: Vec<WidgetId> = wb.all_docs().into_iter().map(|(e, _)| e).collect();
+        assert!(!open.contains(&first), "a's diff closed");
+        let d = wb
+            .diffs
+            .iter()
+            .position(|d| d.chain.as_ref().is_some_and(|c| c.1 == 1))
+            .unwrap();
+        // F7 past b's one change: c asked for.
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        wb.diffs[d].sync(&mut tree);
+        wb.diffs[d].go(true);
+        wb.diffs[d].sync(&mut tree);
+        assert_eq!(wb.diffs[d].past_end, Some(true));
+        let c = wb.diffs[d].container;
+        wb.diffs[d].past_end = None;
+        assert!(wb.diff_file_step(&mut tree, c, true));
+        assert_eq!(wb.pending_chain.as_ref().map(|c| c.1), Some(2));
+        arrive(&mut wb, &mut tree, "c");
+        // Past the last file: no step.
+        let c = wb.diffs.last().unwrap().container;
+        assert!(!wb.diff_file_step(&mut tree, c, true));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -696,6 +696,54 @@ pub struct DiffTab {
     /// The index pane's text when last seen (saved from here when the tab
     /// closes, its widgets gone).
     index_seen: String,
+    /// The files this diff is one of (D-661: a commit's, a comparison's,
+    /// the Commit window's) and which; ⌘⇧] and ⌘⇧[ go through them, and
+    /// F7 past the last change asks for the next (`past_end`).
+    pub chain: Option<(Rc<Vec<DiffSource>>, usize)>,
+    pub past_end: Option<bool>,
+}
+
+/// Where a diff of one of several files comes from (D-661): what opening
+/// it asks.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DiffSource {
+    /// What a commit changed in the file.
+    Commit {
+        commit: String,
+        parent: Option<String>,
+        path: std::path::PathBuf,
+    },
+    /// The file at a revision (titled `title`) against the local one.
+    Rev {
+        rev: String,
+        title: String,
+        path: std::path::PathBuf,
+    },
+    /// The file at two commits.
+    Versions {
+        old: String,
+        new: String,
+        path: std::path::PathBuf,
+    },
+    /// The local file against `HEAD`.
+    Local(std::path::PathBuf),
+    /// A staging-area diff: staged (`HEAD` against the index) or not.
+    Stage {
+        path: std::path::PathBuf,
+        staged: bool,
+    },
+}
+
+impl DiffSource {
+    pub fn path(&self) -> &std::path::Path {
+        match self {
+            DiffSource::Commit { path, .. }
+            | DiffSource::Rev { path, .. }
+            | DiffSource::Versions { path, .. }
+            | DiffSource::Local(path)
+            | DiffSource::Stage { path, .. } => path,
+        }
+    }
 }
 
 /// A stretch of the aligned layout (D-300): rows from `l` on the left and
@@ -1085,6 +1133,8 @@ impl DiffTab {
             index_version: None,
             index_unsaved: false,
             index_seen: String::new(),
+            chain: None,
+            past_end: None,
         }
     }
 
@@ -1645,6 +1695,9 @@ impl DiffTab {
             let target = self.step(tree, asked.next);
             if target.is_some() {
                 self.navigate(tree, target);
+            } else if self.chain.is_some() {
+                // Past the last (first) change: the next (previous) file.
+                self.past_end = Some(asked.next);
             }
         }
         self.update_counter(tree);
