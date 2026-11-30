@@ -480,6 +480,9 @@ pub struct Analysis {
     /// Code marked unused, inactive or deprecated (D-598), for the syntax
     /// layer: each document's rows.
     pub marks: Vec<(WidgetId, crate::semantic::Rows)>,
+    /// Names the server can't resolve (D-601), from tokens its language
+    /// maps to `error.unresolved`: (editor, buffer version, ranges).
+    pub unresolved: Vec<(WidgetId, u64, Vec<oxide_lsp::Range>)>,
     /// `workspace/symbol` requests in flight: (server, id).
     symbol_requests: Vec<(usize, RequestId)>,
     /// Their answers, for Search Everywhere: (server, id, symbols).
@@ -669,6 +672,7 @@ impl Analysis {
             resolving: None,
             semantic: Vec::new(),
             marks: Vec::new(),
+            unresolved: Vec::new(),
             symbol_requests: Vec::new(),
             symbol_results: Vec::new(),
             goto_pending: None,
@@ -2509,6 +2513,33 @@ impl Analysis {
                             semantic_style(map(ty, &mods)?, &mods)
                         })
                     });
+                // Names to import (D-601).
+                let unresolved: Vec<oxide_lsp::Range> = tokens
+                    .iter()
+                    .filter(|t| {
+                        let ty = legend.types.get(t.ty as usize).map_or("", String::as_str);
+                        let mods: Vec<&str> = legend
+                            .modifiers
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, _)| *i < 32 && t.mods & (1 << i) != 0)
+                            .map(|(_, m)| m.as_str())
+                            .collect();
+                        map(ty, &mods) == Some("error.unresolved")
+                    })
+                    .map(|t| oxide_lsp::Range {
+                        start: oxide_lsp::Position {
+                            line: t.line,
+                            character: t.start,
+                        },
+                        end: oxide_lsp::Position {
+                            line: t.line,
+                            character: t.start + t.length,
+                        },
+                    })
+                    .collect();
+                self.unresolved
+                    .push((id, editor.buffer.version(), unresolved));
                 self.semantic.push(SemanticUpdate {
                     editor: id,
                     rows,

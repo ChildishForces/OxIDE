@@ -723,6 +723,20 @@ pub fn position_params(uri: &str, at: (u32, u32)) -> serde_json::Value {
 pub struct ImportsContribution {
     pub extensions: Vec<&'static str>,
     pub title: &'static str,
+    /// How its server's actions that add one import are titled, by
+    /// prefix (auto-import, D-601; empty: none). Names to import are the
+    /// semantic tokens the language maps to `error.unresolved`.
+    pub add: &'static [&'static str],
+}
+
+/// The prefixes of `path`'s language's add-an-import actions (D-601).
+pub fn import_titles(imports: &[ImportsContribution], path: &Path) -> &'static [&'static str] {
+    let ext = file_ext(path);
+    let ext = ext.as_deref().unwrap_or("");
+    imports
+        .iter()
+        .find(|c| c.extensions.contains(&ext))
+        .map_or(&[], |c| c.add)
 }
 
 /// The title Optimize Imports looks for in `path`'s server's actions, if

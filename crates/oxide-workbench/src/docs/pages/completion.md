@@ -3,7 +3,7 @@ id: completion
 title: Completion and documentation
 group: Editing
 order: 21
-summary: Code completion, Parameter Info, hover, Quick Documentation, Quick Definition and Type Info, doc comments rendered in place, and semantic highlighting.
+summary: Code completion, imports added for you, Parameter Info, hover, Quick Documentation, Quick Definition and Type Info, doc comments rendered in place, and semantic highlighting.
 ---
 OxIDE asks the file's language server for completions, signatures and documentation. These features work in any language whose server is running; the `{}` button in the status bar shows each server's state. While a server is still starting, they have nothing to show yet.
 
@@ -47,6 +47,15 @@ Parameter Info shows the signature of the call you're in, with the parameter the
 - **It closes** when the caret leaves the call, on Escape, on a click elsewhere, or when you switch tabs.
 
 If there's no call at the caret, the status bar says "No parameters to show".
+
+## Imports added for you
+
+Where the file's language supports it, OxIDE adds a missing import itself when there's only one thing a name can mean:
+
+- **As you type:** once the caret leaves a name the language server can't find (`HashSet`, say), the one import for it is added. A name with several candidates (`Error`) is left for you: press {{action:editor.showIntentionActions}} on it to choose.
+- **When you paste:** names in pasted code are imported the same way. Paste as Plain Text adds none.
+
+Turn either off in Settings ▸ Editor ▸ General ▸ Auto Import (**Add unambiguous imports on the fly**, **Add imports for pasted code**).
 
 ## Hover and Quick Documentation
 

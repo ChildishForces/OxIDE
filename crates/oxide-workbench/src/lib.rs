@@ -20,6 +20,7 @@
 pub mod agent_tools;
 pub mod agents;
 mod analysis;
+mod auto_import;
 mod background;
 mod branch_widget;
 mod branches;
@@ -1304,6 +1305,8 @@ pub struct Workbench {
     structure: structure::Structure,
     /// Call Hierarchy (⌃⌥H, D-596).
     call_hierarchy: call_hierarchy::CallHierarchy,
+    /// Imports added on the fly and for pasted code (D-601).
+    auto_import: auto_import::AutoImport,
     /// Local History (D-219): revisions kept, each editor's saved text as
     /// last kept, and the revisions popup (a revision, and whether to
     /// revert to it rather than compare).
@@ -2553,6 +2556,7 @@ impl Workbench {
             problems,
             structure,
             call_hierarchy,
+            auto_import: auto_import::AutoImport::default(),
             history: history::History::default(),
             history_seen: std::collections::HashMap::new(),
             history_choices: status::Choices::default(),
@@ -6958,6 +6962,90 @@ impl Workbench {
         // Unused, inactive and deprecated code (D-598).
         for (editor, rows) in std::mem::take(&mut self.analysis.marks) {
             self.syntax.set_marks(tree, editor, rows);
+        }
+        self.run_auto_import(tree);
+    }
+
+    /// Auto-import (D-601): ask about the names the server couldn't
+    /// resolve, and apply the single imports it offers.
+    fn run_auto_import(&mut self, tree: &mut WidgetTree) {
+        let on_the_fly = self.settings.bool("editor.auto_import.on_the_fly");
+        let on_paste = self.settings.bool("editor.auto_import.on_paste");
+        for (editor, version, ranges) in std::mem::take(&mut self.analysis.unresolved) {
+            let Some(path) = self.path_of(editor) else {
+                continue;
+            };
+            let prefixes = language::import_titles(&self.imports, &path);
+            // Pasted code in this document's views, taken either way.
+            let views: Vec<WidgetId> = self
+                .all_docs()
+                .into_iter()
+                .filter(|(_, p)| *p == path)
+                .map(|(e, _)| e)
+                .collect();
+            let mut pasted: Vec<std::ops::Range<usize>> = Vec::new();
+            for v in &views {
+                if let Some(e) = tree.get_mut_quiet::<EditorView>(*v)
+                    && e.has_pasted()
+                {
+                    pasted.extend(e.take_pasted());
+                }
+            }
+            if prefixes.is_empty() || ranges.is_empty() {
+                continue;
+            }
+            let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+                continue;
+            };
+            if e.buffer.version() != version {
+                continue;
+            }
+            let rope = e.buffer.rope().clone();
+            let caret = e.buffer.caret();
+            let ai = &self.auto_import;
+            let found: Vec<auto_import::Unresolved> = ranges
+                .into_iter()
+                .map(|r| {
+                    let a = analysis::char_at_utf16(&rope, r.start);
+                    let b = analysis::char_at_utf16(&rope, r.end);
+                    let name = rope.slice(a..b.max(a)).to_string();
+                    auto_import::Unresolved {
+                        // Pasted now, or pasted before and still to do.
+                        pasted: pasted.iter().any(|p| p.start <= a && b <= p.end)
+                            || ai.was_pasted(editor, &name),
+                        name,
+                        range: r,
+                        at_caret: a <= caret && caret <= b,
+                    }
+                })
+                .collect();
+            let names = auto_import::to_ask(&found, on_the_fly, on_paste, &|n| ai.tried(editor, n));
+            if names.is_empty() {
+                continue;
+            }
+            let Some(uri) = self.analysis.uri_of(editor) else {
+                continue;
+            };
+            self.auto_import
+                .ask(&mut self.analysis, editor, version, &uri, names);
+        }
+        // Answers: the single imports, applied.
+        let docs = self.all_docs();
+        let versions: std::collections::HashMap<WidgetId, u64> = docs
+            .iter()
+            .filter_map(|(e, _)| Some((*e, tree.get_mut_quiet::<EditorView>(*e)?.buffer.version())))
+            .collect();
+        let prefixes: std::collections::HashMap<WidgetId, &'static [&'static str]> = docs
+            .iter()
+            .map(|(e, p)| (*e, language::import_titles(&self.imports, p)))
+            .collect();
+        let edits =
+            self.auto_import
+                .answered(&mut self.analysis, &|e| versions.get(&e).copied(), &|e| {
+                    prefixes.get(&e).copied().unwrap_or(&[])
+                });
+        for (_, edit) in edits {
+            self.apply_edit(tree, &edit);
         }
     }
 
@@ -16790,6 +16878,7 @@ mod tests {
         let langs = [language::ImportsContribution {
             extensions: vec!["rs"],
             title: "Remove all unused imports",
+            add: &["Import `"],
         }];
         assert_eq!(
             language::imports_title(&langs, Path::new("a.rs")),

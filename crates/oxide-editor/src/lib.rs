@@ -635,6 +635,8 @@ pub struct EditorView {
     drag_moved: bool,
     execution_line: Option<usize>,
     debug_values: Vec<(usize, String)>,
+    /// Markers over pasted code (D-601), for `take_pasted`.
+    pasted: Vec<usize>,
     annotation_w: f32,
     /// The blame column at its full width, how far it's open (0 to 1,
     /// linear in time), and whether it's opening (D-475): it slides open
@@ -2167,6 +2169,7 @@ impl EditorView {
             drag_moved: false,
             execution_line: None,
             debug_values: Vec::new(),
+            pasted: Vec::new(),
             annotation_w: 0.0,
             annotation_full: 0.0,
             annotation_chars: 0,
@@ -4625,8 +4628,39 @@ impl EditorView {
     /// History's choice comes here too.)
     pub fn paste_text(&mut self, text: &str) {
         let linewise = LINEWISE.with(|l| l.borrow().as_deref() == Some(text));
+        // The lines it lands on, kept as a marker for its owner (imports
+        // for pasted code, D-601).
+        let first = self
+            .buffer
+            .char_to_line_col(self.buffer.sel.range().start)
+            .0;
+        let lines = self.buffer.line_count();
         self.buffer.paste_smart(text, linewise);
+        let last = (first + self.buffer.line_count() - lines).min(self.buffer.line_count() - 1);
+        let start = self.buffer.line_col_to_char(first, 0);
+        let end = self.buffer.line_col_to_char(last, 0) + self.buffer.line(last).chars().count();
+        if self.pasted.len() < 8 {
+            let m = self.buffer.add_marker(start..end);
+            self.pasted.push(m);
+        }
         self.reveal_caret();
+    }
+
+    /// Where code was pasted since last taken (chars; D-601).
+    pub fn take_pasted(&mut self) -> Vec<Range<usize>> {
+        let ids = std::mem::take(&mut self.pasted);
+        ids.into_iter()
+            .filter_map(|m| {
+                let r = self.buffer.marker(m);
+                self.buffer.remove_marker(m);
+                r
+            })
+            .collect()
+    }
+
+    /// Whether code was pasted since last taken.
+    pub fn has_pasted(&self) -> bool {
+        !self.pasted.is_empty()
     }
 
     /// Next / Previous Change (D-587): the caret to the start of the next
@@ -7998,6 +8032,28 @@ mod tests {
     /// only its icons' and folds' width; the typeface and visuals report
     /// a change once; ⌘-wheel and pinch change the shared zoom only where
     /// gestures are on.
+    /// Pasted code is kept as the lines it landed on, following later
+    /// edits, until taken (D-601).
+    #[test]
+    fn pasted_lines_are_kept_until_taken() {
+        let (mut tree, id) = in_tree("fn a() {\n    \n}\n");
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.buffer.set_caret(13, false);
+        assert!(!e.has_pasted());
+        e.paste_text("let s = HashSet::new();\nlet t = 1;");
+        assert!(e.has_pasted());
+        e.buffer.set_caret(0, false);
+        e.buffer.insert("// x\n");
+        let r = e.take_pasted();
+        assert_eq!(r.len(), 1);
+        let text = e.buffer.rope().slice(r[0].clone()).to_string();
+        assert!(
+            text.contains("HashSet::new()") && text.contains("let t = 1;"),
+            "{text:?}"
+        );
+        assert!(e.take_pasted().is_empty() && !e.has_pasted());
+    }
+
     /// The caret line's problem shows after it (D-598): an error before a
     /// warning, nothing on other lines, with several carets or with the
     /// setting off; moving to the line repaints it.

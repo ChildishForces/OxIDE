@@ -8900,6 +8900,24 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
 - **Tests:** an extraction's cursor; one moved by an edit before it on its line, and by lines added above; the 3.18 form; escapes, choices, the first stop without `$0`; plain edits give none.
 - **Live check** (copy of `axum-service`, rust-analyzer): `100` selected, ⌥⌘V, `default_limit`, Enter gave `let default_limit = 100;` and `out.truncate(q.limit.unwrap_or(default_limit));`.
 
+### D-601 · Auto-import: unambiguous imports on the fly and for pasted code (S4 follow-up)
+
+- **What:** IntelliJ's Editor ▸ General ▸ Auto Import, in the platform: **Add unambiguous imports on the fly** and **Add imports for pasted code**, both on.
+  - IntelliJ's own defaults are off and Ask. Here they're on: a single import is what you'd pick, and there's no Ask dialog yet.
+  - This replaces D-599's "rust-analyzer can't" note. It can't by itself, but OxIDE can drive it.
+- **How:**
+  - **Finding names:** rust-analyzer has no diagnostic for an unresolved name before `cargo check` (checked live: only a semantic token). So names come from the semantic tokens a language maps to `error.unresolved` (Rust's `unresolvedReference`; it looks as `error` did).
+  - **Asking:** each name the caret has left (or that's in pasted code: the editor keeps a marker over each smart paste) gets the server's quick fixes there. A language names its add-an-import titles (`ImportsContribution::add`; Rust's "Import `"). If exactly one is offered, it's applied (resolved first if lazy).
+  - **Once per name:** each name is asked once while the file's open.
+- **Two found live and fixed:**
+  - Two pasted names imported only one. Both answers were for the same text, and the second edit was refused once the first changed it.
+  - Now there's one import per document per round. Another is asked again (still counted as pasted) when the server's next tokens come, as is any answer for text that changed meanwhile.
+  - Call Hierarchy took every request-by-id answer; it now takes only its own.
+- **Tests:** which names are asked (caret, paste, settings, once); only an unambiguous import is chosen; one per document a round, the rest retried; pasted lines kept as a marker that follows edits.
+- **Live check** (copies of `axum-service`, rust-analyzer):
+  - Typed `let s: BTreeSet<u8> = BTreeSet::new()` and Enter: `use std::collections::{BTreeSet, HashMap};`.
+  - Pasted `VecDeque`, `BTreeMap` and `Error` uses (through the system clipboard, which was empty and emptied after): `VecDeque` and `BTreeMap` imported, ambiguous `Error` not, twice.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -2453,6 +2453,7 @@ mod tests {
                 "Sticky Lines",
                 "Mouse Control",
                 "Editor Tabs",
+                "Auto Import",
                 "Highlight on Caret Movement",
                 "On Save",
                 "Soft Wraps"

@@ -58,6 +58,8 @@ impl Language for Rust {
             imports: vec![oxide_workbench::language::ImportsContribution {
                 extensions: vec!["rs"],
                 title: "Remove all unused imports",
+                // Its auto_import assist (D-601): "Import `std::…::HashSet`".
+                add: &["Import `"],
             }],
             // The colour scheme editor's preview (D-592).
             scheme_demos: vec![oxide_workbench::language::SchemeDemo {
@@ -351,7 +353,9 @@ fn semantic_capture(ty: &str, modifiers: &[&str]) -> Option<&'static str> {
         "boolean" => "boolean",
         "character" => "character",
         "escapeSequence" | "formatSpecifier" => "escape",
-        "invalidEscapeSequence" | "unresolvedReference" => "error",
+        "invalidEscapeSequence" => "error",
+        // Names to import (D-601), styled as errors.
+        "unresolvedReference" => "error.unresolved",
         "attribute" | "builtinAttribute" | "derive" | "deriveHelper" | "toolModule" => "attribute",
         "procMacro" | "macroBang" => "function.macro",
         "variable" | "parameter" if modifiers.contains(&"mutable") => "variable.mutable",

@@ -844,6 +844,21 @@ pub fn platform() -> Vec<SettingDef> {
             false,
         )
         .help("A file clicked once in the Project view opens in a preview tab (its title in italics), which the next one replaces, until you edit it, pin it or open it with a double-click. Space previews a file however this is set."),
+        // Auto Import (D-601), IntelliJ's Editor ▸ General ▸ Auto Import.
+        SettingDef::bool(
+            "editor.auto_import.on_the_fly",
+            "Add unambiguous imports on the fly",
+            "Editor/General",
+            true,
+        )
+        .help("A name with exactly one import is imported once the caret leaves it, where its language says how."),
+        SettingDef::bool(
+            "editor.auto_import.on_paste",
+            "Add imports for pasted code",
+            "Editor/General",
+            true,
+        )
+        .help("Pasted names with exactly one import are imported. Paste as Plain Text doesn't."),
         SettingDef::bool(
             "editor.highlight_usages",
             "Highlight usages of element at caret",
@@ -1025,6 +1040,8 @@ pub fn platform() -> Vec<SettingDef> {
         ("editor.right_margin", "Appearance"),
         ("editor.font.zoom_gestures", "Mouse Control"),
         ("editor.highlight_usages", "Highlight on Caret Movement"),
+        ("editor.auto_import.on_the_fly", "Auto Import"),
+        ("editor.auto_import.on_paste", "Auto Import"),
         ("editor.preview_tab", "Editor Tabs"),
         ("editor.sticky_lines", "Sticky Lines"),
         ("editor.sticky_lines_max", "Sticky Lines"),

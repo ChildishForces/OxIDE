@@ -327,8 +327,14 @@ impl CallHierarchy {
     /// Each frame: the answers that came, the levels expanded and the
     /// toolbar's clicks; the tree given to the view if it changed.
     pub fn sync(&mut self, tree: &mut WidgetTree, analysis: &mut Analysis) {
-        // The only asker by id so far: answers nobody waits for are dropped.
-        for (s, id, answer) in std::mem::take(&mut analysis.answers) {
+        // Its own answers; others' stay for them (auto-import's, D-601).
+        let mine: Vec<_> = analysis
+            .answers
+            .extract_if(.., |(s, id, _)| {
+                self.pending.iter().any(|p| (p.0, p.1) == (*s, *id))
+            })
+            .collect();
+        for (s, id, answer) in mine {
             if let Some(i) = self.pending.iter().position(|p| (p.0, p.1) == (s, id)) {
                 let (_, _, node) = self.pending.remove(i);
                 let calls = answer.map_or_else(Vec::new, |a| calls(&a, self.direction));
