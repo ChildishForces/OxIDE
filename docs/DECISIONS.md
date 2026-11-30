@@ -9222,7 +9222,15 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
 - **Live:** View Difference on `adds_wrong` opened `[3, 4,]` against `[3, 5,]`, one per line, the `4`/`5` line highlighted, "1 of 1 difference".
 - **Not done:** IntelliJ's `<Click to see difference>` link in the output (the menu and ⌘D do it), and `assert_ne!` (nothing to compare).
 
-## Open Phase 0 items
+### D-624 · Doctest ▶ markers and doctest runs
+
+- **What:** RustRover's ▶ on each Rust code example in doc comments (`///` and `//!`, on the opening fence; not `ignore`, `text` or another language's blocks), running it with `cargo test --doc`. Results land in the test runner under their file (`src/lib.rs` ▸ `Point::origin (line 18)`), and the ▶ turns green or red as a test's does. Run Anything suggests `cargo test --doc --package P` for each library.
+- **How:** Rust's runnables gained doc examples as `Test` runnables whose path starts with a marker (`runnables::DOCTEST`), rustdoc's line, then the item's path in the file, found by tracking `impl`, `trait`, `struct`, `enum`, `union` and inline `mod` scopes (an impl named by its type as written, `Wrapper<T>`, as rustdoc prints it). `run.rs` names it as rustdoc does: `FILE - ITEM (line N)`, the file from the workspace's folder (Cargo runs rustdoc there: `crates/m/src/inner.rs - inner::f (line 2)`), the item from the library's root; only a library's files have them. The test tree's levels come from the language now (`TestOutput::segments`; a doctest is its file, then the rest), with a test's full name kept as its own.
+- **Filter:** rustdoc splits `--test-args` at whitespace, so a doctest's whole name can't be a filter (checked: `-- "src/lib.rs - Point::origin (line 18)" --exact` runs nothing). A ▶ runs `-- Point::origin` (all of that item's examples; the file's path for a module's own `//!` ones), and Rerun Failed does the same for failed doctests, without `--exact` then.
+- **Build and debug:** `--doc` can't take `--no-run`, so its Build step (D-615) builds the library (`build --lib`); debugging one says rustdoc builds and runs them.
+- **Live** (`/tmp/oxide-s1/s5b`, `--snapshot`): ▶ on lines 3 and 18 of `lib.rs`; Run on line 18's ran `cargo test --doc --package s5b -- Point::origin`, the tree showed `src/lib.rs` ▸ `Point::origin (line 18)` failed, and the ▶ turned red.
+- **Not done:** a doc example's failed line (its panic's place is in the generated program); no ▶ for `#[doc = "…"]` attributes or `/** */` blocks.
+
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
 

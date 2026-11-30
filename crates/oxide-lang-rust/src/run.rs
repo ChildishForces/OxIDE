@@ -152,9 +152,58 @@ fn has_lib(pkg_dir: &Path) -> bool {
     lib
 }
 
+/// The workspace a package is in: the nearest folder above (or its own)
+/// whose `Cargo.toml` has `[workspace]`, else the package's. Rustdoc
+/// names doctests by their file from there (D-624).
+fn workspace_root(pkg_dir: &Path) -> PathBuf {
+    pkg_dir
+        .ancestors()
+        .find(|d| {
+            std::fs::read_to_string(d.join("Cargo.toml"))
+                .is_ok_and(|t| t.lines().any(|l| l.trim() == "[workspace]"))
+        })
+        .unwrap_or(pkg_dir)
+        .to_path_buf()
+}
+
+/// A doctest's name as rustdoc gives it (D-624): `FILE - ITEM (line N)`,
+/// the file from the workspace's folder, the item's path from the
+/// library's root (`inner::Point::origin`; none for the root's own
+/// `//!`). `None` for anything but a doctest, or outside a library.
+fn doctest_name(file: &Path, runnable: &Runnable) -> Option<String> {
+    let RunnableKind::Test { path } = &runnable.kind else {
+        return None;
+    };
+    let [mark, line, item @ ..] = path.as_slice() else {
+        return None;
+    };
+    if mark != crate::runnables::DOCTEST {
+        return None;
+    }
+    let (pkg_dir, pkg) = package(file)?;
+    let (target, base) = locate(&pkg_dir, &pkg, file)?;
+    if target != Target::Lib {
+        return None;
+    }
+    let rel = file.strip_prefix(workspace_root(&pkg_dir)).ok()?;
+    let rel = rel.to_string_lossy().replace('\\', "/");
+    let item: Vec<String> = base.iter().chain(item).cloned().collect();
+    let item = if item.is_empty() {
+        String::new()
+    } else {
+        format!("{} ", item.join("::"))
+    };
+    Some(format!("{rel} - {item}(line {line})"))
+}
+
 /// A runnable's test name as libtest reports it (`module::tests::adds`),
 /// or its module's for a group of tests.
 fn test_name(file: &Path, runnable: &Runnable) -> Option<String> {
+    if let RunnableKind::Test { path } = &runnable.kind
+        && path.first().is_some_and(|p| p == crate::runnables::DOCTEST)
+    {
+        return doctest_name(file, runnable);
+    }
     let (pkg_dir, pkg) = package(file)?;
     let (_, base) = locate(&pkg_dir, &pkg, file)?;
     let path = match &runnable.kind {
@@ -205,8 +254,25 @@ fn for_tests(values: &Values, tests: &[String]) -> Values {
     let (program, args) = cargo_command(values);
     let mut cargo: Vec<String> = args.iter().take_while(|a| *a != "--").cloned().collect();
     cargo.push("--".into());
-    cargo.extend(tests.iter().cloned());
-    cargo.push("--exact".into());
+    // A doctest by its item's path (rustdoc splits its arguments at
+    // spaces, D-624), and then none exactly.
+    let mut doctests = false;
+    for t in tests {
+        match doctest_parts(t) {
+            Some((file, rest)) => {
+                doctests = true;
+                let filter = rest.rsplit_once(" (line ").map_or(file, |(item, _)| item);
+                let filter = if filter.is_empty() { file } else { filter };
+                if !cargo.iter().any(|c| c == filter) {
+                    cargo.push(filter.to_string());
+                }
+            }
+            None => cargo.push(t.clone()),
+        }
+    }
+    if !doctests {
+        cargo.push("--exact".into());
+    }
     let mut v = values.clone();
     v.insert("command".into(), program);
     v.insert("args".into(), join_args(&cargo));
@@ -456,6 +522,29 @@ fn run(file: &Path, runnable: &Runnable) -> Option<RunConfig> {
             .join("::")
     };
     let (name, args) = match &runnable.kind {
+        // A doctest (D-624): just it, `cargo test --doc`.
+        RunnableKind::Test { path }
+            if path.first().is_some_and(|p| p == crate::runnables::DOCTEST) =>
+        {
+            let name = doctest_name(file, runnable)?;
+            let (file_part, title) = name.split_once(" - ")?;
+            // Rustdoc splits its test arguments at spaces, so the whole
+            // name can't be a filter: the item's path is (its examples;
+            // the file's for its own `//!` ones).
+            let filter = match title.rsplit_once(" (line ") {
+                Some((item, _)) => item,
+                None => file_part,
+            };
+            let args = vec![
+                "test".into(),
+                "--doc".into(),
+                "--package".into(),
+                pkg.clone(),
+                "--".into(),
+                filter.to_string(),
+            ];
+            (format!("Doctest {title}"), args)
+        }
         RunnableKind::Main => {
             let (title, which) = match &target {
                 Target::Bin(b) => (format!("Run {b}"), vec!["--bin".into(), b.clone()]),
@@ -701,6 +790,10 @@ pub fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
             a.extend(opts.iter().cloned());
             (a, false, rest)
         }
+        "test" | "t" if opts.iter().any(|o| o == "--doc") => {
+            // Rustdoc builds and runs each example itself (D-624).
+            return Err("Doctests can't be debugged: rustdoc builds and runs them".into());
+        }
         "test" | "t" => {
             let mut a = vec!["test".to_string(), "--no-run".into()];
             a.extend(opts.iter().cloned());
@@ -899,8 +992,13 @@ const JSON_MESSAGES: &str = "--message-format=json-diagnostic-rendered-ansi";
 pub fn build_args(args: &[String]) -> Result<Vec<String>, String> {
     let cargo: Vec<String> = args.iter().take_while(|a| *a != "--").cloned().collect();
     let (sub, opts) = cargo.split_first().ok_or("No Cargo command")?;
+    // Doctests (D-624): rustdoc builds the examples; Cargo can't skip
+    // running them (`--no-run`), so the library builds instead.
+    let doc = opts.iter().any(|o| o == "--doc");
+    let opts: Vec<String> = opts.iter().filter(|o| *o != "--doc").cloned().collect();
     let mut out: Vec<String> = match sub.as_str() {
         "run" | "r" => vec!["build".into()],
+        "test" | "t" if doc => vec!["build".into(), "--lib".into()],
         "test" | "t" => vec!["test".into(), "--no-run".into()],
         "bench" => vec!["bench".into(), "--no-run".into()],
         "build" | "b" | "check" | "c" | "clippy" => vec![sub.clone()],
@@ -1375,6 +1473,11 @@ mod tests {
             a("test --no-run -p svc")[..]
         );
         assert!(build_args(&a("fmt")).is_err());
+        // Doctests (D-624): the library builds.
+        assert_eq!(
+            build_args(&a("test --doc --package svc -- x --exact")).unwrap(),
+            a("build --lib --package svc --message-format=json-diagnostic-rendered-ansi")
+        );
         let line = r#"{"reason":"compiler-message","message":{"message":"cannot find value `y` in this scope","code":{"code":"E0425"},"level":"error","spans":[{"file_name":"src/main.rs","byte_start":76,"byte_end":77,"line_start":4,"line_end":4,"column_start":20,"column_end":21,"is_primary":true,"suggested_replacement":null,"suggestion_applicability":null}],"children":[{"message":"a local variable with a similar name exists","level":"help","spans":[{"file_name":"src/main.rs","byte_start":76,"byte_end":77,"line_start":4,"column_start":20,"is_primary":true,"suggested_replacement":"s","suggestion_applicability":"MaybeIncorrect"}]}],"rendered":"error[E0425]: cannot find value `y` in this scope\n"}}"#;
         let mut r = (messages_reader(PathBuf::from("/w")))();
         let out = r.line(line);
@@ -1579,6 +1682,16 @@ mod tests {
         );
         let failed = (cargo.for_tests.unwrap())(&v, &["a::one".into(), "b::two".into()]);
         assert_eq!(failed["args"], "test -p app -- a::one b::two --exact");
+        // Doctests by their items' paths, none exactly (D-624).
+        let failed = (cargo.for_tests.unwrap())(
+            &v,
+            &[
+                "a::one".into(),
+                "src/lib.rs - P::o (line 3)".into(),
+                "src/lib.rs - (line 1)".into(),
+            ],
+        );
+        assert_eq!(failed["args"], "test -p app -- a::one P::o src/lib.rs");
     }
 
     #[test]
@@ -1801,6 +1914,45 @@ mod tests {
         assert_eq!(args(&r), "test --package svc --test big");
         assert!(tests_in(&dir.join("src")).is_none());
         assert!(tests_in(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A doc example's ▶ (D-624): `cargo test --doc` for just it, by
+    /// rustdoc's name, the file from the workspace's folder; none in a
+    /// binary.
+    #[test]
+    fn doc_examples_run_as_doctests() {
+        let dir = package_dir(true);
+        let src = "/// ```\n/// assert!(true);\n/// ```\npub fn f() {}\n";
+        let file = dir.join("src/routes/mod.rs");
+        let m = markers(&file, src);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].0, 0);
+        assert_eq!(m[0].1.name, "Doctest routes::f (line 1)");
+        assert_eq!(
+            m[0].1.args,
+            ["test", "--doc", "--package", "svc", "--", "routes::f"]
+        );
+        let r = crate::runnables::find(&file, src).remove(0);
+        assert_eq!(
+            test_name(&file, &r).as_deref(),
+            Some("src/routes/mod.rs - routes::f (line 1)")
+        );
+        // A workspace's member: the file from the workspace's folder.
+        let ws = dir.join("ws");
+        std::fs::create_dir_all(ws.join("m/src")).unwrap();
+        std::fs::write(ws.join("Cargo.toml"), "[workspace]\nmembers = [\"m\"]\n").unwrap();
+        std::fs::write(ws.join("m/Cargo.toml"), "[package]\nname = \"m\"\n").unwrap();
+        std::fs::write(ws.join("m/src/lib.rs"), "").unwrap();
+        let lib = ws.join("m/src/lib.rs");
+        let r = crate::runnables::find(&lib, "//! ```\n//! x();\n//! ```\n").remove(0);
+        assert_eq!(
+            test_name(&lib, &r).as_deref(),
+            Some("m/src/lib.rs - (line 1)")
+        );
+        // A binary has none.
+        let main = dir.join("src/main.rs");
+        assert!(markers(&main, src).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

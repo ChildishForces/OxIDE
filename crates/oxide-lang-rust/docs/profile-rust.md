@@ -139,7 +139,8 @@ Rust files show a green ▶ in the gutter next to things you can run:
 
 - a top-level `fn main` in a binary (`src/main.rs`, `src/bin/…`) or an example (`examples/…`);
 - each test function: any function with an attribute containing `test`, such as `#[test]` or `#[tokio::test]`;
-- each inline `mod` that holds tests, which runs every test in it.
+- each inline `mod` that holds tests, which runs every test in it;
+- each code example in a library's doc comments (`///` or `//!`), on its opening ```` ``` ````: a doctest. Blocks marked `ignore`, `text` or another language aren't tests and have none.
 
 Click a ▶ to open a menu with **Run '…'** and **Debug '…'**. Choosing one creates a temporary **Cargo** run configuration and runs it. OxIDE works out the Cargo command from where the file sits in its package (its library, a binary, an integration test in `tests/`, or an example) and from its module path:
 
@@ -149,6 +150,9 @@ Click a ▶ to open a menu with **Run '…'** and **Debug '…'**. Choosing one 
 | `fn main` in an example | Run *example* | `run --package P --example E` |
 | a test | Test *name* | `test --package P --lib` (or `--bin B`, `--test T`) `-- path::to::name --exact` |
 | a test module | Tests in *path* | `test --package P --lib` (or `--bin B`, `--test T`) `-- path::to::module` |
+| a doc example | Doctest *item* (line *N*) | `test --doc --package P -- path::to::item` |
+
+A doc example's run is filtered by its item's path, as rustdoc splits its test arguments at spaces and can't take the whole name: an item with several examples runs them all, each its own row in the test runner, under its file. Its result marks only its own ▶. Doctests can't be debugged (rustdoc builds and runs them itself); their Build step builds the library. Run Anything suggests `cargo test --doc --package P` for each library, to run them all.
 
 {{action:run.runContext}} and {{action:debug.debugContext}} run or debug the ▶ at or above the caret. See [Run configurations](doc:run-configurations).
 

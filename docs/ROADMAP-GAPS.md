@@ -182,7 +182,7 @@
 - [ ] Rerun Automatically (auto-test) (§2 Run tests; Medium)
 - [x] Failed line in test inspection (§2 Explore test results; Medium): D-622, a warning underline with the failure's message
 - [x] View difference for `assert_eq!` failures (§2 Explore test results; Medium): D-623, ⌘D or the test's menu
-- [ ] Doctest ▶ markers and doctest runs (§2 Doctests; Medium)
+- [x] Doctest ▶ markers and doctest runs (§2 Doctests; Medium): D-624, `cargo test --doc` filtered by the item
 - [ ] cargo-nextest as test runner (§2 Nextest; Medium)
 
 ### S6. Live templates

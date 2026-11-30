@@ -275,6 +275,13 @@ fn anything_suggestions(view: &window::View) -> Vec<String> {
                 out.push(line);
             }
             out.push(format!("cargo test --package {}", p.name));
+            // Its doctests alone (D-624), for a library.
+            if p.targets
+                .iter()
+                .any(|t| ["lib", "rlib", "proc-macro"].contains(&t.kind.as_str()))
+            {
+                out.push(format!("cargo test --doc --package {}", p.name));
+            }
         }
     }
     out
