@@ -110,6 +110,7 @@ fn analysis_thread(
             let editor_diags = diags
                 .into_iter()
                 .map(|d| EditorDiagnostic {
+                    runtime: false,
                     line: d.line as usize,
                     start: d.start as usize,
                     end: d.end as usize,
@@ -1143,6 +1144,7 @@ mod verify {
         let ef = tree.frame(editor);
         let line_y = move |line: f32| ef.y + (line + 0.5) * oxide_editor::LINE_HEIGHT;
         let diag = |line, start, end| EditorDiagnostic {
+            runtime: false,
             line,
             start,
             end,

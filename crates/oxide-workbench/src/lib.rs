@@ -9130,9 +9130,30 @@ impl Workbench {
         }
     }
 
+    /// Where a failed test's mark goes on its line (D-629), byte offsets:
+    /// the failing call's name from `column` (a character's), as IntelliJ
+    /// marks its method's identifier (`assert_eq` of `assert_eq!(…)`),
+    /// else the rest of the line; never inside its indentation.
+    fn failed_call_range(text: &str, column: usize) -> (usize, usize) {
+        let indent = text.len() - text.trim_start().len();
+        let start = text
+            .char_indices()
+            .nth(column)
+            .map_or(indent, |(b, _)| b)
+            .max(indent)
+            .min(text.len());
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let end = start
+            + text[start..]
+                .find(|c: char| !word(c))
+                .unwrap_or(text.len() - start);
+        let end = if end > start { end } else { text.len() };
+        (start, end.max(start + 1))
+    }
+
     /// Failed tests' lines in open editors (D-622), IntelliJ's failed
-    /// line inspection: a wavy underline from where it failed to the
-    /// line's end, the failure's message as its tooltip. Again when the
+    /// line inspection: the failing call's name underlined as a runtime
+    /// error (D-629), the failure's message as its tooltip. Again when the
     /// results or the open editors change.
     fn mark_failed_lines(&mut self, tree: &mut WidgetTree) {
         let docs = self.all_docs();
@@ -9154,22 +9175,17 @@ impl Workbench {
                 .map(|f| {
                     let text = e.buffer.line(f.line).to_string();
                     let text = text.trim_end();
-                    let indent = text.len() - text.trim_start().len();
-                    let start = text
-                        .char_indices()
-                        .nth(f.column)
-                        .map_or(indent, |(b, _)| b)
-                        .max(indent)
-                        .min(text.len());
+                    let (start, end) = Self::failed_call_range(text, f.column);
                     let message = if f.message.is_empty() {
                         format!("Test {} failed", f.test)
                     } else {
                         format!("Test {} failed: {}", f.test, f.message)
                     };
                     oxide_editor::EditorDiagnostic {
+                        runtime: true,
                         line: f.line,
                         start,
-                        end: text.len().max(start + 1),
+                        end,
                         message,
                         error: false,
                     }
@@ -13403,7 +13419,7 @@ impl Workbench {
             {
                 help.items.insert(0, MenuItem::Action(DOCUMENTATION));
             }
-            // A Git menu, after Run (D-152).
+            // A Git menu, after Tools (D-152, D-629).
             // File › Open… first (D-375).
             if let Some(file) = bar.menus.iter_mut().find(|m| m.title == "File")
                 && !file
@@ -13464,11 +13480,26 @@ impl Workbench {
                     ],
                 )));
             }
-            if !bar.menus.iter().any(|m| m.title == "Git") {
+            // A Tools menu, after Run (D-629), as IntelliJ's: Save as
+            // Live Template is where RustRover has it.
+            if !bar.menus.iter().any(|m| m.title == "Tools") {
                 let at = bar
                     .menus
                     .iter()
                     .position(|m| m.title == "Run")
+                    .map_or(bar.menus.len(), |i| i + 1);
+                bar.menus.insert(
+                    at,
+                    oxide_ui::kit::Menu::new(
+                        "Tools",
+                        vec![MenuItem::Action(actions::SAVE_AS_LIVE_TEMPLATE)],
+                    ),
+                );
+            }
+            if !bar.menus.iter().any(|m| m.title == "Git") {
+                let at = ["Tools", "Run"]
+                    .iter()
+                    .find_map(|t| bar.menus.iter().position(|m| m.title == *t))
                     .map_or(bar.menus.len(), |i| i + 1);
                 bar.menus.insert(
                     at,
@@ -20428,6 +20459,46 @@ mod tests {
 
     /// A language's server requests (D-595) are actions in View after
     /// Type Info, with their keys, and never among the tool windows.
+    /// A Tools menu between Run and Git, with Save as Live Template, as
+    /// IntelliJ's (D-629); installing twice adds it once.
+    #[test]
+    fn tools_menu_sits_between_run_and_git() {
+        let (_tree, wb, _dir) = bench();
+        let mut keymap = Keymap::default();
+        let mut registry = ActionRegistry::default();
+        let mut menu = Some(MenuBar::standard("OxIDE"));
+        wb.install(&mut keymap, &mut registry, &mut menu);
+        wb.install(&mut keymap, &mut registry, &mut menu);
+        let bar = menu.unwrap();
+        let titles: Vec<&str> = bar.menus.iter().map(|m| m.title.as_str()).collect();
+        let at = |t: &str| titles.iter().position(|x| *x == t).unwrap();
+        assert_eq!(at("Tools"), at("Run") + 1);
+        assert_eq!(at("Git"), at("Tools") + 1);
+        assert_eq!(titles.iter().filter(|t| **t == "Tools").count(), 1);
+        let has = |t: &str| {
+            bar.menus[at(t)]
+                .items
+                .iter()
+                .any(|i| matches!(i, MenuItem::Action(a) if *a == actions::SAVE_AS_LIVE_TEMPLATE))
+        };
+        assert!(has("Tools"));
+        assert!(!has("Code"));
+    }
+
+    /// A failed test's mark covers the failing call's name (D-629).
+    #[test]
+    fn failed_marks_cover_the_calls_name() {
+        let r = Workbench::failed_call_range;
+        let line = "        assert_eq!(v, vec![3, 5]);";
+        assert_eq!(r(line, 8), (8, 17));
+        // Past the line, or in its indentation: from the code's start.
+        assert_eq!(r(line, 2), (8, 17));
+        // On punctuation: the rest of the line.
+        let line = "    (a)";
+        assert_eq!(r(line, 4), (4, 7));
+        assert_eq!(r("", 3), (0, 1));
+    }
+
     #[test]
     fn server_requests_are_in_the_view_menu() {
         let (_tree, mut wb, _dir) = bench();

@@ -44,7 +44,7 @@ Select some code and press {{action:editor.surroundWithLiveTemplate}} (**Code** 
 
 **Add** makes a new template in the selected template's group, **Duplicate** copies the selected one, and **Remove** deletes it. A change to a built-in template replaces it with your version. **Restore Defaults** puts back the built-in templates as they ship, keeping your own. Changes take effect with **Apply** or **OK**. Your templates and changes are kept in `settings.toml`, under `live_templates`.
 
-To make a template from code you've written, select it and choose {{action:editor.saveAsLiveTemplate}} (**Code** menu). The Settings window opens on this page with a new template holding the selection, applicable in the file's language.
+To make a template from code you've written, select it and choose {{action:editor.saveAsLiveTemplate}} (**Tools** menu). The Settings window opens on this page with a new template holding the selection, applicable in the file's language.
 
 ## Expressions
 

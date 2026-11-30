@@ -245,6 +245,7 @@ impl LspMode {
                             };
                             let end_col = b.char_to_line_col(end).1.max(col + 1);
                             EditorDiagnostic {
+                                runtime: false,
                                 line,
                                 start: b.line_col_to_byte(line, col),
                                 end: b.line_col_to_byte(

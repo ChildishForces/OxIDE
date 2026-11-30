@@ -1407,6 +1407,7 @@ impl Analysis {
             .map(|d| {
                 let (line, start, end) = underline(&rope, &d.range);
                 EditorDiagnostic {
+                    runtime: false,
                     line,
                     start,
                     end,
@@ -3397,6 +3398,7 @@ impl Analysis {
             .map(|d| {
                 let (line, start, end) = underline(&rope, &d.range);
                 EditorDiagnostic {
+                    runtime: false,
                     line,
                     start,
                     end,

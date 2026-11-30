@@ -266,6 +266,10 @@ pub struct EditorDiagnostic {
     pub message: String,
     /// An error, else a warning (D-590).
     pub error: bool,
+    /// A runtime error (D-629: a failed test's line), IntelliJ's
+    /// `RUNTIME_ERROR`: a bold dotted underline in its own colour, and
+    /// its own mark on the scrollbar, rather than a wave.
+    pub runtime: bool,
 }
 
 /// Which problems an editor shows (D-590), IntelliJ's highlighting
@@ -6399,7 +6403,11 @@ impl Widget for EditorView {
                 let b1 = d.end.min(text_len).max(b0);
                 let x0 = text_x + shaped.x_for_byte(tp(b0)) / s;
                 let x1 = (text_x + shaped.x_for_byte(ep(b1)) / s).max(x0 + self.char_w);
-                wavy(cx, x0, x1, y + self.line_h - 3.0);
+                if d.runtime {
+                    dotted(cx, x0, x1, y + self.line_h - 3.0);
+                } else {
+                    wavy(cx, x0, x1, y + self.line_h - 3.0);
+                }
                 self.diag_hitboxes
                     .push((Rect::new(x0, y, x1 - x0, self.line_h), i));
             }
@@ -6514,9 +6522,14 @@ impl Widget for EditorView {
         }
         for d in &self.diagnostics {
             let m = self.stripe_mark(d.line);
+            let color = if d.runtime {
+                theme::EDITOR_RUNTIME_ERROR_STRIPE
+            } else {
+                ERROR_STRIPE
+            };
             cx.scene.quad(Quad::fill(
                 Rect::new(track.x + 3.0, m.y + 1.0, 7.0, 3.0),
-                ERROR_STRIPE.get(),
+                color.get(),
             ));
         }
         if self.shows_thumb() {
@@ -7300,6 +7313,22 @@ fn wavy(cx: &mut DrawCx, x0: f32, x1: f32, y: f32) {
             ERROR.get(),
         ));
         x += step;
+    }
+}
+
+/// IntelliJ's bold dotted underline (`BOLD_DOTTED_LINE`, D-629) from `x0`
+/// to `x1` at baseline `y`: a runtime error's.
+fn dotted(cx: &mut DrawCx, x0: f32, x1: f32, y: f32) {
+    let mut x = x0;
+    while x < x1 {
+        cx.scene.quad(
+            Quad::fill(
+                Rect::new(x, y, 2.0_f32.min(x1 - x), 2.0),
+                theme::EDITOR_RUNTIME_ERROR.get(),
+            )
+            .rounded(1.0),
+        );
+        x += 4.0;
     }
 }
 
@@ -8320,6 +8349,7 @@ mod tests {
         let (mut tree, id) = in_tree("let a = 1;\nlet b = 2;\n");
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
         let d = |line: usize, error: bool, message: &str| EditorDiagnostic {
+            runtime: false,
             line,
             start: 4,
             end: 5,
@@ -8401,6 +8431,7 @@ mod tests {
         let text: String = (0..40).map(|i| format!("line {i}\n")).collect();
         let (mut tree, id) = in_tree(&text);
         let p = |line, error| EditorDiagnostic {
+            runtime: false,
             line,
             start: 0,
             end: 4,
@@ -8542,6 +8573,7 @@ mod tests {
             "no problems: not the editor's"
         );
         let problem = |line, start, end, message: &str| EditorDiagnostic {
+            runtime: false,
             line,
             start,
             end,
@@ -9438,6 +9470,7 @@ mod tests {
     fn diagnostics_changes_dirty_only_affected_rows() {
         let mut e = editor("a\nb\nc\nd\n");
         let d = |line| EditorDiagnostic {
+            runtime: false,
             line,
             start: 0,
             end: 1,
@@ -9467,6 +9500,7 @@ mod tests {
     fn extra_diagnostics_join_the_servers() {
         let mut e = editor("a\nb\nc\n");
         let d = |line, error| EditorDiagnostic {
+            runtime: false,
             line,
             start: 0,
             end: 1,

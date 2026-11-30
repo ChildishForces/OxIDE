@@ -9266,6 +9266,23 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
 - **Not done:** IntelliJ's per-group enable checkboxes, "By default expand with" (Tab only), "Edit Variables" as a dialog (the variables show under the text instead), reordering variables (Tab follows the text's order for new ones, the declared order for the rest), the abbreviation clash warning (a clash keeps one of the two), and importing or exporting template XML (sharing-live-templates.html).
 - **Live check** (snapshot, a copy in `/tmp/oxide-s1/lt`, its own state folder): Save as Live Template with `let names = vec!["a", "b"];` selected opened Settings on Editor ▸ Live Templates with a `User` ▸ `abbreviation` template holding that line, the list scrolled to it, applicable in Rust (its kinds ticked under it); clicking `pd` showed `EXPRESSION` and `EXPRESSION_COPY` (expression `EXPRESSION`) with their fields and toggles. Also with this build, D-627's Surround with Live Template: ⌥⌘J over `1 + 2` in `let n = 1 + 2;` listed `dbg`, and Enter gave `let n = dbg!(1 + 2);`. The page has no `--verify-partial` run: it's built from existing kit widgets (lists, fields, toggles, a scroll view) whose damage the verifiers cover.
 
+### D-629 · S5 and S6's open questions answered (user)
+
+Chris's answers to the questions left in D-616, D-618, D-622, D-623, D-625, D-627 and D-628:
+
+- **Profile switcher (D-616):** stays in the status bar. RustRover has no equivalent in the title bar, being only for Rust.
+- **Run Anything (D-618):** a typed command that isn't a tool's runs in the Run window, as now, not the Terminal.
+- **Rerun Automatically (D-625):** its toolbar button is indication enough; no marker in the editor or on the Run tab.
+- **`assert_eq!`'s sides (D-623), as RustRover's:** checked against intellij-rust's `CargoTestEventsConverter.kt`, which passes `left` as **actual** and `right` as **expected** (`addAttribute("actual", diff.left)`, `addAttribute("expected", diff.right)`). D-623 had them the other way round, from memory; now `Failure::compare` is `(right, left)`. Only `==` gets a diff there too, so `assert_ne!` stays without one.
+- **The failed line (D-622), as RustRover's:** intellij-rust itself has no failed-line mark (only the gutter's red icon); the mark comes from IntelliJ's `TestFailedLineInspection` (`jvm-analysis-impl`), so OxIDE follows that:
+  - the failing call's **name** is marked (`methodIdentifier`: `assert_eq` of `assert_eq!(…)`), not from the call to the line's end; `Workbench::failed_call_range` takes the word at the panic's column, else the rest of the line;
+  - with `CodeInsightColors.RUNTIME_ERROR`: a bold dotted underline (`EFFECT_TYPE` 5) in `#f49810` with an error-stripe mark in `#9e2927` (Darcula) or `#cf5b56` (Default), no foreground or background. New theme tokens `editor.runtime_error` and `editor.runtime_error_stripe`; the editor's `EditorDiagnostic::runtime` draws it (`dotted`) instead of the wave;
+  - still a warning (the inspection's level is WARNING), counted with the file's problems.
+  - Still not done: the inspection's Run and Debug quick fixes on ⌥⏎ (Debug adds a breakpoint at the failing line first), and walking the stack to the test's own frame for a panic inside a dependency.
+- **OxIDE's own Rust templates (D-627):** `if`, `else`, `match`, `st`, `en`, `tr` and `dbg` stay, in their own file apart from intellij-rust's.
+- **Save as Live Template (D-628):** in a **Tools** menu, as RustRover has it (Tools ▸ Save as Live Template), between Run and Git as IntelliJ's bar orders them (Build, Run, Tools, Git, Window). It's the menu's only item for now; nothing else OxIDE has belongs to IntelliJ's Tools menu.
+- **Live** (`/tmp/oxide-s1/s5b`, its own state folder, `--snapshot`): Run Context on `adds_wrong` underlined `assert_eq` on line 39 with orange dots, a red mark in the stripe, and the problems widget counted 1 warning.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

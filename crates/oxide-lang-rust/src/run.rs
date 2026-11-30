@@ -358,8 +358,8 @@ fn doctest_parts(name: &str) -> Option<(&str, &str)> {
 /// What a failed test's output says (D-622, D-623): the panic's place
 /// (`panicked at src/lib.rs:39:9:`, or before Rust 1.73 `panicked at
 /// 'message', src/lib.rs:39:9`), its message, and an `assert_eq!`'s two
-/// sides (`left` as expected, `right` as actual, as intellij-rust has
-/// them). A doctest's place is in the generated program, so it has none.
+/// sides (`left` as actual, `right` as expected, as intellij-rust has
+/// them: D-629). A doctest's place is in the generated program, so it has none.
 fn libtest_failure(name: &str, output: &str) -> Option<Failure> {
     let lines: Vec<&str> = output.lines().collect();
     let at = lines.iter().position(|l| l.contains(" panicked at "))?;
@@ -405,7 +405,7 @@ fn libtest_failure(name: &str, output: &str) -> Option<Failure> {
     };
     let equal = message.contains("left == right");
     let compare = match (equal, side("left:"), side("right:")) {
-        (true, Some(l), Some(r)) => Some((pretty_debug(&l), pretty_debug(&r))),
+        (true, Some(l), Some(r)) => Some((pretty_debug(&r), pretty_debug(&l))),
         _ => None,
     };
     let at = if doctest_parts(name).is_some() {
@@ -1997,19 +1997,19 @@ mod tests {
         );
         assert_eq!(
             f.compare,
-            Some(("[\n    3,\n    4,\n]".into(), "[\n    3,\n    5,\n]".into()))
+            Some(("[\n    3,\n    5,\n]".into(), "[\n    3,\n    4,\n]".into()))
         );
         let old = "thread 'a' panicked at 'assertion failed: `(left == right)`\n  left: `1`,\n right: `2`', src/main.rs:4:5\n";
         let f = libtest_failure("a", old).unwrap();
         assert_eq!(f.at, Some(("src/main.rs".into(), 4, 5)));
-        assert_eq!(f.compare, Some(("1".into(), "2".into())));
+        assert_eq!(f.compare, Some(("2".into(), "1".into())));
         let plain = "thread 'b' panicked at crates/x/src/lib.rs:3:1:\nboom\n";
         let f = libtest_failure("b", plain).unwrap();
         assert_eq!((f.message.as_str(), f.compare), ("boom", None));
         let doc = "thread 'main' (1) panicked at src/lib.rs:6:1:\nassertion `left == right` failed\n  left: 0\n right: 1\n";
         let f = libtest_failure("src/lib.rs - Point::origin (line 18)", doc).unwrap();
         assert_eq!(f.at, None);
-        assert_eq!(f.compare, Some(("0".into(), "1".into())));
+        assert_eq!(f.compare, Some(("1".into(), "0".into())));
         assert!(libtest_failure("c", "no panic here").is_none());
     }
 

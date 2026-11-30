@@ -50,7 +50,7 @@ Click **Rerun Automatically** in the Run tool window's toolbar while a test run 
 
 ## The failed line in the editor
 
-When a test fails and its tool says where (the line of the failed assertion), that line is underlined in the editor with a wavy warning line, as IntelliJ's failed line inspection does. Hover over it, or look at the end of the line, to read the failure's message. The mark is counted with the file's other problems and has a mark in the error stripe. It goes away when that test passes in a later run.
+When a test fails and its tool says where (the line of the failed assertion), the failing call on that line is underlined in the editor with an orange dotted line, as IntelliJ's failed line inspection marks runtime errors. Hover over it, or look at the end of the line, to read the failure's message. The mark is counted with the file's other problems and has a mark in the error stripe. It goes away when that test passes in a later run.
 
 ## View Difference
 

@@ -255,6 +255,10 @@ tokens! {
     /// Error underlines and their marks on the scrollbar.
     EDITOR_ERROR = "editor.error";
     EDITOR_ERROR_STRIPE = "editor.error_stripe";
+    /// A runtime error's underline and mark (D-629: a failed test's line),
+    /// IntelliJ's `RUNTIME_ERROR`.
+    EDITOR_RUNTIME_ERROR = "editor.runtime_error";
+    EDITOR_RUNTIME_ERROR_STRIPE = "editor.runtime_error_stripe";
     /// A folded region's row.
     FOLD_ROW = "editor.fold_row";
     EDITOR_SCROLLBAR = "editor.scrollbar";
