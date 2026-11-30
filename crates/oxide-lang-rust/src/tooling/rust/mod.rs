@@ -377,6 +377,9 @@ pub struct Target {
     pub kind: String,
     pub name: String,
     pub src: PathBuf,
+    /// Its `required-features` (D-638: added to a configuration's
+    /// command when it's built or run).
+    pub required_features: Vec<String>,
 }
 
 /// Parse `cargo metadata --format-version 1 --no-deps` output: the
@@ -447,6 +450,14 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Package>, String> {
                                 kind: kind.to_string(),
                                 name: t["name"].as_str().unwrap_or("").to_string(),
                                 src: t["src_path"].as_str().unwrap_or("").into(),
+                                required_features: t["required-features"]
+                                    .as_array()
+                                    .map(|a| {
+                                        a.iter()
+                                            .filter_map(|f| f.as_str().map(str::to_string))
+                                            .collect()
+                                    })
+                                    .unwrap_or_default(),
                             }
                         })
                         .collect()
@@ -747,6 +758,31 @@ impl BackgroundTask for CargoSync {
         // they or its filter change. Nothing for the status bar: the sync
         // reports in the Build window (D-252).
         if let Some(r) = result {
+            // Targets' required features, for the configurations' commands
+            // (D-638).
+            if let Ok(packages) = &r {
+                crate::run::set_workspace(
+                    &self.root,
+                    packages
+                        .iter()
+                        .map(|p| crate::run::WorkspacePackage {
+                            name: p.name.clone(),
+                            dir: p
+                                .manifest
+                                .parent()
+                                .map(Path::to_path_buf)
+                                .unwrap_or_default(),
+                            targets: p
+                                .targets
+                                .iter()
+                                .map(|t| {
+                                    (t.kind.clone(), t.name.clone(), t.required_features.clone())
+                                })
+                                .collect(),
+                        })
+                        .collect(),
+                );
+            }
             *self.view.packages.borrow_mut() = Some(r);
             self.view.dirty.set(true);
             self.view.synced.set(self.view.synced.get() + 1);
@@ -944,6 +980,7 @@ mod tests {
                 kind: "bin".into(),
                 name: "axum-service".into(),
                 src: "/w/src/main.rs".into(),
+                required_features: Vec::new(),
             }]
         );
         assert!(parse_metadata("not json").is_err());

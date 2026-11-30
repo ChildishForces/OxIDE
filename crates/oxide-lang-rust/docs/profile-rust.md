@@ -184,7 +184,11 @@ Debugging needs a single test binary: a configuration that builds several (a `te
 | **Working directory** | the project root | A folder relative to the project; leave it empty for the project root |
 | **Channel** | Default | The toolchain to run with: Stable, Beta, Nightly or Dev run `cargo +nightly …` and so on; Default uses the project's (`rust-toolchain.toml`, else rustup's default) |
 | **Backtrace** | Short | `RUST_BACKTRACE` for the program: Short (`short`), Full (`full`) or No (`0`). A value in the environment variables wins |
+| **Implicitly add required features if possible** | on | Adds the `required-features` of the targets the command names (`--bin tool`, `--example demo`, `--lib`…) as `--features=…`, from the last Cargo sync. In a workspace, the package is the one `--package` names (run from the workspace's folder, `--package NAME` becomes `--manifest-path` to its `Cargo.toml`, as in RustRover), or the one whose folder the command runs in |
 | **Use all features in tests** | off | Adds `--all-features` to `test` and `bench` commands |
+| **Emulate terminal in output console** | off | Runs the program on a pseudo-terminal and shows it in a terminal emulator in its Run tab, so programs that draw on the terminal (progress bars, colours that need a terminal, full-screen programs) work. What you type goes straight to the program. Tests always run in the console, so their results can be read |
+| **Run with root privileges** | off | Runs the program as root: Cargo builds it as you, then runs it through macOS's password prompt (Linux: `pkexec`). For a command other than `run` (`install`, say), Cargo itself runs as root. Tests don't (as in RustRover). macOS shows the program's output when it ends. On Windows it's **Run with Administrator privileges**, not available yet |
+| **Redirect input from** | none | A file the program reads as its standard input (relative paths are in the working directory), instead of what you type in the Run window |
 
 Like every run configuration, a Cargo configuration can also set environment variables and can be stored as a project file. See [Run configurations](doc:run-configurations) and the [run configuration types reference](doc:reference-run-types).
 

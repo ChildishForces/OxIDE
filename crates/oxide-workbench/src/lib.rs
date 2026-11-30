@@ -1539,6 +1539,12 @@ pub struct Workbench {
     /// Configurations waiting on their steps before launch (D-615).
     launching: Vec<Launching>,
     launch_seq: u64,
+    /// A launch whose settings page shows first (D-637: "Show the
+    /// run/debug configuration settings before start"): the
+    /// configuration, whether it's debugged, and whether Edit
+    /// Configurations is still to open.
+    launch_editing: Option<(String, bool)>,
+    launch_edit_open: bool,
     /// Coding agents (ADR 0014, D-260).
     agents: agents::Agents,
     /// The Notifications tool window (D-326).
@@ -1853,15 +1859,22 @@ struct Launching {
     steps: std::collections::VecDeque<run_configs::BeforeLaunch>,
     waiting: Option<LaunchWait>,
     /// The title bar's configuration once it's launched: itself, or the
-    /// compound it's in (D-617).
+    /// compound it's in (D-617), or the configuration it's a step of.
     select: String,
+    /// The configurations whose launch led here, itself last (D-637): a
+    /// step that would launch one of them again is a cycle, skipped.
+    chain: Vec<String>,
+    /// The launch this one is a step of (D-637), which waits for it and
+    /// fails with it.
+    parent: Option<u64>,
 }
 
-/// What a launch waits for: a build (or command) it started, or another
-/// configuration's run to end.
+/// What a launch waits for: a build it started, or runs to end (other
+/// configurations as steps, launched after their own steps, or an
+/// external command), each with exit code 0 (D-637).
 enum LaunchWait {
     Build,
-    Run(String),
+    Runs(Vec<String>),
 }
 
 pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
@@ -2781,6 +2794,8 @@ impl Workbench {
             build_shown: false,
             launching: Vec::new(),
             launch_seq: 0,
+            launch_editing: None,
+            launch_edit_open: false,
             agents,
             notifications,
             agent_env: Vec::new(),
@@ -7582,24 +7597,56 @@ impl Workbench {
     }
 
     /// Run a configuration (it becomes the selected one), after the steps
-    /// before it launches (D-615).
+    /// before it launches (D-615); its settings page first if it says so
+    /// (D-637).
     fn run_configuration(&mut self, name: &str) {
-        self.launch(name, false, &mut Vec::new());
+        self.launch_top(name, false, true);
     }
 
     /// Debug a configuration, after the steps before it launches (D-615).
     fn debug_configuration(&mut self, tree: &mut WidgetTree, name: &str) {
-        if self.launch(name, true, &mut Vec::new()) {
+        if self.launch_top(name, true, true) {
             self.debug_now(tree, name);
         }
+    }
+
+    /// A launch asked for (not a step of another): when the configuration
+    /// says "Show the run/debug configuration settings before start" (and
+    /// `ask`), Edit Configurations opens at it first and it launches on
+    /// OK, Run or Debug there (D-637), as IntelliJ's. True when it's to be
+    /// debugged now (no steps).
+    fn launch_top(&mut self, name: &str, debug: bool, ask: bool) -> bool {
+        if ask
+            && self
+                .run_configs
+                .get(name)
+                .is_some_and(|c| c.options.show_page)
+        {
+            self.run_configs.selected = Some(name.to_string());
+            self.launch_editing = Some((name.to_string(), debug));
+            self.launch_edit_open = true;
+            if let Some(w) = &self.waker {
+                w.wake();
+            }
+            return false;
+        }
+        self.launch(name, debug, &mut Vec::new(), None)
     }
 
     /// Launch `name` once its steps before launch are done (D-615): with
     /// none, says so (true) for the caller to launch it now (`run` is
     /// started here); else they go as builds, runs and commands from
     /// `advance_launch`, each waited for. A compound launches each of its
-    /// configurations so (D-617; `seen` stops one that holds itself).
-    fn launch(&mut self, name: &str, debug: bool, seen: &mut Vec<String>) -> bool {
+    /// configurations so (D-617). `seen`: the configurations whose launch
+    /// led here (a compound's, or those it's a step of, D-637), so one
+    /// that holds itself stops; `parent`: the launch it's a step of.
+    fn launch(
+        &mut self,
+        name: &str,
+        debug: bool,
+        seen: &mut Vec<String>,
+        parent: Option<u64>,
+    ) -> bool {
         let Some(c) = self.run_configs.get(name).cloned() else {
             return false;
         };
@@ -7618,13 +7665,14 @@ impl Workbench {
                 self.notice = Some(format!("\u{201c}{}\u{201d} has nothing to run", c.name));
             }
             for m in members {
-                self.launch(&m, false, seen);
+                self.launch(&m, false, &mut seen.clone(), parent);
             }
             // The compound stays the title bar's.
-            self.run_configs.selected = Some(c.name.clone());
+            self.run_configs.selected = seen.first().cloned();
             return false;
         }
-        // What the title bar keeps: this, or the compound it's in.
+        // What the title bar keeps: this, or the compound (or the
+        // configuration) whose launch this is part of.
         let select = seen.first().cloned().unwrap_or_else(|| c.name.clone());
         self.run_configs.selected = Some(select.clone());
         let steps = self.run_configs.before_launch(&c);
@@ -7645,6 +7693,8 @@ impl Workbench {
             steps: steps.into(),
             waiting: None,
             select,
+            chain: seen.clone(),
+            parent,
         });
         if let Some(w) = &self.waker {
             w.wake();
@@ -7655,34 +7705,59 @@ impl Workbench {
     /// Each launch's next step, unless it waits for one (D-615); at the
     /// end, the configuration itself.
     fn advance_launch(&mut self, tree: &mut WidgetTree) {
-        let mut k = 0;
-        while k < self.launching.len() {
-            if self.advance_one(tree, k) {
-                self.launching.remove(k);
-            } else {
-                k += 1;
+        // By id: a step's launch may add launches (advanced at once too),
+        // or end others.
+        let mut done: Vec<u64> = Vec::new();
+        while let Some(id) = self
+            .launching
+            .iter()
+            .map(|l| l.id)
+            .find(|id| !done.contains(id))
+        {
+            done.push(id);
+            if self.advance_one(tree, id) {
+                self.launching.retain(|l| l.id != id);
             }
         }
     }
 
-    /// Launch `k`'s steps on; true once it's done with (launched or
+    /// Launch `id`'s steps on; true once it's done with (launched or
     /// given up).
-    fn advance_one(&mut self, tree: &mut WidgetTree, k: usize) -> bool {
+    fn advance_one(&mut self, tree: &mut WidgetTree, id: u64) -> bool {
         loop {
-            let l = &mut self.launching[k];
-            match &l.waiting {
+            let Some(k) = self.launching.iter().position(|l| l.id == id) else {
+                return true;
+            };
+            match &self.launching[k].waiting {
                 Some(LaunchWait::Build) => return false,
-                Some(LaunchWait::Run(n)) => {
-                    let n = n.clone();
-                    if self.run.busy(&n) {
+                Some(LaunchWait::Runs(names)) => {
+                    let names = names.clone();
+                    // Still on its own steps, or running.
+                    if names.iter().any(|n| {
+                        self.run.busy(n)
+                            || self
+                                .launching
+                                .iter()
+                                .any(|l| l.parent == Some(id) && l.name == *n)
+                    }) {
                         return false;
+                    }
+                    // Each must have ended with exit code 0 (IntelliJ's
+                    // `processTerminated`: `exitCode == 0`).
+                    if let Some(bad) = names
+                        .iter()
+                        .find(|n| self.run.exit_code(n) != Some(Some(0)))
+                    {
+                        let why = format!("\u{201c}{bad}\u{201d} didn't end with exit code 0");
+                        self.fail_launch(id, &why);
+                        return true;
                     }
                     self.launching[k].waiting = None;
                 }
                 None => {}
             }
             let l = &mut self.launching[k];
-            let (id, name, debug) = (l.id, l.name.clone(), l.debug);
+            let (name, debug) = (l.name.clone(), l.debug);
             let Some(step) = l.steps.pop_front() else {
                 let select = l.select.clone();
                 if debug {
@@ -7705,34 +7780,98 @@ impl Workbench {
                         self.launching[k].waiting = Some(LaunchWait::Build);
                     }
                 }
+                run_configs::BeforeLaunch::BuildProject => {
+                    if let Some(b) = self.project_builds.iter().find_map(|b| b(&self.settings)) {
+                        self.start_build(b, purpose);
+                        self.launching[k].waiting = Some(LaunchWait::Build);
+                    }
+                }
                 run_configs::BeforeLaunch::Run(other) => {
-                    if other != name && self.run_configs.get(&other).is_some() {
-                        self.run_now(&other);
-                        self.launching[k].waiting = Some(LaunchWait::Run(other));
+                    // Another configuration, launched after its own steps
+                    // (IntelliJ's `RunConfigurationBeforeRunProvider` runs
+                    // it as any launch); one already in this chain would
+                    // be a cycle, and a missing one is skipped (IDEA-155476).
+                    let chain = self.launching[k].chain.clone();
+                    let Some(o) = self.run_configs.get(&other).cloned() else {
+                        continue;
+                    };
+                    if chain.contains(&o.name) {
+                        continue;
+                    }
+                    let names = if o.kind == run_configs::COMPOUND {
+                        run_configs::members(&o.values)
+                            .into_iter()
+                            .filter(|m| !chain.contains(m))
+                            .collect()
+                    } else {
+                        vec![o.name.clone()]
+                    };
+                    for n in &names {
+                        let mut seen = chain.clone();
+                        self.launch(n, false, &mut seen, Some(id));
+                    }
+                    let select = self
+                        .launching
+                        .iter()
+                        .find(|l| l.id == id)
+                        .map(|l| l.select.clone());
+                    self.run_configs.selected = select;
+                    if let Some(l) = self.launching.iter_mut().find(|l| l.id == id) {
+                        l.waiting = Some(LaunchWait::Runs(names));
                     }
                 }
                 run_configs::BeforeLaunch::Command(line) => {
+                    // IntelliJ's external tool: a Run tab of its own,
+                    // waited for.
                     let mut args = run_configs::split_args(&line);
                     if args.is_empty() {
                         continue;
                     }
                     let program = args.remove(0);
-                    self.start_build(
-                        builds::BuildCommand {
-                            title: line.clone(),
-                            config: profile::RunConfig {
-                                name: line.clone(),
-                                program,
-                                args,
-                                cwd: self.root_dir.clone(),
-                                env: Vec::new(),
-                            },
-                            reader: None,
+                    self.run.start(
+                        profile::RunConfig {
+                            name: line.clone(),
+                            program,
+                            args,
+                            cwd: self.root_dir.clone(),
+                            ..Default::default()
                         },
-                        purpose,
+                        None,
                     );
-                    self.launching[k].waiting = Some(LaunchWait::Build);
+                    self.launching[k].waiting = Some(LaunchWait::Runs(vec![line]));
                 }
+                run_configs::BeforeLaunch::Browser(url) => {
+                    // IntelliJ's Launch Web Browser: opened, not waited for.
+                    if !url.trim().is_empty() {
+                        oxide_ui::open_url(url.trim());
+                    }
+                }
+            }
+        }
+    }
+
+    /// A launch gives up (D-615): a step failed. The launch it's a step
+    /// of gives up too (D-637), and the outermost says why.
+    fn fail_launch(&mut self, id: u64, why: &str) {
+        let Some(k) = self.launching.iter().position(|l| l.id == id) else {
+            return;
+        };
+        let l = self.launching.remove(k);
+        // Launches that were its steps go too.
+        let children: Vec<u64> = self
+            .launching
+            .iter()
+            .filter(|c| c.parent == Some(id))
+            .map(|c| c.id)
+            .collect();
+        self.launching.retain(|c| !children.contains(&c.id));
+        match l.parent {
+            Some(p) if self.launching.iter().any(|x| x.id == p) => self.fail_launch(p, why),
+            _ => {
+                self.notice = Some(format!(
+                    "\u{201c}{}\u{201d} didn't launch: a step before it failed ({why})",
+                    l.name
+                ));
             }
         }
     }
@@ -7750,15 +7889,13 @@ impl Workbench {
             self.launching[k].waiting = None;
             self.advance_launch(tree);
         } else {
-            let l = self.launching.remove(k);
-            self.notice = Some(format!(
-                "\u{201c}{}\u{201d} didn't launch: a step before it failed",
-                l.name
-            ));
+            self.fail_launch(id, "the build failed");
         }
     }
 
-    /// Run a configuration now (it becomes the selected one).
+    /// Run a configuration now (it becomes the selected one), as its
+    /// options say (D-637: the Run window opened or focused, another tab
+    /// for another instance).
     fn run_now(&mut self, name: &str) {
         let Some(c) = self.run_configs.get(name).cloned() else {
             return;
@@ -7770,8 +7907,13 @@ impl Workbench {
             .kind(&c.kind)
             .and_then(|t| t.tests)
             .and_then(|f| f(&c.values));
+        let options = run::StartOptions {
+            activate: c.options.activate,
+            focus: c.options.focus,
+            parallel: c.options.parallel,
+        };
         match self.run_configs.command(&self.root_dir, &c) {
-            Ok(cmd) => self.run.start(cmd, format),
+            Ok(cmd) => self.run.start_with(cmd, format, options),
             Err(e) => self.notice = Some(e),
         }
     }
@@ -8276,6 +8418,8 @@ impl Workbench {
             .iter()
             .map(|a| (a.language, a.adapter_id))
             .collect();
+        // Build Project as a step needs a profile that builds (D-637).
+        self.run_dialog.project_builds = !self.project_builds.is_empty();
         self.run_dialog.show(tree, &self.run_configs, adapters);
     }
 
@@ -8613,8 +8757,14 @@ impl Workbench {
                 run_widget::Choice::Destination(v) => self.set_destination(v),
             }
         }
+        // A launch showing its settings first (D-637): Edit
+        // Configurations at it.
+        if std::mem::take(&mut self.launch_edit_open) {
+            self.edit_run_configs(tree);
+        }
         // Edit Configurations: Apply, OK, Run and Debug keep the draft;
-        // Run and Debug then run or debug the selected one.
+        // Run and Debug then run or debug the selected one (OK too, for a
+        // launch that showed it first, D-637), without showing it again.
         if let Some(outcome) = self.run_dialog.poll(tree) {
             use run_configs_dialog::Outcome;
             if outcome != Outcome::Cancel
@@ -8626,11 +8776,22 @@ impl Workbench {
             if outcome != Outcome::Apply {
                 self.run_dialog.close(tree);
             }
+            let editing = match outcome {
+                Outcome::Apply => None,
+                _ => self.launch_editing.take(),
+            };
             if let Some(n) = self.run_configs.selected.clone() {
-                match outcome {
-                    Outcome::Run => self.run_configuration(&n),
-                    Outcome::Debug => self.debug_configuration(tree, &n),
-                    _ => {}
+                let debug = match outcome {
+                    Outcome::Run => Some(false),
+                    Outcome::Debug => Some(true),
+                    Outcome::Ok => editing.map(|(_, d)| d),
+                    _ => None,
+                };
+                if let Some(debug) = debug
+                    && self.launch_top(&n, debug, false)
+                    && debug
+                {
+                    self.debug_now(tree, &n);
                 }
             }
         }
@@ -9570,12 +9731,13 @@ impl Workbench {
             }
         }
         self.run.sync_empty(tree);
-        if out.show {
+        if out.show || out.focus {
             let tw = run::Run::action();
             if let Some((a, w)) = self.find_tool_window(&tw)
-                && !(self.areas[a].shown == Some(w) && self.area_visible(tree, a))
+                && (out.focus || !(self.areas[a].shown == Some(w) && self.area_visible(tree, a)))
             {
-                self.show_tool_window(tree, &tw, false);
+                // D-637: "Focus run/debug tool window when started".
+                self.show_tool_window(tree, &tw, out.focus);
             }
         }
         if let Some(n) = out.notice {
@@ -18912,6 +19074,114 @@ mod tests {
         (tree, wb, dir)
     }
 
+    /// Steps before launch (D-637): another configuration runs after its
+    /// own steps (a chain), a step that would launch one of the chain
+    /// again is skipped, each must end with exit code 0, and a failure
+    /// ends every launch above it. Commands run in a Run tab of their own.
+    #[test]
+    fn steps_before_launch_chain_and_fail_together() {
+        use run_configs::{BeforeLaunch, RunConfiguration};
+        let (mut tree, mut wb, dir) = bench();
+        let program = |name: &str, before: Vec<BeforeLaunch>| RunConfiguration {
+            name: name.into(),
+            kind: "program".into(),
+            values: run_configs::Values::from([("program".to_string(), "true".to_string())]),
+            before: Some(before),
+            ..Default::default()
+        };
+        wb.run_configs.types = Rc::new(vec![run_configs::program_type()]);
+        wb.run_configs.list = vec![
+            program("A", vec![BeforeLaunch::Run("B".into())]),
+            program(
+                "B",
+                vec![
+                    BeforeLaunch::Run("C".into()),
+                    BeforeLaunch::Command("echo hi".into()),
+                ],
+            ),
+            program("C", vec![BeforeLaunch::Run("A".into())]),
+        ];
+        let pending = |wb: &Workbench| -> Vec<String> {
+            wb.run
+                .pending_for_tests()
+                .into_iter()
+                .map(|p| p.0)
+                .collect()
+        };
+        wb.run_configuration("A");
+        wb.advance_launch(&mut tree);
+        // C's step back to A is a cycle: skipped, C runs first.
+        assert_eq!(pending(&wb), ["C"]);
+        wb.advance_launch(&mut tree);
+        assert_eq!(pending(&wb), ["C"], "B waits for C");
+        wb.run.finish_for_tests("C", 0);
+        wb.advance_launch(&mut tree);
+        assert_eq!(pending(&wb), ["echo hi"], "then B's command, in a tab");
+        wb.run.finish_for_tests("echo hi", 0);
+        wb.advance_launch(&mut tree);
+        assert_eq!(pending(&wb), ["B"]);
+        wb.run.finish_for_tests("B", 0);
+        wb.advance_launch(&mut tree);
+        assert_eq!(pending(&wb), ["A"], "and A last");
+        assert_eq!(wb.run_configs.selected.as_deref(), Some("A"));
+        assert!(wb.launching.is_empty());
+        // C failing ends B's launch and A's.
+        wb.run.finish_for_tests("A", 0);
+        wb.run_configuration("A");
+        wb.advance_launch(&mut tree);
+        wb.run.finish_for_tests("C", 1);
+        wb.advance_launch(&mut tree);
+        assert!(pending(&wb).is_empty());
+        assert!(wb.launching.is_empty());
+        assert!(
+            wb.notice
+                .as_deref()
+                .is_some_and(|n| n.contains("\u{201c}A\u{201d} didn't launch")),
+            "{:?}",
+            wb.notice
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Launch options (D-637): the settings page first, then the launch
+    /// on OK; the Run window's options go with the run.
+    #[test]
+    fn a_configuration_can_show_its_page_before_it_launches() {
+        use run_configs::{LaunchOptions, RunConfiguration};
+        let (mut tree, mut wb, dir) = bench();
+        wb.run_configs.types = Rc::new(vec![run_configs::program_type()]);
+        wb.run_configs.list = vec![RunConfiguration {
+            name: "P".into(),
+            kind: "program".into(),
+            values: run_configs::Values::from([("program".to_string(), "true".to_string())]),
+            options: LaunchOptions {
+                show_page: true,
+                activate: false,
+                focus: true,
+                parallel: true,
+            },
+            ..Default::default()
+        }];
+        wb.run_configuration("P");
+        assert!(wb.run.pending_for_tests().is_empty(), "the page first");
+        assert_eq!(wb.launch_editing, Some(("P".to_string(), false)));
+        assert!(wb.launch_edit_open);
+        // OK there launches it, as the options say.
+        assert!(wb.launch_top("P", false, false), "no steps: at once");
+        assert_eq!(
+            wb.run.pending_for_tests(),
+            [(
+                "P".to_string(),
+                run::StartOptions {
+                    activate: false,
+                    focus: true,
+                    parallel: true
+                }
+            )]
+        );
+        let _ = (&mut tree, std::fs::remove_dir_all(&dir));
+    }
+
     /// Mark Directory as (D-382): a mark reaches search's exclusions and
     /// the saved state; unmarking a profile's excluded folder keeps it in;
     /// the menu offers the other kinds and the way back.
@@ -22068,6 +22338,7 @@ mod tests {
                 args: Vec::new(),
                 cwd: dir.clone(),
                 env: Vec::new(),
+                ..Default::default()
             },
             None,
         );

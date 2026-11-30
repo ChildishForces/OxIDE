@@ -403,6 +403,7 @@ mod tests {
             kind: kind.into(),
             name: name.into(),
             src: format!("/w/{name}.rs").into(),
+            required_features: Vec::new(),
         };
         vec![
             Package {

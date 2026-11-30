@@ -176,6 +176,7 @@ fn run(file: &Path, runnable: &Runnable) -> Option<RunConfig> {
         args,
         cwd: dir,
         env: Vec::new(),
+        ..Default::default()
     })
 }
 
@@ -233,6 +234,7 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 args,
                 cwd: folder(root, v.get(CWD)),
                 env: Vec::new(),
+                ..Default::default()
             })
         }),
         debug: Some(Box::new(debug)),

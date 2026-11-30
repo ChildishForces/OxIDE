@@ -81,9 +81,18 @@ impl Program {
             .current_dir(&cmd.cwd)
             .env("TERM_PROGRAM", "OxIDE")
             .envs(cmd.env.iter().cloned())
-            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // Its input from a file (D-638: "Redirect input from"), else
+        // typed in the console.
+        match &cmd.input {
+            Some(path) => {
+                c.stdin(std::fs::File::open(path).map_err(|e| {
+                    std::io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+                })?)
+            }
+            None => c.stdin(Stdio::piped()),
+        };
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut c, 0);
         let mut child = c.spawn()?;
@@ -728,6 +737,7 @@ mod tests {
             ],
             cwd: std::env::temp_dir(),
             env: vec![],
+            ..Default::default()
         };
         let mut p = Program::spawn(&cmd, wake).unwrap();
         p.send_line("hi");

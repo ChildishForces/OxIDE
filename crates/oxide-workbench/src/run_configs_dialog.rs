@@ -81,6 +81,8 @@ struct Context {
     root: PathBuf,
     /// (language, adapter id).
     adapters: Rc<Vec<(&'static str, &'static str)>>,
+    /// A profile builds the project: Build Project can be a step (D-637).
+    project_builds: bool,
 }
 
 impl PartialEq for Context {
@@ -88,6 +90,7 @@ impl PartialEq for Context {
         Rc::ptr_eq(&self.types, &other.types)
             && self.root == other.root
             && Rc::ptr_eq(&self.adapters, &other.adapters)
+            && self.project_builds == other.project_builds
     }
 }
 
@@ -137,6 +140,13 @@ impl Component for Form {
         let steps_changed: State<u32> = cx.state(|| 0);
         let add_step: State<String> = cx.state(String::new);
         let add_command: State<String> = cx.state(String::new);
+        // A step refused (D-637: a cycle), said under the list.
+        let step_warning: State<String> = cx.state(String::new);
+        // IntelliJ's launch options (D-637).
+        let show_page: State<bool> = cx.state(|| c.options.show_page);
+        let activate: State<bool> = cx.state(|| c.options.activate);
+        let focus: State<bool> = cx.state(|| c.options.focus);
+        let parallel: State<bool> = cx.state(|| c.options.parallel);
         // A compound's configuration to add (D-617).
         let add_member: State<String> = cx.state(String::new);
         let _ = steps_changed.get();
@@ -168,6 +178,12 @@ impl Component for Form {
             e.shared = shared.get();
             e.temporary = temporary.get();
             e.env = env.get();
+            e.options = crate::run_configs::LaunchOptions {
+                show_page: show_page.get(),
+                activate: activate.get(),
+                focus: focus.get(),
+                parallel: parallel.get(),
+            };
             for (i, f) in fields.iter().enumerate() {
                 let v = match f.kind {
                     FieldKind::Toggle => flags[i].get().to_string(),
@@ -252,6 +268,20 @@ impl Component for Form {
                 items.push(help(f.help));
             }
         }
+        // IntelliJ's Modify options ▸ Operating System (D-637).
+        if !compound {
+            items.push(
+                oxide_ui::hstack![
+                    label("").width(LABEL_W),
+                    toggle("Allow multiple instances", parallel)
+                ]
+                .spacing(GAP)
+                .boxed(),
+            );
+            items.push(help(
+                "Running it while it runs opens another Run tab instead of stopping it.",
+            ));
+        }
         // A compound has no environment, steps or command of its own.
         if compound {
             return view::vstack(items).spacing(12.0).padding(20.0);
@@ -283,7 +313,26 @@ impl Component for Form {
                 picker(options, adapter).width(FIELD_W).boxed(),
             ));
         }
-        items.extend(self.before_launch(&c, kind, (steps_changed, add_step, add_command)));
+        items.extend(self.before_launch(
+            &c,
+            kind,
+            (steps_changed, add_step, add_command, step_warning),
+        ));
+        // IntelliJ's Before Launch options (D-637).
+        for (title, state) in [
+            ("Open run/debug tool window when started", activate),
+            ("Focus run/debug tool window when started", focus),
+            (
+                "Show the run/debug configuration settings before start",
+                show_page,
+            ),
+        ] {
+            items.push(
+                oxide_ui::hstack![label("").width(LABEL_W), toggle(title, state)]
+                    .spacing(GAP)
+                    .boxed(),
+            );
+        }
         // The command line it runs (or why it can't).
         let configs = RunConfigs {
             types: self.cx.types.clone(),
@@ -417,7 +466,12 @@ impl Form {
         &self,
         c: &RunConfiguration,
         kind: Option<&ConfigType>,
-        (changed, add_step, add_command): (State<u32>, State<String>, State<String>),
+        (changed, add_step, add_command, warning): (
+            State<u32>,
+            State<String>,
+            State<String>,
+            State<String>,
+        ),
     ) -> Vec<AnyView> {
         let builds = kind.is_some_and(|t| t.build.is_some());
         let defaults = if builds {
@@ -487,11 +541,15 @@ impl Form {
                 .boxed(),
             );
         }
-        // What can be added: Build (if it builds), another configuration,
-        // a command.
+        // What can be added: Build (if it builds), Build Project (if the
+        // project builds), another configuration, a command, a web page
+        // (D-637).
         let mut options: Vec<(String, String)> = Vec::new();
         if builds {
             options.push(("build".into(), "Build".into()));
+        }
+        if self.cx.project_builds {
+            options.push(("buildProject".into(), "Build Project".into()));
         }
         for other in self.draft.0.borrow().list.iter() {
             if other.name != c.name {
@@ -502,35 +560,64 @@ impl Form {
             }
         }
         options.push(("command".into(), "Run External Command".into()));
+        options.push(("browser".into(), "Launch Web Browser".into()));
         if !options.iter().any(|(v, _)| *v == add_step.get()) {
             add_step.set(options[0].0.clone());
         }
         let add = edit.clone();
         let mut controls: Vec<AnyView> = vec![picker(options, add_step).width(260.0).boxed()];
-        if add_step.get() == "command" {
+        let which = add_step.get();
+        if which == "command" || which == "browser" {
             controls.push(
-                text_field("A command line", add_command)
-                    .width(FIELD_W - 260.0 - 70.0)
-                    .boxed(),
+                text_field(
+                    if which == "command" {
+                        "A command line"
+                    } else {
+                        "A URL"
+                    },
+                    add_command,
+                )
+                .width(FIELD_W - 260.0 - 70.0)
+                .boxed(),
             );
         }
+        // IntelliJ refuses a configuration that already launches this one
+        // before it ("Such cyclic dependencies are not allowed").
+        let (draft, me) = (self.draft.clone(), c.name.clone());
         controls.push(
             button("Add")
                 .on_click(move || {
                     let which = add_step.get();
-                    let step = if which == "command" {
+                    let step = if which == "command" || which == "browser" {
                         let line = add_command.get();
                         if line.trim().is_empty() {
                             return;
                         }
                         add_command.set(String::new());
-                        BeforeLaunch::Command(line.trim().to_string())
+                        if which == "command" {
+                            BeforeLaunch::Command(line.trim().to_string())
+                        } else {
+                            BeforeLaunch::Browser(line.trim().to_string())
+                        }
                     } else {
                         match BeforeLaunch::parse(&which) {
                             Some(s) => s,
                             None => return,
                         }
                     };
+                    if let BeforeLaunch::Run(other) = &step {
+                        let configs = RunConfigs {
+                            list: draft.0.borrow().list.clone(),
+                            ..Default::default()
+                        };
+                        if configs.would_cycle(&me, other) {
+                            warning.set(format!(
+                                "\u{201c}{other}\u{201d} already launches \u{201c}{me}\u{201d} before it: such cyclic dependencies aren't allowed."
+                            ));
+                            return;
+                        }
+                    }
+                    warning.set(String::new());
                     add(&|v| v.push(step.clone()));
                 })
                 .boxed(),
@@ -542,9 +629,23 @@ impl Form {
                 .alignment(view::Alignment::Center)
                 .boxed(),
         ));
+        if !warning.get().is_empty() {
+            items.push(
+                oxide_ui::hstack![
+                    label("").width(LABEL_W),
+                    label(warning.get())
+                        .size(12.0)
+                        .color(oxide_ui::theme::ERROR)
+                        .width(FIELD_W),
+                ]
+                .spacing(GAP)
+                .boxed(),
+            );
+        }
         items.push(help(
             "In order, each waited for; if one fails, nothing launches.",
         ));
+        items.push(help("A run or command must end with exit code 0."));
         items
     }
 }
@@ -870,6 +971,9 @@ struct Open {
 #[derive(Default)]
 pub struct RunConfigsDialog {
     open: Option<Open>,
+    /// Whether the project builds (Build Project as a step, D-637), set
+    /// before `show`.
+    pub project_builds: bool,
 }
 
 fn fill(dir: FlexDirection) -> Style {
@@ -1114,6 +1218,7 @@ impl RunConfigsDialog {
                 types: configs.types.clone(),
                 root: configs.root.clone(),
                 adapters: Rc::new(adapters),
+                project_builds: self.project_builds,
             },
             add_menu: Choices::default(),
         });
@@ -1212,6 +1317,7 @@ impl RunConfigsDialog {
                 temporary: false,
                 detected: false,
                 before: None,
+                options: Default::default(),
             };
             if t.debug.is_some() {
                 c.values.insert(ADAPTER.to_string(), String::new());
@@ -1367,6 +1473,7 @@ mod tests {
             temporary,
             detected: false,
             before: None,
+            options: Default::default(),
         }
     }
 

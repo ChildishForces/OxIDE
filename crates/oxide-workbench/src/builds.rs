@@ -459,6 +459,7 @@ mod tests {
                     ],
                     cwd: std::env::temp_dir(),
                     env: Vec::new(),
+                    ..Default::default()
                 },
                 reader: Some(std::rc::Rc::new(reader)),
             },

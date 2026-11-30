@@ -241,6 +241,7 @@ pub fn file_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 args,
                 cwd,
                 env: Vec::new(),
+                ..Default::default()
             })
         }),
         // js-debug (D-526): what it runs, debugged.
@@ -331,6 +332,7 @@ pub fn script_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 args,
                 cwd,
                 env: Vec::new(),
+                ..Default::default()
             })
         }),
         // js-debug (D-526): what it runs, debugged.
@@ -699,6 +701,7 @@ pub fn tests_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 args,
                 cwd,
                 env: vec![("FORCE_COLOR".into(), "0".into())],
+                ..Default::default()
             })
         }),
         // js-debug (D-526): what it runs, debugged.
@@ -1133,6 +1136,7 @@ mod tests {
             args: vec!["run".into(), "src/a.test.ts".into()],
             cwd: PathBuf::from("/p"),
             env: vec![("FORCE_COLOR".into(), "0".into())],
+            ..Default::default()
         };
         let plan = debug_plan(c).unwrap();
         assert_eq!(plan.language, "typescript");
@@ -1155,6 +1159,7 @@ mod tests {
             args: vec!["test".into()],
             cwd: PathBuf::from("/p"),
             env: Vec::new(),
+            ..Default::default()
         };
         assert!(debug_plan(bun).is_err());
     }

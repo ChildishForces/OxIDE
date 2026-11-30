@@ -166,6 +166,7 @@ pub fn program_type() -> ConfigType {
                 args: split_args(v.get("args").map_or("", |a| a.as_str())),
                 cwd: folder(root, v.get(CWD)),
                 env: Vec::new(),
+                ..Default::default()
             })
         }),
         debug: None,
@@ -261,7 +262,79 @@ pub struct RunConfiguration {
     /// What happens before it launches (D-615), in order; `None`: its
     /// type's default (a Build when the type builds, as IntelliJ's).
     pub before: Option<Vec<BeforeLaunch>>,
+    /// IntelliJ's options about launching it (D-637): the Run window,
+    /// this page first, several at once.
+    pub options: LaunchOptions,
 }
+
+/// How a configuration launches (D-637), IntelliJ's
+/// `RunnerAndConfigurationSettings` options.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LaunchOptions {
+    /// "Show the run/debug configuration settings before start" (the
+    /// older "Show this page"): Edit Configurations opens at it first,
+    /// and it launches on OK, Run or Debug.
+    pub show_page: bool,
+    /// "Open run/debug tool window when started" (on by default).
+    pub activate: bool,
+    /// "Focus run/debug tool window when started".
+    pub focus: bool,
+    /// "Allow multiple instances": running it while it runs opens another
+    /// Run tab instead of stopping the one running.
+    pub parallel: bool,
+}
+
+impl Default for LaunchOptions {
+    fn default() -> Self {
+        Self {
+            show_page: false,
+            activate: true,
+            focus: false,
+            parallel: false,
+        }
+    }
+}
+
+impl LaunchOptions {
+    /// As stored (only what differs from the defaults): the keys
+    /// `show_page`, `activate_tool_window`, `focus_tool_window` and
+    /// `allow_parallel`.
+    pub fn pairs(&self) -> Vec<(&'static str, bool)> {
+        let d = Self::default();
+        let mut v = Vec::new();
+        for (k, on, def) in [
+            (SHOW_PAGE, self.show_page, d.show_page),
+            (ACTIVATE, self.activate, d.activate),
+            (FOCUS, self.focus, d.focus),
+            (PARALLEL, self.parallel, d.parallel),
+        ] {
+            if on != def {
+                v.push((k, on));
+            }
+        }
+        v
+    }
+
+    /// From stored keys (`get` answers each, if stored).
+    pub fn from_keys(get: impl Fn(&str) -> Option<bool>) -> Self {
+        let d = Self::default();
+        Self {
+            show_page: get(SHOW_PAGE).unwrap_or(d.show_page),
+            activate: get(ACTIVATE).unwrap_or(d.activate),
+            focus: get(FOCUS).unwrap_or(d.focus),
+            parallel: get(PARALLEL).unwrap_or(d.parallel),
+        }
+    }
+}
+
+const SHOW_PAGE: &str = "show_page";
+const ACTIVATE: &str = "activate_tool_window";
+const FOCUS: &str = "focus_tool_window";
+const PARALLEL: &str = "allow_parallel";
+/// Keys of a stored configuration that aren't its type's values.
+const NOT_VALUES: [&str; 8] = [
+    "name", "type", "env", "before", SHOW_PAGE, ACTIVATE, FOCUS, PARALLEL,
+];
 
 /// A step before a configuration launches (D-615), IntelliJ's "Before
 /// launch" tasks. A step that fails stops the launch.
@@ -272,8 +345,14 @@ pub enum BeforeLaunch {
     /// Run another configuration, and wait for it to end.
     Run(String),
     /// Run a command line in the project's folder (IntelliJ's external
-    /// tool), and wait for it to end.
+    /// tool), in a Run tab of its own, and wait for it to end (D-637).
     Command(String),
+    /// Build the project (IntelliJ's "Build Project" step, D-637): the
+    /// active profile's Build Project.
+    BuildProject,
+    /// Open a page in the browser (IntelliJ's "Launch Web Browser",
+    /// D-637); not waited for.
+    Browser(String),
 }
 
 impl BeforeLaunch {
@@ -283,12 +362,20 @@ impl BeforeLaunch {
             BeforeLaunch::Build => "build".into(),
             BeforeLaunch::Run(n) => format!("run:{n}"),
             BeforeLaunch::Command(c) => format!("command:{c}"),
+            BeforeLaunch::BuildProject => "buildProject".into(),
+            BeforeLaunch::Browser(u) => format!("browser:{u}"),
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
         if s == "build" {
             return Some(BeforeLaunch::Build);
+        }
+        if s == "buildProject" {
+            return Some(BeforeLaunch::BuildProject);
+        }
+        if let Some(u) = s.strip_prefix("browser:") {
+            return Some(BeforeLaunch::Browser(u.to_string()));
         }
         if let Some(n) = s.strip_prefix("run:") {
             return Some(BeforeLaunch::Run(n.to_string()));
@@ -302,7 +389,9 @@ impl BeforeLaunch {
         match self {
             BeforeLaunch::Build => "Build".into(),
             BeforeLaunch::Run(n) => format!("Run '{n}'"),
-            BeforeLaunch::Command(c) => format!("Run command: {c}"),
+            BeforeLaunch::Command(c) => format!("Run External Command: {c}"),
+            BeforeLaunch::BuildProject => "Build Project".into(),
+            BeforeLaunch::Browser(u) => format!("Launch Web Browser: {u}"),
         }
     }
 }
@@ -463,6 +552,36 @@ impl RunConfigs {
         })
     }
 
+    /// Whether running `step` before `name` would make a cycle (D-637):
+    /// `step` is `name`, or launches it (as a step before it, or as a
+    /// compound's member), however indirectly. IntelliJ refuses such a
+    /// step ("Such cyclic dependencies are not allowed").
+    pub fn would_cycle(&self, name: &str, step: &str) -> bool {
+        let mut seen: Vec<String> = Vec::new();
+        let mut todo = vec![step.to_string()];
+        while let Some(n) = todo.pop() {
+            if n == name {
+                return true;
+            }
+            if seen.contains(&n) {
+                continue;
+            }
+            seen.push(n.clone());
+            let Some(c) = self.get(&n) else {
+                continue;
+            };
+            if c.kind == COMPOUND {
+                todo.extend(members(&c.values));
+            }
+            for s in self.before_launch(c) {
+                if let BeforeLaunch::Run(o) = s {
+                    todo.push(o);
+                }
+            }
+        }
+        false
+    }
+
     /// How to build a configuration without running it (D-614), if its
     /// type can: its type's build, with its environment.
     pub fn build_command(
@@ -572,6 +691,7 @@ impl RunConfigs {
             temporary: true,
             detected: false,
             before: None,
+            options: LaunchOptions::default(),
         });
         while self.list.iter().filter(|c| c.temporary).count() > TEMPORARY_LIMIT {
             let oldest = self
@@ -642,7 +762,7 @@ impl RunConfigs {
             t.insert("name".into(), c.name.clone().into());
             t.insert("type".into(), c.kind.clone().into());
             for (k, v) in &c.values {
-                if k != "name" && k != "type" && k != "env" {
+                if !NOT_VALUES.contains(&k.as_str()) {
                     t.insert(k.clone(), v.replace(&root_s, PROJECT_DIR).into());
                 }
             }
@@ -654,6 +774,9 @@ impl RunConfigs {
                     "before".into(),
                     toml::Value::Array(b.iter().map(|s| s.key().into()).collect()),
                 );
+            }
+            for (k, on) in c.options.pairs() {
+                t.insert(k.into(), on.into());
             }
             tables.push(toml::Value::Table(t));
         }
@@ -685,7 +808,7 @@ impl RunConfigs {
             };
             let values = t
                 .iter()
-                .filter(|(k, _)| !["name", "type", "env", "before"].contains(&k.as_str()))
+                .filter(|(k, _)| !NOT_VALUES.contains(&k.as_str()))
                 .filter_map(|(k, v)| {
                     let s = match v {
                         toml::Value::String(s) => s.clone(),
@@ -712,6 +835,7 @@ impl RunConfigs {
                     .get("before")
                     .and_then(|v| v.as_array())
                     .map(|a| parse_before(a.iter().filter_map(|v| v.as_str()))),
+                options: LaunchOptions::from_keys(|k| t.get(k).and_then(|v| v.as_bool())),
             });
         }
         Ok(out)
@@ -751,6 +875,7 @@ impl RunConfigs {
                 "env": c.env,
                 "temporary": c.temporary,
                 "before": c.before.as_ref().map(|b| b.iter().map(BeforeLaunch::key).collect::<Vec<_>>()),
+                "options": c.options.pairs().into_iter().map(|(k, on)| (k.to_string(), json!(on))).collect::<serde_json::Map<_, _>>(),
             })).collect::<Vec<_>>(),
             "selected": self.selected,
         })
@@ -785,6 +910,7 @@ impl RunConfigs {
                 before: c["before"]
                     .as_array()
                     .map(|a| parse_before(a.iter().filter_map(|v| v.as_str()))),
+                options: LaunchOptions::from_keys(|k| c["options"][k].as_bool()),
             });
         }
         // Older values brought up to date; working directories relative.
@@ -930,6 +1056,59 @@ mod tests {
 
     /// A compound (D-617) names its configurations, one a line, and has
     /// no command or steps of its own.
+    #[test]
+    fn launch_options_and_new_steps_are_kept_and_cycles_found() {
+        let mut c = RunConfigs::default();
+        let with = |name: &str, before: Vec<BeforeLaunch>| RunConfiguration {
+            name: name.into(),
+            kind: "program".into(),
+            shared: true,
+            before: Some(before),
+            options: LaunchOptions {
+                show_page: true,
+                activate: false,
+                focus: true,
+                parallel: true,
+            },
+            ..Default::default()
+        };
+        c.list = vec![
+            with(
+                "A",
+                vec![
+                    BeforeLaunch::Run("B".into()),
+                    BeforeLaunch::BuildProject,
+                    BeforeLaunch::Browser("http://localhost:3000".into()),
+                ],
+            ),
+            with("B", vec![BeforeLaunch::Run("Both".into())]),
+            RunConfiguration {
+                name: "Both".into(),
+                kind: COMPOUND.into(),
+                values: Values::from([(MEMBERS.to_string(), "C\nA".to_string())]),
+                ..Default::default()
+            },
+        ];
+        let root = Path::new("/p");
+        let text = c.shared_toml(root);
+        assert!(text.contains("allow_parallel = true"), "{text}");
+        assert!(!text.contains("allow_parallel = \"true\""));
+        let back = RunConfigs::parse_shared(&text, root).unwrap();
+        assert_eq!(back[0].options, c.list[0].options);
+        assert_eq!(back[0].before, c.list[0].before);
+        assert!(back[0].values.is_empty(), "options aren't values");
+        // The workspace state's.
+        c.list[0].shared = false;
+        let mut d = RunConfigs::default();
+        d.load(Vec::new(), &c.local_json());
+        assert_eq!(d.get("A").unwrap().options, c.list[0].options);
+        // Cycles: B launches Both, which launches A.
+        assert!(c.would_cycle("A", "B"));
+        assert!(c.would_cycle("A", "A"));
+        assert!(!c.would_cycle("B", "C"));
+        assert_eq!(LaunchOptions::default().pairs(), []);
+    }
+
     #[test]
     fn a_compound_lists_what_it_runs() {
         let c = RunConfigs {

@@ -211,7 +211,7 @@ pub struct ProjectView {
 }
 
 /// A command to run: a run configuration (D-142).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunConfig {
     /// Shown on its Run tab, e.g. "Test parses_metadata".
     pub name: String,
@@ -221,6 +221,12 @@ pub struct RunConfig {
     pub cwd: PathBuf,
     /// Environment variables set for it.
     pub env: Vec<(String, String)>,
+    /// Run it on a pseudo-terminal, its output in a terminal emulator in
+    /// its Run tab (D-638: IntelliJ's "Emulate terminal in output
+    /// console"), rather than on pipes in a console. Not for test runs.
+    pub terminal: bool,
+    /// A file its standard input reads (D-638: "Redirect input from").
+    pub input: Option<PathBuf>,
 }
 
 /// A configuration a profile asks to run (D-464): its type, name and

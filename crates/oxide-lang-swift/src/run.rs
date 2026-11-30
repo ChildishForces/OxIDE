@@ -97,6 +97,7 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 args,
                 cwd,
                 env,
+                ..Default::default()
             })
         }),
         debug: Some(Box::new(debug)),
@@ -283,6 +284,7 @@ pub fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
                     args: build,
                     cwd,
                     env: Vec::new(),
+                    ..Default::default()
                 }),
                 waits: None,
                 hosted_by: None,
@@ -314,6 +316,7 @@ pub fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
                     args: vec!["build".into(), "--build-tests".into()],
                     cwd,
                     env: Vec::new(),
+                    ..Default::default()
                 }),
                 waits: None,
                 hosted_by: None,
@@ -799,6 +802,7 @@ pub fn xcode_config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 } else {
                     Vec::new()
                 },
+                ..Default::default()
             })
         }),
         debug: Some(Box::new(xcode_debug)),
@@ -984,6 +988,7 @@ fn xcode_debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
             args: vec!["-c".into(), build],
             cwd: cwd.clone(),
             env: Vec::new(),
+            ..Default::default()
         }),
         waits: None,
         hosted_by: None,

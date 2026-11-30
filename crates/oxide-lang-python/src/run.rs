@@ -292,6 +292,7 @@ fn script_command(root: &Path, v: &Values) -> Result<RunConfig, String> {
         args,
         cwd,
         env: vec![("PYTHONUNBUFFERED".into(), "1".into())],
+        ..Default::default()
     })
 }
 
@@ -356,6 +357,7 @@ fn test_command(cwd: &Path, v: &Values) -> Result<RunConfig, String> {
         args,
         cwd: cwd.to_path_buf(),
         env,
+        ..Default::default()
     })
 }
 
@@ -770,6 +772,7 @@ mod tests {
             args: args.iter().map(|a| a.to_string()).collect(),
             cwd: PathBuf::from("/p/app"),
             env: vec![("PYTHONUNBUFFERED".into(), "1".into())],
+            ..Default::default()
         };
         let l = launch(c(&["-X", "dev", "serve.py", "--port", "8000"]));
         assert_eq!(l["program"], "/p/app/serve.py");

@@ -207,6 +207,7 @@ fn reload_build(dir: &Path) -> Option<RunConfig> {
         args,
         cwd: dir.to_path_buf(),
         env,
+        ..Default::default()
     };
     if has(dir, SETTINGS_FILES) || has(dir, BUILD_FILES) {
         let args = ["--console=plain", "-q", "classes", "testClasses"];
@@ -292,6 +293,7 @@ fn gradle_debug(root: &Path, v: &Values) -> Result<DebugPlan, String> {
         args: pre,
         cwd: cwd.clone(),
         env: Vec::new(),
+        ..Default::default()
     };
     Ok(waiting_plan(build, &cwd, port))
 }
@@ -524,6 +526,7 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 args: pre,
                 cwd,
                 env: Vec::new(),
+                ..Default::default()
             })
         }),
         debug: Some(Box::new(gradle_debug)),
@@ -846,6 +849,7 @@ fn maven_debug(root: &Path, v: &Values) -> Result<DebugPlan, String> {
         args: pre,
         cwd: cwd.clone(),
         env,
+        ..Default::default()
     };
     Ok(waiting_plan(build, &cwd, port))
 }
@@ -977,6 +981,7 @@ fn application(root: &Path, v: &Values, debug: Option<u16>) -> Result<RunConfig,
         args,
         cwd: cwd.clone(),
         env,
+        ..Default::default()
     };
     let jdk_env = || -> Vec<(String, String)> {
         java_home(&cwd)
@@ -1238,6 +1243,7 @@ pub fn maven_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 args: pre,
                 cwd,
                 env,
+                ..Default::default()
             })
         }),
         debug: Some(Box::new(maven_debug)),

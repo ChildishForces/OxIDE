@@ -57,11 +57,16 @@ pub const CHOOSE_DEBUG: Action = Action::new("run.chooseDebug");
 pub const EDIT_CONFIGS: Action = Action::new("run.editConfigurations");
 
 struct RunTab {
-    /// The console's box (it takes typing) and its read-only editor.
+    /// The console's box (it takes typing) and its read-only editor (a
+    /// terminal run's: its terminal, D-638).
     view: WidgetId,
     editor: WidgetId,
     config: RunConfig,
-    program: Program,
+    /// The program on pipes, or (`None`) on a pseudo-terminal, whose
+    /// session the terminal widget (`editor`) holds (D-638).
+    program: Option<Program>,
+    /// It has ended, and how (D-637: a launch waits for it).
+    exited: bool,
     doc: Rc<RefCell<ConsoleDoc>>,
     styles: Rc<ConsoleStyles>,
     input: Rc<RefCell<Vec<Typed>>>,
@@ -259,11 +264,42 @@ impl Widget for ConsoleKeys {
     oxide_ui::impl_as_any!();
 }
 
+/// How a run starts (D-637), as its configuration's options say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartOptions {
+    /// Open the Run window ("Open run/debug tool window when started").
+    pub activate: bool,
+    /// Focus it ("Focus run/debug tool window when started").
+    pub focus: bool,
+    /// Another tab while one of the same name runs ("Allow multiple
+    /// instances"), instead of stopping it.
+    pub parallel: bool,
+}
+
+impl Default for StartOptions {
+    fn default() -> Self {
+        Self {
+            activate: true,
+            focus: false,
+            parallel: false,
+        }
+    }
+}
+
+/// A run asked for, started on the next `sync` (it needs the waker).
+struct PendingRun {
+    config: RunConfig,
+    tests: Option<TestFormat>,
+    options: StartOptions,
+}
+
 /// What `sync` asks of the workbench.
 #[derive(Default)]
 pub struct Outcome {
     /// Show the Run tool window (a run started).
     pub show: bool,
+    /// And focus it (D-637).
+    pub focus: bool,
     pub notice: Option<String>,
     /// Debug this configuration (the toolbar's Debug).
     pub debug: Option<String>,
@@ -383,7 +419,10 @@ pub struct Run {
     selected: Option<usize>,
     /// Asked to start, waiting for the next `sync` (it needs the waker),
     /// with how its test output reads.
-    pending: Vec<(RunConfig, Option<TestFormat>)>,
+    pending: Vec<PendingRun>,
+    /// How each configuration's last run ended, by name (D-637: a launch
+    /// waiting on it goes on only after exit code 0); none while it runs.
+    exits: std::collections::HashMap<String, Option<i32>>,
     /// The test trees' toggles (all runs'), a test's menu, and a count of
     /// test results' changes (the gutter's marks follow it).
     hide_passed: bool,
@@ -576,8 +615,45 @@ impl Run {
 
     /// Run `config` on the next `sync`; `tests`: it runs tests, read so.
     pub fn start(&mut self, config: RunConfig, tests: Option<TestFormat>) {
+        self.start_with(config, tests, StartOptions::default());
+    }
+
+    /// [`start`](Self::start), as `options` say (D-637).
+    pub fn start_with(
+        &mut self,
+        config: RunConfig,
+        tests: Option<TestFormat>,
+        options: StartOptions,
+    ) {
         self.last = Some(config.clone());
-        self.pending.push((config, tests));
+        self.exits.remove(&config.name);
+        self.pending.push(PendingRun {
+            config,
+            tests,
+            options,
+        });
+    }
+
+    /// The runs waiting to start, by name, with their options (tests).
+    #[cfg(test)]
+    pub fn pending_for_tests(&self) -> Vec<(String, StartOptions)> {
+        self.pending
+            .iter()
+            .map(|p| (p.config.name.clone(), p.options))
+            .collect()
+    }
+
+    /// A waiting run as if it had run and ended with `code` (tests).
+    #[cfg(test)]
+    pub fn finish_for_tests(&mut self, name: &str, code: i32) {
+        self.pending.retain(|p| p.config.name != name);
+        self.exits.insert(name.to_string(), Some(code));
+    }
+
+    /// How the last run of `name` ended (D-637): `None` while it hasn't
+    /// (or never ran), else its exit code (`None` inside: stopped).
+    pub fn exit_code(&self, name: &str) -> Option<Option<i32>> {
+        self.exits.get(name).copied()
     }
 
     /// The Run tool window's toggle (`toolwindow.run`).
@@ -668,7 +744,7 @@ impl Run {
             if t.tests.is_none() || !self.auto_test.contains(&t.config.name) {
                 continue;
             }
-            if t.program.exited {
+            if t.exited {
                 again.push((t.config.clone(), t.format));
             } else {
                 waiting = true;
@@ -678,8 +754,12 @@ impl Run {
             self.auto_due = None;
         }
         for (c, f) in again {
-            if !self.pending.iter().any(|(p, _)| p.name == c.name) {
-                self.pending.push((c, f));
+            if !self.pending.iter().any(|p| p.config.name == c.name) {
+                self.pending.push(PendingRun {
+                    config: c,
+                    tests: f,
+                    options: StartOptions::default(),
+                });
             }
         }
     }
@@ -762,12 +842,11 @@ impl Run {
     /// ⌘F2: interrupt the shown tab's process (⌃C), else any running one.
     pub fn stop(&self, tree: &mut WidgetTree) -> bool {
         let order = self.selected.into_iter().chain(0..self.tabs.len());
-        let _ = tree;
         for i in order {
             if let Some(t) = self.tabs.get(i)
-                && !t.program.exited
+                && !t.exited
             {
-                t.program.interrupt();
+                interrupt(tree, t);
                 return true;
             }
         }
@@ -775,27 +854,25 @@ impl Run {
     }
 
     /// End every run (the IDE is quitting).
-    pub fn terminate_all(&self, _tree: &mut WidgetTree) {
+    pub fn terminate_all(&self, tree: &mut WidgetTree) {
         for t in &self.tabs {
-            t.program.terminate();
+            match &t.program {
+                Some(p) => p.terminate(),
+                None => interrupt(tree, t),
+            }
         }
     }
 
     /// Is this configuration's run going (the title bar's Rerun)?
     pub fn is_running(&self, _tree: &mut WidgetTree, name: &str) -> bool {
-        self.tabs
-            .iter()
-            .any(|t| t.config.name == name && !t.program.exited)
+        self.tabs.iter().any(|t| t.config.name == name && !t.exited)
     }
 
     /// Is this configuration about to run or running (D-615: a launch
     /// waits for it)?
     pub fn busy(&self, name: &str) -> bool {
-        self.pending.iter().any(|(c, _)| c.name == name)
-            || self
-                .tabs
-                .iter()
-                .any(|t| t.config.name == name && !t.program.exited)
+        self.pending.iter().any(|p| p.config.name == name)
+            || self.tabs.iter().any(|t| t.config.name == name && !t.exited)
     }
 
     /// Is anything running (Stop is enabled)?
@@ -819,35 +896,56 @@ impl Run {
         };
         self.run_auto_tests();
         if let Some(w) = waker {
-            for (config, format) in std::mem::take(&mut self.pending) {
+            for PendingRun {
+                config,
+                tests: format,
+                options,
+            } in std::mem::take(&mut self.pending)
+            {
                 let w = w.clone();
                 let wake = Arc::new(move || w.wake());
-                let program = match Program::spawn(&config, wake) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        out.notice = Some(format!("Can't run {}: {e}", config.program));
-                        continue;
+                // On a pseudo-terminal, in a terminal (D-638), unless it
+                // runs tests (their output is read, as RustRover's).
+                let terminal = config.terminal && format.is_none();
+                let command_line = format!("{} {}", config.program, config.args.join(" "));
+                let (program, term) = if terminal {
+                    match self.spawn_terminal(tree, deck, &config, &command_line, wake) {
+                        Ok(id) => (None, Some(id)),
+                        Err(e) => {
+                            out.notice = Some(format!("Can't run {}: {e}", config.program));
+                            continue;
+                        }
                     }
+                } else {
+                    let program = match Program::spawn(&config, wake) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            out.notice = Some(format!("Can't run {}: {e}", config.program));
+                            continue;
+                        }
+                    };
+                    (Some(program), None)
                 };
                 // The command line first, italic and grey, as IntelliJ
                 // shows it.
                 let doc: Rc<RefCell<ConsoleDoc>> = Rc::default();
-                doc.borrow_mut().write(
-                    &format!("{} {}\n", config.program, config.args.join(" ")),
-                    Kind::Command,
-                );
+                if !terminal {
+                    doc.borrow_mut()
+                        .write(&format!("{command_line}\n"), Kind::Command);
+                }
                 let styles = Rc::new(ConsoleStyles::new(doc.clone(), config.cwd.clone()));
                 let input: Rc<RefCell<Vec<Typed>>> = Rc::default();
                 let keys = ConsoleKeys {
                     typed: input.clone(),
                 };
                 // A test run: the tree beside the output (IntelliJ's).
-                let (view, editor, tests) = match format {
-                    Some(f) => {
+                let (view, editor, tests) = match (term, format) {
+                    (Some(id), _) => (id, id, None),
+                    (None, Some(f)) => {
                         let (view, editor, run) = test_layout(tree, deck, keys, f, styles.clone());
                         (view, editor, Some(run))
                     }
-                    None => {
+                    (None, None) => {
                         let view = tree.add_child(deck, keys);
                         let editor = console_editor(tree, view, styles.clone());
                         (view, editor, None)
@@ -858,6 +956,7 @@ impl Run {
                     editor,
                     config,
                     program,
+                    exited: false,
                     doc,
                     styles,
                     input,
@@ -866,12 +965,12 @@ impl Run {
                     tests,
                 };
                 // Running again reuses the configuration's tab (dropping
-                // the old program stops it).
-                let i = match self
-                    .tabs
-                    .iter()
-                    .position(|t| t.config.name == tab.config.name)
-                {
+                // the old program stops it); with multiple instances
+                // allowed (D-637), only a tab whose run has ended, else
+                // it gets a tab of its own, as IntelliJ's.
+                let i = match self.tabs.iter().position(|t| {
+                    t.config.name == tab.config.name && (!options.parallel || t.exited)
+                }) {
                     Some(i) => {
                         tree.remove(self.tabs[i].view);
                         self.tabs[i] = tab;
@@ -884,7 +983,12 @@ impl Run {
                 };
                 self.select(tree, bar, i);
                 self.refresh(tree, bar);
-                out.show = true;
+                out.show |= options.activate;
+                if options.focus {
+                    out.focus = true;
+                    let e = self.tabs[i].editor;
+                    tree.set_focus(Some(e));
+                }
             }
         }
         let requests: Vec<TabRequest> = self.requests.borrow_mut().drain(..).collect();
@@ -927,21 +1031,53 @@ impl Run {
             let typed: Vec<Typed> = t.input.borrow_mut().drain(..).collect();
             for k in typed {
                 let mut doc = t.doc.borrow_mut();
+                let Some(program) = t.program.as_mut() else {
+                    continue;
+                };
                 match k {
-                    Typed::Text(s) if !t.program.exited => doc.type_text(&s),
+                    Typed::Text(s) if !t.exited => doc.type_text(&s),
                     Typed::Backspace => {
                         doc.backspace();
                     }
-                    Typed::Enter if !t.program.exited => {
+                    Typed::Enter if !t.exited => {
                         let line = doc.take_input();
-                        t.program.send_line(&line);
+                        program.send_line(&line);
                     }
-                    Typed::Interrupt => t.program.interrupt(),
-                    Typed::EndOfInput => t.program.close_input(),
+                    Typed::Interrupt => program.interrupt(),
+                    Typed::EndOfInput => program.close_input(),
                     _ => {}
                 }
             }
-            for c in t.program.poll() {
+            // A terminal run (D-638): its output drawn, and its end.
+            if t.program.is_none() {
+                if let Some(v) = tree.get_mut_quiet::<oxide_terminal::TerminalView>(t.editor) {
+                    let rects = v.poll();
+                    if v.session.exited && !t.exited {
+                        t.exited = true;
+                        let code = v.session.exit_code;
+                        self.exits.insert(t.config.name.clone(), code);
+                        let line = match code {
+                            Some(code) => format!("Process finished with exit code {code}"),
+                            None => "Process finished (stopped)".to_string(),
+                        };
+                        v.session.print(&format!("\r\n\x1b[90m{line}\x1b[0m\r\n"));
+                        use crate::sounds::{SoundEvent, event};
+                        match code {
+                            Some(0) => event(SoundEvent::RunSucceeded),
+                            Some(_) => event(SoundEvent::RunFailed),
+                            None => {}
+                        }
+                        let f = tree.frame(t.editor);
+                        tree.invalidate(f);
+                    }
+                    for r in rects {
+                        tree.invalidate(r);
+                    }
+                }
+                continue;
+            }
+            let program = t.program.as_mut().expect("a program on pipes");
+            for c in program.poll() {
                 let mut doc = t.doc.borrow_mut();
                 match c {
                     // A test run's output goes through its reader: its
@@ -958,6 +1094,8 @@ impl Run {
                     Chunk::Out(b) => doc.write_bytes(&b, Kind::Out),
                     Chunk::Err(b) => doc.write_bytes(&b, Kind::Err),
                     Chunk::Exit(code) => {
+                        t.exited = true;
+                        self.exits.insert(t.config.name.clone(), code);
                         if let Some(run) = t.tests.as_mut() {
                             let rest = std::mem::take(&mut run.partial);
                             if !rest.is_empty() {
@@ -1191,6 +1329,47 @@ impl Run {
         out
     }
 
+    /// A run on a pseudo-terminal (D-638), IntelliJ's "Emulate terminal
+    /// in output console": the terminal emulator in its tab, the command
+    /// line first (grey, italic), its input from a file when redirected.
+    fn spawn_terminal(
+        &self,
+        tree: &mut WidgetTree,
+        deck: WidgetId,
+        config: &RunConfig,
+        command_line: &str,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> std::io::Result<WidgetId> {
+        let mut env = config.env.clone();
+        env.push(("TERM_PROGRAM".into(), "OxIDE".into()));
+        let banner = format!("\x1b[3;90m{command_line}\x1b[0m\r\n");
+        let session = oxide_terminal::Session::spawn_program(
+            &config.cwd,
+            &config.program,
+            &config.args,
+            &env,
+            &config.name,
+            Some(&banner),
+            wake,
+        )?;
+        // Redirected input: the file's text typed, then end of input.
+        if let Some(path) = &config.input {
+            let mut bytes = std::fs::read(path)?;
+            bytes.push(0x04);
+            session.write(bytes);
+        }
+        let handle = self.handle.borrow().clone();
+        let view = oxide_terminal::TerminalView::new(session).on_open_file(move |path, at| {
+            if let Some(h) = &handle {
+                match at {
+                    Some((l, c)) => h.open_at(path, (l.saturating_sub(1), c.saturating_sub(1))),
+                    None => h.open(path),
+                }
+            }
+        });
+        Ok(tree.add_child(deck, view))
+    }
+
     /// The shown tab's output view.
     fn current_view(&self) -> Option<WidgetId> {
         self.selected.and_then(|i| self.tabs.get(i)).map(|t| t.view)
@@ -1307,7 +1486,12 @@ impl Run {
         let running = self
             .selected
             .and_then(|i| self.tabs.get(i))
-            .is_some_and(|t| !t.program.exited);
+            .is_some_and(|t| !t.exited);
+        // A terminal run (D-638) has no console to find in or clear.
+        let console = self
+            .selected
+            .and_then(|i| self.tabs.get(i))
+            .is_some_and(|t| t.program.is_some());
         let failures = self
             .selected
             .and_then(|i| self.tabs.get(i))
@@ -1343,6 +1527,7 @@ impl Run {
                         Tool::Stop => running,
                         Tool::RerunFailed => failures && !running,
                         Tool::AutoTest => tests,
+                        Tool::Find | Tool::ScrollToEnd | Tool::Clear => console,
                         _ => true,
                     }
             })
@@ -1397,7 +1582,7 @@ impl Run {
     }
 
     fn running_now(&self, _tree: &mut WidgetTree) -> Vec<bool> {
-        self.tabs.iter().map(|t| !t.program.exited).collect()
+        self.tabs.iter().map(|t| !t.exited).collect()
     }
 
     fn select(&mut self, tree: &mut WidgetTree, bar: WidgetId, i: usize) {
@@ -1433,6 +1618,19 @@ impl Run {
             b.set_tabs(items, self.selected);
         }
         tree.set_needs_layout();
+    }
+}
+
+/// Ask a run to stop: ⌃C (SIGINT to a program on pipes, the character
+/// to a terminal's).
+fn interrupt(tree: &mut WidgetTree, t: &RunTab) {
+    match &t.program {
+        Some(p) => p.interrupt(),
+        None => {
+            if let Some(v) = tree.get_mut_quiet::<oxide_terminal::TerminalView>(t.editor) {
+                v.session.interrupt();
+            }
+        }
     }
 }
 

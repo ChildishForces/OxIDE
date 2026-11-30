@@ -150,7 +150,7 @@ With focus in the Run window, what you type goes to the program's input. It's ec
 
 ### When a program ends
 
-When the program ends, the console prints "Process finished with exit code N" (if the program was killed by a signal, the code is 128 plus the signal, so Control-C gives 130). The tab stays, so you can read the output. Running the same configuration again reuses its tab and stops the old program if it's still running. Quitting OxIDE stops every program it started.
+When the program ends, the console prints "Process finished with exit code N" (if the program was killed by a signal, the code is 128 plus the signal, so Control-C gives 130). The tab stays, so you can read the output. Running the same configuration again reuses its tab and stops the old program if it's still running, unless the configuration has **Allow multiple instances** turned on in Edit Configurations (`allow_parallel` in `.oxide/run.toml`): then a run while one is under way gets a tab of its own, and only a tab whose run has ended is reused. Quitting OxIDE stops every program it started.
 
 You can have OxIDE play a sound when a run finishes or fails: see **Settings ▸ Appearance & Behavior ▸ Sounds** (**Run finished**, **Run failed**).
 
@@ -164,10 +164,20 @@ You can have OxIDE play a sound when a run finishes or fails: see **Settings ▸
 Each configuration has a **Before launch** list in Edit Configurations: steps that run, in order, before the configuration itself. Each step is waited for, and if one fails the configuration doesn't launch (OxIDE says so in the status bar). The steps are:
 
 - **Build**: builds the configuration without running it, as **Build Selected Configuration** does (see below). Configurations whose type can build start with this step, so a compile error shows in the Build window, with the first error in the editor, instead of in the Run window's output.
-- **Run Another Configuration**: runs that configuration and waits until its program ends.
-- **Run External Command**: runs a command line in the project's folder, its output in the Build window, and waits for it.
+- **Build Project**: builds the whole project, as **Build ▸ Build Project** does (offered when the project has a build).
+- **Run Another Configuration**: launches that configuration, after its own steps before launch, and waits until its program ends; it must end with exit code 0. A compound runs all of its configurations. OxIDE won't add a configuration that already launches this one before itself (such cycles aren't allowed, as in IntelliJ), and skips one that would launch a configuration already being launched.
+- **Run External Command**: runs a command line in the project's folder, in a Run tab of its own named after it, and waits for it to end with exit code 0.
+- **Launch Web Browser**: opens a web address in your browser (a server's page, say) and goes on without waiting.
 
-Use **Move Up**, **Move Down** and **Remove** beside a step, or choose a step under the list and click **Add**. Remove every step for a configuration that should launch at once. Steps apply to running and debugging alike. In `.oxide/run.toml` they're the `before` list: `"build"`, `"run:Name"` or `"command:line"`.
+Use **Move Up**, **Move Down** and **Remove** beside a step, or choose a step under the list and click **Add**. Remove every step for a configuration that should launch at once. Steps apply to running and debugging alike. In `.oxide/run.toml` they're the `before` list: `"build"`, `"buildProject"`, `"run:Name"`, `"command:line"` or `"browser:URL"`.
+
+Under the list are IntelliJ's launch options:
+
+- **Open run/debug tool window when started** (on unless you turn it off): the Run window opens when the configuration runs.
+- **Focus run/debug tool window when started**: it also takes the keyboard focus, so you can type to the program at once.
+- **Show the run/debug configuration settings before start**: each time you run or debug it, Edit Configurations opens at the configuration first; **OK**, **Run** or **Debug** there launches it, and **Cancel** doesn't.
+
+In `.oxide/run.toml` these are `activate_tool_window`, `focus_tool_window` and `show_page`, written only when they differ from the defaults.
 
 ## Building
 

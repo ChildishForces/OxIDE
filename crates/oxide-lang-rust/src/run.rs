@@ -878,6 +878,7 @@ fn run(file: &Path, runnable: &Runnable) -> Option<RunConfig> {
         args,
         cwd: pkg_dir,
         env: Vec::new(),
+        ..Default::default()
     })
 }
 
@@ -937,6 +938,15 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 placeholder: "",
                 help: "RUST_BACKTRACE for the program, unless the environment variables set it.",
             },
+            // RustRover's further options (D-638), in its order.
+            ConfigField {
+                key: REQUIRED_FEATURES,
+                title: "Implicitly add required features if possible",
+                kind: FieldKind::Toggle,
+                default: "true",
+                placeholder: "",
+                help: "",
+            },
             ConfigField {
                 key: ALL_FEATURES,
                 title: "Use all features in tests",
@@ -944,6 +954,34 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 default: "false",
                 placeholder: "",
                 help: "",
+            },
+            ConfigField {
+                key: EMULATE_TERMINAL,
+                title: "Emulate terminal in output console",
+                kind: FieldKind::Toggle,
+                default: "false",
+                placeholder: "",
+                help: "",
+            },
+            ConfigField {
+                key: WITH_SUDO,
+                title: if cfg!(windows) {
+                    "Run with Administrator privileges"
+                } else {
+                    "Run with root privileges"
+                },
+                kind: FieldKind::Toggle,
+                default: "false",
+                placeholder: "",
+                help: "",
+            },
+            ConfigField {
+                key: REDIRECT_INPUT,
+                title: "Redirect input from",
+                kind: FieldKind::Text,
+                default: "",
+                placeholder: "None (typed in the Run window)",
+                help: "A file for its standard input; relative to the working directory.",
             },
         ],
         command: Box::new(|root, v| {
@@ -978,12 +1016,32 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                     "1".to_string(),
                 ));
             }
+            // RustRover's terminal emulation and redirected input (D-638);
+            // the Run window runs tests on pipes whatever this says.
+            let terminal = v.get(EMULATE_TERMINAL).is_some_and(|t| t == "true");
+            let input = v
+                .get(REDIRECT_INPUT)
+                .map(|p| p.trim())
+                .filter(|p| !p.is_empty())
+                .map(|p| cwd.join(p));
+            // Root privileges (D-638), as intellij-rust: what `run`
+            // runs (built as the user, through Cargo's runner), or Cargo
+            // itself for other commands; never tests (intellij-rust:
+            // "Running tests with root privileges is not yet supported").
+            let (program, args) =
+                if v.get(WITH_SUDO).is_some_and(|t| t == "true") && !runs_tests(&args) {
+                    with_sudo(program, args, &env)?
+                } else {
+                    (program, args)
+                };
             Ok(RunConfig {
                 name: String::new(),
                 program,
                 args,
                 cwd,
                 env,
+                terminal,
+                input,
             })
         }),
         debug: Some(Box::new(debug)),
@@ -1221,6 +1279,7 @@ pub fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
             args,
             cwd,
             env: Vec::new(),
+            ..Default::default()
         }),
         waits: None,
         hosted_by: None,
@@ -1241,10 +1300,218 @@ pub fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
 }
 
 /// The Cargo configuration's options (D-616): its toolchain channel,
-/// `RUST_BACKTRACE`, and all features for tests.
+/// `RUST_BACKTRACE`, and all features for tests; and (D-638) targets'
+/// required features, terminal emulation, root privileges and input from
+/// a file.
 const CHANNEL: &str = "channel";
 const BACKTRACE: &str = "backtrace";
 const ALL_FEATURES: &str = "all_features";
+const REQUIRED_FEATURES: &str = "required_features";
+const EMULATE_TERMINAL: &str = "emulate_terminal";
+const WITH_SUDO: &str = "with_sudo";
+const REDIRECT_INPUT: &str = "redirect_input";
+
+/// A workspace member as the last sync found it (D-638): its name, folder
+/// and targets (kind, name, required features).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkspacePackage {
+    pub name: String,
+    pub dir: PathBuf,
+    pub targets: Vec<(String, String, Vec<String>)>,
+}
+
+/// Each project's members, by folder; the tooling sets them after each
+/// sync (configuration types are made without the project).
+static WORKSPACES: std::sync::Mutex<Vec<(PathBuf, Vec<WorkspacePackage>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The members of the project at `root`, as synced.
+pub fn set_workspace(root: &Path, packages: Vec<WorkspacePackage>) {
+    let mut w = WORKSPACES.lock().unwrap_or_else(|e| e.into_inner());
+    w.retain(|(r, _)| r != root);
+    w.push((root.to_path_buf(), packages));
+}
+
+/// The members of the project holding `dir`.
+fn workspace_for(dir: &Path) -> Vec<WorkspacePackage> {
+    let w = WORKSPACES.lock().unwrap_or_else(|e| e.into_inner());
+    w.iter()
+        .filter(|(r, _)| dir.starts_with(r))
+        .max_by_key(|(r, _)| r.as_os_str().len())
+        .map(|(_, p)| p.clone())
+        .unwrap_or_default()
+}
+
+/// The commands that take `--features` (intellij-rust's
+/// `FEATURES_ACCEPTING_COMMANDS`).
+const FEATURES_ACCEPTING: &[&str] = &[
+    "bench", "build", "check", "doc", "fix", "run", "rustc", "rustdoc", "test", "metadata", "tree",
+    "install", "package", "publish",
+];
+
+/// "Implicitly add required features if possible" (D-638), as
+/// intellij-rust's `patchArgs`: the package the command is for (the only
+/// member, the one `--package` names, or the one whose folder it runs
+/// in), its targets the command names (`--bin NAME`, `--lib`…), and their
+/// `required-features` as `--features=a,b`. Run from another folder,
+/// `--package NAME` becomes `--manifest-path` (as intellij-rust does, for
+/// a feature of a package that isn't the folder's).
+fn with_required_features(
+    packages: &[WorkspacePackage],
+    cwd: &Path,
+    mut args: Vec<String>,
+) -> Vec<String> {
+    let at = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let pre: Vec<String> = args[..at].to_vec();
+    if !pre
+        .first()
+        .is_some_and(|s| FEATURES_ACCEPTING.contains(&s.as_str()))
+    {
+        return args;
+    }
+    let named = |flag: &str, short: Option<&str>| -> Option<(usize, String)> {
+        pre.iter().enumerate().find_map(|(i, a)| {
+            if let Some(v) = a.strip_prefix(&format!("{flag}=")) {
+                return Some((i, v.to_string()));
+            }
+            (a == flag || Some(a.as_str()) == short)
+                .then(|| pre.get(i + 1).map(|v| (i, v.clone())))
+                .flatten()
+        })
+    };
+    let package = named("--package", Some("-p"));
+    let pkg = if let [only] = packages {
+        Some(only)
+    } else if let Some((_, name)) = &package {
+        packages.iter().find(|p| p.name == *name)
+    } else {
+        packages.iter().find(|p| p.dir == cwd)
+    };
+    let Some(pkg) = pkg else {
+        return args;
+    };
+    let has = |flag: &str, name: &str| {
+        pre.iter().any(|a| *a == format!("{flag}={name}"))
+            || pre.windows(2).any(|w| w[0] == flag && w[1] == name)
+    };
+    let mut features: Vec<String> = Vec::new();
+    for (kind, name, required) in &pkg.targets {
+        let chosen = match kind.as_str() {
+            "bin" => has("--bin", name),
+            "test" => has("--test", name),
+            "example" => has("--example", name),
+            "bench" => has("--bench", name),
+            "lib" | "rlib" | "dylib" | "cdylib" | "staticlib" | "proc-macro" => {
+                pre.iter().any(|a| a == "--lib")
+            }
+            _ => false,
+        };
+        if chosen {
+            for f in required {
+                if !features.contains(f) {
+                    features.push(f.clone());
+                }
+            }
+        }
+    }
+    let mut pre = pre;
+    if pkg.dir != cwd
+        && !pre.iter().any(|a| a.starts_with("--manifest-path"))
+        && let Some((i, _)) = package
+    {
+        let joined = pre[i].contains('=');
+        pre.drain(i..if joined { i + 1 } else { i + 2 });
+        pre.push("--manifest-path".into());
+        pre.push(pkg.dir.join("Cargo.toml").to_string_lossy().into_owned());
+    }
+    if !features.is_empty() {
+        pre.push(format!("--features={}", features.join(",")));
+    }
+    let rest = args.split_off(at);
+    pre.extend(rest);
+    pre
+}
+
+/// The helper that runs a program with root privileges (D-638), as
+/// IntelliJ's `LocalSudoCommandProvider`: on macOS `osascript`'s `do shell
+/// script … with administrator privileges` (the system's password
+/// prompt), elsewhere `pkexec`. It's given `K=V` pairs, then `--`, then
+/// the program and its arguments, and runs them in its folder. Written
+/// once to the temporary folder.
+fn sudo_script() -> Result<PathBuf, String> {
+    const MAC: &str = r#"#!/bin/sh
+# OxIDE (D-638): run a program with root privileges, as IntelliJ does on
+# macOS: osascript's do shell script, with the system's password prompt.
+# Arguments: K=V pairs, --, the program and its arguments.
+q() { printf "'"; printf '%s' "$1" | sed "s/'/'\\\\''/g"; printf "'"; }
+cmd="cd $(q "$PWD") && env"
+while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do cmd="$cmd $(q "$1")"; shift; done
+[ "$1" = "--" ] && shift
+for a in "$@"; do cmd="$cmd $(q "$a")"; done
+esc=$(printf '%s' "$cmd" | sed 's/\\/\\\\/g; s/"/\\"/g')
+exec /usr/bin/osascript -e 'tell current application' -e 'activate' \
+  -e "do shell script \"$esc\" with prompt \"OxIDE wants to run a program with root privileges.\" with administrator privileges without altering line endings" \
+  -e 'end tell'
+"#;
+    const UNIX: &str = r#"#!/bin/sh
+# OxIDE (D-638): run a program with root privileges, as IntelliJ does on
+# Linux: pkexec, the environment passed with env, in this folder.
+# Arguments: K=V pairs, --, the program and its arguments.
+q() { printf "'"; printf '%s' "$1" | sed "s/'/'\\\\''/g"; printf "'"; }
+envs=""
+while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do envs="$envs $(q "$1")"; shift; done
+[ "$1" = "--" ] && shift
+eval "exec pkexec env $envs sh -c 'cd \"\$0\" && exec \"\$@\"' $(q "$PWD") \"\$@\""
+"#;
+    if cfg!(windows) {
+        return Err("Running with Administrator privileges isn't available on Windows yet".into());
+    }
+    let text = if cfg!(target_os = "macos") { MAC } else { UNIX };
+    let path = std::env::temp_dir()
+        .join("oxide-sudo")
+        .join("run-as-root.sh");
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
+        std::fs::create_dir_all(path.parent().expect("a folder")).map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    }
+    Ok(path)
+}
+
+/// A Cargo command with root privileges (D-638), as intellij-rust runs
+/// it: for `run`, Cargo builds as the user and runs the program through
+/// the helper (its runner, `--config target.'cfg(all())'.runner`); any
+/// other command is Cargo itself through the helper.
+fn with_sudo(
+    program: String,
+    mut args: Vec<String>,
+    env: &[(String, String)],
+) -> Result<(String, Vec<String>), String> {
+    let script = sudo_script()?;
+    let script = script.to_string_lossy().into_owned();
+    let pairs: Vec<String> = env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let sub = args.iter().find(|a| !a.starts_with('+')).cloned();
+    if matches!(sub.as_deref(), Some("run" | "r")) {
+        let toml = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
+        let mut runner = vec![toml("/bin/sh"), toml(&script)];
+        runner.extend(pairs.iter().map(|p| toml(p)));
+        runner.push(toml("--"));
+        let at = args.iter().position(|a| a == "--").unwrap_or(args.len());
+        args.splice(
+            at..at,
+            [
+                "--config".to_string(),
+                format!("target.'cfg(all())'.runner = [{}]", runner.join(", ")),
+            ],
+        );
+        return Ok((program, args));
+    }
+    let mut all = vec![script];
+    all.extend(pairs);
+    all.push("--".into());
+    all.push(program);
+    all.extend(args);
+    Ok(("/bin/sh".into(), all))
+}
 
 /// `RUST_BACKTRACE`'s value for the Backtrace option (RustRover's: Short
 /// by default).
@@ -1398,6 +1665,11 @@ pub fn with_profile(mut args: Vec<String>, profile: &str) -> Vec<String> {
 /// features for tests, the project's profile, then the channel first
 /// (`+nightly`).
 fn with_options(root: &Path, values: &Values, mut args: Vec<String>) -> Vec<String> {
+    // Targets' required features (D-638), on unless turned off.
+    if values.get(REQUIRED_FEATURES).is_none_or(|v| v != "false") {
+        let cwd = folder(root, values.get(CWD));
+        args = with_required_features(&workspace_for(root), &cwd, args);
+    }
     let cargo_part = |a: &[String]| {
         a.iter()
             .take_while(|x| *x != "--")
@@ -1493,6 +1765,7 @@ pub fn build_command(root: &Path, values: &Values) -> Result<BuildCommand, Strin
             args,
             cwd: folder(root, values.get(CWD)),
             env: Vec::new(),
+            ..Default::default()
         },
         reader: Some(messages_reader(root.to_path_buf())),
     })
@@ -1518,6 +1791,7 @@ pub fn project_build(root: &Path, profile: &str) -> BuildCommand {
             ),
             cwd: root.to_path_buf(),
             env: Vec::new(),
+            ..Default::default()
         },
         reader: Some(messages_reader(root.to_path_buf())),
     }
@@ -1539,6 +1813,7 @@ pub fn lint_build(root: &Path, profile: &str) -> BuildCommand {
             ),
             cwd: root.to_path_buf(),
             env: Vec::new(),
+            ..Default::default()
         },
         reader: Some(messages_reader(root.to_path_buf())),
     }
@@ -2096,6 +2371,121 @@ mod tests {
                 .args
                 .contains(&"--release".to_string())
         );
+    }
+
+    /// RustRover's further options (D-638): targets' required features
+    /// added (intellij-rust's `patchArgs`), terminal emulation and input
+    /// from a file passed on, and root privileges through the helper.
+    #[test]
+    fn required_features_terminal_input_and_root_privileges() {
+        let a = |s: &str| split_args(s);
+        let pkg = |name: &str, dir: &str| WorkspacePackage {
+            name: name.into(),
+            dir: PathBuf::from(dir),
+            targets: vec![
+                ("lib".into(), name.into(), vec!["core".into()]),
+                (
+                    "bin".into(),
+                    "tool".into(),
+                    vec!["cli".into(), "core".into()],
+                ),
+                ("example".into(), "demo".into(), vec!["demo".into()]),
+                ("bin".into(), "plain".into(), Vec::new()),
+            ],
+        };
+        let one = [pkg("app", "/w")];
+        let w = Path::new("/w");
+        assert_eq!(
+            with_required_features(&one, w, a("run --bin tool -- x")),
+            a("run --bin tool --features=cli,core -- x")
+        );
+        assert_eq!(
+            with_required_features(&one, w, a("build --example=demo --lib")),
+            a("build --example=demo --lib --features=core,demo")
+        );
+        assert_eq!(
+            with_required_features(&one, w, a("run --bin plain")),
+            a("run --bin plain")
+        );
+        assert_eq!(with_required_features(&one, w, a("fmt")), a("fmt"));
+        // Two members: by `--package` (then its manifest, run from the
+        // root), or by the folder.
+        let two = [pkg("app", "/w/app"), pkg("lib2", "/w/lib2")];
+        assert_eq!(
+            with_required_features(&two, w, a("run -p app --bin tool")),
+            a("run --bin tool --manifest-path /w/app/Cargo.toml --features=cli,core")
+        );
+        assert_eq!(
+            with_required_features(&two, Path::new("/w/lib2"), a("test --lib")),
+            a("test --lib --features=core")
+        );
+        assert_eq!(
+            with_required_features(&two, w, a("run --bin tool")),
+            a("run --bin tool"),
+            "no package to tell"
+        );
+        // Through the configuration, unless turned off.
+        let root = std::env::temp_dir().join(format!("oxide-required-{}", std::process::id()));
+        set_workspace(&root, vec![pkg("app", root.to_str().unwrap())]);
+        let cargo = config_type(None);
+        let mut v = Values::from([
+            ("command".to_string(), "cargo".to_string()),
+            ("args".to_string(), "run --bin tool".to_string()),
+        ]);
+        let run = (cargo.command)(&root, &v).unwrap();
+        assert!(run.args.contains(&"--features=cli,core".to_string()));
+        assert!(!run.terminal && run.input.is_none());
+        assert!(
+            build_command(&root, &v)
+                .unwrap()
+                .config
+                .args
+                .contains(&"--features=cli,core".to_string())
+        );
+        v.insert(REQUIRED_FEATURES.into(), "false".into());
+        v.insert(EMULATE_TERMINAL.into(), "true".into());
+        v.insert(REDIRECT_INPUT.into(), "input.txt".into());
+        let run = (cargo.command)(&root, &v).unwrap();
+        assert!(!run.args.iter().any(|x| x.starts_with("--features")));
+        assert!(run.terminal);
+        assert_eq!(run.input, Some(root.join("input.txt")));
+        // Root privileges: `run` through Cargo's runner, the program built
+        // as the user; other commands are Cargo itself through the helper;
+        // tests never.
+        if cfg!(unix) {
+            v.insert(WITH_SUDO.into(), "true".into());
+            let run = (cargo.command)(&root, &v).unwrap();
+            assert_eq!(run.program, "cargo");
+            let i = run.args.iter().position(|x| x == "--config").unwrap();
+            let script = std::env::temp_dir()
+                .join("oxide-sudo")
+                .join("run-as-root.sh");
+            assert_eq!(
+                run.args[i + 1],
+                format!(
+                    "target.'cfg(all())'.runner = [\"/bin/sh\", \"{}\", \"RUST_BACKTRACE=short\", \"--\"]",
+                    script.display()
+                )
+            );
+            assert!(script.is_file());
+            v.insert("args".into(), "install --path .".into());
+            let run = (cargo.command)(&root, &v).unwrap();
+            assert_eq!(run.program, "/bin/sh");
+            assert_eq!(
+                run.args,
+                [
+                    script.to_string_lossy().into_owned(),
+                    "RUST_BACKTRACE=short".into(),
+                    "--".into(),
+                    "cargo".into(),
+                    "install".into(),
+                    "--path".into(),
+                    ".".into()
+                ]
+            );
+            v.insert("args".into(), "test".into());
+            assert_eq!((cargo.command)(&root, &v).unwrap().program, "cargo");
+        }
     }
 
     /// The Cargo window's targets run as RustRover's (D-619), and Run

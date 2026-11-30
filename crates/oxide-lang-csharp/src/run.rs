@@ -277,6 +277,7 @@ fn run(file: &Path, runnable: &Runnable) -> Option<RunConfig> {
         args,
         cwd,
         env: Vec::new(),
+        ..Default::default()
     })
 }
 
@@ -335,6 +336,7 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 args,
                 cwd: folder(root, v.get(CWD)),
                 env: Vec::new(),
+                ..Default::default()
             })
         }),
         debug: Some(Box::new(debug)),
@@ -427,6 +429,7 @@ fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
                     args: build,
                     cwd,
                     env: Vec::new(),
+                    ..Default::default()
                 }),
                 waits: None,
                 hosted_by: None,
@@ -465,6 +468,7 @@ fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
                     args: test,
                     cwd,
                     env: vec![("VSTEST_HOST_DEBUG".into(), "1".into())],
+                    ..Default::default()
                 }),
                 waits: Some(host_process),
                 hosted_by: None,
