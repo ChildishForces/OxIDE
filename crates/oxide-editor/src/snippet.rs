@@ -163,6 +163,46 @@ pub fn expand(snippet: &str) -> Expanded {
     }
 }
 
+/// What a field's value follows (D-627): given the other fields' values
+/// by name, its own, or `None` to keep what it has.
+pub type Compute = std::rc::Rc<dyn Fn(&dyn Fn(&str) -> Option<String>) -> Option<String>>;
+
+/// A live template's field (D-627): a variable, at each place it occurs.
+#[derive(Clone)]
+pub struct TemplateField {
+    pub name: String,
+    /// Char ranges in [`TemplateText::text`]; the first is the one typed
+    /// in, the others follow it.
+    pub ranges: Vec<Range<usize>>,
+    /// Tab stops here (else it's filled in and skipped).
+    pub stop: bool,
+    /// Completion opens on reaching it (`complete()`).
+    pub complete: bool,
+    /// Its value follows other fields' until it's typed in.
+    pub compute: Option<Compute>,
+}
+
+impl std::fmt::Debug for TemplateField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TemplateField")
+            .field("name", &self.name)
+            .field("ranges", &self.ranges)
+            .field("stop", &self.stop)
+            .field("complete", &self.complete)
+            .field("compute", &self.compute.is_some())
+            .finish()
+    }
+}
+
+/// A live template's text to insert (D-627): its fields in Tab order,
+/// and where the caret ends (`$END$`; chars).
+#[derive(Clone, Debug)]
+pub struct TemplateText {
+    pub text: String,
+    pub fields: Vec<TemplateField>,
+    pub end: usize,
+}
+
 /// `e` with `indent` after each line break, its stops moved with the
 /// text (a multi-line item indented as the line it goes on, D-599).
 pub fn indent_lines(e: Expanded, indent: &str) -> Expanded {

@@ -1257,6 +1257,17 @@ impl Analysis {
         }
     }
 
+    /// Close the lookup and forget the request on its way (another popup
+    /// takes its place: Insert Live Template, D-627).
+    pub fn cancel_completion(&mut self, tree: &mut WidgetTree) {
+        if let Some((s, id, ..)) = self.pending.take()
+            && let Some(c) = &self.servers[s].client
+        {
+            c.cancel(id);
+        }
+        self.completion.close(tree);
+    }
+
     /// Drain every server's events (on wake and each frame).
     pub fn poll(&mut self, tree: &mut WidgetTree) {
         for s in 0..self.servers.len() {

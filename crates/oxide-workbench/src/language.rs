@@ -117,6 +117,9 @@ pub struct LanguageContributions {
     pub signatures: Vec<SignatureContribution>,
     /// Move (D-604).
     pub moves: Vec<MoveContribution>,
+    /// Live templates: its context kinds, templates and functions
+    /// (D-627).
+    pub live_templates: Vec<crate::live_templates::LiveTemplatesContribution>,
     /// A preview of its files beside their editor (D-316).
     pub previews: Vec<PreviewContribution>,
     /// Shaders drawn live beside their editors (D-555).
@@ -1590,6 +1593,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.server_requests.extend(c.server_requests);
         all.signatures.extend(c.signatures);
         all.moves.extend(c.moves);
+        all.live_templates.extend(c.live_templates);
         all.previews.extend(c.previews);
         all.shader_previews.extend(c.shader_previews);
         all.docs.extend(c.docs);

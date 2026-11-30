@@ -413,6 +413,42 @@ const SELECTION_RADIUS: f32 = 3.0;
 /// The last header's shadow reaches this far below it.
 const STICKY_SHADOW: f32 = 8.0;
 
+/// A field of the snippet or live template being filled in (D-083,
+/// D-627): buffer markers where it occurs, the first typed in.
+struct SessionField {
+    markers: Vec<usize>,
+    name: String,
+    complete: bool,
+    compute: Option<snippet::Compute>,
+    /// Typed in: its value no longer follows the others'.
+    fixed: bool,
+}
+
+/// A snippet or live template being filled in: its fields, the ones Tab
+/// stops at (in order), where it ends, and the stop the caret is at
+/// (`stops.len()`: the end).
+struct Session {
+    fields: Vec<SessionField>,
+    stops: Vec<usize>,
+    end: usize,
+    at: usize,
+    /// A live template's (Enter goes on too, IntelliJ's), not a server's
+    /// snippet.
+    template: bool,
+    /// The buffer's version its fields were last brought in line at.
+    synced: u64,
+}
+
+impl Session {
+    /// The marker of stop `i` (the end past the last).
+    fn stop_marker(&self, i: usize) -> usize {
+        match self.stops.get(i) {
+            Some(&f) => self.fields[f].markers[0],
+            None => self.end,
+        }
+    }
+}
+
 /// What the view looked like, for working out what an event changed.
 #[derive(Clone, PartialEq)]
 struct ViewState {
@@ -429,8 +465,8 @@ struct ViewState {
     preedit: Option<Preedit>,
     hover: Option<usize>,
     link: Option<(usize, Range<usize>)>,
-    /// Snippet tab stops (chars) and the current one.
-    stops: Option<(Vec<Range<usize>>, usize)>,
+    /// Snippet fields (chars) and whether each is the current one.
+    stops: Vec<(Range<usize>, bool)>,
     /// The horizontal scrollbar's row, if it shows (D-187).
     h_bar: Option<Rect>,
     /// The other carets (D-211): each one's selection and its lines.
@@ -708,9 +744,10 @@ pub struct EditorView {
     /// ⌘ held over a word not yet known to resolve: (line, byte columns,
     /// its chars). Whoever knows the language confirms it (`confirm_link`).
     link_candidate: Option<(usize, Range<usize>, Range<usize>)>,
-    /// A snippet being filled in (D-083): its tab stops as buffer
-    /// markers, in Tab order, and the current one.
-    snippet: Option<(Vec<usize>, usize)>,
+    /// A snippet or live template being filled in (D-083, D-627).
+    snippet: Option<Session>,
+    /// Reaching a `complete()` field asks for completion (D-627).
+    wants_completion: bool,
     /// Hover docs (D-085): the word under the mouse (chars) and since when
     /// the mouse has rested there; the char last asked about.
     hover_word: Option<(Range<usize>, Instant)>,
@@ -2189,6 +2226,7 @@ impl EditorView {
             link: None,
             link_candidate: None,
             snippet: None,
+            wants_completion: false,
             hover_word: None,
             hover_asked: None,
             inlays: Vec::new(),
@@ -3885,13 +3923,116 @@ impl EditorView {
         }
     }
 
-    /// The snippet's tab stops (chars) and the current one.
-    fn snippet_stops(&self) -> Option<(Vec<Range<usize>>, usize)> {
-        let (ids, at) = self.snippet.as_ref()?;
-        Some((
-            ids.iter().filter_map(|&m| self.buffer.marker(m)).collect(),
-            *at,
-        ))
+    /// The snippet's fields where they occur (chars), each with whether
+    /// it's the current one; not the end.
+    fn snippet_stops(&self) -> Vec<(Range<usize>, bool)> {
+        let Some(s) = &self.snippet else {
+            return Vec::new();
+        };
+        let current = s.stops.get(s.at).copied();
+        s.fields
+            .iter()
+            .enumerate()
+            .flat_map(|(i, f)| {
+                f.markers
+                    .iter()
+                    .enumerate()
+                    .map(move |(k, &m)| (m, k == 0 && current == Some(i)))
+            })
+            .filter_map(|(m, cur)| Some((self.buffer.marker(m)?, cur)))
+            .collect()
+    }
+
+    /// Whether a snippet or live template is being filled in.
+    pub fn in_template(&self) -> bool {
+        self.snippet.is_some()
+    }
+
+    /// The live template's fields' values, by name (tests, D-627).
+    pub fn template_values(&self) -> Vec<(String, String)> {
+        let Some(s) = &self.snippet else {
+            return Vec::new();
+        };
+        s.fields
+            .iter()
+            .map(|f| (f.name.clone(), self.marker_text(f.markers[0])))
+            .collect()
+    }
+
+    fn marker_text(&self, m: usize) -> String {
+        self.buffer
+            .marker(m)
+            .map(|r| {
+                let len = self.buffer.len_chars();
+                self.buffer
+                    .rope()
+                    .slice(r.start.min(len)..r.end.min(len))
+                    .to_string()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Reaching a `complete()` field asked for completion: once.
+    pub fn take_wants_completion(&mut self) -> bool {
+        std::mem::take(&mut self.wants_completion)
+    }
+
+    /// Insert a live template (D-627) over `range` (chars) as one undo
+    /// step and start filling it in: Tab and ⇧Tab (and Enter) go through
+    /// its stops, a field's other occurrences follow what's typed in it,
+    /// and fields computed from others follow them until typed in. With
+    /// no stops, the caret goes to its end. Returns the rects to repaint.
+    pub fn insert_template(&mut self, range: Range<usize>, t: snippet::TemplateText) -> Vec<Rect> {
+        self.end_snippet();
+        self.buffer.clear_extra_carets();
+        let at = range.start;
+        self.buffer
+            .apply_edits(vec![(range, t.text.clone())], at + t.end);
+        let fields: Vec<SessionField> = t
+            .fields
+            .iter()
+            .map(|f| SessionField {
+                markers: f
+                    .ranges
+                    .iter()
+                    .map(|r| self.buffer.add_marker(at + r.start..at + r.end))
+                    .collect(),
+                name: f.name.clone(),
+                complete: f.complete,
+                compute: f.compute.clone(),
+                fixed: false,
+            })
+            .filter(|f| !f.markers.is_empty())
+            .collect();
+        let stops: Vec<usize> = t
+            .fields
+            .iter()
+            .filter(|f| !f.ranges.is_empty())
+            .enumerate()
+            .filter(|(_, f)| f.stop)
+            .map(|(i, _)| i)
+            .collect();
+        if stops.is_empty() {
+            for f in &fields {
+                for &m in &f.markers {
+                    self.buffer.remove_marker(m);
+                }
+            }
+            self.buffer.set_caret(at + t.end, false);
+        } else {
+            let end = self.buffer.add_marker(at + t.end..at + t.end);
+            self.snippet = Some(Session {
+                fields,
+                stops,
+                end,
+                at: 0,
+                template: true,
+                synced: self.buffer.version(),
+            });
+            self.select_stop(0);
+        }
+        self.reveal_caret();
+        vec![self.bounds]
     }
 
     /// Apply a completion (D-083): `text` replaces `range` (chars),
@@ -3991,7 +4132,24 @@ impl EditorView {
             .map(|r| self.buffer.add_marker(at + r.start..at + r.end))
             .collect();
         if ids.len() > 1 {
-            self.snippet = Some((ids, 0));
+            let (end, fields) = ids.split_last().unwrap();
+            self.snippet = Some(Session {
+                stops: (0..fields.len()).collect(),
+                fields: fields
+                    .iter()
+                    .map(|&m| SessionField {
+                        markers: vec![m],
+                        name: String::new(),
+                        complete: false,
+                        compute: None,
+                        fixed: true,
+                    })
+                    .collect(),
+                end: *end,
+                at: 0,
+                template: false,
+                synced: self.buffer.version(),
+            });
             self.select_stop(0);
         } else {
             let end = at + expanded.stops[0].end;
@@ -4012,7 +4170,7 @@ impl EditorView {
             .chain(old_rows)
             .map(|l| self.row_rect(l))
             .collect();
-        for (r, _) in before.iter().flat_map(|(rs, _)| rs.iter().map(|r| (r, ()))) {
+        for (r, _) in &before {
             rects.push(
                 self.row_rect(
                     self.buffer
@@ -4039,38 +4197,104 @@ impl EditorView {
         vec![self.bounds]
     }
 
-    /// Select tab stop `i` of the snippet session.
+    /// Select stop `i` of the snippet session (`stops.len()`: its end,
+    /// which ends it).
     fn select_stop(&mut self, i: usize) {
-        let Some((ids, at)) = &mut self.snippet else {
+        let Some(s) = &mut self.snippet else {
             return;
         };
-        *at = i;
-        if let Some(r) = self.buffer.marker(ids[i]) {
+        let i = i.min(s.stops.len());
+        s.at = i;
+        let m = s.stop_marker(i);
+        let complete = s.stops.get(i).is_some_and(|&f| s.fields[f].complete);
+        let last = i == s.stops.len();
+        if let Some(r) = self.buffer.marker(m) {
             self.buffer.set_caret(r.start, false);
-            self.buffer.set_caret(r.end, true);
+            // The end is a place, however typing next to it grew it.
+            if !last {
+                self.buffer.set_caret(r.end, true);
+            }
+        }
+        if complete {
+            self.wants_completion = true;
+        }
+        if last {
+            self.end_snippet();
         }
     }
 
     fn end_snippet(&mut self) {
         // Its own markers only: inlay hints hold markers too.
-        if let Some((ids, _)) = self.snippet.take() {
-            for id in ids {
-                self.buffer.remove_marker(id);
+        if let Some(s) = self.snippet.take() {
+            for f in s.fields {
+                for m in f.markers {
+                    self.buffer.remove_marker(m);
+                }
             }
+            self.buffer.remove_marker(s.end);
         }
     }
 
-    /// End the session if the caret left the current stop.
+    /// End the session if the caret left the current stop; else bring
+    /// the fields in line with what was typed (D-627): the current one's
+    /// other occurrences, and the fields computed from others.
     fn check_snippet(&mut self) {
-        let Some((ids, at)) = &self.snippet else {
+        let Some(s) = &self.snippet else {
             return;
         };
         let inside = self
             .buffer
-            .marker(ids[*at])
+            .marker(s.stop_marker(s.at))
             .is_some_and(|r| (r.start..=r.end).contains(&self.buffer.caret()));
         if !inside {
             self.end_snippet();
+            return;
+        }
+        let version = self.buffer.version();
+        if s.synced == version || !s.template {
+            return;
+        }
+        let current = s.stops.get(s.at).copied();
+        let values: HashMap<String, String> = s
+            .fields
+            .iter()
+            .map(|f| (f.name.clone(), self.marker_text(f.markers[0])))
+            .collect();
+        let lookup = |n: &str| values.get(n).cloned();
+        let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+        let mut fixed = None;
+        for (i, f) in s.fields.iter().enumerate() {
+            let value = if Some(i) == current {
+                fixed = Some(i);
+                values.get(&f.name).cloned().unwrap_or_default()
+            } else if let (false, Some(c)) = (f.fixed, &f.compute) {
+                match c(&lookup) {
+                    Some(v) => v,
+                    None => continue,
+                }
+            } else {
+                continue;
+            };
+            let skip = usize::from(Some(i) == current);
+            for &m in f.markers.iter().skip(skip) {
+                if self.marker_text(m) != value
+                    && let Some(r) = self.buffer.marker(m)
+                {
+                    edits.push((r, value.clone()));
+                }
+            }
+        }
+        if let Some(s) = &mut self.snippet
+            && let Some(i) = fixed
+        {
+            s.fields[i].fixed = true;
+        }
+        if !edits.is_empty() {
+            self.buffer.apply_edits_joined(edits);
+        }
+        let version = self.buffer.version();
+        if let Some(s) = &mut self.snippet {
+            s.synced = version;
         }
     }
 
@@ -4445,8 +4669,7 @@ impl EditorView {
             let mut lines: Vec<usize> = [&before.stops, &after.stops]
                 .into_iter()
                 .flatten()
-                .flat_map(|(rs, _)| rs.iter())
-                .map(|r| {
+                .map(|(r, _)| {
                     self.buffer
                         .char_to_line_col(r.start.min(self.buffer.len_chars()))
                         .0
@@ -4881,24 +5104,18 @@ impl EditorView {
             self.buffer.delete_word_left();
         } else if *a == DELETE_LINE {
             self.buffer.delete_lines();
-        } else if *a == INSERT_NEWLINE {
+        } else if *a == INSERT_NEWLINE && !self.snippet.as_ref().is_some_and(|s| s.template) {
             self.buffer.newline();
-        } else if *a == INSERT_TAB && self.snippet.is_some() {
-            // Next tab stop; past the last ($0) the session ends.
-            let (n, at) = self
-                .snippet
-                .as_ref()
-                .map(|(ids, at)| (ids.len(), *at))
-                .unwrap();
-            self.select_stop((at + 1).min(n - 1));
-            if at + 1 >= n - 1 {
-                let caret = self.buffer.caret();
-                self.buffer.set_caret(caret, false);
-                self.end_snippet();
-            }
+        } else if (*a == INSERT_TAB
+            || (*a == INSERT_NEWLINE && self.snippet.as_ref().is_some_and(|s| s.template)))
+            && self.snippet.is_some()
+        {
+            // Next stop; at the end ($0, $END$) the session ends.
+            let at = self.snippet.as_ref().map_or(0, |s| s.at);
+            self.select_stop(at + 1);
             return true;
         } else if *a == INSERT_BACKTAB && self.snippet.is_some() {
-            let at = self.snippet.as_ref().map(|(_, at)| *at).unwrap();
+            let at = self.snippet.as_ref().map_or(0, |s| s.at);
             self.select_stop(at.saturating_sub(1));
             return true;
         } else if *a == INSERT_TAB {
@@ -6125,18 +6342,18 @@ impl Widget for EditorView {
             }
 
             // Snippet tab stops: outlined, the current one brighter.
-            if let Some((stops, at)) = self.snippet_stops() {
-                for (i, r) in stops.iter().enumerate() {
+            {
+                for (r, current) in self.snippet_stops() {
                     let (l0, c0) = self.buffer.char_to_line_col(r.start);
                     let (l1, c1) = self.buffer.char_to_line_col(r.end);
-                    if l0 != line || l1 != line || i + 1 == stops.len() {
-                        continue; // one line each; not the final $0
+                    if l0 != line || l1 != line {
+                        continue; // one line each
                     }
                     let x0 =
                         text_x + shaped.x_for_byte(tp(self.buffer.line_col_to_byte(line, c0))) / s;
                     let x1 =
                         text_x + shaped.x_for_byte(ep(self.buffer.line_col_to_byte(line, c1))) / s;
-                    let color = if i == at {
+                    let color = if current {
                         SNIPPET_CURRENT
                     } else {
                         SNIPPET_STOP
@@ -6900,6 +7117,9 @@ impl Widget for EditorView {
         }
         self.sync_wrap();
         self.check_snippet();
+        if std::mem::take(&mut self.wants_completion) {
+            cx.dispatch_action(oxide_ui::kit::actions::CODE_COMPLETION);
+        }
         self.open_folds_at_carets();
         // Folding moved every row below: repaint the view.
         if self.fold_generation != folds {
@@ -9010,6 +9230,83 @@ mod tests {
             tree.get_mut_quiet::<EditorView>(id).unwrap().hovered_word(),
             None
         );
+    }
+
+    /// A live template (D-627): a variable's occurrences are typed
+    /// together, a field computed from another follows it until it's
+    /// typed in, Tab and ⇧Tab go through the stops, the last Tab ends at
+    /// `$END$`, and undo takes it all back in one step.
+    #[test]
+    fn live_template_fields_link_and_follow() {
+        use oxide_ui::kit::actions::*;
+        use snippet::{TemplateField, TemplateText};
+        let (mut tree, id) = in_tree("pd\n");
+        // `eprintln!("$COPY$ = {:?}", $EXPR$);$END$`, COPY computed from
+        // EXPR, and `$X$ + $X$`.
+        let text = "eprintln!(\" = {:?}\", ); + ".to_string();
+        let copy: snippet::Compute =
+            std::rc::Rc::new(|get: &dyn Fn(&str) -> Option<String>| get("EXPR"));
+        let t = TemplateText {
+            fields: vec![
+                TemplateField {
+                    name: "EXPR".into(),
+                    ranges: std::iter::once(21..21).collect(),
+                    stop: true,
+                    complete: false,
+                    compute: None,
+                },
+                TemplateField {
+                    name: "COPY".into(),
+                    ranges: std::iter::once(11..11).collect(),
+                    stop: true,
+                    complete: false,
+                    compute: Some(copy),
+                },
+                TemplateField {
+                    name: "X".into(),
+                    ranges: vec![23..23, 26..26],
+                    stop: true,
+                    complete: true,
+                    compute: None,
+                },
+            ],
+            end: 22,
+            text,
+        };
+        let e = tree.get_mut::<EditorView>(id).unwrap();
+        e.insert_template(0..2, t);
+        assert!(e.in_template());
+        let text = |t: &mut oxide_ui::kit::WidgetTree| {
+            t.get_mut_quiet::<EditorView>(id).unwrap().buffer.text()
+        };
+        for c in ["a", "b"] {
+            tree.key_event(&Event::Ime(Ime::Commit(c.into())));
+        }
+        assert_eq!(text(&mut tree), "eprintln!(\"ab = {:?}\", ab); + \n");
+        // COPY: typed in, it no longer follows.
+        tree.perform_action(&INSERT_TAB);
+        tree.key_event(&Event::Ime(Ime::Commit("z".into())));
+        tree.perform_action(&INSERT_BACKTAB);
+        tree.key_event(&Event::Ime(Ime::Commit("c".into())));
+        assert_eq!(text(&mut tree), "eprintln!(\"z = {:?}\", c); + \n");
+        // X: both places; reaching it asked for completion.
+        tree.perform_action(&INSERT_TAB);
+        tree.perform_action(&INSERT_TAB);
+        assert_eq!(
+            tree.take_pending_actions(),
+            vec![CODE_COMPLETION],
+            "complete()"
+        );
+        tree.key_event(&Event::Ime(Ime::Commit("x".into())));
+        assert_eq!(text(&mut tree), "eprintln!(\"z = {:?}\", c);x + x\n");
+        // Enter goes on, to the end: the session is over.
+        tree.perform_action(&INSERT_NEWLINE);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert!(!e.in_template());
+        assert_eq!(e.buffer.caret(), 24, "before the `;`");
+        // One undo step back to the abbreviation.
+        while e.buffer.text() != "pd\n" && e.buffer.undo() {}
+        assert_eq!(e.buffer.text(), "pd\n");
     }
 
     #[test]

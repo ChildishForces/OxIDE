@@ -1,0 +1,53 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<!--
+  OxIDE's own Rust live templates (D-627), beside intellij-rust's: the
+  blocks and items it has none for, and dbg!() to surround with (⌥⌘J).
+-->
+<templateSet group="Rust">
+    <template name="if" description="if ... statement" value="if $CONDITION$ {&#10;    $END$&#10;}">
+        <variable name="CONDITION" expression="" defaultValue="" alwaysStopAt="true"/>
+        <context>
+            <option name="RUST_EXPRESSION" value="true"/>
+        </context>
+    </template>
+
+    <template name="else" description="else { ... }" value="else {&#10;    $END$&#10;}">
+        <context>
+            <option name="RUST_EXPRESSION" value="true"/>
+        </context>
+    </template>
+
+    <template name="match" description="match ... { }" value="match $EXPRESSION$ {&#10;    $END$&#10;}">
+        <variable name="EXPRESSION" expression="" defaultValue="" alwaysStopAt="true"/>
+        <context>
+            <option name="RUST_EXPRESSION" value="true"/>
+        </context>
+    </template>
+
+    <template name="st" description="struct declaration" value="struct $NAME$ {&#10;    $END$&#10;}">
+        <variable name="NAME" expression="" defaultValue="" alwaysStopAt="true"/>
+        <context>
+            <option name="RUST_MOD" value="true"/>
+        </context>
+    </template>
+
+    <template name="en" description="enum declaration" value="enum $NAME$ {&#10;    $END$&#10;}">
+        <variable name="NAME" expression="" defaultValue="" alwaysStopAt="true"/>
+        <context>
+            <option name="RUST_MOD" value="true"/>
+        </context>
+    </template>
+
+    <template name="tr" description="trait declaration" value="trait $NAME$ {&#10;    $END$&#10;}">
+        <variable name="NAME" expression="" defaultValue="" alwaysStopAt="true"/>
+        <context>
+            <option name="RUST_MOD" value="true"/>
+        </context>
+    </template>
+
+    <template name="dbg" description="dbg!(selection)" value="dbg!($SELECTION$)$END$">
+        <context>
+            <option name="RUST_EXPRESSION" value="true"/>
+        </context>
+    </template>
+</templateSet>

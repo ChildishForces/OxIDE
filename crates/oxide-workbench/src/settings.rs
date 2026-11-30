@@ -418,6 +418,28 @@ impl Settings {
         self.version += 1;
     }
 
+    /// The user's live templates and changes to the built-in ones
+    /// (D-627; `live_templates::from_json` reads them).
+    pub fn live_templates(&self) -> Value {
+        self.global
+            .get(crate::live_templates::SETTINGS_KEY)
+            .or_else(|| self.unknown.get(crate::live_templates::SETTINGS_KEY))
+            .cloned()
+            .unwrap_or(Value::Array(Vec::new()))
+    }
+
+    /// Replace them (an empty list: none).
+    pub fn set_live_templates(&mut self, entries: Value) {
+        let key = crate::live_templates::SETTINGS_KEY;
+        self.unknown.remove(key);
+        if entries.as_array().is_some_and(|a| a.is_empty()) {
+            self.global.remove(key);
+        } else {
+            self.global.insert(key.to_string(), entries);
+        }
+        self.version += 1;
+    }
+
     /// Whether `other` holds different values (global or project, keymap
     /// included): the Settings window's Apply (D-324).
     pub fn differs(&self, other: &Settings) -> bool {

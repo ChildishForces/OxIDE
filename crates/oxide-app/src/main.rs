@@ -670,6 +670,7 @@ fn project_window(
     wb.set_server_requests(std::mem::take(&mut languages.server_requests));
     wb.set_signatures(std::mem::take(&mut languages.signatures));
     wb.set_moves(std::mem::take(&mut languages.moves));
+    wb.set_live_templates(std::mem::take(&mut languages.live_templates));
     wb.set_previews(std::mem::take(&mut languages.previews));
     wb.set_shader_previews(std::mem::take(&mut languages.shader_previews));
     wb.set_tables(std::mem::take(&mut languages.tables));

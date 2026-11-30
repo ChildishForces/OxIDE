@@ -210,6 +210,17 @@ The active file's symbols as a tree, from its syntax tree (the symbols breadcrum
 - **One other file** (e.g. "Generate function" in another module): that file opens in a tab first, so the change happens in its editor (undoable) and the caret lands on what was added.
 - **Edits made for you aren't typing:** completion and Parameter Info ignore them (`edited_for_user`).
 
+## Live templates (D-627)
+
+IntelliJ's live templates, in `live_templates.rs` (the model, the engine) and the editor's session (`oxide_editor::snippet::TemplateText`, `EditorView::insert_template`).
+
+- **Where they come from:** each language's `LanguageContributions::live_templates` (`LiveTemplatesContribution`): its context kinds (`ContextType`, each under a parent; the language's top kind under the platform's `EVERYWHERE`), `context_at(text, byte)` giving the kinds at a position (none in comments and literals), its templates in IntelliJ's `<templateSet>` XML (`parse_xml`), and its own expression functions. `live_templates::Engine` merges them; the user's entries (`settings.toml`'s `live_templates`: their own templates, changed built-in ones by group and name, removed ones) go over them (`effective`).
+- **Applies:** a template's context options are looked up from the position's kinds up through their parents, the first explicit one deciding (IntelliJ's `TemplateContext`; `applies`).
+- **Tab:** `editor.expandLiveTemplateByTab` is bound to Tab before `insertTab`. The editor doesn't handle it; the workbench does when the active editor has focus, no session or selection, and the word before the caret is an applicable template's abbreviation (the lookup, if open, must have its first item chosen; it closes). Otherwise the key goes on to `insertTab`.
+- **Instantiating** (`instantiate`): variables in the declared order, then the others as they occur; each value from its expression, else its default; later lines take the line's indent, the template's 4-space levels become the file's unit, blank lines stay blank; `$SELECTION$` takes the selection dedented and indented as its line; `$END$` (else the end) is where the caret ends. A variable whose expression reads others gets a `Compute` closure.
+- **The session** (the editor's, shared with LSP snippets): fields as buffer markers, the first occurrence typed in. After each event, `check_snippet` copies the current field's text to its other occurrences and recomputes the not-yet-typed computed fields, as edits joined to the last undo step (`Buffer::apply_edits_joined`), so one undo takes the template back. Tab, ⇧Tab and (for templates) Enter move between stops; the end ends it. A `complete()` field dispatches Basic Completion on arrival.
+- **⌘J / ⌥⌘J** (`Engine::show_popup`): a `PopupList` of the applicable templates (by the typed prefix), or those with `$SELECTION$` around the selection's whole lines; the choice goes in on the next frame (`run_live_templates`) if the text is unchanged. Both cancel the lookup and its pending request.
+
 ## Rename: ⇧F6 (D-097)
 
 IntelliJ's in-place rename (`rename.rs`):

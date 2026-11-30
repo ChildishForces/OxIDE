@@ -118,6 +118,15 @@ impl Completion {
         self.doc = Some((doc, selected));
     }
 
+    /// The item chosen in the lookup, while it shows.
+    pub fn selected(&self, tree: &mut WidgetTree) -> Option<usize> {
+        let (popup, list) = self.open?;
+        if !tree.is_overlay(popup) {
+            return None;
+        }
+        tree.get_mut_quiet::<PopupList>(list).map(|l| l.selected)
+    }
+
     /// Whether the lookup is showing.
     pub fn is_open(&self) -> bool {
         self.open.is_some()

@@ -213,6 +213,15 @@ pub mod actions {
     pub const SHOW_INTENTION_ACTIONS: Action = Action::new("editor.showIntentionActions");
     /// ⌥⌘T: put the selected lines in an if, a loop, a try… (D-507).
     pub const SURROUND_WITH: Action = Action::new("editor.surroundWith");
+    /// Tab after a live template's abbreviation expands it (D-627);
+    /// elsewhere Tab is Tab.
+    pub const EXPAND_LIVE_TEMPLATE: Action = Action::new("editor.expandLiveTemplateByTab");
+    /// ⌘J: the live templates that apply at the caret (D-627).
+    pub const INSERT_LIVE_TEMPLATE: Action = Action::new("editor.insertLiveTemplate");
+    /// ⌥⌘J: the selection in a live template's `$SELECTION$` (D-627).
+    pub const SURROUND_WITH_LIVE_TEMPLATE: Action = Action::new("editor.surroundWithLiveTemplate");
+    /// The selection as a new live template, in Settings (D-628).
+    pub const SAVE_AS_LIVE_TEMPLATE: Action = Action::new("editor.saveAsLiveTemplate");
     /// ⇧⌘⌦: remove the statement around the caret, keeping its body
     /// (D-507).
     pub const UNWRAP: Action = Action::new("editor.unwrap");
@@ -554,6 +563,8 @@ impl Keymap {
             ("cmd+.", COLLAPSE_SELECTION),
             ("cmd+alt+.", GOTO_CUSTOM_REGION),
             ("alt+shift+,", DECREASE_FONT_SIZE),
+            // A live template's abbreviation first (D-627).
+            ("tab", EXPAND_LIVE_TEMPLATE),
             ("tab", INSERT_TAB),
             ("shift+tab", INSERT_BACKTAB),
             ("escape", CANCEL),
@@ -623,6 +634,8 @@ impl Keymap {
             ("cmd+p", PARAMETER_INFO),                   // ParameterInfo
             ("alt+enter", SHOW_INTENTION_ACTIONS),       // ShowIntentionActions
             ("cmd+alt+t", SURROUND_WITH),                // SurroundWith
+            ("cmd+j", INSERT_LIVE_TEMPLATE),             // InsertLiveTemplate
+            ("cmd+alt+j", SURROUND_WITH_LIVE_TEMPLATE),  // SurroundWithLiveTemplate
             ("cmd+shift+delete", UNWRAP),                // Unwrap
             ("shift+f6", RENAME),                        // RenameElement
             ("ctrl+t", REFACTOR_THIS),                   // Refactorings.QuickListPopupAction
@@ -784,6 +797,10 @@ impl ActionRegistry {
             (PARAMETER_INFO, "Parameter Info"),
             (SHOW_INTENTION_ACTIONS, "Show Context Actions"),
             (SURROUND_WITH, "Surround With…"),
+            (EXPAND_LIVE_TEMPLATE, "Expand Live Template by Tab"),
+            (INSERT_LIVE_TEMPLATE, "Insert Live Template…"),
+            (SURROUND_WITH_LIVE_TEMPLATE, "Surround with Live Template…"),
+            (SAVE_AS_LIVE_TEMPLATE, "Save as Live Template…"),
             (UNWRAP, "Unwrap/Remove…"),
             (RENAME, "Rename…"),
             (REFACTOR_THIS, "Refactor This…"),

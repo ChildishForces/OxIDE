@@ -1026,6 +1026,47 @@ impl Buffer {
         self.break_group = true;
     }
 
+    /// Replace several char ranges (as [`Buffer::apply_edits`]) as part of
+    /// the last undo step, the carets moving with the text: what follows
+    /// from an edit just made (a live template's linked occurrences,
+    /// D-627), undone with it. Typing after it still joins that step.
+    pub fn apply_edits_joined(&mut self, mut edits: Vec<(Range<usize>, String)>) {
+        self.catch_up();
+        if self.read_only() || edits.is_empty() {
+            return;
+        }
+        if self.doc.borrow().undo.is_empty() {
+            let caret = self.caret();
+            return self.apply_edits(edits, caret);
+        }
+        edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+        let mut done = Vec::with_capacity(edits.len());
+        for (range, text) in edits {
+            let removed = self.rope().slice(range.clone()).to_string();
+            self.splice(range.clone(), &text);
+            let n = text.chars().count();
+            self.sel = moved(self.sel, &range, n);
+            for (e, _) in &mut self.extra {
+                *e = moved(*e, &range, n);
+            }
+            done.push(Edit {
+                at: range.start,
+                removed,
+                inserted: text,
+            });
+        }
+        let after: Vec<Selection> = std::iter::once(self.sel)
+            .chain(self.extra.iter().map(|(e, _)| *e))
+            .collect();
+        let mut d = self.doc.borrow_mut();
+        d.version += 1;
+        d.redo.clear();
+        if let Some(g) = d.undo.last_mut() {
+            g.edits.extend(done);
+            g.after = after;
+        }
+    }
+
     /// The text. (Borrowed: don't hold it across an edit.)
     pub fn rope(&self) -> Ref<'_, Rope> {
         Ref::map(self.doc.borrow(), |d| &d.rope)

@@ -165,6 +165,7 @@ platform_pages![
     "agents-and-docs",
     "editor",
     "completion",
+    "live-templates",
     "code-actions",
     "find-replace",
     "local-history",

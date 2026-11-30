@@ -5455,6 +5455,7 @@ dependencies = [
  "oxide-ui",
  "regex",
  "ropey",
+ "roxmltree",
  "serde_json",
  "sha2 0.10.9",
  "streaming-iterator",

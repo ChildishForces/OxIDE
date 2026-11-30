@@ -8,7 +8,9 @@
 //! - runnables: `fn main`, tests and test modules (D-142);
 //! - its trait hierarchy, for the gutter's implements / implemented
 //!   markers (D-482);
-//! - symbol icons for breadcrumbs (D-145).
+//! - symbol icons for breadcrumbs (D-145);
+//! - live templates: intellij-rust's, their contexts and functions
+//!   (D-627).
 //!
 //! Cargo (sync, the tool window, run commands, Clippy on save) is the
 //! Rust profile's (`oxide-lang-rust`'s tooling (`src/tooling/rust`)).
@@ -17,6 +19,7 @@ pub mod tooling;
 
 pub mod hierarchy;
 pub mod highlight;
+pub mod live_templates;
 pub mod refactor;
 pub mod requests;
 pub mod run;
@@ -114,11 +117,17 @@ impl Language for Rust {
             previews: Vec::new(),
             shader_previews: Vec::new(),
             project_templates: crate::templates::all(),
+            // intellij-rust's live templates, and OxIDE's few (D-627).
+            live_templates: vec![live_templates::contribution()],
             diagrams: Vec::new(),
             tables: Vec::new(),
             file_types: Vec::new(),
             fetcher: None,
-            docs: Vec::new(),
+            // Its live templates (D-627).
+            docs: vec![oxide_workbench::docs::page(
+                "rust-live-templates",
+                include_str!("../docs/rust-live-templates.md"),
+            )],
             components: Vec::new(),
             comments: vec![CommentContribution {
                 extensions: vec!["rs"],

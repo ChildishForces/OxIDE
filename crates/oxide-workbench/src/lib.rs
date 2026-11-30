@@ -65,6 +65,7 @@ mod keymap_page;
 pub mod language;
 mod list_popup;
 pub mod live_preview;
+pub mod live_templates;
 mod log;
 mod log_filters;
 mod merge;
@@ -1361,6 +1362,8 @@ pub struct Workbench {
     /// Move (D-604, D-608): languages' movers; the target list (and the
     /// new file's name) open for a file's items; the moves under way.
     moves: Vec<language::MoveContribution>,
+    /// Live templates (D-627): languages' and the user's, and ⌘J's popup.
+    pub live_templates: live_templates::Engine,
     /// The dialog open (D-609), for its file; the preview being worked
     /// out.
     move_flow: Option<MoveFlow>,
@@ -2688,6 +2691,7 @@ impl Workbench {
             sig_flow: None,
             next_refactor_tag: 0,
             moves: Vec::new(),
+            live_templates: live_templates::Engine::default(),
             move_flow: None,
             files_flow: None,
             history: history::History::default(),
@@ -3570,6 +3574,8 @@ impl Workbench {
         }
         self.analysis.inlay_hints = hints;
         self.analysis.auto_completion = s.bool("editor.completion.auto_popup");
+        let user = s.live_templates();
+        self.live_templates.sync_settings(&user);
         for (editor, path) in self.all_docs() {
             let pairs = self.pairs_for(&path);
             let hook = language::typed_hook_for(&self.pairs, &path, &self.settings);
@@ -10273,6 +10279,35 @@ impl Workbench {
         self.signatures = sigs;
     }
 
+    /// A live template chosen in ⌘J's popup goes in (D-627).
+    pub(crate) fn run_live_templates(&mut self, tree: &mut WidgetTree) {
+        if self.live_templates.is_open()
+            && let Some((editor, complete)) = self.live_templates.run(tree)
+        {
+            self.after_live_template(tree, editor, complete);
+        }
+    }
+
+    /// A live template went into `editor` (D-627): not typing, for the
+    /// lookup; completion opens at a `complete()` field.
+    fn after_live_template(&mut self, tree: &mut WidgetTree, editor: WidgetId, complete: bool) {
+        self.analysis.completion.edited_for_user(tree, editor);
+        self.params.edited_for_user(tree, editor);
+        if complete {
+            self.analysis.complete_now = true;
+        }
+    }
+
+    /// Languages' live templates (D-627).
+    pub fn set_live_templates(
+        &mut self,
+        contributions: Vec<live_templates::LiveTemplatesContribution>,
+    ) {
+        self.live_templates = live_templates::Engine::new(contributions);
+        let user = self.settings.live_templates();
+        self.live_templates.sync_settings(&user);
+    }
+
     /// Languages' movers (D-604).
     pub fn set_moves(&mut self, moves: Vec<language::MoveContribution>) {
         self.moves = moves;
@@ -11923,6 +11958,7 @@ impl Workbench {
                 }
             }
         }
+        self.run_live_templates(tree);
         let styler = self.syntax.code_styler();
         self.analysis.completion.sync_docs(tree, &styler);
         if let Some(editor) = self.analysis.completion.take_accepted_call() {
@@ -17067,6 +17103,47 @@ impl Workbench {
                 return true;
             }
             self.pending_refactor = Some((d.editor, r));
+        } else if *action == actions::EXPAND_LIVE_TEMPLATE {
+            // Tab after an abbreviation (D-627); else Tab goes on to the
+            // editor. With the lookup up, only while its first item is
+            // chosen (the template is what was typed, IntelliJ's).
+            let Some(d) = self.editors.active() else {
+                return false;
+            };
+            if tree.focused() != Some(d.editor)
+                || self.live_templates.is_open()
+                || self
+                    .analysis
+                    .completion
+                    .selected(tree)
+                    .is_some_and(|i| i > 0)
+            {
+                return false;
+            }
+            let (editor, path) = (d.editor, d.path.clone());
+            let Some(complete) = self.live_templates.expand_by_tab(tree, editor, &path) else {
+                return false;
+            };
+            self.analysis.cancel_completion(tree);
+            self.after_live_template(tree, editor, complete);
+        } else if *action == actions::INSERT_LIVE_TEMPLATE
+            || *action == actions::SURROUND_WITH_LIVE_TEMPLATE
+        {
+            let Some(d) = self.editors.active() else {
+                return false;
+            };
+            let (editor, path) = (d.editor, d.path.clone());
+            // What was typed so far isn't asked about: this list replaces
+            // the lookup.
+            self.analysis.cancel_completion(tree);
+            self.analysis.completion.edited_for_user(tree, editor);
+            let surround = *action == actions::SURROUND_WITH_LIVE_TEMPLATE;
+            if let Some(n) = self
+                .live_templates
+                .show_popup(tree, editor, &path, surround)
+            {
+                self.notice = Some(n.into());
+            }
         } else if *action == actions::SURROUND_WITH || *action == actions::UNWRAP {
             let Some(d) = self.editors.active() else {
                 return false;
@@ -17343,6 +17420,8 @@ impl WindowDelegate for Workbench {
                 || *action == actions::QUICK_DOCUMENTATION
                 || *action == actions::PARAMETER_INFO
                 || *action == actions::SHOW_INTENTION_ACTIONS
+                || *action == actions::INSERT_LIVE_TEMPLATE
+                || *action == actions::SURROUND_WITH_LIVE_TEMPLATE
                 || refactoring_for(action).is_some()
                 || *action == actions::ERROR_DESCRIPTION
                 || *action == actions::CHANGE_SIGNATURE
@@ -18847,6 +18926,133 @@ mod tests {
                 .map(String::as_str),
             Some("right_split")
         );
+    }
+
+    /// Live templates through the keys (D-627): Tab after an abbreviation
+    /// where its template applies expands it, its fields filled in with
+    /// Tab; elsewhere (a comment) Tab is Tab; ⌘J lists those that apply
+    /// and Enter inserts one; ⌥⌘J surrounds the selection; the user's
+    /// own template, from the settings, expands too.
+    #[test]
+    fn live_templates_expand_by_tab_and_from_the_popups() {
+        use live_templates::{ContextType, EVERYWHERE, LiveTemplatesContribution, parse_xml};
+        let (mut tree, mut wb, dir) = bench();
+        let xml = r#"<templateSet group="T">
+            <template name="pd" description="debug" value="dbg($COPY$ = $EXPR$);$END$">
+                <variable name="EXPR" expression="" defaultValue="" alwaysStopAt="true"/>
+                <variable name="COPY" expression="EXPR" defaultValue="" alwaysStopAt="true"/>
+                <context><option name="T_CODE" value="true"/></context>
+            </template>
+            <template name="pr" description="print" value="print();">
+                <context><option name="T_CODE" value="true"/></context>
+            </template>
+            <template name="wrap" description="wrap" value="w($SELECTION$)">
+                <context><option name="T_CODE" value="true"/></context>
+            </template>
+        </templateSet>"#;
+        wb.set_live_templates(vec![LiveTemplatesContribution {
+            extensions: vec!["tpl"],
+            contexts: vec![ContextType {
+                id: "T_CODE",
+                title: "Code",
+                parent: EVERYWHERE,
+            }],
+            // Code, but not after `#` (a comment).
+            context_at: Some(std::sync::Arc::new(|text: &str, at: usize| {
+                let line = text[..at].rsplit('\n').next().unwrap_or("");
+                if line.contains('#') {
+                    Vec::new()
+                } else {
+                    vec!["T_CODE"]
+                }
+            })),
+            templates: parse_xml(xml).unwrap(),
+            functions: Vec::new(),
+        }]);
+        std::fs::write(dir.join("a.tpl"), "    \n# \n").unwrap();
+        wb.open(&mut tree, &dir.join("a.tpl")).unwrap();
+        let editor = wb.editors.active().unwrap().editor;
+        tree.set_focus(Some(editor));
+        let keymap = oxide_ui::kit::Keymap::default_macos();
+        let press = |wb: &mut Workbench, tree: &mut WidgetTree, keys: &str| {
+            let k = oxide_ui::kit::Keystroke::parse(keys).unwrap();
+            for a in keymap.lookup(&k) {
+                if tree.perform_action(a).is_some() || wb.perform_action_without_cx(tree, a) {
+                    return;
+                }
+            }
+            panic!("{keys} not handled");
+        };
+        let typed = |tree: &mut WidgetTree, t: &str| {
+            tree.key_event(&oxide_ui::kit::Event::Ime(winit::event::Ime::Commit(
+                t.into(),
+            )));
+        };
+        let text = |tree: &mut WidgetTree| {
+            tree.get_mut_quiet::<EditorView>(editor)
+                .unwrap()
+                .buffer
+                .text()
+        };
+        let caret_to = |tree: &mut WidgetTree, at: usize| {
+            let e = tree.get_mut::<EditorView>(editor).unwrap();
+            e.buffer.set_caret(at, false);
+        };
+        caret_to(&mut tree, 4);
+        typed(&mut tree, "pd");
+        press(&mut wb, &mut tree, "tab");
+        assert_eq!(text(&mut tree), "    dbg( = );\n# \n");
+        typed(&mut tree, "x");
+        assert_eq!(text(&mut tree), "    dbg(x = x);\n# \n", "COPY follows");
+        press(&mut wb, &mut tree, "tab");
+        press(&mut wb, &mut tree, "tab");
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert!(!e.in_template());
+        assert_eq!(e.buffer.caret(), 15, "$END$");
+        // In a comment: Tab is Tab.
+        let end = text(&mut tree).chars().count() - 1;
+        caret_to(&mut tree, end);
+        typed(&mut tree, "pr");
+        press(&mut wb, &mut tree, "tab");
+        assert!(text(&mut tree).starts_with("    dbg(x = x);\n# pr"));
+        assert!(!text(&mut tree).contains("print"));
+        // ⌘J after `p`: `pd` and `pr`, Enter takes the first.
+        caret_to(&mut tree, 15);
+        typed(&mut tree, " p");
+        press(&mut wb, &mut tree, "cmd+j");
+        assert!(wb.live_templates.is_open());
+        tree.perform_action(&actions::MOVE_DOWN);
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        wb.run_live_templates(&mut tree);
+        assert!(text(&mut tree).starts_with("    dbg(x = x); print();\n"));
+        // ⌥⌘J around a selection.
+        {
+            let e = tree.get_mut::<EditorView>(editor).unwrap();
+            e.buffer.set_caret(8, false);
+            e.buffer.set_caret(9, true);
+        }
+        press(&mut wb, &mut tree, "cmd+alt+j");
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        wb.run_live_templates(&mut tree);
+        assert!(text(&mut tree).starts_with("    dbg(w(x) = x); print();\n"));
+        // The user's own, from the settings.
+        let mine = live_templates::LiveTemplate {
+            group: "User".into(),
+            name: "hi".into(),
+            text: "hello".into(),
+            contexts: [(EVERYWHERE.to_string(), true)].into(),
+            ..Default::default()
+        };
+        wb.settings.set_live_templates(live_templates::to_json(&[
+            live_templates::UserEntry::Template(mine),
+        ]));
+        let user = wb.settings.live_templates();
+        wb.live_templates.sync_settings(&user);
+        caret_to(&mut tree, 0);
+        typed(&mut tree, "hi");
+        press(&mut wb, &mut tree, "tab");
+        assert!(text(&mut tree).starts_with("hello    dbg"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn perform(wb: &mut Workbench, tree: &mut WidgetTree, a: &Action) {

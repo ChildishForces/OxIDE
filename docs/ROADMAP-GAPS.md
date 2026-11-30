@@ -195,7 +195,7 @@
 
 **Needs:** Nothing.
 
-- [ ] **Live templates** (§3 Live templates; High)
+- [x] **Live templates** (§3 Live templates; High) (D-627)
 - [ ] Create and edit templates (§3 Live templates; Medium)
 
 ### S7. VCS: commit and push

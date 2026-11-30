@@ -30,6 +30,7 @@ Each row shows a badge for its kind (function, field, type and so on), the name 
 
 - **The suggestion's text** replaces the word you were typing.
 - **Snippets** insert text with placeholders, such as a function's arguments. Each placeholder is outlined: type to fill it in, then Tab moves to the next and ⇧Tab to the previous. Escape, or moving out of the placeholders, ends the snippet.
+- **Live templates** are the IDE's own snippets, typed as an abbreviation and expanded with Tab: see [Live templates](doc:live-templates).
 - **Imports:** if the suggestion needs an import, the server adds it after you accept, as long as you haven't changed the text since (or the import goes above where you're typing).
 - **One undo step:** everything a suggestion changed undoes together.
 - **Multiple carets:** with several carets, the suggestion goes in at every caret where you typed the same thing.
