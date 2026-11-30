@@ -6688,6 +6688,7 @@ impl Workbench {
         match &action.edit {
             Some(edit) => {
                 self.apply_edit(tree, edit);
+                self.after_action_edit(tree, action);
                 self.analysis.run_command(action);
             }
             // A command that makes the edit itself (a refactoring's,
@@ -6842,6 +6843,7 @@ impl Workbench {
             match &action.edit {
                 Some(edit) => {
                     self.apply_edit(tree, edit);
+                    self.after_action_edit(tree, &action);
                     self.analysis.run_command(&action);
                 }
                 None if self.analysis.run_command(&action) => {}
@@ -6867,6 +6869,36 @@ impl Workbench {
         }
         if let Some(msg) = self.analysis.command_error.take() {
             self.notice = Some(msg);
+        }
+    }
+
+    /// After a code action's edit (D-600): an extraction's new name is
+    /// renamed in place at once (IntelliJ's), as the server's snippet marks
+    /// it; another action's caret goes where its snippet ends.
+    fn after_action_edit(&mut self, tree: &mut WidgetTree, action: &oxide_lsp::CodeAction) {
+        let Some((uri, at)) = action.edit.as_ref().and_then(|e| e.cursor.clone()) else {
+            return;
+        };
+        let extraction = action
+            .kind
+            .as_deref()
+            .is_some_and(|k| k.starts_with("refactor.extract"));
+        if extraction {
+            self.analysis.rename_at = Some((uri, (at.start.line, at.start.character)));
+            return;
+        }
+        if let Some((editor, _)) = self.analysis.open_doc(tree, &uri, None)
+            && let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
+        {
+            let rope = e.buffer.rope().clone();
+            let a = analysis::char_at_utf16(&rope, at.start);
+            let b = analysis::char_at_utf16(&rope, at.end);
+            e.buffer.set_caret(a, false);
+            if b > a {
+                e.buffer.set_caret(b, true);
+            }
+            let f = tree.frame(editor);
+            tree.invalidate(f);
         }
     }
 
@@ -16806,6 +16838,7 @@ mod tests {
                     )],
                 }],
                 unsupported: false,
+                cursor: None,
             }),
             raw: serde_json::Value::Null,
             server: 0,

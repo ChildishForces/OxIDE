@@ -77,7 +77,7 @@ These list or run the language server's own refactorings at the caret or for the
 - **Introduce Variable** ({{action:refactoring.introduceVariable}}), **Introduce Constant** ({{action:refactoring.introduceConstant}}) and **Extract Method** ({{action:refactoring.extractMethod}}), under **Refactor ▸ Extract/Introduce**, extract the selected expression (or the one at the caret).
 - **Inline:** {{action:refactoring.inline}} (**Refactor** menu) puts a variable's or function's body where it's used.
 
-Extract and Inline run at once when the server offers a single way to do it, and list the choices when it offers several (a variable or a function to inline, for instance). The name an extraction gives is the server's; rename it with {{action:refactoring.rename}}. If there's nothing to do, the status bar says so.
+Extract and Inline run at once when the server offers a single way to do it, and list the choices when it offers several (a variable or a function to inline, for instance). After an extraction, the new name is ready to rename in place, as with {{action:refactoring.rename}}: type the name you want and press Enter, or Escape to keep the server's. If there's nothing to do, the status bar says so.
 
 ## Reformatting code
 

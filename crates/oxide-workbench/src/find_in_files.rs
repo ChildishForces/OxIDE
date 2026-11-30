@@ -2117,6 +2117,7 @@ fn replace_edit(
     (!changes.is_empty()).then_some(oxide_lsp::WorkspaceEdit {
         changes,
         unsupported: false,
+        cursor: None,
     })
 }
 

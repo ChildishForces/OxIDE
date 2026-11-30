@@ -194,6 +194,10 @@ pub struct WorkspaceEdit {
     /// It also renames or deletes files, which we don't do yet: refuse it
     /// rather than apply part of it.
     pub unsupported: bool,
+    /// Where a snippet edit puts the caret, in the document as edited:
+    /// its uri and the range its final tab stop covers (empty for `$0`, a
+    /// name for `${0:var_name}`; D-600).
+    pub cursor: Option<(String, Range)>,
 }
 
 /// A code action (⌥Enter): a quick fix, a refactoring, a source action.
@@ -226,29 +230,81 @@ impl CodeAction {
 }
 
 /// Decode a `WorkspaceEdit`: `documentChanges` (with versions and file
-/// operations) or the older `changes` map.
+/// operations) or the older `changes` map. Snippet edits (rust-analyzer's
+/// `insertTextFormat: 2`, LSP 3.18's `SnippetTextEdit`) become their text,
+/// and the final tab stop of the first becomes `cursor` (D-600).
 pub fn workspace_edit(v: &Value) -> WorkspaceEdit {
-    let text_edits = |a: &Value| -> Vec<(Range, String)> {
-        a.as_array().map_or_else(Vec::new, |a| {
-            a.iter()
-                .map(|e| {
-                    (
-                        range(&e["range"]),
-                        e["newText"].as_str().unwrap_or("").to_string(),
-                    )
-                })
-                .collect()
-        })
+    let mut cursor: Option<(String, Range)> = None;
+    let mut text_edits = |a: &Value, uri: &str| -> Vec<(Range, String)> {
+        let Some(a) = a.as_array() else {
+            return Vec::new();
+        };
+        let mut edits = Vec::new();
+        // (index of the edit, stop's range in its text as (line, UTF-16)).
+        let mut stop = None;
+        for e in a {
+            let r = range(&e["range"]);
+            let snippet = if let Some(s) = e["snippet"]["value"].as_str() {
+                Some(s)
+            } else if e["insertTextFormat"].as_u64() == Some(2) {
+                e["newText"].as_str()
+            } else {
+                None
+            };
+            match snippet {
+                Some(sn) => {
+                    let (text, at) = expand_snippet(sn);
+                    if stop.is_none() {
+                        stop = Some((edits.len(), at, text.clone()));
+                    }
+                    edits.push((r, text));
+                }
+                None => edits.push((r, e["newText"].as_str().unwrap_or("").to_string())),
+            }
+        }
+        if cursor.is_none()
+            && let Some((i, at, text)) = stop
+        {
+            let start = edited_position(&edits, i);
+            let within = |chars: usize| {
+                let before: String = text.chars().take(chars).collect();
+                let lines = before.matches('\n').count() as u32;
+                let last = before.rsplit('\n').next().unwrap_or("");
+                let col = last.encode_utf16().count() as u32;
+                if lines == 0 {
+                    Position {
+                        line: start.line,
+                        character: start.character + col,
+                    }
+                } else {
+                    Position {
+                        line: start.line + lines,
+                        character: col,
+                    }
+                }
+            };
+            cursor = Some((
+                uri.to_string(),
+                Range {
+                    start: within(at.start),
+                    end: within(at.end),
+                },
+            ));
+        }
+        edits
     };
     let mut out = WorkspaceEdit::default();
     if let Some(changes) = v["documentChanges"].as_array() {
         for c in changes {
             match c["kind"].as_str() {
-                None => out.changes.push(FileChange::Edit {
-                    uri: c["textDocument"]["uri"].as_str().unwrap_or("").to_string(),
-                    version: c["textDocument"]["version"].as_i64(),
-                    edits: text_edits(&c["edits"]),
-                }),
+                None => {
+                    let uri = c["textDocument"]["uri"].as_str().unwrap_or("").to_string();
+                    out.changes.push(FileChange::Edit {
+                        edits: text_edits(&c["edits"], &uri),
+                        uri,
+                        version: c["textDocument"]["version"].as_i64(),
+                    })
+                }
                 Some("create") => out.changes.push(FileChange::Create {
                     uri: c["uri"].as_str().unwrap_or("").to_string(),
                     overwrite: c["options"]["overwrite"].as_bool().unwrap_or(false),
@@ -262,11 +318,133 @@ pub fn workspace_edit(v: &Value) -> WorkspaceEdit {
             out.changes.push(FileChange::Edit {
                 uri: uri.clone(),
                 version: None,
-                edits: text_edits(edits),
+                edits: text_edits(edits, uri),
             });
         }
     }
+    out.cursor = cursor;
     out
+}
+
+/// Where edit `i`'s text starts once all of `edits` (one document's, not
+/// overlapping) are applied.
+fn edited_position(edits: &[(Range, String)], i: usize) -> Position {
+    let at = edits[i].0.start;
+    let key = |p: Position| (p.line, p.character);
+    let (mut line, mut character) = (at.line as i64, at.character as i64);
+    // Edits before it, last first, so each one's own range is as written.
+    let mut before: Vec<&(Range, String)> = edits
+        .iter()
+        .enumerate()
+        .filter(|(j, (r, _))| *j != i && key(r.end) <= key(at))
+        .map(|(_, e)| e)
+        .collect();
+    before.sort_by_key(|(r, _)| std::cmp::Reverse(key(r.start)));
+    for (r, text) in before {
+        let lines = text.matches('\n').count() as i64;
+        let last = text
+            .rsplit('\n')
+            .next()
+            .unwrap_or("")
+            .encode_utf16()
+            .count() as i64;
+        let removed = r.end.line as i64 - r.start.line as i64;
+        if r.end.line as i64 == line {
+            // On our line: the column moves to after the new text.
+            let end_col = if lines == 0 {
+                r.start.character as i64 + last
+            } else {
+                last
+            };
+            character = end_col + (character - r.end.character as i64);
+        }
+        line += lines - removed;
+    }
+    Position {
+        line: line.max(0) as u32,
+        character: character.max(0) as u32,
+    }
+}
+
+/// An LSP snippet's text, and the chars its final tab stop covers (`$0`,
+/// else the first stop; the text's end if it has none).
+pub fn expand_snippet(snippet: &str) -> (String, std::ops::Range<usize>) {
+    let mut out = String::new();
+    let mut n = 0usize; // chars in `out`
+    // (stop number, range), in order found.
+    let mut stops: Vec<(u32, std::ops::Range<usize>)> = Vec::new();
+    // Open `${n:` placeholders: (number, start).
+    let mut open: Vec<(u32, usize)> = Vec::new();
+    let mut chars = snippet.chars().peekable();
+    let push = |c: char, out: &mut String, n: &mut usize| {
+        out.push(c);
+        *n += 1;
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                if let Some(&next) = chars.peek()
+                    && matches!(next, '$' | '}' | '\\')
+                {
+                    chars.next();
+                    push(next, &mut out, &mut n);
+                } else {
+                    push(c, &mut out, &mut n);
+                }
+            }
+            '$' => match chars.peek() {
+                Some(d) if d.is_ascii_digit() => {
+                    let mut num = 0u32;
+                    while let Some(d) = chars.peek().and_then(|d| d.to_digit(10)) {
+                        num = num * 10 + d;
+                        chars.next();
+                    }
+                    stops.push((num, n..n));
+                }
+                Some('{') => {
+                    chars.next();
+                    let mut num = 0u32;
+                    while let Some(d) = chars.peek().and_then(|d| d.to_digit(10)) {
+                        num = num * 10 + d;
+                        chars.next();
+                    }
+                    match chars.next() {
+                        Some(':') => open.push((num, n)),
+                        // `${1|a,b|}`: the first choice.
+                        Some('|') => {
+                            let mut first = true;
+                            let start = n;
+                            for c in chars.by_ref() {
+                                if c == '|' {
+                                    break;
+                                }
+                                if c == ',' {
+                                    first = false;
+                                } else if first {
+                                    push(c, &mut out, &mut n);
+                                }
+                            }
+                            chars.next(); // '}'
+                            stops.push((num, start..n));
+                        }
+                        _ => stops.push((num, n..n)), // `${n}`
+                    }
+                }
+                _ => push(c, &mut out, &mut n),
+            },
+            '}' if !open.is_empty() => {
+                let (num, start) = open.pop().expect("open");
+                stops.push((num, start..n));
+            }
+            _ => push(c, &mut out, &mut n),
+        }
+    }
+    let at = stops
+        .iter()
+        .find(|(k, _)| *k == 0)
+        .or_else(|| stops.iter().filter(|(k, _)| *k > 0).min_by_key(|(k, _)| *k))
+        .map_or(n..n, |(_, r)| r.clone());
+    (out, at)
 }
 
 /// Decode one entry of a `textDocument/codeAction` result. Bare commands
@@ -1080,6 +1258,7 @@ impl LspClient {
                         "fileOperations": { "willRename": true, "didRename": true },
                         "workspaceEdit": {
                             "documentChanges": true,
+                            "snippetEditSupport": true,
                             "resourceOperations": ["create"],
                             "failureHandling": "abort",
                         },
@@ -1156,7 +1335,12 @@ impl LspClient {
                             "multilineTokenSupport": false,
                         },
                     },
-                    "experimental": { "serverStatusNotification": true },
+                    // Snippet edits (D-600): where an extraction's new
+                    // name is, for renaming it at once.
+                    "experimental": {
+                        "serverStatusNotification": true,
+                        "snippetTextEdit": true,
+                    },
                 },
             },
         }));

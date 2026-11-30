@@ -16,6 +16,71 @@ fn framing_round_trips() {
     assert_eq!(read_message(&mut r).unwrap(), None);
 }
 
+/// Snippet edits (D-600): their text plain, and the final tab stop's
+/// place in the document as edited, after edits before it.
+#[test]
+fn snippet_edits_give_their_cursor() {
+    let r = |l0: u32, c0: u32, l1: u32, c1: u32| json!({ "start": { "line": l0, "character": c0 }, "end": { "line": l1, "character": c1 } });
+    // rust-analyzer's Extract into variable on `foo(5)`'s `5` (line 2).
+    let e = workspace_edit(&json!({ "documentChanges": [{
+        "textDocument": { "uri": "file:///a.rs", "version": 3 },
+        "edits": [
+            { "range": r(2, 4, 2, 4), "newText": "let ${0:var_name} = 5;\n    ", "insertTextFormat": 2 },
+            { "range": r(2, 8, 2, 9), "newText": "var_name" },
+        ],
+    }] }));
+    let FileChange::Edit { edits, .. } = &e.changes[0] else {
+        panic!()
+    };
+    assert_eq!(edits[0].1, "let var_name = 5;\n    ");
+    let (uri, at) = e.cursor.clone().unwrap();
+    assert_eq!(uri, "file:///a.rs");
+    assert_eq!(
+        (at.start.line, at.start.character, at.end.character),
+        (2, 8, 16)
+    );
+    // An edit before it on its line moves it; LSP 3.18's form.
+    let e = workspace_edit(&json!({ "changes": { "file:///b.rs": [
+        { "range": r(0, 0, 0, 3), "newText": "abcdef" },
+        { "range": r(0, 5, 0, 5), "snippet": { "kind": "snippet", "value": "x$0y" } },
+        { "range": r(1, 0, 1, 0), "newText": "z" },
+    ] } }));
+    let at = e.cursor.unwrap().1;
+    assert_eq!(
+        (at.start.line, at.start.character),
+        (0, 9),
+        "5 + 3 more + `x`"
+    );
+    // Lines added before it move it down.
+    let e = workspace_edit(&json!({ "changes": { "file:///c.rs": [
+        { "range": r(4, 2, 4, 2), "newText": "$0", "insertTextFormat": 2 },
+        { "range": r(1, 0, 1, 0), "newText": "a\nb\n" },
+    ] } }));
+    assert_eq!(
+        e.cursor.unwrap().1.start,
+        Position {
+            line: 6,
+            character: 2
+        }
+    );
+    // Escapes, choices, the first stop without `$0`; plain edits: none.
+    assert_eq!(
+        expand_snippet("a\\$b ${1|one,two|} ${2:c}"),
+        ("a$b one c".into(), 4..7)
+    );
+    assert_eq!(
+        expand_snippet("fn ${1:name}() {}"),
+        ("fn name() {}".into(), 3..7)
+    );
+    assert!(
+        workspace_edit(&json!({ "changes": { "file:///d.rs": [
+        { "range": r(0, 0, 0, 0), "newText": "$0" },
+    ] } }))
+        .cursor
+        .is_none()
+    );
+}
+
 /// Tags (unused, deprecated) and the page explaining a problem (D-598).
 #[test]
 fn diagnostics_decode_tags_and_explanations() {

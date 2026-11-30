@@ -8890,6 +8890,16 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
 - **Postfix checked live** (copy of `axum-service`): `true.if` offered `if` ("if expr {}"); Enter wrote `if true {` / the caret indented / `}` at the line's indent.
 - **Tests:** completion settings and Cargo's (the Rust profile's test) reach rust-analyzer's settings; `indent_lines` indents and moves stops.
 
+### D-600 · Snippet edits: an extraction's name renamed in place (S4 follow-up)
+
+- **What:** Chris asked for D-597's gaps to be closed rather than noted (user). The first: after Introduce Variable, Constant or Extract Method, the new name is in an in-place rename at once, as IntelliJ's.
+- **How:**
+  - OxIDE now advertises snippet edits: rust-analyzer's `experimental.snippetTextEdit`, and LSP 3.18's `workspaceEdit.snippetEditSupport`.
+  - `workspace_edit` expands an edit's snippet to plain text (`expand_snippet`: `$n`, `${n:text}`, choices, escapes). It records where the final tab stop lands once all of that document's edits are applied (`WorkspaceEdit::cursor`).
+  - After a `refactor.extract*` action, that place goes to the existing rename-what-a-server-made path (`rename_at`, D-520). After any other action, the caret goes there, with the stop's text selected.
+- **Tests:** an extraction's cursor; one moved by an edit before it on its line, and by lines added above; the 3.18 form; escapes, choices, the first stop without `$0`; plain edits give none.
+- **Live check** (copy of `axum-service`, rust-analyzer): `100` selected, ⌥⌘V, `default_limit`, Enter gave `let default_limit = 100;` and `out.truncate(q.limit.unwrap_or(default_limit));`.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
