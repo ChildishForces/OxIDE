@@ -267,6 +267,17 @@ pub struct TextFieldView {
     placeholder: String,
     text: State<String>,
     width: Option<f32>,
+    completions: Option<FieldCompletions>,
+}
+
+/// A field's completions (D-648), the same when they're the same `Rc`.
+#[derive(Clone)]
+struct FieldCompletions(crate::kit::widgets::Completions);
+
+impl PartialEq for FieldCompletions {
+    fn eq(&self, o: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &o.0)
+    }
 }
 
 /// A single-line text field bound to `text`.
@@ -275,12 +286,19 @@ pub fn text_field(placeholder: impl Into<String>, text: State<String>) -> TextFi
         placeholder: placeholder.into(),
         text,
         width: None,
+        completions: None,
     }
 }
 
 impl TextFieldView {
     pub fn width(mut self, w: f32) -> Self {
         self.width = Some(w);
+        self
+    }
+
+    /// Complete the word before the caret (D-648; `TextField::completions`).
+    pub fn completions(mut self, f: crate::kit::widgets::Completions) -> Self {
+        self.completions = Some(FieldCompletions(f));
         self
     }
 }
@@ -294,6 +312,9 @@ impl View for TextFieldView {
             TextField::new(self.placeholder.clone()).on_change(move |_, t| text.set(t.to_string()));
         if let Some(w) = self.width {
             f = f.width(w);
+        }
+        if let Some(c) = &self.completions {
+            f = f.completions(c.0.clone());
         }
         f.set_text(text.get());
         cx.insert(f)
@@ -318,6 +339,11 @@ impl View for TextFieldView {
             if let Some(f) = cx.tree.get_mut_quiet::<TextField>(*id) {
                 f.set_on_change(move |_, t| text.set(t.to_string()));
             }
+        }
+        if self.completions != prev.completions
+            && let Some(f) = cx.tree.get_mut_quiet::<TextField>(*id)
+        {
+            f.set_completions(self.completions.as_ref().map(|c| c.0.clone()));
         }
         cx.skip();
     }

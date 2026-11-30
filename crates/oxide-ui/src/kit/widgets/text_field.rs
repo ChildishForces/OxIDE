@@ -12,6 +12,12 @@
 //! the number; a drag up or down along the stepper scrubs it (Shift for
 //! finer); ↑ and ↓ step it from the keyboard. Values are kept in a range
 //! and rounded for an integer field; `on_change` gets the new text.
+//!
+//! Completion (`completions`, D-648): as the word before the caret
+//! changes (or on ⌃Space) a list opens under the field with what it may
+//! become; ↑↓ and Enter (or a click) put one in place of the word, and
+//! the choice's own callback runs. Escape, or typing a word with none,
+//! closes it.
 
 use std::time::{Duration, Instant};
 
@@ -35,6 +41,18 @@ const CLIP_INSET: f32 = 3.0;
 
 /// Called with the field's new text.
 pub type TextCallback = Box<dyn FnMut(&mut EventCx, &str)>;
+
+/// One of a field's completions (D-648): what its list shows, the word it
+/// puts in, and what else choosing it does.
+#[derive(Clone)]
+pub struct Completion {
+    pub item: crate::kit::widgets::PopupItem,
+    pub insert: String,
+    pub on_pick: Option<std::rc::Rc<dyn Fn()>>,
+}
+
+/// A field's completions for the word before its caret.
+pub type Completions = std::rc::Rc<dyn Fn(&str) -> Vec<Completion>>;
 
 pub struct TextField {
     /// Its focus border (D-276).
@@ -69,6 +87,9 @@ pub struct TextField {
     dark: bool,
     /// A number field's stepper (D-561).
     stepper: Option<Stepper>,
+    /// Its completions (D-648), and their list while it shows.
+    completions: Option<Completions>,
+    lookup: Option<crate::kit::WidgetId>,
 }
 
 /// A number field's stepper and its range (D-561).
@@ -110,7 +131,122 @@ impl TextField {
             small: false,
             dark: false,
             stepper: None,
+            completions: None,
+            lookup: None,
         }
+    }
+
+    /// Complete the word before the caret (D-648) from `f`.
+    pub fn completions(mut self, f: Completions) -> Self {
+        self.completions = Some(f);
+        self
+    }
+
+    pub fn set_completions(&mut self, f: Option<Completions>) {
+        self.completions = f;
+    }
+
+    /// The word before the caret (letters, digits, `_`), as bytes.
+    fn word_before_caret(&self) -> std::ops::Range<usize> {
+        let text = &self.input.text;
+        let end = self.input.caret.min(text.len());
+        let start = text[..end]
+            .char_indices()
+            .rev()
+            .take_while(|(_, c)| c.is_alphanumeric() || *c == '_')
+            .last()
+            .map_or(end, |(i, _)| i);
+        start..end
+    }
+
+    fn close_lookup(&mut self, cx: &mut EventCx) {
+        if let Some(o) = self.lookup.take()
+            && cx.is_overlay(o)
+        {
+            cx.close_overlay(o);
+        }
+    }
+
+    /// The list for the word before the caret, again (`force`: even for
+    /// no word, ⌃Space's); closed when there's nothing to offer.
+    fn refresh_lookup(&mut self, cx: &mut EventCx, force: bool) {
+        use crate::kit::widgets::{Popup, PopupList};
+        use crate::kit::{OverlayOptions, Placement};
+        let Some(f) = self.completions.clone() else {
+            return;
+        };
+        let word = self.word_before_caret();
+        let prefix = self.input.text[word.clone()].to_string();
+        let items = if prefix.is_empty() && !force {
+            Vec::new()
+        } else {
+            f(&prefix)
+        };
+        self.close_lookup(cx);
+        if items.is_empty() {
+            return;
+        }
+        let overlay = cx.show_overlay(
+            Popup::default(),
+            cx.bounds(),
+            OverlayOptions {
+                placement: Placement::Below,
+                gap: 2.0,
+                takes_keys_first: true,
+                dismiss_on_outside_click: true,
+            },
+        );
+        let me = cx.id();
+        let rows: Vec<crate::kit::widgets::PopupItem> = items
+            .iter()
+            .map(|c| {
+                let mut i = c.item.clone();
+                if i.matches.is_empty()
+                    && !prefix.is_empty()
+                    && i.label.to_lowercase().starts_with(&prefix.to_lowercase())
+                {
+                    i.matches = std::iter::once(0..prefix.len()).collect();
+                }
+                i
+            })
+            .collect();
+        let mut list = PopupList::new(rows, 0)
+            .ui_font()
+            .max_rows(10)
+            .on_accept(move |cx, i| {
+                let Some(c) = items.get(i).cloned() else {
+                    return;
+                };
+                // The word replaced, the owner told (its callback taken
+                // out while it runs, as `cx` is needed).
+                let told = cx.widget_mut::<TextField>(me).and_then(|f| {
+                    f.lookup = None;
+                    let w = f.word_before_caret();
+                    let mut text = f.input.text.clone();
+                    text.replace_range(w.clone(), &c.insert);
+                    let caret = w.start + c.insert.len();
+                    f.input.set_text(text);
+                    f.input.caret = caret;
+                    f.input.anchor = None;
+                    f.follow = true;
+                    f.on_change.take().map(|cb| (cb, f.input.text.clone()))
+                });
+                if let Some((mut cb, text)) = told {
+                    cb(cx, &text);
+                    if let Some(f) = cx.widget_mut::<TextField>(me) {
+                        f.on_change = Some(cb);
+                    }
+                }
+                if let Some(r) = cx.widget_frame(me) {
+                    cx.invalidate(r);
+                }
+                if let Some(p) = &c.on_pick {
+                    p();
+                }
+            });
+        list.overlay = Some(overlay);
+        cx.add_child(overlay, list);
+        self.lookup = Some(overlay);
     }
 
     /// A number field (D-561): `value` in the field, and a stepper that
@@ -755,10 +891,14 @@ impl Widget for TextField {
                     if let Some(f) = &mut self.on_change {
                         f(cx, &self.input.text);
                     }
+                    self.refresh_lookup(cx, false);
                 }
                 true
             }
             Event::FocusGained | Event::FocusLost => {
+                if matches!(event, Event::FocusLost) {
+                    self.close_lookup(cx);
+                }
                 self.blink_epoch = Instant::now();
                 // Unfocused, a one-line field shows its start again.
                 if matches!(event, Event::FocusLost) && self.multiline.is_none() {
@@ -775,6 +915,11 @@ impl Widget for TextField {
 
     fn perform(&mut self, cx: &mut EventCx, action: &crate::kit::Action) -> bool {
         use crate::kit::actions::*;
+        // ⌃Space (D-648): the list, even for no word.
+        if *action == CODE_COMPLETION && self.completions.is_some() {
+            self.refresh_lookup(cx, true);
+            return true;
+        }
         // ↑ and ↓ step a number field (D-561).
         if let Some(st) = self.stepper
             && (*action == MOVE_UP || *action == MOVE_DOWN)
@@ -811,13 +956,17 @@ impl Widget for TextField {
             if let Some(f) = &mut self.on_change {
                 f(cx, &self.input.text);
             }
+            if self.lookup.is_some() {
+                self.refresh_lookup(cx, false);
+            }
         }
         true
     }
 
     fn validate(&self, action: &crate::kit::Action) -> bool {
         use crate::kit::actions::*;
-        TextInput::validates(action)
+        (*action == CODE_COMPLETION && self.completions.is_some())
+            || TextInput::validates(action)
             || (self.stepper.is_some() && [MOVE_UP, MOVE_DOWN].contains(action))
             || (self.multiline.is_some()
                 && [MOVE_UP, MOVE_DOWN, MOVE_UP_SEL, MOVE_DOWN_SEL].contains(action))

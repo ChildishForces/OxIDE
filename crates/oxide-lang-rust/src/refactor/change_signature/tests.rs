@@ -5,7 +5,7 @@
 //! an implementation is a trait impl's method of that name, and code under
 //! `#[cfg(not(intellij_rust))]` is inactive (the tests' mock cfg).
 //!
-//! Not ported: the five tests importing a parameter's or return type's
+//! The plugin's tests importing a parameter's or return type's
 //! type picked from another module (the plugin's type fields resolved
 //! completions; OxIDE's are text, and auto-import adds what's unresolved).
 
@@ -863,6 +863,238 @@ fn add_last_parameter_with_default_value() {
         "fn foo/*caret*/(a: u32) {}\nfn bar() {\n    foo(0);\n}",
         "fn foo(a: u32, b: u32) {}\nfn bar() {\n    foo(0, 10);\n}",
         |c| c.params.push(param_default("b", "u32", "10")),
+    );
+}
+
+// The plugin's type-import tests (D-648). Its fields hold a type
+// resolved where it was picked (`referToType`); OxIDE's hold text: a name
+// that resolves to one type in the crate is imported as written, and one
+// picked from the type field's completion is recorded in `imports`.
+
+#[test]
+fn import_return_type_in_different_module() {
+    check(
+        r#"
+        mod foo {
+            pub struct S;
+        }
+        mod bar {
+            fn baz/*caret*/() {}
+        }
+        "#,
+        r#"
+        mod foo {
+            pub struct S;
+        }
+        mod bar {
+            use crate::foo::S;
+
+            fn baz() -> S {}
+        }
+        "#,
+        |c| c.ret = "S".into(),
+    );
+}
+
+#[test]
+fn dont_import_return_type_when_used_absolute_path() {
+    check(
+        r#"
+        mod foo {
+            pub struct S;
+        }
+        mod bar {
+            fn func/*caret*/() {}
+        }
+        "#,
+        r#"
+        mod foo {
+            pub struct S;
+        }
+        mod bar {
+            fn func() -> crate::foo::S {}
+        }
+        "#,
+        |c| c.ret = "crate::foo::S".into(),
+    );
+}
+
+#[test]
+fn import_new_parameter_type_in_different_module() {
+    check(
+        r#"
+        mod foo {
+            pub struct S;
+        }
+        mod bar {
+            fn baz/*caret*/() {}
+        }
+        "#,
+        r#"
+        mod foo {
+            pub struct S;
+        }
+        mod bar {
+            use crate::foo::S;
+
+            fn baz(s: S) {}
+        }
+        "#,
+        |c| c.params.push(param("s", "S")),
+    );
+}
+
+#[test]
+fn import_changed_parameter_type_in_different_module() {
+    check(
+        r#"
+        mod foo {
+            pub struct S;
+        }
+        mod bar {
+            fn baz/*caret*/(s: u32) {}
+        }
+        "#,
+        r#"
+        mod foo {
+            pub struct S;
+        }
+        mod bar {
+            use crate::foo::S;
+
+            fn baz(s: S) {}
+        }
+        "#,
+        |c| c.params[0].ty = "S".into(),
+    );
+}
+
+#[test]
+fn do_not_import_default_type_arguments() {
+    // `Vec` picked from the field's list: foo's, not the prelude's.
+    check(
+        r#"
+        mod foo {
+            pub struct S;
+            pub struct Vec<T = S>(T);
+
+            fn bar(t: Vec) {}
+        }
+
+        fn bar/*caret*/() {}
+        "#,
+        r#"
+        use crate::foo::Vec;
+
+        mod foo {
+            pub struct S;
+            pub struct Vec<T = S>(T);
+
+            fn bar(t: Vec) {}
+        }
+
+        fn bar(a: Vec) -> Vec {}
+        "#,
+        |c| {
+            c.params.push(param("a", "Vec"));
+            c.ret = "Vec".into();
+            c.imports.push("crate::foo::Vec".into());
+        },
+    );
+}
+
+#[test]
+fn import_aliased_type() {
+    check(
+        r#"
+        mod foo {
+            pub struct S;
+            pub type Foo = S;
+
+            fn bar(t: Foo) {}
+        }
+
+        fn bar/*caret*/() {}
+        "#,
+        r#"
+        use crate::foo::Foo;
+
+        mod foo {
+            pub struct S;
+            pub type Foo = S;
+
+            fn bar(t: Foo) {}
+        }
+
+        fn bar(a: Foo) -> Foo {}
+        "#,
+        |c| {
+            c.params.push(param("a", "Foo"));
+            c.ret = "Foo".into();
+        },
+    );
+}
+
+/// The type fields' completion (D-648): primitives and the prelude's
+/// types, those in scope (no path), and the crate's others by the path
+/// they'd be imported by; by the start of their names, any case.
+#[test]
+fn type_fields_complete_types_with_their_imports() {
+    let c = case(
+        r#"
+        mod foo {
+            pub struct Spam;
+            struct Hidden;
+        }
+        mod bar {
+            pub enum Span {}
+            fn f/*caret*/() {}
+        }
+        "#,
+    );
+    let at = function(&c.text, c.at).unwrap();
+    let got = |prefix: &str| -> Vec<(String, Option<String>)> {
+        type_candidates(&c.path, &c.text, at, prefix)
+            .into_iter()
+            .map(|t| (t.name, t.path))
+            .collect()
+    };
+    assert_eq!(
+        got("sp"),
+        [
+            ("Spam".to_string(), Some("crate::foo::Spam".to_string())),
+            ("Span".to_string(), None),
+        ]
+    );
+    assert_eq!(got("u3"), [("u32".to_string(), None)]);
+    assert!(got("Vec").iter().any(|t| t.0 == "Vec" && t.1.is_none()));
+    assert!(got("Hid").is_empty(), "private elsewhere: not offered");
+}
+
+#[test]
+fn ambiguous_name_isnt_imported_unless_picked() {
+    // Two `S`s and nothing picked: left for the language server's quick
+    // fix, as a name the field didn't resolve.
+    check(
+        r#"
+        mod a {
+            pub struct S;
+        }
+        mod b {
+            pub struct S;
+        }
+        fn f/*caret*/() {}
+        "#,
+        r#"
+        mod a {
+            pub struct S;
+        }
+        mod b {
+            pub struct S;
+        }
+        fn f() -> S {}
+        "#,
+        |c| c.ret = "S".into(),
     );
 }
 

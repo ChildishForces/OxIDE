@@ -43,6 +43,8 @@ struct Handles {
     patterns: Vec<State<String>>,
     types: Vec<State<String>>,
     defaults: Vec<State<String>>,
+    /// Items picked from the type fields' completion (D-648).
+    imports: Rc<RefCell<Vec<String>>>,
 }
 
 impl Handles {
@@ -65,12 +67,19 @@ impl Handles {
                     default: self.defaults.get(i).map(|s| s.get()).unwrap_or_default(),
                 })
                 .collect(),
+            imports: self.imports.borrow().clone(),
         }
     }
 }
 
+/// The type fields' list (D-648): the language's types for the word
+/// typed, each `(name, path to import it by, kind)`.
+pub type TypeList = Rc<dyn Fn(&str) -> Vec<crate::language::TypeCandidate>>;
+
 #[derive(Clone)]
 struct Form {
+    /// The type fields' completions, if the language has them.
+    completions: Option<oxide_ui::kit::widgets::Completions>,
     info: SignatureInfo,
     validate: fn(&SignatureConfig) -> Option<String>,
     signature: fn(&SignatureInfo, &SignatureConfig) -> String,
@@ -142,7 +151,8 @@ impl Component for Form {
                 let (up, down) = (swap.clone(), swap.clone());
                 hstack![
                     text_field("", patterns[i]).frame(Some(170.0), None),
-                    text_field("", types[i]).frame(Some(200.0), None),
+                    with_types(text_field("", types[i]), &self.completions)
+                        .frame(Some(200.0), None),
                     text_field("", defaults[i]).frame(Some(170.0), None),
                     button("↑").on_click(move || {
                         if i > 0 {
@@ -208,7 +218,7 @@ impl Component for Form {
                 .spacing(4.0),
                 vstack![
                     label("Return type:").size(12.0),
-                    text_field("", ret).frame(Some(240.0), None)
+                    with_types(text_field("", ret), &self.completions).frame(Some(240.0), None)
                 ]
                 .spacing(4.0),
             ]
@@ -249,6 +259,62 @@ impl Component for Form {
     }
 }
 
+/// A type field: completing from the language's types (D-648).
+fn with_types(
+    f: oxide_ui::kit::view::TextFieldView,
+    c: &Option<oxide_ui::kit::widgets::Completions>,
+) -> oxide_ui::kit::view::TextFieldView {
+    match c {
+        Some(c) => f.completions(c.clone()),
+        None => f,
+    }
+}
+
+/// The type fields' completions from the language's list: each type, its
+/// kind and (when it isn't in scope) where it's from; picking one that
+/// isn't in scope records its import, as RustRover's fields auto-import.
+fn type_completions(
+    list: TypeList,
+    imports: Rc<RefCell<Vec<String>>>,
+) -> oxide_ui::kit::widgets::Completions {
+    Rc::new(move |word: &str| {
+        list(word)
+            .into_iter()
+            .map(|t| {
+                let from = t
+                    .path
+                    .as_deref()
+                    .and_then(|p| p.rsplit_once("::"))
+                    .map(|(m, _)| m.to_string())
+                    .unwrap_or_default();
+                let on_pick: Option<Rc<dyn Fn()>> = t.path.clone().map(|p| {
+                    let imports = imports.clone();
+                    Rc::new(move || {
+                        let mut v = imports.borrow_mut();
+                        if !v.contains(&p) {
+                            v.push(p.clone());
+                        }
+                    }) as Rc<dyn Fn()>
+                });
+                oxide_ui::kit::widgets::Completion {
+                    item: oxide_ui::kit::widgets::PopupItem {
+                        label: t.name.clone(),
+                        label_detail: if from.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({from})")
+                        },
+                        detail: t.kind.clone(),
+                        ..Default::default()
+                    },
+                    insert: t.name,
+                    on_pick,
+                }
+            })
+            .collect()
+    })
+}
+
 /// An open Change Signature dialog.
 pub struct ChangeSignatureDialog {
     pub overlay: WidgetId,
@@ -264,9 +330,12 @@ impl ChangeSignatureDialog {
         info: SignatureInfo,
         validate: fn(&SignatureConfig) -> Option<String>,
         signature: fn(&SignatureInfo, &SignatureConfig) -> String,
+        types: Option<TypeList>,
     ) -> Self {
         let handles: Rc<RefCell<Handles>> = Rc::default();
+        let imports = handles.borrow().imports.clone();
         let form = Form {
+            completions: types.map(|t| type_completions(t, imports)),
             info,
             validate,
             signature,
@@ -431,7 +500,22 @@ mod tests {
         let sig = |_: &SignatureInfo, c: &SignatureConfig| {
             format!("{} fn {}({} params)", c.visibility, c.name, c.params.len())
         };
-        let mut d = ChangeSignatureDialog::show(&mut tree, info, validate, sig);
+        // The type fields' list (D-648): one type in scope, one not.
+        let types: TypeList = Rc::new(|word: &str| {
+            [
+                ("Span", None),
+                ("Spam", Some("crate::foo::Spam".to_string())),
+            ]
+            .into_iter()
+            .filter(|(n, _)| n.starts_with(word))
+            .map(|(n, p)| crate::language::TypeCandidate {
+                name: n.into(),
+                path: p,
+                kind: "struct".into(),
+            })
+            .collect()
+        });
+        let mut d = ChangeSignatureDialog::show(&mut tree, info, validate, sig, Some(types));
         tree.layout((1400.0, 900.0), 1.0, &mut oxide_render::TextSystem::new());
         oxide_ui::kit::view::flush(&mut tree);
         assert_eq!(d.answer().name, "foo");
@@ -452,5 +536,69 @@ mod tests {
         };
         assert_eq!(c.params.len(), 2);
         assert_eq!(c.params[1].origin, None);
+    }
+
+    /// A type field completes from the language's types (D-648): typing
+    /// lists them, Enter puts the chosen one in, and one not in scope is
+    /// recorded to import.
+    #[test]
+    fn type_fields_complete_and_record_imports() {
+        use oxide_ui::kit::widgets::TextField;
+        let mut tree = WidgetTree::new();
+        let root = tree.add(oxide_ui::kit::widgets::Panel::new(Default::default()));
+        tree.set_root(root);
+        let info = SignatureInfo {
+            config: SignatureConfig {
+                name: "foo".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let types: TypeList = Rc::new(|word: &str| {
+            [
+                ("Span", None),
+                ("Spam", Some("crate::foo::Spam".to_string())),
+            ]
+            .into_iter()
+            .filter(|(n, _)| n.starts_with(word))
+            .map(|(n, p)| crate::language::TypeCandidate {
+                name: n.into(),
+                path: p,
+                kind: "struct".into(),
+            })
+            .collect()
+        });
+        let d = ChangeSignatureDialog::show(
+            &mut tree,
+            info,
+            |_| None,
+            |_, _| String::new(),
+            Some(types),
+        );
+        tree.layout((1400.0, 900.0), 1.0, &mut oxide_render::TextSystem::new());
+        oxide_ui::kit::view::flush(&mut tree);
+        // The fields in order: Name, then Return type (no visibility here).
+        let mut fields = Vec::new();
+        let mut stack = vec![d.overlay];
+        while let Some(w) = stack.pop() {
+            if tree.get_mut_quiet::<TextField>(w).is_some() {
+                fields.push(w);
+            }
+            let kids = tree.children(w).to_vec();
+            stack.extend(kids.into_iter().rev());
+        }
+        let ret = fields[1];
+        tree.set_focus(Some(ret));
+        tree.key_event(&oxide_ui::kit::Event::Ime(winit::event::Ime::Commit(
+            "Sp".into(),
+        )));
+        oxide_ui::kit::view::flush(&mut tree);
+        // Spam is listed second: ↓ then Enter.
+        tree.perform_action(&oxide_ui::kit::actions::MOVE_DOWN);
+        tree.perform_action(&oxide_ui::kit::actions::INSERT_NEWLINE);
+        oxide_ui::kit::view::flush(&mut tree);
+        let c = d.answer();
+        assert_eq!(c.ret, "Spam");
+        assert_eq!(c.imports, ["crate::foo::Spam"]);
     }
 }

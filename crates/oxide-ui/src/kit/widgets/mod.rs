@@ -79,6 +79,6 @@ pub use tabs::{
     CloseAllCallback, TAB_BAR_HEIGHT, TabBar, TabCallback, TabDrag, TabDragCallback, TabItem,
     TabMenuCallback, TabReorderCallback,
 };
-pub use text_field::TextField;
+pub use text_field::{Completion, Completions, TextField};
 pub use toggle::{CHECK_BOX, Toggle, draw_check_box};
 pub use tooltip::{RailTooltip, Tooltip};

@@ -9438,6 +9438,14 @@ Chris's answers to the questions left in D-616, D-618, D-622, D-623, D-625, D-62
 - **A group's mixed state:** some of its templates on and some off shows the accent with a dash (`StyledRow::mixed`, read out as mixed), as IntelliJ's checkbox tree.
 - **Differs from IntelliJ:** no Move to group submenu (the form's Group field moves a template); Space on a row doesn't tick it (the list gets no typed keys).
 
+### D-648 · Change Signature's type fields complete and import, as RustRover's
+
+- **What:** D-610's last gap, the plugin's type-import tests. RustRover's type fields are code fragments resolved at the function, completing every type with auto-import; its processor imports what the new types name (`importTypeReferencesFromTy`). OxIDE's:
+  - **Completion in the type fields** (Return type, each parameter's Type): a new kit feature, `TextField::completions` (and `text_field(…).completions` in views): a list under the field as the word before the caret changes or on ⌃Space, ↑↓ and Enter or a click to choose, the word replaced, `on_change` told and the choice's own callback run. The dialog fills it from the language (`SignatureContribution::types`; Rust's `type_candidates`: primitives and the prelude's types, the crate's types in scope at the function, then its others with the path to import them by, read with Move's crate model, D-611).
+  - **Imports** (`function_imports`, into the function's module beside its `use`s): the items picked from the list (`SignatureConfig::imports`) whose names the new types use, unless already imported by that path; then each name a changed or added type uses unqualified that doesn't resolve at the function but names exactly one type in the crate. Not the function's own generics; a qualified path is left as written; an ambiguous name not picked is left for the server's quick fix.
+- **Tests:** the plugin's six (import a return type, a new and a changed parameter's type; none for an absolute path; `Vec` picked over the prelude's with a default type argument not imported; an alias imported as itself), an ambiguous name not imported, the candidates (in scope, by path, private ones elsewhere left out), and the dialog's field (typing `Sp`, ↓, Enter: `Spam` in, its import recorded). Change Signature now has 96 tests, all the plugin's 88 ported.
+- **Not verified live:** the dialog's completion in a running OxIDE (the tests drive the real widgets).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -245,6 +245,7 @@ pub fn read(text: &str, at: usize) -> Option<SignatureInfo> {
             is_async: modifier(f, "async").is_some(),
             is_unsafe: modifier(f, "unsafe").is_some(),
             params,
+            imports: Vec::new(),
         },
         receiver: receiver.map(|r| txt(text, r).to_string()),
         allows_visibility,
@@ -732,6 +733,14 @@ pub fn change(ch: &SignatureChange) -> Vec<(PathBuf, String)> {
                 .or_default()
                 .push(Step::Replace(r, t));
         }
+    }
+    // The types' imports where the function is (D-648):
+    // `importTypeReferencesFromTy` for a type picked or written.
+    for (r, t) in function_imports(ch, &plan) {
+        steps
+            .entry(fpath.clone())
+            .or_default()
+            .push(Step::Replace(r, t));
     }
     let names: Vec<(PathBuf, usize)> = functions.clone();
     for (p, t, r) in &ch.usages {
@@ -1611,6 +1620,243 @@ fn default_imports(
         return Vec::new();
     }
     vec![insert_uses(text, uscope, &lines)]
+}
+
+/// The names a type's text uses unqualified (`Vec<S>`: `Vec` and `S`),
+/// not primitives, lifetimes or `Self`; qualified paths
+/// (`crate::foo::S`) name nothing to import.
+fn type_names(ty: &str) -> Vec<String> {
+    let src = format!("type __T = {ty};");
+    let Some(tree) = parse(&src) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut stack = vec![tree.root_node()];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "type_identifier"
+            && n.parent()
+                .is_none_or(|p| p.kind() != "scoped_type_identifier")
+        {
+            let name = txt(&src, n).to_string();
+            if name != "Self" && name != "__T" && !out.contains(&name) {
+                out.push(name);
+            }
+        }
+        // A qualified path's names are its own.
+        if n.kind() == "scoped_type_identifier" || n.kind() == "scoped_identifier" {
+            continue;
+        }
+        let mut c = n.walk();
+        let kids: Vec<Node> = n.children(&mut c).collect();
+        stack.extend(kids.into_iter().rev());
+    }
+    out
+}
+
+/// The type fields' completion (D-648), as RustRover's type fragments
+/// complete: the primitives and the prelude's types, the types in scope at
+/// the function, then the crate's other types with the path to import
+/// them by; those whose names start with `prefix` (any case).
+pub fn type_candidates(
+    path: &Path,
+    text: &str,
+    at: usize,
+    prefix: &str,
+) -> Vec<oxide_workbench::language::TypeCandidate> {
+    use oxide_workbench::language::TypeCandidate;
+    const PRIMITIVES: &[&str] = &[
+        "bool", "char", "str", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32",
+        "i64", "i128", "isize", "f32", "f64",
+    ];
+    const PRELUDE: &[(&str, &str)] = &[
+        ("Box", "struct"),
+        ("String", "struct"),
+        ("Vec", "struct"),
+        ("Option", "enum"),
+        ("Result", "enum"),
+    ];
+    let fits = |n: &str| n.to_lowercase().starts_with(&prefix.to_lowercase());
+    let mut out: Vec<TypeCandidate> = Vec::new();
+    let mut push = |c: TypeCandidate| {
+        if fits(&c.name) && !out.iter().any(|o| o.name == c.name && o.path == c.path) {
+            out.push(c);
+        }
+    };
+    for p in PRIMITIVES {
+        push(TypeCandidate {
+            name: p.to_string(),
+            path: None,
+            kind: "primitive".into(),
+        });
+    }
+    for (n, k) in PRELUDE {
+        push(TypeCandidate {
+            name: n.to_string(),
+            path: None,
+            kind: k.to_string(),
+        });
+    }
+    let disk = |p: &Path| std::fs::read_to_string(p).ok();
+    let mut texts = BTreeMap::new();
+    texts.insert(path.to_path_buf(), text.to_string());
+    let fs = super::model::Fs::with(&disk, &texts);
+    let model = super::model::Model::new(&fs, &[path]);
+    let Some(from) = model.module_at(path, at) else {
+        return out;
+    };
+    let mut defs: Vec<super::model::Def> = model
+        .modules()
+        .filter(|(id, _)| id.krate == from.krate)
+        .flat_map(|(id, _)| model.items_of(id))
+        .filter(|d| matches!(d.kind, "struct" | "enum" | "union" | "trait" | "type"))
+        .collect();
+    defs.sort_by(|a, b| a.name.cmp(&b.name));
+    for d in defs {
+        if !fits(&d.name) {
+            continue;
+        }
+        // In scope as it is: no import; else by the path it'd be
+        // imported by, if it can be seen from here.
+        let here = model
+            .resolve(&from, std::slice::from_ref(&d.name), super::model::TYPES)
+            .is_some_and(|r| r == d);
+        let path = if here {
+            None
+        } else {
+            match model.find_path(&from, &d) {
+                Some(p) => Some(p),
+                None => continue,
+            }
+        };
+        push(TypeCandidate {
+            name: d.name.clone(),
+            path,
+            kind: d.kind.to_string(),
+        });
+    }
+    out
+}
+
+/// The `use`s the function's module needs for its new types (D-648),
+/// RustRover's `importTypeReferencesFromTy`: the items picked in the
+/// dialog's type fields (`SignatureConfig::imports`) whose names the
+/// types use, then each name a changed type uses that doesn't resolve
+/// there but names one type in the crate. Not for a name the function's
+/// own generics give, nor one already imported by that path.
+fn function_imports(ch: &SignatureChange, plan: &Plan) -> Vec<(Range<usize>, String)> {
+    let (fpath, ftext, fat) = &ch.function;
+    // The types written anew: a parameter's changed or added, the return
+    // type's changed.
+    let mut tys: Vec<&str> = Vec::new();
+    for p in &plan.after.params {
+        let before = p.origin.and_then(|o| plan.before.params.get(o));
+        if before.is_none_or(|b| b.ty.trim() != p.ty.trim()) && !p.ty.trim().is_empty() {
+            tys.push(&p.ty);
+        }
+    }
+    if plan.after.ret.trim() != plan.before.ret.trim() && !plan.after.ret.trim().is_empty() {
+        tys.push(&plan.after.ret);
+    }
+    let mut names: Vec<String> = Vec::new();
+    for t in &tys {
+        for n in type_names(t) {
+            if !names.contains(&n) {
+                names.push(n);
+            }
+        }
+    }
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let Some(tree) = parse(ftext) else {
+        return Vec::new();
+    };
+    let Some(f) = function_at(&tree, *fat) else {
+        return Vec::new();
+    };
+    // The function's own generics.
+    let generics: Vec<String> = f
+        .child_by_field_name("type_parameters")
+        .map(|tp| {
+            let mut c = tp.walk();
+            tp.named_children(&mut c)
+                .filter_map(|p| {
+                    let n = p.child_by_field_name("name").or_else(|| {
+                        let mut c2 = p.walk();
+                        p.named_children(&mut c2)
+                            .find(|k| k.kind() == "type_identifier")
+                    })?;
+                    Some(txt(ftext, n).to_string())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let fmod = module_at(fpath, &tree, ftext, *fat);
+    let fscope = scope_at(&tree, *fat);
+    let mut paths: Vec<String> = Vec::new();
+    // Picked: imported as picked, unless the scope has it by that path.
+    for full in &plan.after.imports {
+        let Some((_, last)) = full.rsplit_once("::") else {
+            continue;
+        };
+        if !names.iter().any(|n| n == last) || generics.iter().any(|g| g == last) {
+            continue;
+        }
+        if resolve_in_scope(ftext, fscope, &fmod, last).as_deref() == Some(full.as_str()) {
+            continue;
+        }
+        if !paths.contains(full) {
+            paths.push(full.clone());
+        }
+    }
+    // Written: unique in the crate, when it doesn't resolve here.
+    let rest: Vec<&String> = names
+        .iter()
+        .filter(|n| {
+            !generics.contains(n)
+                && !paths
+                    .iter()
+                    .any(|p| p.rsplit("::").next() == Some(n.as_str()))
+                && !in_scope(ftext, fscope, n)
+        })
+        .collect();
+    if !rest.is_empty() {
+        let disk = |p: &Path| std::fs::read_to_string(p).ok();
+        let mut texts = BTreeMap::new();
+        texts.insert(fpath.clone(), ftext.clone());
+        let fs = super::model::Fs::with(&disk, &texts);
+        let model = super::model::Model::new(&fs, &[fpath.as_path()]);
+        if let Some(from) = model.module_at(fpath, *fat) {
+            for n in rest {
+                if model
+                    .resolve(&from, std::slice::from_ref(n), super::model::TYPES)
+                    .is_some()
+                {
+                    continue;
+                }
+                let found: Vec<super::model::Def> = model
+                    .modules()
+                    .filter(|(id, _)| id.krate == from.krate)
+                    .flat_map(|(id, _)| model.items_of(id))
+                    .filter(|d| {
+                        d.name == *n
+                            && matches!(d.kind, "struct" | "enum" | "union" | "trait" | "type")
+                    })
+                    .collect();
+                if let [d] = found.as_slice()
+                    && let Some(p) = model.find_path(&from, d)
+                    && !paths.contains(&p)
+                {
+                    paths.push(p);
+                }
+            }
+        }
+    }
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    let lines: Vec<String> = paths.iter().map(|p| format!("use {p};")).collect();
+    vec![insert_uses(ftext, fscope, &lines)]
 }
 
 /// Where `use` lines go in a scope, and their text: after its last `use`,

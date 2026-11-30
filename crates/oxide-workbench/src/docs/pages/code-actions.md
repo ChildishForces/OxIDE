@@ -92,6 +92,8 @@ The **Change Signature** dialog shows:
 - **Async** and **Unsafe**.
 - The **Signature Preview**, as the declaration will read.
 
+The **Return type** and **Type** fields complete types as you type (or press {{keys:editor.completeCode}}): the language's built-in types, those in scope where the function is, and the project's others, each with the module it's from. Choosing one that isn't in scope there adds its import when you refactor, as does typing the name of a type that only one module of the project has; a qualified path (`crate::foo::S`) is written as it is.
+
 What you type is checked as you go: a name that isn't an identifier, a type, pattern, visibility or default value that doesn't parse, or a parameter without a type disables **Refactor** and **Preview** and says which.
 
 **Refactor** rewrites the declaration and every use the language server finds, across the project and inside macros' arguments (`println!`, `assert_eq!`):

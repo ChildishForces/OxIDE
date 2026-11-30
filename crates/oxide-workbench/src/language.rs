@@ -752,6 +752,25 @@ pub struct SignatureContribution {
     pub conflicts: fn(&SignatureChange) -> Vec<String>,
     /// The files changed: each one's new text.
     pub change: fn(&SignatureChange) -> Vec<(PathBuf, String)>,
+    /// The type fields' completion (D-648): the types whose names start
+    /// with the word typed, seen from the function (its file, text and
+    /// name's byte), each with its path when it isn't in scope there
+    /// (picking it imports that), else none.
+    pub types: Option<TypesAt>,
+}
+
+/// The types for the word typed, seen from a function (its file, text and
+/// name's byte).
+pub type TypesAt = fn(&Path, &str, usize, &str) -> Vec<TypeCandidate>;
+
+/// A type the type fields offer (D-648).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypeCandidate {
+    pub name: String,
+    /// Its path to import (`crate::foo::S`) when it isn't in scope.
+    pub path: Option<String>,
+    /// What it is (`struct`, `enum`, `trait`, `type`, a primitive).
+    pub kind: String,
 }
 
 /// What the caret is on, for Change Signature.
@@ -796,6 +815,10 @@ pub struct SignatureConfig {
     pub is_async: bool,
     pub is_unsafe: bool,
     pub params: Vec<SigParam>,
+    /// Items picked from the type fields' completion (D-648), by the path
+    /// to import them by (`crate::foo::S`): imported where the function
+    /// is, as RustRover's fields resolve what was picked.
+    pub imports: Vec<String>,
 }
 
 /// A parameter row.

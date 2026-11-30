@@ -11944,11 +11944,20 @@ impl Workbench {
                 let Some(sig) = language::signature_for(&self.signatures, &f.path) else {
                     return;
                 };
+                // The type fields complete from the language's types,
+                // as seen from the function (D-648).
+                let types: Option<change_signature::TypeList> = sig.types.map(|t| {
+                    let (path, at) = (f.path.clone(), f.at);
+                    let text = self.text_now(tree, &f.path).unwrap_or_default();
+                    Rc::new(move |word: &str| t(&path, &text, at, word))
+                        as change_signature::TypeList
+                });
                 let dialog = change_signature::ChangeSignatureDialog::show(
                     tree,
                     f.info.clone(),
                     sig.validate,
                     sig.signature,
+                    types,
                 );
                 self.sig_flow = Some(SigFlow::Open { dialog, found: f });
             }
@@ -21604,6 +21613,7 @@ mod tests {
                 }
                 vec![(path.clone(), t)]
             },
+            types: None,
         }];
         let info = (wb.signatures[0].read)("fn foo\n", 3).unwrap();
         wb.sig_flow = Some(SigFlow::Finding(SigFound {

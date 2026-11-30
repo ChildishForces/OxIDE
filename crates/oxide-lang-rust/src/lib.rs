@@ -66,6 +66,7 @@ impl Language for Rust {
                 signature: refactor::change_signature::signature,
                 conflicts: refactor::change_signature::conflicts,
                 change: refactor::change_signature::change,
+                types: Some(refactor::change_signature::type_candidates),
             }],
             // Move (F6, D-604).
             moves: vec![oxide_workbench::language::MoveContribution {
