@@ -503,6 +503,10 @@ struct ViewState {
 /// A background over a range (lines or chars) of a document.
 pub type Background = (Range<usize>, Paint);
 
+/// How long the mouse rests on a blame annotation before its commit's
+/// popup (D-662), as IntelliJ's tooltips.
+pub const ANNOTATION_HOVER_DELAY: std::time::Duration = std::time::Duration::from_millis(600);
+
 pub struct EditorView {
     pub buffer: Buffer,
     pub path: Option<PathBuf>,
@@ -717,6 +721,13 @@ pub struct EditorView {
     annotation_p: f32,
     annotation_open: bool,
     annotation_clicks: Vec<usize>,
+    /// Each line's commit (to light up the hovered commit's lines) and
+    /// age (0 newest to 1 oldest: a fainter background), the line hovered
+    /// and since when, and right-clicks for the owner's menu (D-662).
+    annotation_keys: Vec<Option<u32>>,
+    annotation_ages: Vec<Option<f32>>,
+    annotation_hover: Option<(usize, Instant)>,
+    annotation_menus: Vec<(usize, (f32, f32))>,
     style: TextStyle,
     pub scroll_y: f32,
     pub scroll_x: f32,
@@ -2247,6 +2258,10 @@ impl EditorView {
             annotation_p: 1.0,
             annotation_open: false,
             annotation_clicks: Vec::new(),
+            annotation_keys: Vec::new(),
+            annotation_ages: Vec::new(),
+            annotation_hover: None,
+            annotation_menus: Vec::new(),
             sticky_drawn: Vec::new(),
             center_caret: false,
             link: None,
@@ -3346,6 +3361,85 @@ impl EditorView {
     /// The annotated lines clicked since the last call.
     pub fn take_annotation_clicks(&mut self) -> Vec<usize> {
         std::mem::take(&mut self.annotation_clicks)
+    }
+
+    /// Each annotated line's commit key and age (0 newest, 1 oldest), for
+    /// the column's backgrounds (D-662). Whether anything changed.
+    pub fn set_annotation_shading(
+        &mut self,
+        keys: Vec<Option<u32>>,
+        ages: Vec<Option<f32>>,
+    ) -> bool {
+        if keys == self.annotation_keys && ages == self.annotation_ages {
+            return false;
+        }
+        self.annotation_keys = keys;
+        self.annotation_ages = ages;
+        true
+    }
+
+    /// The annotation hovered (its line) once the mouse has rested on it
+    /// for `delay` (D-662).
+    pub fn annotation_hovered(&self, delay: std::time::Duration) -> Option<usize> {
+        self.annotation_hover
+            .filter(|(_, since)| since.elapsed() >= delay)
+            .map(|(l, _)| l)
+    }
+
+    /// Where `line`'s annotation is (window px), for a popup about it.
+    pub fn annotation_rect(&self, line: usize) -> Rect {
+        let r = self.row_rect(line);
+        Rect::new(r.x, r.y, self.annotation_w.max(1.0), self.line_h)
+    }
+
+    /// Right-clicks on annotations: the line and where (D-662).
+    pub fn take_annotation_menus(&mut self) -> Vec<(usize, (f32, f32))> {
+        std::mem::take(&mut self.annotation_menus)
+    }
+
+    /// The annotation column's line under `pos`, if it has a label.
+    fn annotation_line_at(&self, pos: (f32, f32)) -> Option<usize> {
+        if self.annotations.is_none()
+            || pos.0 >= self.bounds.x + self.annotation_w
+            || !contains(&self.content_rect(), pos)
+        {
+            return None;
+        }
+        let line =
+            self.line_of_row(((pos.1 - self.bounds.y + self.scroll_y) / self.line_h) as usize);
+        self.annotations
+            .as_ref()
+            .is_some_and(|a| a.get(line).is_some_and(Option::is_some))
+            .then_some(line)
+    }
+
+    /// The mouse over annotation `line` (or none): the hovered commit's
+    /// lines light up; the owner's popup waits for the mouse to rest.
+    fn set_annotation_hover(&mut self, cx: &mut EventCx, line: Option<usize>) {
+        if line == self.annotation_hover.map(|(l, _)| l) {
+            return;
+        }
+        let key_of = |s: &Self, l: Option<usize>| {
+            l.and_then(|l| s.annotation_keys.get(l).copied().flatten())
+        };
+        let (old, new) = (
+            key_of(self, self.annotation_hover.map(|(l, _)| l)),
+            key_of(self, line),
+        );
+        self.annotation_hover = line.map(|l| (l, Instant::now()));
+        if old != new {
+            // The column, where the lit lines are.
+            let b = self.bounds;
+            cx.set_needs_display_in(Rect::new(b.x, b.y, self.annotation_w.max(1.0), b.h));
+        }
+        if line.is_some() {
+            // A frame when the popup's delay is up.
+            let b = self.bounds;
+            cx.set_needs_display_in_at(
+                Rect::new(b.x, b.y, 1.0, 1.0),
+                Instant::now() + ANNOTATION_HOVER_DELAY,
+            );
+        }
     }
 
     fn gutter_width(&self) -> f32 {
@@ -5966,6 +6060,32 @@ impl Widget for EditorView {
             // In the line numbers' size, in the text's colour (D-475),
             // sliding in with the column and fading as it does (D-484).
             let alpha = self.annotation_alpha();
+            // Its background (D-662): the hovered commit's lines lit, else
+            // fainter the older the line.
+            if alpha > 0.0 && self.annotation_w > 0.0 {
+                let key = self.annotation_keys.get(line).copied().flatten();
+                let hovered = self
+                    .annotation_hover
+                    .and_then(|(l, _)| self.annotation_keys.get(l).copied().flatten());
+                let bg = if key.is_some() && key == hovered {
+                    Some(theme::ANNOTATION_HOVER.with_alpha(alpha))
+                } else {
+                    self.annotation_ages
+                        .get(line)
+                        .copied()
+                        .flatten()
+                        .map(|age| {
+                            theme::ANNOTATION_RECENT
+                                .with_alpha(alpha * (1.0 - age.clamp(0.0, 1.0)) * 0.9)
+                        })
+                };
+                if let Some(c) = bg {
+                    cx.scene.quad(Quad::fill(
+                        Rect::new(bounds.x, y, (self.annotation_w - 4.0).max(0.0), self.line_h),
+                        c,
+                    ));
+                }
+            }
             if alpha > 0.0
                 && let Some(Some(label)) = self.annotations.as_ref().and_then(|a| a.get(line))
             {
@@ -6961,6 +7081,19 @@ impl Widget for EditorView {
                 }
                 true
             }
+            // A right-click on a blame annotation: the owner's menu
+            // (D-662); ⌃-click on macOS too.
+            Event::MouseDown { pos, button, .. }
+                if (*button == winit::event::MouseButton::Right
+                    || (cfg!(target_os = "macos") && cx.modifiers().control_key()))
+                    && self.sticky_at(*pos).is_none()
+                    && self.annotation_line_at(*pos).is_some() =>
+            {
+                if let Some(line) = self.annotation_line_at(*pos) {
+                    self.annotation_menus.push((line, *pos));
+                }
+                true
+            }
             // A blame annotation: the owner shows its commit (D-156).
             Event::MouseDown { pos, .. }
                 if self.annotations.is_some()
@@ -7142,6 +7275,8 @@ impl Widget for EditorView {
                 let in_gutter = contains(&self.content_rect(), *pos)
                     && pos.0 < self.bounds.x + self.gutter_width();
                 self.set_gutter_hover(cx, in_gutter);
+                let over_annotation = self.annotation_line_at(*pos);
+                self.set_annotation_hover(cx, over_annotation);
                 // Over a number: its breakpoint dot fades in (D-242).
                 let over = self.number_line(*pos);
                 self.set_number_hover(cx, over);
@@ -7215,6 +7350,7 @@ impl Widget for EditorView {
                 self.mouse = None;
                 self.set_hint_hover(cx, None);
                 self.set_gutter_hover(cx, false);
+                self.set_annotation_hover(cx, None);
                 self.set_number_hover(cx, None);
                 self.hover = None;
                 self.link = None;
@@ -8316,6 +8452,68 @@ mod tests {
         theme::motion::set_instant(false);
         assert_eq!(open, (full, 1.0));
         assert!(shut);
+    }
+
+    /// Blame's interactions (D-662): the mouse on an annotation hovers its
+    /// line (and lights its commit's lines), leaving the column ends it; a
+    /// right-click asks for the menu; a line without a label is neither.
+    #[test]
+    fn annotations_hover_and_ask_for_menus() {
+        use winit::event::MouseButton;
+        let (mut tree, id) = in_tree("a\nb\nc\n");
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        theme::motion::set_instant(true);
+        {
+            let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+            e.set_annotations(Some(vec![Some("x".into()), None, Some("y".into())]));
+            assert!(e.set_annotation_shading(
+                vec![Some(0), None, Some(0)],
+                vec![Some(0.0), None, Some(0.0)]
+            ));
+            assert!(!e.set_annotation_shading(
+                vec![Some(0), None, Some(0)],
+                vec![Some(0.0), None, Some(0.0)]
+            ));
+        }
+        theme::motion::set_instant(false);
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        let (r0, r1) = {
+            let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+            (e.annotation_rect(0), e.annotation_rect(1))
+        };
+        let mid = |r: Rect| (r.x + 2.0, r.y + r.h / 2.0);
+        tree.mouse_moved(mid(r0));
+        let hovered = |tree: &mut oxide_ui::kit::WidgetTree| {
+            tree.get_mut_quiet::<EditorView>(id)
+                .unwrap()
+                .annotation_hovered(Duration::ZERO)
+        };
+        assert_eq!(hovered(&mut tree), Some(0));
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(
+            e.annotation_hovered(Duration::from_secs(60)),
+            None,
+            "not rested yet"
+        );
+        tree.mouse_moved(mid(r1));
+        assert_eq!(hovered(&mut tree), None, "no label there");
+        tree.mouse_moved((600.0, r0.y + 2.0));
+        assert_eq!(hovered(&mut tree), None);
+        tree.mouse_down(mid(r0), MouseButton::Right, 1);
+        tree.mouse_up(mid(r0), MouseButton::Right);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(
+            e.take_annotation_menus()
+                .iter()
+                .map(|m| m.0)
+                .collect::<Vec<_>>(),
+            [0]
+        );
+        assert!(
+            e.take_annotation_clicks().is_empty(),
+            "a right-click isn't a click"
+        );
     }
 
     /// A selection's corners (D-245): rounded where its outline turns

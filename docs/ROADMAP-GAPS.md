@@ -232,8 +232,8 @@
 - [x] Show History for Selection (§4 Log and history investigation; Medium)
 - [x] Compare two commits (§4 Log and history investigation; Medium)
 - [x] Compare a commit's file with the local version, and Get from Revision (§4 Log and history investigation; Medium)
-- [ ] Annotation interactions (§4 Blame; Medium)
-- [ ] Annotate Revision / Annotate Previous Revision / Hide Revision (§4 Blame; Medium)
+- [x] Annotation interactions (§4 Blame; Medium)
+- [x] Annotate Revision / Annotate Previous Revision / Hide Revision (§4 Blame; Medium)
 - [x] Get a previous revision of a file (§4 Undoing changes; Medium)
 - [x] New Tag (§4 Tags; Medium)
 

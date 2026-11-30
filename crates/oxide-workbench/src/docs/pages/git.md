@@ -352,3 +352,10 @@ After resolving, finish the operation from the Branches popup (continue the reba
 {{action:git.annotate}} (in the Git menu and the editor's right-click menu under **Git**) slides open a column before the line numbers showing, for each line, the date and author of the commit that last changed it, in the line numbers' size. Lines you've changed since the last commit show nothing. The column follows your edits; choose the command again to hide it.
 
 Click an annotation to select its commit in the Git log.
+
+Recent lines have a stronger blue background, and older ones fade. Rest the mouse on an annotation to see its commit (message, author and email, date, hash), with all that commit's lines lit up. Right-click an annotation for:
+
+- **Annotate Revision**: the file as it was in that commit, read-only and annotated, at the same line;
+- **Annotate Previous Revision**: the file as it was just before that commit, annotated. It's for stepping back past a commit that only reformatted;
+- **Hide Revision**: annotate as if that commit hadn't happened, its lines going to the commits before it. **Show Hidden Revisions** brings them back;
+- **Copy Revision Number**, **Show Diff** (what the commit changed in the file), **Select in Git Log** and **Close Annotations**.

@@ -537,6 +537,34 @@ const IMAGE_TYPES: &[&str] = &[
 /// Files a picker chose for a chat (D-285).
 type Chosen = (usize, Vec<PathBuf>);
 
+/// An annotated editor's blame (D-662): the file, the revision blamed
+/// (`working`: `HEAD`, the editor showing the file itself, its lines
+/// mapped through its changes), the revisions hidden, and the answer.
+struct BlameView {
+    path: PathBuf,
+    rev: String,
+    working: bool,
+    hidden: Vec<String>,
+    blame: Option<oxide_git::blame::Blame>,
+}
+
+/// A line's blame (D-662): its commit, its line there, and the commit
+/// before with the file's name then.
+type BlamedLine = (oxide_git::Commit, usize, Option<(String, String)>);
+
+/// A blame annotation's menu row (D-662), for `editor`'s `line`.
+#[derive(Clone, Debug, PartialEq)]
+enum BlameAct {
+    AnnotateRevision,
+    AnnotatePrevious,
+    HideRevision,
+    ShowHidden,
+    CopyRevision,
+    ShowDiff,
+    SelectInLog,
+    Close,
+}
+
 /// What a Git file menu row does (D-660).
 #[derive(Clone, Debug, PartialEq)]
 enum GitFileAct {
@@ -594,6 +622,8 @@ enum CtxAct {
     ShowHistory(PathBuf),
     /// A Git file action (D-660).
     GitFile(GitFileAct),
+    /// A blame annotation's menu (D-662): the editor, the line, the row.
+    Blame(WidgetId, usize, BlameAct),
     CopyRelative(PathBuf),
     CopyName(PathBuf),
     Reveal(PathBuf),
@@ -1616,6 +1646,13 @@ pub struct Workbench {
     /// Editors showing blame, by the file they show; blame by file (each
     /// `HEAD` line's commit, the commits) (D-156).
     annotate: std::collections::HashMap<WidgetId, PathBuf>,
+    /// Annotated editors' porcelain blames (D-662): what each was blamed
+    /// at, what it hides, and the answer; the commit popup shown.
+    blame_views: std::collections::HashMap<WidgetId, BlameView>,
+    blame_popup: Option<(WidgetId, WidgetId, usize)>,
+    /// The annotation whose popup a menu closed: not again till the mouse
+    /// leaves it.
+    blame_popup_muted: Option<(WidgetId, usize)>,
     blames: std::collections::HashMap<PathBuf, (Vec<usize>, Vec<oxide_git::Commit>)>,
     /// Bumped as blame lands (hints over declarations show authors, D-481).
     blame_gen: u64,
@@ -3058,6 +3095,9 @@ impl Workbench {
             git_log,
             log_asked: false,
             annotate: std::collections::HashMap::new(),
+            blame_views: std::collections::HashMap::new(),
+            blame_popup: None,
+            blame_popup_muted: None,
             blames: std::collections::HashMap::new(),
             blame_gen: 0,
             code_vision: Default::default(),
@@ -5733,6 +5773,7 @@ impl Workbench {
             }
             CtxAct::ShowHistory(p) => self.show_history(tree, p, None),
             CtxAct::GitFile(a) => self.git_file_act(tree, a),
+            CtxAct::Blame(editor, line, a) => self.blame_act(tree, editor, line, a),
             CtxAct::Reveal(p) => {
                 oxide_ui::reveal_in_file_manager(&p);
             }
@@ -15851,6 +15892,21 @@ impl Workbench {
                         None => {}
                     }
                 }
+                git::Done::RevisionText {
+                    path,
+                    rev,
+                    line,
+                    text,
+                } => self.open_revision_view(tree, path, rev, line, text),
+                git::Done::BlameView { editor, result } => match result {
+                    Ok(b) => {
+                        if let Some(v) = self.blame_views.get_mut(&editor) {
+                            v.blame = Some(b);
+                            self.apply_annotations(tree, editor);
+                        }
+                    }
+                    Err(e) => self.notice = Some(format!("Can't annotate: {}", first_line(&e))),
+                },
                 git::Done::GotRevision { path, rev, text } => {
                     self.got_revision(tree, path, rev, text)
                 }
@@ -16021,6 +16077,7 @@ impl Workbench {
             return;
         }
         self.annotate.retain(|e, _| open.contains(e));
+        self.run_blame_views(tree);
         // A click on an annotation: its commit in the Log.
         for (editor, _) in self.annotate.clone() {
             let clicks = tree
@@ -17180,6 +17237,7 @@ impl Workbench {
     /// in (a hint's author clicked, D-484).
     fn toggle_annotate_of(&mut self, tree: &mut WidgetTree, editor: WidgetId, path: PathBuf) {
         if self.annotate.remove(&editor).is_some() {
+            self.blame_views.remove(&editor);
             // The column slides closed (D-475).
             if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
                 && e.set_annotations(None)
@@ -17196,11 +17254,302 @@ impl Workbench {
         }
         // Fresh blame each time: HEAD may have moved.
         self.git.blame(&path);
+        // Each line's commit, its line there and the commit before, for
+        // the popup and the menu (D-662).
+        self.blame_views.insert(
+            editor,
+            BlameView {
+                path,
+                rev: "HEAD".into(),
+                working: true,
+                hidden: Vec::new(),
+                blame: None,
+            },
+        );
+        self.spawn_blame_view(editor);
+    }
+
+    /// Blame `editor`'s view again, off the UI thread (D-662).
+    fn spawn_blame_view(&mut self, editor: WidgetId) {
+        let Some(v) = self.blame_views.get(&editor) else {
+            return;
+        };
+        let Some(rel) = self.repo_rel(&v.path) else {
+            return;
+        };
+        let (rev, hidden) = (v.rev.clone(), v.hidden.clone());
+        self.git.spawn(move |root| {
+            let result = oxide_git::blame::blame(root, Some(&rev), &rel, &hidden);
+            git::Done::BlameView { editor, result }
+        });
+    }
+
+    /// The blame of `editor`'s `line` (D-662): the commit, its line there,
+    /// and the commit before it with the file's name then.
+    fn blame_line(
+        &self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        line: usize,
+    ) -> Option<BlamedLine> {
+        let v = self.blame_views.get(&editor)?;
+        let b = v.blame.as_ref()?;
+        let at = if v.working {
+            let count = tree
+                .get_mut_quiet::<EditorView>(editor)?
+                .buffer
+                .line_count();
+            let hunks = self.git.hunks.get(&editor).cloned().unwrap_or_default();
+            git::head_lines(&hunks, count).get(line).copied()??
+        } else {
+            line
+        };
+        let l = b.lines.get(at)?;
+        Some((
+            b.commits[l.commit].clone(),
+            l.orig_line,
+            b.previous[l.commit].clone(),
+        ))
+    }
+
+    /// A right-click on `editor`'s annotation of `line` (D-662): IntelliJ's
+    /// annotation menu.
+    fn show_blame_menu(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        line: usize,
+        at: (f32, f32),
+    ) {
+        use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+        let Some((_, _, previous)) = self.blame_line(tree, editor, line) else {
+            return;
+        };
+        let hidden = self
+            .blame_views
+            .get(&editor)
+            .is_some_and(|v| !v.hidden.is_empty());
+        let rows: Vec<Option<(&str, BlameAct, bool)>> = vec![
+            Some(("Annotate Revision", BlameAct::AnnotateRevision, true)),
+            Some((
+                "Annotate Previous Revision",
+                BlameAct::AnnotatePrevious,
+                previous.is_some(),
+            )),
+            Some(("Hide Revision", BlameAct::HideRevision, true)),
+            Some(("Show Hidden Revisions", BlameAct::ShowHidden, hidden)),
+            None,
+            Some(("Copy Revision Number", BlameAct::CopyRevision, true)),
+            Some(("Show Diff", BlameAct::ShowDiff, true)),
+            Some(("Select in Git Log", BlameAct::SelectInLog, true)),
+            None,
+            Some(("Close Annotations", BlameAct::Close, true)),
+        ];
+        let mut acts = Vec::new();
+        let mut entries = Vec::new();
+        for r in rows {
+            match r {
+                None => entries.push(MenuEntry::Separator),
+                Some((title, act, enabled)) => {
+                    acts.push(CtxAct::Blame(editor, line, act));
+                    entries.push(MenuRow::new(title, acts.len() - 1).enabled(enabled).into());
+                }
+            }
+        }
+        self.show_ctx_menu(tree, entries, acts, at);
+    }
+
+    /// A blame annotation's menu row chosen (D-662).
+    fn blame_act(&mut self, tree: &mut WidgetTree, editor: WidgetId, line: usize, act: BlameAct) {
+        let Some((commit, orig_line, previous)) = self.blame_line(tree, editor, line) else {
+            return;
+        };
+        let Some(path) = self.blame_views.get(&editor).map(|v| v.path.clone()) else {
+            return;
+        };
+        match act {
+            BlameAct::AnnotateRevision => {
+                self.annotate_revision(path, commit.id.clone(), orig_line)
+            }
+            BlameAct::AnnotatePrevious => {
+                if let Some((prev, file)) = previous {
+                    let root = self
+                        .git
+                        .repo
+                        .as_ref()
+                        .map_or_else(|| self.root_dir.clone(), |r| r.root().to_path_buf());
+                    self.annotate_revision(root.join(file), prev, orig_line);
+                }
+            }
+            BlameAct::HideRevision => {
+                if let Some(v) = self.blame_views.get_mut(&editor) {
+                    if !v.hidden.contains(&commit.id) {
+                        v.hidden.push(commit.id.clone());
+                    }
+                    v.blame = None;
+                }
+                self.notice = Some(format!("Hid {} from the annotations", commit.short()));
+                self.spawn_blame_view(editor);
+            }
+            BlameAct::ShowHidden => {
+                if let Some(v) = self.blame_views.get_mut(&editor) {
+                    v.hidden.clear();
+                    v.blame = None;
+                }
+                self.spawn_blame_view(editor);
+            }
+            BlameAct::CopyRevision => {
+                oxide_ui::clipboard::set(&commit.id);
+                self.notice = Some("Revision number copied".into());
+            }
+            BlameAct::ShowDiff => {
+                let parent = previous.map(|(p, _)| p);
+                self.git.pair(&path, parent, &commit.id);
+            }
+            BlameAct::SelectInLog => {
+                let tw = Action::new("toolwindow.git");
+                self.show_tool_window(tree, &tw, false);
+                self.git_log.select(tree, &commit.id);
+            }
+            BlameAct::Close => {
+                let p = self.annotate.get(&editor).cloned().unwrap_or(path);
+                self.toggle_annotate_of(tree, editor, p);
+            }
+        }
+    }
+
+    /// Annotate Revision (D-662): `path` at `rev` in a read-only tab,
+    /// annotated there, at `line`.
+    fn annotate_revision(&mut self, path: PathBuf, rev: String, line: usize) {
+        self.git.spawn(move |root| {
+            let text = oxide_git::cli::text_at_rev(root, &rev, &path);
+            git::Done::RevisionText {
+                path,
+                rev,
+                line,
+                text,
+            }
+        });
+    }
+
+    /// The text for Annotate Revision read: its tab (D-662).
+    fn open_revision_view(
+        &mut self,
+        tree: &mut WidgetTree,
+        path: PathBuf,
+        rev: String,
+        line: usize,
+        text: Option<String>,
+    ) {
+        let Some(text) = text else {
+            self.notice = Some("The file isn't in that revision".into());
+            return;
+        };
+        let mut view = EditorView::new(&text, None, (self.highlighter_for)(&path));
+        view.buffer.set_read_only(true);
+        let editor = tree.add(view);
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let short = rev[..rev.len().min(8)].to_string();
+        let title = path.with_file_name(format!("{name} ({short})"));
+        self.editors.add_widget(tree, &title, editor);
+        if let Some(e) = tree.get_mut::<EditorView>(editor) {
+            e.go_to(line as u32, 0);
+        }
+        self.annotate.insert(editor, path.clone());
+        self.blame_views.insert(
+            editor,
+            BlameView {
+                path,
+                rev,
+                working: false,
+                hidden: Vec::new(),
+                blame: None,
+            },
+        );
+        self.spawn_blame_view(editor);
+    }
+
+    /// The annotations' popups and menus each frame (D-662): a commit's
+    /// details once the mouse rests on its annotation; a right-click's
+    /// menu.
+    fn run_blame_views(&mut self, tree: &mut WidgetTree) {
+        self.blame_views
+            .retain(|e, _| self.annotate.contains_key(e));
+        let editors: Vec<WidgetId> = self.blame_views.keys().copied().collect();
+        let mut hovered = None;
+        for editor in editors {
+            let (menus, hover) = match tree.get_mut_quiet::<EditorView>(editor) {
+                Some(e) => (
+                    e.take_annotation_menus(),
+                    e.annotation_hovered(oxide_editor::ANNOTATION_HOVER_DELAY),
+                ),
+                None => continue,
+            };
+            if let Some(&(line, at)) = menus.last() {
+                // The menu, not the popup under it.
+                if let Some((popup, ..)) = self.blame_popup.take() {
+                    tree.close_overlay(popup);
+                }
+                self.blame_popup_muted = Some((editor, line));
+                self.show_blame_menu(tree, editor, line, at);
+            }
+            if let Some(line) = hover {
+                hovered = Some((editor, line));
+            }
+        }
+        if hovered != self.blame_popup_muted {
+            self.blame_popup_muted = None;
+        }
+        let shown = self.blame_popup.map(|(_, e, l)| (e, l));
+        if hovered == shown || (hovered.is_some() && hovered == self.blame_popup_muted) {
+            return;
+        }
+        if let Some((popup, ..)) = self.blame_popup.take() {
+            tree.close_overlay(popup);
+        }
+        let Some((editor, line)) = hovered else {
+            return;
+        };
+        let Some((c, ..)) = self.blame_line(tree, editor, line) else {
+            return;
+        };
+        let md = format!(
+            "**{}**\n\n{} <{}> · {}\n\n`{}`{}",
+            c.summary,
+            c.author,
+            c.email,
+            c.date(),
+            c.short(),
+            if c.message.trim() != c.summary.trim() && !c.message.trim().is_empty() {
+                format!("\n\n{}", c.message.trim())
+            } else {
+                String::new()
+            }
+        );
+        let anchor = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .map(|e| e.annotation_rect(line))
+            .unwrap_or_default();
+        let doc = oxide_ui::kit::widgets::doc_popup::DocPopup::new(&md, None);
+        let popup = oxide_ui::kit::widgets::doc_popup::show_with(
+            tree,
+            doc,
+            None,
+            anchor,
+            oxide_ui::kit::Placement::Below,
+        );
+        self.blame_popup = Some((popup, editor, line));
     }
 
     /// Blame on `editor`'s lines as they are now: through its hunks
     /// against `HEAD`, so changed lines show none.
     fn apply_annotations(&mut self, tree: &mut WidgetTree, editor: WidgetId) {
+        // The porcelain blame once it's here (D-662): labels, shading.
+        if self.apply_blame_view(tree, editor) {
+            return;
+        }
         let Some(path) = self.annotate.get(&editor) else {
             return;
         };
@@ -17226,8 +17575,79 @@ impl Workbench {
         }
     }
 
+    /// `editor`'s annotations from its porcelain blame (D-662): labels,
+    /// each line's commit and age. Whether there was one.
+    fn apply_blame_view(&mut self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
+        let Some(v) = self.blame_views.get(&editor) else {
+            return false;
+        };
+        let Some(b) = v.blame.as_ref() else {
+            return false;
+        };
+        let Some(count) = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .map(|e| e.buffer.line_count())
+        else {
+            return false;
+        };
+        let rows: Vec<Option<usize>> = if v.working {
+            let hunks = self.git.hunks.get(&editor).cloned().unwrap_or_default();
+            git::head_lines(&hunks, count)
+        } else {
+            (0..count).map(Some).collect()
+        };
+        // Age: each commit's rank by time, newest 0, oldest 1.
+        let mut times: Vec<i64> = b.commits.iter().map(|c| c.time).collect();
+        times.sort_unstable();
+        times.dedup();
+        let span = times.len().saturating_sub(1).max(1) as f32;
+        let age = |t: i64| {
+            let rank = times.iter().position(|x| *x == t).unwrap_or(0);
+            1.0 - rank as f32 / span
+        };
+        let mut labels = Vec::with_capacity(count);
+        let mut keys = Vec::with_capacity(count);
+        let mut ages = Vec::with_capacity(count);
+        for r in rows {
+            match r.and_then(|h| b.lines.get(h)) {
+                Some(l) => {
+                    let c = &b.commits[l.commit];
+                    labels.push(Some(git::blame_label(c)));
+                    keys.push(Some(l.commit as u32));
+                    ages.push(Some(if b.commits.len() == 1 {
+                        0.0
+                    } else {
+                        age(c.time)
+                    }));
+                }
+                None => {
+                    labels.push(None);
+                    keys.push(None);
+                    ages.push(None);
+                }
+            }
+        }
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+            let a = e.set_annotations(Some(labels));
+            let s = e.set_annotation_shading(keys, ages);
+            if a || s {
+                let f = tree.frame(editor);
+                tree.invalidate(f);
+                tree.start_animation(editor);
+            }
+        }
+        true
+    }
+
     /// The commit blamed for `line` in `editor`, if any.
     fn blame_commit(&self, tree: &mut WidgetTree, editor: WidgetId, line: usize) -> Option<String> {
+        if self
+            .blame_views
+            .get(&editor)
+            .is_some_and(|v| v.blame.is_some())
+        {
+            return self.blame_line(tree, editor, line).map(|(c, ..)| c.id);
+        }
         let path = self.annotate.get(&editor)?;
         let (lines, commits) = self.blames.get(path)?;
         let count = tree
@@ -22250,6 +22670,106 @@ mod tests {
                 .buffer
                 .text(),
             "ONE\ntwo\nthree\nfour\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Blame's menu (D-662) on a real repository: each line's commit;
+    /// Hide Revision gives its lines to the commit before, Show Hidden
+    /// brings it back; Annotate Previous Revision opens the file there,
+    /// annotated; Copy Revision Number; the menu itself.
+    #[test]
+    fn annotations_menu_hides_and_steps_back_through_revisions() {
+        let dir = std::env::temp_dir().join(format!("oxide-annot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap();
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "first"]);
+        let first = git(&["rev-parse", "HEAD"]).trim().to_string();
+        std::fs::write(dir.join("a.txt"), "zero\none\nTWO\n").unwrap();
+        git(&["commit", "-qam", "second"]);
+        let second = git(&["rev-parse", "HEAD"]).trim().to_string();
+        let dir = dir.canonicalize().unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let pump = |wb: &mut Workbench,
+                    tree: &mut WidgetTree,
+                    until: &dyn Fn(&Workbench, &mut WidgetTree) -> bool| {
+            for _ in 0..400 {
+                wb.run_git(tree);
+                if until(wb, tree) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("timed out");
+        };
+        let a = dir.join("a.txt");
+        wb.open(&mut tree, &a).unwrap();
+        let editor = wb.all_docs().into_iter().find(|(_, p)| *p == a).unwrap().0;
+        wb.toggle_annotate_of(&mut tree, editor, a.clone());
+        let who = |wb: &Workbench, tree: &mut WidgetTree, line: usize| {
+            wb.blame_line(tree, editor, line).map(|(c, ..)| c.id)
+        };
+        pump(&mut wb, &mut tree, &|wb, tree| {
+            who(wb, tree, 2).as_deref() == Some(second.as_str())
+        });
+        assert_eq!(who(&wb, &mut tree, 1).as_deref(), Some(first.as_str()));
+        assert!(
+            tree.get_mut_quiet::<EditorView>(editor)
+                .unwrap()
+                .annotations_shown()
+        );
+        // The menu: its rows.
+        wb.show_blame_menu(&mut tree, editor, 2, (10.0, 10.0));
+        assert_eq!(wb.ctx_menu.as_ref().map(|m| m.2.len()), Some(8));
+        // Hide Revision: `TWO` goes to the first commit; Show Hidden back.
+        wb.blame_act(&mut tree, editor, 2, BlameAct::HideRevision);
+        pump(&mut wb, &mut tree, &|wb, tree| {
+            who(wb, tree, 2).as_deref() == Some(first.as_str())
+        });
+        wb.blame_act(&mut tree, editor, 2, BlameAct::ShowHidden);
+        pump(&mut wb, &mut tree, &|wb, tree| {
+            who(wb, tree, 2).as_deref() == Some(second.as_str())
+        });
+        // Copy Revision Number.
+        oxide_ui::clipboard::stand_in_for_tests();
+        wb.blame_act(&mut tree, editor, 0, BlameAct::CopyRevision);
+        assert_eq!(oxide_ui::clipboard::get(), Some(second.clone()));
+        // Annotate Previous Revision: a.txt at the first, annotated.
+        wb.blame_act(&mut tree, editor, 2, BlameAct::AnnotatePrevious);
+        pump(&mut wb, &mut tree, &|wb, _| {
+            wb.blame_views
+                .values()
+                .any(|v| v.rev == first && !v.working && v.blame.is_some())
+        });
+        let (view, _) = wb
+            .blame_views
+            .iter()
+            .find(|(_, v)| v.rev == first)
+            .map(|(e, v)| (*e, v.path.clone()))
+            .unwrap();
+        assert_eq!(
+            tree.get_mut_quiet::<EditorView>(view)
+                .unwrap()
+                .buffer
+                .text(),
+            "one\ntwo\n"
+        );
+        assert_eq!(
+            wb.blame_line(&mut tree, view, 1).map(|(c, ..)| c.id),
+            Some(first.clone())
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

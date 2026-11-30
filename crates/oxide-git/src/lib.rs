@@ -11,6 +11,7 @@
 //! Everything here blocks: call it off the UI thread (the workbench's Git
 //! service runs it on a worker).
 
+pub mod blame;
 pub mod branch_ops;
 pub mod cli;
 pub mod console;

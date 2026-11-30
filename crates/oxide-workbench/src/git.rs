@@ -116,6 +116,19 @@ pub enum Done {
         rev: String,
         text: Option<String>,
     },
+    /// A file's text at a revision for Annotate Revision (D-662), and the
+    /// line to show.
+    RevisionText {
+        path: PathBuf,
+        rev: String,
+        line: usize,
+        text: Option<String>,
+    },
+    /// An annotated editor's blame (D-662): at a revision, ignoring some.
+    BlameView {
+        editor: WidgetId,
+        result: Result<oxide_git::blame::Blame, String>,
+    },
     /// A History tab's commits (D-659), each with the file's name there.
     History {
         id: u32,

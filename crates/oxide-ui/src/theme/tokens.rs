@@ -232,6 +232,10 @@ tokens! {
     TEXT = "editor.text";
     CARET = "editor.caret";
     GUTTER = "editor.gutter";
+    /// Blame annotations (D-662): a recent line's background (older ones
+    /// fainter), and the hovered commit's lines.
+    ANNOTATION_RECENT = "editor.annotation_recent";
+    ANNOTATION_HOVER = "editor.annotation_hover";
     CURRENT_LINE = "editor.current_line";
     LINE_NUMBER = "editor.line_number";
     LINE_NUMBER_CURRENT = "editor.line_number_current";

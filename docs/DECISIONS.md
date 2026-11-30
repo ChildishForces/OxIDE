@@ -9753,6 +9753,45 @@ IntelliJ's Compare Previous/Next File, F7 continuing into the next file, and Jum
   - **Workbench test:** a diff knew its three files; ⌘⇧] replaced it with the second; F7 past its one change asked for the third; past the last file there was no step.
   - **Live, on a copy with two unstaged files:** README.md's staging diff from the Commit window, then ⌘⇧] showed `Diff: notes.txt` in its place, with one diff tab.
 
+### D-662 · Annotation interactions, Annotate Revision, Annotate Previous Revision, Hide Revision
+
+S8's last piece: blame's extras, as IntelliJ's annotations.
+
+- **Porcelain blame:** an annotated editor also gets a porcelain blame (`oxide_git::blame`, `git blame --porcelain [--ignore-rev …] rev -- file`). It gives each line's commit, its line in that commit, and the commit's previous commit with the file's name there.
+  - The fast first labels still come from gix's blame, which code vision uses too (D-548). Once the porcelain answer arrives, the labels, ages and menu come from it.
+  - A file's own editor is blamed at `HEAD` and mapped through its changes, as before. A revision's view is blamed at that revision.
+- **Editor additions** (oxide-editor, nothing Git-specific):
+  - each line's key and age shade the column: a recent line has a stronger `editor.annotation_recent` background, and an older one a fainter one, by the commit's rank in time;
+  - the hovered key's lines get `editor.annotation_hover`;
+  - the hovered line is reported once the mouse has rested for 600 ms (`ANNOTATION_HOVER_DELAY`, with a timed redraw, no polling);
+  - right-clicks (and ⌃-clicks) on an annotation are reported, separately from clicks;
+  - `annotation_rect` places a popup.
+  - Two new theme keys, with dark and light values.
+- **The hover popup:** the commit's summary, author and email, date and short hash, and the message if it's longer, in a doc popup under the annotation. A right-click closes it until the mouse leaves that line.
+- **The menu:**
+  - **Annotate Revision:** a read-only tab "name (hash)" of the file at that commit, annotated there, at the line the change had there.
+  - **Annotate Previous Revision:** the same at the commit before, under the file's name then. Greyed out when the commit added the line.
+  - **Hide Revision:** blames again with `--ignore-rev`. **Show Hidden Revisions** clears them.
+  - **Copy Revision Number**, **Show Diff**, **Select in Git Log**, **Close Annotations**.
+- **Reading:** the text for Annotate Revision is read off the UI thread.
+- **Not built:**
+  - Annotate options (`-w`, `-M`/`-C`, the label's format) and Open on GitHub or issue links in the popup. Those are separate Low gaps (§4).
+  - Bold lines with an asterisk for the lines a revision's view changed in that revision.
+- **Verified:**
+  - **oxide-git test:** lines, commits, their lines there and the previous commit; blame at an older revision; a hidden revision's line going to the first commit.
+  - **Editor test:** hovering a label (none for an unlabelled line or off the column, none before the delay), right-click reported and not as a click, shading set once.
+  - **Workbench test on a real repository:**
+    - each line's commit, and the menu's eight rows;
+    - Hide Revision moved `TWO` to the first commit, and Show Hidden moved it back;
+    - Copy put the hash on the clipboard stand-in;
+    - Annotate Previous Revision opened `one\ntwo\n`, annotated at the first commit.
+  - **Live snapshots:**
+    - the shaded column;
+    - the popup for `notes` (author, date, `5551a495`) with its lines lit;
+    - the menu, with Annotate Previous Revision greyed out for the commit that added the file. A first snapshot showed the popup over the menu, which led to the close-on-menu fix.
+  - **Pixel check:** `editor-spike --verify-partial` showed 0 differing pixels.
+- **Flaky test:** once, in a full workspace run, D-653's `partial_commits_leave_out_whats_unticked` failed at its `git status` check. It passed alone three times and in two full workbench runs. It's a timing race in that test, left as it is for now.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
