@@ -249,6 +249,14 @@ Select a commit to see its changed files and, below them, its message, author an
 
 An item that needs one commit, or two, is greyed out when a different number is selected.
 
+### History
+
+**Show History** opens a **History** tab in the Git tool window for a file or folder: the commits that changed it, newest first. It's in the **Git** menu, the editor's **Git** submenu (for the file you're editing) and the Project view's **Git** submenu. A file's history follows it through renames. Select a commit to see its change to the file, or for a folder its changes there, with the commit's message. Double-click a change to see its diff. Right-click a commit for the same menu as in the log.
+
+**Show History for Selection** does the same for the selected lines, or the caret's line: the commits that changed them.
+
+Close a History tab with its ×.
+
 ### The branches pane
 
 The branches pane lists **HEAD (Current Branch)**, **Local** and **Remote**, with names containing `/` grouped into folders. Favourites have a star; arrows show a branch behind (↙) or ahead of (↗) its upstream. Type in **Branch or tag** to narrow the list. Click a branch to filter the log to it; right-click it for the same menu as in the Branches popup.

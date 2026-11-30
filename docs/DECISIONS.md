@@ -9682,6 +9682,32 @@ S8's first piece: IntelliJ's log context menu, the items that read or compare hi
     - Checkout Revision gave a detached `HEAD`.
   - **Live snapshot:** the menu on `Mine`, with Compare Versions greyed out.
 
+### D-659 · Show History and Show History for Selection
+
+IntelliJ's Show History (`Vcs.ShowTabbedFileHistory`) and Show History for Selection (`Vcs.ShowHistoryForBlock`), as tabs in the Git tool window.
+
+- **History tabs:** each opens its own closable tab in the Git window's header, beside Log, Console and Worktrees, titled `History: name` or `History for name:3-7`. A tab holds a commit list and the details pane.
+  - The commit list is the log's widget: the graph, ⌘/⇧ selection, and the commit menu from D-658.
+  - The details pane is the Log's own, now built by `details_pane` for both.
+- **What it lists:**
+  - A file: `git log --follow`. Each commit keeps the file's name at that point (`--name-only`), so a commit before a rename shows the old file.
+  - A folder: `git log -- folder`.
+  - A selection: `git log -L start,end:file -s`. With no selection, the caret's line, as IntelliJ does.
+- **Details:** the selected commit's files, filtered to the file, by its name in that commit, or to the folder. Opening one shows that commit's diff, as in the log.
+- **Where it's offered:** the Git menu, the editor menu's Git submenu, and a new Git submenu in the Project view's menu (Show History, one item selected).
+- **Not built:** IntelliJ's history tab can show the diff beside the list. Here a double-click opens it in a tab, as the log does. A selection's history shows each commit's whole-file diff, not just the selected block's.
+- **Where:**
+  - `oxide_git::history::{file_history, line_history}`.
+  - `log.rs`: `Page::History`, `HistoryTab`, `open_history`, `set_history`, `set_history_details`, and the shared `details_pane`, `show_details`, `select_in` and `sync_commit_menu`.
+  - `Workbench::show_history`.
+- **Verified:**
+  - **oxide-git test:** a renamed file's three commits with their names, a folder's three commits, and line 2's two commits.
+  - **Workbench test on a real repository:**
+    - File history: `change`, `rename`, `add`. The newest commit's files were `src/b.txt` alone, not `c.txt`, which changed in the same commit.
+    - Folder history: both files.
+    - Selection history: `change`, `add`.
+  - **Live snapshot:** the `History: notes.txt` tab with its two commits, the newest's change and its message.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

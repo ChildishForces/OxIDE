@@ -188,6 +188,10 @@ pub mod workbench_actions {
     pub const GOTO_LINE: Action = Action::new("editor.gotoLine");
     /// Git ▸ Show Diff: the active file against `HEAD` (D-153).
     pub const GIT_SHOW_DIFF: Action = Action::new("git.showDiff");
+    /// Show History (D-659): the file's or folder's commits.
+    pub const GIT_SHOW_HISTORY: Action = Action::new("git.showHistory");
+    /// Show History for Selection (D-659): the selected lines' commits.
+    pub const GIT_SHOW_HISTORY_SELECTION: Action = Action::new("git.showHistoryForSelection");
     /// In a diff: the next and previous difference (F7, ⇧F7; D-297).
     pub const DIFF_NEXT: Action = Action::new("diff.next");
     pub const DIFF_PREV: Action = Action::new("diff.previous");
@@ -548,6 +552,8 @@ enum CtxAct {
     CopyFile(Vec<PathBuf>),
     PasteInto(PathBuf),
     CopyAbsolute(PathBuf),
+    /// Git ▸ Show History (D-659).
+    ShowHistory(PathBuf),
     CopyRelative(PathBuf),
     CopyName(PathBuf),
     Reveal(PathBuf),
@@ -2152,6 +2158,8 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (builds::BUILD_AGAIN, "Build Again"),
         (builds::STOP_BUILD, "Stop Build"),
         (GIT_SHOW_DIFF, "Show Diff"),
+        (GIT_SHOW_HISTORY, "Show History"),
+        (GIT_SHOW_HISTORY_SELECTION, "Show History for Selection"),
         (GIT_FETCH, "Fetch"),
         (GIT_PULL, "Pull"),
         (GIT_ANNOTATE, "Annotate with Git Blame"),
@@ -5260,6 +5268,16 @@ impl Workbench {
         }
         entries.push(MenuEntry::Separator);
         entries.push(Self::open_in_rows(path, &mut acts));
+        // Git ▸ (D-659), in a repository.
+        if self.git.repo.is_some() {
+            acts.push(CtxAct::ShowHistory(path.to_path_buf()));
+            let rows = vec![
+                MenuRow::new("Show History", acts.len() - 1)
+                    .enabled(one)
+                    .into(),
+            ];
+            entries.push(MenuRow::submenu("Git", rows).into());
+        }
         // Mark Directory as ▸ (D-382), for a folder other than the root.
         if path.is_dir() && !is_root {
             let now = self.folder_kind(path);
@@ -5412,7 +5430,18 @@ impl Workbench {
             row(tr, wb, "Show History", "", LOCAL_HISTORY).into(),
             row(tr, wb, "Revert to Revision…", "", LOCAL_HISTORY_REVERT).into(),
         ];
-        let git = vec![row(tr, wb, "Annotate with Git Blame", "", GIT_ANNOTATE).into()];
+        let git = vec![
+            row(tr, wb, "Show History", "", GIT_SHOW_HISTORY).into(),
+            row(
+                tr,
+                wb,
+                "Show History for Selection",
+                "",
+                GIT_SHOW_HISTORY_SELECTION,
+            )
+            .into(),
+            row(tr, wb, "Annotate with Git Blame", "", GIT_ANNOTATE).into(),
+        ];
         entries.push(Self::copy_path_rows(path, &mut acts));
         entries.push(Self::open_in_rows(path, &mut acts));
         entries.push(MenuEntry::Separator);
@@ -5635,6 +5664,7 @@ impl Workbench {
                     oxide_ui::clipboard::set(&n.to_string_lossy());
                 }
             }
+            CtxAct::ShowHistory(p) => self.show_history(tree, p, None),
             CtxAct::Reveal(p) => {
                 oxide_ui::reveal_in_file_manager(&p);
             }
@@ -14734,6 +14764,8 @@ impl Workbench {
                         vec![
                             MenuItem::Action(GIT_COMMIT),
                             MenuItem::Action(GIT_SHOW_DIFF),
+                            MenuItem::Action(GIT_SHOW_HISTORY),
+                            MenuItem::Action(GIT_SHOW_HISTORY_SELECTION),
                             MenuItem::Action(GIT_ANNOTATE),
                             MenuItem::Action(GIT_RESOLVE),
                             MenuItem::Action(GIT_BRANCHES),
@@ -15749,6 +15781,15 @@ impl Workbench {
                         None => {}
                     }
                 }
+                git::Done::History { id, result } => match result {
+                    Ok(commits) => self.git_log.set_history(tree, id, commits),
+                    Err(e) => self.notice = Some(format!("Show History: {}", first_line(&e))),
+                },
+                git::Done::HistoryFiles { id, commit, result } => {
+                    if let Ok(files) = result {
+                        self.git_log.set_history_details(tree, id, &commit, files);
+                    }
+                }
                 git::Done::CommitCheck(i, result) => {
                     self.check_results.insert(i, result);
                 }
@@ -15839,6 +15880,16 @@ impl Workbench {
                     path,
                 } => self.git.pair(&path, parent, &commit),
                 log::Request::Commit(op) => self.commit_op(tree, op),
+                log::Request::HistorySelect { history, commit } => {
+                    self.git.spawn(move |root| {
+                        let result = oxide_git::cli::commit_files(root, &commit);
+                        git::Done::HistoryFiles {
+                            id: history,
+                            commit,
+                            result,
+                        }
+                    });
+                }
             }
         }
         // Open diffs: re-diff after edits, keep their sides level; forget
@@ -17820,6 +17871,65 @@ impl Workbench {
         }
     }
 
+    /// Show History and Show History for Selection (D-659): a History
+    /// tab in the Git window for `path` (a file or folder) or its `lines`,
+    /// filled off the UI thread.
+    pub(crate) fn show_history(
+        &mut self,
+        tree: &mut WidgetTree,
+        path: PathBuf,
+        lines: Option<std::ops::Range<usize>>,
+    ) {
+        let Some(root) = self.git.repo.as_ref().map(|r| r.root().to_path_buf()) else {
+            self.notice = Some("Not in a Git repository".into());
+            return;
+        };
+        // Relative through the real paths (`/tmp` is `/private/tmp`), then
+        // under the root git's answers are under.
+        let (canon, canon_root) = (
+            path.canonicalize().unwrap_or_else(|_| path.clone()),
+            root.canonicalize().unwrap_or_else(|_| root.clone()),
+        );
+        let Ok(rel) = canon
+            .strip_prefix(&canon_root)
+            .map(|r| r.to_string_lossy().into_owned())
+        else {
+            self.notice = Some("Not in the repository".into());
+            return;
+        };
+        let path = root.join(&rel);
+        let file = !path.is_dir();
+        let name = path
+            .file_name()
+            .map_or_else(|| rel.clone(), |n| n.to_string_lossy().into_owned());
+        let title = match &lines {
+            Some(l) => format!(
+                "History for {name}:{}-{}",
+                l.start + 1,
+                l.end.max(l.start + 1)
+            ),
+            None => format!("History: {name}"),
+        };
+        let git_window = Action(String::from("toolwindow.git").into());
+        self.show_tool_window(tree, &git_window, false);
+        let Some(id) = self.git_log.open_history(tree, path.clone(), file, title) else {
+            return;
+        };
+        self.git.spawn(move |r| {
+            let rel = if rel.is_empty() { ".".to_string() } else { rel };
+            let result = match lines {
+                Some(l) => oxide_git::history::line_history(r, &rel, l)
+                    .map(|cs| cs.into_iter().map(|c| (c, path.clone())).collect()),
+                None => oxide_git::history::file_history(r, &rel, file).map(|cs| {
+                    cs.into_iter()
+                        .map(|(c, p)| (c, if file { r.join(p) } else { path.clone() }))
+                        .collect()
+                }),
+            };
+            git::Done::History { id, result }
+        });
+    }
+
     /// A commit's context menu in the log (D-658).
     fn commit_op(&mut self, tree: &mut WidgetTree, op: log::CommitOp) {
         use branches::dialogs::{NameDialog, NameKind};
@@ -18865,6 +18975,23 @@ impl Workbench {
             self.git.init();
         } else if *action == GIT_ANNOTATE {
             self.toggle_annotate(tree);
+        } else if *action == GIT_SHOW_HISTORY || *action == GIT_SHOW_HISTORY_SELECTION {
+            let selection = *action == GIT_SHOW_HISTORY_SELECTION;
+            match self.editors.active().map(|d| (d.path.clone(), d.editor)) {
+                Some((p, e)) => {
+                    let lines = if selection {
+                        Self::selected_rows(tree, e)
+                    } else {
+                        None
+                    };
+                    if selection && lines.is_none() {
+                        self.notice = Some("No selection".into());
+                    } else {
+                        self.show_history(tree, p, lines);
+                    }
+                }
+                None => self.notice = Some("No file to show the history of".into()),
+            }
         } else if *action == GIT_RESOLVE {
             let active = self.editors.active().map(|d| d.path.clone());
             let mut conflicted: Vec<PathBuf> = self
@@ -21575,6 +21702,83 @@ mod tests {
                 .text(),
             "ONE\ntwo\nthree\nfour\n"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Show History (D-659) on a real repository: a renamed file's
+    /// commits under their names then, the selected one's change to it
+    /// alone; a folder's; a selection's.
+    #[test]
+    fn show_history_of_files_folders_and_lines() {
+        let dir = std::env::temp_dir().join(format!("oxide-history-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap();
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("src/a.txt"), "one\ntwo\nthree\n").unwrap();
+        std::fs::write(dir.join("src/c.txt"), "c\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+        git(&["mv", "src/a.txt", "src/b.txt"]);
+        git(&["commit", "-qm", "rename"]);
+        std::fs::write(dir.join("src/b.txt"), "one\nTWO\nthree\n").unwrap();
+        std::fs::write(dir.join("src/c.txt"), "C\n").unwrap();
+        git(&["commit", "-qam", "change"]);
+        std::fs::write(dir.join("other.txt"), "x\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "other"]);
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let mut text = oxide_render::TextSystem::new();
+        let pump = |wb: &mut Workbench,
+                    tree: &mut WidgetTree,
+                    until: &dyn Fn(&Workbench, &mut WidgetTree) -> bool| {
+            for _ in 0..400 {
+                wb.run_git(tree);
+                if until(wb, tree) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("timed out");
+        };
+        let root = wb.git.repo.as_ref().unwrap().root().to_path_buf();
+        // The file: three commits, the first under its old name.
+        wb.show_history(&mut tree, dir.join("src/b.txt"), None);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        let h = *wb.git_log.history_ids_for_tests().last().unwrap();
+        pump(&mut wb, &mut tree, &|wb, tree| {
+            wb.git_log.history_commits_for_tests(tree, h) == ["change", "rename", "add"]
+        });
+        // The newest selected: its change to the file alone (not c.txt).
+        pump(&mut wb, &mut tree, &|wb, _| {
+            wb.git_log.history_files_for_tests(h) == [root.join("src/b.txt")]
+        });
+        // The folder: every commit under it, its files there.
+        wb.show_history(&mut tree, dir.join("src"), None);
+        let h = *wb.git_log.history_ids_for_tests().last().unwrap();
+        pump(&mut wb, &mut tree, &|wb, tree| {
+            wb.git_log.history_commits_for_tests(tree, h) == ["change", "rename", "add"]
+        });
+        pump(&mut wb, &mut tree, &|wb, _| {
+            wb.git_log.history_files_for_tests(h)
+                == [root.join("src/b.txt"), root.join("src/c.txt")]
+        });
+        // The selection: line 2's commits.
+        wb.show_history(&mut tree, dir.join("src/b.txt"), Some(1..2));
+        let h = *wb.git_log.history_ids_for_tests().last().unwrap();
+        pump(&mut wb, &mut tree, &|wb, tree| {
+            wb.git_log.history_commits_for_tests(tree, h) == ["change", "add"]
+        });
+        assert_eq!(wb.git_log.history_ids_for_tests().len(), 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

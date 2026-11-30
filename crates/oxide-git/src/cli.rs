@@ -518,11 +518,11 @@ fn regex_escape(s: &str) -> String {
     out
 }
 
-const FIELD: char = '\u{1f}';
-const RECORD: char = '\u{1e}';
+pub(crate) const FIELD: char = '\u{1f}';
+pub(crate) const RECORD: char = '\u{1e}';
 
 /// Commits as `--format` below writes them.
-fn parse_log(out: &str) -> Vec<crate::Commit> {
+pub(crate) fn parse_log(out: &str) -> Vec<crate::Commit> {
     out.split(RECORD)
         .filter_map(|rec| {
             let rec = rec.trim_start_matches('\n');

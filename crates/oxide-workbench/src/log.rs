@@ -53,6 +53,8 @@ pub enum Request {
     Refresh,
     /// A commit's context menu (D-658).
     Commit(CommitOp),
+    /// A commit selected in History tab `history` (D-659): load its files.
+    HistorySelect { history: u32, commit: String },
 }
 
 /// What a commit's context menu asked for (D-658), as IntelliJ's log's.
@@ -331,6 +333,25 @@ pub struct LogView {
 }
 
 impl LogView {
+    fn new(requests: Requests) -> Self {
+        LogView {
+            all: Vec::new(),
+            all_refs: Vec::new(),
+            filter: Filter::default(),
+            found: None,
+            commits: Vec::new(),
+            graph: Vec::new(),
+            refs: HashMap::new(),
+            head: None,
+            selected: None,
+            marked: Vec::new(),
+            menu: None,
+            shaped: HashMap::new(),
+            requests,
+            now: 0,
+        }
+    }
+
     fn set(&mut self, commits: Vec<Commit>, refs: Vec<Ref>, head: Option<String>) -> bool {
         if commits == self.all && head == self.head && refs == self.all_refs {
             return false;
@@ -1121,6 +1142,8 @@ pub enum Page {
     Log,
     Console,
     Worktrees,
+    /// A History tab (D-659), by its id.
+    History(u32),
 }
 
 impl Page {
@@ -1129,16 +1152,36 @@ impl Page {
             Page::Log => "Log",
             Page::Console => "Console",
             Page::Worktrees => "Worktrees",
+            Page::History(_) => "History",
         }
     }
 
+    /// The fixed pages' place in `Ids::pages`.
     fn index(self) -> usize {
         match self {
             Page::Log => 0,
             Page::Console => 1,
             Page::Worktrees => 2,
+            Page::History(_) => usize::MAX,
         }
     }
+}
+
+/// A History tab (D-659), as IntelliJ's: a file's, a folder's or a
+/// selection's commits, newest first, and the selected one's changes to
+/// it with its message. Its commits have the log's menu.
+struct HistoryTab {
+    id: u32,
+    title: String,
+    /// The file or folder (absolute); a file's name at each commit.
+    path: PathBuf,
+    file: bool,
+    paths: HashMap<String, PathBuf>,
+    page: WidgetId,
+    view: WidgetId,
+    details: DetailIds,
+    changes: Rc<RefCell<Changes>>,
+    requests: Requests,
 }
 
 /// A click on the header's tabs.
@@ -1238,6 +1281,206 @@ impl Changes {
     }
 }
 
+/// A commit's details' widgets (D-433): its changed files (a placeholder,
+/// or a tree by folder under Show Diff and a hairline), its message below.
+#[derive(Clone, Copy)]
+struct DetailIds {
+    right: WidgetId,
+    changes: WidgetId,
+    changes_tree: WidgetId,
+    changes_line: WidgetId,
+    message: WidgetId,
+}
+
+/// A commit's details pane, for the Log and each History tab (D-659):
+/// opening a file asks for its diff in the commit.
+fn details_pane(
+    tree: &mut WidgetTree,
+    root: &std::path::Path,
+    icon_for: &IconFor,
+    changes: &Rc<RefCell<Changes>>,
+    requests: &Requests,
+) -> DetailIds {
+    let fill = |grow: f32| Style {
+        flex_direction: FlexDirection::Column,
+        flex_grow: grow,
+        flex_basis: Dimension::length(0.0),
+        min_size: oxide_ui::kit::taffy::Size {
+            width: LengthPercentageAuto::length(0.0),
+            height: LengthPercentageAuto::length(0.0),
+        },
+        ..Default::default()
+    };
+    let right = tree.add(Panel::new(fill(1.0)));
+    let changes_col = tree.add(Panel::new(fill(1.0)));
+    let tree_cell: Rc<std::cell::Cell<Option<WidgetId>>> = Rc::default();
+    let (tc, st, rq) = (tree_cell.clone(), changes.clone(), requests.clone());
+    tree.add_child(
+        changes_col,
+        IconBar::new(vec![(
+            oxide_ui::icons::vcs_diff().clone(),
+            "Show Diff".into(),
+        )])
+        .on_click(move |cx, _| {
+            let paths = tc
+                .get()
+                .and_then(|t| cx.widget_mut::<oxide_ui::tree::TreeView>(t))
+                .map(|v| v.selected_paths())
+                .unwrap_or_default();
+            for p in paths {
+                if let Some(r) = st.borrow().diff(&p) {
+                    rq.borrow_mut().push(r);
+                }
+            }
+        }),
+    );
+    // A hairline under Show Diff once the files are scrolled
+    // (D-433; the tree scrolls itself).
+    let changes_line = tree.add_child(changes_col, hairline_slot());
+    // The files as a tree by folder (D-433), or the placeholder.
+    let changes_empty = tree.add_child(changes_col, Details::new(Part::Changes));
+    let (st, rq) = (changes.clone(), requests.clone());
+    let mut files = oxide_ui::tree::TreeView::new(
+        changes_tree(root, &[], &|_| oxide_ui::icons::folder().clone()).tree,
+    )
+    .expanding()
+    .on_open(move |_, p| {
+        if let Some(r) = st.borrow().diff(&p) {
+            rq.borrow_mut().push(r);
+        }
+    });
+    files.set_hide_root(true);
+    files.set_inset_top(3.0);
+    files.set_inset_bottom(3.0);
+    let changes_tree_id = tree.add_child(changes_col, files);
+    tree.set_hidden(changes_tree_id, true);
+    tree_cell.set(Some(changes_tree_id));
+    changes.borrow_mut().icon_for = Some(icon_for.clone());
+    changes.borrow_mut().root = root.to_path_buf();
+    let message_col = tree.add(Panel::new(fill(1.0)));
+    let (_, doc) = scroll_view(tree, message_col, Style::default());
+    let message = tree.add_child(doc, Details::new(Part::Message));
+    oxide_ui::kit::widgets::split(
+        tree,
+        right,
+        changes_col,
+        message_col,
+        oxide_ui::kit::widgets::SplitOptions {
+            min: 40.0,
+            ..oxide_ui::kit::widgets::SplitOptions::new(
+                oxide_ui::kit::widgets::Axis::Vertical,
+                oxide_ui::kit::widgets::Side::Trailing,
+                120.0,
+            )
+        },
+    );
+    DetailIds {
+        right,
+        changes: changes_empty,
+        changes_tree: changes_tree_id,
+        changes_line,
+        message,
+    }
+}
+
+/// Show `commit`'s `files` in a details pane (`None`: the placeholder).
+fn show_details(
+    tree: &mut WidgetTree,
+    d: &DetailIds,
+    changes: &RefCell<Changes>,
+    commit: Option<Commit>,
+    files: &[(char, PathBuf)],
+) {
+    for part in [d.changes, d.message] {
+        if let Some(w) = tree.get_mut::<Details>(part) {
+            w.set(commit.clone());
+        }
+    }
+    // The files as a tree (D-433), every folder open.
+    let built = {
+        let mut c = changes.borrow_mut();
+        let icon_for = c.icon_for.clone();
+        let built = changes_tree(&c.root, files, &|n: &str| {
+            icon_for
+                .as_ref()
+                .map_or_else(|| oxide_ui::icons::folder().clone(), |f| f(n))
+        });
+        c.commit = commit;
+        c.files = built.files.clone();
+        built
+    };
+    if let Some(v) = tree.get_mut::<oxide_ui::tree::TreeView>(d.changes_tree) {
+        v.set_tree(built.tree);
+        v.set_node_icons(built.icons);
+        v.set_node_spans(built.spans);
+        v.expand_all();
+        v.select(0);
+        // Another commit's files: from the top.
+        v.scroll = 0.0;
+    }
+    tree.set_hidden(d.changes, true);
+    tree.set_hidden(d.changes_tree, false);
+    let f = tree.frame(d.changes_tree);
+    tree.invalidate(f);
+    tree.set_needs_layout();
+}
+
+/// Select commit `id` in the commit list `view`, if it shows: its files
+/// asked for through `requests`.
+fn select_in(tree: &mut WidgetTree, view: WidgetId, requests: &Requests, id: &str) {
+    let Some(v) = tree.get_mut::<LogView>(view) else {
+        return;
+    };
+    if let Some(i) = v.commits.iter().position(|c| c.id == id) {
+        v.selected = Some(i);
+        v.marked.clear();
+        let f = tree.frame(view);
+        tree.invalidate(f);
+        requests.borrow_mut().push(Request::Select(id.to_string()));
+        let row = Rect::new(f.x, f.y + i as f32 * ROW, f.w, ROW);
+        tree.reveal_rect(view, row);
+    }
+}
+
+/// A choice in a commit list's menu (D-658): an operation for the
+/// workbench, or a move to the parent or child commit.
+fn sync_commit_menu(tree: &mut WidgetTree, view: WidgetId, requests: &Requests) {
+    let Some((overlay, chosen, choices)) = tree
+        .get_mut_quiet::<LogView>(view)
+        .and_then(|v| v.menu.take())
+    else {
+        return;
+    };
+    let Some(i) = chosen.get() else {
+        if tree.is_overlay(overlay)
+            && let Some(v) = tree.get_mut_quiet::<LogView>(view)
+        {
+            v.menu = Some((overlay, chosen, choices));
+        }
+        return;
+    };
+    tree.close_overlay(overlay);
+    let to = |tree: &mut WidgetTree, parent: bool| {
+        let v = tree.get_mut_quiet::<LogView>(view)?;
+        let id = v.commits.get(v.selected?)?.id.clone();
+        let k = if parent {
+            v.parent_of(&id)?
+        } else {
+            v.child_of(&id)?
+        };
+        Some(v.commits[k].id.clone())
+    };
+    match choices.get(i).cloned() {
+        Some(MenuChoice::Op(op)) => requests.borrow_mut().push(Request::Commit(op)),
+        Some(c) => {
+            if let Some(id) = to(tree, c == MenuChoice::Parent) {
+                select_in(tree, view, requests, &id);
+            }
+        }
+        None => {}
+    }
+}
+
 /// The Git tool window and its state.
 pub struct Log {
     requests: Requests,
@@ -1277,6 +1520,11 @@ pub struct Log {
     console_cleared: Rc<RefCell<bool>>,
     /// The toolbar's Show Details, clicked.
     details_toggle: Rc<std::cell::Cell<bool>>,
+    /// The History tabs open (D-659), the next one's id, and the icons
+    /// their files get.
+    histories: RefCell<Vec<HistoryTab>>,
+    next_history: std::cell::Cell<u32>,
+    icon_for: RefCell<Option<IconFor>>,
 }
 
 /// A filter's menu (D-436): which, its overlay, the row chosen, and what
@@ -1329,12 +1577,16 @@ impl Log {
             worktrees_asked: Default::default(),
             console_cleared: Rc::default(),
             details_toggle: Rc::default(),
+            histories: RefCell::default(),
+            next_history: Default::default(),
+            icon_for: RefCell::default(),
         }
     }
 
     /// The Git tool window (bottom, ⌘9).
     pub fn tool_window(&self, root: PathBuf, icon_for: Rc<dyn Fn(&str) -> Icon>) -> ToolWindow {
         *self.root.borrow_mut() = root.clone();
+        *self.icon_for.borrow_mut() = Some(icon_for.clone());
         let (requests, ids) = (self.requests.clone(), self.ids.clone());
         let (filter, dirty, choices) = (
             self.filter.clone(),
@@ -1609,89 +1861,10 @@ impl Log {
                 if let Some(s) = tree.get_mut_quiet::<ScrollView>(scroll) {
                     s.set_top_hairline(true);
                 }
-                let view = tree.add_child(
-                    doc,
-                    LogView {
-                        all: Vec::new(),
-                        all_refs: Vec::new(),
-                        filter: Filter::default(),
-                        found: None,
-                        commits: Vec::new(),
-                        graph: Vec::new(),
-                        refs: HashMap::new(),
-                        head: None,
-                        selected: None,
-                        marked: Vec::new(),
-                        menu: None,
-                        shaped: HashMap::new(),
-                        requests: requests.clone(),
-                        now: 0,
-                    },
-                );
+                let view = tree.add_child(doc, LogView::new(requests.clone()));
                 // The details: the commit's changes, its message below.
-                let right = tree.add(Panel::new(fill(1.0)));
-                let changes_col = tree.add(Panel::new(fill(1.0)));
-                let tree_cell: Rc<std::cell::Cell<Option<WidgetId>>> = Rc::default();
-                let (tc, st, rq) = (tree_cell.clone(), changes.clone(), requests.clone());
-                tree.add_child(
-                    changes_col,
-                    IconBar::new(vec![(
-                        oxide_ui::icons::vcs_diff().clone(),
-                        "Show Diff".into(),
-                    )])
-                    .on_click(move |cx, _| {
-                        let paths = tc
-                            .get()
-                            .and_then(|t| cx.widget_mut::<oxide_ui::tree::TreeView>(t))
-                            .map(|v| v.selected_paths())
-                            .unwrap_or_default();
-                        for p in paths {
-                            if let Some(r) = st.borrow().diff(&p) {
-                                rq.borrow_mut().push(r);
-                            }
-                        }
-                    }),
-                );
-                // A hairline under Show Diff once the files are scrolled
-                // (D-433; the tree scrolls itself).
-                let changes_line = tree.add_child(changes_col, hairline_slot());
-                // The files as a tree by folder (D-433), or the placeholder.
-                let changes_empty = tree.add_child(changes_col, Details::new(Part::Changes));
-                let (st, rq) = (changes.clone(), requests.clone());
-                let mut files = oxide_ui::tree::TreeView::new(
-                    changes_tree(&root, &[], &|_| oxide_ui::icons::folder().clone()).tree,
-                )
-                .expanding()
-                .on_open(move |_, p| {
-                    if let Some(r) = st.borrow().diff(&p) {
-                        rq.borrow_mut().push(r);
-                    }
-                });
-                files.set_hide_root(true);
-                files.set_inset_top(3.0);
-                files.set_inset_bottom(3.0);
-                let changes_tree_id = tree.add_child(changes_col, files);
-                tree.set_hidden(changes_tree_id, true);
-                tree_cell.set(Some(changes_tree_id));
-                changes.borrow_mut().icon_for = Some(icon_for.clone());
-                changes.borrow_mut().root = root.clone();
-                let message_col = tree.add(Panel::new(fill(1.0)));
-                let (_, doc) = scroll_view(tree, message_col, Style::default());
-                let message = tree.add_child(doc, Details::new(Part::Message));
-                oxide_ui::kit::widgets::split(
-                    tree,
-                    right,
-                    changes_col,
-                    message_col,
-                    oxide_ui::kit::widgets::SplitOptions {
-                        min: 40.0,
-                        ..oxide_ui::kit::widgets::SplitOptions::new(
-                            oxide_ui::kit::widgets::Axis::Vertical,
-                            oxide_ui::kit::widgets::Side::Trailing,
-                            120.0,
-                        )
-                    },
-                );
+                let details = details_pane(tree, &root, &icon_for, &changes, &requests);
+                let right = details.right;
                 let inner = tree.add(Panel::new(row_style.clone()));
                 let details_split = oxide_ui::kit::widgets::split(
                     tree,
@@ -1735,10 +1908,10 @@ impl Log {
                 *ids.borrow_mut() = Some(Ids {
                     view,
                     filters: filter_buttons.try_into().expect("a button for each filter"),
-                    changes: changes_empty,
-                    changes_tree: changes_tree_id,
-                    changes_line,
-                    message,
+                    changes: details.changes,
+                    changes_tree: details.changes_tree,
+                    changes_line: details.changes_line,
+                    message: details.message,
                     branch_line,
                     deck,
                     pages: [log_page, console_page, worktrees_page],
@@ -1828,38 +2001,14 @@ impl Log {
         if commit.is_none() {
             return; // another commit is selected by now
         }
-        for part in [ids.changes, ids.message] {
-            if let Some(d) = tree.get_mut::<Details>(part) {
-                d.set(commit.clone());
-            }
-        }
-        // The files as a tree (D-433), every folder open.
-        let built = {
-            let mut c = self.changes.borrow_mut();
-            let icon_for = c.icon_for.clone();
-            let built = changes_tree(&c.root, &files, &|n: &str| {
-                icon_for
-                    .as_ref()
-                    .map_or_else(|| oxide_ui::icons::folder().clone(), |f| f(n))
-            });
-            c.commit = commit;
-            c.files = built.files.clone();
-            built
+        let d = DetailIds {
+            right: ids.changes,
+            changes: ids.changes,
+            changes_tree: ids.changes_tree,
+            changes_line: ids.changes_line,
+            message: ids.message,
         };
-        if let Some(v) = tree.get_mut::<oxide_ui::tree::TreeView>(ids.changes_tree) {
-            v.set_tree(built.tree);
-            v.set_node_icons(built.icons);
-            v.set_node_spans(built.spans);
-            v.expand_all();
-            v.select(0);
-            // Another commit's files: from the top.
-            v.scroll = 0.0;
-        }
-        tree.set_hidden(ids.changes, true);
-        tree.set_hidden(ids.changes_tree, false);
-        let f = tree.frame(ids.changes_tree);
-        tree.invalidate(f);
-        tree.set_needs_layout();
+        show_details(tree, &d, &self.changes, commit, &files);
     }
 
     /// Select commit `id` (an annotation clicked), if it's loaded.
@@ -1867,21 +2016,185 @@ impl Log {
         let Some(ids) = *self.ids.borrow() else {
             return;
         };
-        let Some(v) = tree.get_mut::<LogView>(ids.view) else {
+        select_in(tree, ids.view, &self.requests, id);
+    }
+
+    /// Open a History tab (D-659) for `path` (a file, or a folder), titled
+    /// `title`, and show it; its id, for `set_history`.
+    pub fn open_history(
+        &self,
+        tree: &mut WidgetTree,
+        path: PathBuf,
+        file: bool,
+        title: String,
+    ) -> Option<u32> {
+        let ids = (*self.ids.borrow())?;
+        let id = self.next_history.get();
+        self.next_history.set(id + 1);
+        let fill = |grow: f32| Style {
+            flex_direction: FlexDirection::Column,
+            flex_grow: grow,
+            flex_basis: Dimension::length(0.0),
+            min_size: oxide_ui::kit::taffy::Size {
+                width: LengthPercentageAuto::length(0.0),
+                height: LengthPercentageAuto::length(0.0),
+            },
+            ..Default::default()
+        };
+        let page = tree.add_child(
+            ids.deck,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                ..fill(1.0)
+            }),
+        );
+        let requests: Requests = Rc::default();
+        let center = tree.add(Panel::new(fill(1.0)));
+        let (scroll, doc) = scroll_view(tree, center, Style::default());
+        if let Some(s) = tree.get_mut_quiet::<ScrollView>(scroll) {
+            s.set_top_hairline(true);
+        }
+        let view = tree.add_child(doc, LogView::new(requests.clone()));
+        let root = self.root.borrow().clone();
+        let icon_for = self
+            .icon_for
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| Rc::new(|_: &str| oxide_ui::icons::folder().clone()));
+        let changes = Rc::new(RefCell::new(Changes {
+            commit: None,
+            files: HashMap::new(),
+            root: root.clone(),
+            icon_for: None,
+        }));
+        let details = details_pane(tree, &root, &icon_for, &changes, &requests);
+        oxide_ui::kit::widgets::split(
+            tree,
+            page,
+            center,
+            details.right,
+            oxide_ui::kit::widgets::SplitOptions {
+                min: 160.0,
+                ..oxide_ui::kit::widgets::SplitOptions::new(
+                    oxide_ui::kit::widgets::Axis::Horizontal,
+                    oxide_ui::kit::widgets::Side::Trailing,
+                    320.0,
+                )
+            },
+        );
+        self.histories.borrow_mut().push(HistoryTab {
+            id,
+            title,
+            path,
+            file,
+            paths: HashMap::new(),
+            page,
+            view,
+            details,
+            changes,
+            requests,
+        });
+        {
+            let mut t = self.tabs.borrow_mut();
+            t.0.push(Page::History(id));
+            t.1 = Page::History(id);
+        }
+        self.tabs_dirty.set(true);
+        self.sync_tabs(tree, &ids);
+        Some(id)
+    }
+
+    /// A History tab's commits (D-659), each with the file's name there
+    /// (absolute), or why there are none.
+    pub fn set_history(&self, tree: &mut WidgetTree, id: u32, commits: Vec<(Commit, PathBuf)>) {
+        let mut h = self.histories.borrow_mut();
+        let Some(h) = h.iter_mut().find(|h| h.id == id) else {
             return;
         };
-        if let Some(i) = v.commits.iter().position(|c| c.id == id) {
-            v.selected = Some(i);
-            v.marked.clear();
-            let f = tree.frame(ids.view);
-            tree.invalidate(f);
-            self.requests
-                .borrow_mut()
-                .push(Request::Select(id.to_string()));
-            let f = tree.frame(ids.view);
-            let row = Rect::new(f.x, f.y + i as f32 * ROW, f.w, ROW);
-            tree.reveal_rect(ids.view, row);
+        h.paths = commits
+            .iter()
+            .map(|(c, p)| (c.id.clone(), p.clone()))
+            .collect();
+        let view = h.view;
+        let first = commits.first().map(|(c, _)| c.id.clone());
+        let requests = h.requests.clone();
+        if let Some(v) = tree.get_mut::<LogView>(view) {
+            v.set(
+                commits.into_iter().map(|(c, _)| c).collect(),
+                Vec::new(),
+                None,
+            );
         }
+        tree.set_needs_layout();
+        // The newest selected, as IntelliJ opens it.
+        if let Some(c) = first {
+            select_in(tree, view, &requests, &c);
+        }
+    }
+
+    /// A History tab's commit's files (D-659): only the file (by its name
+    /// there), or what's under the folder.
+    pub fn set_history_details(
+        &self,
+        tree: &mut WidgetTree,
+        id: u32,
+        commit: &str,
+        files: Vec<(char, PathBuf)>,
+    ) {
+        let h = self.histories.borrow();
+        let Some(h) = h.iter().find(|h| h.id == id) else {
+            return;
+        };
+        let c = tree.get_mut_quiet::<LogView>(h.view).and_then(|v| {
+            let sel = v.selected?;
+            v.commits.get(sel).filter(|c| c.id == commit).cloned()
+        });
+        if c.is_none() {
+            return;
+        }
+        let files: Vec<(char, PathBuf)> = files
+            .into_iter()
+            .filter(|(_, p)| {
+                if h.file {
+                    h.paths.get(commit).unwrap_or(&h.path) == p
+                } else {
+                    p.starts_with(&h.path)
+                }
+            })
+            .collect();
+        show_details(tree, &h.details, &h.changes, c, &files);
+    }
+
+    /// The History tabs' ids (tests).
+    #[cfg(test)]
+    pub fn history_ids_for_tests(&self) -> Vec<u32> {
+        self.histories.borrow().iter().map(|h| h.id).collect()
+    }
+
+    /// A History tab's commits shown (tests).
+    #[cfg(test)]
+    pub fn history_commits_for_tests(&self, tree: &mut WidgetTree, id: u32) -> Vec<String> {
+        let h = self.histories.borrow();
+        let Some(h) = h.iter().find(|h| h.id == id) else {
+            return Vec::new();
+        };
+        tree.get_mut_quiet::<LogView>(h.view)
+            .map(|v| v.commits.iter().map(|c| c.summary.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// A History tab's files shown for its selected commit (tests).
+    #[cfg(test)]
+    pub fn history_files_for_tests(&self, id: u32) -> Vec<PathBuf> {
+        let h = self.histories.borrow();
+        h.iter()
+            .find(|h| h.id == id)
+            .map(|h| {
+                let mut f: Vec<PathBuf> = h.changes.borrow().files.values().cloned().collect();
+                f.sort();
+                f
+            })
+            .unwrap_or_default()
     }
 
     /// Show `branch`'s history (the Branches popup's Show History,
@@ -2075,6 +2388,14 @@ impl Log {
                         if t.1 == p {
                             t.1 = Page::Log;
                         }
+                        // A History tab goes for good.
+                        if let Page::History(id) = p {
+                            let mut h = self.histories.borrow_mut();
+                            if let Some(k) = h.iter().position(|h| h.id == id) {
+                                let gone = h.remove(k);
+                                tree.remove(gone.page);
+                            }
+                        }
                     }
                 }
             }
@@ -2090,15 +2411,29 @@ impl Log {
             let items = open
                 .iter()
                 .map(|p| oxide_ui::kit::widgets::TabItem {
-                    title: p.title().into(),
+                    title: match p {
+                        Page::History(id) => self
+                            .histories
+                            .borrow()
+                            .iter()
+                            .find(|h| h.id == *id)
+                            .map_or_else(|| p.title().to_string(), |h| h.title.clone()),
+                        _ => p.title().into(),
+                    },
                     fixed: *p == Page::Log,
                     ..Default::default()
                 })
                 .collect();
             b.set_tabs(items, open.iter().position(|p| *p == shown));
         }
-        for p in [Page::Log, Page::Console, Page::Worktrees] {
-            let page = ids.pages[p.index()];
+        let histories: Vec<(Page, WidgetId)> = self
+            .histories
+            .borrow()
+            .iter()
+            .map(|h| (Page::History(h.id), h.page))
+            .collect();
+        let fixed = [Page::Log, Page::Console, Page::Worktrees].map(|p| (p, ids.pages[p.index()]));
+        for (p, page) in fixed.into_iter().chain(histories) {
             if tree.is_hidden(page) != (p != shown) {
                 tree.set_hidden(page, p != shown);
             }
@@ -2269,7 +2604,16 @@ impl Log {
     /// filter applied to the log (D-309).
     pub fn sync(&self, tree: &mut WidgetTree) {
         if let Some(ids) = *self.ids.borrow() {
-            self.sync_commit_menu(tree, &ids);
+            sync_commit_menu(tree, ids.view, &self.requests);
+            let views: Vec<(WidgetId, Requests)> = self
+                .histories
+                .borrow()
+                .iter()
+                .map(|h| (h.view, h.requests.clone()))
+                .collect();
+            for (view, requests) in views {
+                sync_commit_menu(tree, view, &requests);
+            }
             self.sync_tabs(tree, &ids);
             self.sync_pane(tree, &ids);
             self.sync_console(tree, &ids);
@@ -2298,45 +2642,6 @@ impl Log {
             let f = tree.frame(ids.view);
             tree.invalidate(f);
             tree.set_needs_layout();
-        }
-    }
-
-    /// A choice in a commit's menu (D-658): an operation for the
-    /// workbench, or a move to the parent or child commit.
-    fn sync_commit_menu(&self, tree: &mut WidgetTree, ids: &Ids) {
-        let Some((overlay, chosen, choices)) = tree
-            .get_mut_quiet::<LogView>(ids.view)
-            .and_then(|v| v.menu.take())
-        else {
-            return;
-        };
-        let Some(i) = chosen.get() else {
-            if tree.is_overlay(overlay)
-                && let Some(v) = tree.get_mut_quiet::<LogView>(ids.view)
-            {
-                v.menu = Some((overlay, chosen, choices));
-            }
-            return;
-        };
-        tree.close_overlay(overlay);
-        let to = |tree: &mut WidgetTree, parent: bool| {
-            let v = tree.get_mut_quiet::<LogView>(ids.view)?;
-            let id = v.commits.get(v.selected?)?.id.clone();
-            let k = if parent {
-                v.parent_of(&id)?
-            } else {
-                v.child_of(&id)?
-            };
-            Some(v.commits[k].id.clone())
-        };
-        match choices.get(i).cloned() {
-            Some(MenuChoice::Op(op)) => self.requests.borrow_mut().push(Request::Commit(op)),
-            Some(c) => {
-                if let Some(id) = to(tree, c == MenuChoice::Parent) {
-                    self.select(tree, &id);
-                }
-            }
-            None => {}
         }
     }
 
@@ -2376,7 +2681,20 @@ impl Log {
     }
 
     pub fn take(&self) -> Vec<Request> {
-        self.requests.borrow_mut().drain(..).collect()
+        let mut out: Vec<Request> = self.requests.borrow_mut().drain(..).collect();
+        // The History tabs': a commit selected loads its files there.
+        for h in self.histories.borrow().iter() {
+            for r in h.requests.borrow_mut().drain(..) {
+                out.push(match r {
+                    Request::Select(commit) => Request::HistorySelect {
+                        history: h.id,
+                        commit,
+                    },
+                    r => r,
+                });
+            }
+        }
+        out
     }
 }
 

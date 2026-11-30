@@ -109,6 +109,17 @@ pub enum Done {
         /// (`staging::index_writes`).
         seq: u64,
     },
+    /// A History tab's commits (D-659), each with the file's name there.
+    History {
+        id: u32,
+        result: Result<Vec<(oxide_git::Commit, PathBuf)>, String>,
+    },
+    /// A History tab's commit's files (D-659).
+    HistoryFiles {
+        id: u32,
+        commit: String,
+        result: Result<Vec<(char, PathBuf)>, String>,
+    },
     /// A file's texts for a staging diff (D-655): `HEAD`'s and the index's.
     StageTexts {
         path: PathBuf,

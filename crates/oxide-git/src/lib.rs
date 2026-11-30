@@ -17,6 +17,7 @@ pub mod console;
 pub mod diff;
 pub mod forge;
 pub mod graph;
+pub mod history;
 pub mod merge;
 pub mod push;
 pub mod refs;
