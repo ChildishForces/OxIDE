@@ -17,6 +17,7 @@ pub mod tooling;
 
 pub mod hierarchy;
 pub mod highlight;
+pub mod moving;
 pub mod requests;
 pub mod run;
 pub mod runnables;
@@ -59,6 +60,13 @@ impl Language for Rust {
                 extensions: vec!["rs"],
                 declaration: signature::declaration,
                 call: signature::call,
+            }],
+            // Move (F6, D-604).
+            moves: vec![oxide_workbench::language::MoveContribution {
+                extensions: vec!["rs"],
+                item_at: moving::item_at,
+                targets: moving::targets,
+                plan: moving::plan,
             }],
             // rust-analyzer has no organize imports; its quick fix over
             // the whole file removes the unused ones (D-593).

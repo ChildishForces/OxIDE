@@ -3,7 +3,7 @@ id: code-actions
 title: Code actions and refactoring
 group: Editing
 order: 22
-summary: Context actions and quick fixes, Refactor This, Generate, extracting and inlining, Change Signature, renaming in place, reformatting code, and how problems show in the editor.
+summary: Context actions and quick fixes, Refactor This, Generate, extracting and inlining, Change Signature, Move, renaming in place, reformatting code, and how problems show in the editor.
 ---
 The language server knows what can be fixed, rewritten or generated at any place in your code. OxIDE offers it through IntelliJ's commands: context actions for what applies at the caret, Rename for names, and Reformat Code for layout. They work wherever the file's language server is running.
 
@@ -88,6 +88,17 @@ Extract and Inline run at once when the server offers a single way to do it, and
 - **Add Parameter** adds one, with a **Value in calls**: what existing calls pass for it (`todo!()` if you leave it empty).
 
 **Refactor** rewrites the declaration and every call the language server finds, across the project. Arguments follow their parameters, removed ones are dropped, and added ones get their value. A receiver such as `&self` stays first. A use that isn't a call (the function passed as a value) takes a new name only. A call with fewer arguments than the function had is left as it was, and the status bar says how many. It's available where the file's language says how to read its functions.
+
+## Move
+
+{{action:refactoring.move}} (**Refactor** menu) on the name of an item at the top of its file (a function, type, trait, constant) lists the files it can move to. Type to filter, and pick one. The item goes, with its attributes and doc comments, to the end of that file, and the code that uses it follows:
+
+- imports of it, and paths to it, point at its new place;
+- the file it left imports it if it still uses it;
+- the file it joins gets the imports it needs, and loses any import of the item itself;
+- it becomes visible across the package if it's now used from another file, as do the items it uses from its old file.
+
+The status bar says where it went. It's available where the file's language supports it.
 
 ## Reformatting code
 

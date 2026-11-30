@@ -115,6 +115,8 @@ pub struct LanguageContributions {
     pub server_requests: Vec<ServerRequest>,
     /// Change Signature's readers (D-603).
     pub signatures: Vec<SignatureContribution>,
+    /// Move (D-604).
+    pub moves: Vec<MoveContribution>,
     /// A preview of its files beside their editor (D-316).
     pub previews: Vec<PreviewContribution>,
     /// Shaders drawn live beside their editors (D-555).
@@ -749,6 +751,39 @@ pub struct CallSite {
     pub list: Vec<std::ops::Range<usize>>,
     /// Called by its path (`Type::f(x, …)`): a receiver is passed first.
     pub by_path: bool,
+}
+
+/// One file's edits: (bytes, new text).
+pub type FileEdits = (PathBuf, Vec<(std::ops::Range<usize>, String)>);
+
+/// Move (F6, D-604): moving an item to another file, by the language.
+#[derive(Clone, Debug)]
+pub struct MoveContribution {
+    pub extensions: Vec<&'static str>,
+    /// The name of the item that can move, where byte `at` is (on its
+    /// name).
+    pub item_at: fn(&str, usize) -> Option<String>,
+    /// The files it can move to from `path` (in the same package).
+    pub targets: fn(&Path) -> Vec<PathBuf>,
+    /// The edits that move it.
+    pub plan: fn(&MoveInput) -> Result<Vec<FileEdits>, String>,
+}
+
+/// What Move knows (D-604): the item's file, text and name's byte, the
+/// target's file and text, and each reference the server found (its
+/// file, that file's text, the name's bytes).
+pub struct MoveInput {
+    pub source: (PathBuf, String),
+    pub at: usize,
+    pub target: (PathBuf, String),
+    pub refs: Vec<(PathBuf, String, std::ops::Range<usize>)>,
+}
+
+/// The language's Move for `path`, if it has one.
+pub fn move_for(moves: &[MoveContribution], path: &Path) -> Option<MoveContribution> {
+    let ext = file_ext(path);
+    let ext = ext.as_deref().unwrap_or("");
+    moves.iter().find(|c| c.extensions.contains(&ext)).cloned()
 }
 
 /// The language's Change Signature for `path`, if it has one.
@@ -1415,6 +1450,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.imports.extend(c.imports);
         all.server_requests.extend(c.server_requests);
         all.signatures.extend(c.signatures);
+        all.moves.extend(c.moves);
         all.previews.extend(c.previews);
         all.shader_previews.extend(c.shader_previews);
         all.docs.extend(c.docs);

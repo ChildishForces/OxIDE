@@ -1344,6 +1344,13 @@ pub struct Workbench {
     signatures: Vec<language::SignatureContribution>,
     change_sig_ask: Option<(usize, oxide_lsp::RequestId, PathBuf, usize)>,
     change_sig: Option<ChangeSig>,
+    /// Move (D-604): languages' movers; the target list open, for (the
+    /// file, the caret's byte and UTF-16 position); then the references
+    /// asked for (server, id, file, byte, target).
+    moves: Vec<language::MoveContribution>,
+    move_targets: status::Choices<PathBuf>,
+    move_from: Option<(PathBuf, usize, (u32, u32))>,
+    move_ask: Option<(usize, oxide_lsp::RequestId, PathBuf, usize, PathBuf)>,
     /// Local History (D-219): revisions kept, each editor's saved text as
     /// last kept, and the revisions popup (a revision, and whether to
     /// revert to it rather than compare).
@@ -2608,6 +2615,10 @@ impl Workbench {
             signatures: Vec::new(),
             change_sig_ask: None,
             change_sig: None,
+            moves: Vec::new(),
+            move_targets: status::Choices::default(),
+            move_from: None,
+            move_ask: None,
             history: history::History::default(),
             history_seen: std::collections::HashMap::new(),
             history_choices: status::Choices::default(),
@@ -7023,6 +7034,7 @@ impl Workbench {
         }
         self.run_auto_import(tree);
         self.run_change_signature(tree);
+        self.run_move(tree);
     }
 
     /// Auto-import (D-601): ask about the names the server couldn't
@@ -9528,6 +9540,96 @@ impl Workbench {
     /// (D-603).
     pub fn set_signatures(&mut self, sigs: Vec<language::SignatureContribution>) {
         self.signatures = sigs;
+    }
+
+    /// Languages' movers (D-604).
+    pub fn set_moves(&mut self, moves: Vec<language::MoveContribution>) {
+        self.moves = moves;
+    }
+
+    /// Move (D-604): a target chosen, the references asked for; once
+    /// they're here, the language's edits applied.
+    fn run_move(&mut self, tree: &mut WidgetTree) {
+        if let Some(target) = self.move_targets.chosen(tree)
+            && let Some((path, byte, (line, character))) = self.move_from.take()
+        {
+            let editor = self
+                .all_docs()
+                .into_iter()
+                .find(|(_, p)| *p == path)
+                .map(|(e, _)| e);
+            let ids =
+                editor.and_then(|e| Some((self.analysis.server_of(e)?, self.analysis.uri_of(e)?)));
+            match ids {
+                Some((server, uri)) => {
+                    let params = serde_json::json!({
+                        "textDocument": { "uri": uri },
+                        "position": { "line": line, "character": character },
+                        "context": { "includeDeclaration": true },
+                    });
+                    if let Some(id) = self.analysis.ask(server, "textDocument/references", params) {
+                        self.move_ask = Some((server, id, path, byte, target));
+                    }
+                }
+                None => self.notice = Some("No language server for this file".into()),
+            }
+        }
+        let Some((server, id, ..)) = self.move_ask.clone() else {
+            return;
+        };
+        let Some(i) = self
+            .analysis
+            .answers
+            .iter()
+            .position(|(s, a, _)| (*s, *a) == (server, id))
+        else {
+            return;
+        };
+        let (_, _, answer) = self.analysis.answers.remove(i);
+        let (_, _, path, at, target) = self.move_ask.take().expect("asked");
+        let Some(mover) = language::move_for(&self.moves, &path) else {
+            return;
+        };
+        let (Some(src), Some(dst)) = (self.text_now(tree, &path), self.text_now(tree, &target))
+        else {
+            self.notice = Some("Can't read the files".into());
+            return;
+        };
+        let mut refs = Vec::new();
+        for loc in answer
+            .as_ref()
+            .and_then(|a| a.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let Some(p) = loc["uri"].as_str().and_then(oxide_lsp::uri_to_path) else {
+                continue;
+            };
+            let Some(text) = self.text_now(tree, &p) else {
+                continue;
+            };
+            let r = oxide_lsp::range_json(&loc["range"]);
+            let (a, b) = (byte_at(&text, r.start), byte_at(&text, r.end));
+            refs.push((p, text, a..b));
+        }
+        let name = (mover.item_at)(&src, at).unwrap_or_default();
+        let input = language::MoveInput {
+            source: (path, src),
+            at,
+            target: (target.clone(), dst),
+            refs,
+        };
+        match (mover.plan)(&input) {
+            Ok(edits) => {
+                let edit = self.bytes_edit(tree, edits);
+                self.apply_edit(tree, &edit);
+                let file = target
+                    .file_name()
+                    .map_or_else(String::new, |f| f.to_string_lossy().into_owned());
+                self.notice = Some(format!("Moved `{name}` to {file}"));
+            }
+            Err(msg) => self.notice = Some(msg),
+        }
     }
 
     /// Change Signature (D-603): the references asked for come back, the
@@ -15132,6 +15234,60 @@ impl Workbench {
                 return true;
             }
             self.pending_format = Some(d.editor);
+        } else if *action == actions::MOVE {
+            // Move (D-604): the item at the caret, and where to.
+            let Some(d) = self.editors.active() else {
+                return false;
+            };
+            let (editor, path) = (d.editor, d.path.clone());
+            let Some(mover) = language::move_for(&self.moves, &path) else {
+                self.notice = Some("Move isn't available for this file".into());
+                return true;
+            };
+            let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+                return false;
+            };
+            let text = e.buffer.text();
+            let caret = e.buffer.caret();
+            let byte = e
+                .buffer
+                .rope()
+                .char_to_byte(caret.min(e.buffer.len_chars()));
+            let pos = e.buffer.utf16_position(caret);
+            let anchor = e.char_rect(caret);
+            let Some(name) = (mover.item_at)(&text, byte) else {
+                self.notice =
+                    Some("Put the caret on the name of an item at the top of its file".into());
+                return true;
+            };
+            let root = self.root_dir.clone();
+            let rows: Vec<(oxide_ui::kit::widgets::PopupItem, PathBuf)> = (mover.targets)(&path)
+                .into_iter()
+                .map(|p| {
+                    let label = p.strip_prefix(&root).unwrap_or(&p).display().to_string();
+                    (
+                        oxide_ui::kit::widgets::PopupItem {
+                            label,
+                            ..Default::default()
+                        },
+                        p,
+                    )
+                })
+                .collect();
+            if rows.is_empty() {
+                self.notice = Some("No other file to move it to".into());
+                return true;
+            }
+            self.move_from = Some((path, byte, pos));
+            self.move_targets.show_searchable(
+                tree,
+                anchor,
+                rows,
+                Some(0),
+                oxide_ui::kit::Placement::Below,
+                &format!("Move `{name}` to…"),
+                0,
+            );
         } else if *action == actions::CHANGE_SIGNATURE {
             // Change Signature (D-603): the references first.
             let Some(d) = self.editors.active() else {
@@ -15448,6 +15604,7 @@ impl WindowDelegate for Workbench {
                 || refactoring_for(action).is_some()
                 || *action == actions::ERROR_DESCRIPTION
                 || *action == actions::CHANGE_SIGNATURE
+                || *action == actions::MOVE
                 || *action == actions::RENAME
                 || *action == actions::REFORMAT_CODE
                 || *action == actions::FIND_USAGES)
@@ -17373,6 +17530,67 @@ mod tests {
         assert_eq!(text, "def add(b, c)\n");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "x\ncall add(1, 0)\n");
         assert_eq!(wb.notice.as_deref(), Some("Signature changed in 2 files"));
+    }
+
+    /// Move (D-604): F6 on an item lists the files it can go to; with a
+    /// target and the references answered, the language's edits are
+    /// applied and the status bar says where it went.
+    #[test]
+    fn move_lists_targets_then_applies_the_plan() {
+        let (mut tree, mut wb, dir) = bench();
+        let (a, b) = (dir.join("a.mv"), dir.join("b.mv"));
+        std::fs::write(&a, "item one\nitem two\n").unwrap();
+        std::fs::write(&b, "").unwrap();
+        wb.open(&mut tree, &a).unwrap();
+        fn targets(p: &Path) -> Vec<PathBuf> {
+            vec![p.with_file_name("b.mv")]
+        }
+        wb.moves = vec![language::MoveContribution {
+            extensions: vec!["mv"],
+            item_at: |text, at| text[at..].starts_with("one").then(|| "one".to_string()),
+            targets,
+            // `item one` moves: out of the source, onto the target, its
+            // references counted in.
+            plan: |input| {
+                let line = input.source.1.find("item one\n").unwrap();
+                Ok(vec![
+                    (
+                        input.source.0.clone(),
+                        vec![(line..line + 9, String::new())],
+                    ),
+                    (
+                        input.target.0.clone(),
+                        vec![(0..0, format!("item one // {} refs\n", input.refs.len()))],
+                    ),
+                ])
+            },
+        }];
+        let editor = wb.editors.active().unwrap().editor;
+        tree.get_mut_quiet::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .set_caret(5, false);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        perform(&mut wb, &mut tree, &actions::MOVE);
+        assert!(wb.move_targets.is_open_for_tests(), "the targets listed");
+        assert_eq!(wb.move_from.as_ref().map(|m| m.1), Some(5));
+        // As if chosen and asked: the server's answer.
+        wb.move_targets.close(&mut tree);
+        wb.move_from = None;
+        wb.move_ask = Some((0, 7, a.clone(), 5, b.clone()));
+        let loc = serde_json::json!([{ "uri": oxide_lsp::path_to_uri(&a), "range": {
+            "start": { "line": 0, "character": 5 }, "end": { "line": 0, "character": 8 } } }]);
+        wb.analysis.answers.push((0, 7, Some(loc)));
+        wb.run_move(&mut tree);
+        let now = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .text();
+        assert_eq!(now, "item two\n");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "item one // 1 refs\n");
+        assert_eq!(wb.notice.as_deref(), Some("Moved `one` to b.mv"));
     }
 
     /// A profile's gutter checkboxes (D-602): found in matching files,

@@ -8960,6 +8960,29 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
   - In a workbench, a toy language end to end: references to dialog to an open editor and a file on disk rewritten.
 - **Live check** (copy of `axum-service`): `get` in state.rs, Add Parameter `strict: bool` with `true`, Refactor gave `pub fn get(&self, id: Uuid, strict: bool)` and `state.get(id, true)` in routes/todos.rs (not open).
 
+### D-604 · Move (S4 follow-up)
+
+- **What:** F6 (IntelliJ's Move, Refactor menu), replacing D-597's "rust-analyzer's moves are listed by Refactor This".
+  - On the name of a module's top-level item, a searchable list of the files it can move to (the package's `.rs` files under `src/`).
+  - Once one is chosen, the server's references (with the declaration), then the language's edits, applied as one workspace edit; the status bar says where it went.
+- **Platform:** `MoveContribution` (item at the caret, targets, plan) and `MoveInput`. The flow is the workbench's. `FileEdits` is now shared with Change Signature (`language.rs`).
+- **Rust's plan** (`moving.rs`, tree-sitter):
+  - The item, with its attributes and doc comments, is cut and added at the target's end; `pub(crate)` if it's used outside its file.
+  - References in a `use` path (`as` included) take the new module's path. In a group, the reference is taken out and imported on its own line. In the target, imports of the item are dropped. Qualified paths (`state::X`, `crate::state::X`) point at the new module. The old file imports it if it still names it.
+  - The target gets what the item names, attributes included (a derive's `Deserialize`): the old file's imports cut down to those names, and the old module's items it uses (made `pub(crate)` if private).
+- **Found live and fixed:**
+  - The derive's `Deserialize` wasn't imported: names were read from the item node only, and attributes are its siblings.
+  - The whole `use serde::{Deserialize, Serialize}` was copied, so the target had an unused import.
+  - With no `use` in the target, imports went after its first line (a test caught this).
+- **Not yet:** moving between packages; moving several items at once; a new file as target; IntelliJ's preview.
+- **Tests:**
+  - Module paths; a move with its doc comment and visibility, a group import taken apart, an `as` import, a qualified path, the target's own import dropped, the old file importing it, a private sibling made visible.
+  - A derive's import cut down to its name.
+  - In a workbench, a toy mover: F6 lists targets; an answer applies the plan to an open editor and a file on disk.
+- **Live check** (copy of `axum-service`): `UpdateTodo` from models.rs to state.rs.
+  - state.rs's group import lost it and gained `use serde::Deserialize;`; routes/todos.rs's group lost it and gained `use crate::state::UpdateTodo;`.
+  - `cargo check` passed with no warnings.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

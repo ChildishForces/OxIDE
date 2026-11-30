@@ -205,6 +205,8 @@ pub mod actions {
     pub const INLINE: Action = Action::new("refactoring.inline");
     /// ⌘F6 (D-603): IntelliJ's ChangeSignature.
     pub const CHANGE_SIGNATURE: Action = Action::new("refactoring.changeSignature");
+    /// F6 (D-604): IntelliJ's Move.
+    pub const MOVE: Action = Action::new("refactoring.move");
     /// ⌥Enter: fixes and refactorings at the caret (D-095).
     pub const SHOW_INTENTION_ACTIONS: Action = Action::new("editor.showIntentionActions");
     /// ⌥⌘T: put the selected lines in an if, a loop, a try… (D-507).
@@ -628,6 +630,7 @@ impl Keymap {
             ("cmd+alt+m", EXTRACT_METHOD),               // ExtractMethod
             ("cmd+alt+n", INLINE),                       // Inline
             ("cmd+f6", CHANGE_SIGNATURE),                // ChangeSignature
+            ("f6", MOVE),                                // Move
             ("alt+tab", NEXT_SPLITTER),                  // NextSplitter
             ("cmd+f", FIND),                             // Find
             ("cmd+r", REPLACE),                          // Replace
@@ -787,6 +790,7 @@ impl ActionRegistry {
             (EXTRACT_METHOD, "Extract Method…"),
             (INLINE, "Inline…"),
             (CHANGE_SIGNATURE, "Change Signature…"),
+            (MOVE, "Move…"),
             (SHOW_USAGES, "Show Usages"),
             (FIND, "Find…"),
             (REPLACE, "Replace…"),

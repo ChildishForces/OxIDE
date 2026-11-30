@@ -45,8 +45,7 @@ pub struct Reference {
 /// rewritten (fewer arguments than the declaration).
 pub type Plan = (Vec<FileEdits>, usize);
 
-/// One file's edits: (bytes, new text).
-pub type FileEdits = (PathBuf, Vec<(Range<usize>, String)>);
+pub use crate::language::FileEdits;
 
 /// The edits that make `decl` (in `decl_path`) `name(params)`, and each
 /// reference follow: its name, and a call's arguments reordered, dropped
