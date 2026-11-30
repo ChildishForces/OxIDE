@@ -16,6 +16,16 @@ A **run configuration** says what to run and how: a name, a type, the type's set
 
 If there's nothing to run where the caret is, OxIDE says "Nothing to run here".
 
+## Run Anything
+
+Press Control twice (Control pressed and released on its own, then again), or choose {{action:ide.runAnything}}, to open **Run Anything**: one field to run whatever you need. As you type, the list keeps the rows that contain what you typed:
+
+- the command lines you ran from it before (marked "recent");
+- commands your languages' tools offer, and the project's own (its programs and tests);
+- every run configuration.
+
+Pick one with ↑↓ and Enter to run it. To run a command line of your own, type it; when nothing in the list matches, Enter runs what you typed (the last row, **Run the command typed**, does too). A command line that starts with a tool's name runs as that tool's temporary configuration; any other runs as a **Program** configuration in the project's folder. Either way it's selected in the title bar and keeps its steps before launch. A tool's window may have a button that opens Run Anything with its name already typed.
+
 All of these are also in the **Run** menu, next to **Edit Configurations…** and **Stop**.
 
 ## The run widget in the title bar
@@ -175,7 +185,7 @@ When a build fails, OxIDE opens its first error in the editor. Turn this off wit
 
 ## The Build tool window
 
-Some profiles report work such as syncing the project with its build tool in the **Build** tool window, at the bottom. It has a tab for each kind of work, each showing its last run as a tree of steps (each with a status icon and how long it took) beside the tools' output. Builds have the **Build Output** tab (see [Building](#building)).
+Some profiles report work such as syncing the project with its build tool in the **Build** tool window, at the bottom. It has a tab for each kind of work, each showing its last run as a tree of steps (each with a status icon and how long it took) beside the tools' output. Builds have the **Build Output** tab (see [Building](doc:run-configurations#building)).
 
 ## Background tasks
 

@@ -9176,6 +9176,21 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
 - **Live:** a shared compound "Both" of `cargo run okrun` and `cargo test okrun`, chosen from Run… (⌃⌥R): each built, then each ran in its own tab, with "Both" still in the title bar.
 - **Not done:** debugging a compound (the debugger has one session at a time; it says "Compound configurations can't be debugged yet"), and IntelliJ's other way to run several at once, selecting several in the run widget's list; the compound covers the need.
 
+### D-618 · Run Anything
+
+- **What:** IntelliJ's **Run Anything** (`ide.runAnything`, ⌃⌃: Control tapped twice, detected as ⇧⇧ is, D-081): a searchable popup in the middle of the window listing the command lines run from it before ("recent"), the active profiles' suggestions, then every configuration. Enter on a row runs it; Enter when nothing matches (or the pinned last row, **Run the command typed**) runs the text typed. A line starting with a profile's word runs as that profile's temporary configuration (`RunAnything::configuration`), any other as a temporary **Program** configuration in the project's folder; steps before launch apply.
+- **Platform:** `Contributions::run_anything` (a word, suggestions, the configuration for a line, and optionally an action that opens the popup with the word typed). `status::Choices` keeps a searchable popup's typed text and can set it (`set_typed`).
+- **Rust:** the word `cargo`; suggestions are Cargo's commands, then each synced member's binaries and examples (`cargo run --package P --bin B`), test and bench targets, and `cargo test --package P`. The Cargo window's **Execute Cargo Command** opens it with `cargo ` typed (D-619).
+- **Live:** Execute Cargo Command then `ru` listed `cargo run`, `cargo run --package okrun --bin okrun` and the configuration `cargo run okrun`; `cargo check --release` typed and Enter ran a new temporary configuration of that name ("Finished `release` profile").
+- **Not done:** IntelliJ's Shift+Enter to debug, its recent projects and HTTP requests in the list, and completion of a command's options as you type (the suggestions are whole lines); the recent lines last for the session only. (open question for Chris: should a command line that isn't a tool's run in the Terminal, as the spec's wording has it, rather than as a Program configuration in the Run window?)
+
+### D-619 · The Cargo window runs targets, and its toolbar
+
+- **What:** RustRover's Cargo window: double-click (or Enter on) a target to run it as a temporary Cargo configuration: a binary or example `run`s, a test target `test`s, a bench `bench`es, a library `build`s (`--lib`); a build script has no run and opens as before. ⌘ with the double-click or Enter opens the target's source instead (D-290's behaviour, which a plain double-click had). The header gains **Execute Cargo Command** (Run Anything with `cargo ` typed, D-618), **Reformat Cargo Project with Rustfmt** (the existing `cargo fmt` action) and **Run External Linter** (`cargo clippy --workspace --all-targets` with the profile chosen, read into the Build Output tab as a build is, through `BackgroundTask::take_builds`), as RustRover's.
+- **Icons:** intellij-rust's `externalLinter` (MIT) for the linter; the Cargo icon for Execute Cargo Command; the platform's pencil for rustfmt (intellij-rust has no rustfmt icon of its own).
+- **Live:** a copy's binary target double-clicked ran `cargo run --package okrun --bin okrun` in a "Run okrun" tab; Run External Linter on a crate with `v.len() == 0` and `vec![1, 2, 3]` listed `warning[clippy::len_zero]` at `:3` and `warning[clippy::useless_vec]` at `:2` under `main.rs`.
+- **Differs from RustRover:** no right-click menu on a target (Run, Debug, Jump to Source); ⌘ opens the source.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

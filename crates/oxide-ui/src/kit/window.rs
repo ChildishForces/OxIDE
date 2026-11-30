@@ -225,6 +225,8 @@ pub struct KitWindow<D: WindowDelegate = ()> {
     /// `OXIDE_BENCH_ACTIONS`: performs actions every frame and profiles.
     bench: Option<ActionBench>,
     double_shift: DoubleShift,
+    /// ⌃⌃ (D-618): taps as ⇧⇧'s.
+    double_ctrl: DoubleShift,
     double_alt: DoubleAlt,
     /// `OXIDE_START_ACTIONS=a,b`: actions performed once, shortly after
     /// the window shows (live checks without clicking), and when.
@@ -328,6 +330,7 @@ impl<D: WindowDelegate> KitWindow<D> {
             repaints: Vec::new(),
             bench: ActionBench::from_env(),
             double_shift: DoubleShift::default(),
+            double_ctrl: DoubleShift::default(),
             double_alt: DoubleAlt::default(),
             start_actions: std::env::var("OXIDE_START_ACTIONS")
                 .map(|l| {
@@ -784,8 +787,23 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                 } else if key.state == ElementState::Pressed {
                     self.double_shift.other();
                 }
+                // ⌃⌃: Run Anything (D-618), IntelliJ's gesture.
+                if key.logical_key == Key::Named(NamedKey::Control) {
+                    let pressed = key.state == ElementState::Pressed;
+                    if self.double_ctrl.shift(pressed, Instant::now()) {
+                        let action = super::actions::RUN_ANYTHING;
+                        let handled = self.perform_action(cx, &action);
+                        self.after_event(cx, handled);
+                        return;
+                    }
+                } else if key.state == ElementState::Pressed {
+                    self.double_ctrl.other();
+                }
             }
-            WindowEvent::MouseInput { .. } => self.double_shift.other(),
+            WindowEvent::MouseInput { .. } => {
+                self.double_shift.other();
+                self.double_ctrl.other();
+            }
             _ => {}
         }
         let handled = match event {

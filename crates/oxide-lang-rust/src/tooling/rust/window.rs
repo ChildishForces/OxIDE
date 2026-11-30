@@ -3,7 +3,9 @@
 //! package's targets (an icon for their kind). The tree scrolls; typing in
 //! the filter keeps the packages whose name, or a target's, contains what's
 //! typed, matches highlighted and everything left open. Double-clicking a
-//! target (or Enter) opens its source file; Enter on a package opens its
+//! target (or Enter) runs it as RustRover does (D-619): a binary or an
+//! example runs, a test or bench target runs, a library builds; with ⌘
+//! held it opens its source file instead. Enter on a package opens its
 //! `Cargo.toml`.
 
 use std::cell::{Cell, RefCell};
@@ -18,6 +20,7 @@ use oxide_ui::theme;
 use oxide_ui::tree::{FileTree, Node, NodeSpans, TreeView};
 
 use crate::tooling::rust::{Package, icon};
+use oxide_workbench::profile::RunRequest;
 
 /// What the window shows and what it's been asked, shared by its widgets
 /// and the sync (`CargoSync::poll` rebuilds the tree when it's `dirty`).
@@ -37,6 +40,9 @@ pub(crate) struct View {
     pub srcs: RefCell<Vec<Option<PathBuf>>>,
     /// Targets double-clicked, for the workbench to open.
     pub opens: RefCell<Vec<PathBuf>>,
+    /// Each node's run (a target's, D-619), and those asked for.
+    pub node_runs: RefCell<Vec<Option<RunRequest>>>,
+    pub runs: RefCell<Vec<RunRequest>>,
     /// The packages open when a filter began, to open again when it's
     /// cleared (filtering opens everything).
     pub open_before: RefCell<Option<Vec<String>>>,
@@ -103,7 +109,13 @@ pub(crate) fn content(tree: &mut WidgetTree, view: Rc<View>) -> WidgetId {
         root: PathBuf::new(),
         nodes: vec![node("", 0, 0, true)],
     })
-    .on_open_node(move |_, n| {
+    .on_open_node(move |cx, n| {
+        // A target runs (D-619); ⌘ opens its source instead.
+        let jump = cx.modifiers().super_key();
+        if !jump && let Some(Some(r)) = v.node_runs.borrow().get(n as usize) {
+            v.runs.borrow_mut().push(r.clone());
+            return;
+        }
         if let Some(Some(src)) = v.srcs.borrow().get(n as usize) {
             v.opens.borrow_mut().push(src.clone());
         }
@@ -138,6 +150,8 @@ pub(crate) struct Rows {
     pub details: Vec<Option<Vec<String>>>,
     pub spans: Vec<Option<NodeSpans>>,
     pub srcs: Vec<Option<PathBuf>>,
+    /// Each node's run (D-619): a target's.
+    pub runs: Vec<Option<RunRequest>>,
 }
 
 /// Where `query` is in `name` (bytes), ignoring case.
@@ -162,6 +176,7 @@ pub(crate) fn rows(packages: &[Package], query: &str, root_name: &str) -> Rows {
         details: vec![None],
         spans: vec![None],
         srcs: vec![None],
+        runs: vec![None],
     };
     let hit = |name: &str| {
         found(name, query).map(|range| {
@@ -204,6 +219,7 @@ pub(crate) fn rows(packages: &[Package], query: &str, root_name: &str) -> Rows {
         // in the tree).
         r.srcs
             .push((!p.manifest.as_os_str().is_empty()).then(|| p.manifest.clone()));
+        r.runs.push(None);
         for t in targets {
             let tid = r.nodes.len() as u32;
             r.nodes[id as usize].children.push(tid);
@@ -212,6 +228,8 @@ pub(crate) fn rows(packages: &[Package], query: &str, root_name: &str) -> Rows {
             r.details.push(Some(vec![kind_label(&t.kind).to_string()]));
             r.spans.push(hit(&t.name));
             r.srcs.push(Some(t.src.clone()));
+            r.runs
+                .push(crate::run::target_run(&p.name, &t.kind, &t.name));
         }
         // Dependencies, in a folder after the targets (D-291).
         if !deps.is_empty() {
@@ -222,6 +240,7 @@ pub(crate) fn rows(packages: &[Package], query: &str, root_name: &str) -> Rows {
             r.details.push(Some(vec![deps.len().to_string()]));
             r.spans.push(None);
             r.srcs.push(None);
+            r.runs.push(None);
             for d in deps {
                 let did = r.nodes.len() as u32;
                 r.nodes[fid as usize].children.push(did);
@@ -232,6 +251,7 @@ pub(crate) fn rows(packages: &[Package], query: &str, root_name: &str) -> Rows {
                 r.spans.push(hit(&d.name));
                 // A path dependency's manifest opens on Enter.
                 r.srcs.push(d.path.as_ref().map(|p| p.join("Cargo.toml")));
+                r.runs.push(None);
             }
         }
     }
@@ -359,6 +379,7 @@ pub(crate) fn sync(tree: &mut WidgetTree, view: &View) {
         }
     }
     *view.srcs.borrow_mut() = r.srcs;
+    *view.node_runs.borrow_mut() = r.runs;
     tree.set_needs_layout();
 }
 
@@ -546,10 +567,16 @@ mod tests {
         sync(&mut tree, &view);
         assert!(tree.is_hidden(note) && !tree.is_hidden(list));
         assert_eq!(open(&mut tree), ["core"], "as before the filter");
-        // Enter on a target asks for its source to be opened.
+        // Enter on a target runs it (D-619): a bench target benches.
         tree.set_focus(Some(list));
         tree.get_mut::<TreeView>(list).unwrap().select(5);
         tree.perform_action(&oxide_ui::kit::actions::INSERT_NEWLINE);
-        assert_eq!(*view.opens.borrow(), [PathBuf::from("/w/parse_speed.rs")]);
+        assert!(view.opens.borrow().is_empty());
+        let runs = view.runs.borrow();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(
+            runs[0].values["args"],
+            "bench --package core --bench parse_speed"
+        );
     }
 }

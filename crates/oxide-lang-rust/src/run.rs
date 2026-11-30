@@ -781,6 +781,94 @@ pub fn project_build(root: &Path, profile: &str) -> BuildCommand {
     }
 }
 
+/// The Cargo window's Run External Linter (D-619), RustRover's: Clippy
+/// over the workspace, all targets, its messages in the Build window.
+pub fn lint_build(root: &Path, profile: &str) -> BuildCommand {
+    BuildCommand {
+        title: "Clippy".into(),
+        config: RunConfig {
+            name: String::new(),
+            program: "cargo".into(),
+            args: with_profile(
+                ["clippy", "--workspace", "--all-targets", JSON_MESSAGES]
+                    .map(String::from)
+                    .into(),
+                profile,
+            ),
+            cwd: root.to_path_buf(),
+            env: Vec::new(),
+        },
+        reader: Some(messages_reader(root.to_path_buf())),
+    }
+}
+
+/// A Cargo configuration's values for `cargo ARGS` in the project root.
+fn cargo_values(args: &str) -> Values {
+    Values::from([
+        ("command".to_string(), "cargo".to_string()),
+        ("args".to_string(), args.to_string()),
+        (CWD.to_string(), String::new()),
+    ])
+}
+
+/// Run Anything's Cargo commands (D-618): `cargo ARGS` as a temporary
+/// Cargo configuration named for the command line.
+pub fn anything(line: &str) -> Option<oxide_workbench::profile::RunRequest> {
+    let args = line.trim().strip_prefix("cargo")?;
+    if !(args.is_empty() || args.starts_with(char::is_whitespace)) {
+        return None;
+    }
+    let args = args.trim();
+    if args.is_empty() {
+        return None;
+    }
+    Some(oxide_workbench::profile::RunRequest {
+        kind: "cargo".into(),
+        name: format!("cargo {args}"),
+        values: cargo_values(args),
+    })
+}
+
+/// Cargo's commands Run Anything suggests (D-618), before the project's
+/// own (its targets').
+pub const COMMANDS: &[&str] = &[
+    "build", "check", "clippy", "run", "test", "bench", "doc", "fmt", "update", "clean", "tree",
+];
+
+/// What running a Cargo window's target does (D-619), RustRover's: a
+/// binary or example runs, a test or bench target runs its tests or
+/// benches, anything else (a library) builds. `None` for a build script.
+pub fn target_run(
+    package: &str,
+    kind: &str,
+    target: &str,
+) -> Option<oxide_workbench::profile::RunRequest> {
+    let (verb, sub, flag) = match kind {
+        "bin" => ("Run", "run", "--bin"),
+        "example" => ("Run", "run", "--example"),
+        "test" => ("Test", "test", "--test"),
+        "bench" => ("Bench", "bench", "--bench"),
+        "custom-build" => return None,
+        _ => ("Build", "build", "--lib"),
+    };
+    let args = if flag == "--lib" {
+        join_args(&[sub.into(), "--package".into(), package.into(), flag.into()])
+    } else {
+        join_args(&[
+            sub.into(),
+            "--package".into(),
+            package.into(),
+            flag.into(),
+            target.into(),
+        ])
+    };
+    Some(oxide_workbench::profile::RunRequest {
+        kind: "cargo".into(),
+        name: format!("{verb} {target}"),
+        values: cargo_values(&args),
+    })
+}
+
 /// Reads Cargo's JSON messages (D-614): the compiler's errors and
 /// warnings as messages (where they point, their text, their fixes);
 /// its other notes as text; the rest (artifacts, build scripts' results)
@@ -1134,6 +1222,39 @@ mod tests {
                 .args
                 .contains(&"--release".to_string())
         );
+    }
+
+    /// The Cargo window's targets run as RustRover's (D-619), and Run
+    /// Anything's `cargo …` lines become Cargo configurations (D-618).
+    #[test]
+    fn targets_and_typed_commands_run_as_cargo_configurations() {
+        let r = target_run("app", "bin", "serve").unwrap();
+        assert_eq!((r.kind.as_str(), r.name.as_str()), ("cargo", "Run serve"));
+        assert_eq!(r.values["args"], "run --package app --bin serve");
+        assert_eq!(
+            target_run("app", "test", "smoke").unwrap().values["args"],
+            "test --package app --test smoke"
+        );
+        assert_eq!(target_run("app", "bench", "b").unwrap().name, "Bench b");
+        assert_eq!(
+            target_run("core", "lib", "core").unwrap().values["args"],
+            "build --package core --lib"
+        );
+        assert!(target_run("app", "custom-build", "build-script-build").is_none());
+        let r = anything("cargo build --release").unwrap();
+        assert_eq!(
+            (r.name.as_str(), r.values["args"].as_str()),
+            ("cargo build --release", "build --release")
+        );
+        assert!(anything("cargo").is_none());
+        assert!(anything("cargofmt").is_none());
+        assert!(anything("make all").is_none());
+        let lint = lint_build(Path::new("/w"), "release");
+        assert_eq!(
+            lint.config.args[..3],
+            ["clippy", "--workspace", "--all-targets"]
+        );
+        assert!(lint.config.args.contains(&"--release".to_string()));
     }
 
     #[test]

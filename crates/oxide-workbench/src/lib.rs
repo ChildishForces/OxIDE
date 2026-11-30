@@ -1565,6 +1565,10 @@ pub struct Workbench {
     run_clicks: Rc<RefCell<Vec<run_widget::Click>>>,
 
     run_menu: status::Choices<run_widget::Choice>,
+    /// Run Anything (⌃⌃, D-618): its popup, and the command lines run
+    /// from it, latest first.
+    anything: status::Choices<Anything>,
+    anything_recent: Vec<String>,
     run_dialog: run_configs_dialog::RunConfigsDialog,
     /// The debugger's hover asked about (editor, word, its rect), and the
     /// stopped file's inline values with what they were computed from
@@ -1809,6 +1813,17 @@ fn stripe_style(right: bool, top: f32) -> Style {
 /// workbench (its tool windows', plugins' and profiles' come with it), for
 /// [`Workbench::install`] and for the documentation's keys without a window
 /// (`oxide mcp`, D-431).
+/// A Run Anything row (D-618).
+#[derive(Clone, Debug, PartialEq)]
+enum Anything {
+    /// A configuration, by name.
+    Configuration(String),
+    /// A command line (a tool's suggestion, or one run before).
+    Command(String),
+    /// What's typed.
+    Typed,
+}
+
 /// A configuration launching after its steps (D-615).
 struct Launching {
     id: u64,
@@ -2761,6 +2776,8 @@ impl Workbench {
             branch_clicked,
             run_clicks,
             run_menu: status::Choices::default(),
+            anything: status::Choices::default(),
+            anything_recent: Vec::new(),
             run_dialog: run_configs_dialog::RunConfigsDialog::default(),
             debug_hover: None,
             bp_ui: debug_breakpoints::BreakpointsUi::default(),
@@ -7603,6 +7620,121 @@ impl Workbench {
             Ok(cmd) => self.run.start(cmd, format),
             Err(e) => self.notice = Some(e),
         }
+    }
+
+    /// Run Anything (⌃⌃, D-618), IntelliJ's: type a command line, or pick
+    /// one: the command lines run before, the tools' commands (a word
+    /// typed shows what it suggests), then the configurations. Enter on
+    /// what's typed (when nothing matches, or on the last row) runs it.
+    fn show_run_anything(&mut self, tree: &mut WidgetTree, typed: &str) {
+        let mut rows: Vec<(oxide_ui::kit::widgets::PopupItem, Anything)> = Vec::new();
+        let icon_of = |wb: &Self, line: &str| {
+            wb.anything_request(line)
+                .and_then(|r| wb.run_configs.kind(&r.kind))
+                .and_then(|t| t.icon.clone())
+        };
+        let mut seen: Vec<String> = Vec::new();
+        for line in &self.anything_recent {
+            seen.push(line.clone());
+            rows.push((
+                oxide_ui::kit::widgets::PopupItem {
+                    label: line.clone(),
+                    icon: icon_of(self, line),
+                    detail: "recent".into(),
+                    ..Default::default()
+                },
+                Anything::Command(line.clone()),
+            ));
+        }
+        for p in &self.run_anything {
+            for line in (p.suggestions)() {
+                if seen.contains(&line) {
+                    continue;
+                }
+                seen.push(line.clone());
+                rows.push((
+                    oxide_ui::kit::widgets::PopupItem {
+                        label: line.clone(),
+                        icon: icon_of(self, &line),
+                        ..Default::default()
+                    },
+                    Anything::Command(line),
+                ));
+            }
+        }
+        for c in &self.run_configs.list {
+            let mut item = self.config_item(c, c.name.clone());
+            if item.detail.is_empty() {
+                item.detail = "configuration".into();
+            }
+            rows.push((item, Anything::Configuration(c.name.clone())));
+        }
+        rows.push((
+            oxide_ui::kit::widgets::PopupItem {
+                label: "Run the command typed".into(),
+                icon: Some(oxide_ui::icons::run_run().clone()),
+                ..Default::default()
+            },
+            Anything::Typed,
+        ));
+        let w = tree.frame(tree.root().expect("a root"));
+        let anchor = oxide_render::Rect::new(w.x + w.w / 2.0 - 160.0, w.y + w.h * 0.22, 1.0, 1.0);
+        self.anything.show_searchable(
+            tree,
+            anchor,
+            rows,
+            None,
+            oxide_ui::kit::Placement::Below,
+            "Run a command or configuration",
+            1,
+        );
+        if !typed.is_empty() {
+            self.anything.set_typed(tree, typed);
+        }
+    }
+
+    /// A tool's configuration for a command line starting with its word
+    /// (D-618).
+    fn anything_request(&self, line: &str) -> Option<profile::RunRequest> {
+        let word = line.split_whitespace().next()?;
+        self.run_anything
+            .iter()
+            .filter(|p| p.word == word)
+            .find_map(|p| (p.configuration)(line))
+    }
+
+    /// Run Anything's choice (D-618): a configuration runs; a command line
+    /// runs as its tool's temporary configuration, else as a program.
+    fn run_anything_choice(&mut self, tree: &mut WidgetTree) {
+        let Some(choice) = self.anything.chosen(tree) else {
+            return;
+        };
+        let line = match choice {
+            Anything::Configuration(n) => return self.run_configuration(&n),
+            Anything::Command(line) => line,
+            Anything::Typed => self.anything.typed(),
+        };
+        let line = line.trim().to_string();
+        if line.is_empty() {
+            return;
+        }
+        self.anything_recent.retain(|l| *l != line);
+        self.anything_recent.insert(0, line.clone());
+        self.anything_recent.truncate(10);
+        let name = match self.anything_request(&line) {
+            Some(r) => self.run_configs.temporary(&r.kind, &r.name, r.values),
+            None => {
+                let mut args = run_configs::split_args(&line);
+                let program = args.remove(0);
+                let values = run_configs::Values::from([
+                    ("program".to_string(), program),
+                    ("args".to_string(), run_configs::join_args(&args)),
+                    (run_configs::CWD.to_string(), String::new()),
+                ]);
+                self.run_configs.temporary("program", &line, values)
+            }
+        };
+        self.run_configuration(&name);
     }
 
     /// Build ▸ Build Project (⌘F9, D-614): the first active profile's
@@ -12841,6 +12973,7 @@ impl Workbench {
             }
             self.run_builds(tree);
             self.advance_launch(tree);
+            self.run_anything_choice(tree);
             // Runs a profile asked for (D-464), as a ▶'s.
             for r in runs {
                 let n = self.run_configs.temporary(&r.kind, &r.name, r.values);
@@ -16259,6 +16392,16 @@ impl Workbench {
             self.run.rerun_current();
         } else if *action == run::RUN || *action == run::RUN_CONTEXT {
             self.run_or_debug(tree, false, *action == run::RUN_CONTEXT);
+        } else if *action == actions::RUN_ANYTHING {
+            self.show_run_anything(tree, "");
+        } else if let Some(word) = self
+            .run_anything
+            .iter()
+            .find(|r| r.action.as_ref() == Some(action))
+            .map(|r| r.word)
+        {
+            // A tool's Execute … Command: Run Anything with its name typed.
+            self.show_run_anything(tree, &format!("{word} "));
         } else if *action == builds::BUILD_PROJECT {
             self.build_project();
         } else if *action == builds::BUILD_CONFIGURATION {
@@ -16849,6 +16992,11 @@ impl WindowDelegate for Workbench {
                 run::EDIT_CONFIGS,
             ]
             .contains(action)
+            || *action == actions::RUN_ANYTHING
+            || self
+                .run_anything
+                .iter()
+                .any(|r| r.action.as_ref() == Some(action))
             || (*action == builds::BUILD_PROJECT && !self.project_builds.is_empty())
             || (*action == builds::BUILD_CONFIGURATION
                 && self

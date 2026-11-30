@@ -6,7 +6,9 @@ plugin's New UI icons, dark variants, from `src/main/resources/icons/expui`:
 `struct`, `enum`, `enumVariant`, `trait`, `impl`, `module`, `macro`,
 `union`, `typeAlias`, `constant`, `static`, `field`), shown in breadcrumbs
 and their popups (D-145), and `cargo` (the Cargo run configuration type's
-icon, D-174). Licensed under the MIT License (`LICENSE.txt`).
+icon, D-174); and `icons/externalLinter_dark.svg` as `externalLinter.svg` (the
+Cargo window's Run External Linter, D-619). Licensed under the MIT License
+(`LICENSE.txt`).
 
 **Modified:** renamed (the `_dark` suffix dropped; each file is the dark
 variant). Contents are unchanged.

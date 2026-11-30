@@ -236,7 +236,14 @@ pub struct Choices<T> {
     /// What had the focus before a searchable popup took it (its field),
     /// given back when it closes (D-449).
     focus_before: Option<WidgetId>,
+    /// What's typed in a searchable popup's field (D-618: Run Anything
+    /// runs it), and the field and lists to set it in.
+    typed: Rc<RefCell<String>>,
+    search: Option<SearchParts>,
 }
+
+/// A searchable popup's field, scroll view and lists.
+type SearchParts = (WidgetId, WidgetId, Rc<Cell<Option<SearchIds>>>);
 
 /// The popup, its rows' values, and the row chosen.
 type OpenChoices<T> = (WidgetId, Vec<T>, Rc<Cell<Option<usize>>>);
@@ -246,6 +253,8 @@ impl<T> Default for Choices<T> {
         Self {
             open: None,
             focus_before: None,
+            typed: Rc::default(),
+            search: None,
         }
     }
 }
@@ -520,9 +529,12 @@ impl<T: Clone> Choices<T> {
         let i = ids.clone();
         let scroll_cell: Rc<Cell<Option<WidgetId>>> = Rc::default();
         let sc = scroll_cell.clone();
+        self.typed = Rc::default();
+        let typed = self.typed.clone();
         let field = tree.add_child(
             field_box,
             SearchField::new(placeholder).on_change(move |cx, text| {
+                *typed.borrow_mut() = text.to_string();
                 let (Some(ids), Some(scroll)) = (i.get(), sc.get()) else {
                     return;
                 };
@@ -623,7 +635,46 @@ impl<T: Clone> Choices<T> {
             let row = oxide_ui::kit::widgets::POPUP_ROW;
             v.set_offset_y(((i + 1) as f32 * row - list_height(choices)).max(0.0));
         }
+        self.search = Some((field, scroll, ids));
         self.open = Some((popup, rows.into_iter().map(|(_, t)| t).collect(), chosen));
+    }
+
+    /// What's typed in the searchable popup's field.
+    pub fn typed(&self) -> String {
+        self.typed.borrow().clone()
+    }
+
+    /// Put `text` in the open searchable popup's field, the rows filtered
+    /// by it (D-618: Run Anything opened for a tool, its name typed).
+    pub fn set_typed(&mut self, tree: &mut WidgetTree, text: &str) {
+        let Some((field, scroll, ids)) = self.search.clone() else {
+            return;
+        };
+        *self.typed.borrow_mut() = text.to_string();
+        if let Some(f) = tree.get_mut::<SearchField>(field) {
+            f.input.set_text(text);
+        }
+        let r = tree.frame(field);
+        tree.invalidate(r);
+        let Some(ids) = ids.get() else {
+            return;
+        };
+        let rows = tree.get_mut::<PopupList>(ids.list).map(|w| {
+            w.set_query(text.trim());
+            w.len()
+        });
+        if let Some(v) = tree.get_mut::<ScrollView>(scroll) {
+            v.style.size.height = Dimension::length(list_height(rows.unwrap_or(0)));
+            v.set_offset_y(0.0);
+        }
+        if let Some(f) = tree.get_mut_quiet::<PopupList>(ids.footer) {
+            if rows == Some(0) {
+                f.set_selected(0);
+            } else {
+                f.select_none();
+            }
+        }
+        tree.set_needs_layout();
     }
 
     fn show_list(

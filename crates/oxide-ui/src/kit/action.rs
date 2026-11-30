@@ -134,6 +134,8 @@ pub mod actions {
     pub const FIND_ACTION: Action = Action::new("ide.findAction");
     /// ⇧⇧ (D-081). The window opens it through its delegate.
     pub const SEARCH_EVERYWHERE: Action = Action::new("ide.searchEverywhere");
+    /// ⌃⌃ (D-618): IntelliJ's Run Anything.
+    pub const RUN_ANYTHING: Action = Action::new("ide.runAnything");
     pub const GOTO_FILE: Action = Action::new("ide.gotoFile");
     pub const GOTO_CLASS: Action = Action::new("ide.gotoClass");
     pub const GOTO_SYMBOL: Action = Action::new("ide.gotoSymbol");
@@ -762,6 +764,7 @@ impl ActionRegistry {
             (COLLAPSE_ALL, "Collapse All"),
             (FIND_ACTION, "Find Action…"),
             (SEARCH_EVERYWHERE, "Search Everywhere"),
+            (RUN_ANYTHING, "Run Anything"),
             (GOTO_FILE, "File…"),
             (GOTO_CLASS, "Class…"),
             (GOTO_SYMBOL, "Symbol…"),

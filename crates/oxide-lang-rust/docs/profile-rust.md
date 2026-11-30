@@ -74,11 +74,21 @@ The Cargo tool window is on the right-hand side of the window. Open it from its 
 
 The window shows "Syncing…" until the first sync finishes. If the sync fails, the window shows why.
 
-### Opening files from the Cargo tree
+### Running targets and opening files
+
+Double-click a target, or select it and press Enter, to run it, as RustRover does. Each runs as a temporary Cargo configuration, selected in the title bar:
+
+| Target | Runs | Configuration |
+|---|---|---|
+| binary | `cargo run --package P --bin B` | Run *B* |
+| example | `cargo run --package P --example E` | Run *E* |
+| test | `cargo test --package P --test T` | Test *T* |
+| bench | `cargo bench --package P --bench B` | Bench *B* |
+| library, proc macro | `cargo build --package P --lib` | Build *name* |
 
 | Do this | To open |
 |---|---|
-| Double-click a target, or select it and press Enter | the target's source file (for example `src/main.rs`) |
+| Hold ⌘ and double-click a target (or press ⌘Enter) | the target's source file (for example `src/main.rs`); a build script's opens without ⌘ |
 | Select a package and press Enter | the package's `Cargo.toml` (double-clicking a package expands or collapses it) |
 | Select a path dependency and press Enter | that dependency's `Cargo.toml` |
 
@@ -97,10 +107,17 @@ The whole tree expands while you filter. When you clear the filter, the packages
 | Button | What it does |
 |---|---|
 | **Sync Cargo Project** | Runs Cargo sync again |
+| **Execute Cargo Command** | Opens Run Anything with `cargo ` typed: pick one of Cargo's commands or the workspace's targets, or type any Cargo command line and press Enter (see below) |
+| **Reformat Cargo Project with Rustfmt** | Runs `cargo fmt` (see [Formatting with rustfmt](doc:profile-rust#formatting-with-rustfmt)) |
+| **Run External Linter** | Runs `cargo clippy --workspace --all-targets` (with the profile chosen), its warnings and errors in the Build window's Build Output tab, each under its file, as a build's are |
 | **Expand All** ({{keys:tree.expandAll}}) | Expands every node |
 | **Collapse All** ({{keys:tree.collapseAll}}) | Collapses every node |
 
 The header also has the usual Options and Hide buttons; see [Tool windows](doc:tool-windows).
+
+### Cargo commands in Run Anything
+
+Run Anything ({{action:ide.runAnything}}, or press Control twice) suggests Cargo's commands (`cargo build`, `cargo check`, `cargo clippy`, `cargo run`, `cargo test`…) and, once the project has synced, each member's targets (`cargo run --package P --bin B`, `cargo test --package P --test T`…) and tests (`cargo test --package P`). A line starting with `cargo`, chosen or typed, runs as a temporary Cargo configuration named for it, so its options, profile and steps before launch apply.
 
 ## Cargo sync
 

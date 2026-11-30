@@ -149,6 +149,9 @@ pub struct RunAnything {
     pub suggestions: Rc<dyn Fn() -> Vec<String>>,
     /// The configuration running a command line (its type and values).
     pub configuration: fn(&str) -> Option<RunRequest>,
+    /// An action that opens Run Anything with the word typed (the
+    /// profile's "Execute … Command" button).
+    pub action: Option<Action>,
 }
 
 /// Checkboxes in the gutter (D-602): items a file names that settings

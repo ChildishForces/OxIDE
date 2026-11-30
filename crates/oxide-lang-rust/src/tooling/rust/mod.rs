@@ -39,6 +39,12 @@ use serde_json::json;
 pub const SYNC: Action = Action::new("cargo.sync");
 /// Stop a sync under way (the Build window's Stop, D-254).
 pub const SYNC_STOP: Action = Action::new("cargo.syncStop");
+/// The Cargo window's Execute Cargo Command (D-619): Run Anything with
+/// `cargo ` typed (D-618).
+pub const EXECUTE: Action = Action::new("cargo.executeCommand");
+/// The Cargo window's Run External Linter (D-619): Clippy in the Build
+/// window.
+pub const LINT: Action = Action::new("cargo.runExternalLinter");
 
 pub struct RustProfile;
 
@@ -76,6 +82,7 @@ impl LanguageProfile for RustProfile {
         );
         let shown = view.clone();
         let features_view = view.clone();
+        let anything_view = view.clone();
         Contributions {
             // Cargo's build output.
             excluded_dirs: vec!["target"],
@@ -161,6 +168,23 @@ impl LanguageProfile for RustProfile {
                             title: "Sync Cargo Project".into(),
                             action: SYNC,
                         },
+                        // RustRover's (D-619): Execute Cargo Command, then
+                        // rustfmt and the external linter.
+                        oxide_workbench::ToolControl {
+                            icon: icon(include_bytes!("../../../icons/cargo.svg")),
+                            title: "Execute Cargo Command".into(),
+                            action: EXECUTE,
+                        },
+                        oxide_workbench::ToolControl {
+                            icon: oxide_ui::icons::edit().clone(),
+                            title: "Reformat Cargo Project with Rustfmt".into(),
+                            action: fmt::FMT,
+                        },
+                        oxide_workbench::ToolControl {
+                            icon: icon(include_bytes!("../../../icons/externalLinter.svg")),
+                            title: "Run External Linter".into(),
+                            action: LINT,
+                        },
                         oxide_workbench::ToolControl {
                             icon: oxide_ui::icons::general_expand_all().clone(),
                             title: "Expand All  ⌘=".into(),
@@ -189,6 +213,8 @@ impl LanguageProfile for RustProfile {
             }],
             actions: vec![
                 (SYNC, "Sync Cargo Project".into(), None),
+                (EXECUTE, "Execute Cargo Command".into(), None),
+                (LINT, "Run External Linter".into(), None),
                 (fmt::FMT, "Reformat Cargo Project with Rustfmt".into(), None),
             ],
             tasks: vec![
@@ -210,9 +236,46 @@ impl LanguageProfile for RustProfile {
                     Some(crate::run::project_build(&root, &s.text("cargo.profile")))
                 })
             }),
-            run_anything: Vec::new(),
+            // Run Anything's Cargo commands (D-618): Cargo's own, then
+            // the workspace's targets.
+            run_anything: vec![oxide_workbench::profile::RunAnything {
+                word: "cargo",
+                suggestions: {
+                    let view = anything_view;
+                    Rc::new(move || anything_suggestions(&view))
+                },
+                configuration: crate::run::anything,
+                action: Some(EXECUTE),
+            }],
         }
     }
+}
+
+/// Run Anything's Cargo suggestions (D-618): Cargo's commands, then each
+/// member's binaries and examples to run, test targets to test and
+/// benches, and its tests (`cargo test -p NAME`), as the last sync found
+/// them.
+fn anything_suggestions(view: &window::View) -> Vec<String> {
+    let mut out: Vec<String> = crate::run::COMMANDS
+        .iter()
+        .map(|c| format!("cargo {c}"))
+        .collect();
+    if let Some(Ok(packages)) = view.packages.borrow().as_ref() {
+        for p in packages {
+            for t in &p.targets {
+                let line = match t.kind.as_str() {
+                    "bin" => format!("cargo run --package {} --bin {}", p.name, t.name),
+                    "example" => format!("cargo run --package {} --example {}", p.name, t.name),
+                    "test" => format!("cargo test --package {} --test {}", p.name, t.name),
+                    "bench" => format!("cargo bench --package {} --bench {}", p.name, t.name),
+                    _ => continue,
+                };
+                out.push(line);
+            }
+            out.push(format!("cargo test --package {}", p.name));
+        }
+    }
+    out
 }
 
 /// RustRover's profile switcher (D-616), in the status bar beside the
@@ -490,6 +553,9 @@ struct CargoSync {
     events: Vec<BuildEvent>,
     /// The sync under way stops when this is set (D-254).
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The linter's builds asked for (D-619), and the profile chosen.
+    builds: Vec<oxide_workbench::builds::BuildCommand>,
+    profile: String,
 }
 
 impl CargoSync {
@@ -501,6 +567,8 @@ impl CargoSync {
             rx: None,
             events: Vec::new(),
             cancel: Default::default(),
+            builds: Vec::new(),
+            profile: String::new(),
         }
     }
 
@@ -672,6 +740,16 @@ impl BackgroundTask for CargoSync {
         std::mem::take(&mut *self.view.opens.borrow_mut())
     }
 
+    /// Targets run from the Cargo window (D-619).
+    fn take_runs(&mut self) -> Vec<oxide_workbench::profile::RunRequest> {
+        std::mem::take(&mut *self.view.runs.borrow_mut())
+    }
+
+    /// The linter's builds (D-619).
+    fn take_builds(&mut self) -> Vec<oxide_workbench::builds::BuildCommand> {
+        std::mem::take(&mut self.builds)
+    }
+
     fn build_events(&mut self) -> Vec<BuildEvent> {
         std::mem::take(&mut self.events)
     }
@@ -689,7 +767,8 @@ impl BackgroundTask for CargoSync {
     fn settings_changed(&mut self, settings: &Settings) {
         self.sync_on_change = settings.bool("cargo.sync_on_change");
         // The profile switcher (D-616) for the configurations' commands.
-        crate::run::set_profile(&self.root, &settings.text("cargo.profile"));
+        self.profile = settings.text("cargo.profile");
+        crate::run::set_profile(&self.root, &self.profile);
     }
 
     fn files_changed(&mut self, paths: &[PathBuf], waker: &Waker) {
@@ -705,6 +784,12 @@ impl BackgroundTask for CargoSync {
     fn perform(&mut self, action: &Action, waker: &Waker) -> bool {
         if *action == SYNC {
             self.spawn(waker.clone());
+            return true;
+        }
+        if *action == LINT {
+            self.builds
+                .push(crate::run::lint_build(&self.root, &self.profile));
+            waker.wake();
             return true;
         }
         if *action == SYNC_STOP {
