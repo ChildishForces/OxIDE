@@ -60,6 +60,83 @@ pub struct LiveTemplate {
     pub variables: Vec<Variable>,
     /// Context kinds turned on or off; the others follow their parents.
     pub contexts: BTreeMap<String, bool>,
+    /// IntelliJ's options (D-643): reformat what went in ("Reformat
+    /// according to style", `toReformat`), shorten qualified names
+    /// ("Shorten FQ names", `toShortenFQNames`), the key that expands it
+    /// (`shortcut`), and whether it's off (`deactivated`, its checkbox).
+    pub reformat: bool,
+    pub shorten: bool,
+    pub expand_with: ExpandWith,
+    pub deactivated: bool,
+}
+
+impl LiveTemplate {
+    /// A new template as IntelliJ's `TemplateImpl` starts (D-643): names
+    /// shortened, not reformatted, expanding with the default key.
+    pub fn new_user() -> Self {
+        LiveTemplate {
+            shorten: true,
+            ..Default::default()
+        }
+    }
+}
+
+/// The key a template expands with (D-643), IntelliJ's `shortcut`:
+/// the settings' default ("By default expand with"), or its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ExpandWith {
+    #[default]
+    Default,
+    Tab,
+    Enter,
+    Space,
+    /// Only from Insert Live Template (⌘J).
+    None,
+}
+
+impl ExpandWith {
+    /// IntelliJ's attribute value (`TAB`, `ENTER`, `SPACE`, `NONE`; none
+    /// for the default).
+    pub fn attribute(self) -> Option<&'static str> {
+        match self {
+            ExpandWith::Default => None,
+            ExpandWith::Tab => Some("TAB"),
+            ExpandWith::Enter => Some("ENTER"),
+            ExpandWith::Space => Some("SPACE"),
+            ExpandWith::None => Some("NONE"),
+        }
+    }
+
+    pub fn from_attribute(s: Option<&str>) -> Self {
+        match s {
+            Some("TAB") => ExpandWith::Tab,
+            Some("ENTER") => ExpandWith::Enter,
+            Some("SPACE") => ExpandWith::Space,
+            Some("NONE") => ExpandWith::None,
+            _ => ExpandWith::Default,
+        }
+    }
+
+    /// The key it means where the settings' default is `default`.
+    pub fn resolve(self, default: ExpandWith) -> ExpandWith {
+        match self {
+            ExpandWith::Default => match default {
+                ExpandWith::Default => ExpandWith::Tab,
+                d => d,
+            },
+            k => k,
+        }
+    }
+
+    /// As the settings write "By default expand with" (`Tab`, `Enter`,
+    /// `Space`).
+    pub fn from_setting(s: &str) -> Self {
+        match s {
+            "Enter" => ExpandWith::Enter,
+            "Space" => ExpandWith::Space,
+            _ => ExpandWith::Tab,
+        }
+    }
 }
 
 /// A kind of place a template may apply in (`LANG_STATEMENT`), under its
@@ -128,6 +205,11 @@ pub fn parse_xml(xml: &str) -> Result<Vec<LiveTemplate>, String> {
             name: t.attribute("name").unwrap_or("").to_string(),
             description: t.attribute("description").unwrap_or("").to_string(),
             text: t.attribute("value").unwrap_or("").to_string(),
+            // IntelliJ's `Boolean.parseBoolean`: absent is false.
+            reformat: t.attribute("toReformat") == Some("true"),
+            shorten: t.attribute("toShortenFQNames") == Some("true"),
+            expand_with: ExpandWith::from_attribute(t.attribute("shortcut")),
+            deactivated: t.attribute("deactivated") == Some("true"),
             ..Default::default()
         };
         for v in t.children().filter(|n| n.has_tag_name("variable")) {
@@ -135,7 +217,7 @@ pub fn parse_xml(xml: &str) -> Result<Vec<LiveTemplate>, String> {
                 name: v.attribute("name").unwrap_or("").to_string(),
                 expression: v.attribute("expression").unwrap_or("").to_string(),
                 default: v.attribute("defaultValue").unwrap_or("").to_string(),
-                always_stop: v.attribute("alwaysStopAt") != Some("false"),
+                always_stop: v.attribute("alwaysStopAt") == Some("true"),
             });
         }
         for c in t.children().filter(|n| n.has_tag_name("context")) {
@@ -153,6 +235,68 @@ pub fn parse_xml(xml: &str) -> Result<Vec<LiveTemplate>, String> {
         out.push(template);
     }
     Ok(out)
+}
+
+/// Templates as IntelliJ's `<templateSet>` XML (D-643: Copy in the
+/// settings, as IntelliJ's `serializeTemplate`), one set per group they
+/// come from in the first's name, as IntelliJ copies them.
+pub fn to_xml(templates: &[LiveTemplate]) -> String {
+    fn esc(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        for c in s.chars() {
+            match c {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                '"' => out.push_str("&quot;"),
+                '\n' => out.push_str("&#10;"),
+                '\t' => out.push_str("&#9;"),
+                c => out.push(c),
+            }
+        }
+        out
+    }
+    let group = templates.first().map_or("user", |t| t.group.as_str());
+    let mut out = format!("<templateSet group=\"{}\">\n", esc(group));
+    for t in templates {
+        out.push_str(&format!(
+            "  <template name=\"{}\" value=\"{}\"",
+            esc(&t.name),
+            esc(&t.text)
+        ));
+        if let Some(k) = t.expand_with.attribute() {
+            out.push_str(&format!(" shortcut=\"{k}\""));
+        }
+        out.push_str(&format!(
+            " description=\"{}\" toReformat=\"{}\" toShortenFQNames=\"{}\"",
+            esc(&t.description),
+            t.reformat,
+            t.shorten
+        ));
+        if t.deactivated {
+            out.push_str(" deactivated=\"true\"");
+        }
+        out.push_str(">\n");
+        for v in &t.variables {
+            out.push_str(&format!(
+                "    <variable name=\"{}\" expression=\"{}\" defaultValue=\"{}\" alwaysStopAt=\"{}\" />\n",
+                esc(&v.name),
+                esc(&v.expression),
+                esc(&v.default),
+                v.always_stop
+            ));
+        }
+        out.push_str("    <context>\n");
+        for (k, on) in &t.contexts {
+            out.push_str(&format!(
+                "      <option name=\"{}\" value=\"{on}\" />\n",
+                esc(k)
+            ));
+        }
+        out.push_str("    </context>\n  </template>\n");
+    }
+    out.push_str("</templateSet>\n");
+    out
 }
 
 // ── Contexts ─────────────────────────────────────────────────────────────
@@ -176,9 +320,12 @@ pub fn enabled_in(template: &LiveTemplate, id: &str, types: &[ContextType]) -> b
 /// Whether `template` applies where the kinds `at` are (`EVERYWHERE` is
 /// always among them).
 pub fn applies(template: &LiveTemplate, at: &[&str], types: &[ContextType]) -> bool {
-    at.iter()
-        .chain(std::iter::once(&EVERYWHERE))
-        .any(|id| enabled_in(template, id, types))
+    // A template turned off applies nowhere (D-643).
+    !template.deactivated
+        && at
+            .iter()
+            .chain(std::iter::once(&EVERYWHERE))
+            .any(|id| enabled_in(template, id, types))
 }
 
 // ── The template's text ──────────────────────────────────────────────────
@@ -788,6 +935,10 @@ pub fn to_json(entries: &[UserEntry]) -> Value {
                         "always_stop": v.always_stop,
                     })).collect::<Vec<_>>(),
                     "contexts": t.contexts,
+                    "reformat": t.reformat,
+                    "shorten": t.shorten,
+                    "expand_with": t.expand_with.attribute(),
+                    "deactivated": t.deactivated,
                 }),
                 UserEntry::Removed(group, name) => json!({
                     "group": group,
@@ -835,6 +986,15 @@ pub fn from_json(v: &Value) -> Vec<UserEntry> {
                     .flatten()
                     .filter_map(|(k, v)| Some((k.clone(), v.as_bool()?)))
                     .collect(),
+                reformat: o.get("reformat").and_then(Value::as_bool).unwrap_or(false),
+                shorten: o.get("shorten").and_then(Value::as_bool).unwrap_or(false),
+                expand_with: ExpandWith::from_attribute(
+                    o.get("expand_with").and_then(Value::as_str),
+                ),
+                deactivated: o
+                    .get("deactivated")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
             })
         })
         .collect()
@@ -892,6 +1052,10 @@ pub fn diff(built_in: &[LiveTemplate], wanted: &[LiveTemplate]) -> Vec<UserEntry
 /// The settings' key for the user's entries.
 pub const SETTINGS_KEY: &str = "live_templates";
 
+/// Settings ▸ Editor ▸ Live Templates' "By default expand with" (D-643):
+/// `Tab`, `Enter` or `Space`.
+pub const EXPAND_WITH_KEY: &str = "editor.live_templates_expand_with";
+
 // ── In the editor ────────────────────────────────────────────────────────
 
 /// The workbench's live templates (D-627): every language's, the user's
@@ -909,6 +1073,17 @@ pub struct Engine {
     /// The user's entries the templates were made with.
     user_for: Option<Value>,
     popup: Option<Shown>,
+}
+
+/// What a key after an abbreviation did (D-643).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Expanded {
+    /// Nothing: the key does what it otherwise does.
+    No,
+    /// A template went in (true: completion opens at its first field).
+    Inserted(bool),
+    /// Several apply: a list to choose from shows.
+    Choosing,
 }
 
 /// The Insert Live Template popup while it shows.
@@ -1065,35 +1240,85 @@ impl Engine {
         complete
     }
 
-    /// Tab after an abbreviation (IntelliJ's Expand Live Template by
-    /// Tab): its template, if one applies there, goes in. `Some(complete)`
-    /// if it did.
+    /// The abbreviations that expand with Space (D-643), for the editor's
+    /// check as Space is typed.
+    pub fn space_abbreviations(&self, default: ExpandWith) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .templates
+            .iter()
+            .filter(|t| !t.deactivated && t.expand_with.resolve(default) == ExpandWith::Space)
+            .map(|t| t.name.clone())
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// A key after an abbreviation (IntelliJ's Expand Live Template by
+    /// Tab, and by Enter or Space, D-643): the templates by that name that
+    /// apply there and expand with `key` (theirs, else `default`). One
+    /// goes in; several show a list to choose from, as IntelliJ's
+    /// `TemplateManagerImpl` does.
+    pub fn expand_by_key(
+        &mut self,
+        tree: &mut oxide_ui::kit::WidgetTree,
+        editor: oxide_ui::kit::WidgetId,
+        path: &Path,
+        key: ExpandWith,
+        default: ExpandWith,
+    ) -> Expanded {
+        let Some(e) = tree.get_mut_quiet::<oxide_editor::EditorView>(editor) else {
+            return Expanded::No;
+        };
+        if e.in_template()
+            || !e.buffer.sel.is_empty()
+            || e.buffer.has_extra_carets()
+            || e.buffer.read_only()
+        {
+            return Expanded::No;
+        }
+        let site = Self::site(e);
+        let Some(name) = abbreviation(
+            &site.line_before,
+            self.templates
+                .iter()
+                .filter(|t| t.expand_with.resolve(default) == key)
+                .map(|t| t.name.as_str()),
+        ) else {
+            return Expanded::No;
+        };
+        let start = site.caret - name.chars().count();
+        let at = self.contexts_at(path, &site.text, char_to_byte(&site.text, start));
+        let found: Vec<usize> = (0..self.templates.len())
+            .filter(|&i| {
+                let t = &self.templates[i];
+                t.name == name
+                    && t.expand_with.resolve(default) == key
+                    && applies(t, &at, &self.types)
+            })
+            .collect();
+        match found.as_slice() {
+            [] => Expanded::No,
+            [i] => Expanded::Inserted(self.insert(tree, editor, path, *i, start..site.caret, None)),
+            _ => {
+                self.open_list(tree, editor, path, found, start..site.caret, None, &name);
+                Expanded::Choosing
+            }
+        }
+    }
+
+    /// Tab after an abbreviation: [`Self::expand_by_key`] with Tab.
+    /// `Some(complete)` if one went in.
     pub fn expand_by_tab(
         &mut self,
         tree: &mut oxide_ui::kit::WidgetTree,
         editor: oxide_ui::kit::WidgetId,
         path: &Path,
     ) -> Option<bool> {
-        let e = tree.get_mut_quiet::<oxide_editor::EditorView>(editor)?;
-        if e.in_template()
-            || !e.buffer.sel.is_empty()
-            || e.buffer.has_extra_carets()
-            || e.buffer.read_only()
-        {
-            return None;
+        match self.expand_by_key(tree, editor, path, ExpandWith::Tab, ExpandWith::Tab) {
+            Expanded::Inserted(c) => Some(c),
+            _ => None,
         }
-        let site = Self::site(e);
-        let name = abbreviation(
-            &site.line_before,
-            self.templates.iter().map(|t| t.name.as_str()),
-        )?;
-        let start = site.caret - name.chars().count();
-        let at = self.contexts_at(path, &site.text, char_to_byte(&site.text, start));
-        let i = self
-            .templates
-            .iter()
-            .position(|t| t.name == name && applies(t, &at, &self.types))?;
-        Some(self.insert(tree, editor, path, i, start..site.caret, None))
     }
 
     /// Insert Live Template (⌘J), or Surround with Live Template (⌥⌘J):
@@ -1107,7 +1332,6 @@ impl Engine {
         path: &Path,
         surround: bool,
     ) -> Option<&'static str> {
-        use oxide_ui::kit::widgets::{Popup, PopupItem, PopupList};
         self.close(tree);
         let e = tree.get_mut_quiet::<oxide_editor::EditorView>(editor)?;
         if e.buffer.read_only() {
@@ -1177,6 +1401,25 @@ impl Engine {
                 "No live templates apply here"
             });
         }
+        self.open_list(tree, editor, path, items, range, selection, &prefix);
+        None
+    }
+
+    /// The popup of templates `items` (sorted by name) to go over `range`
+    /// (chars) of `editor`, the `prefix` typed lit.
+    #[allow(clippy::too_many_arguments)]
+    fn open_list(
+        &mut self,
+        tree: &mut oxide_ui::kit::WidgetTree,
+        editor: oxide_ui::kit::WidgetId,
+        path: &Path,
+        mut items: Vec<usize>,
+        range: Range<usize>,
+        selection: Option<String>,
+        prefix: &str,
+    ) {
+        use oxide_ui::kit::widgets::{Popup, PopupItem, PopupList};
+        self.close(tree);
         items.sort_by(|a, b| self.templates[*a].name.cmp(&self.templates[*b].name));
         let rows: Vec<PopupItem> = items
             .iter()
@@ -1188,7 +1431,7 @@ impl Engine {
                     matches: if prefix.is_empty() {
                         Vec::new()
                     } else {
-                        std::iter::once(0..prefix.len()).collect()
+                        std::iter::once(0..prefix.len().min(t.name.len())).collect()
                     },
                     label_detail: format!("  {}", t.description),
                     hint: String::new(),
@@ -1198,7 +1441,9 @@ impl Engine {
                 }
             })
             .collect();
-        let e = tree.get_mut_quiet::<oxide_editor::EditorView>(editor)?;
+        let Some(e) = tree.get_mut_quiet::<oxide_editor::EditorView>(editor) else {
+            return;
+        };
         let version = e.buffer.version();
         let cell = e.char_rect(range.start);
         let overlay = tree.show_overlay(
@@ -1224,7 +1469,6 @@ impl Engine {
             items,
             chosen,
         });
-        None
     }
 
     pub fn close(&mut self, tree: &mut oxide_ui::kit::WidgetTree) {
@@ -1267,6 +1511,10 @@ impl Engine {
             text: dedent(code.trim_end_matches('\n')).replace('$', "$$"),
             variables: Vec::new(),
             contexts: [(top.to_string(), true)].into(),
+            // IntelliJ's `SaveAsTemplateAction`: reformatted; a new
+            // `TemplateImpl`'s names shortened.
+            reformat: true,
+            ..LiveTemplate::new_user()
         }
     }
 

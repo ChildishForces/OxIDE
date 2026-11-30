@@ -216,6 +216,9 @@ pub mod actions {
     /// Tab after a live template's abbreviation expands it (D-627);
     /// elsewhere Tab is Tab.
     pub const EXPAND_LIVE_TEMPLATE: Action = Action::new("editor.expandLiveTemplateByTab");
+    /// Enter after an abbreviation whose template expands with Enter
+    /// (D-643); else Enter goes on to the editor.
+    pub const EXPAND_LIVE_TEMPLATE_ENTER: Action = Action::new("editor.expandLiveTemplateByEnter");
     /// ⌘J: the live templates that apply at the caret (D-627).
     pub const INSERT_LIVE_TEMPLATE: Action = Action::new("editor.insertLiveTemplate");
     /// ⌥⌘J: the selection in a live template's `$SELECTION$` (D-627).
@@ -534,6 +537,8 @@ impl Keymap {
             ("shift+backspace", DELETE_BACKWARD),
             ("delete", DELETE_FORWARD),
             ("alt+backspace", DELETE_WORD_BACKWARD),
+            // A live template's abbreviation first (D-643).
+            ("enter", EXPAND_LIVE_TEMPLATE_ENTER),
             ("enter", INSERT_NEWLINE),
             // An editor starts a new line (D-587); elsewhere, a newline.
             ("shift+enter", START_NEW_LINE),
@@ -798,6 +803,7 @@ impl ActionRegistry {
             (SHOW_INTENTION_ACTIONS, "Show Context Actions"),
             (SURROUND_WITH, "Surround With…"),
             (EXPAND_LIVE_TEMPLATE, "Expand Live Template by Tab"),
+            (EXPAND_LIVE_TEMPLATE_ENTER, "Expand Live Template by Enter"),
             (INSERT_LIVE_TEMPLATE, "Insert Live Template…"),
             (SURROUND_WITH_LIVE_TEMPLATE, "Surround with Live Template…"),
             (SAVE_AS_LIVE_TEMPLATE, "Save as Live Template…"),

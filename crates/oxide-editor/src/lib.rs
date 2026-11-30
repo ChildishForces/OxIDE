@@ -171,6 +171,19 @@ pub fn remember_copied(text: &str, whole_lines: bool) {
     LINEWISE.with(|l| *l.borrow_mut() = whole_lines.then(|| text.to_string()));
 }
 
+thread_local! {
+    static SPACE_EXPANDS: std::cell::RefCell<Option<SpaceExpands>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether Space after the line so far expands a live template (D-643).
+pub type SpaceExpands = std::rc::Rc<dyn Fn(&str) -> bool>;
+
+/// The live templates' check as Space is typed (D-643): when it says yes,
+/// the space isn't typed and [`EditorView::take_space_expansion`] says so.
+pub fn set_space_expansion(check: Option<SpaceExpands>) {
+    SPACE_EXPANDS.with(|s| *s.borrow_mut() = check);
+}
+
 /// What was copied in editors, newest first (D-587).
 pub fn clipboard_history() -> Vec<String> {
     HISTORY.with(|h| h.borrow().clone())
@@ -752,6 +765,8 @@ pub struct EditorView {
     snippet: Option<Session>,
     /// Reaching a `complete()` field asks for completion (D-627).
     wants_completion: bool,
+    /// Space held back for a live template (D-643).
+    space_expansion: bool,
     /// Hover docs (D-085): the word under the mouse (chars) and since when
     /// the mouse has rested there; the char last asked about.
     hover_word: Option<(Range<usize>, Instant)>,
@@ -2231,6 +2246,7 @@ impl EditorView {
             link_candidate: None,
             snippet: None,
             wants_completion: false,
+            space_expansion: false,
             hover_word: None,
             hover_asked: None,
             inlays: Vec::new(),
@@ -3983,6 +3999,33 @@ impl EditorView {
     }
 
     /// Reaching a `complete()` field asked for completion: once.
+    /// Space after a live template's abbreviation (D-643): held back for
+    /// the owner to expand.
+    fn holds_space(&mut self, t: &str) -> bool {
+        let hold = t == " "
+            && self.buffer.sel.is_empty()
+            && !self.buffer.has_extra_carets()
+            && self.snippet.is_none()
+            && SPACE_EXPANDS.with(|s| {
+                s.borrow().as_ref().is_some_and(|f| {
+                    let caret = self.buffer.caret();
+                    let (line, col) = self.buffer.char_to_line_col(caret);
+                    let before: String = self.buffer.line(line).chars().take(col).collect();
+                    f(&before)
+                })
+            });
+        if hold {
+            self.space_expansion = true;
+        }
+        hold
+    }
+
+    /// Whether Space was held back for a live template since the last
+    /// call (D-643); the owner expands it, else types the space.
+    pub fn take_space_expansion(&mut self) -> bool {
+        std::mem::take(&mut self.space_expansion)
+    }
+
     pub fn take_wants_completion(&mut self) -> bool {
         std::mem::take(&mut self.wants_completion)
     }
@@ -5243,6 +5286,9 @@ impl EditorView {
                     && !t.is_empty()
                     && t.chars().all(|c| !c.is_control()) =>
             {
+                if self.holds_space(t) {
+                    return true;
+                }
                 // What the keyboard types pairs brackets and quotes (D-583).
                 self.buffer.type_text(t);
                 self.reveal_caret();
@@ -6644,6 +6690,9 @@ impl Widget for EditorView {
                             text: text.clone(),
                             cursor: *cursor,
                         });
+                    }
+                    Ime::Commit(text) if self.holds_space(text) => {
+                        self.preedit = None;
                     }
                     Ime::Commit(text) => {
                         self.preedit = None;

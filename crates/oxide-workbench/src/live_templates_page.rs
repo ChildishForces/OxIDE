@@ -637,7 +637,7 @@ impl LiveTemplatesPage {
                     (_, cur) => LiveTemplate {
                         group: cur.map_or_else(|| USER_GROUP.to_string(), |c| c.group),
                         contexts: [(EVERYWHERE.to_string(), true)].into(),
-                        ..Default::default()
+                        ..LiveTemplate::new_user()
                     },
                 };
                 t.name = self.unique_name(&t.group, &t.name);

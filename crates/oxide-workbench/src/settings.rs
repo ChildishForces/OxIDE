@@ -1031,6 +1031,16 @@ pub fn platform() -> Vec<SettingDef> {
         .section("Testing")
         .help("How long after a file changes a test run with Rerun Automatically on runs again. The test runner's Test Runner Settings ▸ Set Auto-Test Delay sets it for the project.")
         .per_project(),
+        // Live Templates' "By default expand with" (D-643), on the
+        // page's own form.
+        SettingDef::choice(
+            crate::live_templates::EXPAND_WITH_KEY,
+            "By default expand with",
+            crate::settings_dialog::LIVE_TEMPLATES_PAGE,
+            &[("Tab", "Tab"), ("Enter", "Enter"), ("Space", "Space")],
+            "Tab",
+        )
+        .help("The key that expands a live template's abbreviation, for the templates that don't choose their own."),
         // IntelliJ's Advanced Settings ▸ Run/Debug (D-642).
         SettingDef::bool(
             "run.confirm_rerun",

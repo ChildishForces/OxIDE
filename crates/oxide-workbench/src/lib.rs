@@ -3662,6 +3662,7 @@ impl Workbench {
         self.analysis.auto_completion = s.bool("editor.completion.auto_popup");
         let user = s.live_templates();
         self.live_templates.sync_settings(&user);
+        self.sync_space_expansion();
         for (editor, path) in self.all_docs() {
             let pairs = self.pairs_for(&path);
             let hook = language::typed_hook_for(&self.pairs, &path, &self.settings);
@@ -10976,6 +10977,74 @@ impl Workbench {
         self.live_templates = live_templates::Engine::new(contributions);
         let user = self.settings.live_templates();
         self.live_templates.sync_settings(&user);
+        self.sync_space_expansion();
+    }
+
+    /// Settings ▸ Editor ▸ Live Templates' "By default expand with"
+    /// (D-643).
+    fn expand_default(&self) -> live_templates::ExpandWith {
+        live_templates::ExpandWith::from_setting(
+            &self.settings.text(live_templates::EXPAND_WITH_KEY),
+        )
+    }
+
+    /// The editors' check as Space is typed (D-643): the abbreviations
+    /// that expand with Space, by the templates and settings now.
+    fn sync_space_expansion(&mut self) {
+        let names = self
+            .live_templates
+            .space_abbreviations(self.expand_default());
+        oxide_editor::set_space_expansion(if names.is_empty() {
+            None
+        } else {
+            Some(Rc::new(move |line: &str| {
+                live_templates::abbreviation(line, names.iter().map(String::as_str)).is_some()
+            }))
+        });
+    }
+
+    /// A live template by Tab, Enter or Space (D-643): what the key did.
+    fn expand_live_template(
+        &mut self,
+        tree: &mut WidgetTree,
+        key: live_templates::ExpandWith,
+    ) -> live_templates::Expanded {
+        let Some(d) = self.editors.active() else {
+            return live_templates::Expanded::No;
+        };
+        let (editor, path) = (d.editor, d.path.clone());
+        let default = self.expand_default();
+        let r = self
+            .live_templates
+            .expand_by_key(tree, editor, &path, key, default);
+        if let live_templates::Expanded::Inserted(complete) = r {
+            self.analysis.cancel_completion(tree);
+            self.after_live_template(tree, editor, complete);
+        }
+        r
+    }
+
+    /// Space held back by an editor for a live template (D-643): it
+    /// expands, else the space goes in after all.
+    fn poll_space_expansion(&mut self, tree: &mut WidgetTree) {
+        let Some(d) = self.editors.active() else {
+            return;
+        };
+        let editor = d.editor;
+        if !tree
+            .get_mut_quiet::<EditorView>(editor)
+            .is_some_and(|e| e.take_space_expansion())
+        {
+            return;
+        }
+        if self.expand_live_template(tree, live_templates::ExpandWith::Space)
+            == live_templates::Expanded::No
+            && let Some(e) = tree.get_mut::<EditorView>(editor)
+        {
+            e.buffer.type_text(" ");
+            let f = tree.frame(editor);
+            tree.invalidate(f);
+        }
     }
 
     /// Languages' movers (D-604).
@@ -12628,6 +12697,7 @@ impl Workbench {
                 }
             }
         }
+        self.poll_space_expansion(tree);
         self.run_live_templates(tree);
         let styler = self.syntax.code_styler();
         self.analysis.completion.sync_docs(tree, &styler);
@@ -17832,12 +17902,25 @@ impl Workbench {
             {
                 return false;
             }
-            let (editor, path) = (d.editor, d.path.clone());
-            let Some(complete) = self.live_templates.expand_by_tab(tree, editor, &path) else {
+            if self.expand_live_template(tree, live_templates::ExpandWith::Tab)
+                == live_templates::Expanded::No
+            {
+                return false;
+            }
+        } else if *action == actions::EXPAND_LIVE_TEMPLATE_ENTER {
+            // Enter after an abbreviation that expands with it (D-643);
+            // with the lookup up, Enter is the lookup's.
+            let Some(d) = self.editors.active() else {
                 return false;
             };
-            self.analysis.cancel_completion(tree);
-            self.after_live_template(tree, editor, complete);
+            if tree.focused() != Some(d.editor)
+                || self.live_templates.is_open()
+                || self.analysis.completion.selected(tree).is_some()
+                || self.expand_live_template(tree, live_templates::ExpandWith::Enter)
+                    == live_templates::Expanded::No
+            {
+                return false;
+            }
         } else if *action == actions::SAVE_AS_LIVE_TEMPLATE {
             // The selection as a new template in Settings (D-628).
             let Some(d) = self.editors.active() else {
@@ -19899,6 +19982,119 @@ mod tests {
     /// Tab; elsewhere (a comment) Tab is Tab; ⌘J lists those that apply
     /// and Enter inserts one; ⌥⌘J surrounds the selection; the user's
     /// own template, from the settings, expands too.
+    /// The key a template expands with (D-643): its own (Enter, Space,
+    /// none), else "By default expand with"; a template turned off
+    /// doesn't; two by one name that apply show a list to choose from.
+    #[test]
+    fn live_templates_expand_with_their_keys() {
+        use live_templates::{ContextType, EVERYWHERE, LiveTemplatesContribution, parse_xml};
+        let (mut tree, mut wb, dir) = bench();
+        let xml = r#"<templateSet group="T">
+            <template name="en" value="ENTER();" shortcut="ENTER"><context><option name="T_CODE" value="true"/></context></template>
+            <template name="sp" value="SPACE();" shortcut="SPACE"><context><option name="T_CODE" value="true"/></context></template>
+            <template name="no" value="NONE();" shortcut="NONE"><context><option name="T_CODE" value="true"/></context></template>
+            <template name="df" value="DEFAULT();"><context><option name="T_CODE" value="true"/></context></template>
+            <template name="off" value="OFF();" deactivated="true"><context><option name="T_CODE" value="true"/></context></template>
+            <template name="dup" value="ONE();"><context><option name="T_CODE" value="true"/></context></template>
+        </templateSet>"#;
+        let mut templates = parse_xml(xml).unwrap();
+        let mut other = templates.last().unwrap().clone();
+        other.group = "U".into();
+        other.text = "TWO();".into();
+        templates.push(other);
+        wb.set_live_templates(vec![LiveTemplatesContribution {
+            extensions: vec!["tpl"],
+            contexts: vec![ContextType {
+                id: "T_CODE",
+                title: "Code",
+                parent: EVERYWHERE,
+            }],
+            context_at: Some(std::sync::Arc::new(|_: &str, _: usize| vec!["T_CODE"])),
+            templates,
+            functions: Vec::new(),
+        }]);
+        std::fs::write(dir.join("a.tpl"), "").unwrap();
+        wb.open(&mut tree, &dir.join("a.tpl")).unwrap();
+        let editor = wb.editors.active().unwrap().editor;
+        tree.set_focus(Some(editor));
+        let keymap = oxide_ui::kit::Keymap::default_macos();
+        let press = |wb: &mut Workbench, tree: &mut WidgetTree, keys: &str| {
+            let k = oxide_ui::kit::Keystroke::parse(keys).unwrap();
+            for a in keymap.lookup(&k) {
+                if tree.perform_action(a).is_some() || wb.perform_action_without_cx(tree, a) {
+                    return;
+                }
+            }
+        };
+        let typed = |wb: &mut Workbench, tree: &mut WidgetTree, t: &str| {
+            for c in t.chars() {
+                tree.key_event(&oxide_ui::kit::Event::Ime(winit::event::Ime::Commit(
+                    c.to_string(),
+                )));
+                wb.poll_space_expansion(tree);
+            }
+        };
+        let take = |tree: &mut WidgetTree| {
+            let e = tree.get_mut::<EditorView>(editor).unwrap();
+            let t = e.buffer.text();
+            let n = e.buffer.len_chars();
+            e.buffer.set_caret(0, false);
+            e.buffer.set_caret(n, true);
+            e.buffer.insert("");
+            t
+        };
+        // Enter, its own key; Tab isn't.
+        typed(&mut wb, &mut tree, "en");
+        press(&mut wb, &mut tree, "tab");
+        assert_eq!(take(&mut tree).trim_end(), "en", "not expanded");
+        typed(&mut wb, &mut tree, "en");
+        press(&mut wb, &mut tree, "enter");
+        assert_eq!(take(&mut tree), "ENTER();");
+        // Space, its own; other words type their spaces.
+        typed(&mut wb, &mut tree, "x sp");
+        typed(&mut wb, &mut tree, " ");
+        assert_eq!(take(&mut tree), "x SPACE();");
+        // None: only from ⌘J.
+        typed(&mut wb, &mut tree, "no");
+        press(&mut wb, &mut tree, "tab");
+        assert_eq!(take(&mut tree).trim_end(), "no", "not expanded");
+        // The default: Tab, then Space when the settings say so.
+        typed(&mut wb, &mut tree, "df");
+        press(&mut wb, &mut tree, "tab");
+        assert_eq!(take(&mut tree), "DEFAULT();");
+        wb.settings.set(
+            live_templates::EXPAND_WITH_KEY,
+            Some(serde_json::Value::String("Space".into())),
+            settings::Scope::Global,
+        );
+        wb.sync_space_expansion();
+        typed(&mut wb, &mut tree, "df ");
+        assert_eq!(take(&mut tree), "DEFAULT();");
+        wb.settings.set(
+            live_templates::EXPAND_WITH_KEY,
+            None,
+            settings::Scope::Global,
+        );
+        wb.sync_space_expansion();
+        // Turned off.
+        typed(&mut wb, &mut tree, "off");
+        press(&mut wb, &mut tree, "tab");
+        assert_eq!(take(&mut tree).trim_end(), "off", "not expanded");
+        // Two of one name: a list, and the one chosen goes in.
+        typed(&mut wb, &mut tree, "dup");
+        press(&mut wb, &mut tree, "tab");
+        assert!(wb.live_templates.is_open(), "a list to choose from");
+        assert_eq!(take_text(&mut tree, editor), "dup");
+        oxide_editor::set_space_expansion(None);
+        let _ = std::fs::remove_dir_all(&dir);
+        fn take_text(tree: &mut WidgetTree, editor: WidgetId) -> String {
+            tree.get_mut_quiet::<EditorView>(editor)
+                .unwrap()
+                .buffer
+                .text()
+        }
+    }
+
     #[test]
     fn live_templates_expand_by_tab_and_from_the_popups() {
         use live_templates::{ContextType, EVERYWHERE, LiveTemplatesContribution, parse_xml};

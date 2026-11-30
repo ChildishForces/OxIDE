@@ -9392,6 +9392,16 @@ Chris's answers to the questions left in D-616, D-618, D-622, D-623, D-625, D-62
 - **Verified:** a workbench test (no question when not running; Cancel; Stop and Rerun with "do not show" turning the option off; none for a configuration allowing several instances, nor for the title bar's Rerun). Live (`/tmp/oxide-s1/b2`): `sleep 20` run twice from Run Anything showed the dialog over the running tab.
 - **Left out:** IntelliJ's second question, for *incompatible* configurations (`userApprovesStopForIncompatibleConfigurations`), applies to configuration types that declare themselves incompatible with others (application servers); no OxIDE type does.
 
+### D-643 · Live templates' options and keys: Tab, Enter or Space, turned off, and a list for clashes
+
+- **What:** D-627's and D-628's gaps, from IntelliJ's `TemplateSettings` and `TemplateImpl`:
+  - **Each template's options**, read and written as IntelliJ's XML (`toReformat`, `toShortenFQNames`, `shortcut` = `TAB`/`ENTER`/`SPACE`/`NONE` or absent for the default, `deactivated`), kept in the user's entries too: `LiveTemplate::{reformat, shorten, expand_with, deactivated}`. Absent flags are false, as IntelliJ's `Boolean.parseBoolean` reads them (`alwaysStopAt` too, which D-627 read as true; every shipped variable spells it out). A new template starts as `TemplateImpl` does (names shortened, not reformatted); Save as Live Template's is reformatted, as `SaveAsTemplateAction`'s.
+  - **The key:** a template's own, else "By default expand with" (`editor.live_templates_expand_with`: Tab, Enter or Space; Tab by default). Tab as before; Enter by a new action bound before Insert Newline (the lookup keeps Enter while it's up); Space through a check the editors make as Space is typed (`oxide_editor::set_space_expansion`, the abbreviations that expand with Space): the space is held back, and typed after all when no template applies there. `NONE`: only from ⌘J.
+  - **Turned off** (`deactivated`): applies nowhere, ⌘J and ⌥⌘J included.
+  - **A clash:** two templates by one name that apply there (in different groups) show the list to choose from, as `TemplateManagerImpl` does; D-627 took the first.
+  - **Copying as XML** (`live_templates::to_xml`, IntelliJ's `serializeTemplate`), for the settings page's Copy and Paste.
+- **Verified:** a workbench test (Enter, Space, none, the default by Tab and then by Space, a template turned off, the list for two of one name) beside D-627's.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
