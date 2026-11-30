@@ -217,6 +217,16 @@ impl Workbench {
             .iter()
             .flat_map(|p| p.contributions.status_choices.iter().cloned())
             .collect();
+        // How the project builds, and Run Anything's commands (D-614,
+        // D-618).
+        self.project_builds = parts
+            .iter()
+            .filter_map(|p| p.contributions.build.clone())
+            .collect();
+        self.run_anything = parts
+            .iter()
+            .flat_map(|p| p.contributions.run_anything.iter().cloned())
+            .collect();
         let live: Vec<live_preview::LivePreviewContribution> = parts
             .iter()
             .flat_map(|p| p.contributions.live_previews.iter().cloned())

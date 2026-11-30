@@ -164,18 +164,18 @@
 **Needs:** Nothing.
 
 - [ ] Cargo tool window actions (§1 Quick start guide; Medium)
-- [ ] Build action (§1 Quick start guide; Medium)
+- [x] Build action (§1 Quick start guide; Medium): D-614, Build ▸ Build Project and Build Selected Configuration
 - [ ] Run Anything (double Ctrl) (§1 Keyboard shortcuts; Medium)
-- [ ] Show the first error in the editor when a build fails (§1 Reference: Cargo settings; Medium)
+- [x] Show the first error in the editor when a build fails (§1 Reference: Cargo settings; Medium): D-614, with IntelliJ's setting
 - [ ] Run / Debug / Run with Coverage from the tree (§2 Project tool window; Medium)
 - [ ] Run a target by double-click (§2 Cargo tool window; Medium)
 - [ ] Execute Cargo Command button (§2 Cargo tool window; Medium)
-- [ ] Before launch tasks (§2 Run/debug configurations; Medium)
+- [x] Before launch tasks (§2 Run/debug configurations; Medium): D-615, Build, another configuration, a command
 - [ ] Run several configurations at once / compound configurations (§2 Run/debug configurations; Medium)
 - [ ] Cargo configuration options (§2 Cargo run/debug configuration; Medium)
 - [ ] Profile switcher (dev / release / custom) (§2 Switch Cargo profiles; Medium)
-- [ ] **Build Project / Build configuration (Ctrl+F9)** (§2 Build and run; High)
-- [ ] Build Output tab with Apply fix (§2 Build and run; Medium)
+- [x] **Build Project / Build configuration (Ctrl+F9)** (§2 Build and run; High): D-614, ⌘F9 (`cargo build --workspace --all-targets`)
+- [x] Build Output tab with Apply fix (§2 Build and run; Medium): D-614
 - [ ] Run Anything popup (double Ctrl) (§2 Run Anything; Medium)
 - [x] **Break on panic** (§2 Breakpoints; High): D-613, a function breakpoint on `rust_panic`, on by default, in View Breakpoints
 - [ ] Run tests in a folder / file from the Project view (§2 Run tests; Medium)

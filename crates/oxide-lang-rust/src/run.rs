@@ -11,6 +11,9 @@
 
 use std::path::{Path, PathBuf};
 
+use oxide_workbench::builds::{
+    BuildCommand, BuildFix, BuildLine, BuildMessage, BuildOutput, FixEdit, MakeReader, Severity,
+};
 use oxide_workbench::language::{Runnable, RunnableKind};
 use oxide_workbench::profile::{DebugPlan, RunConfig};
 use oxide_workbench::run_configs::{
@@ -360,6 +363,9 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
             })
         }),
         debug: Some(Box::new(debug)),
+        // Building without running (D-614): Build Selected Configuration,
+        // and the Build step before each launch.
+        build: Some(Box::new(build_command)),
         runnables: Some((
             "rust",
             Box::new(|file, r| {
@@ -530,6 +536,179 @@ pub fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
     })
 }
 
+/// Cargo's messages as JSON, rendered with colours (D-614).
+const JSON_MESSAGES: &str = "--message-format=json-diagnostic-rendered-ansi";
+
+/// The Cargo arguments that build what `args` runs without running it
+/// (D-614), as RustRover's Build: `run` → `build`, `test` → `test
+/// --no-run`, `bench` → `bench --no-run`; `build`, `check` and `clippy` as
+/// they are. Arguments after `--` go (they're the program's); Cargo's
+/// messages come as JSON for the Build window.
+pub fn build_args(args: &[String]) -> Result<Vec<String>, String> {
+    let cargo: Vec<String> = args.iter().take_while(|a| *a != "--").cloned().collect();
+    let (sub, opts) = cargo.split_first().ok_or("No Cargo command")?;
+    let mut out: Vec<String> = match sub.as_str() {
+        "run" | "r" => vec!["build".into()],
+        "test" | "t" => vec!["test".into(), "--no-run".into()],
+        "bench" => vec!["bench".into(), "--no-run".into()],
+        "build" | "b" | "check" | "c" | "clippy" => vec![sub.clone()],
+        other => return Err(format!("`cargo {other}` doesn't build anything")),
+    };
+    out.extend(opts.iter().cloned());
+    if !out.iter().any(|a| a.starts_with("--message-format")) {
+        out.push(JSON_MESSAGES.into());
+    }
+    Ok(out)
+}
+
+/// A Cargo configuration built without running (D-614): its build
+/// arguments in its working directory, Cargo's messages read into the
+/// Build window.
+pub fn build_command(root: &Path, values: &Values) -> Result<BuildCommand, String> {
+    let (program, args) = cargo_command(values);
+    let args = build_args(&args)?;
+    let name = root
+        .file_name()
+        .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
+    Ok(BuildCommand {
+        title: format!("Build {name}"),
+        config: RunConfig {
+            name: String::new(),
+            program,
+            args,
+            cwd: folder(root, values.get(CWD)),
+            env: Vec::new(),
+        },
+        reader: Some(messages_reader(root.to_path_buf())),
+    })
+}
+
+/// Build ▸ Build Project (D-614), as RustRover's: `cargo build` of the
+/// whole workspace, all its targets (tests, examples and benches too, as
+/// its "Compile all project targets" does by default).
+pub fn project_build(root: &Path) -> BuildCommand {
+    let name = root
+        .file_name()
+        .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
+    BuildCommand {
+        title: format!("Build {name}"),
+        config: RunConfig {
+            name: String::new(),
+            program: "cargo".into(),
+            args: ["build", "--workspace", "--all-targets", JSON_MESSAGES]
+                .map(String::from)
+                .into(),
+            cwd: root.to_path_buf(),
+            env: Vec::new(),
+        },
+        reader: Some(messages_reader(root.to_path_buf())),
+    }
+}
+
+/// Reads Cargo's JSON messages (D-614): the compiler's errors and
+/// warnings as messages (where they point, their text, their fixes);
+/// its other notes as text; the rest (artifacts, build scripts' results)
+/// left out. A line that isn't JSON (a build script's output) is shown.
+pub fn messages_reader(root: PathBuf) -> MakeReader {
+    std::rc::Rc::new(move || Box::new(CargoMessages { root: root.clone() }) as Box<dyn BuildOutput>)
+}
+
+struct CargoMessages {
+    /// The workspace's folder: the compiler's paths are relative to it.
+    root: PathBuf,
+}
+
+impl BuildOutput for CargoMessages {
+    fn line(&mut self, line: &str) -> Vec<BuildLine> {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim_end()) else {
+            return vec![BuildLine::Text(line.to_string())];
+        };
+        if v["reason"] != "compiler-message" {
+            return Vec::new();
+        }
+        let m = &v["message"];
+        match compiler_message(&self.root, m) {
+            Some(msg) => vec![BuildLine::Message(msg)],
+            None => m["rendered"]
+                .as_str()
+                .map(|r| vec![BuildLine::Text(r.to_string())])
+                .unwrap_or_default(),
+        }
+    }
+}
+
+/// An error or warning from rustc's JSON (`message`), where its primary
+/// span points; with a fix for each suggestion its children make, as
+/// intellij-rust's Apply Fix (whatever their applicability). Notes, and
+/// the "aborting due to…" and "N warnings emitted" summaries, are `None`.
+fn compiler_message(root: &Path, m: &serde_json::Value) -> Option<BuildMessage> {
+    let severity = match m["level"].as_str()? {
+        "error" | "error: internal compiler error" => Severity::Error,
+        "warning" => Severity::Warning,
+        _ => return None,
+    };
+    let text = m["message"].as_str()?;
+    let spans = m["spans"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if spans.is_empty()
+        && (text.starts_with("aborting due to")
+            || text.ends_with("warning emitted")
+            || text.ends_with("warnings emitted"))
+    {
+        return None;
+    }
+    let path = |s: &serde_json::Value| -> Option<PathBuf> {
+        let f = Path::new(s["file_name"].as_str()?);
+        Some(if f.is_absolute() {
+            f.to_path_buf()
+        } else {
+            root.join(f)
+        })
+    };
+    let primary = spans.iter().find(|s| s["is_primary"] == true);
+    let num = |s: &serde_json::Value, k: &str| s[k].as_u64().unwrap_or(1).max(1) as usize - 1;
+    let level = if severity == Severity::Error {
+        "error"
+    } else {
+        "warning"
+    };
+    let title = match m["code"]["code"].as_str() {
+        Some(code) => format!("{level}[{code}]: {text}"),
+        None => format!("{level}: {text}"),
+    };
+    let fixes = m["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let edits: Vec<FixEdit> = c["spans"]
+                .as_array()?
+                .iter()
+                .filter_map(|s| {
+                    s["suggestion_applicability"].as_str()?;
+                    Some(FixEdit {
+                        file: path(s)?,
+                        bytes: s["byte_start"].as_u64()? as usize..s["byte_end"].as_u64()? as usize,
+                        text: s["suggested_replacement"].as_str()?.to_string(),
+                    })
+                })
+                .collect();
+            (!edits.is_empty()).then(|| BuildFix {
+                title: c["message"].as_str().unwrap_or("Apply fix").to_string(),
+                edits,
+            })
+        })
+        .collect();
+    Some(BuildMessage {
+        severity,
+        title,
+        file: primary.and_then(path),
+        line: primary.map_or(0, |s| num(s, "line_start")),
+        col: primary.map_or(0, |s| num(s, "column_start")),
+        rendered: m["rendered"].as_str().unwrap_or(text).to_string(),
+        fixes,
+    })
+}
+
 /// The program (`command`, Cargo by default) and its arguments (`args`).
 /// Before `args` existed, `command` held the arguments: read that too.
 fn cargo_command(values: &Values) -> (String, Vec<String>) {
@@ -674,6 +853,49 @@ mod tests {
             "then the test runner's flags"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Building without running (D-614): the build each command makes,
+    /// and Cargo's messages read (where they point, their fixes).
+    #[test]
+    fn configurations_build_and_cargo_messages_read() {
+        let a = |s: &str| split_args(s);
+        assert_eq!(
+            build_args(&a("run --bin app -- --port 80")).unwrap(),
+            a("build --bin app --message-format=json-diagnostic-rendered-ansi")
+        );
+        assert_eq!(
+            build_args(&a("test -p svc --lib -- x --exact")).unwrap()[..4],
+            a("test --no-run -p svc")[..]
+        );
+        assert!(build_args(&a("fmt")).is_err());
+        let line = r#"{"reason":"compiler-message","message":{"message":"cannot find value `y` in this scope","code":{"code":"E0425"},"level":"error","spans":[{"file_name":"src/main.rs","byte_start":76,"byte_end":77,"line_start":4,"line_end":4,"column_start":20,"column_end":21,"is_primary":true,"suggested_replacement":null,"suggestion_applicability":null}],"children":[{"message":"a local variable with a similar name exists","level":"help","spans":[{"file_name":"src/main.rs","byte_start":76,"byte_end":77,"line_start":4,"column_start":20,"is_primary":true,"suggested_replacement":"s","suggestion_applicability":"MaybeIncorrect"}]}],"rendered":"error[E0425]: cannot find value `y` in this scope\n"}}"#;
+        let mut r = (messages_reader(PathBuf::from("/w")))();
+        let out = r.line(line);
+        let [BuildLine::Message(m)] = out.as_slice() else {
+            panic!("{out:?}")
+        };
+        assert_eq!(m.severity, Severity::Error);
+        assert_eq!(m.title, "error[E0425]: cannot find value `y` in this scope");
+        assert_eq!(m.file.as_deref(), Some(Path::new("/w/src/main.rs")));
+        assert_eq!((m.line, m.col), (3, 19));
+        assert_eq!(m.fixes.len(), 1);
+        assert_eq!(
+            m.fixes[0].title,
+            "a local variable with a similar name exists"
+        );
+        assert_eq!(m.fixes[0].edits[0].bytes, 76..77);
+        assert_eq!(m.fixes[0].edits[0].text, "s");
+        // Notes are text; artifacts are left out; other lines shown.
+        let note = r#"{"reason":"compiler-message","message":{"message":"For more information","level":"failure-note","spans":[],"children":[],"rendered":"For more information\n"}}"#;
+        assert_eq!(
+            r.line(note),
+            [BuildLine::Text("For more information\n".into())]
+        );
+        assert!(r.line(r#"{"reason":"compiler-artifact"}"#).is_empty());
+        assert_eq!(r.line("hello\n"), [BuildLine::Text("hello\n".into())]);
+        let abort = r#"{"reason":"compiler-message","message":{"message":"aborting due to 2 previous errors","level":"error","spans":[],"children":[],"rendered":"error: aborting\n"}}"#;
+        assert_eq!(r.line(abort), [BuildLine::Text("error: aborting\n".into())]);
     }
 
     #[test]

@@ -127,6 +127,28 @@ pub struct Contributions {
     pub gutter_toggles: Vec<GutterToggles>,
     /// Choices in the status bar (D-602: the target analysed for).
     pub status_choices: Vec<StatusChoice>,
+    /// How the project builds (D-614): Build ▸ Build Project (⌘F9), from
+    /// the settings (a profile chosen in them).
+    pub build: Option<ProjectBuild>,
+    /// Commands Run Anything offers and runs (D-618).
+    pub run_anything: Vec<RunAnything>,
+}
+
+/// How a project builds (see [`Contributions::build`]).
+pub type ProjectBuild = Rc<dyn Fn(&Settings) -> Option<crate::builds::BuildCommand>>;
+
+/// A tool's commands in Run Anything (D-618): what it suggests for what's
+/// typed, and the configuration that runs a command line starting with
+/// its word.
+#[derive(Clone)]
+pub struct RunAnything {
+    /// The word a command starts with (a tool's name).
+    pub word: &'static str,
+    /// Command lines to suggest (the tool's commands, the project's
+    /// targets), whole: filtered by what's typed.
+    pub suggestions: Rc<dyn Fn() -> Vec<String>>,
+    /// The configuration running a command line (its type and values).
+    pub configuration: fn(&str) -> Option<RunRequest>,
 }
 
 /// Checkboxes in the gutter (D-602): items a file names that settings
@@ -312,6 +334,8 @@ pub enum BuildEvent {
     Output { text: String, kind: OutputKind },
     /// The run ended: how, and a line about it if it failed.
     Finished { ok: bool, message: Option<String> },
+    /// A compiler's message (D-614): a row in the tree, under its file.
+    Message(crate::builds::BuildMessage),
 }
 
 /// What a line of build output is.
@@ -369,6 +393,12 @@ pub trait BackgroundTask {
     /// double-clicked in the profile's tool window, D-464): each runs as a
     /// ▶ does, as a temporary configuration. Polled on the UI thread.
     fn take_runs(&mut self) -> Vec<RunRequest> {
+        Vec::new()
+    }
+    /// Builds to run, asked for since the last call (D-619: the linter
+    /// from the profile's tool window), in the Build window as Build
+    /// Project's. Polled on the UI thread.
+    fn take_builds(&mut self) -> Vec<crate::builds::BuildCommand> {
         Vec::new()
     }
     /// Files in the project changed on disk (created, changed or removed;

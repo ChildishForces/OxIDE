@@ -145,9 +145,33 @@ You can have OxIDE play a sound when a run finishes or fails: see **Settings ▸
 - {{action:run.stop}} stops the debug session if there is one, otherwise the run shown in the Run tool window. It's also the red **Stop** button in the title bar.
 - To run again, use **Rerun** in the title bar (while the selected configuration runs), **Rerun** in the Run tool window, or {{action:run.run}}.
 
+## Before launch
+
+Each configuration has a **Before launch** list in Edit Configurations: steps that run, in order, before the configuration itself. Each step is waited for, and if one fails the configuration doesn't launch (OxIDE says so in the status bar). The steps are:
+
+- **Build**: builds the configuration without running it, as **Build Selected Configuration** does (see below). Configurations whose type can build start with this step, so a compile error shows in the Build window, with the first error in the editor, instead of in the Run window's output.
+- **Run Another Configuration**: runs that configuration and waits until its program ends.
+- **Run External Command**: runs a command line in the project's folder, its output in the Build window, and waits for it.
+
+Use **Move Up**, **Move Down** and **Remove** beside a step, or choose a step under the list and click **Add**. Remove every step for a configuration that should launch at once. Steps apply to running and debugging alike. In `.oxide/run.toml` they're the `before` list: `"build"`, `"run:Name"` or `"command:line"`.
+
+## Building
+
+The **Build** menu builds without running anything:
+
+- {{action:build.buildProject}} builds the whole project, with the build tool of the project's profile.
+- {{action:build.buildConfiguration}} builds what the configuration selected in the title bar runs.
+- {{action:build.stop}} stops a build under way.
+
+A build opens the **Build** tool window at its **Build Output** tab. On the left, the build's headline (running, finished, or failed and why, with when and how long it took), then the compiler's errors and warnings, grouped under their files, each with its line. Double-click a message, or select it and press Enter, to open its place in the editor. When a message comes with a suggested fix, select it and click **Apply Fix** (the bulb in the strip on the left) to make the change. On the right is the build tool's whole output.
+
+When a build fails, OxIDE opens its first error in the editor. Turn this off with **Automatically show first error in editor** in **Settings ▸ Build, Execution, Deployment ▸ Build**. The same message twice (a file built once for a program and again for its tests) is listed once.
+
+**Rerun** in the strip on the left builds again ({{action:build.buildAgain}}), and **Stop** stops the build.
+
 ## The Build tool window
 
-Some profiles report work such as syncing the project with its build tool in the **Build** tool window, at the bottom. It has a tab for each kind of work, each showing its last run as a tree of steps (each with a status icon and how long it took) beside the tools' output.
+Some profiles report work such as syncing the project with its build tool in the **Build** tool window, at the bottom. It has a tab for each kind of work, each showing its last run as a tree of steps (each with a status icon and how long it took) beside the tools' output. Builds have the **Build Output** tab (see [Building](#building)).
 
 ## Background tasks
 

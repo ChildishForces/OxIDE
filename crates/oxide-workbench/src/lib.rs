@@ -26,6 +26,7 @@ mod branch_widget;
 mod branches;
 mod breadcrumbs;
 mod build;
+pub mod builds;
 mod bulb;
 mod call_hierarchy;
 mod change_signature;
@@ -1516,6 +1517,16 @@ pub struct Workbench {
     debug: debug::Debug,
     /// The Build tool window (D-252).
     build: build::Build,
+    /// Builds (D-614): the one under way, and the active profiles' project
+    /// builds; their commands for Run Anything (D-618).
+    builder: builds::Builder,
+    project_builds: Vec<profile::ProjectBuild>,
+    run_anything: Vec<profile::RunAnything>,
+    /// The Build window was shown for the build under way.
+    build_shown: bool,
+    /// A configuration waiting on its steps before launch (D-615).
+    launching: Option<Launching>,
+    launch_seq: u64,
     /// Coding agents (ADR 0014, D-260).
     agents: agents::Agents,
     /// The Notifications tool window (D-326).
@@ -1798,6 +1809,22 @@ fn stripe_style(right: bool, top: f32) -> Style {
 /// workbench (its tool windows', plugins' and profiles' come with it), for
 /// [`Workbench::install`] and for the documentation's keys without a window
 /// (`oxide mcp`, D-431).
+/// A configuration launching after its steps (D-615).
+struct Launching {
+    id: u64,
+    name: String,
+    debug: bool,
+    steps: std::collections::VecDeque<run_configs::BeforeLaunch>,
+    waiting: Option<LaunchWait>,
+}
+
+/// What a launch waits for: a build (or command) it started, or another
+/// configuration's run to end.
+enum LaunchWait {
+    Build,
+    Run(String),
+}
+
 pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
     for (keys, action, title) in [
         ("cmd+w", CLOSE_TAB, "Close Tab"),
@@ -1809,6 +1836,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
             "Run Context Configuration",
         ),
         ("cmd+f2", run::STOP, "Stop"),
+        ("cmd+f9", builds::BUILD_PROJECT, "Build Project"),
         ("ctrl+alt+r", run::CHOOSE_RUN, "Run…"),
         ("ctrl+alt+d", run::CHOOSE_DEBUG, "Debug…"),
         (
@@ -1864,6 +1892,9 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (debug::PAUSE, "Pause Program"),
         (debug::RELOAD_CLASSES, "Reload Changed Classes"),
         (run::EDIT_CONFIGS, "Edit Configurations…"),
+        (builds::BUILD_CONFIGURATION, "Build Selected Configuration"),
+        (builds::BUILD_AGAIN, "Build Again"),
+        (builds::STOP_BUILD, "Stop Build"),
         (GIT_SHOW_DIFF, "Show Diff"),
         (GIT_FETCH, "Fetch"),
         (GIT_PULL, "Pull"),
@@ -2164,7 +2195,8 @@ impl Workbench {
         let debug = debug::Debug::default();
         tool_windows.push(debug.tool_window());
         // Build (D-252): profiles' syncs and builds, at the bottom.
-        let build = build::Build::default();
+        let mut build = build::Build::default();
+        build.icon_for = Some(icon_for.clone());
         tool_windows.push(build.tool_window());
         // Coding agents (ADR 0014): their window on the right; the agents
         // themselves come later (`set_agents`).
@@ -2698,6 +2730,12 @@ impl Workbench {
             hierarchy_anchor: oxide_render::Rect::default(),
             debug,
             build,
+            builder: builds::Builder::default(),
+            project_builds: Vec::new(),
+            run_anything: Vec::new(),
+            build_shown: false,
+            launching: None,
+            launch_seq: 0,
             agents,
             notifications,
             agent_env: Vec::new(),
@@ -7369,8 +7407,154 @@ impl Workbench {
         self.run_configs.load(shared, local);
     }
 
-    /// Run a configuration (it becomes the selected one).
+    /// Run a configuration (it becomes the selected one), after the steps
+    /// before it launches (D-615).
     fn run_configuration(&mut self, name: &str) {
+        self.launch(name, false);
+    }
+
+    /// Debug a configuration, after the steps before it launches (D-615).
+    fn debug_configuration(&mut self, tree: &mut WidgetTree, name: &str) {
+        if self.launch(name, true) {
+            self.debug_now(tree, name);
+        }
+    }
+
+    /// Launch `name` once its steps before launch are done (D-615): with
+    /// none, says so (true) for the caller to launch it now (`run` is
+    /// started here); else they go as builds, runs and commands from
+    /// `advance_launch`, each waited for.
+    fn launch(&mut self, name: &str, debug: bool) -> bool {
+        let Some(c) = self.run_configs.get(name).cloned() else {
+            return false;
+        };
+        self.run_configs.selected = Some(c.name.clone());
+        let steps = self.run_configs.before_launch(&c);
+        if steps.is_empty() {
+            if !debug {
+                self.run_now(name);
+            }
+            return true;
+        }
+        self.launch_seq += 1;
+        self.launching = Some(Launching {
+            id: self.launch_seq,
+            name: name.to_string(),
+            debug,
+            steps: steps.into(),
+            waiting: None,
+        });
+        if let Some(w) = &self.waker {
+            w.wake();
+        }
+        false
+    }
+
+    /// The launch's next step, unless it waits for one (D-615); at the end,
+    /// the configuration itself.
+    fn advance_launch(&mut self, tree: &mut WidgetTree) {
+        loop {
+            let Some(l) = &mut self.launching else {
+                return;
+            };
+            match &l.waiting {
+                Some(LaunchWait::Build) => return,
+                Some(LaunchWait::Run(n)) => {
+                    if self.run.busy(n) {
+                        return;
+                    }
+                    l.waiting = None;
+                }
+                None => {}
+            }
+            let (id, name) = (l.id, l.name.clone());
+            let Some(step) = l.steps.pop_front() else {
+                let l = self.launching.take().expect("a launch");
+                self.run_configs.selected = Some(l.name.clone());
+                if l.debug {
+                    self.debug_now(tree, &l.name);
+                } else {
+                    self.run_now(&l.name);
+                }
+                return;
+            };
+            let purpose = builds::Purpose::BeforeLaunch(id);
+            match step {
+                run_configs::BeforeLaunch::Build => {
+                    let Some(c) = self.run_configs.get(&name).cloned() else {
+                        self.launching = None;
+                        return;
+                    };
+                    // A type that doesn't build: nothing to do.
+                    if let Ok(b) = self.run_configs.build_command(&self.root_dir, &c) {
+                        self.start_build(b, purpose);
+                        self.set_launch_wait(LaunchWait::Build);
+                    }
+                }
+                run_configs::BeforeLaunch::Run(other) => {
+                    if other != name && self.run_configs.get(&other).is_some() {
+                        self.run_now(&other);
+                        self.set_launch_wait(LaunchWait::Run(other));
+                    }
+                }
+                run_configs::BeforeLaunch::Command(line) => {
+                    let mut args = run_configs::split_args(&line);
+                    if args.is_empty() {
+                        continue;
+                    }
+                    let program = args.remove(0);
+                    self.start_build(
+                        builds::BuildCommand {
+                            title: line.clone(),
+                            config: profile::RunConfig {
+                                name: line.clone(),
+                                program,
+                                args,
+                                cwd: self.root_dir.clone(),
+                                env: Vec::new(),
+                            },
+                            reader: None,
+                        },
+                        purpose,
+                    );
+                    self.set_launch_wait(LaunchWait::Build);
+                }
+            }
+        }
+    }
+
+    fn set_launch_wait(&mut self, w: LaunchWait) {
+        if let Some(l) = &mut self.launching {
+            l.waiting = Some(w);
+        }
+    }
+
+    /// A build ended: a launch waiting on it goes on, or stops if it
+    /// failed (D-615), as IntelliJ's.
+    fn launch_build_done(&mut self, tree: &mut WidgetTree, f: &builds::Finished) {
+        let builds::Purpose::BeforeLaunch(id) = f.purpose else {
+            return;
+        };
+        let Some(l) = &mut self.launching else {
+            return;
+        };
+        if l.id != id {
+            return;
+        }
+        if f.ok {
+            l.waiting = None;
+            self.advance_launch(tree);
+        } else {
+            self.notice = Some(format!(
+                "\u{201c}{}\u{201d} didn't launch: a step before it failed",
+                l.name
+            ));
+            self.launching = None;
+        }
+    }
+
+    /// Run a configuration now (it becomes the selected one).
+    fn run_now(&mut self, name: &str) {
         let Some(c) = self.run_configs.get(name).cloned() else {
             return;
         };
@@ -7385,6 +7569,113 @@ impl Workbench {
             Ok(cmd) => self.run.start(cmd, format),
             Err(e) => self.notice = Some(e),
         }
+    }
+
+    /// Build ▸ Build Project (⌘F9, D-614): the first active profile's
+    /// build of the project.
+    fn build_project(&mut self) {
+        match self.project_builds.iter().find_map(|b| b(&self.settings)) {
+            Some(b) => self.start_build(b, builds::Purpose::Asked),
+            None => self.notice = Some("Nothing builds this project".into()),
+        }
+    }
+
+    /// Build ▸ Build Selected Configuration (D-614): the title bar's
+    /// configuration, built without running.
+    fn build_selected_configuration(&mut self) {
+        let Some(c) = self.run_configs.current().cloned() else {
+            self.notice = Some("No configuration selected".into());
+            return;
+        };
+        match self.run_configs.build_command(&self.root_dir, &c) {
+            Ok(b) => self.start_build(b, builds::Purpose::Asked),
+            Err(e) => self.notice = Some(e),
+        }
+    }
+
+    /// Start a build (D-614): its output in the Build window's Build
+    /// Output tab.
+    fn start_build(&mut self, b: builds::BuildCommand, purpose: builds::Purpose) {
+        let Some(w) = self.waker.clone() else {
+            return;
+        };
+        self.build_shown = false;
+        self.builder
+            .start(b, purpose, std::sync::Arc::new(move || w.wake()));
+    }
+
+    /// A build's progress into the Build window (shown when it starts, as
+    /// IntelliJ shows it); when it fails, the first error in the editor
+    /// (the setting, IntelliJ's "Automatically show first error in
+    /// editor"). Messages opened and fixes chosen in the window.
+    fn run_builds(&mut self, tree: &mut WidgetTree) {
+        let (events, done) = self.builder.poll();
+        if !events.is_empty() {
+            self.build.apply(tree, events);
+            if !self.build_shown {
+                self.build_shown = true;
+                self.show_tool_window(tree, &build::action(), false);
+            }
+        }
+        if let Some(f) = done {
+            if !f.ok {
+                crate::sounds::event(crate::sounds::SoundEvent::RunFailed);
+                if self.settings.bool("build.show_first_error")
+                    && let Some(m) = f.first_error()
+                    && let Some(file) = m.file.clone()
+                {
+                    self.jump(tree, &file, Some((m.line as u32, m.col as u32)));
+                }
+            }
+            self.launch_build_done(tree, &f);
+        }
+        for (file, line, col) in self.build.take_opens() {
+            self.jump(tree, &file, Some((line as u32, col as u32)));
+        }
+        for fix in self.build.take_fixes() {
+            self.apply_build_fix(tree, &fix);
+        }
+    }
+
+    /// Apply a compiler's fix (D-614): its edits, by file, to the text as
+    /// it is now (open editors' or the files').
+    fn apply_build_fix(&mut self, tree: &mut WidgetTree, fix: &builds::BuildFix) {
+        let mut files: Vec<&std::path::Path> = Vec::new();
+        for e in &fix.edits {
+            if !files.contains(&e.file.as_path()) {
+                files.push(&e.file);
+            }
+        }
+        let open = self.all_docs();
+        let mut changes = Vec::new();
+        for f in files {
+            let text = open
+                .iter()
+                .find(|(_, p)| p == f)
+                .and_then(|(e, _)| tree.get_mut_quiet::<EditorView>(*e))
+                .map(|e| e.buffer.text())
+                .or_else(|| std::fs::read_to_string(f).ok());
+            let edits: Vec<&builds::FixEdit> = fix.edits.iter().filter(|e| e.file == f).collect();
+            let Some(edits) = text.and_then(|t| builds::lsp_edits(&t, &edits)) else {
+                self.notice = Some(format!(
+                    "Can't apply \"{}\": {} changed",
+                    fix.title,
+                    f.display()
+                ));
+                return;
+            };
+            changes.push(oxide_lsp::FileChange::Edit {
+                uri: oxide_lsp::path_to_uri(f),
+                version: None,
+                edits,
+            });
+        }
+        let edit = oxide_lsp::WorkspaceEdit {
+            changes,
+            unsupported: false,
+            cursor: None,
+        };
+        self.apply_edit(tree, &edit);
     }
 
     /// A debugger's download (D-525), for the configuration waiting on it:
@@ -7461,7 +7752,7 @@ impl Workbench {
                 Some(Status::Done) => {
                     self.debug_waiting = None;
                     self.notice = Some(format!("Downloaded {}", d.what));
-                    self.debug_configuration(tree, &name);
+                    self.debug_now(tree, &name);
                 }
                 Some(Status::Failed(e)) => {
                     self.debug_waiting = None;
@@ -7471,8 +7762,9 @@ impl Workbench {
         }
     }
 
-    /// Debug a configuration: its type's plan under its language's adapter.
-    fn debug_configuration(&mut self, tree: &mut WidgetTree, name: &str) {
+    /// Debug a configuration now: its type's plan under its language's
+    /// adapter.
+    fn debug_now(&mut self, tree: &mut WidgetTree, name: &str) {
         let Some(c) = self.run_configs.get(name).cloned() else {
             return;
         };
@@ -12490,6 +12782,7 @@ impl Workbench {
             let mut opens = Vec::new();
             let mut asked = Vec::new();
             let mut runs = Vec::new();
+            let mut builds = Vec::new();
             for (t, status) in &mut self.tasks {
                 if let Some(s) = t.poll(tree) {
                     *status = Some(s);
@@ -12497,6 +12790,7 @@ impl Workbench {
                 opens.extend(t.take_opens());
                 asked.extend(t.take_actions());
                 runs.extend(t.take_runs());
+                builds.extend(t.take_builds());
                 // Syncs and builds in the Build window (D-252); one that
                 // fails shows it, as IntelliJ does.
                 let events = t.build_events();
@@ -12507,6 +12801,12 @@ impl Workbench {
             if failed {
                 self.show_tool_window(tree, &build::action(), false);
             }
+            // Builds a profile asked for (D-619), as Build Project's.
+            for b in builds {
+                self.start_build(b, builds::Purpose::Asked);
+            }
+            self.run_builds(tree);
+            self.advance_launch(tree);
             // Runs a profile asked for (D-464), as a ▶'s.
             for r in runs {
                 let n = self.run_configs.temporary(&r.kind, &r.name, r.values);
@@ -12580,12 +12880,32 @@ impl Workbench {
             }
         }
         if let Some(bar) = menu {
-            // A Run menu, after Refactor (D-142).
-            if !bar.menus.iter().any(|m| m.title == "Run") {
+            // A Build menu, after Refactor (D-614), as IntelliJ's.
+            if !bar.menus.iter().any(|m| m.title == "Build") {
                 let at = bar
                     .menus
                     .iter()
                     .position(|m| m.title == "Refactor")
+                    .map_or(bar.menus.len(), |i| i + 1);
+                bar.menus.insert(
+                    at,
+                    oxide_ui::kit::Menu::new(
+                        "Build",
+                        vec![
+                            MenuItem::Action(builds::BUILD_PROJECT),
+                            MenuItem::Action(builds::BUILD_CONFIGURATION),
+                            MenuItem::Separator,
+                            MenuItem::Action(builds::STOP_BUILD),
+                        ],
+                    ),
+                );
+            }
+            // A Run menu, after Build (D-142).
+            if !bar.menus.iter().any(|m| m.title == "Run") {
+                let at = bar
+                    .menus
+                    .iter()
+                    .position(|m| m.title == "Build" || m.title == "Refactor")
                     .map_or(bar.menus.len(), |i| i + 1);
                 bar.menus.insert(
                     at,
@@ -15905,6 +16225,16 @@ impl Workbench {
             self.run.rerun_current();
         } else if *action == run::RUN || *action == run::RUN_CONTEXT {
             self.run_or_debug(tree, false, *action == run::RUN_CONTEXT);
+        } else if *action == builds::BUILD_PROJECT {
+            self.build_project();
+        } else if *action == builds::BUILD_CONFIGURATION {
+            self.build_selected_configuration();
+        } else if *action == builds::BUILD_AGAIN {
+            if let Some(b) = self.builder.last.clone() {
+                self.start_build(b, builds::Purpose::Asked);
+            }
+        } else if *action == builds::STOP_BUILD {
+            return self.builder.stop();
         } else if *action == run::EDIT_CONFIGS {
             self.edit_run_configs(tree);
         } else if *action == run::CHOOSE_RUN || *action == run::CHOOSE_DEBUG {
@@ -16485,6 +16815,15 @@ impl WindowDelegate for Workbench {
                 run::EDIT_CONFIGS,
             ]
             .contains(action)
+            || (*action == builds::BUILD_PROJECT && !self.project_builds.is_empty())
+            || (*action == builds::BUILD_CONFIGURATION
+                && self
+                    .run_configs
+                    .current()
+                    .and_then(|c| self.run_configs.kind(&c.kind))
+                    .is_some_and(|t| t.build.is_some()))
+            || (*action == builds::BUILD_AGAIN && self.builder.last.is_some())
+            || (*action == builds::STOP_BUILD && self.builder.running())
             || (*action == GOTO_LINE && self.editors.active().is_some())
             || ([
                 actions::EXTEND_SELECTION,

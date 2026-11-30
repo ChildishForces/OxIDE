@@ -85,7 +85,13 @@ pub struct ConfigType {
     /// A field chosen in the title bar beside the run widget, not only in
     /// the dialog (ADR 0016: where an app runs, My Mac or a simulator).
     pub destination: Option<Destinations>,
+    /// Builds a configuration without running it (D-614): Build ▸ Build
+    /// Selected Configuration, and the Build step before launching it.
+    pub build: Option<MakeBuild>,
 }
+
+/// A configuration's build, from the project root and its values.
+pub type MakeBuild = Box<dyn Fn(&Path, &Values) -> Result<crate::builds::BuildCommand, String>>;
 
 /// A configuration field the title bar chooses (see
 /// [`ConfigType::destination`]): its value key, and its choices (value,
@@ -163,6 +169,7 @@ pub fn program_type() -> ConfigType {
         debug: None,
         runnables: None,
         upgrade: None,
+        build: None,
         destination: None,
         detect: None,
         tests: None,
@@ -195,6 +202,58 @@ pub struct RunConfiguration {
     /// Found in the project by its type (`ConfigType::detect`): not
     /// saved; editing it makes a user configuration that overrides it.
     pub detected: bool,
+    /// What happens before it launches (D-615), in order; `None`: its
+    /// type's default (a Build when the type builds, as IntelliJ's).
+    pub before: Option<Vec<BeforeLaunch>>,
+}
+
+/// A step before a configuration launches (D-615), IntelliJ's "Before
+/// launch" tasks. A step that fails stops the launch.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BeforeLaunch {
+    /// Build the configuration (its type's build).
+    Build,
+    /// Run another configuration, and wait for it to end.
+    Run(String),
+    /// Run a command line in the project's folder (IntelliJ's external
+    /// tool), and wait for it to end.
+    Command(String),
+}
+
+impl BeforeLaunch {
+    /// As stored: `build`, `run:<name>`, `command:<line>`.
+    pub fn key(&self) -> String {
+        match self {
+            BeforeLaunch::Build => "build".into(),
+            BeforeLaunch::Run(n) => format!("run:{n}"),
+            BeforeLaunch::Command(c) => format!("command:{c}"),
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        if s == "build" {
+            return Some(BeforeLaunch::Build);
+        }
+        if let Some(n) = s.strip_prefix("run:") {
+            return Some(BeforeLaunch::Run(n.to_string()));
+        }
+        s.strip_prefix("command:")
+            .map(|c| BeforeLaunch::Command(c.to_string()))
+    }
+
+    /// As the dialog lists it.
+    pub fn title(&self) -> String {
+        match self {
+            BeforeLaunch::Build => "Build".into(),
+            BeforeLaunch::Run(n) => format!("Run '{n}'"),
+            BeforeLaunch::Command(c) => format!("Run command: {c}"),
+        }
+    }
+}
+
+/// Steps from their stored keys (unknown ones skipped).
+pub fn parse_before<'a>(keys: impl IntoIterator<Item = &'a str>) -> Vec<BeforeLaunch> {
+    keys.into_iter().filter_map(BeforeLaunch::parse).collect()
 }
 
 /// How many temporary configurations are kept.
@@ -336,6 +395,37 @@ impl RunConfigs {
         Ok(cmd)
     }
 
+    /// The steps before `c` launches (D-615): its own, else its type's
+    /// default (Build, when the type builds).
+    pub fn before_launch(&self, c: &RunConfiguration) -> Vec<BeforeLaunch> {
+        c.before.clone().unwrap_or_else(|| {
+            if self.kind(&c.kind).is_some_and(|t| t.build.is_some()) {
+                vec![BeforeLaunch::Build]
+            } else {
+                Vec::new()
+            }
+        })
+    }
+
+    /// How to build a configuration without running it (D-614), if its
+    /// type can: its type's build, with its environment.
+    pub fn build_command(
+        &self,
+        root: &Path,
+        c: &RunConfiguration,
+    ) -> Result<crate::builds::BuildCommand, String> {
+        let t = self
+            .kind(&c.kind)
+            .ok_or_else(|| format!("Unknown configuration type \"{}\"", c.kind))?;
+        let build = t
+            .build
+            .as_ref()
+            .ok_or_else(|| format!("{} configurations don't build", t.name))?;
+        let mut b = build(root, &c.values)?;
+        b.config.env.extend(parse_env(&c.env));
+        Ok(b)
+    }
+
     /// How to debug a configuration, if its type can.
     pub fn debug_plan(&self, root: &Path, c: &RunConfiguration) -> Result<DebugPlan, String> {
         let t = self
@@ -425,6 +515,7 @@ impl RunConfigs {
             shared: false,
             temporary: true,
             detected: false,
+            before: None,
         });
         while self.list.iter().filter(|c| c.temporary).count() > TEMPORARY_LIMIT {
             let oldest = self
@@ -502,6 +593,12 @@ impl RunConfigs {
             if !c.env.is_empty() {
                 t.insert("env".into(), c.env.clone().into());
             }
+            if let Some(b) = &c.before {
+                t.insert(
+                    "before".into(),
+                    toml::Value::Array(b.iter().map(|s| s.key().into()).collect()),
+                );
+            }
             tables.push(toml::Value::Table(t));
         }
         let mut doc = toml::Table::new();
@@ -532,7 +629,7 @@ impl RunConfigs {
             };
             let values = t
                 .iter()
-                .filter(|(k, _)| !["name", "type", "env"].contains(&k.as_str()))
+                .filter(|(k, _)| !["name", "type", "env", "before"].contains(&k.as_str()))
                 .filter_map(|(k, v)| {
                     let s = match v {
                         toml::Value::String(s) => s.clone(),
@@ -555,6 +652,10 @@ impl RunConfigs {
                 shared: true,
                 temporary: false,
                 detected: false,
+                before: t
+                    .get("before")
+                    .and_then(|v| v.as_array())
+                    .map(|a| parse_before(a.iter().filter_map(|v| v.as_str()))),
             });
         }
         Ok(out)
@@ -593,6 +694,7 @@ impl RunConfigs {
                 "values": c.values,
                 "env": c.env,
                 "temporary": c.temporary,
+                "before": c.before.as_ref().map(|b| b.iter().map(BeforeLaunch::key).collect::<Vec<_>>()),
             })).collect::<Vec<_>>(),
             "selected": self.selected,
         })
@@ -624,6 +726,9 @@ impl RunConfigs {
                 shared: false,
                 temporary: c["temporary"].as_bool().unwrap_or(false),
                 detected: false,
+                before: c["before"]
+                    .as_array()
+                    .map(|a| parse_before(a.iter().filter_map(|v| v.as_str()))),
             });
         }
         // Older values brought up to date; working directories relative.
@@ -788,6 +893,15 @@ mod tests {
             "/elsewhere/app/target/debug/app"
         );
         assert_eq!(shared[0].env, "PORT=8080");
+        // Steps before launch (D-615) are kept both ways.
+        c.list[0].before = Some(vec![
+            BeforeLaunch::Build,
+            BeforeLaunch::Run("Local".into()),
+            BeforeLaunch::Command("make assets".into()),
+        ]);
+        c.list[1].before = Some(Vec::new());
+        let text = c.shared_toml(root);
+        assert!(text.contains("\"run:Local\""), "{text}");
         let local = c.local_json();
         let mut back = configs();
         back.load(RunConfigs::parse_shared(&text, root).unwrap(), &local);

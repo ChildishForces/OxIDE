@@ -632,6 +632,16 @@ impl Run {
             .any(|t| t.config.name == name && !t.program.exited)
     }
 
+    /// Is this configuration about to run or running (D-615: a launch
+    /// waits for it)?
+    pub fn busy(&self, name: &str) -> bool {
+        self.pending.iter().any(|(c, _)| c.name == name)
+            || self
+                .tabs
+                .iter()
+                .any(|t| t.config.name == name && !t.program.exited)
+    }
+
     /// Is anything running (Stop is enabled)?
     pub fn running(&self) -> bool {
         self.shown_running.iter().any(|r| *r)

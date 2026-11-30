@@ -988,6 +988,14 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .help("When you save with ⌘S, each changed file's unused imports go first (and its imports are sorted, where its language does that).")
         .per_project(),
+        // Builds (D-614): IntelliJ's Compiler page's option.
+        SettingDef::bool(
+            "build.show_first_error",
+            "Automatically show first error in editor",
+            "Build, Execution, Deployment/Build",
+            true,
+        )
+        .help("When a build fails, its first error opens in the editor."),
         // Version Control.
         SettingDef::text(
             "git.path",

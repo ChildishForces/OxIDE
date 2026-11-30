@@ -147,6 +147,17 @@ Click a ▶ to open a menu with **Run '…'** and **Debug '…'**. Choosing one 
 
 Like every run configuration, a Cargo configuration can also set environment variables and can be stored as a project file. See [Run configurations](doc:run-configurations) and the [run configuration types reference](doc:reference-run-types).
 
+Before a Cargo configuration launches, OxIDE builds what it runs (its **Before launch** list starts with **Build**; see [Run configurations](doc:run-configurations#before-launch)), so compile errors show in the Build window rather than in the Run window.
+
+### Building with Cargo
+
+The Build menu's commands run Cargo, as RustRover's do:
+
+- **Build Project** ({{action:build.buildProject}}) runs `cargo build --workspace --all-targets`: every member, its tests, examples and benches too.
+- **Build Selected Configuration**, and a configuration's **Build** step, build what its arguments run: `run` becomes `build` with the same options, `test` becomes `test --no-run` and `bench` becomes `bench --no-run`; `build`, `check` and `clippy` run as they are. Anything after `--` (the program's arguments) is left out. Other commands, such as `fmt`, don't build.
+
+Cargo reports in JSON (`--message-format=json-diagnostic-rendered-ansi`), so the Build Output tab lists each error and warning under its file, with rustc's own text, in colour, on the right. Where rustc suggests a change ("help: consider borrowing here", "a local variable with a similar name exists"), **Apply Fix** makes it.
+
 ### Detected Cargo configurations
 
 When a project opens, and each time you open the Run/Debug Configurations dialog, OxIDE suggests configurations from your workspace:

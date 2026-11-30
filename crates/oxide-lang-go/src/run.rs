@@ -253,6 +253,7 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         for_tests: Some(for_tests),
         test_id: Some(test_id),
         upgrade: None,
+        build: None,
         destination: None,
     }
 }

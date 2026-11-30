@@ -37,7 +37,8 @@ use oxide_ui::kit::{
 use oxide_ui::theme;
 
 use crate::run_configs::{
-    ADAPTER, ConfigField, ConfigType, FieldKind, RunConfigs, RunConfiguration, join_args,
+    ADAPTER, BeforeLaunch, ConfigField, ConfigType, FieldKind, RunConfigs, RunConfiguration,
+    join_args,
 };
 use crate::settings_dialog::{self, Scrim};
 use crate::status::Choices;
@@ -131,6 +132,12 @@ impl Component for Form {
         let env: State<String> = cx.state(|| c.env.clone());
         let adapter: State<String> =
             cx.state(|| c.values.get(ADAPTER).cloned().unwrap_or_default());
+        // Before launch (D-615): bumped when the list changes (its rows
+        // read the draft), the step to add, and a command's text.
+        let steps_changed: State<u32> = cx.state(|| 0);
+        let add_step: State<String> = cx.state(String::new);
+        let add_command: State<String> = cx.state(String::new);
+        let _ = steps_changed.get();
         let texts: Vec<State<String>> = fields
             .iter()
             .map(|f| {
@@ -264,6 +271,7 @@ impl Component for Form {
                 picker(options, adapter).width(FIELD_W).boxed(),
             ));
         }
+        items.extend(self.before_launch(&c, kind, (steps_changed, add_step, add_command)));
         // The command line it runs (or why it can't).
         let configs = RunConfigs {
             types: self.cx.types.clone(),
@@ -296,6 +304,146 @@ impl Component for Form {
                 .boxed(),
         );
         view::vstack(items).spacing(12.0).padding(20.0)
+    }
+}
+
+impl Form {
+    /// The Before launch list (D-615), IntelliJ's: each step in order,
+    /// with Move Up, Move Down and Remove; under it, a step to add (Build,
+    /// another configuration, a command) and Add.
+    fn before_launch(
+        &self,
+        c: &RunConfiguration,
+        kind: Option<&ConfigType>,
+        (changed, add_step, add_command): (State<u32>, State<String>, State<String>),
+    ) -> Vec<AnyView> {
+        let builds = kind.is_some_and(|t| t.build.is_some());
+        let defaults = if builds {
+            vec![BeforeLaunch::Build]
+        } else {
+            Vec::new()
+        };
+        let steps = c.before.clone().unwrap_or_else(|| defaults.clone());
+        // Change the draft's steps, then show them again.
+        let edit = {
+            let (draft, index, defaults) = (self.draft.clone(), self.index, defaults.clone());
+            Rc::new(move |f: &dyn Fn(&mut Vec<BeforeLaunch>)| {
+                {
+                    let mut d = draft.0.borrow_mut();
+                    let e = &mut d.list[index];
+                    let mut v = e.before.clone().unwrap_or_else(|| defaults.clone());
+                    f(&mut v);
+                    e.before = Some(v);
+                }
+                changed.set(changed.get().wrapping_add(1));
+            })
+        };
+        let mut items: Vec<AnyView> = vec![label("Before launch").bold().boxed()];
+        if steps.is_empty() {
+            items.push(help("Nothing: the configuration launches at once."));
+        }
+        let n = steps.len();
+        for (k, step) in steps.iter().enumerate() {
+            let (up, down, remove) = (edit.clone(), edit.clone(), edit.clone());
+            let mut row: Vec<AnyView> = vec![
+                label(format!("{}. {}", k + 1, step.title()))
+                    .width(FIELD_W - 230.0)
+                    .boxed(),
+            ];
+            if k > 0 {
+                row.push(
+                    button("Move Up")
+                        .on_click(move || up(&|v| v.swap(k, k - 1)))
+                        .boxed(),
+                );
+            }
+            if k + 1 < n {
+                row.push(
+                    button("Move Down")
+                        .on_click(move || down(&|v| v.swap(k, k + 1)))
+                        .boxed(),
+                );
+            }
+            row.push(
+                button("Remove")
+                    .on_click(move || {
+                        remove(&|v| {
+                            v.remove(k);
+                        })
+                    })
+                    .boxed(),
+            );
+            items.push(
+                oxide_ui::hstack![
+                    label("").width(LABEL_W),
+                    view::hstack(row)
+                        .spacing(8.0)
+                        .alignment(view::Alignment::Center)
+                ]
+                .spacing(GAP)
+                .alignment(view::Alignment::Center)
+                .boxed(),
+            );
+        }
+        // What can be added: Build (if it builds), another configuration,
+        // a command.
+        let mut options: Vec<(String, String)> = Vec::new();
+        if builds {
+            options.push(("build".into(), "Build".into()));
+        }
+        for other in self.draft.0.borrow().list.iter() {
+            if other.name != c.name {
+                options.push((
+                    format!("run:{}", other.name),
+                    format!("Run Another Configuration: {}", other.name),
+                ));
+            }
+        }
+        options.push(("command".into(), "Run External Command".into()));
+        if !options.iter().any(|(v, _)| *v == add_step.get()) {
+            add_step.set(options[0].0.clone());
+        }
+        let add = edit.clone();
+        let mut controls: Vec<AnyView> = vec![picker(options, add_step).width(260.0).boxed()];
+        if add_step.get() == "command" {
+            controls.push(
+                text_field("A command line", add_command)
+                    .width(FIELD_W - 260.0 - 70.0)
+                    .boxed(),
+            );
+        }
+        controls.push(
+            button("Add")
+                .on_click(move || {
+                    let which = add_step.get();
+                    let step = if which == "command" {
+                        let line = add_command.get();
+                        if line.trim().is_empty() {
+                            return;
+                        }
+                        add_command.set(String::new());
+                        BeforeLaunch::Command(line.trim().to_string())
+                    } else {
+                        match BeforeLaunch::parse(&which) {
+                            Some(s) => s,
+                            None => return,
+                        }
+                    };
+                    add(&|v| v.push(step.clone()));
+                })
+                .boxed(),
+        );
+        items.push(row(
+            "Add",
+            view::hstack(controls)
+                .spacing(8.0)
+                .alignment(view::Alignment::Center)
+                .boxed(),
+        ));
+        items.push(help(
+            "In order, each waited for; if one fails, nothing launches.",
+        ));
+        items
     }
 }
 
@@ -961,6 +1109,7 @@ impl RunConfigsDialog {
                 shared: false,
                 temporary: false,
                 detected: false,
+                before: None,
             };
             if t.debug.is_some() {
                 c.values.insert(ADAPTER.to_string(), String::new());
@@ -1115,6 +1264,7 @@ mod tests {
             shared: false,
             temporary,
             detected: false,
+            before: None,
         }
     }
 

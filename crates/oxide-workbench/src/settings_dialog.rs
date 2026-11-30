@@ -107,13 +107,14 @@ pub enum Outcome {
 /// Every page's path, in OpenIDEA's order of the top groups (the Keymap
 /// among them), each group before what's under it.
 fn page_paths(defs: &[SettingDef]) -> Vec<String> {
-    const ORDER: [&str; 8] = [
+    const ORDER: [&str; 9] = [
         "Appearance & Behavior",
         "Keymap",
         "Editor",
         "Plugins",
         "Components",
         "Version Control",
+        "Build, Execution, Deployment",
         "Languages & Frameworks",
         "Tools",
     ];
@@ -2378,6 +2379,7 @@ mod tests {
                 "Plugins",
                 "Components",
                 "> Version Control",
+                "> Build, Execution, Deployment",
                 "> Languages & Frameworks",
                 "> Tools"
             ]
@@ -2387,7 +2389,7 @@ mod tests {
             .into();
         let rows = tree_rows(&paths, &d, &open, &[]);
         assert_eq!(
-            &shape(&rows)[6..],
+            &shape(&rows)[7..],
             [
                 "v Languages & Frameworks",
                 "  v Lang",

@@ -15,9 +15,14 @@ use oxide_ui::kit::{Action, WidgetId, WidgetTree};
 use oxide_ui::theme;
 use oxide_ui::tree::{FileTree, Node, TreeView};
 
+use crate::builds::{BuildFix, BuildMessage, Severity};
 use crate::console::{ConsoleDoc, ConsoleStyles, Kind};
 use crate::profile::{BuildEvent, OutputKind};
 use crate::{Anchor, ToolWindow};
+use std::path::PathBuf;
+
+/// Files' icons, by name.
+pub type IconFor = Rc<dyn Fn(&str) -> oxide_render::Icon>;
 
 /// How a step or run stands.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,6 +53,9 @@ struct ViewWidgets {
     bar: WidgetId,
     run_clicks: Rc<RefCell<Vec<usize>>>,
     run_bar: WidgetId,
+    /// The tree's node selected, and nodes opened (double-click, Enter).
+    selected_node: Rc<Cell<Option<u32>>>,
+    opened: Rc<RefCell<Vec<u32>>>,
 }
 
 /// The run's controls, on the left (D-254), IntelliJ's build view's.
@@ -55,6 +63,8 @@ const RERUN: usize = 0;
 const STOP: usize = 1;
 const EXPAND_ALL: usize = 2;
 const COLLAPSE_ALL: usize = 3;
+/// The selected message's fix (D-614).
+const APPLY_FIX: usize = 4;
 
 /// The output's controls, on the right (D-253), IntelliJ's console's.
 const SOFT_WRAP: usize = 0;
@@ -78,6 +88,10 @@ struct ViewRun {
     /// What runs it again and stops it (D-254).
     rerun: Option<Action>,
     stop: Option<Action>,
+    /// A build's compiler messages (D-614), and the tree's node for each
+    /// row that is one.
+    messages: Vec<BuildMessage>,
+    node_messages: Vec<Option<usize>>,
 }
 
 /// The tool window's own widgets: its tab bar, where views go, and the
@@ -105,6 +119,12 @@ pub struct Build {
     shown_tabs: (Vec<String>, usize),
     /// Rerun or Stop clicked: the actions for the workbench to perform.
     actions: Vec<Action>,
+    /// Messages opened (their file, 0-based line and column) and fixes
+    /// chosen, for the workbench (D-614).
+    opens: Vec<(PathBuf, usize, usize)>,
+    fixes: Vec<BuildFix>,
+    /// Files' icons, by name (the workbench's, as the Project tree's).
+    pub icon_for: Option<IconFor>,
 }
 
 /// `toolwindow.build`: show or hide it.
@@ -236,6 +256,8 @@ impl Build {
                         widgets: None,
                         rerun,
                         stop,
+                        messages: Vec::new(),
+                        node_messages: Vec::new(),
                     };
                     let i = match self.runs.iter().position(|r| r.view == view) {
                         Some(i) => {
@@ -290,6 +312,7 @@ impl Build {
                             run.message = message;
                             failed |= !ok;
                         }
+                        BuildEvent::Message(m) => run.messages.push(m),
                         BuildEvent::Started { .. } => unreachable!(),
                     }
                 }
@@ -374,7 +397,18 @@ impl Build {
                 tree.set_hidden(w.row, !shown);
                 tree.set_needs_layout();
             }
-            show_tree(tree, w.list, &self.runs[i]);
+            if let Some(nodes) = show_tree(tree, w.list, &self.runs[i], self.icon_for.as_deref()) {
+                self.runs[i].node_messages = nodes;
+            }
+            // A message opened: its place in the editor (D-614).
+            let opened: Vec<u32> = w.opened.borrow_mut().drain(..).collect();
+            for n in opened {
+                if let Some(m) = self.message_at(i, n)
+                    && let Some(f) = &m.file
+                {
+                    self.opens.push((f.clone(), m.line, m.col));
+                }
+            }
             let clicks: Vec<usize> = w.clicks.borrow_mut().drain(..).collect();
             for c in clicks {
                 self.control(tree, i, &w, c);
@@ -386,9 +420,16 @@ impl Build {
             // Rerun while it isn't running, Stop while it is.
             let run = &self.runs[i];
             let running = run.state == State::Running;
+            let fixable = w
+                .selected_node
+                .get()
+                .and_then(|n| self.message_at(i, n))
+                .is_some_and(|m| !m.fixes.is_empty());
+            let run = &self.runs[i];
             let can = [
                 (RERUN, run.rerun.is_some() && !running),
                 (STOP, run.stop.is_some() && running),
+                (APPLY_FIX, fixable),
             ];
             if let Some(b) = tree.get_mut_quiet::<IconBar>(w.run_bar) {
                 let rects: Vec<_> = can
@@ -408,11 +449,36 @@ impl Build {
         std::mem::take(&mut self.actions)
     }
 
+    /// Messages opened since the last call (D-614): where to go.
+    pub fn take_opens(&mut self) -> Vec<(PathBuf, usize, usize)> {
+        std::mem::take(&mut self.opens)
+    }
+
+    /// Fixes chosen since the last call (D-614), to apply.
+    pub fn take_fixes(&mut self) -> Vec<BuildFix> {
+        std::mem::take(&mut self.fixes)
+    }
+
+    /// The message run `i`'s tree shows at `node`, if it's one.
+    fn message_at(&self, i: usize, node: u32) -> Option<&BuildMessage> {
+        let run = self.runs.get(i)?;
+        let m = (*run.node_messages.get(node as usize)?)?;
+        run.messages.get(m)
+    }
+
     /// The run's controls (D-254): Rerun and Stop (the profile's actions),
     /// Expand All, Collapse All.
     fn run_control(&mut self, tree: &mut WidgetTree, i: usize, w: &ViewWidgets, c: usize) {
         let run = &self.runs[i];
         match c {
+            APPLY_FIX => {
+                let fix = w
+                    .selected_node
+                    .get()
+                    .and_then(|n| self.message_at(i, n))
+                    .and_then(|m| m.fixes.first().cloned());
+                self.fixes.extend(fix);
+            }
             RERUN => self.actions.extend(run.rerun.clone()),
             STOP => self.actions.extend(run.stop.clone()),
             EXPAND_ALL | COLLAPSE_ALL => {
@@ -544,21 +610,28 @@ fn view_widgets(
             oxide_ui::icons::general_collapse_all().clone(),
             "Collapse All".into(),
         ),
+        (oxide_ui::icons::quickfix_bulb().clone(), "Apply Fix".into()),
     ])
     .vertical()
-    .groups(&[2, 2])
+    .groups(&[2, 2, 1])
     .on_click(move |_, i| rc.borrow_mut().push(i));
     run_bar.set_enabled(RERUN, false);
     run_bar.set_enabled(STOP, false);
+    run_bar.set_enabled(APPLY_FIX, false);
     let run_bar = tree.add_child(run_side, run_bar);
     hairline(tree, left, true);
     let left_list = tree.add_child(left, Panel::new(fill(FlexDirection::Column)));
     // A long row shows in full under the mouse (D-230).
+    let selected_node: Rc<Cell<Option<u32>>> = Rc::default();
+    let opened: Rc<RefCell<Vec<u32>>> = Rc::default();
+    let (sn, op) = (selected_node.clone(), opened.clone());
     let mut view = TreeView::new(FileTree {
         root: Default::default(),
         nodes: vec![root_node(Vec::new())],
     })
-    .expanding();
+    .expanding()
+    .on_select(move |_, n| sn.set(Some(n)))
+    .on_open_node(move |_, n| op.borrow_mut().push(n));
     view.set_hide_root(true);
     // As much room above and below the rows as beside a selected one's
     // highlight (4 px; the highlight's own 1 px inset included, D-258).
@@ -611,6 +684,8 @@ fn view_widgets(
         bar,
         run_clicks,
         run_bar,
+        selected_node,
+        opened,
     }
 }
 
@@ -644,9 +719,16 @@ fn root_node(children: Vec<u32>) -> Node {
 /// The run's rows: "Sync app: finished" (or running, or failed and why),
 /// then each step, each with its status icon; at each row's right end
 /// when it ended (or started, while running) and how long it took
-/// (D-253).
-fn show_tree(tree: &mut WidgetTree, list: WidgetId, run: &ViewRun) {
-    let mut nodes = vec![root_node(vec![1])];
+/// (D-253). Then a build's messages (D-614), under their files as
+/// IntelliJ's build view has them: each file (its path in the project),
+/// then its messages with their line. Returns each node's message, when
+/// the tree was set again.
+fn show_tree(
+    tree: &mut WidgetTree,
+    list: WidgetId,
+    run: &ViewRun,
+    icon_for: Option<&dyn Fn(&str) -> oxide_render::Icon>,
+) -> Option<Vec<Option<usize>>> {
     let headline = match (&run.ended, run.state) {
         (Some(_), State::Ok) => format!("{}: finished", run.title),
         (Some(_), _) => match &run.message {
@@ -659,41 +741,131 @@ fn show_tree(tree: &mut WidgetTree, list: WidgetId, run: &ViewRun) {
         Some((at, ms)) => vec![at.clone(), duration(*ms)],
         None => vec![run.at.clone(), String::new()],
     };
-    let mut rows = vec![(headline, head_details, run.state)];
-    for s in &run.steps {
-        let time = s.ms.map(duration).unwrap_or_default();
-        rows.push((s.title.clone(), vec![s.at.clone(), time], s.state));
-    }
-    let count = rows.len() as u32;
+    let state_icon = |state: State| {
+        match state {
+            State::Running => oxide_ui::icons::test_not_run(),
+            State::Ok => oxide_ui::icons::test_passed(),
+            State::Failed => oxide_ui::icons::test_error(),
+        }
+        .clone()
+    };
+    let severity_icon = |s: Severity| {
+        match s {
+            Severity::Error => oxide_ui::icons::problem_error(),
+            _ => oxide_ui::icons::problem_warning(),
+        }
+        .clone()
+    };
+    let mut nodes = vec![root_node(vec![1])];
     let mut icons = vec![None];
     let mut details = vec![None];
-    for (k, (name, cols, state)) in rows.into_iter().enumerate() {
+    let mut messages: Vec<Option<usize>> = vec![None];
+    let mut add = |nodes: &mut Vec<Node>,
+                   parent: u32,
+                   name: String,
+                   icon: oxide_render::Icon,
+                   cols: Vec<String>,
+                   message: Option<usize>|
+     -> u32 {
+        let id = nodes.len() as u32;
+        let depth = nodes[parent as usize].depth + 1;
         nodes.push(Node {
             name: name.into(),
-            parent: if k == 0 { 0 } else { 1 },
-            children: if k == 0 {
-                (2..=count).collect()
-            } else {
-                Vec::new()
-            },
-            is_dir: k == 0,
-            depth: if k == 0 { 1 } else { 2 },
+            parent,
+            children: Vec::new(),
+            is_dir: false,
+            depth,
             kind: None,
             unloaded: false,
         });
-        icons.push(Some(
-            match state {
-                State::Running => oxide_ui::icons::test_not_run(),
-                State::Ok => oxide_ui::icons::test_passed(),
-                State::Failed => oxide_ui::icons::test_error(),
-            }
-            .clone(),
-        ));
+        nodes[parent as usize].children.push(id);
+        nodes[parent as usize].is_dir = true;
+        icons.push(Some(icon));
         details.push(Some(cols));
-    }
-    let Some(v) = tree.get_mut_quiet::<TreeView>(list) else {
-        return;
+        messages.push(message);
+        id
     };
+    // The headline's node (1) under the hidden root (0).
+    nodes[0].children.clear();
+    let head = add(
+        &mut nodes,
+        0,
+        headline,
+        state_icon(run.state),
+        head_details,
+        None,
+    );
+    nodes[head as usize].is_dir = true;
+    for s in &run.steps {
+        let time = s.ms.map(duration).unwrap_or_default();
+        add(
+            &mut nodes,
+            head,
+            s.title.clone(),
+            state_icon(s.state),
+            vec![s.at.clone(), time],
+            None,
+        );
+    }
+    // Files in the order their first message came, then messages with no
+    // file.
+    let mut files: Vec<(&std::path::Path, u32)> = Vec::new();
+    for (k, m) in run.messages.iter().enumerate() {
+        let parent = match &m.file {
+            Some(f) => match files.iter().find(|(p, _)| *p == f.as_path()) {
+                Some((_, id)) => *id,
+                None => {
+                    let shown = f.file_name().map_or_else(
+                        || f.display().to_string(),
+                        |n| n.to_string_lossy().into_owned(),
+                    );
+                    let icon = match icon_for {
+                        Some(i) => i(&shown),
+                        None => oxide_ui::icons::for_file(&shown).clone(),
+                    };
+                    let id = add(
+                        &mut nodes,
+                        head,
+                        shown,
+                        icon,
+                        vec![String::new(), String::new()],
+                        None,
+                    );
+                    files.push((f.as_path(), id));
+                    id
+                }
+            },
+            None => head,
+        };
+        let at = if m.file.is_some() {
+            format!(":{}", m.line + 1)
+        } else {
+            String::new()
+        };
+        add(
+            &mut nodes,
+            parent,
+            m.title.clone(),
+            severity_icon(m.severity),
+            vec![String::new(), at],
+            Some(k),
+        );
+    }
+    // A file's count of messages after its name.
+    for (_, id) in &files {
+        let n = nodes[*id as usize].children.len();
+        let name = format!(
+            "{}  {}",
+            nodes[*id as usize].name,
+            if n == 1 {
+                "1 problem".to_string()
+            } else {
+                format!("{n} problems")
+            }
+        );
+        nodes[*id as usize].name = name.into();
+    }
+    let v = tree.get_mut_quiet::<TreeView>(list)?;
     let same = v.tree.nodes.len() == nodes.len()
         && v.tree
             .nodes
@@ -702,7 +874,7 @@ fn show_tree(tree: &mut WidgetTree, list: WidgetId, run: &ViewRun) {
             .all(|(a, b)| a.name == b.name)
         && v.node_details() == details.as_slice();
     if same {
-        return;
+        return None;
     }
     v.set_tree(FileTree {
         root: Default::default(),
@@ -713,6 +885,7 @@ fn show_tree(tree: &mut WidgetTree, list: WidgetId, run: &ViewRun) {
     v.expand_all();
     let f = tree.frame(list);
     tree.invalidate(f);
+    Some(messages)
 }
 
 #[cfg(test)]
@@ -809,5 +982,84 @@ mod tests {
         assert!(b.runs.is_empty());
         let empty = b.ids.get().empty.unwrap();
         assert!(!tree.is_hidden(empty));
+    }
+
+    /// A build's messages (D-614): under their files with their lines;
+    /// opening one asks for its place, and Apply Fix for its fix once it's
+    /// selected.
+    #[test]
+    fn build_messages_group_by_file_open_and_fix() {
+        let mut tree = WidgetTree::new();
+        let mut b = Build::default();
+        let w = b.tool_window();
+        let content = (w.content)(&mut tree, &crate::WorkbenchHandle::default());
+        tree.set_root(content);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((900.0, 300.0), 1.0, &mut text);
+        let message = |file: &str, line: usize, title: &str, fix: bool| {
+            BuildEvent::Message(BuildMessage {
+                severity: Severity::Error,
+                title: title.into(),
+                file: Some(PathBuf::from(file)),
+                line,
+                col: 4,
+                rendered: format!("error: {title}"),
+                fixes: if fix {
+                    vec![BuildFix {
+                        title: "use s".into(),
+                        edits: Vec::new(),
+                    }]
+                } else {
+                    Vec::new()
+                },
+            })
+        };
+        b.apply(
+            &mut tree,
+            vec![
+                BuildEvent::Started {
+                    view: crate::builds::VIEW.into(),
+                    title: "Build app".into(),
+                    rerun: None,
+                    stop: None,
+                },
+                message("/p/src/main.rs", 3, "error: one", true),
+                message("/p/src/lib.rs", 0, "error: two", false),
+                message("/p/src/main.rs", 9, "error: three", false),
+                BuildEvent::Finished {
+                    ok: false,
+                    message: Some("3 errors".into()),
+                },
+            ],
+        );
+        assert_eq!(
+            b.rows(&mut tree),
+            [
+                "Build app: failed: 3 errors",
+                "main.rs  2 problems",
+                "error: one",
+                "error: three",
+                "lib.rs  1 problem",
+                "error: two",
+            ]
+        );
+        assert_eq!(b.details(&mut tree)[2][1], ":4");
+        let w = b.runs[0].widgets.clone().unwrap();
+        let v = tree.get_mut_quiet::<TreeView>(w.list).unwrap();
+        let node = |v: &TreeView, r: usize| v.node_at(r);
+        let (one, two) = (node(v, 2), node(v, 5));
+        // Opened: its place.
+        w.opened.borrow_mut().push(two);
+        b.sync(&mut tree);
+        assert_eq!(b.take_opens(), [(PathBuf::from("/p/src/lib.rs"), 0, 4)]);
+        // Apply Fix: only for a selected message with a fix.
+        w.selected_node.set(Some(two));
+        w.run_clicks.borrow_mut().push(APPLY_FIX);
+        b.sync(&mut tree);
+        assert!(b.take_fixes().is_empty());
+        w.selected_node.set(Some(one));
+        w.run_clicks.borrow_mut().push(APPLY_FIX);
+        b.sync(&mut tree);
+        assert_eq!(b.take_fixes()[0].title, "use s");
     }
 }

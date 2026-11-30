@@ -548,6 +548,7 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         for_tests: Some(for_tests),
         test_id: Some(test_id),
         upgrade: None,
+        build: None,
         destination: None,
     }
 }
@@ -1184,6 +1185,7 @@ pub fn application_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         for_tests: None,
         test_id: None,
         upgrade: None,
+        build: None,
         destination: None,
     }
 }
@@ -1260,6 +1262,7 @@ pub fn maven_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         for_tests: Some(maven_for_tests),
         test_id: Some(test_id),
         upgrade: None,
+        build: None,
         destination: None,
     }
 }

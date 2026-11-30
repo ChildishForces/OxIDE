@@ -267,6 +267,7 @@ pub fn script_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         tests: None,
         for_tests: None,
         test_id: None,
+        build: None,
         destination: None,
     }
 }
@@ -451,6 +452,7 @@ pub fn tests_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                     .join("::"),
             )
         }),
+        build: None,
         destination: None,
     }
 }
