@@ -9239,6 +9239,13 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
 - **Differs from IntelliJ:** its icon is the platform's refresh arrow (IntelliJ's own wasn't to hand); the delay is a setting rather than the toolbar's "Set AutoTest Delay"; there's no mark on the editor's tab. (open question for Chris: an indicator in the editor or the Run tab's title while auto-test is on?)
 - **Also fixed:** D-624's entry had dropped this log's "Open Phase 0 items" heading again; it's back.
 
+### D-626 · cargo-nextest as the test runner
+
+- **What:** RustRover's test runner choice, as **Test runner** (Cargo test, cargo-nextest) in Settings ▸ Languages & Frameworks ▸ Rust ▸ Cargo, per project, section Testing. With nextest, a Cargo configuration running `test` runs `cargo nextest run` instead; its results fill the test runner, gutter marks, Rerun Failed and failed lines as libtest's do.
+- **How (`run::nextest_args`):** the tooling hands the choice to `run.rs` by project folder (`set_test_runner`, as D-616's profile). `test` becomes `nextest run`; options before `--` stay (packages, `--lib`/`--bin`/`--test`, features, the channel's `+x` first), but the profile goes as `--cargo-profile` (nextest's `--profile` is its own); `--no-fail-fast` is added (nextest stops at the first failure by default, libtest runs a binary's all), and `--message-format libtest-json-plus` with `NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1` instead of libtest's `-Z unstable-options --format json` (no `RUSTC_BOOTSTRAP`). Filters and `--exact` after `--` pass through. The libtest reader drops nextest's binary prefix from names (`app::bin/app$tests::adds` → `tests::adds`). Doctests, debugging and the Build step stay Cargo's (nextest has no doctests and no `--no-run` launch).
+- **A tool that quits:** a test run whose process fails before any test (nextest missing, a compile error) now reads "Test framework quit unexpectedly", IntelliJ's words, with the root terminated and the strip red, instead of "No tests were run" in green (`TestTree::finish_with`).
+- **Not verified live with nextest:** it isn't installed here (`cargo nextest --version`: "no such command"), and wasn't installed for this. Checked: with the setting on, `cargo test s5b` ran `cargo nextest run …` and showed Cargo's "no such command: `nextest`" and "Test framework quit unexpectedly". The JSON reading is tested against nextest's documented libtest-json format only.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

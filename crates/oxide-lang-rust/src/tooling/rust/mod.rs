@@ -136,6 +136,17 @@ impl LanguageProfile for RustProfile {
                     .help("The Cargo profile builds, runs and tests use unless a configuration names one (`--release`, `--profile`): `dev`, `release` or one of the workspace's own.")
                     .section("Profile")
                     .per_project(),
+                // RustRover's test runner choice (D-626).
+                SettingDef::choice(
+                    "cargo.test_runner",
+                    "Test runner",
+                    PAGE,
+                    &[("cargo", "Cargo test"), ("nextest", "cargo-nextest")],
+                    "cargo",
+                )
+                .help("Runs Cargo configurations' tests with cargo-nextest (`cargo nextest run`), which must be installed. Doctests still run with Cargo.")
+                .section("Testing")
+                .per_project(),
                 SettingDef::text("cargo.target", "Target", PAGE, "")
                     .help("The target triple to analyse for (`aarch64-apple-ios`, `wasm32-unknown-unknown`); empty: this machine's.")
                     .section("Features and Target")
@@ -778,6 +789,8 @@ impl BackgroundTask for CargoSync {
         // The profile switcher (D-616) for the configurations' commands.
         self.profile = settings.text("cargo.profile");
         crate::run::set_profile(&self.root, &self.profile);
+        // The test runner (D-626).
+        crate::run::set_test_runner(&self.root, settings.text("cargo.test_runner") == "nextest");
     }
 
     fn files_changed(&mut self, paths: &[PathBuf], waker: &Waker) {

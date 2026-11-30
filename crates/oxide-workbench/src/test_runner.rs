@@ -140,6 +140,9 @@ pub struct TestTree {
     /// The levels of a test's name (`TestOutput::segments`); `None`: its
     /// `::`-separated segments.
     pub split: Option<Split>,
+    /// The run's process failed without running a test (its tool missing,
+    /// a build error): IntelliJ's "Test framework quit unexpectedly".
+    pub quit: bool,
 }
 
 impl Default for TestTree {
@@ -165,6 +168,7 @@ impl Default for TestTree {
             elapsed: None,
             changes: 0,
             split: None,
+            quit: false,
         }
     }
 }
@@ -267,6 +271,14 @@ impl TestTree {
         self.roll_up();
     }
 
+    /// The run's process ended with `code` (`None`: stopped): as
+    /// [`Self::finish`], and a failure without a test run is the tool
+    /// quitting.
+    pub fn finish_with(&mut self, code: Option<i32>) {
+        self.quit = code.is_some_and(|c| c != 0) && self.nodes.len() == 1;
+        self.finish();
+    }
+
     /// The run's process ended: what never finished is terminated.
     pub fn finish(&mut self) {
         self.finished = true;
@@ -323,7 +335,9 @@ impl TestTree {
             } else if !kids.is_empty() && kids.iter().all(|k| k.0 == Status::Ignored) {
                 Status::Ignored
             } else if kids.is_empty() {
-                if self.finished {
+                if self.finished && i == 0 && self.quit {
+                    Status::Terminated
+                } else if self.finished {
                     Status::Passed
                 } else {
                     Status::Running
@@ -378,6 +392,8 @@ impl TestTree {
                 c.total,
                 tests(c.total)
             )
+        } else if c.total == 0 && self.quit {
+            "Test framework quit unexpectedly".into()
         } else if c.total == 0 {
             "No tests were run".into()
         } else {
@@ -812,6 +828,14 @@ mod tests {
         t.finish();
         assert_eq!(t.summary(), "Tests passed: 1 of 1 test – 1 s 250 ms");
         assert_eq!(duration(0.0004), "0 ms");
+        // A tool that quits before any test (D-626: nextest missing).
+        let mut t = TestTree::default();
+        t.finish_with(Some(101));
+        assert_eq!(t.summary(), "Test framework quit unexpectedly");
+        assert_eq!(t.nodes[0].status, Status::Terminated);
+        let mut t = TestTree::default();
+        t.finish_with(Some(0));
+        assert_eq!(t.summary(), "No tests were run");
     }
 
     /// A tool's own levels keep the test's full name (D-624); a failure

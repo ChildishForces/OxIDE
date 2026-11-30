@@ -163,6 +163,8 @@
 
 **Needs:** Nothing.
 
+**Done** (D-613 to D-626).
+
 - [x] Cargo tool window actions (§1 Quick start guide; Medium): D-619, run on double-click, Execute Cargo Command, rustfmt, Run External Linter
 - [x] Build action (§1 Quick start guide; Medium): D-614, Build ▸ Build Project and Build Selected Configuration
 - [x] Run Anything (double Ctrl) (§1 Keyboard shortcuts; Medium): D-618
@@ -183,7 +185,7 @@
 - [x] Failed line in test inspection (§2 Explore test results; Medium): D-622, a warning underline with the failure's message
 - [x] View difference for `assert_eq!` failures (§2 Explore test results; Medium): D-623, ⌘D or the test's menu
 - [x] Doctest ▶ markers and doctest runs (§2 Doctests; Medium): D-624, `cargo test --doc` filtered by the item
-- [ ] cargo-nextest as test runner (§2 Nextest; Medium)
+- [x] cargo-nextest as test runner (§2 Nextest; Medium): D-626, the Cargo page's Test runner (not run live: nextest isn't installed here)
 
 ### S6. Live templates
 

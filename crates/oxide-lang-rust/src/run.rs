@@ -307,7 +307,10 @@ impl TestOutput for Libtest {
         let l = line.trim_end();
         if l.starts_with('{') {
             let v: serde_json::Value = serde_json::from_str(l).ok()?;
-            let name = v["name"].as_str().unwrap_or("").to_string();
+            // Nextest's names lead with their binary (`app::bin/app$x::y`,
+            // D-626): the test's own is libtest's.
+            let name = v["name"].as_str().unwrap_or("");
+            let name = name.split_once('$').map_or(name, |(_, n)| n).to_string();
             let secs = v["exec_time"].as_f64();
             let output = v["stdout"].as_str().unwrap_or("").to_string();
             let e = match (v["type"].as_str()?, v["event"].as_str()?) {
@@ -647,14 +650,24 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
             if args.is_empty() {
                 return Err("No Cargo arguments".into());
             }
-            // Tests report to the test runner as RustRover's do (D-185).
+            // Tests report to the test runner as RustRover's do (D-185),
+            // through nextest when it's the project's runner (D-626).
             let mut env = Vec::new();
-            if runs_tests(&args) {
+            let nextest =
+                runs_tests(&args) && nextest_for(root) && !args.iter().any(|a| a == "--doc");
+            if runs_tests(&args) && !nextest {
                 with_json_tests(&mut args);
                 env.push(("RUSTC_BOOTSTRAP".to_string(), "1".to_string()));
             }
             env.push(("RUST_BACKTRACE".to_string(), backtrace(v).to_string()));
-            let args = with_options(root, v, args);
+            let mut args = with_options(root, v, args);
+            if nextest {
+                args = nextest_args(args);
+                env.push((
+                    "NEXTEST_EXPERIMENTAL_LIBTEST_JSON".to_string(),
+                    "1".to_string(),
+                ));
+            }
             Ok(RunConfig {
                 name: String::new(),
                 program,
@@ -900,6 +913,75 @@ fn profile_for(dir: &Path) -> String {
         .max_by_key(|(r, _)| r.as_os_str().len())
         .map(|(_, p)| p.clone())
         .unwrap_or_default()
+}
+
+/// The projects whose tests run with cargo-nextest (D-626: Settings ▸
+/// Cargo ▸ Test runner), by folder; the tooling sets it.
+static NEXTEST: std::sync::Mutex<Vec<(PathBuf, bool)>> = std::sync::Mutex::new(Vec::new());
+
+/// Run the tests of the project at `root` with nextest (or Cargo's own).
+pub fn set_test_runner(root: &Path, nextest: bool) {
+    let mut p = NEXTEST.lock().unwrap_or_else(|e| e.into_inner());
+    p.retain(|(r, _)| r != root);
+    p.push((root.to_path_buf(), nextest));
+}
+
+/// Whether the project holding `dir` runs its tests with nextest.
+fn nextest_for(dir: &Path) -> bool {
+    let p = NEXTEST.lock().unwrap_or_else(|e| e.into_inner());
+    p.iter()
+        .filter(|(r, _)| dir.starts_with(r))
+        .max_by_key(|(r, _)| r.as_os_str().len())
+        .is_some_and(|(_, n)| *n)
+}
+
+/// A `cargo test` command line as nextest's (D-626), as RustRover runs
+/// it: `nextest run` with the same packages, targets and features, the
+/// profile as `--cargo-profile` (nextest's `--profile` is its own),
+/// every test run (`--no-fail-fast`, as libtest runs a binary's all), and
+/// libtest's JSON events (`--message-format libtest-json-plus`); the
+/// filters and `--exact` after `--` as they are.
+pub fn nextest_args(args: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut it = args.into_iter().peekable();
+    if let Some(ch) = it.next_if(|a| a.starts_with('+')) {
+        out.push(ch);
+    }
+    if it.next_if(|a| a == "test" || a == "t").is_none() {
+        out.extend(it);
+        return out;
+    }
+    out.extend(["nextest".to_string(), "run".into()]);
+    let mut rest = Vec::new();
+    let mut after = false;
+    while let Some(a) = it.next() {
+        if after {
+            rest.push(a);
+        } else if a == "--" {
+            after = true;
+        } else if a == "--profile" {
+            out.push("--cargo-profile".into());
+            out.extend(it.next());
+        } else if let Some(p) = a.strip_prefix("--profile=") {
+            out.push(format!("--cargo-profile={p}"));
+        } else {
+            out.push(a);
+        }
+    }
+    if !out
+        .iter()
+        .any(|a| a == "--no-fail-fast" || a.starts_with("--fail-fast"))
+    {
+        out.push("--no-fail-fast".into());
+    }
+    if !out.iter().any(|a| a.starts_with("--message-format")) {
+        out.extend(["--message-format".to_string(), "libtest-json-plus".into()]);
+    }
+    if !rest.is_empty() {
+        out.push("--".into());
+        out.extend(rest);
+    }
+    out
 }
 
 /// `args` with a profile, where the command takes one and doesn't name
@@ -1632,6 +1714,66 @@ mod tests {
         assert_eq!(found[1].1["args"], "run -p app --bin tool");
         assert_eq!(found[3].1["args"], "test -p core");
         assert_eq!(found[0].1[CWD], "", "the project root");
+    }
+
+    /// cargo-nextest as the test runner (D-626): `nextest run` with the
+    /// same selection, its profile option, every test and libtest's
+    /// JSON; doctests and other commands stay Cargo's; names lose their
+    /// binary.
+    #[test]
+    fn nextest_runs_tests_as_libtest_reports_them() {
+        let a = |s: &str| split_args(s);
+        assert_eq!(
+            nextest_args(a(
+                "+nightly test -p app --lib --profile fast -- tests::adds --exact"
+            )),
+            a(
+                "+nightly nextest run -p app --lib --cargo-profile fast --no-fail-fast --message-format libtest-json-plus -- tests::adds --exact"
+            )
+        );
+        assert_eq!(
+            nextest_args(a("test --release")),
+            a("nextest run --release --no-fail-fast --message-format libtest-json-plus")
+        );
+        assert_eq!(nextest_args(a("build")), a("build"));
+        let root = std::env::temp_dir().join(format!("oxide-nextest-{}", std::process::id()));
+        set_test_runner(&root, true);
+        let cargo = config_type(None);
+        let values = |args: &str| {
+            Values::from([
+                ("command".to_string(), "cargo".to_string()),
+                ("args".to_string(), args.to_string()),
+            ])
+        };
+        let run = (cargo.command)(&root, &values("test -p app")).unwrap();
+        assert_eq!(
+            run.args,
+            a("nextest run -p app --no-fail-fast --message-format libtest-json-plus")
+        );
+        assert!(run.env.contains(&(
+            "NEXTEST_EXPERIMENTAL_LIBTEST_JSON".to_string(),
+            "1".to_string()
+        )));
+        let doc = (cargo.command)(&root, &values("test --doc -p app")).unwrap();
+        assert_eq!(
+            doc.args[..3],
+            a("test --doc -p")[..],
+            "doctests stay Cargo's"
+        );
+        set_test_runner(&root, false);
+        let run = (cargo.command)(&root, &values("test -p app")).unwrap();
+        assert_eq!(run.args[0], "test");
+        let mut p = Libtest;
+        assert_eq!(
+            p.line(
+                r#"{"type":"test","event":"ok","name":"app::bin/app$tests::adds","exec_time":0.1}"#
+            ),
+            Some(vec![TestEvent::Passed {
+                name: "tests::adds".into(),
+                secs: Some(0.1),
+                output: String::new()
+            }])
+        );
     }
 
     #[test]

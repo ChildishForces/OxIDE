@@ -944,7 +944,7 @@ impl Run {
                             if !rest.is_empty() {
                                 test_line(run, &mut doc, &rest, &t.config.cwd);
                             }
-                            run.tree.borrow_mut().finish();
+                            run.tree.borrow_mut().finish_with(code);
                             self.results_version += 1;
                         }
                         // Its sound (D-377): tests by their results, a
@@ -1781,7 +1781,7 @@ fn sync_tests(
         } else {
             (c.passed + c.failed + c.ignored) as f32 / c.total as f32
         };
-        p.failed = c.failed > 0;
+        p.failed = c.failed > 0 || t.quit;
     }
     // The output: the run's for the root, else the node's own.
     let node = run.shown;
