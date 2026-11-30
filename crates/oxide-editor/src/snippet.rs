@@ -178,6 +178,9 @@ pub struct TemplateField {
     pub stop: bool,
     /// Completion opens on reaching it (`complete()`).
     pub complete: bool,
+    /// What it may be (`enum(…)`, D-644): a list to choose from opens on
+    /// reaching it.
+    pub choices: Vec<String>,
     /// Its value follows other fields' until it's typed in.
     pub compute: Option<Compute>,
 }
@@ -189,6 +192,7 @@ impl std::fmt::Debug for TemplateField {
             .field("ranges", &self.ranges)
             .field("stop", &self.stop)
             .field("complete", &self.complete)
+            .field("choices", &self.choices)
             .field("compute", &self.compute.is_some())
             .finish()
     }

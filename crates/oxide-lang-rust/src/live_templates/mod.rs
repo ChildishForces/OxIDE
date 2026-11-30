@@ -334,6 +334,8 @@ mod tests {
             selection: String::new(),
             clipboard: None,
             functions: Rc::new(contribution().functions),
+            comments: Default::default(),
+            root: None,
         }
     }
 
@@ -347,6 +349,8 @@ mod tests {
                     path: Path::new("a.rs"),
                     selection: "",
                     clipboard: None,
+                    comments: &Default::default(),
+                    root: None,
                 },
                 &[s.to_string()],
             )

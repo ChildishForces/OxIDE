@@ -10975,6 +10975,7 @@ impl Workbench {
         contributions: Vec<live_templates::LiveTemplatesContribution>,
     ) {
         self.live_templates = live_templates::Engine::new(contributions);
+        self.live_templates.root = Some(self.root_dir.clone());
         let user = self.settings.live_templates();
         self.live_templates.sync_settings(&user);
         self.sync_space_expansion();
@@ -12699,6 +12700,8 @@ impl Workbench {
         }
         self.poll_space_expansion(tree);
         self.run_live_templates(tree);
+        let active = self.editors.active().map(|d| d.editor);
+        self.live_templates.run_choices(tree, active);
         let styler = self.syntax.code_styler();
         self.analysis.completion.sync_docs(tree, &styler);
         if let Some(editor) = self.analysis.completion.take_accepted_call() {
@@ -19985,6 +19988,74 @@ mod tests {
     /// The key a template expands with (D-643): its own (Enter, Space,
     /// none), else "By default expand with"; a template turned off
     /// doesn't; two by one name that apply show a list to choose from.
+    /// An `enum(…)` field (D-644): reaching it shows its choices, the
+    /// field's value selected; the one chosen goes in, its other
+    /// occurrence following.
+    #[test]
+    fn live_template_choices_list_and_fill_the_field() {
+        use live_templates::{ContextType, EVERYWHERE, LiveTemplatesContribution, parse_xml};
+        let (mut tree, mut wb, dir) = bench();
+        let xml = r#"<templateSet group="T">
+            <template name="vis" value="$V$ fn f() {} // $V$" toReformat="false">
+                <variable name="V" expression="enum(&quot;pub&quot;, &quot;pub(crate)&quot;)" defaultValue="" alwaysStopAt="true"/>
+                <context><option name="T_CODE" value="true"/></context>
+            </template>
+        </templateSet>"#;
+        wb.set_live_templates(vec![LiveTemplatesContribution {
+            extensions: vec!["tpl"],
+            contexts: vec![ContextType {
+                id: "T_CODE",
+                title: "Code",
+                parent: EVERYWHERE,
+            }],
+            context_at: Some(std::sync::Arc::new(|_: &str, _: usize| vec!["T_CODE"])),
+            templates: parse_xml(xml).unwrap(),
+            functions: Vec::new(),
+        }]);
+        std::fs::write(dir.join("a.tpl"), "").unwrap();
+        wb.open(&mut tree, &dir.join("a.tpl")).unwrap();
+        let editor = wb.editors.active().unwrap().editor;
+        tree.set_focus(Some(editor));
+        tree.key_event(&oxide_ui::kit::Event::Ime(winit::event::Ime::Commit(
+            "vis".into(),
+        )));
+        perform(&mut wb, &mut tree, &actions::EXPAND_LIVE_TEMPLATE);
+        wb.live_templates.run_choices(&mut tree, Some(editor));
+        let text = |tree: &mut WidgetTree| {
+            tree.get_mut_quiet::<EditorView>(editor)
+                .unwrap()
+                .buffer
+                .text()
+        };
+        assert_eq!(text(&mut tree), "pub fn f() {} // pub");
+        let candidates: Vec<WidgetId> = tree
+            .overlays()
+            .iter()
+            .rev()
+            .flat_map(|&o| tree.children(o).to_vec())
+            .collect();
+        let list = candidates
+            .into_iter()
+            .find(|&c| {
+                tree.get_mut_quiet::<oxide_ui::kit::widgets::PopupList>(c)
+                    .is_some()
+            })
+            .expect("the choices");
+        let items: Vec<String> = tree
+            .get_mut_quiet::<oxide_ui::kit::widgets::PopupList>(list)
+            .unwrap()
+            .items()
+            .iter()
+            .map(|i| i.label.clone())
+            .collect();
+        assert_eq!(items, ["pub", "pub(crate)"]);
+        tree.perform_action(&actions::MOVE_DOWN);
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        wb.live_templates.run_choices(&mut tree, Some(editor));
+        assert_eq!(text(&mut tree), "pub(crate) fn f() {} // pub(crate)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn live_templates_expand_with_their_keys() {
         use live_templates::{ContextType, EVERYWHERE, LiveTemplatesContribution, parse_xml};

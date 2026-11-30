@@ -163,6 +163,10 @@ pub struct TemplateCx<'a> {
     pub path: &'a Path,
     pub selection: &'a str,
     pub clipboard: Option<&'a str>,
+    /// The file's comment syntax (`lineCommentStart()` and the others).
+    pub comments: &'a oxide_editor::CommentTokens,
+    /// The project's folder (`fileRelativePath()`).
+    pub root: Option<&'a Path>,
 }
 
 /// A function a template's expressions may call: its arguments' values in,
@@ -522,6 +526,8 @@ pub struct EvalCx {
     pub selection: String,
     pub clipboard: Option<String>,
     pub functions: Rc<Vec<TemplateFunction>>,
+    pub comments: oxide_editor::CommentTokens,
+    pub root: Option<PathBuf>,
 }
 
 impl EvalCx {
@@ -540,6 +546,8 @@ impl EvalCx {
                     path: &self.path,
                     selection: &self.selection,
                     clipboard: self.clipboard.as_deref(),
+                    comments: &self.comments,
+                    root: self.root.as_deref(),
                 };
                 // A language's own first, then the platform's.
                 if let Some(f) = self.functions.iter().find(|f| f.name == name) {
@@ -622,23 +630,32 @@ pub const BUILTIN_FUNCTIONS: &[&str] = &[
     "camelCase",
     "capitalize",
     "capitalizeAndUnderscore",
+    "blockCommentEnd",
+    "blockCommentStart",
     "clipboard",
+    "commentEnd",
+    "commentStart",
     "complete",
     "completeSmart",
     "concat",
     "date",
     "decapitalize",
     "enum",
+    "escapeString",
     "fileName",
     "fileNameWithoutExtension",
     "filePath",
+    "fileRelativePath",
     "firstWord",
+    "lineCommentStart",
     "lineNumber",
     "lowercaseAndDash",
     "regularExpression",
     "selection",
+    "showParameterInfo",
     "snakeCase",
     "spaceSeparated",
+    "spacesToUnderscores",
     "substringBefore",
     "time",
     "underscoresToCamelCase",
@@ -661,6 +678,29 @@ fn builtin(name: &str, cx: &TemplateCx, args: &[String]) -> Option<String> {
         "snakeCase" => w().join("_"),
         "lowercaseAndDash" => w().join("-"),
         "spaceSeparated" | "underscoresToSpaces" => w().join(" "),
+        // IntelliJ's `ReplaceSpacesWithUnderscoresMacro` (D-644).
+        "spacesToUnderscores" => arg(0).replace(' ', "_"),
+        // `StringUtil.escapeStringCharacters`: a Java string's escapes.
+        "escapeString" => escape_string(&arg(0)),
+        // `CommentMacro`'s, from the file's language (D-644).
+        "lineCommentStart" => cx.comments.line.as_deref()?.trim().to_string(),
+        "blockCommentStart" => cx.comments.block.as_ref()?.0.trim().to_string(),
+        "blockCommentEnd" => cx.comments.block.as_ref()?.1.trim().to_string(),
+        "commentStart" => match &cx.comments.line {
+            Some(l) if !l.trim().is_empty() => l.trim().to_string(),
+            _ => cx.comments.block.as_ref()?.0.trim().to_string(),
+        },
+        "commentEnd" => match &cx.comments.line {
+            Some(l) if !l.trim().is_empty() => String::new(),
+            _ => cx.comments.block.as_ref()?.1.trim().to_string(),
+        },
+        // `FileRelativePathMacro`: the path under the project.
+        "fileRelativePath" => match cx.root.and_then(|r| cx.path.strip_prefix(r).ok()) {
+            Some(rel) => rel.display().to_string(),
+            None => cx.path.display().to_string(),
+        },
+        // Parameter info opens there; no value of its own.
+        "showParameterInfo" => return None,
         "capitalizeAndUnderscore" => w().join("_").to_uppercase(),
         "capitalize" => capitalize(&arg(0)),
         "decapitalize" => decapitalize(&arg(0)),
@@ -689,16 +729,148 @@ fn builtin(name: &str, cx: &TemplateCx, args: &[String]) -> Option<String> {
         "user" => std::env::var("USER")
             .or_else(|_| std::env::var("USERNAME"))
             .ok()?,
+        // `CurrentDateMacro`: `SimpleDateFormat`'s pattern when given
+        // (D-644), else the date or time as IntelliJ shows them.
         "date" => {
-            let ((y, m, d), _) = now_utc();
-            format!("{y:04}-{m:02}-{d:02}")
+            let now = now_utc();
+            match args.first().filter(|p| !p.is_empty()) {
+                Some(p) => simple_date_format(p, now),
+                None => simple_date_format("yyyy-MM-dd", now),
+            }
         }
         "time" => {
-            let (_, (h, mi, _)) = now_utc();
-            format!("{h:02}:{mi:02}")
+            let now = now_utc();
+            match args.first().filter(|p| !p.is_empty()) {
+                Some(p) => simple_date_format(p, now),
+                None => simple_date_format("HH:mm", now),
+            }
         }
         _ => return None,
     })
+}
+
+/// Java's string escapes (`StringUtil.escapeStringCharacters` with `"`).
+fn escape_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Java's `SimpleDateFormat` letters (D-644): `y`, `M` (numbers, `MMM`
+/// and `MMMM` names), `d`, `H`, `h`, `m`, `s`, `a`, `E` (day names),
+/// quoted text and `''`; others are kept as they are.
+fn simple_date_format(
+    pattern: &str,
+    ((y, mo, d), (h, mi, s)): ((i64, u32, u32), (u32, u32, u32)),
+) -> String {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    const DAYS: [&str; 7] = [
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday",
+    ];
+    // The weekday (0: Monday) by days since 1970-01-01, a Thursday.
+    let weekday = {
+        let days_from_civil = |y: i64, m: u32, d: u32| -> i64 {
+            let y = if m <= 2 { y - 1 } else { y };
+            let era = y.div_euclid(400);
+            let yoe = y - era * 400;
+            let mp = (m as i64 + 9) % 12;
+            let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+            let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+            era * 146097 + doe - 719468
+        };
+        (days_from_civil(y, mo, d) + 3).rem_euclid(7) as usize
+    };
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\'' {
+            // `''` is a quote; `'text'` is text.
+            if chars.get(i + 1) == Some(&'\'') {
+                out.push('\'');
+                i += 2;
+                continue;
+            }
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == '\'' {
+                    if chars.get(i + 1) == Some(&'\'') {
+                        out.push('\'');
+                        i += 2;
+                        continue;
+                    }
+                    break;
+                }
+                out.push(chars[i]);
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        if !c.is_ascii_alphabetic() {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let mut n = 1;
+        while chars.get(i + n) == Some(&c) {
+            n += 1;
+        }
+        let num = |v: i64| format!("{v:0n$}");
+        match c {
+            'y' if n == 2 => out.push_str(&format!("{:02}", y.rem_euclid(100))),
+            'y' => out.push_str(&num(y)),
+            'M' if n >= 4 => out.push_str(MONTHS[(mo - 1) as usize]),
+            'M' if n == 3 => out.push_str(&MONTHS[(mo - 1) as usize][..3]),
+            'M' => out.push_str(&num(mo as i64)),
+            'd' => out.push_str(&num(d as i64)),
+            'H' => out.push_str(&num(h as i64)),
+            'h' => out.push_str(&num(match h % 12 {
+                0 => 12,
+                x => x as i64,
+            })),
+            'm' => out.push_str(&num(mi as i64)),
+            's' => out.push_str(&num(s as i64)),
+            'a' => out.push_str(if h < 12 { "AM" } else { "PM" }),
+            'E' if n >= 4 => out.push_str(DAYS[weekday]),
+            'E' => out.push_str(&DAYS[weekday][..3]),
+            _ => out.extend(std::iter::repeat_n(c, n)),
+        }
+        i += n;
+    }
+    out
 }
 
 // ── Expanding ────────────────────────────────────────────────────────────
@@ -841,6 +1013,16 @@ pub fn instantiate(template: &LiveTemplate, place: &Place, cx: &EvalCx) -> Templ
                 ranges: ranges.remove(n).unwrap_or_default(),
                 stop: v.is_none_or(|v| v.always_stop) || value.is_empty(),
                 complete: expr.as_ref().is_some_and(Expr::completes),
+                // `enum("a", "b")`: its choices (D-644), as IntelliJ's
+                // `EnumMacro.calculateLookupItems`.
+                choices: match &expr {
+                    Some(Expr::Call(name, args)) if name == "enum" => args
+                        .iter()
+                        .filter_map(|a| cx.eval(a, &|k: &str| values.get(k).cloned()))
+                        .filter(|c| !c.is_empty())
+                        .collect(),
+                    _ => Vec::new(),
+                },
                 compute,
             }
         })
@@ -1073,6 +1255,19 @@ pub struct Engine {
     /// The user's entries the templates were made with.
     user_for: Option<Value>,
     popup: Option<Shown>,
+    /// A field's choices while they show (D-644).
+    choices: Option<ChoicesShown>,
+    /// The project's folder, for `fileRelativePath()`.
+    pub root: Option<PathBuf>,
+}
+
+/// An `enum(…)` field's list while it shows (D-644).
+struct ChoicesShown {
+    overlay: oxide_ui::kit::WidgetId,
+    editor: oxide_ui::kit::WidgetId,
+    version: u64,
+    values: Vec<String>,
+    chosen: Rc<std::cell::Cell<Option<usize>>>,
 }
 
 /// What a key after an abbreviation did (D-643).
@@ -1136,6 +1331,8 @@ impl Engine {
             contributions,
             user_for: None,
             popup: None,
+            choices: None,
+            root: None,
         }
     }
 
@@ -1186,7 +1383,14 @@ impl Engine {
         }
     }
 
-    fn eval_cx(&self, text: &str, range: Range<usize>, path: &Path, selection: &str) -> EvalCx {
+    fn eval_cx(
+        &self,
+        text: &str,
+        range: Range<usize>,
+        path: &Path,
+        selection: &str,
+        comments: oxide_editor::CommentTokens,
+    ) -> EvalCx {
         // The text as the template sees it: without what it replaces.
         let a = char_to_byte(text, range.start);
         let b = char_to_byte(text, range.end);
@@ -1195,8 +1399,13 @@ impl Engine {
             offset: a,
             path: path.to_path_buf(),
             selection: selection.to_string(),
-            clipboard: oxide_editor::clipboard_history().into_iter().next(),
+            // The system clipboard, as IntelliJ's `clipboard()` (D-644);
+            // OxIDE's own last copy when it holds no text.
+            clipboard: oxide_ui::clipboard::get()
+                .or_else(|| oxide_editor::clipboard_history().into_iter().next()),
             functions: self.functions.clone(),
+            comments,
+            root: self.root.clone(),
         }
     }
 
@@ -1223,7 +1432,14 @@ impl Engine {
                 .take_while(|c| *c == ' ' || *c == '\t')
                 .collect::<String>()
         };
-        let cx = self.eval_cx(&site.text, range.clone(), path, selection.unwrap_or(""));
+        let comments = e.comment_tokens().clone();
+        let cx = self.eval_cx(
+            &site.text,
+            range.clone(),
+            path,
+            selection.unwrap_or(""),
+            comments,
+        );
         let t = instantiate(
             &self.templates[i],
             &Place {
@@ -1471,6 +1687,90 @@ impl Engine {
         });
     }
 
+    /// Each frame: a field with choices just reached in `editor` (the
+    /// active one) shows them under the caret, as IntelliJ's lookup for
+    /// `enum(…)`; the one chosen goes in the field (D-644). The list goes
+    /// when the text changes otherwise or the field is left.
+    pub fn run_choices(
+        &mut self,
+        tree: &mut oxide_ui::kit::WidgetTree,
+        editor: Option<oxide_ui::kit::WidgetId>,
+    ) {
+        use oxide_ui::kit::widgets::{Popup, PopupItem, PopupList};
+        if let Some(c) = &self.choices {
+            let e = tree.get_mut_quiet::<oxide_editor::EditorView>(c.editor);
+            let version = e.as_ref().map(|e| e.buffer.version());
+            if let Some(i) = c.chosen.take() {
+                let c = self.choices.take().expect("shown");
+                if tree.is_overlay(c.overlay) {
+                    tree.close_overlay(c.overlay);
+                }
+                if version == Some(c.version)
+                    && let Some(v) = c.values.get(i)
+                    && let Some(e) = tree.get_mut::<oxide_editor::EditorView>(c.editor)
+                {
+                    for r in e.choose_in_field(v) {
+                        tree.invalidate(r);
+                    }
+                }
+            } else if !tree.is_overlay(c.overlay) || version != Some(c.version) {
+                let c = self.choices.take().expect("shown");
+                if tree.is_overlay(c.overlay) {
+                    tree.close_overlay(c.overlay);
+                }
+            }
+        }
+        let Some(editor) = editor else {
+            return;
+        };
+        let Some(e) = tree.get_mut_quiet::<oxide_editor::EditorView>(editor) else {
+            return;
+        };
+        let values = e.take_wants_choices();
+        if values.is_empty() {
+            return;
+        }
+        let version = e.buffer.version();
+        let current = e.buffer.selected_text();
+        let cell = e.char_rect(e.buffer.selected_range().start);
+        if let Some(c) = self.choices.take()
+            && tree.is_overlay(c.overlay)
+        {
+            tree.close_overlay(c.overlay);
+        }
+        let rows: Vec<PopupItem> = values
+            .iter()
+            .map(|v| PopupItem {
+                label: v.clone(),
+                ..Default::default()
+            })
+            .collect();
+        let overlay = tree.show_overlay(
+            Popup::default(),
+            cell,
+            oxide_ui::kit::OverlayOptions {
+                takes_keys_first: true,
+                ..Default::default()
+            },
+        );
+        let chosen: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
+        let c = chosen.clone();
+        let mut list = PopupList::new(rows, 0).on_accept(move |_, i| c.set(Some(i)));
+        // The field's value selected, as the lookup preselects it.
+        if let Some(i) = values.iter().position(|v| *v == current) {
+            list.set_selected(i);
+        }
+        list.overlay = Some(overlay);
+        tree.add_child(overlay, list);
+        self.choices = Some(ChoicesShown {
+            overlay,
+            editor,
+            version,
+            values,
+            chosen,
+        });
+    }
+
     pub fn close(&mut self, tree: &mut oxide_ui::kit::WidgetTree) {
         if let Some(p) = self.popup.take()
             && tree.is_overlay(p.overlay)
@@ -1604,6 +1904,11 @@ mod tests {
             selection: String::new(),
             clipboard: None,
             functions: Rc::new(Vec::new()),
+            comments: oxide_editor::CommentTokens {
+                line: Some("// ".into()),
+                block: Some(("/*".into(), "*/".into())),
+            },
+            root: Some(PathBuf::from("/p")),
         }
     }
 
@@ -1657,6 +1962,51 @@ mod tests {
             .eval(&parse_expr("date()").unwrap(), &|_| None)
             .unwrap();
         assert_eq!(date.len(), 10);
+        // IntelliJ's other platform macros (D-644).
+        let ev = |e: &str| cx().eval(&parse_expr(e).unwrap(), &|_| None);
+        assert_eq!(ev("lineCommentStart()").as_deref(), Some("//"));
+        assert_eq!(ev("blockCommentStart()").as_deref(), Some("/*"));
+        assert_eq!(ev("blockCommentEnd()").as_deref(), Some("*/"));
+        assert_eq!(ev("commentStart()").as_deref(), Some("//"));
+        assert_eq!(ev("commentEnd()").as_deref(), Some(""));
+        assert_eq!(ev("fileRelativePath()").as_deref(), Some("src/main.rs"));
+        assert_eq!(
+            ev("spacesToUnderscores(\"a b c\")").as_deref(),
+            Some("a_b_c")
+        );
+        assert_eq!(
+            ev("escapeString(\"say \\\"hi\\\"\")").as_deref(),
+            Some("say \\\"hi\\\"")
+        );
+        assert_eq!(ev("showParameterInfo()"), None);
+        let at = ((2026, 3, 5), (14, 7, 9));
+        assert_eq!(
+            simple_date_format("yyyy-MM-dd HH:mm:ss", at),
+            "2026-03-05 14:07:09"
+        );
+        assert_eq!(
+            simple_date_format("d MMM yy, h:mm a", at),
+            "5 Mar 26, 2:07 PM"
+        );
+        assert_eq!(
+            simple_date_format("EEEE, MMMM d 'at' HH''mm", at),
+            "Thursday, March 5 at 14'07"
+        );
+        // `enum`: its first choice, and the field's list.
+        let t = parse_xml(
+            r#"<templateSet group="T"><template name="e" value="$K$"><variable name="K" expression="enum(&quot;pub&quot;, &quot;pub(crate)&quot;)" defaultValue="" alwaysStopAt="true"/></template></templateSet>"#,
+        )
+        .unwrap();
+        let text = instantiate(
+            &t[0],
+            &Place {
+                indent: "",
+                unit: "    ",
+            },
+            &cx(),
+        );
+        assert_eq!(text.text, "pub");
+        assert_eq!(text.fields[0].choices, ["pub", "pub(crate)"]);
     }
 
     /// Variables land where they occur, `$END$` where the caret ends, a

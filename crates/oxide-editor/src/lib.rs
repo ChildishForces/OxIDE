@@ -436,6 +436,9 @@ struct SessionField {
     markers: Vec<usize>,
     name: String,
     complete: bool,
+    /// What it may be (`enum(…)`, D-644): a list to choose from on
+    /// reaching it.
+    choices: Vec<String>,
     compute: Option<snippet::Compute>,
     /// Typed in: its value no longer follows the others'.
     fixed: bool,
@@ -765,6 +768,8 @@ pub struct EditorView {
     snippet: Option<Session>,
     /// Reaching a `complete()` field asks for completion (D-627).
     wants_completion: bool,
+    /// The choices of the live template field just reached (D-644).
+    wants_choices: Vec<String>,
     /// Space held back for a live template (D-643).
     space_expansion: bool,
     /// Hover docs (D-085): the word under the mouse (chars) and since when
@@ -2246,6 +2251,7 @@ impl EditorView {
             link_candidate: None,
             snippet: None,
             wants_completion: false,
+            wants_choices: Vec::new(),
             space_expansion: false,
             hover_word: None,
             hover_asked: None,
@@ -3198,6 +3204,12 @@ impl EditorView {
         }
     }
 
+    /// The language's comment syntax (live templates' `lineCommentStart()`
+    /// and the others, D-644).
+    pub fn comment_tokens(&self) -> &CommentTokens {
+        &self.comments
+    }
+
     /// The language's comment syntax, for ⌘/ and ⌥⌘/ (D-251).
     pub fn set_comment_tokens(&mut self, tokens: CommentTokens) {
         // Regions are found by comments (D-590).
@@ -3999,6 +4011,30 @@ impl EditorView {
     }
 
     /// Reaching a `complete()` field asked for completion: once.
+    /// The choices of the live template field just reached (`enum(…)`,
+    /// D-644), once.
+    pub fn take_wants_choices(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.wants_choices)
+    }
+
+    /// Put `text` in the live template field the caret is at (a choice
+    /// from its list, D-644), selected as typed in, its other occurrences
+    /// and the fields computed from it following. Returns the rects to
+    /// repaint.
+    pub fn choose_in_field(&mut self, text: &str) -> Vec<Rect> {
+        let Some(s) = &self.snippet else {
+            return Vec::new();
+        };
+        let Some(r) = self.buffer.marker(s.stop_marker(s.at)) else {
+            return Vec::new();
+        };
+        self.buffer.set_caret(r.start, false);
+        self.buffer.set_caret(r.end, true);
+        self.buffer.insert(text);
+        self.check_snippet();
+        vec![self.bounds]
+    }
+
     /// Space after a live template's abbreviation (D-643): held back for
     /// the owner to expand.
     fn holds_space(&mut self, t: &str) -> bool {
@@ -4052,6 +4088,7 @@ impl EditorView {
                     .collect(),
                 name: f.name.clone(),
                 complete: f.complete,
+                choices: f.choices.clone(),
                 compute: f.compute.clone(),
                 fixed: false,
             })
@@ -4194,6 +4231,7 @@ impl EditorView {
                         markers: vec![m],
                         name: String::new(),
                         complete: false,
+                        choices: Vec::new(),
                         compute: None,
                         fixed: true,
                     })
@@ -4260,6 +4298,11 @@ impl EditorView {
         s.at = i;
         let m = s.stop_marker(i);
         let complete = s.stops.get(i).is_some_and(|&f| s.fields[f].complete);
+        let choices = s
+            .stops
+            .get(i)
+            .map(|&f| s.fields[f].choices.clone())
+            .unwrap_or_default();
         let last = i == s.stops.len();
         if let Some(r) = self.buffer.marker(m) {
             self.buffer.set_caret(r.start, false);
@@ -4271,6 +4314,7 @@ impl EditorView {
         if complete {
             self.wants_completion = true;
         }
+        self.wants_choices = choices;
         if last {
             self.end_snippet();
         }
@@ -9340,6 +9384,7 @@ mod tests {
                     ranges: std::iter::once(21..21).collect(),
                     stop: true,
                     complete: false,
+                    choices: Vec::new(),
                     compute: None,
                 },
                 TemplateField {
@@ -9347,6 +9392,7 @@ mod tests {
                     ranges: std::iter::once(11..11).collect(),
                     stop: true,
                     complete: false,
+                    choices: Vec::new(),
                     compute: Some(copy),
                 },
                 TemplateField {
@@ -9354,6 +9400,7 @@ mod tests {
                     ranges: vec![23..23, 26..26],
                     stop: true,
                     complete: true,
+                    choices: Vec::new(),
                     compute: None,
                 },
             ],

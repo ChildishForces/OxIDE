@@ -9402,6 +9402,14 @@ Chris's answers to the questions left in D-616, D-618, D-622, D-623, D-625, D-62
   - **Copying as XML** (`live_templates::to_xml`, IntelliJ's `serializeTemplate`), for the settings page's Copy and Paste.
 - **Verified:** a workbench test (Enter, Space, none, the default by Tab and then by Space, a template turned off, the list for two of one name) beside D-627's.
 
+### D-644 · Live templates' functions: `enum()`'s list, the system clipboard, and IntelliJ's other platform macros
+
+- **`enum(…)`:** reaching its field shows its choices under the caret, the field's value selected, as IntelliJ's lookup from `EnumMacro.calculateLookupItems`; the one chosen goes in and the field's other occurrences and the fields computed from it follow (`TemplateField::choices`, `EditorView::take_wants_choices` and `choose_in_field`, `Engine::run_choices` each frame). Typing instead closes the list.
+- **`clipboard()`:** the system clipboard, as IntelliJ's `ClipboardMacro`; OxIDE's last copy only when the clipboard holds no text.
+- **The platform macros D-627 lacked**, from intellij-community's `platform/lang-impl/…/template/macro`: `lineCommentStart()`, `blockCommentStart()`, `blockCommentEnd()`, `commentStart()`, `commentEnd()` (the file's language's comment syntax, `CommentMacro`), `fileRelativePath()` (under the project), `escapeString(s)` (Java's escapes), `spacesToUnderscores(s)`, `showParameterInfo()` (no value), and `date(format)`/`time(format)` with `SimpleDateFormat`'s letters (`y M d H h m s a E`, quoted text).
+- **Not added, as RustRover hasn't them:** `suggestVariableName()`, `className()`, `methodName()` and the like are Java's and Kotlin's macros (`java-impl`, the Kotlin plugin), not the platform's; intellij-rust gives Rust only `rustSuggestIndexName()` and `rustCollectionElementName()`, which D-627 has. D-627's "not done" for them is withdrawn.
+- **Verified:** the engine's tests (each macro, date patterns, an `enum` field's choices) and a workbench test (the list on reaching the field, choosing the second, both occurrences following).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
