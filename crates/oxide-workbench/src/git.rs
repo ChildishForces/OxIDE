@@ -105,6 +105,9 @@ pub enum Done {
         head: Option<String>,
         index: Option<String>,
         refresh: bool,
+        /// The last write of the three-way views' the index read follows
+        /// (`staging::index_writes`).
+        seq: u64,
     },
     /// A file's texts for a staging diff (D-655): `HEAD`'s and the index's.
     StageTexts {
@@ -112,6 +115,8 @@ pub enum Done {
         staged: bool,
         head: Option<String>,
         index: Option<String>,
+        /// The last index write the read follows (`staging::index_writes`).
+        seq: u64,
         /// Read again for an open diff (the index changed): not brought
         /// forward.
         refresh: bool,

@@ -15,6 +15,49 @@ use oxide_ui::kit::WidgetTree;
 
 use crate::{Workbench, git, partial};
 
+/// The index with the change at `lines` (the file's lines) of `now`
+/// staged.
+pub(crate) fn staged_with(index: &str, now: &str, lines: std::ops::Range<usize>) -> String {
+    let only = partial::Selection {
+        only: Some(lines),
+        ..Default::default()
+    };
+    partial::content(index, now, &only)
+}
+
+/// The index with the staged change at `index_lines` (its lines in the
+/// index) put back as `HEAD` has it.
+pub(crate) fn unstaged_without(
+    head: &str,
+    index: &str,
+    index_lines: std::ops::Range<usize>,
+) -> String {
+    let mut sel = partial::Selection::default();
+    for (k, c) in partial::keyed(head, index) {
+        let same = if index_lines.is_empty() || c.new.is_empty() {
+            c.new.start == index_lines.start
+        } else {
+            c.new.start < index_lines.end && index_lines.start < c.new.end
+        };
+        if same {
+            sel.excluded.insert(k);
+        }
+    }
+    partial::content(head, index, &sel)
+}
+
+/// Index writes from the views that edit it (D-656, D-657), each file's last: held
+/// while one writes, and while a view's refresh reads the index, so the
+/// read knows which writes it follows.
+pub(crate) fn index_writes()
+-> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf, u64>> {
+    use std::sync::{Mutex, OnceLock};
+    static DONE: OnceLock<Mutex<std::collections::HashMap<PathBuf, u64>>> = OnceLock::new();
+    DONE.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
 impl Workbench {
     /// Whether the staging area is on.
     pub(crate) fn staging_on(&self) -> bool {
@@ -119,13 +162,17 @@ impl Workbench {
     pub(crate) fn stage_diff(&mut self, path: PathBuf, staged: bool, refresh: bool) {
         self.git.spawn(move |root| {
             let head = oxide_git::cli::text_at_rev(root, "HEAD", &path);
+            let writes = index_writes();
+            let seq = writes.get(&path).copied().unwrap_or(0);
             let index = oxide_git::stage::index_text(root, &path);
+            drop(writes);
             git::Done::StageTexts {
                 path,
                 staged,
                 head,
                 index,
                 refresh,
+                seq,
             }
         });
     }
@@ -157,7 +204,7 @@ impl Workbench {
         let Some(d) = self.diffs.last_mut() else {
             return;
         };
-        d.set_stage(staged);
+        d.set_stage(tree, staged);
     }
 
     /// A diff's stage or unstage arrows clicked (D-655): the change, by
@@ -165,29 +212,28 @@ impl Workbench {
     /// for an unstaged one).
     pub(crate) fn run_stage_arrows(&mut self, tree: &mut WidgetTree) {
         let mut asks = Vec::new();
+        // On the texts shown, what's typed in the index's pane with them
+        // (D-657).
         for d in &mut self.diffs {
-            if let Some((staged, lines)) = d.take_stage_ask() {
-                asks.push((d.container, staged, lines));
-            }
-        }
-        for (container, staged, lines) in asks {
-            let Some(path) = self.diff_path(container) else {
+            let Some((staged, lines)) = d.take_stage_ask() else {
                 continue;
             };
-            if staged {
-                self.unstage_change(path, lines);
+            let (Some(path), Some(index), Some(other)) =
+                (d.file.clone(), d.index_text(tree), d.other_text(tree))
+            else {
+                continue;
+            };
+            let text = if staged {
+                unstaged_without(&other, &index, lines)
             } else {
-                self.stage_change(tree, path, None, lines);
-            }
+                staged_with(&index, &other, lines)
+            };
+            d.set_index_text(tree, &text);
+            asks.push((path, text));
         }
-    }
-
-    /// The file a diff tab shows.
-    fn diff_path(&self, container: oxide_ui::kit::WidgetId) -> Option<PathBuf> {
-        self.diffs
-            .iter()
-            .find(|d| d.container == container)
-            .and_then(|d| d.file.clone())
+        for (path, text) in asks {
+            self.write_index(path, text);
+        }
     }
 
     /// Stage the change at `lines` (the file's lines now): the index gets
@@ -216,11 +262,7 @@ impl Workbench {
                     .map_err(|e| format!("can't read {}: {e}", path.display()))?,
             };
             let index = oxide_git::stage::index_text(root, &path).unwrap_or_default();
-            let only = partial::Selection {
-                only: Some(lines),
-                ..Default::default()
-            };
-            let staged = partial::content(&index, &now, &only);
+            let staged = staged_with(&index, &now, lines);
             oxide_git::stage::set_index(root, &path, &oxide_text::encode(&staged, &format))
         });
     }
@@ -231,19 +273,7 @@ impl Workbench {
         self.git.run("Unstage Changes", move |root| {
             let head = oxide_git::cli::text_at_rev(root, "HEAD", &path).unwrap_or_default();
             let index = oxide_git::stage::index_text(root, &path).unwrap_or_default();
-            let keyed = partial::keyed(&head, &index);
-            let mut sel = partial::Selection::default();
-            for (k, c) in &keyed {
-                let same = if index_lines.is_empty() || c.new.is_empty() {
-                    c.new.start == index_lines.start
-                } else {
-                    c.new.start < index_lines.end && index_lines.start < c.new.end
-                };
-                if same {
-                    sel.excluded.insert(*k);
-                }
-            }
-            let text = partial::content(&head, &index, &sel);
+            let text = unstaged_without(&head, &index, index_lines);
             let format = oxide_text::read_text(&path)
                 .map(|(_, f)| f)
                 .unwrap_or_default();
@@ -399,12 +429,17 @@ impl Workbench {
         }
         self.git.spawn(move |root| {
             let head = oxide_git::cli::text_at_rev(root, "HEAD", &path);
+            // Read between writes, knowing which it follows.
+            let writes = index_writes();
+            let seq = writes.get(&path).copied().unwrap_or(0);
             let index = oxide_git::stage::index_text(root, &path);
+            drop(writes);
             git::Done::ThreeWayTexts {
                 path,
                 head,
                 index,
                 refresh,
+                seq,
             }
         });
     }
@@ -417,9 +452,13 @@ impl Workbench {
         head: Option<String>,
         index: Option<String>,
         refresh: bool,
+        seq: u64,
     ) {
         let (head, index) = (head.unwrap_or_default(), index.unwrap_or_default());
         if let Some(t) = self.threeways.iter_mut().find(|t| t.path == path) {
+            // An index read before the last write is stale.
+            let written = self.index_written.get(&path).copied().unwrap_or(0);
+            let index = (seq >= written).then_some(index);
             t.set_texts(tree, head, index);
             return;
         }
@@ -472,8 +511,16 @@ impl Workbench {
         tree: &mut WidgetTree,
         open: &[oxide_ui::kit::WidgetId],
     ) {
-        self.threeways.retain(|t| open.contains(&t.container));
         let mut effects = Vec::new();
+        // A tab closed: what was typed in its staged pane, saved.
+        for t in &mut self.threeways {
+            if !open.contains(&t.container)
+                && let Some(text) = t.take_unsaved()
+            {
+                effects.push((t.path.clone(), crate::stage3::Effect::SetIndex(text)));
+            }
+        }
+        self.threeways.retain(|t| open.contains(&t.container));
         for t in &mut self.threeways {
             for e in t.sync(tree) {
                 effects.push((t.path.clone(), e));
@@ -481,10 +528,85 @@ impl Workbench {
         }
         for (path, e) in effects {
             match e {
-                crate::stage3::Effect::Stage(lines) => self.stage_change(tree, path, None, lines),
-                crate::stage3::Effect::Unstage(lines) => self.unstage_change(path, lines),
+                crate::stage3::Effect::SetIndex(text) => self.write_index(path, text),
             }
         }
+    }
+
+    /// What's typed in the index's panes (three-way views, staging diffs)
+    /// saved into the index (Save All).
+    pub(crate) fn save_index_edits(&mut self) {
+        for (path, text) in self.unsaved_index_edits() {
+            self.write_index(path, text);
+        }
+    }
+
+    fn unsaved_index_edits(&mut self) -> Vec<(PathBuf, String)> {
+        let mut out: Vec<_> = self
+            .threeways
+            .iter_mut()
+            .filter_map(|t| Some((t.path.clone(), t.take_unsaved()?)))
+            .collect();
+        for d in &mut self.diffs {
+            if let (Some(path), Some(text)) = (d.file.clone(), d.take_unsaved()) {
+                out.push((path, text));
+            }
+        }
+        out
+    }
+
+    /// Staging diffs closing: what was typed in their index panes saved.
+    pub(crate) fn save_closed_diffs(&mut self, open: &[oxide_ui::kit::WidgetId]) {
+        let mut out = Vec::new();
+        for d in &mut self.diffs {
+            if !open.contains(&d.container)
+                && let (Some(path), Some(text)) = (d.file.clone(), d.take_unsaved())
+            {
+                out.push((path, text));
+            }
+        }
+        for (path, text) in out {
+            self.write_index(path, text);
+        }
+    }
+
+    /// The three-way tabs' staged panes saved into the index now, on this
+    /// thread (quitting).
+    pub(crate) fn save_index_edits_now(&mut self) {
+        let Some(root) = self.git.repo.as_ref().map(|r| r.root().to_path_buf()) else {
+            return;
+        };
+        for (path, text) in self.unsaved_index_edits() {
+            let format = oxide_text::read_text(&path)
+                .map(|(_, f)| f)
+                .unwrap_or_default();
+            let bytes = oxide_text::encode(&text, &format);
+            let _writing = index_writes();
+            if let Err(e) = oxide_git::stage::set_index(&root, &path, &bytes) {
+                eprintln!("can't save the staged {}: {e}", path.display());
+            }
+        }
+    }
+
+    /// Put `text` in the index as `path`'s, off the UI thread, in the file's
+    /// line ends. Writes run on threads of their own: a later one for the
+    /// same file always wins.
+    pub(crate) fn write_index(&mut self, path: PathBuf, text: String) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+        self.index_written.insert(path.clone(), seq);
+        self.git.run("Save Staged", move |root| {
+            let mut done = index_writes();
+            if done.get(&path).is_some_and(|d| *d > seq) {
+                return Ok(String::new());
+            }
+            done.insert(path.clone(), seq);
+            let format = oxide_text::read_text(&path)
+                .map(|(_, f)| f)
+                .unwrap_or_default();
+            oxide_git::stage::set_index(root, &path, &oxide_text::encode(&text, &format))
+        });
     }
 
     /// Stage Lines, Unstage Lines and Rollback Lines (D-656), where the
@@ -504,14 +626,24 @@ impl Workbench {
         };
         let staging = self.staging_on();
         // The three-way view.
-        if let Some((path, pane)) = self
+        if let Some((t, pane)) = self
             .threeways
             .iter()
-            .find_map(|t| Some((t.path.clone(), t.pane_of(focus)?)))
+            .enumerate()
+            .find_map(|(i, t)| Some((i, t.pane_of(focus)?)))
         {
+            let path = self.threeways[t].path.clone();
             match (pane, action) {
-                (2, a) if *a == STAGE_LINES => self.stage_lines(tree, path, None, rows),
-                (1, a) if *a == UNSTAGE_LINES => self.unstage_lines(path, rows),
+                (2, a) if *a == STAGE_LINES => {
+                    let crate::stage3::Effect::SetIndex(text) =
+                        self.threeways[t].stage_lines(tree, rows);
+                    self.write_index(path, text);
+                }
+                (1, a) if *a == UNSTAGE_LINES => {
+                    let crate::stage3::Effect::SetIndex(text) =
+                        self.threeways[t].unstage_lines(tree, rows);
+                    self.write_index(path, text);
+                }
                 (2, a) if *a == ROLLBACK_LINES => {
                     let editor = self.primaries.get(&path).copied();
                     if let Some(e) = editor {
@@ -523,14 +655,31 @@ impl Workbench {
             return true;
         }
         // A staging diff's right side: the file (unstaged), or the index.
-        if let Some((path, staged)) = self
-            .diffs
-            .iter()
-            .find_map(|d| (d.panes()[1] == focus).then(|| Some((d.file.clone()?, d.stage())))?)
-        {
+        if let Some((d, path, staged)) = self.diffs.iter().enumerate().find_map(|(i, d)| {
+            (d.panes()[1] == focus).then(|| Some((i, d.file.clone()?, d.stage())))?
+        }) {
+            // On the texts shown (D-657).
+            let texts = |wb: &mut Self, tree: &mut WidgetTree| {
+                let d = &wb.diffs[d];
+                Some((d.index_text(tree)?, d.other_text(tree)?))
+            };
             match (staged, action) {
-                (Some(false), a) if *a == STAGE_LINES => self.stage_lines(tree, path, None, rows),
-                (Some(true), a) if *a == UNSTAGE_LINES => self.unstage_lines(path, rows),
+                (Some(false), a) if *a == STAGE_LINES => {
+                    if let Some((index, now)) = texts(self, tree) {
+                        let sel = partial::lines_only(&index, &now, rows);
+                        let text = partial::content(&index, &now, &sel);
+                        self.diffs[d].set_index_text(tree, &text);
+                        self.write_index(path, text);
+                    }
+                }
+                (Some(true), a) if *a == UNSTAGE_LINES => {
+                    if let Some((index, head)) = texts(self, tree) {
+                        let sel = partial::lines_except(&head, &index, rows);
+                        let text = partial::content(&head, &index, &sel);
+                        self.diffs[d].set_index_text(tree, &text);
+                        self.write_index(path, text);
+                    }
+                }
                 (_, a) if *a == ROLLBACK_LINES && staged != Some(true) => {
                     if let Some(e) = self.primaries.get(&path).copied() {
                         self.rollback_lines(tree, e, rows);

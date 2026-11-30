@@ -689,6 +689,13 @@ pub struct DiffTab {
     stage: Option<bool>,
     stage_ask: Rc<RefCell<Option<usize>>>,
     stage_arrows: bool,
+    /// A staging-area diff's index side, editable (D-657): its version
+    /// last seen, and whether what's typed there isn't in the index yet.
+    index_version: Option<u64>,
+    index_unsaved: bool,
+    /// The index pane's text when last seen (saved from here when the tab
+    /// closes, its widgets gone).
+    index_seen: String,
 }
 
 /// A stretch of the aligned layout (D-300): rows from `l` on the left and
@@ -1075,14 +1082,103 @@ impl DiffTab {
             stage: None,
             stage_ask: Rc::default(),
             stage_arrows: false,
+            index_version: None,
+            index_unsaved: false,
+            index_seen: String::new(),
         }
     }
 
     /// Make it a staging-area diff (D-655): each change's « stages it
     /// (`staged` false: the index against the file) or unstages it (true:
     /// HEAD against the index).
-    pub fn set_stage(&mut self, staged: bool) {
+    pub fn set_stage(&mut self, tree: &mut WidgetTree, staged: bool) {
         self.stage = Some(staged);
+        // The index's side editable, as IntelliJ's index document (D-657).
+        let pane = self.index_pane().unwrap_or(self.right);
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(pane) {
+            e.buffer.set_read_only(false);
+            // Save All reaches the workbench, which saves it into the index.
+            e.set_owner_saves(true);
+            self.index_version = Some(e.buffer.version());
+        }
+    }
+
+    /// The pane showing the index: the right of a staged diff, the left of
+    /// an unstaged one.
+    fn index_pane(&self) -> Option<WidgetId> {
+        Some(if self.stage? { self.right } else { self.left })
+    }
+
+    /// The index as shown (with what's typed there).
+    pub fn index_text(&self, tree: &mut WidgetTree) -> Option<String> {
+        let pane = self.index_pane()?;
+        tree.get_mut_quiet::<EditorView>(pane)
+            .map(|e| e.buffer.text())
+    }
+
+    /// The other side's text: `HEAD`'s (staged) or the file's (unstaged).
+    pub fn other_text(&self, tree: &mut WidgetTree) -> Option<String> {
+        if self.stage? {
+            Some(self.old.clone())
+        } else {
+            tree.get_mut_quiet::<EditorView>(self.right)
+                .map(|e| e.buffer.text())
+        }
+    }
+
+    /// The index pane's text, unsaved: taken to be put in the index.
+    pub fn take_unsaved(&mut self) -> Option<String> {
+        std::mem::take(&mut self.index_unsaved).then(|| self.index_seen.clone())
+    }
+
+    /// The index's new text (an arrow's, a line action's) shown at once.
+    pub fn set_index_text(&mut self, tree: &mut WidgetTree, text: &str) {
+        let Some(pane) = self.index_pane() else {
+            return;
+        };
+        if let Some(e) = tree.get_mut::<EditorView>(pane)
+            && e.buffer.text() != text
+        {
+            let all = 0..e.buffer.len_chars();
+            e.buffer.apply_edits(vec![(all, text.to_string())], 0);
+        }
+        self.index_version = tree
+            .get_mut_quiet::<EditorView>(pane)
+            .map(|e| e.buffer.version());
+        self.index_unsaved = false;
+        self.parse(tree, pane);
+        if pane == self.left {
+            self.old = text.to_string();
+        }
+        self.version = None;
+        self.unified_for = None;
+        let f = tree.frame(pane);
+        tree.invalidate(f);
+    }
+
+    /// Typed in the index's pane: unsaved; on the left, the new old side.
+    fn track_index_edits(&mut self, tree: &mut WidgetTree) {
+        let Some(pane) = self.index_pane() else {
+            return;
+        };
+        let Some((version, text)) = tree
+            .get_mut_quiet::<EditorView>(pane)
+            .map(|e| (e.buffer.version(), e.buffer.text()))
+        else {
+            return;
+        };
+        if Some(version) == self.index_version {
+            return;
+        }
+        self.index_version = Some(version);
+        self.index_unsaved = true;
+        self.index_seen = text.clone();
+        self.parse(tree, pane);
+        if pane == self.left && text != self.old {
+            self.old = text;
+            self.version = None;
+            self.unified_for = None;
+        }
     }
 
     /// Whether it's a staging-area diff, and which.
@@ -1090,8 +1186,8 @@ impl DiffTab {
         self.stage
     }
 
-    /// The change a « asked for: whether it's staged (unstage it) and its
-    /// lines on the right.
+    /// The change an arrow asked for: whether it's staged (unstage it),
+    /// and its lines on the right (the index's, or the file's).
     pub fn take_stage_ask(&mut self) -> Option<(bool, Range<usize>)> {
         let k = self.stage_ask.borrow_mut().take()?;
         let c = self.changes.get(k)?;
@@ -1101,24 +1197,44 @@ impl DiffTab {
     /// New texts (D-655: the index changed): the left, and a read-only
     /// right's.
     pub fn set_texts(&mut self, tree: &mut WidgetTree, old: String, new: Option<String>) {
+        // What's typed in the index's pane and not saved stays (D-657).
+        let index_pane = self.index_pane();
+        let keep = |pane| self.index_unsaved && index_pane == Some(pane);
         if let Some(new) = new
+            && !keep(self.right)
             && let Some(e) = tree.get_mut::<EditorView>(self.right)
-            && e.buffer.read_only()
+            && (e.buffer.read_only() || index_pane == Some(self.right))
             && e.buffer.text() != new
         {
+            let ro = e.buffer.read_only();
             e.buffer.set_read_only(false);
             let all = 0..e.buffer.len_chars();
             e.buffer.apply_edits(vec![(all, new)], 0);
-            e.buffer.set_read_only(true);
+            e.buffer.set_read_only(ro);
         }
-        if old != self.old {
+        if old != self.old && !keep(self.left) {
             if let Some(e) = tree.get_mut::<EditorView>(self.left) {
+                let ro = e.buffer.read_only();
                 e.buffer.set_read_only(false);
                 let all = 0..e.buffer.len_chars();
                 e.buffer.apply_edits(vec![(all, old.clone())], 0);
-                e.buffer.set_read_only(true);
+                e.buffer.set_read_only(ro);
             }
             self.old = old;
+        }
+        if let Some(pane) = index_pane {
+            self.index_version = tree
+                .get_mut_quiet::<EditorView>(pane)
+                .map(|e| e.buffer.version());
+        }
+        // Their colours for the new texts.
+        for pane in [self.left, self.right] {
+            if tree
+                .get_mut_quiet::<EditorView>(pane)
+                .is_some_and(|e| e.buffer.read_only() || index_pane == Some(pane))
+            {
+                self.parse(tree, pane);
+            }
         }
         self.version = None;
         self.unified_for = None;
@@ -1435,6 +1551,7 @@ impl DiffTab {
         for k in asked.revert {
             self.revert(tree, k);
         }
+        self.track_index_edits(tree);
         let Some(r) = tree.get_mut_quiet::<EditorView>(self.right) else {
             return;
         };

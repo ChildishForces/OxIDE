@@ -1593,6 +1593,9 @@ pub struct Workbench {
     merges: Vec<merge::MergeTab>,
     /// Compare HEAD, Staged and Local Versions' tabs (D-656).
     threeways: Vec<stage3::ThreeWayTab>,
+    /// Each file's last index write from a view that edits the index
+    /// (`staging::write_index`, D-657): index reads before it are stale.
+    index_written: std::collections::HashMap<PathBuf, u64>,
     /// A conflict without lines to merge, being asked about (D-310): the
     /// file, the dialog, its answer, and what each button does.
     resolution: Option<Resolution>,
@@ -3009,6 +3012,7 @@ impl Workbench {
             diffs: Vec::new(),
             merges: Vec::new(),
             threeways: Vec::new(),
+            index_written: std::collections::HashMap::new(),
             resolution: None,
             diff_wanted: Vec::new(),
             run_markers: Vec::new(),
@@ -13388,6 +13392,7 @@ impl Workbench {
         for g in &mut self.other_groups {
             g.save_all(tree);
         }
+        self.save_index_edits();
     }
 
     /// Every open view, in every group: (editor, file).
@@ -15695,24 +15700,30 @@ impl Workbench {
                     head,
                     index,
                     refresh,
-                } => self.three_way_texts(tree, path, head, index, refresh),
+                    seq,
+                } => self.three_way_texts(tree, path, head, index, refresh, seq),
                 git::Done::StageTexts {
                     path,
                     staged,
                     head,
                     index,
                     refresh,
+                    seq,
                 } => {
+                    // An index read before the last write is stale (D-657):
+                    // the index as shown stays.
+                    let written = self.index_written.get(&path).copied().unwrap_or(0);
+                    let stale = seq < written;
                     match self.diffs.iter_mut().find(|d| {
                         d.file.as_deref() == Some(path.as_path()) && d.stage() == Some(staged)
                     }) {
                         Some(d) => {
-                            let (old, new) = if staged {
-                                (head.unwrap_or_default(), index)
-                            } else {
-                                (index.unwrap_or_default(), None)
-                            };
-                            d.set_texts(tree, old, new);
+                            if staged {
+                                let index = if stale { None } else { index };
+                                d.set_texts(tree, head.unwrap_or_default(), index);
+                            } else if !stale {
+                                d.set_texts(tree, index.unwrap_or_default(), None);
+                            }
                             let c = d.container;
                             if !refresh {
                                 self.select_tab(tree, c);
@@ -15816,6 +15827,7 @@ impl Workbench {
         // Open diffs: re-diff after edits, keep their sides level; forget
         // closed ones.
         let open: Vec<WidgetId> = self.all_docs().into_iter().map(|(e, _)| e).collect();
+        self.save_closed_diffs(&open);
         self.diffs.retain(|d| open.contains(&d.container));
         self.merges.retain(|m| open.contains(&m.container));
         self.run_three_ways(tree, &open);
@@ -20030,6 +20042,8 @@ impl WindowDelegate for Workbench {
     }
 
     fn will_exit(&mut self, tree: &mut WidgetTree) {
+        // The staged panes first, here: a worker might not finish.
+        self.save_index_edits_now();
         self.save_all(tree);
         self.save_state(tree);
         // Programs on pipes don't end with the IDE by themselves (D-178).
@@ -21219,6 +21233,46 @@ mod tests {
             oxide_git::stage::index_text(&dir, &dir.join("a.txt")).as_deref()
                 == Some("one\ntwo\nthree\n")
         });
+        // Typed in the staged diff's right (the index), saved by Save All
+        // (D-657).
+        let right = wb.diffs[d].panes()[1];
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(right) {
+            assert!(!e.buffer.read_only());
+            e.buffer.apply_edits(vec![(0..0, "zero\n".to_string())], 0);
+        }
+        wb.diffs[d].sync(&mut tree);
+        tree.set_focus(Some(right));
+        perform(&mut wb, &mut tree, &actions::SAVE_ALL);
+        pump(&mut wb, &mut tree, &|| {
+            oxide_git::stage::index_text(&dir, &dir.join("a.txt")).as_deref()
+                == Some("zero\none\ntwo\nthree\n")
+        });
+        // The unstaged diff's left is the index: `zero` deleted there.
+        wb.open_stage_diff(
+            &mut tree,
+            &a,
+            false,
+            Some("one\ntwo\nthree\n".into()),
+            Some("zero\none\ntwo\nthree\n".into()),
+        );
+        let u = wb.diffs.len() - 1;
+        wb.diffs[u].sync(&mut tree);
+        let left = wb.diffs[u].panes()[0];
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(left) {
+            assert!(!e.buffer.read_only());
+            e.buffer.apply_edits(vec![(0..5, String::new())], 0);
+        }
+        wb.diffs[u].sync(&mut tree);
+        assert_eq!(
+            wb.diffs[u].index_text(&mut tree).as_deref(),
+            Some("one\ntwo\nthree\n")
+        );
+        tree.set_focus(Some(left));
+        perform(&mut wb, &mut tree, &actions::SAVE_ALL);
+        pump(&mut wb, &mut tree, &|| {
+            oxide_git::stage::index_text(&dir, &dir.join("a.txt")).as_deref()
+                == Some("one\ntwo\nthree\n")
+        });
         // Commit: b.txt only.
         reread(&mut wb, &mut tree);
         wb.commit.set_message(&mut tree, "staged");
@@ -21288,7 +21342,7 @@ mod tests {
                     }
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
-                panic!("timed out");
+                panic!("timed out: index {:?}", index());
             };
         // Stage Lines: `four` alone.
         wb.stage_lines(&mut tree, a.clone(), None, 3..4);
@@ -21324,9 +21378,6 @@ mod tests {
         wb.threeways[t].ask_for_tests(stage3::Ask::Stage(0));
         let open: Vec<WidgetId> = wb.all_docs().into_iter().map(|(e, _)| e).collect();
         wb.run_three_ways(&mut tree, &open);
-        pump(&mut wb, &mut tree, &|_| {
-            index() == "ONE\ntwo\nthree\nfour\n"
-        });
         // » on the staged `four` (now the second staged change): unstaged.
         wb.show_three_way(&mut tree, a.clone(), true);
         pump(&mut wb, &mut tree, &|wb| {
@@ -21338,6 +21389,63 @@ mod tests {
         wb.threeways[t].ask_for_tests(stage3::Ask::Unstage(1));
         wb.run_three_ways(&mut tree, &open);
         pump(&mut wb, &mut tree, &|_| index() == "ONE\ntwo\nthree\n");
+        // Typed in the staged pane: kept through a refresh, in the index
+        // on Save All.
+        wb.threeways[t].sync(&mut tree);
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(panes[1]) {
+            assert!(!e.buffer.read_only());
+            e.buffer.apply_edits(vec![(0..0, "zero\n".to_string())], 0);
+        }
+        wb.threeways[t].sync(&mut tree);
+        wb.threeways[t].set_texts(
+            &mut tree,
+            "one\ntwo\nthree\n".into(),
+            Some("ONE\ntwo\nthree\n".into()),
+        );
+        assert_eq!(pane_text(&mut tree, 1), "zero\nONE\ntwo\nthree\n");
+        assert_eq!(index(), "ONE\ntwo\nthree\n");
+        tree.set_focus(Some(panes[1]));
+        perform(&mut wb, &mut tree, &actions::SAVE_ALL);
+        pump(&mut wb, &mut tree, &|_| {
+            index() == "zero\nONE\ntwo\nthree\n"
+        });
+        // « after an edit: on the index as typed (`zero` stays).
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(panes[1]) {
+            let end = e.buffer.len_chars();
+            e.buffer
+                .apply_edits(vec![(end..end, "four\n".to_string())], 0);
+        }
+        wb.threeways[t].sync(&mut tree);
+        // Unstaged now: `zero` removed (0), `five` added (1).
+        wb.threeways[t].ask_for_tests(stage3::Ask::Stage(1));
+        wb.run_three_ways(&mut tree, &open);
+        assert_eq!(
+            pane_text(&mut tree, 1),
+            "zero\nONE\ntwo\nthree\nfour\nfive\n"
+        );
+        pump(&mut wb, &mut tree, &|_| {
+            index() == "zero\nONE\ntwo\nthree\nfour\nfive\n"
+        });
+        // Typed and not saved: written on quit, on this thread.
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(panes[1]) {
+            let end = e.buffer.len_chars();
+            e.buffer
+                .apply_edits(vec![(end..end, "six\n".to_string())], 0);
+        }
+        wb.threeways[t].sync(&mut tree);
+        wb.save_index_edits_now();
+        assert_eq!(index(), "zero\nONE\ntwo\nthree\nfour\nfive\nsix\n");
+        // Unstage Lines in the middle on `zero` (selected: the change at
+        // the caret is `one` → `zero`, `ONE`).
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(panes[1]) {
+            e.buffer.set_caret(0, false);
+            e.buffer.set_caret(5, true);
+        }
+        tree.set_focus(Some(panes[1]));
+        assert!(wb.perform_action_without_cx(&mut tree, &UNSTAGE_LINES));
+        pump(&mut wb, &mut tree, &|_| {
+            index() == "ONE\ntwo\nthree\nfour\nfive\nsix\n"
+        });
         // Rollback Lines in the editor: `five` selected, only it goes.
         let editor = wb.all_docs().into_iter().find(|(_, p)| *p == a).unwrap().0;
         let now = tree

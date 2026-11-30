@@ -9625,6 +9625,35 @@ Builds what D-655 left out (Chris asked for both).
   - Live on a copy (`notes.txt`: `ALPHA` staged, `nu` not): the three panes with » and «. Clicking « staged `nu` (`git status` became `M  notes.txt`), and the view moved the change to the left.
 - Before starting, `cargo clean` freed 354 GB of build output.
 
+### D-657 · Editing the staged version
+
+Builds what D-656 left out. In IntelliJ the index is a document you can type in; now it is in OxIDE too.
+
+- **Where it's editable:** the three-way view's middle pane, a staged diff's right side (HEAD against Staged), and an unstaged diff's left side (Staged against Local). The diff re-tints as you type.
+- **When it's written:** like a file, on Save All (⌘S), on leaving the app, when its tab closes, and on quit. On quit the write happens on the UI thread, because a worker might not finish. Text typed and not yet saved survives the index being read again.
+- **Arrows and line actions work on the texts shown,** not on the index on disk:
+  - « and » in the three-way view and in staging diffs, plus Stage Lines and Unstage Lines in their panes, compute the new index from the pane texts, including anything typed there.
+  - The view shows the result at once, and one job writes it.
+  - `staging::staged_with` and `unstaged_without` are shared with the disk-based path (the gutter, editors).
+- **Write ordering:** each write runs on its own thread, so writes are numbered.
+  - A write skips if a later one for the same file has already landed.
+  - Re-reads for the three-way view and staging diffs read the index under the same lock, and note which write they follow (`staging::index_writes`).
+  - A view ignores an index read that is older than the file's last write (`Workbench::index_written`).
+  - The workbench test found this race: a refresh that read the index before an arrow's write arrived after it and showed the old text. If you had then typed and saved, the arrow's change would have been undone.
+- **Colours:** an edited index pane is parsed again on a worker. A staging diff's fixed sides are now also parsed again when the index changes; before, they kept their first parse.
+- **Verified** with the workbench's tests on a real repository:
+  - **Three-way view:**
+    - Typing `zero` in the middle survived a refresh and reached the index on Save All.
+    - « after a further edit kept the edit.
+    - Unstage Lines on `zero`, selected, put HEAD's line back.
+  - **Staging diffs:** typing in a staged diff's right side and deleting in an unstaged diff's left side both reached the index on Save All.
+  - **Quit:** text typed and not saved was written by the quit-time save.
+  - **Live, on a copy** (`notes.txt`, with `ALPHA` and `nu` staged):
+    - Typing `!` after `gamma` in the Staged pane re-diffed at once: 3 differences, with a » and a « on that line.
+    - ⌘S put `gamma!` in the index (`git status` showed `MM`).
+    - The first live run found a bug the tests had missed. A focused pane took Save All itself (its own pathless save), so nothing reached the workbench. The index panes now leave saving to their owner (`set_owner_saves`), and the tests send Save All with the pane focused.
+  - **Not checked live:** the quit path. Snapshots don't save on exit, and a real window would need keystrokes.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

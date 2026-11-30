@@ -12,6 +12,11 @@
 //! - The three scroll as one, as the merge view's (D-314): each change as
 //!   long as its longest side.
 //! - Previous and next difference (⇧F7, F7) go through both kinds.
+//! - The staged version is editable, as IntelliJ's index document: what's
+//!   typed there goes into the index when documents are saved (⌘S, leaving
+//!   the app, closing the tab), and before an arrow or line action. The
+//!   arrows and line actions work on the texts shown, so what's typed and
+//!   what they do make one new index.
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -42,12 +47,11 @@ struct Requests {
     prev: bool,
 }
 
-/// A change to the index or the file, for the workbench to make: the
-/// lines it covers (the index's to unstage, the file's to stage).
+/// A change for the workbench to make: the index's new text for the
+/// file (an arrow's, a line action's, or what was typed, saved).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
-    Unstage(Range<usize>),
-    Stage(Range<usize>),
+    SetIndex(String),
 }
 
 pub struct ThreeWayTab {
@@ -65,6 +69,10 @@ pub struct ThreeWayTab {
     staged_changes: Vec<LineChange>,
     local_changes: Vec<LineChange>,
     version: Option<u64>,
+    /// The staged pane's version last seen, and whether what's typed there
+    /// isn't in the index yet.
+    staged_version: Option<u64>,
+    unsaved: bool,
     requests: Rc<RefCell<Requests>>,
     sink: Rc<std::cell::Cell<f32>>,
     v: f32,
@@ -312,6 +320,9 @@ impl ThreeWayTab {
             e.set_line_backgrounds_in_gutter(true);
             e.set_scroll_sink(Some(sink.clone()));
             e.set_track(false);
+            // Save All reaches the workbench, which saves the staged pane
+            // into the index (D-657).
+            e.set_owner_saves(true);
             e
         };
         let head_id = tree.add_child(body, pane(&head));
@@ -325,7 +336,9 @@ impl ThreeWayTab {
                 on_click: Rc::new(move |k, _| r.borrow_mut().asks.push(Ask::Unstage(k))),
             })),
         );
-        let staged_id = tree.add_child(body, pane(&index));
+        let mut staged_pane = pane(&index);
+        staged_pane.buffer.set_read_only(false);
+        let staged_id = tree.add_child(body, staged_pane);
         let r = requests.clone();
         let dr = tree.add_child(
             body,
@@ -354,6 +367,8 @@ impl ThreeWayTab {
             staged_changes,
             local_changes: Vec::new(),
             version: None,
+            staged_version: None,
+            unsaved: false,
             requests,
             sink,
             v: f32::NAN,
@@ -374,25 +389,106 @@ impl ThreeWayTab {
         self.panes().iter().position(|p| *p == w)
     }
 
-    /// New texts at `HEAD` and in the index (the index changed).
-    pub fn set_texts(&mut self, tree: &mut WidgetTree, head: String, index: String) {
-        for (pane, text) in [(self.head, &head), (self.staged, &index)] {
-            if let Some(e) = tree.get_mut::<EditorView>(pane)
-                && e.buffer.text() != *text
-            {
-                e.buffer.set_read_only(false);
-                let all = 0..e.buffer.len_chars();
-                e.buffer.apply_edits(vec![(all, text.clone())], 0);
-                e.buffer.set_read_only(true);
-            }
-            let f = tree.frame(pane);
-            tree.invalidate(f);
-        }
+    /// New texts at `HEAD` and in the index (the index changed; `None`: a
+    /// stale read, the index as shown stays). What's typed in the staged
+    /// pane and not yet saved stays too.
+    pub fn set_texts(&mut self, tree: &mut WidgetTree, head: String, index: Option<String>) {
+        let index = match index {
+            Some(i) if !self.unsaved => i,
+            _ => self.index_text.clone(),
+        };
+        Self::replace(tree, self.head, &head, true);
+        Self::replace(tree, self.staged, &index, false);
+        self.staged_version = self.pane_version(tree, self.staged);
         self.staged_changes = oxide_git::line_changes(&head, &index);
         self.head_text = head;
         self.index_text = index;
         self.version = None;
         self.shown = None;
+    }
+
+    /// A pane's text replaced (an undoable edit), if it differs.
+    fn replace(tree: &mut WidgetTree, pane: WidgetId, text: &str, read_only: bool) {
+        if let Some(e) = tree.get_mut::<EditorView>(pane)
+            && e.buffer.text() != text
+        {
+            e.buffer.set_read_only(false);
+            let all = 0..e.buffer.len_chars();
+            e.buffer.apply_edits(vec![(all, text.to_string())], 0);
+            e.buffer.set_read_only(read_only);
+        }
+        let f = tree.frame(pane);
+        tree.invalidate(f);
+    }
+
+    fn pane_version(&self, tree: &mut WidgetTree, pane: WidgetId) -> Option<u64> {
+        tree.get_mut_quiet::<EditorView>(pane)
+            .map(|e| e.buffer.version())
+    }
+
+    /// The staged pane's text, unsaved: taken to be put in the index (a
+    /// save, the tab closing).
+    pub fn take_unsaved(&mut self) -> Option<String> {
+        std::mem::take(&mut self.unsaved).then(|| self.index_text.clone())
+    }
+
+    /// The index's new text shown at once (an arrow's or a line action's)
+    /// and handed back to be written.
+    fn set_index(&mut self, tree: &mut WidgetTree, text: String) -> Effect {
+        Self::replace(tree, self.staged, &text, false);
+        self.staged_version = self.pane_version(tree, self.staged);
+        self.staged_changes = oxide_git::line_changes(&self.head_text, &text);
+        self.index_text = text.clone();
+        self.unsaved = false;
+        self.version = None;
+        self.shown = None;
+        Effect::SetIndex(text)
+    }
+
+    fn local_text(&self, tree: &mut WidgetTree) -> String {
+        tree.get_mut_quiet::<EditorView>(self.local)
+            .map(|e| e.buffer.text())
+            .unwrap_or_default()
+    }
+
+    /// Stage Lines from the right pane: the file's changes on its lines
+    /// `rows` (the caret's change, empty) into the index.
+    pub fn stage_lines(&mut self, tree: &mut WidgetTree, rows: Range<usize>) -> Effect {
+        let local = self.local_text(tree);
+        let sel = crate::partial::lines_only(&self.index_text, &local, rows);
+        let text = crate::partial::content(&self.index_text, &local, &sel);
+        self.set_index(tree, text)
+    }
+
+    /// Unstage Lines from the middle pane: what's staged on its lines
+    /// `rows` put back as `HEAD` has it.
+    pub fn unstage_lines(&mut self, tree: &mut WidgetTree, rows: Range<usize>) -> Effect {
+        let sel = crate::partial::lines_except(&self.head_text, &self.index_text, rows);
+        let text = crate::partial::content(&self.head_text, &self.index_text, &sel);
+        self.set_index(tree, text)
+    }
+
+    /// The index's text for an arrow: change `k`, staged or unstaged.
+    fn arrow(&self, tree: &mut WidgetTree, a: Ask) -> Option<String> {
+        match a {
+            Ask::Unstage(k) => {
+                let c = self.staged_changes.get(k)?;
+                Some(crate::staging::unstaged_without(
+                    &self.head_text,
+                    &self.index_text,
+                    c.new.clone(),
+                ))
+            }
+            Ask::Stage(k) => {
+                let c = self.local_changes.get(k)?;
+                let local = self.local_text(tree);
+                Some(crate::staging::staged_with(
+                    &self.index_text,
+                    &local,
+                    c.new.clone(),
+                ))
+            }
+        }
     }
 
     /// An arrow clicked (tests).
@@ -431,6 +527,21 @@ impl ThreeWayTab {
         for r in rects {
             tree.invalidate(r);
         }
+        // Typed in the staged pane: the index as shown, to be saved.
+        let staged_version = self.pane_version(tree, self.staged);
+        if staged_version != self.staged_version {
+            self.staged_version = staged_version;
+            let text = tree
+                .get_mut_quiet::<EditorView>(self.staged)
+                .map(|e| e.buffer.text())
+                .unwrap_or_default();
+            if text != self.index_text {
+                self.staged_changes = oxide_git::line_changes(&self.head_text, &text);
+                self.index_text = text;
+                self.unsaved = true;
+                self.version = None;
+            }
+        }
         if self.version != Some(version) {
             self.version = Some(version);
             let local = tree
@@ -443,17 +554,12 @@ impl ThreeWayTab {
         }
         let mut out = Vec::new();
         for a in asked.asks {
-            match a {
-                Ask::Unstage(k) => {
-                    if let Some(c) = self.staged_changes.get(k) {
-                        out.push(Effect::Unstage(c.new.clone()));
-                    }
-                }
-                Ask::Stage(k) => {
-                    if let Some(c) = self.local_changes.get(k) {
-                        out.push(Effect::Stage(c.new.clone()));
-                    }
-                }
+            if let Some(text) = self.arrow(tree, a) {
+                out.push(self.set_index(tree, text));
+                // The file against the new index.
+                let local = self.local_text(tree);
+                self.local_changes = oxide_git::line_changes(&self.index_text, &local);
+                self.tint(tree, &local);
             }
         }
         let gs = groups(&self.staged_changes, &self.local_changes);
