@@ -143,14 +143,14 @@
 - [x] **Macro expansion** (§3 Code reference information; High)
 - [x] External documentation (§3 Code reference information; Medium)
 - [x] Type Info (§3 Code reference information; Medium) (D-595)
-- [ ] Inline error messages and explanations (§3 Code reference information; Medium)
+- [x] Inline error messages and explanations (§3 Code reference information; Medium)
 - [ ] Auto-import settings (§3 Code completion; Medium)
 - [ ] Postfix completion (§3 Code completion; Medium)
 - [x] **Refactor This** (§3 Refactoring and code generation; High)
 - [x] Generate popup (§3 Refactoring and code generation; Medium)
 - [ ] Cargo feature toggles (§3 Conditional compilation; Medium)
 - [ ] Target triple switcher (§3 Conditional compilation; Medium)
-- [ ] Greyed-out inactive code (§3 Conditional compilation; Medium)
+- [x] Greyed-out inactive code (§3 Conditional compilation; Medium)
 - [x] **SQL injected into other languages' strings (Rust included)** (§8 SQL editing; High) (D-594; the syntax half — schema-aware SQL is P5a)
 
 ### S5. Build, run and test

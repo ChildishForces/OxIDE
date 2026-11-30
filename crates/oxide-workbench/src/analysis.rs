@@ -477,6 +477,9 @@ pub struct Analysis {
     resolving: Option<(usize, RequestId, WidgetId, u64, usize)>,
     /// Semantic tokens ready for the syntax layer.
     pub semantic: Vec<SemanticUpdate>,
+    /// Code marked unused, inactive or deprecated (D-598), for the syntax
+    /// layer: each document's rows.
+    pub marks: Vec<(WidgetId, crate::semantic::Rows)>,
     /// `workspace/symbol` requests in flight: (server, id).
     symbol_requests: Vec<(usize, RequestId)>,
     /// Their answers, for Search Everywhere: (server, id, symbols).
@@ -665,6 +668,7 @@ impl Analysis {
             complete_now: false,
             resolving: None,
             semantic: Vec::new(),
+            marks: Vec::new(),
             symbol_requests: Vec::new(),
             symbol_results: Vec::new(),
             goto_pending: None,
@@ -1396,6 +1400,7 @@ impl Analysis {
                 }
             })
             .collect::<Vec<_>>();
+        self.marks.push((id, mark_rows(&rope, &all)));
         doc.diagnostics = all;
         let others: Vec<WidgetId> = self
             .aliases
@@ -3369,9 +3374,100 @@ impl Analysis {
     }
 }
 
+/// Per row of `rope`, the byte ranges of `diagnostics` tagged unnecessary
+/// (unused, inactive: faded) or deprecated (struck through), D-598.
+pub fn mark_rows(
+    rope: &oxide_syntax::Rope,
+    diagnostics: &[oxide_lsp::Diagnostic],
+) -> crate::semantic::Rows {
+    use crate::syntax_theme::capture_style;
+    let lines = rope.len_lines();
+    let mut out: crate::semantic::Rows = vec![Vec::new(); lines];
+    let unused = capture_style("diagnostic.unnecessary");
+    let deprecated = capture_style("diagnostic.deprecated");
+    // A position as (line, byte in the line).
+    let at = |p: &oxide_lsp::Position| -> (usize, usize) {
+        let line = (p.line as usize).min(lines.saturating_sub(1));
+        let start = rope.line_to_char(line);
+        let u = rope.char_to_utf16_cu(start) + p.character as usize;
+        let end = rope.line_to_char(line + 1).min(rope.len_chars());
+        let ch = rope
+            .utf16_cu_to_char(u.min(rope.len_utf16_cu()))
+            .clamp(start, end);
+        (line, rope.char_to_byte(ch) - rope.line_to_byte(line))
+    };
+    for d in diagnostics {
+        let style = match (d.unnecessary, d.deprecated) {
+            (true, _) => unused,
+            (false, true) => deprecated,
+            _ => continue,
+        };
+        let Some(style) = style else { continue };
+        let (a, b) = (at(&d.range.start), at(&d.range.end));
+        let last = b.0.max(a.0);
+        for (line, row) in out.iter_mut().enumerate().take(last + 1).skip(a.0) {
+            // To the text's end, not over the line break.
+            let text = rope.line(line);
+            let n = text.len_chars();
+            let breaks = (0..n)
+                .rev()
+                .take_while(|&i| matches!(text.char(i), '\n' | '\r'))
+                .count();
+            let len = text.len_bytes() - breaks;
+            let from = if line == a.0 { a.1 } else { 0 };
+            let to = if line == b.0 { b.1 } else { len };
+            let (from, to) = (from.min(len), to.min(len));
+            if from < to {
+                row.push((from..to, style));
+            }
+        }
+    }
+    for row in &mut out {
+        row.sort_by_key(|(r, _)| r.start);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     /// Completion as you type, or not (D-590).
+    /// Unused or inactive code is faded and deprecated struck through,
+    /// row by row in bytes, across lines (D-598); other problems aren't.
+    #[test]
+    fn unused_and_deprecated_code_become_rows() {
+        let rope = oxide_syntax::Rope::from_str("fn a() {}\n#[cfg(x)]\nfn é() {\n}\nold();\n");
+        let p = |line, character| oxide_lsp::Position { line, character };
+        let d = |a: oxide_lsp::Position, b: oxide_lsp::Position, unnecessary, deprecated| {
+            oxide_lsp::Diagnostic {
+                range: oxide_lsp::Range { start: a, end: b },
+                severity: oxide_lsp::Severity::Hint,
+                message: String::new(),
+                code: None,
+                source: None,
+                data: None,
+                unnecessary,
+                deprecated,
+                href: None,
+            }
+        };
+        let rows = mark_rows(
+            &rope,
+            &[
+                d(p(1, 0), p(3, 1), true, false),
+                d(p(4, 0), p(4, 3), false, true),
+                d(p(0, 0), p(0, 2), false, false),
+            ],
+        );
+        let unused = crate::syntax_theme::capture_style("diagnostic.unnecessary").unwrap();
+        let deprecated = crate::syntax_theme::capture_style("diagnostic.deprecated").unwrap();
+        assert!(rows[0].is_empty());
+        assert_eq!(rows[1], [(0..9, unused)], "to the text's end");
+        assert_eq!(rows[2], [(0..9, unused)], "é is two bytes");
+        assert_eq!(rows[3], [(0..1, unused)]);
+        assert_eq!(rows[4], [(0..3, deprecated)]);
+        assert!(deprecated.strikethrough && unused.color.is_some());
+    }
+
     #[test]
     fn completion_as_you_type_or_only_on_request() {
         assert_eq!(wants_completion(Some(true), false, true, false), Some(true));

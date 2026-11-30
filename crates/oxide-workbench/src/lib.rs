@@ -791,6 +791,7 @@ impl EditorLook {
                     .bool("editor.right_margin.show")
                     .then(|| s.int("editor.right_margin").max(1) as usize),
                 zoom_gestures: s.bool("editor.font.zoom_gestures"),
+                inline_problems: s.bool("editor.inline_problems"),
             },
             separators: s.bool("editor.method_separators"),
         }
@@ -802,6 +803,50 @@ impl EditorLook {
         let size = (self.size + zoom).clamp(ZOOM_SIZES.0, ZOOM_SIZES.1).round();
         (size, (self.line_height * size / self.size.max(1.0)).round())
     }
+}
+
+/// Error Description (D-598): of the problems on the caret's line, the
+/// one around the caret (else the line's first), errors first, as
+/// Markdown: its message in full, then where it's from with its code
+/// linked to its explanation.
+fn error_description(diagnostics: &[oxide_lsp::Diagnostic], at: (u32, u32)) -> Option<String> {
+    use oxide_lsp::Severity;
+    let on_line: Vec<&oxide_lsp::Diagnostic> = diagnostics
+        .iter()
+        .filter(|d| d.range.start.line <= at.0 && at.0 <= d.range.end.line)
+        .collect();
+    let rank = |d: &oxide_lsp::Diagnostic| {
+        let around = (d.range.start.line, d.range.start.character) <= at
+            && at <= (d.range.end.line, d.range.end.character);
+        let severity = match d.severity {
+            Severity::Error => 0,
+            Severity::Warning => 1,
+            Severity::Information => 2,
+            Severity::Hint => 3,
+        };
+        (!around, severity)
+    };
+    let d = on_line.into_iter().min_by_key(|d| rank(d))?;
+    let kind = match d.severity {
+        Severity::Error => "Error",
+        Severity::Warning => "Warning",
+        Severity::Information => "Information",
+        Severity::Hint => "Hint",
+    };
+    // The message as written (servers break lines on purpose).
+    let message = d.message.trim_end().replace('\n', "  \n");
+    let mut md = format!("**{kind}:** {message}");
+    let from = d.source.as_deref().unwrap_or("");
+    let code = match (&d.code, &d.href) {
+        (Some(c), Some(h)) => format!("[{c}]({h})"),
+        (Some(c), None) => format!("`{c}`"),
+        (None, Some(h)) => format!("[Explanation]({h})"),
+        (None, None) => String::new(),
+    };
+    if !from.is_empty() || !code.is_empty() {
+        md.push_str(&format!("\n\n{from} {code}"));
+    }
+    Some(md.trim_end().to_string())
 }
 
 /// Type Info (D-595): the hover's first code block (the type or the
@@ -6878,6 +6923,10 @@ impl Workbench {
             self.syntax.last_semantic_ms = Some(u.ms);
             self.syntax.set_semantic(tree, u.editor, u.rows);
         }
+        // Unused, inactive and deprecated code (D-598).
+        for (editor, rows) in std::mem::take(&mut self.analysis.marks) {
+            self.syntax.set_marks(tree, editor, rows);
+        }
     }
 
     /// Add profile actions and background tasks (D-070).
@@ -9500,28 +9549,43 @@ impl Workbench {
                     self.notice = Some(format!("Can't open {url}"));
                 }
             }
-            language::ServerAnswer::Markdown(md) => {
-                let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
-                    return;
-                };
-                let (version, caret) = (e.buffer.version(), e.buffer.caret());
-                let anchor = e.char_rect(caret);
-                if let Some((old, ..)) = self.request_popup.take() {
-                    tree.close_overlay(old);
-                }
-                let doc = oxide_ui::kit::widgets::doc_popup::DocPopup::new(
-                    &md,
-                    Some(&self.syntax.code_styler()),
-                );
-                let popup = oxide_ui::kit::widgets::doc_popup::show_with(
-                    tree,
-                    doc,
-                    None,
-                    anchor,
-                    oxide_ui::kit::Placement::Below,
-                );
-                self.request_popup = Some((popup, editor, version, caret));
-            }
+            language::ServerAnswer::Markdown(md) => self.caret_popup(tree, editor, &md),
+        }
+    }
+
+    /// `md` in a popup under `editor`'s caret, until the caret or text
+    /// moves on (`run_requests`).
+    fn caret_popup(&mut self, tree: &mut WidgetTree, editor: WidgetId, md: &str) {
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return;
+        };
+        let (version, caret) = (e.buffer.version(), e.buffer.caret());
+        let anchor = e.char_rect(caret);
+        if let Some((old, ..)) = self.request_popup.take() {
+            tree.close_overlay(old);
+        }
+        let doc =
+            oxide_ui::kit::widgets::doc_popup::DocPopup::new(md, Some(&self.syntax.code_styler()));
+        let popup = oxide_ui::kit::widgets::doc_popup::show_with(
+            tree,
+            doc,
+            None,
+            anchor,
+            oxide_ui::kit::Placement::Below,
+        );
+        self.request_popup = Some((popup, editor, version, caret));
+    }
+
+    /// Error Description (⌘F1, D-598): the problem at the caret in full,
+    /// with a link to the page that explains it if its server gave one.
+    fn show_error_description(&mut self, tree: &mut WidgetTree, editor: WidgetId) {
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return;
+        };
+        let at = e.buffer.utf16_position(e.buffer.caret());
+        match error_description(self.analysis.diagnostics_of(editor), at) {
+            Some(md) => self.caret_popup(tree, editor, &md),
+            None => self.notice = Some("No problem at the caret".into()),
         }
     }
 
@@ -13822,6 +13886,9 @@ impl Workbench {
                     code: None,
                     source: Some(source),
                     data: None,
+                    unnecessary: false,
+                    deprecated: false,
+                    href: None,
                 })
                 .collect();
             self.analysis.set_inspected(tree, id, diags);
@@ -14597,6 +14664,11 @@ impl Workbench {
                 return true;
             }
             self.pending_format = Some(d.editor);
+        } else if *action == actions::ERROR_DESCRIPTION {
+            let Some(editor) = self.editors.active().map(|d| d.editor) else {
+                return false;
+            };
+            self.show_error_description(tree, editor);
         } else if let Some(r) = refactoring_for(action) {
             // Refactor This, Generate and the dedicated refactorings
             // (D-597): asked after this frame's edits reach the server.
@@ -14874,6 +14946,7 @@ impl WindowDelegate for Workbench {
                 || *action == actions::PARAMETER_INFO
                 || *action == actions::SHOW_INTENTION_ACTIONS
                 || refactoring_for(action).is_some()
+                || *action == actions::ERROR_DESCRIPTION
                 || *action == actions::RENAME
                 || *action == actions::REFORMAT_CODE
                 || *action == actions::FIND_USAGES)
@@ -15233,6 +15306,9 @@ impl WindowDelegate for Workbench {
                         code: None,
                         source: Some("shader preview".into()),
                         data: None,
+                        unnecessary: false,
+                        deprecated: false,
+                        href: None,
                     }
                 })
                 .collect();
@@ -16766,6 +16842,62 @@ mod tests {
         assert_eq!(text_now(&mut tree), "var\n");
         assert_eq!(refactoring_for(&actions::INLINE), Some(Refactoring::Inline));
         assert_eq!(refactoring_for(&actions::RENAME), None);
+    }
+
+    /// Error Description (D-598): the problem around the caret, else the
+    /// line's, errors first; its message in full, its code linked to the
+    /// explanation.
+    #[test]
+    fn error_description_picks_and_links() {
+        let d = |line: u32, from: u32, to: u32, severity, message: &str| oxide_lsp::Diagnostic {
+            range: oxide_lsp::Range {
+                start: oxide_lsp::Position {
+                    line,
+                    character: from,
+                },
+                end: oxide_lsp::Position {
+                    line,
+                    character: to,
+                },
+            },
+            severity,
+            message: message.into(),
+            code: None,
+            source: Some("rustc".into()),
+            data: None,
+            unnecessary: false,
+            deprecated: false,
+            href: None,
+        };
+        use oxide_lsp::Severity::*;
+        let mut mismatch = d(
+            3,
+            10,
+            14,
+            Error,
+            "mismatched types\nexpected `u8`, found `&str`",
+        );
+        mismatch.code = Some("E0308".into());
+        mismatch.href = Some("https://doc.rust-lang.org/error_codes/E0308.html".into());
+        let unused = d(3, 4, 5, Warning, "unused variable: `x`");
+        let all = vec![unused.clone(), mismatch];
+        assert_eq!(
+            error_description(&all, (3, 12)).unwrap(),
+            "**Error:** mismatched types  \nexpected `u8`, found `&str`\n\nrustc [E0308](https://doc.rust-lang.org/error_codes/E0308.html)"
+        );
+        // Around the caret beats an error elsewhere on the line.
+        assert!(
+            error_description(&all, (3, 4))
+                .unwrap()
+                .starts_with("**Warning:** unused")
+        );
+        // Elsewhere on the line: the error.
+        assert!(
+            error_description(&all, (3, 0))
+                .unwrap()
+                .starts_with("**Error:**")
+        );
+        assert_eq!(error_description(&all, (2, 0)), None);
     }
 
     /// Call Hierarchy (D-596): unavailable until it has a function; its

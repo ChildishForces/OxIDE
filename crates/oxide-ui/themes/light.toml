@@ -346,6 +346,9 @@ lifetime = "#20999d"
 "type.parameter" = "#20999d"
 error = "#f50000"
 "variable.mutable" = { underline = true }
+# Code a language server marks unused or inactive, and deprecated (D-598).
+"diagnostic.unnecessary" = "#8c8c8c"
+"diagnostic.deprecated" = { strikethrough = true }
 "markup.heading" = { bold = true }
 "markup.italic" = { italic = true }
 "markup.strong" = { bold = true }

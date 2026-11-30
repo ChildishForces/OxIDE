@@ -68,6 +68,12 @@ pub struct Diagnostic {
     /// The server's own data, kept to send back with code action requests
     /// (D-519: Ruff keeps each problem's fix there).
     pub data: Option<Value>,
+    /// LSP's tags (D-598): code that's unused or inactive (shown faded),
+    /// and deprecated (struck through).
+    pub unnecessary: bool,
+    pub deprecated: bool,
+    /// A page explaining the problem (`codeDescription.href`).
+    pub href: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -829,7 +835,17 @@ fn diagnostic(v: &Value) -> Diagnostic {
         },
         source: v["source"].as_str().map(str::to_string),
         data: v.get("data").filter(|d| !d.is_null()).cloned(),
+        unnecessary: tagged(v, 1),
+        deprecated: tagged(v, 2),
+        href: v["codeDescription"]["href"].as_str().map(str::to_string),
     }
+}
+
+/// Whether diagnostic `v` has LSP tag `tag` (1 unnecessary, 2 deprecated).
+fn tagged(v: &Value, tag: u64) -> bool {
+    v["tags"]
+        .as_array()
+        .is_some_and(|t| t.iter().any(|x| x.as_u64() == Some(tag)))
 }
 
 /// Decode a `textDocument/completion` result (a list or a CompletionList).
@@ -1085,7 +1101,13 @@ impl LspClient {
                             },
                             "contextSupport": true,
                         },
-                        "publishDiagnostics": { "versionSupport": true },
+                        // Unused and deprecated code, and a page that
+                        // explains the problem (D-598).
+                        "publishDiagnostics": {
+                            "versionSupport": true,
+                            "tagSupport": { "valueSet": [1, 2] },
+                            "codeDescriptionSupport": true,
+                        },
                         // Pull diagnostics after each change; rust-analyzer
                         // doesn't push them for edits (D-068).
                         "diagnostic": { "dynamicRegistration": false },

@@ -887,6 +887,9 @@ mod tests {
             code: None,
             source: None,
             data: None,
+            unnecessary: false,
+            deprecated: false,
+            href: None,
         }
     }
 

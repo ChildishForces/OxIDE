@@ -170,6 +170,7 @@ impl MenuBar {
                         A(QUICK_DEFINITION),
                         A(TYPE_INFO),
                         A(PARAMETER_INFO),
+                        A(ERROR_DESCRIPTION),
                         Sep,
                         A(TOGGLE_RENDERED_DOC),
                         A(TOGGLE_ALL_RENDERED_DOCS),

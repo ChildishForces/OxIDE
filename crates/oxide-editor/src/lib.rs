@@ -187,6 +187,8 @@ pub struct Visuals {
     pub right_margin: Option<usize>,
     /// ⌘-wheel and pinch change the font size.
     pub zoom_gestures: bool,
+    /// The caret line's problem drawn after the line (D-598).
+    pub inline_problems: bool,
 }
 
 impl Default for Visuals {
@@ -196,6 +198,7 @@ impl Default for Visuals {
             whitespace: false,
             right_margin: None,
             zoom_gestures: false,
+            inline_problems: true,
         }
     }
 }
@@ -3162,6 +3165,19 @@ impl EditorView {
         rects
     }
 
+    /// The problem drawn after `line` (D-598): the caret's line's, an
+    /// error before a warning, its first line; not with several carets.
+    pub fn inline_problem(&self, line: usize) -> Option<&EditorDiagnostic> {
+        if !self.visuals.inline_problems
+            || self.buffer.has_extra_carets()
+            || self.buffer.char_to_line_col(self.buffer.caret()).0 != line
+        {
+            return None;
+        }
+        let on = self.diagnostics.iter().filter(|d| d.line == line);
+        on.clone().find(|d| d.error).or_else(|| on.clone().next())
+    }
+
     /// Values at the end of lines while stopped (`x = 42`). Returns the
     /// rows to repaint.
     pub fn set_debug_values(&mut self, values: Vec<(usize, String)>) -> Vec<Rect> {
@@ -5991,6 +6007,27 @@ impl Widget for EditorView {
                     (text_x + shaped.width / s + 3.0 * self.char_w, y),
                 );
             }
+            // The caret line's problem after it (D-598), after any debug
+            // value.
+            if let Some(d) = self.inline_problem(line) {
+                let msg = d.message.lines().next().unwrap_or("").trim();
+                let color = if d.error {
+                    ERROR.get()
+                } else {
+                    theme::WARNING.get()
+                };
+                let after = self
+                    .debug_values
+                    .iter()
+                    .find(|(l, _)| *l == line)
+                    .map_or(0.0, |(_, v)| (v.chars().count() as f32 + 3.0) * self.char_w);
+                let shaped_m = cx.text.shape_line(msg, &[], color, &self.style, s);
+                cx.text.paint_line(
+                    cx.scene,
+                    &shaped_m,
+                    (text_x + shaped.width / s + after + 3.0 * self.char_w, y),
+                );
+            }
             // The placeholder, while there's no text (D-154).
             if line == 0
                 && self.buffer.len_chars() == 0
@@ -7949,6 +7986,44 @@ mod tests {
     /// only its icons' and folds' width; the typeface and visuals report
     /// a change once; ⌘-wheel and pinch change the shared zoom only where
     /// gestures are on.
+    /// The caret line's problem shows after it (D-598): an error before a
+    /// warning, nothing on other lines, with several carets or with the
+    /// setting off; moving to the line repaints it.
+    #[test]
+    fn inline_problem_follows_the_caret() {
+        let (mut tree, id) = in_tree("let a = 1;\nlet b = 2;\n");
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let d = |line: usize, error: bool, message: &str| EditorDiagnostic {
+            line,
+            start: 4,
+            end: 5,
+            message: message.into(),
+            error,
+        };
+        e.set_diagnostics(vec![
+            d(1, false, "unused variable: `b`"),
+            d(1, true, "mismatched types\nexpected `u8`"),
+        ]);
+        e.buffer.set_caret(0, false);
+        assert!(e.inline_problem(0).is_none() && e.inline_problem(1).is_none());
+        e.buffer.set_caret(12, false);
+        assert_eq!(
+            e.inline_problem(1).map(|d| d.message.as_str()),
+            Some("mismatched types\nexpected `u8`")
+        );
+        e.buffer.add_carets([1]);
+        assert!(e.inline_problem(1).is_none(), "not with several carets");
+        e.buffer.clear_extra_carets();
+        e.buffer.set_caret(12, false);
+        assert!(e.inline_problem(1).is_some());
+        let v = Visuals {
+            inline_problems: false,
+            ..Visuals::default()
+        };
+        e.set_visuals(v);
+        assert!(e.inline_problem(1).is_none(), "off");
+    }
+
     #[test]
     fn visuals_typeface_and_zoom_gestures() {
         let (mut tree, id) = in_tree("fn a() {}\n");
@@ -7959,6 +8034,7 @@ mod tests {
             whitespace: true,
             right_margin: Some(80),
             zoom_gestures: false,
+            inline_problems: true,
         };
         assert!(e.set_visuals(v.clone()));
         assert!(!e.set_visuals(v.clone()), "once");

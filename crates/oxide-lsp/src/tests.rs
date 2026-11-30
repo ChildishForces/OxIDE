@@ -16,6 +16,23 @@ fn framing_round_trips() {
     assert_eq!(read_message(&mut r).unwrap(), None);
 }
 
+/// Tags (unused, deprecated) and the page explaining a problem (D-598).
+#[test]
+fn diagnostics_decode_tags_and_explanations() {
+    let r = json!({ "start": { "line": 1, "character": 0 }, "end": { "line": 3, "character": 1 } });
+    let d = diagnostic(&json!({
+        "range": r, "severity": 4, "message": "code is inactive due to #[cfg] directives",
+        "code": "inactive-code", "tags": [1],
+        "codeDescription": { "href": "https://example.com/inactive" },
+    }));
+    assert!(d.unnecessary && !d.deprecated);
+    assert_eq!(d.href.as_deref(), Some("https://example.com/inactive"));
+    let d = diagnostic(&json!({ "range": r, "message": "old", "tags": [2] }));
+    assert!(d.deprecated && !d.unnecessary && d.href.is_none());
+    let d = diagnostic(&json!({ "range": r, "message": "plain" }));
+    assert!(!d.deprecated && !d.unnecessary);
+}
+
 #[test]
 fn completion_results_decode_lists_and_edits() {
     let result = json!({

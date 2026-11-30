@@ -802,6 +802,13 @@ pub fn platform() -> Vec<SettingDef> {
         // General ▸ Appearance.
         SettingDef::bool("editor.line_numbers", "Show line numbers", "Editor/General", true),
         SettingDef::bool("editor.whitespace", "Show whitespaces", "Editor/General", false),
+        // The caret line's problem after the line (D-598).
+        SettingDef::bool(
+            "editor.inline_problems",
+            "Show the problem at the caret after its line",
+            "Editor/General",
+            true,
+        ),
         SettingDef::bool(
             "editor.method_separators",
             "Show method separators",
@@ -1012,6 +1019,7 @@ pub fn platform() -> Vec<SettingDef> {
         ("editor.caret_blink", "Appearance"),
         ("editor.line_numbers", "Appearance"),
         ("editor.whitespace", "Appearance"),
+        ("editor.inline_problems", "Appearance"),
         ("editor.method_separators", "Appearance"),
         ("editor.right_margin.show", "Appearance"),
         ("editor.right_margin", "Appearance"),

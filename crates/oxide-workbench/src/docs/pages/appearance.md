@@ -118,6 +118,7 @@ In **Settings ▸ Editor ▸ General**:
 | **Caret blinks** | on | Whether the editor's caret blinks. |
 | **Show line numbers** | on | The numbers in the editor's gutter. |
 | **Show whitespaces** | off | A faint dot for each space and a line for each tab. |
+| **Show the problem at the caret after its line** | on | The message of the error or warning on the caret's line, written after the line. See [Problems in the editor](doc:code-actions#problems-in-the-editor). |
 | **Show method separators** | off | A line over each function and type, where the file's language has a grammar. |
 | **Show the right margin** | on | A vertical guide at **Right margin (columns)** (120). |
 | **Show sticky lines** | on | The first lines of the blocks you're inside stay at the top of the editor as you scroll. |

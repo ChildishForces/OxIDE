@@ -44,7 +44,10 @@ const PARSE_NOW_BUDGET: std::time::Duration = std::time::Duration::from_millis(1
 struct Styles {
     syntax: Option<Rc<RefCell<DocSyntax>>>,
     semantic: Rc<RefCell<Rows>>,
-    /// Bumped with each new set of semantic tokens (D-299).
+    /// Code the language server marks unused, inactive or deprecated
+    /// (D-598), over everything else.
+    marks: Rc<RefCell<Rows>>,
+    /// Bumped with each new set of semantic tokens (D-299) or marks.
     semantic_gen: Rc<std::cell::Cell<u64>>,
     /// Bumped with each edit applied to the tree and the tokens.
     edits: Rc<std::cell::Cell<u64>>,
@@ -74,6 +77,7 @@ impl Styles {
     /// `rows`, not from the cache.
     fn compute(&self, rope: &Rope, rows: Range<usize>) -> Vec<RowStyles> {
         let semantic = self.semantic.borrow();
+        let marks = self.marks.borrow();
         let (grammar, foreign) = self.grammar(rope, rows.clone());
         grammar
             .into_iter()
@@ -95,6 +99,12 @@ impl Styles {
                         semantic::overlay(&line, &top, |below, top| top.over(below))
                     }
                     None => line,
+                };
+                let line = match marks.get(row) {
+                    Some(top) if !top.is_empty() => {
+                        semantic::overlay(&line, top, |below, top| top.over(below))
+                    }
+                    _ => line,
                 };
                 line.into_iter()
                     .map(|(r, h): (Range<usize>, Highlight)| (r, h.span_style()))
@@ -204,6 +214,7 @@ struct Doc {
     /// The parse, for documents with a grammar: (service id, syntax).
     parse: Option<(u64, Rc<RefCell<DocSyntax>>)>,
     semantic: Rc<RefCell<Rows>>,
+    marks: Rc<RefCell<Rows>>,
     semantic_gen: Rc<std::cell::Cell<u64>>,
     /// Bumped as edits are applied (the styles' cache goes).
     edits: Rc<std::cell::Cell<u64>>,
@@ -353,11 +364,13 @@ impl Syntax {
                 (doc_id, Rc::new(RefCell::new(syntax)))
             });
             let semantic = Rc::new(RefCell::new(Rows::new()));
+            let marks = Rc::new(RefCell::new(Rows::new()));
             let semantic_gen: Rc<std::cell::Cell<u64>> = Rc::default();
             let edits: Rc<std::cell::Cell<u64>> = Rc::default();
             editor.set_line_styles(Rc::new(Styles {
                 syntax: parse.as_ref().map(|(_, s)| s.clone()),
                 semantic: semantic.clone(),
+                marks: marks.clone(),
                 semantic_gen: semantic_gen.clone(),
                 edits: edits.clone(),
                 cache: Default::default(),
@@ -379,6 +392,7 @@ impl Syntax {
                 Doc {
                     parse,
                     semantic,
+                    marks,
                     semantic_gen,
                     edits,
                 },
@@ -392,6 +406,7 @@ impl Syntax {
             let Some(c) = changes.get(id) else { continue };
             doc.edits.set(doc.edits.get() + 1);
             semantic::edited(&mut doc.semantic.borrow_mut(), c);
+            semantic::edited(&mut doc.marks.borrow_mut(), c);
             let (Some(service), Some((doc_id, syntax))) = (&self.service, &doc.parse) else {
                 continue;
             };
@@ -636,30 +651,50 @@ impl Syntax {
         let old = std::mem::replace(&mut *doc.semantic.borrow_mut(), rows);
         doc.semantic_gen.set(doc.semantic_gen.get() + 1);
         let new = doc.semantic.borrow();
-        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+        repaint_changed(tree, editor, &old, &new);
+    }
+
+    /// Code the language server marks unused, inactive or deprecated, for
+    /// an editor's document (D-598): its rows repainted if they changed.
+    pub fn set_marks(&mut self, tree: &mut WidgetTree, editor: WidgetId, rows: Rows) {
+        let Some(doc) = self.docs.get(&editor) else {
             return;
         };
-        // Runs of changed rows on screen (others are coloured when drawn).
-        let empty = Vec::new();
-        let changed = |i: usize| old.get(i).unwrap_or(&empty) != new.get(i).unwrap_or(&empty);
-        let mut rects = Vec::new();
-        let visible = e.visible_lines();
-        let (mut i, n) = (visible.start, visible.end);
-        while i < n {
-            if !changed(i) {
-                i += 1;
-                continue;
-            }
-            let start = i;
-            while i < n && changed(i) {
-                i += 1;
-            }
-            rects.push(e.rows_rect(start..i));
+        if *doc.marks.borrow() == rows {
+            return;
         }
-        // The minimap's colours (D-147).
-        rects.extend(e.styles_changed());
-        for r in rects {
-            tree.invalidate(r);
+        let old = std::mem::replace(&mut *doc.marks.borrow_mut(), rows);
+        doc.semantic_gen.set(doc.semantic_gen.get() + 1);
+        let new = doc.marks.borrow();
+        repaint_changed(tree, editor, &old, &new);
+    }
+}
+
+/// Repaint the rows on screen whose styles changed from `old` to `new`.
+fn repaint_changed(tree: &mut WidgetTree, editor: WidgetId, old: &Rows, new: &Rows) {
+    let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+        return;
+    };
+    // Runs of changed rows on screen (others are coloured when drawn).
+    let empty = Vec::new();
+    let changed = |i: usize| old.get(i).unwrap_or(&empty) != new.get(i).unwrap_or(&empty);
+    let mut rects = Vec::new();
+    let visible = e.visible_lines();
+    let (mut i, n) = (visible.start, visible.end);
+    while i < n {
+        if !changed(i) {
+            i += 1;
+            continue;
         }
+        let start = i;
+        while i < n && changed(i) {
+            i += 1;
+        }
+        rects.push(e.rows_rect(start..i));
+    }
+    // The minimap's colours (D-147).
+    rects.extend(e.styles_changed());
+    for r in rects {
+        tree.invalidate(r);
     }
 }

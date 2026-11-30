@@ -8856,6 +8856,26 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
   - Refactor This on `mut` listed "Remove `mut` keyword".
   - Generate on `AppState` listed "Generate impl", "Generate trait impl" and "Generate single field `From`", with previews.
 
+### D-598 · Problems inline, Error Description, and faded or struck-through code (S4)
+
+- **Inline:** the problem on the caret's line (an error before a warning, its first line) is drawn after the line in its colour (errors `editor.error`, warnings `ui.warning`), after any debug value; not with several carets.
+  - It's `Visuals::inline_problems`, set by **Show the problem at the caret after its line** (Editor ▸ General ▸ Appearance, on by default).
+  - It needs no damage of its own: a caret move already repaints the old and new caret lines, and new problems repaint their lines.
+- **Error Description** (⌘F1, IntelliJ's ShowErrorDescription, View menu): the problem around the caret (else the line's, errors first) in a popup under the caret, its message in full, then its source and code. The code links to `codeDescription.href` when the server gives one (rust-analyzer's E0308 links to the error index).
+  - This is the "explanation", rather than running `rustc --explain` in the Rust crate: the server's link already points at the same text, and it works for any language whose server links its codes (clippy's lints, ESLint's rules).
+  - The problem tooltip stays the editor's plain one; it isn't interactive.
+- **Faded and struck through:** OxIDE now advertises `tagSupport` (1, 2) and `codeDescriptionSupport`, and decodes `tags` and `codeDescription.href`.
+  - Unnecessary-tagged ranges (rust-analyzer's `inactive-code` for `cfg`-disabled items; unused code, from servers that tag it) are drawn in the theme's `syntax.diagnostic.unnecessary` colour (IntelliJ's unused grey).
+  - Deprecated ones get `syntax.diagnostic.deprecated` (strikethrough). Both are editable in the colour scheme editor.
+  - They're a layer over semantic tokens in the syntax styles (`Syntax::set_marks`), moved by edits like the tokens, from any severity (hints included, which aren't otherwise shown).
+- **Tests:** `oxide-lsp`: tags and href decoded. Editor: the inline problem follows the caret, error first, not with several carets or with the setting off. Workbench: Error Description's choice and Markdown; the rows faded or struck through, by byte, across lines, not over line breaks.
+- **Live check** (copy of `axum-service`, rust-analyzer):
+  - "expected u8, found &'static str" after `let y: u8 = "s";`;
+  - a `#[cfg(feature = "nope")]` function faded;
+  - `old` struck through where declared `#[deprecated]` and where called;
+  - ⌘F1 showed "**Error:** expected u8, found &'static str / rust-analyzer E0308" with E0308 linked.
+  - `let unused = 5` wasn't faded: rust-analyzer's unused-variable diagnostic comes with `cargo check`'s, on save.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

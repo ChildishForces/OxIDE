@@ -254,6 +254,8 @@ pub mod actions {
     /// QuickImplementations (Quick Definition).
     pub const TYPE_INFO: Action = Action::new("editor.expressionTypeInfo");
     pub const QUICK_DEFINITION: Action = Action::new("editor.quickDefinition");
+    /// ⌘F1 (D-598): IntelliJ's ShowErrorDescription.
+    pub const ERROR_DESCRIPTION: Action = Action::new("editor.showErrorDescription");
     /// ⌃⌥H (D-596): IntelliJ's CallHierarchy.
     pub const CALL_HIERARCHY: Action = Action::new("editor.callHierarchy");
     pub const REFORMAT_FILE: Action = Action::new("editor.reformatFile");
@@ -541,6 +543,7 @@ impl Keymap {
             ("ctrl+shift+p", TYPE_INFO),
             ("alt+space", QUICK_DEFINITION),
             ("ctrl+alt+h", CALL_HIERARCHY),
+            ("cmd+f1", ERROR_DESCRIPTION),
             ("cmd+alt+shift+l", REFORMAT_FILE),
             ("cmd+.", COLLAPSE_SELECTION),
             ("cmd+alt+.", GOTO_CUSTOM_REGION),
@@ -820,6 +823,7 @@ impl ActionRegistry {
             (TYPE_INFO, "Type Info"),
             (QUICK_DEFINITION, "Quick Definition"),
             (CALL_HIERARCHY, "Call Hierarchy"),
+            (ERROR_DESCRIPTION, "Error Description"),
             (REFORMAT_FILE, "Reformat File…"),
             (ZOOM_IDE_IN, "Zoom In IDE"),
             (ZOOM_IDE_OUT, "Zoom Out IDE"),
