@@ -8983,6 +8983,12 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
   - state.rs's group import lost it and gained `use serde::Deserialize;`; routes/todos.rs's group lost it and gained `use crate::state::UpdateTodo;`.
   - `cargo check` passed with no warnings.
 
+### D-605 · Opened URLs written for verification; D-595's and D-598's unchecked parts checked
+
+- **What:** `OXIDE_OPEN_URLS_TO=file` makes `oxide_ui::open_url` write each URL to the file instead of opening a browser, so a snapshot can check what would open. It's in CLAUDE.md's Verification list.
+- **External Documentation** (D-595, not checked live then): ⇧F1 on `HashMap` in `use std::collections::HashMap;` gave `https://doc.rust-lang.org/stable/std/collections/hash/map/struct.HashMap.html`, and on `uuid` gave `https://docs.rs/uuid/1.29.3/uuid/index.html`.
+- **Unused code faded** (D-598, `let unused = 5` not faded then): it was, once saved. Clippy's unused-variable warning comes with the Unnecessary tag, and `unused` showed faded with its squiggle 30 s after Save All.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

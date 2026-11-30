@@ -11,6 +11,17 @@ pub fn open_url(url: &str) -> bool {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return false;
     }
+    // Verification (D-605): `OXIDE_OPEN_URLS_TO=file` writes each URL
+    // there, a line each, instead of opening a browser.
+    if let Some(log) = std::env::var_os("OXIDE_OPEN_URLS_TO") {
+        use std::io::Write;
+        return std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .and_then(|mut f| writeln!(f, "{url}"))
+            .is_ok();
+    }
     #[cfg(target_os = "macos")]
     let r = std::process::Command::new("open").arg(url).spawn();
     #[cfg(target_os = "windows")]
