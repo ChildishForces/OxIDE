@@ -8841,6 +8841,21 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
 - **Tests:** `oxide-ui`: owner loads report expansions once without reading anything, and keep ids. `oxide-workbench`: answers decoded (callers to their call, counts), recursion stopped, labels; in a workbench, the window unavailable then shown, levels as they come, an empty level a leaf, a row's target, Callees asking again.
 - **Live check** (copy of `axum-service`, rust-analyzer): callers of `AppState::list` → the `list` handler (todos.rs:18) → `router` (todos.rs:13), expanded by a click; callees: `unwrap`, `read`, `collect`, `cloned`, `filter (2 calls)` and so on.
 
+### D-597 · Refactor This, Generate, Introduce Variable/Constant, Extract Method, Inline (S4)
+
+- **What:** IntelliJ's ⌃T Refactor This, ⌘N Generate, ⌥⌘V Introduce Variable, ⌥⌘C Introduce Constant, ⌥⌘M Extract Method and ⌥⌘N Inline, over the language server's code actions. They're listed in ⌥Enter's popup (with its preview) or applied at once.
+  - Refactor This keeps every `refactor*` kind. Generate keeps titles that start "Generate", "Implement" or "Add missing".
+  - The dedicated four keep LSP's `refactor.extract` kind with the servers' words ("variable" or "local", "constant", "function" or "method"), or `refactor.inline`.
+  - A dedicated one with a single match runs at once, as IntelliJ's do; several are listed; none says so in the status bar.
+  - Menus: Refactor (Refactor This, Rename, Extract/Introduce ▸, Inline), Code (Generate). The editor's right-click menu has Refactor This and Generate.
+- **Platform, not per language:** the filters use LSP's standard kinds and the words rust-analyzer, typescript-language-server and jdtls all use, so no language contributes anything. If a server words them otherwise, a language contribution of title patterns can come then.
+- **Not done:** Change Signature and Move: rust-analyzer has no change-signature assist, and its moves ("Move to mod", "Extract module to file") are listed by Refactor This. Introduce Parameter and Field aren't offered either. Extraction names are the server's (`var_name`, `fun_name`), and there's no in-place rename after an extraction yet (IntelliJ's), because OxIDE doesn't advertise snippet edits; use Rename.
+- **Tests:** `intentions`: each refactoring keeps its own, worded as three servers word them. Workbench: a single match applied at once, none named in the status bar, Refactor This listing; actions mapped.
+- **Live check** (copy of `axum-service`, rust-analyzer):
+  - Inline on `let todos` folded it into the next statement at once.
+  - Refactor This on `mut` listed "Remove `mut` keyword".
+  - Generate on `AppState` listed "Generate impl", "Generate trait impl" and "Generate single field `From`", with previews.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

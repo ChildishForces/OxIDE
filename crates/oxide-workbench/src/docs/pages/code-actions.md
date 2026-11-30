@@ -3,7 +3,7 @@ id: code-actions
 title: Code actions and refactoring
 group: Editing
 order: 22
-summary: Context actions and quick fixes, renaming in place, reformatting code, and how problems show in the editor.
+summary: Context actions and quick fixes, Refactor This, Generate, extracting and inlining, renaming in place, reformatting code, and how problems show in the editor.
 ---
 The language server knows what can be fixed, rewritten or generated at any place in your code. OxIDE offers it through IntelliJ's commands: context actions for what applies at the caret, Rename for names, and Reformat Code for layout. They work wherever the file's language server is running.
 
@@ -67,6 +67,17 @@ Every file the rename changes is changed as one undo step in that file, and the 
 If there's nothing to rename at the caret, the status bar gives the language server's reason.
 
 To rename a file or folder, use the [Project view](doc:project-view): renaming or moving a file there also lets the language server update the code that refers to it.
+
+## Refactor This, Generate, Extract and Inline
+
+These list or run the language server's own refactorings at the caret or for the selection, in the same list as context actions, with a preview of the result beside it.
+
+- **Refactor This:** {{action:refactoring.refactorThis}} (**Refactor** menu, and the editor's right-click menu) lists every refactoring the server offers here.
+- **Generate:** {{action:editor.generate}} (**Code** menu, and the right-click menu) lists what the server can generate here: implementations, constructors, accessors, missing members.
+- **Introduce Variable** ({{action:refactoring.introduceVariable}}), **Introduce Constant** ({{action:refactoring.introduceConstant}}) and **Extract Method** ({{action:refactoring.extractMethod}}), under **Refactor ▸ Extract/Introduce**, extract the selected expression (or the one at the caret).
+- **Inline:** {{action:refactoring.inline}} (**Refactor** menu) puts a variable's or function's body where it's used.
+
+Extract and Inline run at once when the server offers a single way to do it, and list the choices when it offers several (a variable or a function to inline, for instance). The name an extraction gives is the server's; rename it with {{action:refactoring.rename}}. If there's nothing to do, the status bar says so.
 
 ## Reformatting code
 

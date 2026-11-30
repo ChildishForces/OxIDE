@@ -1229,6 +1229,8 @@ pub struct Workbench {
     intentions: intentions::Intentions,
     /// ⌥Enter in this editor, asked after the frame's edits are sent.
     pending_actions: Option<WidgetId>,
+    /// A refactoring's actions to ask for (D-597), sent with ⌥Enter's.
+    pending_refactor: Option<(WidgetId, intentions::Refactoring)>,
     /// Languages' own intentions (D-505), and the ⌥Enter request being
     /// answered by the server and by them (D-506).
     intention_finders: Vec<language::IntentionContribution>,
@@ -2492,6 +2494,7 @@ impl Workbench {
             pending_goto: None,
             intentions: intentions::Intentions::default(),
             pending_actions: None,
+            pending_refactor: None,
             intention_finders: Vec::new(),
             ctx_actions: None,
             native_found: std::sync::mpsc::channel(),
@@ -3468,6 +3471,13 @@ impl Workbench {
         if let Some(editor) = self.pending_actions.take() {
             let asked = self.analysis.code_actions(tree, editor);
             self.ask_intentions(tree, editor, Ask::Context { asked });
+        }
+        if let Some((editor, r)) = self.pending_refactor.take() {
+            if self.analysis.code_actions(tree, editor) {
+                self.ask_intentions(tree, editor, Ask::Refactor(r));
+            } else {
+                self.notice = Some("No language server for this file".into());
+            }
         }
         if let Some(editor) = self.pending_rename.take()
             && !self.analysis.prepare_rename(tree, editor)
@@ -4781,6 +4791,8 @@ impl Workbench {
             row(tr, wb, "Paste", "⌘V", a::PASTE).into(),
             MenuEntry::Separator,
             row(tr, wb, "Find Usages", "⌥F7", a::FIND_USAGES).into(),
+            row(tr, wb, "Refactor This…", "⌃T", a::REFACTOR_THIS).into(),
+            row(tr, wb, "Generate…", "⌘N", a::GENERATE).into(),
         ];
         if wb.agents.has_agents() {
             entries.push(row(tr, wb, "Add to Agent Chat", "", agents::ADD_TO_CHAT).into());
@@ -6620,6 +6632,28 @@ impl Workbench {
         }
     }
 
+    /// Apply a server's code action: its edit, then its command if it has
+    /// one too (LSP's order); resolved first if its edit isn't known.
+    fn apply_server_action(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        action: &oxide_lsp::CodeAction,
+    ) {
+        match &action.edit {
+            Some(edit) => {
+                self.apply_edit(tree, edit);
+                self.analysis.run_command(action);
+            }
+            // A command that makes the edit itself (a refactoring's,
+            // D-519): nothing to resolve.
+            None if action.command().is_some() && action.raw.get("data").is_none() => {
+                self.analysis.run_command(action);
+            }
+            None => self.analysis.resolve_code_action(tree, editor, action),
+        }
+    }
+
     /// ⌥Enter: list the actions that came back, and apply the chosen one
     /// (once its edit is known).
     fn run_intentions(&mut self, tree: &mut WidgetTree) {
@@ -6646,12 +6680,12 @@ impl Workbench {
             let hide = c.hide.clone();
             let mut native = c.hints;
             native.extend(c.native.unwrap_or_default());
-            let entries = intentions::merge_hiding(
-                c.server.unwrap_or_default(),
-                native,
-                &hide,
-                &c.hide_titles,
-            );
+            let mut server = c.server.unwrap_or_default();
+            // A refactoring's own (D-597).
+            if let Some(r) = c.only {
+                server.retain(|a| r.keeps(a));
+            }
+            let entries = intentions::merge_hiding(server, native, &hide, &c.hide_titles);
             let current = tree
                 .get_mut_quiet::<EditorView>(c.editor)
                 .filter(|e| e.buffer.version() == c.version)
@@ -6661,6 +6695,17 @@ impl Workbench {
                 None => {}
                 Some(_) if entries.is_empty() => {
                     self.notice = Some(c.empty.into());
+                }
+                // A dedicated refactoring with one way to do it: done
+                // (IntelliJ's).
+                Some(_)
+                    if entries.len() == 1
+                        && c.only.is_some_and(intentions::Refactoring::direct)
+                        && matches!(entries[0], intentions::Entry::Server(_)) =>
+                {
+                    if let Some(intentions::Entry::Server(a)) = entries.into_iter().next() {
+                        self.apply_server_action(tree, c.editor, &a);
+                    }
                 }
                 Some(anchor) => {
                     // It replaces whatever popup was up (IntelliJ's).
@@ -6680,20 +6725,9 @@ impl Workbench {
                 .sync_preview(tree, &mut self.analysis, &styler, self.waker.as_ref());
         }
         match self.intentions.chosen(tree) {
-            Some(intentions::Chosen::Server(editor, action)) => match &action.edit {
-                // Its edit, then its command if it has one too (LSP's
-                // order).
-                Some(edit) => {
-                    self.apply_edit(tree, edit);
-                    self.analysis.run_command(&action);
-                }
-                // A command that makes the edit itself (a refactoring's,
-                // D-519): nothing to resolve.
-                None if action.command().is_some() && action.raw.get("data").is_none() => {
-                    self.analysis.run_command(&action);
-                }
-                None => self.analysis.resolve_code_action(tree, editor, &action),
-            },
+            Some(intentions::Chosen::Server(editor, action)) => {
+                self.apply_server_action(tree, editor, &action);
+            }
             Some(intentions::Chosen::Native(editor, version, i)) => {
                 let rects = match tree.get_mut_quiet::<EditorView>(editor) {
                     Some(e) if e.buffer.version() == version => {
@@ -6875,7 +6909,7 @@ impl Workbench {
     /// Unwrap/Remove's choices (D-507), in the same list. It shows once
     /// everything asked has answered.
     fn ask_intentions(&mut self, tree: &mut WidgetTree, editor: WidgetId, what: Ask) {
-        let asked = matches!(what, Ask::Context { asked: true });
+        let asked = matches!(what, Ask::Context { asked: true } | Ask::Refactor(_));
         let Some(path) = self.path_of(editor) else {
             return;
         };
@@ -6906,6 +6940,7 @@ impl Workbench {
                 finder.as_ref().and_then(|f| f.unwrap.clone()),
                 "Nothing to unwrap here",
             ),
+            Ask::Refactor(r) => (None, r.empty()),
             Ask::Surround => {
                 let templates = finder
                     .as_ref()
@@ -6975,6 +7010,10 @@ impl Workbench {
                 .map(|f| f.hide_titles.clone())
                 .unwrap_or_default(),
             empty,
+            only: match what {
+                Ask::Refactor(r) => Some(r),
+                _ => None,
+            },
         });
         if let Some(f) = find {
             let tx = self.native_found.0.clone();
@@ -14558,6 +14597,20 @@ impl Workbench {
                 return true;
             }
             self.pending_format = Some(d.editor);
+        } else if let Some(r) = refactoring_for(action) {
+            // Refactor This, Generate and the dedicated refactorings
+            // (D-597): asked after this frame's edits reach the server.
+            let Some(d) = self.editors.active() else {
+                return false;
+            };
+            if tree
+                .get_mut_quiet::<EditorView>(d.editor)
+                .is_some_and(|e| e.buffer.read_only())
+            {
+                self.notice = Some("The file is read-only".into());
+                return true;
+            }
+            self.pending_refactor = Some((d.editor, r));
         } else if *action == actions::SURROUND_WITH || *action == actions::UNWRAP {
             let Some(d) = self.editors.active() else {
                 return false;
@@ -14820,6 +14873,7 @@ impl WindowDelegate for Workbench {
                 || *action == actions::QUICK_DOCUMENTATION
                 || *action == actions::PARAMETER_INFO
                 || *action == actions::SHOW_INTENTION_ACTIONS
+                || refactoring_for(action).is_some()
                 || *action == actions::RENAME
                 || *action == actions::REFORMAT_CODE
                 || *action == actions::FIND_USAGES)
@@ -15419,6 +15473,8 @@ struct CtxActions {
     hide_titles: Vec<&'static str>,
     /// What to say when nothing's found.
     empty: &'static str,
+    /// Only a refactoring's actions (D-597).
+    only: Option<intentions::Refactoring>,
 }
 
 /// What an editor's gutter icons were made from: the run markers' key,
@@ -15442,11 +15498,28 @@ enum Ask {
     },
     Surround,
     Unwrap,
+    /// A refactoring's actions (D-597), the server asked.
+    Refactor(intentions::Refactoring),
 }
 
 /// OxIDE's own intentions found on a worker: (editor, buffer version,
 /// what was found).
 type NativeFound = (WidgetId, u64, Vec<language::Intention>);
+
+/// The refactoring an action asks for (D-597).
+fn refactoring_for(action: &Action) -> Option<intentions::Refactoring> {
+    use intentions::Refactoring::*;
+    [
+        (actions::REFACTOR_THIS, This),
+        (actions::GENERATE, Generate),
+        (actions::EXTRACT_VARIABLE, ExtractVariable),
+        (actions::EXTRACT_CONSTANT, ExtractConstant),
+        (actions::EXTRACT_METHOD, ExtractMethod),
+        (actions::INLINE, Inline),
+    ]
+    .into_iter()
+    .find_map(|(a, r)| (a == *action).then_some(r))
+}
 
 /// The LSP request for a go-to action.
 fn goto_kind(action: &Action) -> Option<oxide_lsp::Goto> {
@@ -16620,6 +16693,81 @@ mod tests {
     /// Type Info and Quick Definition (D-595): the hover's code block
     /// alone; a link's whole target range, or a location's next lines,
     /// fenced by the file's extension, with where it is.
+    /// Refactorings (D-597): only their own of the server's actions; a
+    /// dedicated one with a single match applied at once, several listed,
+    /// none said in the status bar; Refactor This always lists.
+    #[test]
+    fn refactorings_list_or_apply_their_actions() {
+        use intentions::Refactoring;
+        let (mut tree, mut wb, dir) = bench();
+        let path = dir.join("a.txt");
+        wb.open(&mut tree, &path).unwrap();
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        let editor = wb.editors.active().unwrap().editor;
+        let uri = oxide_lsp::path_to_uri(&path);
+        let action = |title: &str, kind: &str, new: &str| oxide_lsp::CodeAction {
+            title: title.into(),
+            kind: Some(kind.into()),
+            preferred: false,
+            disabled: None,
+            edit: Some(oxide_lsp::WorkspaceEdit {
+                changes: vec![oxide_lsp::FileChange::Edit {
+                    uri: uri.clone(),
+                    version: None,
+                    edits: vec![(
+                        oxide_lsp::Range {
+                            start: oxide_lsp::Position {
+                                line: 0,
+                                character: 0,
+                            },
+                            end: oxide_lsp::Position {
+                                line: 0,
+                                character: 5,
+                            },
+                        },
+                        new.into(),
+                    )],
+                }],
+                unsupported: false,
+            }),
+            raw: serde_json::Value::Null,
+            server: 0,
+        };
+        let offered = vec![
+            action("Extract into variable", "refactor.extract", "var"),
+            action("Extract into function", "refactor.extract", "fun"),
+            action("Inline variable", "refactor.inline", "inl"),
+            action("Import it", "quickfix", "imp"),
+        ];
+        let ask = |wb: &mut Workbench, tree: &mut WidgetTree, r: Refactoring| {
+            wb.notice = None;
+            wb.ask_intentions(tree, editor, Ask::Refactor(r));
+            wb.analysis.actions_result = Some((editor, offered.clone()));
+            wb.run_intentions(tree);
+        };
+        let text_now = |tree: &mut WidgetTree| {
+            tree.get_mut_quiet::<EditorView>(editor)
+                .unwrap()
+                .buffer
+                .rope()
+                .to_string()
+        };
+        ask(&mut wb, &mut tree, Refactoring::ExtractVariable);
+        assert_eq!(text_now(&mut tree), "var\n", "one: applied at once");
+        assert!(!wb.intentions.is_open());
+        ask(&mut wb, &mut tree, Refactoring::ExtractConstant);
+        assert_eq!(
+            wb.notice.as_deref(),
+            Some("Nothing to extract into a constant here")
+        );
+        ask(&mut wb, &mut tree, Refactoring::This);
+        assert!(wb.intentions.is_open(), "Refactor This lists");
+        assert_eq!(text_now(&mut tree), "var\n");
+        assert_eq!(refactoring_for(&actions::INLINE), Some(Refactoring::Inline));
+        assert_eq!(refactoring_for(&actions::RENAME), None);
+    }
+
     /// Call Hierarchy (D-596): unavailable until it has a function; its
     /// levels show as they come, an expanded one with nothing below
     /// becomes a leaf, a row goes to its call, and Callees asks again.

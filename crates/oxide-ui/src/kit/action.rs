@@ -194,6 +194,15 @@ pub mod actions {
     pub const NEXT_SPLITTER: Action = Action::new("editor.nextSplitter");
     /// ⇧F6: rename the symbol at the caret everywhere, in place (D-097).
     pub const RENAME: Action = Action::new("refactoring.rename");
+    /// ⌃T, ⌘N, ⌥⌘V, ⌥⌘C, ⌥⌘M and ⌥⌘N (D-597): IntelliJ's Refactor This,
+    /// Generate, Introduce Variable, Introduce Constant, Extract Method and
+    /// Inline, over the language server's code actions.
+    pub const REFACTOR_THIS: Action = Action::new("refactoring.refactorThis");
+    pub const GENERATE: Action = Action::new("editor.generate");
+    pub const EXTRACT_VARIABLE: Action = Action::new("refactoring.introduceVariable");
+    pub const EXTRACT_CONSTANT: Action = Action::new("refactoring.introduceConstant");
+    pub const EXTRACT_METHOD: Action = Action::new("refactoring.extractMethod");
+    pub const INLINE: Action = Action::new("refactoring.inline");
     /// ⌥Enter: fixes and refactorings at the caret (D-095).
     pub const SHOW_INTENTION_ACTIONS: Action = Action::new("editor.showIntentionActions");
     /// ⌥⌘T: put the selected lines in an if, a loop, a try… (D-507).
@@ -607,6 +616,12 @@ impl Keymap {
             ("cmd+alt+t", SURROUND_WITH),                // SurroundWith
             ("cmd+shift+delete", UNWRAP),                // Unwrap
             ("shift+f6", RENAME),                        // RenameElement
+            ("ctrl+t", REFACTOR_THIS),                   // Refactorings.QuickListPopupAction
+            ("cmd+n", GENERATE),                         // Generate
+            ("cmd+alt+v", EXTRACT_VARIABLE),             // IntroduceVariable
+            ("cmd+alt+c", EXTRACT_CONSTANT),             // IntroduceConstant
+            ("cmd+alt+m", EXTRACT_METHOD),               // ExtractMethod
+            ("cmd+alt+n", INLINE),                       // Inline
             ("alt+tab", NEXT_SPLITTER),                  // NextSplitter
             ("cmd+f", FIND),                             // Find
             ("cmd+r", REPLACE),                          // Replace
@@ -759,6 +774,12 @@ impl ActionRegistry {
             (SURROUND_WITH, "Surround With…"),
             (UNWRAP, "Unwrap/Remove…"),
             (RENAME, "Rename…"),
+            (REFACTOR_THIS, "Refactor This…"),
+            (GENERATE, "Generate…"),
+            (EXTRACT_VARIABLE, "Introduce Variable…"),
+            (EXTRACT_CONSTANT, "Introduce Constant…"),
+            (EXTRACT_METHOD, "Extract Method…"),
+            (INLINE, "Inline…"),
             (SHOW_USAGES, "Show Usages"),
             (FIND, "Find…"),
             (REPLACE, "Replace…"),

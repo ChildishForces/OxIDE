@@ -94,6 +94,61 @@ pub fn order(mut actions: Vec<CodeAction>) -> Vec<CodeAction> {
     actions
 }
 
+/// What a refactoring action lists of the server's code actions (D-597):
+/// Refactor This (⌃T) every refactoring; Generate (⌘N) what generates
+/// code; the dedicated ones what does just that. Servers name their
+/// actions differently, so these go by LSP's kinds (`refactor.extract`,
+/// `refactor.inline`) and the words servers use in their titles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refactoring {
+    This,
+    Generate,
+    ExtractVariable,
+    ExtractConstant,
+    ExtractMethod,
+    Inline,
+}
+
+impl Refactoring {
+    /// Whether it lists `a`.
+    pub fn keeps(self, a: &CodeAction) -> bool {
+        let k = a.kind.as_deref().unwrap_or("");
+        let t = a.title.to_lowercase();
+        let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
+        let extract = k.starts_with("refactor.extract");
+        match self {
+            Refactoring::This => k.starts_with("refactor"),
+            Refactoring::Generate => {
+                t.starts_with("generate")
+                    || t.starts_with("implement")
+                    || t.starts_with("add missing")
+            }
+            Refactoring::ExtractVariable => extract && has(&["variable", "local"]),
+            Refactoring::ExtractConstant => extract && has(&["constant"]),
+            Refactoring::ExtractMethod => extract && has(&["function", "method"]),
+            Refactoring::Inline => k.starts_with("refactor.inline"),
+        }
+    }
+
+    /// Whether a single match is applied at once (IntelliJ's: the
+    /// dedicated refactorings run; the popups list).
+    pub fn direct(self) -> bool {
+        !matches!(self, Refactoring::This | Refactoring::Generate)
+    }
+
+    /// What the status bar says when there's nothing.
+    pub fn empty(self) -> &'static str {
+        match self {
+            Refactoring::This => "No refactorings here",
+            Refactoring::Generate => "Nothing to generate here",
+            Refactoring::ExtractVariable => "Nothing to extract into a variable here",
+            Refactoring::ExtractConstant => "Nothing to extract into a constant here",
+            Refactoring::ExtractMethod => "Nothing to extract into a function here",
+            Refactoring::Inline => "Nothing to inline here",
+        }
+    }
+}
+
 /// Whether a server's action titled `title` does what OxIDE's intention
 /// `id` does (servers name them alike: "Invert if", "Invert 'if'
 /// condition", "Apply De Morgan's law").
@@ -509,6 +564,52 @@ mod tests {
             edits: Vec::new(),
             caret: None,
         }
+    }
+
+    /// Refactoring actions keep their kinds and titles, from several
+    /// servers' wording (D-597).
+    #[test]
+    fn refactorings_keep_their_actions() {
+        use Refactoring::*;
+        let all = [
+            action("Extract into variable", "refactor.extract", false, false),
+            action(
+                "Extract to local variable",
+                "refactor.extract",
+                false,
+                false,
+            ),
+            action("Extract into function", "refactor.extract", false, false),
+            action("Extract to method", "refactor.extract", false, false),
+            action("Extract into constant", "refactor.extract", false, false),
+            action("Inline variable", "refactor.inline", false, false),
+            action("Generate `Default` impl", "refactor", false, false),
+            action("Implement missing members", "quickfix", false, false),
+            action("Import `HashMap`", "quickfix", false, false),
+            action("Flip comma", "refactor.rewrite", false, false),
+        ];
+        let kept = |r: Refactoring| -> Vec<&str> {
+            all.iter()
+                .filter(|a| r.keeps(a))
+                .map(|a| a.title.as_str())
+                .collect()
+        };
+        assert_eq!(
+            kept(ExtractVariable),
+            ["Extract into variable", "Extract to local variable"]
+        );
+        assert_eq!(
+            kept(ExtractMethod),
+            ["Extract into function", "Extract to method"]
+        );
+        assert_eq!(kept(ExtractConstant), ["Extract into constant"]);
+        assert_eq!(kept(Inline), ["Inline variable"]);
+        assert_eq!(
+            kept(Generate),
+            ["Generate `Default` impl", "Implement missing members"]
+        );
+        assert_eq!(kept(This).len(), 8, "every refactor kind, not quick fixes");
+        assert!(ExtractVariable.direct() && !This.direct() && !Generate.direct());
     }
 
     #[test]

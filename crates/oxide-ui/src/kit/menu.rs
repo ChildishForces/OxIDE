@@ -235,6 +235,7 @@ impl MenuBar {
                     "Code",
                     vec![
                         A(SHOW_INTENTION_ACTIONS),
+                        A(GENERATE),
                         Sep,
                         A(SURROUND_WITH),
                         A(UNWRAP),
@@ -271,7 +272,20 @@ impl MenuBar {
                         A(MOVE_ELEMENT_RIGHT),
                     ],
                 ),
-                Menu::new("Refactor", vec![A(RENAME)]),
+                Menu::new(
+                    "Refactor",
+                    vec![
+                        A(REFACTOR_THIS),
+                        Sep,
+                        A(RENAME),
+                        Sep,
+                        MenuItem::Submenu(Menu::new(
+                            "Extract/Introduce",
+                            vec![A(EXTRACT_VARIABLE), A(EXTRACT_CONSTANT), A(EXTRACT_METHOD)],
+                        )),
+                        A(INLINE),
+                    ],
+                ),
                 Menu::new(
                     "Window",
                     vec![
