@@ -167,7 +167,7 @@
 - [x] Build action (§1 Quick start guide; Medium): D-614, Build ▸ Build Project and Build Selected Configuration
 - [x] Run Anything (double Ctrl) (§1 Keyboard shortcuts; Medium): D-618
 - [x] Show the first error in the editor when a build fails (§1 Reference: Cargo settings; Medium): D-614, with IntelliJ's setting
-- [ ] Run / Debug / Run with Coverage from the tree (§2 Project tool window; Medium)
+- [x] Run / Debug / Run with Coverage from the tree (§2 Project tool window; Medium): D-620, Run and Debug a file's program; its tests are the next gap's, Coverage is S14's
 - [x] Run a target by double-click (§2 Cargo tool window; Medium): D-619
 - [x] Execute Cargo Command button (§2 Cargo tool window; Medium): D-619, Run Anything with `cargo ` typed
 - [x] Before launch tasks (§2 Run/debug configurations; Medium): D-615, Build, another configuration, a command

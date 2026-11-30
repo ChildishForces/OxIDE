@@ -9191,6 +9191,12 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
 - **Live:** a copy's binary target double-clicked ran `cargo run --package okrun --bin okrun` in a "Run okrun" tab; Run External Linter on a crate with `v.len() == 0` and `vec![1, 2, 3]` listed `warning[clippy::len_zero]` at `:3` and `warning[clippy::useless_vec]` at `:2` under `main.rs`.
 - **Differs from RustRover:** no right-click menu on a target (Run, Debug, Jump to Source); ⌘ opens the source.
 
+### D-620 · Run and Debug a file's program from the Project tree
+
+- **What:** IntelliJ's **Run '…'** and **Debug '…'** in the Project tree's context menu, after Delete…: for a single file whose run markers include one that isn't a test (a program's entry point, a `fn main`), they run or debug it as its ▶ would (`marker_configuration`, then the usual launch with its steps). Debug only when the configuration's type can be debugged. The markers come from the file on disk (under 1 MB), found by its extension as Go to Test does.
+- **Live:** right-clicking `src/main.rs` of a copy showed **Run 'Run okrun'** (⌃⇧R) and **Debug 'Run okrun'** (⌃⇧D); Run built, then ran it ("hello from okrun").
+- **Not done:** running a file's, folder's or package's tests from the tree (the roadmap's "Run tests in a folder / file from the Project view", the next part of S5), and **Run with Coverage** (stage S14).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

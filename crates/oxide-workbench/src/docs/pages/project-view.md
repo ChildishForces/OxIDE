@@ -113,6 +113,7 @@ Right-click a file or folder to select it and open its menu:
 | Rename… | Renames the file or folder |
 | Move… | Moves them to another folder, asking which |
 | Delete… | Moves it to the Trash, after asking |
+| Run '…', Debug '…' | Runs or debugs the file's program, for a file with one (a ▶ that isn't a test, such as a program's entry point), as its ▶ would: a temporary configuration, selected in the title bar. See [Run configurations](doc:run-configurations) |
 | Open In ▸ Finder | Shows it in the Finder (the file manager on other systems) |
 | Open In ▸ Terminal | Opens a new [terminal](doc:terminal) session in that folder |
 | Mark Directory as ▸ | Sets a folder's kind (folders only) |

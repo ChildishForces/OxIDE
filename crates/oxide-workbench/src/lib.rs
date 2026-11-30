@@ -526,6 +526,8 @@ enum CtxAct {
     CopyName(PathBuf),
     Reveal(PathBuf),
     Terminal(PathBuf),
+    /// Run or debug (true) a file's program from the Project tree (D-620).
+    RunMarker(profile::RunMarker, bool),
     /// + ▸ Attach Image…: the file picker for chat `usize` (D-285, D-287).
     ChooseFiles(usize),
     /// + ▸ Reference a File: `@` in chat `usize`'s prompt (D-287).
@@ -4873,6 +4875,28 @@ impl Workbench {
             acts.push(CtxAct::Delete(files.clone()));
             entries.push(MenuRow::new("Delete…", acts.len() - 1).keys("⌫").into());
         }
+        // Run and Debug a file's program (D-620), as IntelliJ's.
+        if one && let Some(m) = self.file_main_marker(path) {
+            entries.push(MenuEntry::Separator);
+            acts.push(CtxAct::RunMarker(m.clone(), false));
+            entries.push(
+                MenuRow::new(format!("Run '{}'", m.name), acts.len() - 1)
+                    .keys("⌃⇧R")
+                    .into(),
+            );
+            if self
+                .run_configs
+                .kind(&m.kind)
+                .is_some_and(|t| t.debug.is_some())
+            {
+                acts.push(CtxAct::RunMarker(m.clone(), true));
+                entries.push(
+                    MenuRow::new(format!("Debug '{}'", m.name), acts.len() - 1)
+                        .keys("⌃⇧D")
+                        .into(),
+                );
+            }
+        }
         entries.push(MenuEntry::Separator);
         entries.push(Self::open_in_rows(path, &mut acts));
         // Mark Directory as ▸ (D-382), for a folder other than the root.
@@ -5252,6 +5276,14 @@ impl Workbench {
             }
             CtxAct::Reveal(p) => {
                 oxide_ui::reveal_in_file_manager(&p);
+            }
+            CtxAct::RunMarker(m, debug) => {
+                let name = self.marker_configuration(&m);
+                if debug {
+                    self.debug_configuration(tree, &name);
+                } else {
+                    self.run_configuration(&name);
+                }
             }
             CtxAct::Terminal(dir) => {
                 self.terminal.request_new_in(dir);
@@ -9360,6 +9392,24 @@ impl Workbench {
             }
         }
         self.notice = Some(format!("Can't find {name}"));
+    }
+
+    /// A file's program to run from the Project tree (D-620): its first ▶
+    /// that isn't a test (a `main`), from the file on disk (under 1 MB;
+    /// editors autosave).
+    fn file_main_marker(&self, path: &Path) -> Option<profile::RunMarker> {
+        if !path.is_file() {
+            return None;
+        }
+        let ext = path.extension().and_then(|x| x.to_str()).unwrap_or("");
+        let (_, find) = self.run_markers.iter().find(|(e, _)| e.contains(&ext))?;
+        if std::fs::metadata(path).ok()?.len() > 1 << 20 {
+            return None;
+        }
+        let text = std::fs::read_to_string(path).ok()?;
+        find.markers(path, &text)
+            .into_iter()
+            .find(|m| m.test.is_none())
     }
 
     /// The run marker at the caret's line or the nearest above it in the
