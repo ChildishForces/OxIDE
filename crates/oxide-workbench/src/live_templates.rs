@@ -1575,29 +1575,7 @@ impl Engine {
         }
         let site = Self::site(e);
         let (range, selection, prefix) = if surround {
-            // A selection over lines takes them whole (and the caret's
-            // line without one), from their first one's indent.
-            let sel = e.buffer.sel.range();
-            let (l0, _) = e.buffer.char_to_line_col(sel.start);
-            let (l1, c1) = e.buffer.char_to_line_col(sel.end);
-            let l1 = if l1 > l0 && c1 == 0 { l1 - 1 } else { l1 };
-            let whole = sel.is_empty() || l0 != l1 || {
-                let line = e.buffer.line(l0);
-                sel.len() == line.trim_end_matches(['\n', '\r']).chars().count()
-            };
-            let range = if whole {
-                let first = e.buffer.line(l0);
-                let lead = first
-                    .chars()
-                    .take_while(|c| *c == ' ' || *c == '\t')
-                    .count();
-                let last = e.buffer.line(l1);
-                let end = last.trim_end_matches(['\n', '\r']).chars().count();
-                e.buffer.line_col_to_char(l0, lead)..e.buffer.line_col_to_char(l1, end)
-            } else {
-                sel
-            };
-            let text: String = e.buffer.rope().slice(range.clone()).to_string();
+            let (range, text) = Self::surround_range(e);
             (range, Some(text), String::new())
         } else {
             let word: String = site
@@ -1705,6 +1683,77 @@ impl Engine {
             items,
             chosen,
         });
+    }
+
+    /// What a surrounding template takes (D-627): a selection over lines
+    /// takes them whole (and the caret's line without one), from their
+    /// first one's indent; else the selection. Chars and the text.
+    fn surround_range(e: &oxide_editor::EditorView) -> (Range<usize>, String) {
+        let sel = e.buffer.sel.range();
+        let (l0, _) = e.buffer.char_to_line_col(sel.start);
+        let (l1, c1) = e.buffer.char_to_line_col(sel.end);
+        let l1 = if l1 > l0 && c1 == 0 { l1 - 1 } else { l1 };
+        let whole = sel.is_empty() || l0 != l1 || {
+            let line = e.buffer.line(l0);
+            sel.len() == line.trim_end_matches(['\n', '\r']).chars().count()
+        };
+        let range = if whole {
+            let first = e.buffer.line(l0);
+            let lead = first
+                .chars()
+                .take_while(|c| *c == ' ' || *c == '\t')
+                .count();
+            let last = e.buffer.line(l1);
+            let end = last.trim_end_matches(['\n', '\r']).chars().count();
+            e.buffer.line_col_to_char(l0, lead)..e.buffer.line_col_to_char(l1, end)
+        } else {
+            sel
+        };
+        let text: String = e.buffer.rope().slice(range.clone()).to_string();
+        (range, text)
+    }
+
+    /// The templates that surround and apply where `editor`'s selection
+    /// starts (D-646: Surround With's live templates), by name.
+    pub fn surrounding(
+        &self,
+        tree: &mut oxide_ui::kit::WidgetTree,
+        editor: oxide_ui::kit::WidgetId,
+        path: &Path,
+    ) -> Vec<usize> {
+        let Some(e) = tree.get_mut_quiet::<oxide_editor::EditorView>(editor) else {
+            return Vec::new();
+        };
+        if e.buffer.read_only() {
+            return Vec::new();
+        }
+        let (range, _) = Self::surround_range(e);
+        let text = e.buffer.text();
+        let offset = char_to_byte(&text, range.start);
+        let mut out: Vec<usize> = self
+            .applicable(path, &text, offset)
+            .into_iter()
+            .filter(|&i| surrounds(&self.templates[i]))
+            .collect();
+        out.sort_by(|a, b| self.templates[*a].name.cmp(&self.templates[*b].name));
+        out
+    }
+
+    /// Surround `editor`'s selection with template `i` (D-646: chosen in
+    /// Surround With). `Some(complete)` if it went in.
+    pub fn surround_with(
+        &mut self,
+        tree: &mut oxide_ui::kit::WidgetTree,
+        editor: oxide_ui::kit::WidgetId,
+        path: &Path,
+        i: usize,
+    ) -> Option<bool> {
+        let e = tree.get_mut_quiet::<oxide_editor::EditorView>(editor)?;
+        if i >= self.templates.len() || e.buffer.read_only() {
+            return None;
+        }
+        let (range, text) = Self::surround_range(e);
+        Some(self.insert(tree, editor, path, i, range, Some(&text)))
     }
 
     /// The ranges to reformat now (D-645): templates that just went in,

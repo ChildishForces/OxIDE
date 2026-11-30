@@ -9417,6 +9417,13 @@ Chris's answers to the questions left in D-616, D-618, D-622, D-623, D-625, D-62
 - **Shorten FQ names isn't RustRover's:** the option comes from a `TemplateOptionalProcessor` that only Java (`ShortenFQNamesProcessor`), Groovy and Kotlin register; the platform has none, and intellij-rust none, so RustRover's template editor doesn't show it and does nothing with it. OxIDE keeps the flag through XML and settings (D-643) and, like RustRover, has no option or behaviour for it. D-627's "not done" for it is withdrawn.
 - **Verified:** a workbench test (a reformatting template asked about as it goes in and when it ends, over its moved range; one that doesn't, never; the edits keeping the field selected). Not verified live: no shipped template is in a language whose server offers range formatting.
 
+### D-646 · Surround With lists live templates
+
+- **What:** D-627's gap: Surround With (⌥⌘T) lists the live templates that surround (`$SELECTION$`) and apply where the selection starts, after the language's own surrounders, as IntelliJ's `SurroundWithHandler`: each titled "abbreviation. description" (`InvokeTemplateAction`'s text), the template's text as its preview, then **Configure Live Templates…** (Settings at Editor ▸ Live Templates). Choosing one surrounds what ⌥⌘J would (whole lines, else the selection).
+- **How:** `Engine::surrounding` and `Engine::surround_with` (the surrounding range factored out of ⌥⌘J's popup); the ⌥⏎ list's own rows are now `CtxCommand`s (a failed line's quick fix, D-631, or a live template), and `CtxActions::after` puts these after the merged intentions.
+- **Differs from IntelliJ:** no separator before the templates (the list has none yet, D-185), and no letter mnemonics.
+- **Verified:** a workbench test (the rows and their order, choosing one wraps `x + y`); live (`/tmp/oxide-s1/b2`): ⌥⌘T on `a + b` listed Rust's `if` … `unsafe { }`, then "dbg. dbg!(selection)" and Configure Live Templates….
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

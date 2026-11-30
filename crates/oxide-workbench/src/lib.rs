@@ -1639,7 +1639,9 @@ pub struct Workbench {
     /// Each editor's failed-line marks by their message (D-631), for
     /// their quick fixes; and the fixes in the ⌥⏎ list now.
     failed_marks: std::collections::HashMap<WidgetId, Vec<(String, run::FailedLine)>>,
-    test_fixes: Vec<TestFix>,
+    /// The ⌥⏎ and Surround With lists' own rows by their tags: a failed
+    /// line's quick fixes (D-631), live templates (D-646).
+    ctx_commands: Vec<CtxCommand>,
     /// The next diff of texts is titled by its path alone (D-623).
     diff_tab_as_path: bool,
     /// Collapsed folds per file, remembered (D-214), and each open
@@ -2863,7 +2865,7 @@ impl Workbench {
             runnable_scans: std::collections::HashSet::new(),
             failed_lines_for: (u64::MAX, Vec::new()),
             failed_marks: std::collections::HashMap::new(),
-            test_fixes: Vec::new(),
+            ctx_commands: Vec::new(),
             diff_tab_as_path: false,
             preview_parse: None,
             find_rerun: None,
@@ -7051,6 +7053,7 @@ impl Workbench {
                 &hide,
                 &c.hide_titles,
             ));
+            entries.extend(c.after.into_iter().map(intentions::Entry::Command));
             let current = tree
                 .get_mut_quiet::<EditorView>(c.editor)
                 .filter(|e| e.buffer.version() == c.version)
@@ -7090,11 +7093,7 @@ impl Workbench {
                 .sync_preview(tree, &mut self.analysis, &styler, self.waker.as_ref());
         }
         match self.intentions.chosen(tree) {
-            Some(intentions::Chosen::Command(tag)) => {
-                if let Some(fix) = self.test_fixes.get(tag).cloned() {
-                    self.apply_test_fix(tree, fix);
-                }
-            }
+            Some(intentions::Chosen::Command(tag)) => self.run_ctx_command(tree, tag),
             Some(intentions::Chosen::Server(editor, action)) => {
                 self.apply_server_action(tree, editor, &action);
             }
@@ -7506,12 +7505,43 @@ impl Workbench {
             }
         };
         // A failed test's quick fixes at the caret (D-631).
+        self.ctx_commands.clear();
         let commands = if matches!(what, Ask::Context { .. }) {
             self.test_fix_commands(tree, editor)
         } else {
             Vec::new()
         };
-        if find.is_none() && !asked && commands.is_empty() {
+        // Surround With's live templates after the language's own, as
+        // IntelliJ's `SurroundWithHandler` lists them (D-646): "abbr.
+        // description", then Configure Live Templates….
+        let mut after = Vec::new();
+        if matches!(what, Ask::Surround) {
+            for i in self.live_templates.surrounding(tree, editor, &path) {
+                let t = &self.live_templates.templates[i];
+                let title = if t.description.trim().is_empty() {
+                    t.name.clone()
+                } else {
+                    format!("{}. {}", t.name, t.description)
+                };
+                after.push(intentions::Command {
+                    title,
+                    icon: None,
+                    preview: t.text.clone(),
+                    tag: self.ctx_commands.len(),
+                });
+                self.ctx_commands.push(CtxCommand::LiveTemplate(editor, i));
+            }
+            if !after.is_empty() {
+                after.push(intentions::Command {
+                    title: "Configure Live Templates…".into(),
+                    icon: None,
+                    preview: String::new(),
+                    tag: self.ctx_commands.len(),
+                });
+                self.ctx_commands.push(CtxCommand::ConfigureLiveTemplates);
+            }
+        }
+        if find.is_none() && !asked && commands.is_empty() && after.is_empty() {
             self.notice = Some(match what {
                 Ask::Context { .. } => "No language server for this file".into(),
                 _ => empty.into(),
@@ -7561,6 +7591,7 @@ impl Workbench {
             native: find.is_none().then(Vec::new),
             hints,
             commands,
+            after,
             hide: finder
                 .as_ref()
                 .map(|f| f.hide_kinds.clone())
@@ -9733,7 +9764,6 @@ impl Workbench {
         tree: &mut WidgetTree,
         editor: WidgetId,
     ) -> Vec<intentions::Command> {
-        self.test_fixes.clear();
         let Some(f) = self.failed_at_caret(tree, editor) else {
             return Vec::new();
         };
@@ -9757,26 +9787,49 @@ impl Workbench {
                 preview:
                     "Debugs the enclosing test and adds a breakpoint on the line of this line."
                         .into(),
-                tag: self.test_fixes.len(),
+                tag: self.ctx_commands.len(),
             });
-            self.test_fixes.push(TestFix {
+            self.ctx_commands.push(CtxCommand::TestFix(TestFix {
                 marker: m.clone(),
                 debug: true,
                 top: f.top.clone(),
-            });
+            }));
         }
         out.push(intentions::Command {
             title: format!("Run '{}'", m.name),
             icon: Some(oxide_ui::icons::run_run().clone()),
             preview: "Runs the enclosing test.".into(),
-            tag: self.test_fixes.len(),
+            tag: self.ctx_commands.len(),
         });
-        self.test_fixes.push(TestFix {
+        self.ctx_commands.push(CtxCommand::TestFix(TestFix {
             marker: m,
             debug: false,
             top: None,
-        });
+        }));
         out
+    }
+
+    /// One of the workbench's own rows chosen in the ⌥⏎ or Surround With
+    /// list.
+    fn run_ctx_command(&mut self, tree: &mut WidgetTree, tag: usize) {
+        match self.ctx_commands.get(tag).cloned() {
+            Some(CtxCommand::TestFix(fix)) => self.apply_test_fix(tree, fix),
+            // Surround With's live templates (D-646).
+            Some(CtxCommand::LiveTemplate(editor, i)) => {
+                if let Some(path) = self.path_of(editor)
+                    && let Some(complete) =
+                        self.live_templates.surround_with(tree, editor, &path, i)
+                {
+                    self.after_live_template(tree, editor, complete);
+                }
+            }
+            Some(CtxCommand::ConfigureLiveTemplates) => {
+                self.settings_dialog.show(tree, &self.settings, true);
+                self.settings_dialog
+                    .select_page(tree, settings_dialog::LIVE_TEMPLATES_PAGE);
+            }
+            None => {}
+        }
     }
 
     /// A failed line's quick fix chosen (D-631): Run runs the test's
@@ -18862,6 +18915,8 @@ struct CtxActions {
     hints: Vec<language::Intention>,
     /// The workbench's own quick fixes (D-631), first of all.
     commands: Vec<intentions::Command>,
+    /// Rows after the others (Surround With's live templates, D-646).
+    after: Vec<intentions::Command>,
     hide: Vec<&'static str>,
     hide_titles: Vec<&'static str>,
     /// What to say when nothing's found.
@@ -18872,6 +18927,15 @@ struct CtxActions {
 
 /// A failed line's quick fix (D-631): the test's ▶, and for Debug where
 /// to stop first.
+#[derive(Clone)]
+enum CtxCommand {
+    TestFix(TestFix),
+    /// Surround with this live template (D-646).
+    LiveTemplate(WidgetId, usize),
+    /// Surround With's last row: Settings at Live Templates.
+    ConfigureLiveTemplates,
+}
+
 #[derive(Clone)]
 struct TestFix {
     marker: profile::RunMarker,
@@ -20008,6 +20072,50 @@ mod tests {
     /// is asked about as it goes in and again when its filling in ends
     /// (its range, moved with the text); one that doesn't, never. The
     /// reformatting's edits keep the field selected.
+    /// Surround With (⌥⌘T) lists the live templates that surround there
+    /// after the language's own (D-646), "abbr. description", then
+    /// Configure Live Templates…; choosing one surrounds the selection.
+    #[test]
+    fn surround_with_lists_live_templates() {
+        use live_templates::{ContextType, EVERYWHERE, LiveTemplatesContribution, parse_xml};
+        let (mut tree, mut wb, dir) = bench();
+        let xml = r#"<templateSet group="T">
+            <template name="wrap" description="wrap it" value="w($SELECTION$)">
+                <context><option name="T_CODE" value="true"/></context>
+            </template>
+            <template name="plain" value="p()">
+                <context><option name="T_CODE" value="true"/></context>
+            </template>
+        </templateSet>"#;
+        wb.set_live_templates(vec![LiveTemplatesContribution {
+            extensions: vec!["tpl"],
+            contexts: vec![ContextType {
+                id: "T_CODE",
+                title: "Code",
+                parent: EVERYWHERE,
+            }],
+            context_at: Some(std::sync::Arc::new(|_: &str, _: usize| vec!["T_CODE"])),
+            templates: parse_xml(xml).unwrap(),
+            functions: Vec::new(),
+        }]);
+        std::fs::write(dir.join("a.tpl"), "x + y\n").unwrap();
+        wb.open(&mut tree, &dir.join("a.tpl")).unwrap();
+        let editor = wb.editors.active().unwrap().editor;
+        tree.set_focus(Some(editor));
+        let e = tree.get_mut::<EditorView>(editor).unwrap();
+        e.buffer.set_caret(0, false);
+        e.buffer.set_caret(5, true);
+        perform(&mut wb, &mut tree, &actions::SURROUND_WITH);
+        let after = &wb.ctx_actions.as_ref().expect("asked").after;
+        let titles: Vec<&str> = after.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["wrap. wrap it", "Configure Live Templates…"]);
+        let tag = after[0].tag;
+        wb.run_ctx_command(&mut tree, tag);
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.text(), "w(x + y)\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn reformatting_templates_are_asked_about_twice() {
         use live_templates::{ContextType, EVERYWHERE, LiveTemplatesContribution, parse_xml};
@@ -22583,7 +22691,9 @@ mod tests {
             ["Run 'Test alpha'"],
             "no Debug: the type doesn't debug"
         );
-        let fix = wb.test_fixes[fixes[0].tag].clone();
+        let CtxCommand::TestFix(fix) = wb.ctx_commands[fixes[0].tag].clone() else {
+            panic!("a test fix")
+        };
         wb.apply_test_fix(&mut tree, fix);
         assert_eq!(
             wb.run.last.as_ref().map(|c| c.name.as_str()),
