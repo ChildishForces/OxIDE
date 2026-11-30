@@ -852,13 +852,15 @@ pub fn platform() -> Vec<SettingDef> {
             true,
         )
         .help("A name with exactly one import is imported once the caret leaves it, where its language says how."),
-        SettingDef::bool(
-            "editor.auto_import.on_paste",
-            "Add imports for pasted code",
+        // Always, Ask or Never (D-606), IntelliJ's "Insert imports on paste".
+        SettingDef::choice(
+            "editor.auto_import.paste",
+            "Insert imports on paste",
             "Editor/General",
-            true,
+            &[("always", "Always"), ("ask", "Ask"), ("never", "Never")],
+            "always",
         )
-        .help("Pasted names with exactly one import are imported. Paste as Plain Text doesn't."),
+        .help("Pasted names with exactly one import: imported, offered in a dialog first, or left. Paste as Plain Text adds none."),
         SettingDef::bool(
             "editor.highlight_usages",
             "Highlight usages of element at caret",
@@ -1041,7 +1043,7 @@ pub fn platform() -> Vec<SettingDef> {
         ("editor.font.zoom_gestures", "Mouse Control"),
         ("editor.highlight_usages", "Highlight on Caret Movement"),
         ("editor.auto_import.on_the_fly", "Auto Import"),
-        ("editor.auto_import.on_paste", "Auto Import"),
+        ("editor.auto_import.paste", "Auto Import"),
         ("editor.preview_tab", "Editor Tabs"),
         ("editor.sticky_lines", "Sticky Lines"),
         ("editor.sticky_lines_max", "Sticky Lines"),

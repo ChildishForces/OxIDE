@@ -57,6 +57,7 @@ mod hierarchy;
 pub mod hierarchy_query;
 mod history;
 mod hover;
+mod import_dialog;
 mod intentions;
 pub mod intentions_query;
 mod keymap_page;
@@ -1339,6 +1340,12 @@ pub struct Workbench {
     call_hierarchy: call_hierarchy::CallHierarchy,
     /// Imports added on the fly and for pasted code (D-601).
     auto_import: auto_import::AutoImport,
+    /// Select Imports to Add, open (D-606): its editor and the offers.
+    import_dialog: Option<(
+        WidgetId,
+        import_dialog::ImportDialog,
+        Vec<auto_import::Offer>,
+    )>,
     /// Change Signature (D-603): languages' readers, the references asked
     /// for (server, id, the file and caret byte), and the dialog open.
     signatures: Vec<language::SignatureContribution>,
@@ -2612,6 +2619,7 @@ impl Workbench {
             structure,
             call_hierarchy,
             auto_import: auto_import::AutoImport::default(),
+            import_dialog: None,
             signatures: Vec::new(),
             change_sig_ask: None,
             change_sig: None,
@@ -7041,7 +7049,8 @@ impl Workbench {
     /// resolve, and apply the single imports it offers.
     fn run_auto_import(&mut self, tree: &mut WidgetTree) {
         let on_the_fly = self.settings.bool("editor.auto_import.on_the_fly");
-        let on_paste = self.settings.bool("editor.auto_import.on_paste");
+        let paste_mode = self.settings.text("editor.auto_import.paste");
+        let on_paste = paste_mode != "never";
         for (editor, version, ranges) in std::mem::take(&mut self.analysis.unresolved) {
             let Some(path) = self.path_of(editor) else {
                 continue;
@@ -7097,8 +7106,17 @@ impl Workbench {
             let Some(uri) = self.analysis.uri_of(editor) else {
                 continue;
             };
+            // Pasted code's, when asked about (D-606): offered first.
+            let ai = &self.auto_import;
+            let ask_user: std::collections::HashSet<String> = names
+                .iter()
+                .filter(|u| u.pasted && paste_mode == "ask" && !ai.approved(editor, &u.name))
+                .map(|u| u.name.clone())
+                .collect();
             self.auto_import
-                .ask(&mut self.analysis, editor, version, &uri, names);
+                .ask(&mut self.analysis, editor, version, &uri, names, &|u| {
+                    ask_user.contains(&u.name)
+                });
         }
         // Answers: the single imports, applied.
         let docs = self.all_docs();
@@ -7117,6 +7135,57 @@ impl Workbench {
                 });
         for (_, edit) in edits {
             self.apply_edit(tree, &edit);
+        }
+        self.run_import_dialog(tree);
+    }
+
+    /// Select Imports to Add (D-606): the offers for pasted code in a
+    /// dialog; those ticked are approved and asked about again, to apply.
+    fn run_import_dialog(&mut self, tree: &mut WidgetTree) {
+        if self.import_dialog.is_none()
+            && let Some((editor, offers)) = self.auto_import.take_offers()
+        {
+            let titles = offers.iter().map(|o| o.title.clone()).collect();
+            let d = import_dialog::ImportDialog::show(tree, titles);
+            self.import_dialog = Some((editor, d, offers));
+        }
+        let Some((editor, d, offers)) = &mut self.import_dialog else {
+            return;
+        };
+        let Some(ticked) = d.sync(tree) else {
+            return;
+        };
+        let (editor, offers) = (*editor, std::mem::take(offers));
+        self.import_dialog = None;
+        let chosen: Vec<auto_import::Offer> = ticked
+            .into_iter()
+            .filter_map(|i| offers.get(i).cloned())
+            .collect();
+        if chosen.is_empty() {
+            return;
+        }
+        let names: Vec<String> = chosen.iter().map(|o| o.name.clone()).collect();
+        self.auto_import.approve(editor, &names);
+        // Asked again now, where they were, if the text is the same.
+        let version = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .map(|e| e.buffer.version());
+        let Some(uri) = self.analysis.uri_of(editor) else {
+            return;
+        };
+        let again: Vec<auto_import::Unresolved> = chosen
+            .into_iter()
+            .filter(|o| Some(o.version) == version)
+            .map(|o| auto_import::Unresolved {
+                name: o.name,
+                range: o.range,
+                pasted: true,
+                at_caret: false,
+            })
+            .collect();
+        if let Some(v) = version {
+            self.auto_import
+                .ask(&mut self.analysis, editor, v, &uri, again, &|_| false);
         }
     }
 
@@ -17530,6 +17599,43 @@ mod tests {
         assert_eq!(text, "def add(b, c)\n");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "x\ncall add(1, 0)\n");
         assert_eq!(wb.notice.as_deref(), Some("Signature changed in 2 files"));
+    }
+
+    /// Select Imports to Add (D-606): offers for pasted code open the
+    /// dialog with each ticked; OK approves those still ticked.
+    #[test]
+    fn pasted_imports_dialog_approves_those_ticked() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        let editor = wb.editors.active().unwrap().editor;
+        let p0 = oxide_lsp::Position {
+            line: 0,
+            character: 0,
+        };
+        for n in ["VecDeque", "BTreeMap"] {
+            wb.auto_import.offer_for_tests(
+                editor,
+                auto_import::Offer {
+                    name: n.into(),
+                    title: format!("Import `std::collections::{n}`"),
+                    range: oxide_lsp::Range { start: p0, end: p0 },
+                    version: 0,
+                },
+            );
+        }
+        wb.run_import_dialog(&mut tree);
+        let (_, d, offers) = wb.import_dialog.as_ref().expect("the dialog");
+        assert_eq!(offers.len(), 2);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        oxide_ui::kit::view::flush(&mut tree);
+        assert_eq!(d.ticked(), [0, 1], "all ticked");
+        d.untick_for_tests(0);
+        d.choose_for_tests(0);
+        wb.run_import_dialog(&mut tree);
+        assert!(wb.import_dialog.is_none());
+        assert!(wb.auto_import.approved(editor, "BTreeMap"));
+        assert!(!wb.auto_import.approved(editor, "VecDeque"));
     }
 
     /// Move (D-604): F6 on an item lists the files it can go to; with a

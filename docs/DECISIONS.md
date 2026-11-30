@@ -8989,6 +8989,15 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
 - **External Documentation** (D-595, not checked live then): ⇧F1 on `HashMap` in `use std::collections::HashMap;` gave `https://doc.rust-lang.org/stable/std/collections/hash/map/struct.HashMap.html`, and on `uuid` gave `https://docs.rs/uuid/1.29.3/uuid/index.html`.
 - **Unused code faded** (D-598, `let unused = 5` not faded then): it was, once saved. Clippy's unused-variable warning comes with the Unnecessary tag, and `unused` showed faded with its squiggle 30 s after Save All.
 
+### D-606 · Insert imports on paste: Always, Ask or Never (user)
+
+- **What:** Chris asked for the Ask dialog, with auto-import staying on (user).
+  - `editor.auto_import.paste` is a choice replacing D-601's on/off: Always (the default), Ask, Never (IntelliJ's "Insert imports on paste").
+  - With Ask, each pasted name's single import is collected rather than applied. Once every pasted name has its answer, **Select Imports to Add** lists them, each ticked.
+  - OK approves those still ticked: they're asked about again at once (if the text hasn't changed) and applied the usual way, one per round, the rest following. Cancel adds none.
+- **Tests:** offers collected until all pasted names answered, then taken together; approval; in a workbench, the dialog opening with all ticked and OK approving only the ticked.
+- **Live check** (copy of `axum-service`, settings in a scratch state folder): pasting `VecDeque` and `BTreeMap` uses showed the dialog with both ticked; unticking `VecDeque` and OK gave `use std::collections::{BTreeMap, HashMap};`. The system clipboard was empty before and holds an empty string after.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

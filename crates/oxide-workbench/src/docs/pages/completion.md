@@ -55,7 +55,7 @@ Where the file's language supports it, OxIDE adds a missing import itself when t
 - **As you type:** once the caret leaves a name the language server can't find (`HashSet`, say), the one import for it is added. A name with several candidates (`Error`) is left for you: press {{action:editor.showIntentionActions}} on it to choose.
 - **When you paste:** names in pasted code are imported the same way. Paste as Plain Text adds none.
 
-Turn either off in Settings ▸ Editor ▸ General ▸ Auto Import (**Add unambiguous imports on the fly**, **Add imports for pasted code**).
+In Settings ▸ Editor ▸ General ▸ Auto Import, **Add unambiguous imports on the fly** turns the first off. **Insert imports on paste** sets the second: **Always** (the default), **Never**, or **Ask**. With Ask, the imports found for pasted code are listed in **Select Imports to Add**, each ticked: untick any you don't want and press OK.
 
 ## Hover and Quick Documentation
 

@@ -7,6 +7,11 @@
 //! lazily). On the fly, only names the caret has left; pasted names
 //! whether or not. Each name is asked about once per file while it's
 //! open; answers for text that changed meanwhile are dropped.
+//!
+//! Pasted code's imports can be asked about instead (D-606, IntelliJ's
+//! "Insert imports on paste: Ask"): the single imports found are offered
+//! together, once every pasted name has its answer, and those approved
+//! go the usual way.
 
 use std::collections::HashSet;
 
@@ -26,8 +31,21 @@ struct Ask {
     version: u64,
     name: String,
     pasted: bool,
+    /// Offered rather than applied (pasted, Ask).
+    ask_user: bool,
+    range: Range,
     /// Waiting for the chosen action's edit.
     resolving: bool,
+}
+
+/// An import offered for pasted code (D-606).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Offer {
+    pub name: String,
+    /// The server's title (`Import \`std::collections::HashSet\``).
+    pub title: String,
+    pub range: Range,
+    pub version: u64,
 }
 
 #[derive(Default)]
@@ -37,6 +55,10 @@ pub struct AutoImport {
     /// Pasted names whose answer came for older text (another import
     /// went in first): still pasted when asked again.
     pasted: HashSet<(WidgetId, String)>,
+    /// Pasted names whose import was approved (D-606).
+    approved: HashSet<(WidgetId, String)>,
+    /// Imports found for pasted code, to offer.
+    offered: Vec<(WidgetId, Offer)>,
     pending: Vec<Ask>,
 }
 
@@ -96,6 +118,7 @@ impl AutoImport {
         version: u64,
         uri: &str,
         names: Vec<Unresolved>,
+        ask_user: &dyn Fn(&Unresolved) -> bool,
     ) {
         let Some(server) = analysis.server_of(editor) else {
             return;
@@ -114,12 +137,50 @@ impl AutoImport {
                     id,
                     editor,
                     version,
+                    ask_user: ask_user(&u),
+                    range: u.range,
                     name: u.name,
                     pasted: u.pasted,
                     resolving: false,
                 });
             }
         }
+    }
+
+    /// Whether the import of pasted `name` was approved (D-606).
+    pub fn approved(&self, editor: WidgetId, name: &str) -> bool {
+        self.approved.contains(&(editor, name.to_string()))
+    }
+
+    /// Approve offered imports: asked about again, to be applied.
+    pub fn approve(&mut self, editor: WidgetId, names: &[String]) {
+        for n in names {
+            self.approved.insert((editor, n.clone()));
+            self.tried.remove(&(editor, n.clone()));
+            self.pasted.insert((editor, n.clone()));
+        }
+    }
+
+    /// The imports to offer for an editor's pasted code, once none of its
+    /// pasted names is still waiting for an answer.
+    pub fn take_offers(&mut self) -> Option<(WidgetId, Vec<Offer>)> {
+        let editor = self
+            .offered
+            .iter()
+            .map(|(e, _)| *e)
+            .find(|e| !self.pending.iter().any(|p| p.editor == *e && p.ask_user))?;
+        let offers = self
+            .offered
+            .extract_if(.., |(e, _)| *e == editor)
+            .map(|(_, o)| o)
+            .collect();
+        Some((editor, offers))
+    }
+
+    /// Offer an import as if found (tests).
+    #[cfg(test)]
+    pub fn offer_for_tests(&mut self, editor: WidgetId, offer: Offer) {
+        self.offered.push((editor, offer));
     }
 
     /// Whether `name` was pasted into `editor` and is still to import.
@@ -180,6 +241,26 @@ impl AutoImport {
                 the_import(actions, prefixes(ask.editor))
             };
             let Some(action) = action else { continue };
+            // Pasted, and asked about (D-606): offered, not applied.
+            if ask.ask_user && !ask.resolving {
+                if !self
+                    .offered
+                    .iter()
+                    .any(|(e, o)| *e == ask.editor && o.name == ask.name)
+                {
+                    self.offered.push((
+                        ask.editor,
+                        Offer {
+                            name: ask.name,
+                            title: action.title,
+                            range: ask.range,
+                            version: ask.version,
+                        },
+                    ));
+                }
+                continue;
+            }
+            self.approved.remove(&(ask.editor, ask.name.clone()));
             match action.edit {
                 Some(edit) => out.push((ask.editor, edit)),
                 None if !ask.resolving => {
@@ -273,6 +354,17 @@ mod tests {
                 version,
                 name: name.into(),
                 pasted,
+                ask_user: false,
+                range: Range {
+                    start: oxide_lsp::Position {
+                        line: 0,
+                        character: 0,
+                    },
+                    end: oxide_lsp::Position {
+                        line: 0,
+                        character: 0,
+                    },
+                },
                 resolving: false,
             });
             analysis
@@ -287,6 +379,56 @@ mod tests {
         assert!(!ai.tried(editor, "BTreeMap") && ai.was_pasted(editor, "BTreeMap"));
         assert!(!ai.tried(other, "Arc") && !ai.was_pasted(other, "Arc"));
         assert!(analysis.answers.is_empty() && ai.pending.is_empty());
+    }
+
+    /// Asked about (D-606): pasted names' single imports are offered
+    /// together once all have answered, not applied; approving one has it
+    /// asked about again, to apply.
+    #[test]
+    fn pasted_imports_are_offered_then_approved() {
+        use oxide_ui::kit::{WidgetTree, widgets::Label};
+        let mut tree = WidgetTree::new();
+        let editor = tree.add(Label::new("x"));
+        let mut analysis = Analysis::new(Vec::new());
+        let mut ai = AutoImport::default();
+        let p0 = Position {
+            line: 0,
+            character: 0,
+        };
+        for (id, name) in [(1, "VecDeque"), (2, "BTreeMap")] {
+            ai.tried.insert((editor, name.to_string()));
+            ai.pending.push(Ask {
+                server: 0,
+                id,
+                editor,
+                version: 3,
+                name: name.into(),
+                pasted: true,
+                ask_user: true,
+                range: Range { start: p0, end: p0 },
+                resolving: false,
+            });
+        }
+        let answer = |n: &str| json!([{ "title": format!("Import `std::collections::{n}`"), "kind": "quickfix", "edit": { "changes": {} } }]);
+        analysis.answers.push((0, 1, Some(answer("VecDeque"))));
+        let edits = ai.answered(&mut analysis, &|_| Some(3), &|_| &["Import `"]);
+        assert!(edits.is_empty(), "offered, not applied");
+        assert!(ai.take_offers().is_none(), "BTreeMap still to answer");
+        analysis.answers.push((0, 2, Some(answer("BTreeMap"))));
+        ai.answered(&mut analysis, &|_| Some(3), &|_| &["Import `"]);
+        let (e, offers) = ai.take_offers().unwrap();
+        assert_eq!(e, editor);
+        assert_eq!(
+            offers.iter().map(|o| o.title.as_str()).collect::<Vec<_>>(),
+            [
+                "Import `std::collections::VecDeque`",
+                "Import `std::collections::BTreeMap`"
+            ]
+        );
+        assert!(ai.take_offers().is_none());
+        ai.approve(editor, &["BTreeMap".to_string()]);
+        assert!(ai.approved(editor, "BTreeMap") && !ai.tried(editor, "BTreeMap"));
+        assert!(ai.was_pasted(editor, "BTreeMap") && !ai.approved(editor, "VecDeque"));
     }
 
     /// Only a single import is chosen; other fixes don't count.
