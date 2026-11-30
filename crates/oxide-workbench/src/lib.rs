@@ -98,6 +98,7 @@ pub mod settings;
 mod settings_dialog;
 pub mod shader_pane;
 pub mod sounds;
+mod stage3;
 mod staging;
 pub mod state;
 mod status;
@@ -204,6 +205,13 @@ pub mod workbench_actions {
     pub const EXCLUDE_LINES: Action = Action::new("vcs.excludeLinesFromCommit");
     /// The staging area's Stage All and Stage All Tracked (D-655).
     pub const STAGE_ALL: Action = Action::new("git.stageAll");
+    /// Lines (D-656): the selected changed lines staged, unstaged, or put
+    /// back (Rollback Lines, ⌥⌘Z, IntelliJ's `Vcs.RollbackChangedLines`).
+    pub const STAGE_LINES: Action = Action::new("git.stageLines");
+    pub const UNSTAGE_LINES: Action = Action::new("git.unstageLines");
+    pub const ROLLBACK_LINES: Action = Action::new("vcs.rollbackChangedLines");
+    /// Compare HEAD, Staged and Local Versions (D-656).
+    pub const COMPARE_THREE: Action = Action::new("git.stageCompareThreeVersions");
     pub const STAGE_ALL_TRACKED: Action = Action::new("git.stageAllTracked");
     /// File ▸ Local History ▸ Show History, Revert… (D-219).
     pub const LOCAL_HISTORY: Action = Action::new("localHistory.show");
@@ -1583,6 +1591,8 @@ pub struct Workbench {
     diffs: Vec<diff::DiffTab>,
     /// Open merges of conflicted files (D-308).
     merges: Vec<merge::MergeTab>,
+    /// Compare HEAD, Staged and Local Versions' tabs (D-656).
+    threeways: Vec<stage3::ThreeWayTab>,
     /// A conflict without lines to merge, being asked about (D-310): the
     /// file, the dialog, its answer, and what each button does.
     resolution: Option<Resolution>,
@@ -2092,6 +2102,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         ("cmd+,", SETTINGS, "Settings…"),
         ("cmd+shift+k", GIT_PUSH, "Push…"),
         ("cmd+k", GIT_COMMIT, "Commit…"),
+        ("alt+cmd+z", ROLLBACK_LINES, "Rollback Lines"),
         ("ctrl+right", NEXT_TAB, "Select Next Tab"),
         ("cmd+shift+]", NEXT_TAB, "Select Next Tab"),
         ("ctrl+left", PREVIOUS_TAB, "Select Previous Tab"),
@@ -2117,6 +2128,9 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (EXCLUDE_LINES, "Exclude Lines from Commit"),
         (STAGE_ALL, "Stage All"),
         (STAGE_ALL_TRACKED, "Stage All Tracked"),
+        (STAGE_LINES, "Stage Lines"),
+        (UNSTAGE_LINES, "Unstage Lines"),
+        (COMPARE_THREE, "Compare HEAD, Staged and Local Versions"),
     ] {
         if registry.title(&action).is_none() {
             registry.register_owned(action, title.to_string());
@@ -2994,6 +3008,7 @@ impl Workbench {
             branch_prompt: status::GoToLine::default(),
             diffs: Vec::new(),
             merges: Vec::new(),
+            threeways: Vec::new(),
             resolution: None,
             diff_wanted: Vec::new(),
             run_markers: Vec::new(),
@@ -15666,10 +15681,21 @@ impl Workbench {
                     for (p, staged) in open {
                         self.stage_diff(p, staged, true);
                     }
+                    let three: Vec<PathBuf> =
+                        self.threeways.iter().map(|t| t.path.clone()).collect();
+                    for p in three {
+                        self.show_three_way(tree, p, true);
+                    }
                 }
                 git::Done::StageStatus(Err(e)) => {
                     self.notice = Some(format!("Can't read the staging area: {e}"));
                 }
+                git::Done::ThreeWayTexts {
+                    path,
+                    head,
+                    index,
+                    refresh,
+                } => self.three_way_texts(tree, path, head, index, refresh),
                 git::Done::StageTexts {
                     path,
                     staged,
@@ -15792,6 +15818,7 @@ impl Workbench {
         let open: Vec<WidgetId> = self.all_docs().into_iter().map(|(e, _)| e).collect();
         self.diffs.retain(|d| open.contains(&d.container));
         self.merges.retain(|m| open.contains(&m.container));
+        self.run_three_ways(tree, &open);
         self.git.retain(&open);
         for d in &mut self.diffs {
             d.sync(tree);
@@ -15855,11 +15882,43 @@ impl Workbench {
                 let r = e.change_rect(&hunk.marker);
                 let anchor = oxide_render::Rect::new(r.x + 8.0, r.y, 0.0, r.h.max(1.0));
                 let staging = self.staging_on();
-                self.hunk_popup.show(tree, editor, hunk, anchor, staging);
+                // A selection over part of the change: its lines (D-656).
+                let m = hunk.marker.lines.clone();
+                let part = Self::selected_rows(tree, editor).filter(|rows| {
+                    !rows.is_empty()
+                        && !m.is_empty()
+                        && rows.start < m.end
+                        && m.start < rows.end
+                        && !(rows.start <= m.start && m.end <= rows.end)
+                });
+                self.hunk_popup
+                    .show(tree, editor, hunk, anchor, staging, part);
             }
         }
         if let Some((editor, hunk, action)) = self.hunk_popup.take(tree) {
+            let part = self.hunk_popup.lines();
             match action {
+                // Part of the change (D-656).
+                git::HunkAction::Rollback if part.is_some() => {
+                    self.rollback_lines(tree, editor, part.unwrap_or_default());
+                }
+                git::HunkAction::Stage if part.is_some() => {
+                    if let Some(path) = self.path_of(editor) {
+                        self.stage_lines(tree, path, Some(editor), part.unwrap_or_default());
+                    }
+                }
+                git::HunkAction::Unstage if part.is_some() => {
+                    if let (Some(path), Some(il), Some(rows)) =
+                        (self.path_of(editor), hunk.index_lines.clone(), part)
+                    {
+                        let m = hunk.marker.lines.clone();
+                        let shift = |l: usize| l + il.start - m.start;
+                        self.unstage_lines(
+                            path,
+                            shift(rows.start.max(m.start))..shift(rows.end.min(m.end)),
+                        );
+                    }
+                }
                 git::HunkAction::Rollback => {
                     if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
                         let rope = e.buffer.rope().clone();
@@ -17761,6 +17820,7 @@ impl Workbench {
             .iter()
             .flat_map(|d| d.panes())
             .chain(self.merges.iter().flat_map(|m| m.panes()))
+            .chain(self.threeways.iter().flat_map(|t| t.panes()))
             .collect();
         for editor in panes {
             if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
@@ -18191,6 +18251,24 @@ impl Workbench {
         if self.message_box_action(tree, action) {
             return true;
         }
+        // Lines (D-656): in an editor, or a staging diff's or the three-way
+        // view's panes.
+        if *action == STAGE_LINES || *action == UNSTAGE_LINES || *action == ROLLBACK_LINES {
+            return self.lines_action(tree, action);
+        }
+        // Compare HEAD, Staged and Local Versions (D-656): the Commit
+        // window's selected file, else the active one.
+        if *action == COMPARE_THREE {
+            let path = self
+                .commit
+                .selected_path(tree)
+                .or_else(|| self.editors.active().map(|d| d.path.clone()));
+            let Some(path) = path else {
+                return false;
+            };
+            self.show_three_way(tree, path, false);
+            return true;
+        }
         // The staging area's Stage All (D-655).
         if (*action == STAGE_ALL || *action == STAGE_ALL_TRACKED) && self.staging_on() {
             let tracked = *action == STAGE_ALL_TRACKED;
@@ -18448,6 +18526,10 @@ impl Workbench {
             };
             if let Some(m) = self.merges.iter_mut().find(|m| m.container == active) {
                 m.go(*action == DIFF_NEXT);
+                return true;
+            }
+            if let Some(t) = self.threeways.iter_mut().find(|t| t.container == active) {
+                t.go(*action == DIFF_NEXT);
                 return true;
             }
             let Some(d) = self.diffs.iter_mut().find(|d| d.container == active) else {
@@ -19246,6 +19328,17 @@ impl WindowDelegate for Workbench {
         if *action == STAGE_ALL || *action == STAGE_ALL_TRACKED {
             return self.git.repo.is_some() && self.settings.bool("git.staging_area");
         }
+        if *action == STAGE_LINES || *action == UNSTAGE_LINES {
+            return self.git.repo.is_some()
+                && self.settings.bool("git.staging_area")
+                && self.editors.active().is_some();
+        }
+        if *action == ROLLBACK_LINES {
+            return self.git.repo.is_some() && self.editors.active().is_some();
+        }
+        if *action == COMPARE_THREE {
+            return self.git.repo.is_some() && self.settings.bool("git.staging_area");
+        }
         if *action == INCLUDE_LINES || *action == EXCLUDE_LINES {
             return self.editors.active().is_some_and(|a| {
                 self.diffs
@@ -19261,6 +19354,7 @@ impl WindowDelegate for Workbench {
             && self.editors.active().is_some_and(|a| {
                 self.diffs.iter().any(|d| d.container == a.editor)
                     || self.merges.iter().any(|m| m.container == a.editor)
+                    || self.threeways.iter().any(|t| t.container == a.editor)
             }))
             || *action == terminal::NEW_SESSION
             || [
@@ -20985,6 +21079,7 @@ mod tests {
             hunk,
             oxide_render::Rect::new(100.0, 100.0, 1.0, 16.0),
             false,
+            None,
         );
         tree.layout((1200.0, 800.0), 1.0, &mut text);
         let field = wb.hunk_popup.field_for_tests().expect("the field");
@@ -21146,6 +21241,128 @@ mod tests {
         });
         assert_eq!(git(&["show", "--name-only", "--format=", "HEAD"]), "a.txt");
         assert_eq!(git(&["status", "--porcelain"]), "?? new.txt");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Lines and the three-way view (D-656) on a real repository: Stage
+    /// Lines takes one added line; Unstage Lines puts one back; Compare
+    /// HEAD, Staged and Local Versions opens the three panes and its »
+    /// unstages, « stages; Rollback Lines (⌥⌘Z) puts back only the
+    /// selected line in the editor.
+    #[test]
+    fn lines_and_the_three_way_view() {
+        let dir = std::env::temp_dir().join(format!("oxide-lines-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap();
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        let dir = dir.canonicalize().unwrap();
+        let a = dir.join("a.txt");
+        std::fs::write(&a, "ONE\ntwo\nthree\nfour\nfive\n").unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let mut text = oxide_render::TextSystem::new();
+        wb.settings.set(
+            "git.staging_area",
+            Some(serde_json::Value::Bool(true)),
+            settings::Scope::Project,
+        );
+        let index = || oxide_git::stage::index_text(&dir, &dir.join("a.txt")).unwrap_or_default();
+        let pump =
+            |wb: &mut Workbench, tree: &mut WidgetTree, until: &dyn Fn(&Workbench) -> bool| {
+                for _ in 0..400 {
+                    wb.run_git(tree);
+                    if until(wb) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("timed out");
+            };
+        // Stage Lines: `four` alone.
+        wb.stage_lines(&mut tree, a.clone(), None, 3..4);
+        pump(&mut wb, &mut tree, &|_| {
+            index() == "one\ntwo\nthree\nfour\n"
+        });
+        // Both added lines, then Unstage Lines on `five` (index line 4).
+        wb.stage_lines(&mut tree, a.clone(), None, 3..5);
+        pump(&mut wb, &mut tree, &|_| {
+            index() == "one\ntwo\nthree\nfour\nfive\n"
+        });
+        wb.unstage_lines(a.clone(), 4..5);
+        pump(&mut wb, &mut tree, &|_| {
+            index() == "one\ntwo\nthree\nfour\n"
+        });
+        // The three-way view: HEAD, staged (`four`), local (`ONE`, `five`).
+        wb.show_three_way(&mut tree, a.clone(), false);
+        pump(&mut wb, &mut tree, &|wb| !wb.threeways.is_empty());
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        let t = wb.threeways.len() - 1;
+        let panes = wb.threeways[t].panes();
+        let pane_text = |tree: &mut WidgetTree, i: usize| {
+            tree.get_mut_quiet::<EditorView>(panes[i])
+                .unwrap()
+                .buffer
+                .text()
+        };
+        assert_eq!(pane_text(&mut tree, 0), "one\ntwo\nthree\n");
+        assert_eq!(pane_text(&mut tree, 1), "one\ntwo\nthree\nfour\n");
+        assert_eq!(pane_text(&mut tree, 2), "ONE\ntwo\nthree\nfour\nfive\n");
+        wb.threeways[t].sync(&mut tree);
+        // « on the first unstaged change (`ONE`): staged.
+        wb.threeways[t].ask_for_tests(stage3::Ask::Stage(0));
+        let open: Vec<WidgetId> = wb.all_docs().into_iter().map(|(e, _)| e).collect();
+        wb.run_three_ways(&mut tree, &open);
+        pump(&mut wb, &mut tree, &|_| {
+            index() == "ONE\ntwo\nthree\nfour\n"
+        });
+        // » on the staged `four` (now the second staged change): unstaged.
+        wb.show_three_way(&mut tree, a.clone(), true);
+        pump(&mut wb, &mut tree, &|wb| {
+            wb.threeways
+                .last()
+                .is_some_and(|t| t.staged_count_for_tests() == 2)
+        });
+        let t = wb.threeways.len() - 1;
+        wb.threeways[t].ask_for_tests(stage3::Ask::Unstage(1));
+        wb.run_three_ways(&mut tree, &open);
+        pump(&mut wb, &mut tree, &|_| index() == "ONE\ntwo\nthree\n");
+        // Rollback Lines in the editor: `five` selected, only it goes.
+        let editor = wb.all_docs().into_iter().find(|(_, p)| *p == a).unwrap().0;
+        let now = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .text();
+        wb.git
+            .hunks
+            .insert(editor, git::hunks("one\ntwo\nthree\n", &now));
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+            let at = e.buffer.line_col_to_char(4, 0);
+            e.buffer.set_caret(at, false);
+            let end = e.buffer.line_col_to_char(4, 4);
+            e.buffer.set_caret(end, true);
+        }
+        tree.set_focus(Some(editor));
+        assert!(wb.perform_action_without_cx(&mut tree, &ROLLBACK_LINES));
+        assert_eq!(
+            tree.get_mut_quiet::<EditorView>(editor)
+                .unwrap()
+                .buffer
+                .text(),
+            "ONE\ntwo\nthree\nfour\n"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -9599,6 +9599,32 @@ Chris's answers to the questions left in D-616, D-618, D-622, D-623, D-625, D-62
     - The unstaged diff's « staged `nu`: `git status` became `M  notes.txt`, and the list and the diff followed.
   - **A bug found:** after its texts changed, a diff's left side kept old folds. It now folds again.
 
+### D-656 · The staging area's three-way view and single lines
+
+Builds what D-655 left out (Chris asked for both).
+
+- **Compare HEAD, Staged and Local Versions:** IntelliJ's `GitStageCompareThreeVersionsAction`, for the Commit window's selected file or the active one.
+  - Three panes: `HEAD`, the staged version (both read-only), and the file's live document (editable). Two dividers between them, their changes tinted, with the changed words brighter.
+  - **»** on a staged change unstages it. **«** on an unstaged one stages it.
+  - The panes scroll as one, like the merge view (D-314). Each stretch is grouped by the index lines the changes touch, so a line staged and then changed again is one stretch.
+  - Previous and next difference (⇧F7, F7) and a counter. The view reads its texts again whenever the index changes.
+- **Single lines:**
+  - **Stage Lines:** what's changed on the selected lines goes into the index: their changes with their other new lines left out, and their removals with them. With no selection, the change the caret is in.
+  - **Unstage Lines:** puts the staged lines back as `HEAD` has them. The old lines come back once none of a change's new lines are left.
+  - **Rollback Lines** (⌥⌘Z, IntelliJ's `Vcs.RollbackChangedLines`): puts back the selected changed lines in the editor (against the index with the staging area on, else HEAD), as one undo step.
+  - **Where they work:** in an editor, in a staging diff's right side, and in the three-way view's Local and Staged panes. A marker's popup offers them (Stage Lines, Unstage Lines, Rollback Lines) when the selection covers only part of its change.
+- **Where:** `partial::lines_only` and `lines_except` (pure); `stage3.rs` (`ThreeWayTab`, `groups`); `staging.rs` (`stage_lines`, `unstage_lines`, `rollback_lines`, `lines_action`, the three-way's opening and sync); `HunkPopup`'s lines.
+- **Still not built:** editing the staged version itself (IntelliJ lets you type in the index's pane). The middle pane is read-only, and changes go through the arrows and the line actions.
+- **Verified:**
+  - `partial.rs`: a line only, a modification, a caret (the whole change), all but a line, a removal brought back.
+  - `stage3.rs`: grouping, including a staged line changed again.
+  - The workbench's test on a real repository:
+    - Stage Lines took `four` alone. Unstage Lines put `five` back.
+    - The three-way view's three texts; « staged `ONE`, » unstaged `four`.
+    - Rollback Lines with `five` selected removed only it.
+  - Live on a copy (`notes.txt`: `ALPHA` staged, `nu` not): the three panes with » and «. Clicking « staged `nu` (`git status` became `M  notes.txt`), and the view moved the change to the left.
+- Before starting, `cargo clean` freed 354 GB of build output.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

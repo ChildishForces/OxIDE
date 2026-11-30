@@ -181,6 +181,59 @@ pub fn content(old: &str, new: &str, sel: &Selection) -> String {
     out
 }
 
+/// Whether change `c` meets lines `rows` of the new text (a removal: the
+/// line it was before, or the one after it).
+fn meets(c: &LineChange, rows: &std::ops::Range<usize>) -> bool {
+    if c.new.is_empty() {
+        rows.start <= c.new.start && c.new.start <= rows.end.max(rows.start)
+    } else {
+        c.new.start < rows.end.max(rows.start + 1) && rows.start < c.new.end
+    }
+}
+
+/// Only what's on lines `rows` of `new` (D-656: Stage Lines): the changes
+/// that meet them, each with its new lines outside them left out; its
+/// removals go with it.
+pub fn lines_only(old: &str, new: &str, rows: std::ops::Range<usize>) -> Selection {
+    let mut sel = Selection::default();
+    for (k, c) in keyed(old, new) {
+        if !meets(&c, &rows) {
+            sel.excluded.insert(k);
+            continue;
+        }
+        for i in 0..c.new.len() {
+            if !rows.is_empty() && !rows.contains(&(c.new.start + i)) {
+                sel.lines.insert((k, true, i));
+            }
+        }
+    }
+    sel
+}
+
+/// Everything but what's on lines `rows` of `new` (D-656: Unstage Lines,
+/// Rollback Lines): the changes meeting them lose their new lines there,
+/// and, when none of their new lines are left, their removals too (the
+/// old lines come back).
+pub fn lines_except(old: &str, new: &str, rows: std::ops::Range<usize>) -> Selection {
+    let mut sel = Selection::default();
+    for (k, c) in keyed(old, new) {
+        if !meets(&c, &rows) {
+            continue;
+        }
+        let out: Vec<usize> = (0..c.new.len())
+            .filter(|i| rows.contains(&(c.new.start + i)) || rows.is_empty())
+            .collect();
+        if out.len() == c.new.len() {
+            sel.excluded.insert(k);
+        } else {
+            for i in out {
+                sel.lines.insert((k, true, i));
+            }
+        }
+    }
+    sel
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +288,29 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(content("a\nb\nc\n", "a\nc\n", &s), "a\nc\n");
+    }
+
+    #[test]
+    fn some_lines_only_or_all_but_them() {
+        // OLD a b c d e; NEW a B c d e f g.
+        // Stage Lines on `f` (new line 5): only f.
+        let only = lines_only(OLD, NEW, 5..6);
+        assert_eq!(content(OLD, NEW, &only), "a\nb\nc\nd\ne\nf\n");
+        // On `B`: the modification, b removed.
+        let only = lines_only(OLD, NEW, 1..2);
+        assert_eq!(content(OLD, NEW, &only), "a\nB\nc\nd\ne\n");
+        // A caret (no lines): the change it's in.
+        let only = lines_only(OLD, NEW, 6..6);
+        assert_eq!(content(OLD, NEW, &only), "a\nb\nc\nd\ne\nf\ng\n");
+        // Rollback Lines on `g`: everything but g.
+        let but = lines_except(OLD, NEW, 6..7);
+        assert_eq!(content(OLD, NEW, &but), "a\nB\nc\nd\ne\nf\n");
+        // On `B`: b back.
+        let but = lines_except(OLD, NEW, 1..2);
+        assert_eq!(content(OLD, NEW, &but), "a\nb\nc\nd\ne\nf\ng\n");
+        // A removal, from the line after it.
+        let but = lines_except("a\nb\nc\n", "a\nc\n", 1..2);
+        assert_eq!(content("a\nb\nc\n", "a\nc\n", &but), "a\nb\nc\n");
     }
 
     #[test]

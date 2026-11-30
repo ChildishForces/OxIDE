@@ -2183,7 +2183,7 @@ pub(crate) fn y_of(tree: &mut WidgetTree, editor: WidgetId, line: f32, line_h: f
     row * line_h
 }
 
-type Backgrounds = (Vec<(Range<usize>, Paint)>, Vec<(Range<usize>, Paint)>);
+pub(crate) type Backgrounds = (Vec<(Range<usize>, Paint)>, Vec<(Range<usize>, Paint)>);
 
 /// Byte range `r` of `text` as chars in the document, `text` starting at
 /// char `base`.
@@ -2220,7 +2220,7 @@ fn inner_changes(
 }
 
 /// Line and inner backgrounds for both sides: (old, new).
-fn backgrounds(
+pub(crate) fn backgrounds(
     old: &str,
     new: &str,
     changes: &[LineChange],

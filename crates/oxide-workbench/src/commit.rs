@@ -1146,6 +1146,12 @@ impl Commit {
         self.requests.borrow_mut().push(r);
     }
 
+    /// The selected file, if a file's row is selected.
+    pub fn selected_path(&self, tree: &mut WidgetTree) -> Option<PathBuf> {
+        let ids = (*self.ids.borrow())?;
+        tree.get_mut_quiet::<ChangesList>(ids.list)?.selected_path()
+    }
+
     /// The Commit button's title ("Commit All", D-655).
     pub fn set_commit_label(&self, tree: &mut WidgetTree, title: &str) {
         let Some(ids) = *self.ids.borrow() else {

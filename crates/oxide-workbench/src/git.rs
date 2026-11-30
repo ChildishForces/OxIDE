@@ -99,6 +99,13 @@ pub enum Done {
     CommitFiles(String, Vec<(char, PathBuf)>),
     /// The staging area's state (D-655).
     StageStatus(Result<Vec<oxide_git::stage::StageEntry>, String>),
+    /// A file's texts for the three-way view (D-656).
+    ThreeWayTexts {
+        path: PathBuf,
+        head: Option<String>,
+        index: Option<String>,
+        refresh: bool,
+    },
     /// A file's texts for a staging diff (D-655): `HEAD`'s and the index's.
     StageTexts {
         path: PathBuf,
@@ -258,7 +265,7 @@ fn stage_hunks(head: &str, index: &str, text: &str) -> Vec<Hunk> {
     out
 }
 
-fn hunks(head: &str, text: &str) -> Vec<Hunk> {
+pub(crate) fn hunks(head: &str, text: &str) -> Vec<Hunk> {
     let old_lines: Vec<&str> = head.split_inclusive('\n').collect();
     oxide_git::line_changes(head, text)
         .into_iter()
@@ -881,6 +888,9 @@ pub struct HunkPopup {
     open: Option<OpenHunk>,
     /// Its commit message field (D-654).
     field: Option<WidgetId>,
+    /// The selected lines it acts on, when they're only part of the
+    /// change (D-656: Rollback, Stage and Unstage Lines).
+    lines: Option<std::ops::Range<usize>>,
 }
 
 type OpenHunk = (
@@ -981,6 +991,7 @@ impl HunkPopup {
         hunk: Hunk,
         anchor: oxide_render::Rect,
         staging: bool,
+        lines: Option<std::ops::Range<usize>>,
     ) {
         use oxide_ui::kit::taffy::{FlexDirection, LengthPercentage, Style};
         use oxide_ui::kit::widgets::{Button, Label, Panel, Popup};
@@ -1007,18 +1018,27 @@ impl HunkPopup {
                 ..Default::default()
             }),
         );
+        self.lines = lines.clone();
+        // Part of the change selected: its lines only (IntelliJ's
+        // "Rollback Lines").
+        let part = lines.is_some();
+        let (rollback, stage, unstage) = if part {
+            ("Rollback Lines", "Stage Lines", "Unstage Lines")
+        } else {
+            ("Rollback", "Stage", "Unstage")
+        };
         let buttons: Vec<(&str, HunkAction)> = match (staging, hunk.marker.staged) {
             (true, true) => vec![
-                ("Unstage", HunkAction::Unstage),
+                (unstage, HunkAction::Unstage),
                 ("Show Diff", HunkAction::ShowDiff),
             ],
             (true, false) => vec![
-                ("Rollback", HunkAction::Rollback),
+                (rollback, HunkAction::Rollback),
                 ("Show Diff", HunkAction::ShowDiff),
-                ("Stage", HunkAction::Stage),
+                (stage, HunkAction::Stage),
             ],
             _ => vec![
-                ("Rollback", HunkAction::Rollback),
+                (rollback, HunkAction::Rollback),
                 ("Show Diff", HunkAction::ShowDiff),
             ],
         };
@@ -1123,6 +1143,11 @@ impl HunkPopup {
             self.open = None;
         }
         None
+    }
+
+    /// The selected lines the action is for (part of the change).
+    pub fn lines(&self) -> Option<std::ops::Range<usize>> {
+        self.lines.clone()
     }
 
     /// The commit message field (tests).

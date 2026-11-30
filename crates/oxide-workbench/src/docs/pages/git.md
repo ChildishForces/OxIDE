@@ -134,6 +134,9 @@ A file with both staged and unstaged changes is in both groups.
   - A staged file's diff compares HEAD with the staged version. Click **«** to unstage a change.
 - **Stage from the gutter:** staged lines' markers are hollow and unstaged ones solid. Click an unstaged marker for **Stage** (and **Rollback**, **Show Diff**), or a staged one for **Unstage**.
 
+- **All three versions:** **Compare HEAD, Staged and Local Versions** ({{action:ide.findAction}}) opens the file selected in the Commit tool window, or the active one, in three panes: HEAD, Staged and your file (which you can edit). Click **»** on a staged change to unstage it, or **«** on an unstaged one to stage it. The panes scroll together, and {{action:diff.next}} and {{action:diff.previous}} go from change to change.
+- **Single lines:** select lines and use **Stage Lines** or **Unstage Lines** (in {{action:ide.findAction}}). This works in the editor, in the right side of a staged or unstaged diff, and in the three-way view's Local and Staged panes. When your selection covers only part of a change, a marker's popup offers **Stage Lines**, **Unstage Lines** and **Rollback Lines** for just those lines.
+
 **Commit** commits what's staged. With nothing staged it reads **Commit All** and commits every change to tracked files. Turn that off with **Commit All when Nothing Is Staged**, also under Git; then it says "Stage files to commit".
 
 ### Rolling back changes
@@ -146,7 +149,7 @@ Lines you've changed since the last commit are marked at the right edge of the e
 
 Click a marker to see the lines as they were, with these actions:
 
-- **Rollback** puts those lines back as they were in the last commit (one undo step).
+- **Rollback** puts those lines back as they were in the last commit (one undo step). **Rollback Lines** ({{action:vcs.rollbackChangedLines}}) does it for just the changed lines you've selected, or the change the caret is in, without opening the popup.
 - **Show Diff** opens the diff viewer for the file.
 - **Commit this change**: click the field, type a message and press Enter (or click **Commit**). Only this change is committed; the file's other changes stay uncommitted. Tick **Amend** to add it to the last commit instead. The commit checks run as they do for the Commit tool window.
 
