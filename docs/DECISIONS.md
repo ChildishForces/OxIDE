@@ -9654,6 +9654,34 @@ Builds what D-656 left out. In IntelliJ the index is a document you can type in;
     - The first live run found a bug the tests had missed. A focused pane took Save All itself (its own pathless save), so nothing reached the workbench. The index panes now leave saving to their owner (`set_owner_saves`), and the tests send Save All with the pane focused.
   - **Not checked live:** the quit path. Snapshots don't save on exit, and a real window would need keystrokes.
 
+### D-658 · The log's commit menu and several selected commits
+
+S8's first piece: IntelliJ's log context menu, the items that read or compare history. The items that rewrite it (Cherry-Pick, Revert, Reset, Undo, Edit Message, Fixup, Squash, Drop, Interactive Rebase) belong to S9, which adds them to this menu.
+
+- **Selection:** ⌘-click adds or removes a commit, ⇧-click takes a run of them from the last one clicked, and a plain click or the arrow keys select one. A right-click outside the selection selects that commit alone. ⌃-click counts as a right-click on macOS. The details pane still shows the last commit clicked.
+- **The menu,** in IntelliJ's order. An item that needs one commit, or two, is greyed out when a different number is selected; IntelliJ disables these too.
+  - **Copy Revision Number:** hashes, oldest first, space-separated.
+  - **Checkout Revision:** a detached `HEAD`, through the Branches popup's checkout.
+  - **Compare with Local:** the Branches popup's diff with the working tree, for a commit.
+  - **Compare Versions:** two commits. The files popup lists `git diff --name-status old new`, and a file's diff is titled by both short hashes.
+  - **New Branch…:** the Create New Branch dialog, from the commit.
+  - **New Tag…:** "Create New Tag On <hash>". The name is cleaned as a branch's, an existing tag is refused, and the tag is lightweight. IntelliJ's log makes a lightweight tag too (`GitCreateTagAction`).
+  - **Go to Child Commit / Go to Parent Commit:** the nearest shown commit that has it as a parent, or its first parent.
+- **Not built:** Show Repository at Revision. It isn't on S8's list, and it needs a tree of files at a revision, which nothing has yet.
+- **Where:**
+  - `log.rs`: `CommitOp`, `LogView::click`, `show_menu`, `Log::sync_commit_menu`.
+  - `Workbench::commit_op`.
+  - `cli::diff_files_between` and `branch_ops::new_tag`.
+  - `NameKind::Tag` and `ListKind::Versions`.
+- **Verified:**
+  - **Log unit test:** ⌘-click, ⇧-click, ⌘-click on a selected commit, a right-click inside and outside the selection, Compare Versions' order, Go to Parent and Copy.
+  - **Workbench test on a real repository:**
+    - New Tag `v1` and New Branch `old` were on the first commit.
+    - Copy put both hashes on the clipboard stand-in.
+    - Compare Versions opened the files popup with `M a.txt`, `A b.txt`.
+    - Checkout Revision gave a detached `HEAD`.
+  - **Live snapshot:** the menu on `Mine`, with Compare Versions greyed out.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

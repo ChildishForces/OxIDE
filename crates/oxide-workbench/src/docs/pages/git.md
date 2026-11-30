@@ -238,6 +238,17 @@ The commits are every branch's history, newest first, with the commit graph on t
 
 Select a commit to see its changed files and, below them, its message, author and hash. Press Enter or double-click a file, or click **Show Diff**, to see what that commit changed in it.
 
+⌘-click commits to select several, or ⇧-click to select a run of them. Right-click a commit for its menu:
+
+- **Copy Revision Number**: the selected commits' hashes, oldest first.
+- **Checkout Revision**: check out that commit, leaving no branch checked out.
+- **Compare with Local**: the files that differ between the commit and your working tree. Choose one to see its diff.
+- **Compare Versions** (two commits selected): the files that differ between them. Choose one to see its diff, titled by both hashes.
+- **New Branch…** and **New Tag…**: a branch or tag on that commit.
+- **Go to Child Commit** and **Go to Parent Commit**.
+
+An item that needs one commit, or two, is greyed out when a different number is selected.
+
 ### The branches pane
 
 The branches pane lists **HEAD (Current Branch)**, **Local** and **Remote**, with names containing `/` grouped into folders. Favourites have a star; arrows show a branch behind (↙) or ahead of (↗) its upstream. Type in **Branch or tag** to narrow the list. Click a branch to filter the log to it; right-click it for the same menu as in the Branches popup.

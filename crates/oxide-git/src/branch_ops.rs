@@ -367,6 +367,11 @@ pub fn push_branch(root: &Path, name: &str, remote: &str) -> Result<String, Stri
     )
 }
 
+/// New Tag (D-658): a lightweight tag `name` on `rev`.
+pub fn new_tag(root: &Path, name: &str, rev: &str) -> Result<String, String> {
+    git(root, &["tag", name, rev])
+}
+
 pub fn delete_tag(root: &Path, tag: &str) -> Result<String, String> {
     git(root, &["tag", "-d", tag])
 }

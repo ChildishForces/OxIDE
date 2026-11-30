@@ -51,7 +51,42 @@ pub enum Request {
     Worktree(crate::git_worktrees::Request),
     /// Load the log again (the toolbar's Refresh).
     Refresh,
+    /// A commit's context menu (D-658).
+    Commit(CommitOp),
 }
+
+/// What a commit's context menu asked for (D-658), as IntelliJ's log's.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CommitOp {
+    /// Copy Revision Number: the selected commits' hashes, oldest first.
+    CopyRevision(Vec<String>),
+    /// Checkout Revision (a detached `HEAD`).
+    Checkout(String),
+    /// Compare with Local: what differs between it and the working tree.
+    CompareWithLocal(String),
+    /// Compare Versions: two commits' differences, `old` the older.
+    CompareVersions {
+        old: String,
+        new: String,
+    },
+    NewBranch(String),
+    NewTag(String),
+}
+
+/// A row of a commit's menu.
+#[derive(Clone, Debug, PartialEq)]
+enum MenuChoice {
+    Op(CommitOp),
+    /// Go to Parent Commit, Go to Child Commit.
+    Parent,
+    Child,
+}
+
+type CommitMenu = (
+    WidgetId,
+    Rc<std::cell::Cell<Option<usize>>>,
+    Vec<MenuChoice>,
+);
 
 pub type Requests = Rc<RefCell<Vec<Request>>>;
 
@@ -286,6 +321,10 @@ pub struct LogView {
     refs: HashMap<String, Vec<Ref>>,
     head: Option<String>,
     selected: Option<usize>,
+    /// The other commits selected (⌘-click, ⇧-click; D-658), by id.
+    marked: Vec<String>,
+    /// The commit menu open.
+    menu: Option<CommitMenu>,
     shaped: HashMap<usize, (f32, ShapedLine, ShapedLine, ShapedLine)>,
     requests: Requests,
     now: i64,
@@ -360,10 +399,155 @@ impl LogView {
             oxide_git::graph::graph(&joined)
         };
         self.selected = selected.and_then(|id| self.commits.iter().position(|c| c.id == id));
+        let shown: std::collections::HashSet<&str> =
+            self.commits.iter().map(|c| c.id.as_str()).collect();
+        self.marked.retain(|id| shown.contains(id.as_str()));
         self.shaped.clear();
         self.now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
+    }
+
+    /// Whether row `i` is selected.
+    fn is_selected(&self, i: usize) -> bool {
+        Some(i) == self.selected
+            || self
+                .commits
+                .get(i)
+                .is_some_and(|c| self.marked.contains(&c.id))
+    }
+
+    /// The selected commits' rows, top (newest) first.
+    fn selection(&self) -> Vec<usize> {
+        (0..self.commits.len())
+            .filter(|i| self.is_selected(*i))
+            .collect()
+    }
+
+    /// A click on row `i`: alone, ⌘ adds or takes it away, ⇧ takes the rows
+    /// from the last one clicked.
+    fn click(&mut self, cx: &mut EventCx, i: usize, cmd: bool, shift: bool) {
+        if i >= self.commits.len() {
+            return;
+        }
+        match (cmd, shift, self.selected) {
+            (_, true, Some(from)) => {
+                let (a, b) = (from.min(i), from.max(i));
+                for k in a..=b {
+                    let id = self.commits[k].id.clone();
+                    if k != i && !self.marked.contains(&id) {
+                        self.marked.push(id);
+                    }
+                }
+                self.marked.retain(|id| *id != self.commits[i].id);
+            }
+            (true, _, Some(lead)) if self.is_selected(i) => {
+                let id = self.commits[i].id.clone();
+                if i == lead {
+                    // Another becomes the lead.
+                    if let Some(next) = self.marked.pop()
+                        && let Some(k) = self.commits.iter().position(|c| c.id == next)
+                    {
+                        self.select(cx, k);
+                    }
+                } else {
+                    self.marked.retain(|m| *m != id);
+                }
+                cx.set_needs_display();
+                return;
+            }
+            (true, _, Some(lead)) => {
+                let id = self.commits[lead].id.clone();
+                if !self.marked.contains(&id) {
+                    self.marked.push(id);
+                }
+            }
+            _ => self.marked.clear(),
+        }
+        self.select(cx, i);
+    }
+
+    /// The menu for the selected commits (D-658), as IntelliJ's log's:
+    /// what needs one commit or two greyed otherwise.
+    fn show_menu(&mut self, cx: &mut EventCx, at: (f32, f32)) {
+        use oxide_ui::kit::widgets::{ContextMenu, MenuEntry, MenuRow};
+        let rows = self.selection();
+        let ids: Vec<String> = rows.iter().map(|i| self.commits[*i].id.clone()).collect();
+        let one = (ids.len() == 1).then(|| ids[0].clone());
+        // Rows (`None`: a separator); a row without a choice greyed.
+        let op = |f: fn(String) -> CommitOp| one.clone().map(|id| MenuChoice::Op(f(id)));
+        let versions = (ids.len() == 2).then(|| {
+            MenuChoice::Op(CommitOp::CompareVersions {
+                old: ids[1].clone(),
+                new: ids[0].clone(),
+            })
+        });
+        let child = one
+            .as_ref()
+            .and_then(|id| self.child_of(id))
+            .map(|_| MenuChoice::Child);
+        let parent = one
+            .as_ref()
+            .and_then(|id| self.parent_of(id))
+            .map(|_| MenuChoice::Parent);
+        // Oldest first, as IntelliJ copies them.
+        let oldest_first: Vec<String> = ids.iter().rev().cloned().collect();
+        let rows: Vec<Option<(&str, Option<MenuChoice>)>> = vec![
+            Some((
+                "Copy Revision Number",
+                Some(MenuChoice::Op(CommitOp::CopyRevision(oldest_first))),
+            )),
+            None,
+            Some(("Checkout Revision", op(CommitOp::Checkout))),
+            Some(("Compare with Local", op(CommitOp::CompareWithLocal))),
+            Some(("Compare Versions", versions)),
+            None,
+            Some(("New Branch\u{2026}", op(CommitOp::NewBranch))),
+            Some(("New Tag\u{2026}", op(CommitOp::NewTag))),
+            None,
+            Some(("Go to Child Commit", child)),
+            Some(("Go to Parent Commit", parent)),
+        ];
+        let mut choices = Vec::new();
+        let mut entries = Vec::new();
+        for r in rows {
+            match r {
+                None => entries.push(MenuEntry::Separator),
+                Some((title, choice)) => {
+                    entries.push(MenuEntry::from(
+                        MenuRow::new(title, choices.len()).enabled(choice.is_some()),
+                    ));
+                    choices.push(choice.unwrap_or(MenuChoice::Parent));
+                }
+            }
+        }
+        let chosen: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
+        let menu = cx.show_overlay(
+            ContextMenu::new(entries, chosen.clone()),
+            Rect::new(at.0, at.1, 1.0, 1.0),
+            oxide_ui::kit::OverlayOptions {
+                placement: oxide_ui::kit::Placement::At,
+                gap: 0.0,
+                takes_keys_first: true,
+                dismiss_on_outside_click: true,
+            },
+        );
+        self.menu = Some((menu, chosen, choices));
+    }
+
+    /// The row of `id`'s first parent, if it shows.
+    fn parent_of(&self, id: &str) -> Option<usize> {
+        let c = self.commits.iter().find(|c| c.id == id)?;
+        let p = c.parents.first()?;
+        self.commits.iter().position(|c| c.id == *p)
+    }
+
+    /// The row of the nearest commit above `id` that has it as a parent.
+    fn child_of(&self, id: &str) -> Option<usize> {
+        let at = self.commits.iter().position(|c| c.id == id)?;
+        (0..at)
+            .rev()
+            .find(|k| self.commits[*k].parents.iter().any(|p| p == id))
     }
 
     fn select(&mut self, cx: &mut EventCx, i: usize) {
@@ -439,7 +623,7 @@ impl Widget for LogView {
         for i in first..last {
             let y = b.y + i as f32 * ROW;
             // The selection as a tree's (D-433): rounded, inset.
-            if Some(i) == self.selected {
+            if self.is_selected(i) {
                 let c = if focused {
                     theme::TREE_SELECTION
                 } else {
@@ -568,13 +752,26 @@ impl Widget for LogView {
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         match event {
-            Event::MouseDown { pos, .. } => {
+            Event::MouseDown { pos, button, .. } => {
                 let b = cx.bounds();
                 let i = ((pos.1 - b.y) / ROW).floor();
-                if i >= 0.0 {
+                let m = cx.modifiers();
+                // ⌃-click is a right-click on macOS.
+                let right = *button == winit::event::MouseButton::Right
+                    || (cfg!(target_os = "macos") && m.control_key());
+                if i >= 0.0 && (i as usize) < self.commits.len() {
                     let me = cx.id();
                     cx.focus(me);
-                    self.select(cx, i as usize);
+                    let i = i as usize;
+                    if right {
+                        if !self.is_selected(i) {
+                            self.marked.clear();
+                            self.select(cx, i);
+                        }
+                        self.show_menu(cx, *pos);
+                    } else {
+                        self.click(cx, i, m.super_key(), m.shift_key());
+                    }
                 }
                 true
             }
@@ -594,6 +791,7 @@ impl Widget for LogView {
             Some(i) if *action == actions::MOVE_UP => i.saturating_sub(1),
             _ => return false,
         };
+        self.marked.clear();
         self.select(cx, to);
         true
     }
@@ -1423,6 +1621,8 @@ impl Log {
                         refs: HashMap::new(),
                         head: None,
                         selected: None,
+                        marked: Vec::new(),
+                        menu: None,
                         shaped: HashMap::new(),
                         requests: requests.clone(),
                         now: 0,
@@ -1672,6 +1872,9 @@ impl Log {
         };
         if let Some(i) = v.commits.iter().position(|c| c.id == id) {
             v.selected = Some(i);
+            v.marked.clear();
+            let f = tree.frame(ids.view);
+            tree.invalidate(f);
             self.requests
                 .borrow_mut()
                 .push(Request::Select(id.to_string()));
@@ -2066,6 +2269,7 @@ impl Log {
     /// filter applied to the log (D-309).
     pub fn sync(&self, tree: &mut WidgetTree) {
         if let Some(ids) = *self.ids.borrow() {
+            self.sync_commit_menu(tree, &ids);
             self.sync_tabs(tree, &ids);
             self.sync_pane(tree, &ids);
             self.sync_console(tree, &ids);
@@ -2094,6 +2298,80 @@ impl Log {
             let f = tree.frame(ids.view);
             tree.invalidate(f);
             tree.set_needs_layout();
+        }
+    }
+
+    /// A choice in a commit's menu (D-658): an operation for the
+    /// workbench, or a move to the parent or child commit.
+    fn sync_commit_menu(&self, tree: &mut WidgetTree, ids: &Ids) {
+        let Some((overlay, chosen, choices)) = tree
+            .get_mut_quiet::<LogView>(ids.view)
+            .and_then(|v| v.menu.take())
+        else {
+            return;
+        };
+        let Some(i) = chosen.get() else {
+            if tree.is_overlay(overlay)
+                && let Some(v) = tree.get_mut_quiet::<LogView>(ids.view)
+            {
+                v.menu = Some((overlay, chosen, choices));
+            }
+            return;
+        };
+        tree.close_overlay(overlay);
+        let to = |tree: &mut WidgetTree, parent: bool| {
+            let v = tree.get_mut_quiet::<LogView>(ids.view)?;
+            let id = v.commits.get(v.selected?)?.id.clone();
+            let k = if parent {
+                v.parent_of(&id)?
+            } else {
+                v.child_of(&id)?
+            };
+            Some(v.commits[k].id.clone())
+        };
+        match choices.get(i).cloned() {
+            Some(MenuChoice::Op(op)) => self.requests.borrow_mut().push(Request::Commit(op)),
+            Some(c) => {
+                if let Some(id) = to(tree, c == MenuChoice::Parent) {
+                    self.select(tree, &id);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The selected commits' ids, newest first (tests).
+    #[cfg(test)]
+    pub fn selection_for_tests(&self, tree: &mut WidgetTree) -> Vec<String> {
+        let Some(ids) = *self.ids.borrow() else {
+            return Vec::new();
+        };
+        tree.get_mut_quiet::<LogView>(ids.view)
+            .map(|v| {
+                v.selection()
+                    .into_iter()
+                    .map(|i| v.commits[i].id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The commit list's widget (tests).
+    #[cfg(test)]
+    pub fn view_for_tests(&self) -> Option<WidgetId> {
+        self.ids.borrow().map(|i| i.view)
+    }
+
+    /// Choose row `row` of the open commit menu (tests).
+    #[cfg(test)]
+    pub fn choose_for_tests(&self, tree: &mut WidgetTree, title_row: usize) {
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        if let Some(v) = tree.get_mut_quiet::<LogView>(ids.view)
+            && let Some((_, chosen, _)) = &v.menu
+        {
+            chosen.set(Some(title_row));
         }
     }
 
@@ -2210,6 +2488,79 @@ mod tests {
         tree.scroll((f.x + 20.0, f.y + 40.0), 0.0, 60.0, true);
         log.sync(&mut tree);
         assert!(line(&mut tree), "scrolled");
+    }
+
+    /// The commit list (D-658): ⌘-click and ⇧-click select several; the
+    /// context menu asks for what needs one or two, greys the rest, and
+    /// goes to a parent or child.
+    #[test]
+    fn commits_select_several_and_have_a_menu() {
+        use winit::event::MouseButton;
+        use winit::keyboard::ModifiersState;
+        let log = Log::new();
+        let w = log.tool_window(
+            PathBuf::from("/repo"),
+            Rc::new(|_: &str| oxide_ui::icons::folder().clone()),
+        );
+        let mut tree = WidgetTree::new();
+        let content = (w.content)(&mut tree, &crate::WorkbenchHandle::default());
+        tree.set_root(content);
+        let mut text = oxide_render::TextSystem::new();
+        let commits = vec![
+            commit("c3", &["c2"], "Ann", "Three"),
+            commit("c2", &["c1"], "Ann", "Two"),
+            commit("c1", &[], "Ann", "One"),
+        ];
+        log.set_log(&mut tree, commits, Vec::new(), None);
+        tree.layout((1200.0, 600.0), 1.0, &mut text);
+        let view = log.view_for_tests().unwrap();
+        let f = tree.frame(view);
+        let row = |i: usize| (f.x + 200.0, f.y + i as f32 * ROW + ROW / 2.0);
+        let click = |tree: &mut WidgetTree, i: usize, m: ModifiersState, b: MouseButton| {
+            tree.set_modifiers(m);
+            tree.mouse_down(row(i), b, 1);
+            tree.mouse_up(row(i), b);
+            tree.set_modifiers(ModifiersState::empty());
+        };
+        let none = ModifiersState::empty();
+        click(&mut tree, 0, none, MouseButton::Left);
+        click(&mut tree, 2, ModifiersState::SUPER, MouseButton::Left);
+        assert_eq!(log.selection_for_tests(&mut tree), ["c3", "c1"]);
+        // Compare Versions: the older first.
+        click(&mut tree, 0, none, MouseButton::Right);
+        assert_eq!(log.selection_for_tests(&mut tree), ["c3", "c1"]);
+        log.choose_for_tests(&mut tree, 3);
+        log.take();
+        log.sync(&mut tree);
+        assert_eq!(
+            log.take(),
+            [Request::Commit(CommitOp::CompareVersions {
+                old: "c1".into(),
+                new: "c3".into()
+            })]
+        );
+        // ⇧-click: the rows between.
+        click(&mut tree, 0, none, MouseButton::Left);
+        click(&mut tree, 2, ModifiersState::SHIFT, MouseButton::Left);
+        assert_eq!(log.selection_for_tests(&mut tree), ["c3", "c2", "c1"]);
+        // ⌘-click a selected one: it goes.
+        click(&mut tree, 1, ModifiersState::SUPER, MouseButton::Left);
+        assert_eq!(log.selection_for_tests(&mut tree), ["c3", "c1"]);
+        // A right-click outside the selection selects it alone; Go to
+        // Parent Commit, then Copy Revision Number.
+        click(&mut tree, 1, none, MouseButton::Right);
+        assert_eq!(log.selection_for_tests(&mut tree), ["c2"]);
+        log.choose_for_tests(&mut tree, 7);
+        log.sync(&mut tree);
+        assert_eq!(log.selection_for_tests(&mut tree), ["c1"]);
+        click(&mut tree, 2, none, MouseButton::Right);
+        log.choose_for_tests(&mut tree, 0);
+        log.take();
+        log.sync(&mut tree);
+        assert_eq!(
+            log.take(),
+            [Request::Commit(CommitOp::CopyRevision(vec!["c1".into()]))]
+        );
     }
 
     /// The branches pane (D-434): a hairline under "Branch or tag" only

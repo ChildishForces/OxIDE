@@ -1596,6 +1596,9 @@ pub struct Workbench {
     /// Each file's last index write from a view that edits the index
     /// (`staging::write_index`, D-657): index reads before it are stale.
     index_written: std::collections::HashMap<PathBuf, u64>,
+    /// Compare Versions' file diffs asked for (D-658): the file, the newer
+    /// commit and the older, to title the diff by both.
+    version_pairs: Vec<(PathBuf, String, String)>,
     /// A conflict without lines to merge, being asked about (D-310): the
     /// file, the dialog, its answer, and what each button does.
     resolution: Option<Resolution>,
@@ -3013,6 +3016,7 @@ impl Workbench {
             merges: Vec::new(),
             threeways: Vec::new(),
             index_written: std::collections::HashMap::new(),
+            version_pairs: Vec::new(),
             resolution: None,
             diff_wanted: Vec::new(),
             run_markers: Vec::new(),
@@ -15610,12 +15614,24 @@ impl Workbench {
                     new,
                 } => {
                     let short = &new_rev[..new_rev.len().min(8)];
+                    // Compare Versions' (D-658): both commits by hash.
+                    let before = match self
+                        .version_pairs
+                        .iter()
+                        .position(|(p, n, _)| *p == path && *n == new_rev)
+                    {
+                        Some(i) => {
+                            let (_, _, old_rev) = self.version_pairs.remove(i);
+                            old_rev[..old_rev.len().min(8)].to_string()
+                        }
+                        None => "Before".to_string(),
+                    };
                     self.open_diff_texts(
                         tree,
                         &path,
                         old,
                         new,
-                        "Before",
+                        &before,
                         &format!("Commit {short}"),
                     );
                 }
@@ -15822,6 +15838,7 @@ impl Workbench {
                     parent,
                     path,
                 } => self.git.pair(&path, parent, &commit),
+                log::Request::Commit(op) => self.commit_op(tree, op),
             }
         }
         // Open diffs: re-diff after edits, keep their sides level; forget
@@ -17526,6 +17543,11 @@ impl Workbench {
                                 ops::rename(root, &from, &name, unset)
                             });
                     }
+                    NameKind::Tag { at } => {
+                        self.git.run(&format!("Created tag {name}"), move |root| {
+                            ops::new_tag(root, &name, &at)
+                        });
+                    }
                     NameKind::Revision => {
                         self.save_everything(tree);
                         self.start_checkout(git::CheckoutReq {
@@ -17732,6 +17754,16 @@ impl Workbench {
                 560.0,
                 None,
             ),
+            git::ListKind::Versions { old, new } => (
+                format!(
+                    "Difference between {} and {}",
+                    &old[..old.len().min(8)],
+                    &new[..new.len().min(8)]
+                ),
+                "No differences".to_string(),
+                560.0,
+                None,
+            ),
         };
         let f = tree.frame(self.branch_widget);
         let anchor = oxide_render::Rect::new(f.x, f.y, f.w.max(1.0), f.h);
@@ -17774,7 +17806,79 @@ impl Workbench {
                 ));
                 self.git.text(&path, Some(commit));
             }
+            (Some(Item::File { path, .. }), Some(git::ListKind::Versions { old, new })) => {
+                let path = self
+                    .git
+                    .repo
+                    .as_ref()
+                    .map_or_else(|| std::path::PathBuf::from(&path), |r| r.root().join(&path));
+                self.version_pairs
+                    .push((path.clone(), new.clone(), old.clone()));
+                self.git.pair(&path, Some(old), &new);
+            }
             _ => {}
+        }
+    }
+
+    /// A commit's context menu in the log (D-658).
+    fn commit_op(&mut self, tree: &mut WidgetTree, op: log::CommitOp) {
+        use branches::dialogs::{NameDialog, NameKind};
+        use log::CommitOp;
+        match op {
+            CommitOp::CopyRevision(ids) => {
+                oxide_ui::clipboard::set(&ids.join(" "));
+                self.notice = Some(if ids.len() == 1 {
+                    "Revision number copied".into()
+                } else {
+                    format!("{} revision numbers copied", ids.len())
+                });
+            }
+            CommitOp::Checkout(id) => {
+                self.save_everything(tree);
+                let from = self.git.branches.current.clone();
+                self.start_checkout(git::CheckoutReq {
+                    name: id,
+                    remote: false,
+                    detach: true,
+                    smart: false,
+                    force: false,
+                    from,
+                });
+            }
+            CommitOp::CompareWithLocal(id) => {
+                self.branch_outcome(
+                    tree,
+                    branches::popup::Outcome::Op(branches::model::Op::DiffWorkingTree(id)),
+                );
+            }
+            CommitOp::CompareVersions { old, new } => {
+                self.git.spawn(move |root| {
+                    let result = oxide_git::cli::diff_files_between(root, &old, &new).map(|f| {
+                        f.into_iter()
+                            .map(|(status, path)| branches::commits::Item::File { status, path })
+                            .collect()
+                    });
+                    git::Done::List {
+                        kind: git::ListKind::Versions { old, new },
+                        result,
+                    }
+                });
+            }
+            CommitOp::NewBranch(id) => {
+                let b = self.git.branches.clone();
+                self.name_dialog = Some(NameDialog::show(
+                    tree,
+                    NameKind::New {
+                        from: Some(id),
+                        remote: false,
+                    },
+                    &b,
+                ));
+            }
+            CommitOp::NewTag(id) => {
+                let b = self.git.branches.clone();
+                self.name_dialog = Some(NameDialog::show(tree, NameKind::Tag { at: id }, &b));
+            }
         }
     }
 
@@ -21471,6 +21575,100 @@ mod tests {
                 .text(),
             "ONE\ntwo\nthree\nfour\n"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The log's commit menu (D-658) on a real repository: New Tag and
+    /// New Branch on a commit, Copy Revision Number, Compare Versions'
+    /// files, and Checkout Revision.
+    #[test]
+    fn the_log_commit_menu_acts() {
+        use log::CommitOp;
+        let dir = std::env::temp_dir().join(format!("oxide-logmenu-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "first"]);
+        let first = git(&["rev-parse", "HEAD"]).trim().to_string();
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "second"]);
+        let second = git(&["rev-parse", "HEAD"]).trim().to_string();
+        let dir = dir.canonicalize().unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let pump =
+            |wb: &mut Workbench, tree: &mut WidgetTree, until: &dyn Fn(&Workbench) -> bool| {
+                for _ in 0..400 {
+                    wb.run_git(tree);
+                    wb.run_branch_dialogs(tree);
+                    if until(wb) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("timed out");
+            };
+        let out = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap_or_default();
+        // New Tag on the first commit.
+        wb.commit_op(&mut tree, CommitOp::NewTag(first.clone()));
+        wb.name_dialog.as_ref().unwrap().answer_for_tests("v1");
+        pump(&mut wb, &mut tree, &|_| {
+            out(&["rev-parse", "v1^{commit}"]).trim() == first
+        });
+        // New Branch from it (checked out, the dialog's default).
+        wb.commit_op(&mut tree, CommitOp::NewBranch(first.clone()));
+        wb.name_dialog.as_ref().unwrap().answer_for_tests("old");
+        pump(&mut wb, &mut tree, &|_| {
+            out(&["rev-parse", "old"]).trim() == first
+        });
+        assert_eq!(out(&["branch", "--show-current"]).trim(), "old");
+        // Copy Revision Number: both, oldest first.
+        oxide_ui::clipboard::stand_in_for_tests();
+        wb.commit_op(
+            &mut tree,
+            CommitOp::CopyRevision(vec![first.clone(), second.clone()]),
+        );
+        assert_eq!(
+            oxide_ui::clipboard::get(),
+            Some(format!("{first} {second}"))
+        );
+        // Compare Versions: the files between them.
+        wb.commit_op(
+            &mut tree,
+            CommitOp::CompareVersions {
+                old: first.clone(),
+                new: second.clone(),
+            },
+        );
+        pump(&mut wb, &mut tree, &|wb| {
+            matches!(
+                wb.commits_popup.as_ref(),
+                Some((_, git::ListKind::Versions { .. }))
+            )
+        });
+        assert_eq!(
+            oxide_git::cli::diff_files_between(&dir, &first, &second).unwrap(),
+            [('M', "a.txt".to_string()), ('A', "b.txt".to_string())]
+        );
+        // Checkout Revision: a detached HEAD at the second.
+        wb.commit_op(&mut tree, CommitOp::Checkout(second.clone()));
+        pump(&mut wb, &mut tree, &|_| {
+            out(&["rev-parse", "HEAD"]).trim() == second
+                && out(&["branch", "--show-current"]).trim().is_empty()
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 

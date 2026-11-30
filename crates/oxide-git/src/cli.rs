@@ -585,6 +585,26 @@ pub fn diff_files(root: &Path, rev: &str) -> Result<Vec<(char, String)>, String>
         .collect())
 }
 
+/// The files that differ between commits `old` and `new` (D-658: Compare
+/// Versions), with their status letters.
+pub fn diff_files_between(
+    root: &Path,
+    old: &str,
+    new: &str,
+) -> Result<Vec<(char, String)>, String> {
+    let out = git(
+        root,
+        &["diff", "--name-status", "--no-renames", old, new, "--"],
+    )?;
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            let (s, p) = l.split_once('\t')?;
+            Some((s.chars().next()?, p.to_string()))
+        })
+        .collect())
+}
+
 /// The commits `q` finds, newest first, at most `limit`.
 pub fn log_query(root: &Path, q: &LogQuery, limit: usize) -> Result<Vec<crate::Commit>, String> {
     let format =

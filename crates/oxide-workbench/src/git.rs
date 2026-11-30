@@ -188,6 +188,9 @@ pub enum ListKind {
     /// The files that differ between a ref (its commit) and the working
     /// tree.
     WorkingTree { rev: String, commit: String },
+    /// The files that differ between two commits (D-658: Compare
+    /// Versions).
+    Versions { old: String, new: String },
 }
 
 /// A checkout asked for (D-319): the branch, tag or revision; how.

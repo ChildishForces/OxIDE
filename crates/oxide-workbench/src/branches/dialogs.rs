@@ -27,6 +27,10 @@ pub enum NameKind {
         upstream: bool,
     },
     Revision,
+    /// New Tag on a commit (D-658).
+    Tag {
+        at: String,
+    },
 }
 
 /// What was asked for.
@@ -67,6 +71,9 @@ impl PartialEq for Form {
 fn error(kind: &NameKind, name: &str, existing: &[String], overwrite: bool) -> Option<String> {
     match kind {
         NameKind::Revision => name.trim().is_empty().then(|| "Enter a revision".into()),
+        NameKind::Tag { .. } if existing.iter().any(|e| e == name) => {
+            Some(format!("Tag '{name}' already exists"))
+        }
         NameKind::Rename { from, .. } if name == from => Some("Enter a new name".into()),
         _ => model::name_error(name, existing, overwrite),
     }
@@ -91,6 +98,7 @@ impl Component for Form {
             error(&self.kind, &text, &self.existing, overwrite.get()).filter(|_| !text.is_empty());
         let prompt = match self.kind {
             NameKind::Revision => "Enter a tag, branch or commit hash:",
+            NameKind::Tag { .. } => "Enter the name of the new tag:",
             _ => "New branch name:",
         };
         // The local branches' folders that start with what's typed.
@@ -102,7 +110,7 @@ impl Component for Form {
                 .take(8)
                 .cloned()
                 .collect(),
-            NameKind::Revision => Vec::new(),
+            NameKind::Revision | NameKind::Tag { .. } => Vec::new(),
         };
         let new = matches!(self.kind, NameKind::New { .. });
         let has_upstream = matches!(self.kind, NameKind::Rename { upstream: true, .. });
@@ -152,13 +160,15 @@ impl NameDialog {
     /// Show `kind`'s dialog; `b` gives the branches (names that exist,
     /// folders to suggest, the current branch).
     pub fn show(tree: &mut WidgetTree, kind: NameKind, b: &oxide_git::Branches) -> Self {
-        let existing: Rc<Vec<String>> = Rc::new(
-            b.refs
+        let existing: Rc<Vec<String>> = Rc::new(match kind {
+            NameKind::Tag { .. } => b.tags.clone(),
+            _ => b
+                .refs
                 .iter()
                 .filter(|r| !r.remote)
                 .map(|r| r.name.clone())
                 .collect(),
-        );
+        });
         let (title, ok, initial) = match &kind {
             NameKind::New { from: None, .. } => (
                 "Create New Branch".to_string(),
@@ -181,6 +191,11 @@ impl NameDialog {
                 (format!("Rename Branch {from}"), "Rename", from.clone())
             }
             NameKind::Revision => ("Checkout Tag or Revision".into(), "Checkout", String::new()),
+            NameKind::Tag { at } => (
+                format!("Create New Tag On {}", &at[..at.len().min(8)]),
+                "Create",
+                String::new(),
+            ),
         };
         let handles: Rc<RefCell<Handles>> = Rc::default();
         let form = Form {
@@ -234,6 +249,15 @@ impl NameDialog {
         let ok = error(&self.kind, &name.get(), &self.existing, overwrite).is_none();
         drop(h);
         Dialog::set_default_enabled(tree, self.overlay, ok);
+    }
+
+    /// `name` typed and the default button pressed (tests).
+    #[cfg(test)]
+    pub fn answer_for_tests(&self, name: &str) {
+        if let Some(n) = self.handles.borrow().name {
+            n.set(name.to_string());
+        }
+        self.choice.set(Some(0));
     }
 
     /// Each frame: the answer once given (`Some(None)`: cancelled).
