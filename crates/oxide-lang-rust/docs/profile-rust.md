@@ -140,7 +140,7 @@ Rust files show a green ▶ in the gutter next to things you can run:
 - a top-level `fn main` in a binary (`src/main.rs`, `src/bin/…`) or an example (`examples/…`);
 - each test function: any function with an attribute containing `test`, such as `#[test]` or `#[tokio::test]`;
 - each inline `mod` that holds tests, which runs every test in it;
-- each code example in a library's doc comments (`///` or `//!`), on its opening ```` ``` ````: a doctest. Blocks marked `ignore`, `text` or another language aren't tests and have none.
+- each code example in a library's doc comments (`///` or `//!`, `/** */` or `/*! */` blocks, and `#[doc = "…"]` or `#![doc = "…"]` attributes), on its opening ```` ``` ````: a doctest. Blocks marked `ignore`, `text` or another language aren't tests and have none.
 
 Click a ▶ to open a menu with **Run '…'** and **Debug '…'**. Choosing one creates a temporary **Cargo** run configuration and runs it. OxIDE works out the Cargo command from where the file sits in its package (its library, a binary, an integration test in `tests/`, or an example) and from its module path:
 
@@ -158,15 +158,20 @@ A doc example's run is filtered by its item's path, as rustdoc splits its test a
 
 ## Running tests from the Project view
 
-Right-click a Rust file that has tests, or a folder under a package's `tests`, in the [Project view](doc:project-view) and choose **Run '…'** (or select it and press {{action:run.runContext}}). As in RustRover:
+Right-click a Rust file that has tests, several of them, or a folder below, in the [Project view](doc:project-view) and choose **Run '…'** or **Debug '…'** (or select it and press {{action:run.runContext}}). As in RustRover:
 
 | Selected | Configuration name | Cargo arguments |
 |---|---|---|
 | a module's file (`src/routes/mod.rs`) | Test *module* | `test --package P --lib -- routes` |
 | a target's own file (`src/lib.rs`, `tests/api.rs`) | Test *target* | `test --package P --lib` (or `--test api`) |
+| several files with tests, in one package | Test multiple selected files | `test --package P` and each file's target (`--lib --test api`): all of their targets' tests |
 | the `tests` folder, or a folder in it | Tests in '*folder*' | `test --package P --test A --test B…`, each test target in it |
+| the project's folder (its workspace's, or its package's when it has no workspace) | All Tests | `test`, in that folder |
+| a workspace member's folder | Tests in '*folder*' | `test --package P`, in the workspace's folder |
 
-`src` and other folders don't offer one: run the package's tests with its `cargo test` configuration instead.
+`src` and other folders don't offer one. Files from different packages don't either, as in RustRover.
+
+Debugging needs a single test binary: a configuration that builds several (a `tests` folder with several test targets, files from several targets) stops with RustRover's message, "More than one artifact was produced. Please specify `--bin`, `--lib`, `--test` or `--example` flag explicitly."
 
 ## The Cargo run configuration
 
@@ -217,7 +222,11 @@ When you run or debug some of a configuration's tests from the test runner, OxID
 
 To run tests with [cargo-nextest](https://nexte.st) instead, as RustRover can, set **Test runner** to **cargo-nextest** in **Settings ▸ Languages & Frameworks ▸ Rust ▸ Cargo** (kept with the project). Nextest must be installed (`cargo install cargo-nextest`); if it isn't, the run stops with Cargo's "no such command" and the test runner says the test framework quit unexpectedly. A Cargo configuration whose arguments start with `test` then runs `cargo nextest run` with the same packages, targets, features and filters (`--exact` too), the profile as `--cargo-profile`, `--no-fail-fast` so every test runs, and nextest's libtest-compatible JSON (`--message-format libtest-json-plus`, with `NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1`), so the test runner, the gutter's marks, Rerun Failed Tests and the failed line work as with Cargo's. Doctests (`--doc`) still run with `cargo test`, as nextest can't run them, and so do debugging and the Build step.
 
-When a test panics, OxIDE reads where (`panicked at src/lib.rs:39:9`) and underlines the failing call on that line (`assert_eq` of `assert_eq!(…)`) in the editor with the panic's message ([the failed line](doc:tests#the-failed-line-in-the-editor)). For an `assert_eq!` that fails, **View Difference** compares its two values: `right` as **Expected** and `left` as **Actual**, as RustRover has them. Values with brackets are laid out as `{:#?}` would print them, a field or element a line, so the diff points at the one that differs.
+When a test panics, OxIDE reads where (`panicked at src/lib.rs:39:9`) and underlines the failing call on that line (`assert_eq` of `assert_eq!(…)`) in the editor with the panic's message ([the failed line](doc:tests#the-failed-line-in-the-editor)). When the panic happened outside the test (in a helper, a dependency or the standard library, as with an `unwrap` deep in a library), OxIDE reads the panic's backtrace (the configuration's **Backtrace** option, Short by default, sets `RUST_BACKTRACE`) and marks the test's own frame: the call in the test that led to the panic. Its **Debug '…'** quick fix puts a breakpoint at the backtrace's first frame in your project. With **Backtrace** set to **No**, only the panic's own place is known.
+
+A doctest's panic is placed in its example: rustdoc reports the line in the program it makes of the example (adding `#![allow(unused)]`, the crate's `extern crate` when the example names it, and `fn main() {` unless it has one), and OxIDE counts back to the example's line in the doc comment. From edition 2024, rustdoc merges a crate's doctests into one program it deletes after the run; for those, OxIDE asks rustdoc to keep it (`RUSTDOCFLAGS=-Zunstable-options --persist-doctests` in a temporary folder, for test runs that include doctests in an edition 2024 package) and finds the example in it. If you set rustdoc flags yourself (`RUSTDOCFLAGS`, or `rustdocflags` in a Cargo config), OxIDE leaves them alone, and a merged doctest's failure isn't marked in the editor.
+
+For a failed `assert_eq!`, the test's output shows its message, `Expected :` and `Actual   :`, and a **&lt;Click to see difference&gt;** link, as in RustRover. For an `assert_eq!` that fails, **View Difference** compares its two values: `right` as **Expected** and `left` as **Actual**, as RustRover has them. Values with brackets are laid out as `{:#?}` would print them, a field or element a line, so the diff points at the one that differs.
 
 ## Debugging Rust with lldb-dap
 

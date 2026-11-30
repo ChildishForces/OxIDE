@@ -1029,7 +1029,8 @@ pub fn platform() -> Vec<SettingDef> {
             60,
         )
         .section("Testing")
-        .help("How long after a file changes a test run with Rerun Automatically on runs again."),
+        .help("How long after a file changes a test run with Rerun Automatically on runs again. The test runner's Test Runner Settings ▸ Set Auto-Test Delay sets it for the project.")
+        .per_project(),
         // Version Control.
         SettingDef::text(
             "git.path",

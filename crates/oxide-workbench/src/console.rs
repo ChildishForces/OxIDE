@@ -302,6 +302,9 @@ pub struct ConsoleDoc {
     sgr: HashMap<u8, Sgr>,
     /// Bytes of the line being typed (at the end of the last line).
     input: usize,
+    /// The IDE's own links (D-632: a failed comparison's `<Click to see
+    /// difference>`): line, byte range, and what the link is for.
+    hyperlinks: Vec<(usize, Range<usize>, String)>,
 }
 
 fn style_for(kind: Kind, sgr: Sgr) -> Style {
@@ -418,9 +421,37 @@ impl ConsoleDoc {
             let n = self.lines.len() - MAX_LINES;
             self.lines.drain(..n);
             self.spans.drain(..n);
+            self.hyperlinks.retain_mut(|(l, _, _)| {
+                let keep = *l >= n;
+                *l = l.saturating_sub(n);
+                keep
+            });
             self.dropped += n;
             self.dirty_from = self.dirty_from.map(|d| d.saturating_sub(n));
         }
+    }
+
+    /// A link of the IDE's own at the end (D-632): `text` in the link
+    /// style; a click on it gives `target` back (`hyperlink_at`).
+    pub fn write_hyperlink(&mut self, text: &str, target: &str) {
+        let l = self.last();
+        let start = self.lines[l].len();
+        self.write(text, Kind::System);
+        let l2 = self.last();
+        if l2 == l {
+            let end = self.lines[l].len();
+            self.hyperlinks.push((l, start..end, target.to_string()));
+        }
+    }
+
+    /// The IDE's own link at char `col` of line `line`, if any.
+    pub fn hyperlink_at(&self, line: usize, col: usize) -> Option<&str> {
+        let text = self.lines.get(line)?;
+        let byte = text.char_indices().nth(col).map_or(text.len(), |(b, _)| b);
+        self.hyperlinks
+            .iter()
+            .find(|(l, r, _)| *l == line && r.contains(&byte))
+            .map(|(_, _, t)| t.as_str())
     }
 
     /// A typed character (green, at the end) and Backspace.
@@ -576,6 +607,19 @@ impl LineStyles for ConsoleStyles {
             } else {
                 String::new()
             };
+            // The IDE's own links (D-632).
+            for (l, r, _) in &doc.hyperlinks {
+                if *l == row {
+                    spans.push((
+                        r.clone(),
+                        SpanStyle {
+                            color: LINK.get(),
+                            underline: true,
+                            ..Default::default()
+                        },
+                    ));
+                }
+            }
             for (r, _) in self.links(&text) {
                 let byte = |c: usize| text.char_indices().nth(c).map_or(text.len(), |(b, _)| b);
                 spans.push((

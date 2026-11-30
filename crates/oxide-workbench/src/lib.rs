@@ -1533,7 +1533,7 @@ pub struct Workbench {
     project_builds: Vec<profile::ProjectBuild>,
     run_anything: Vec<profile::RunAnything>,
     /// Profiles' configurations for a file's or folder's tests (D-621).
-    tests_in: Vec<fn(&Path) -> Option<profile::RunRequest>>,
+    tests_in: Vec<profile::TestsIn>,
     /// The Build window was shown for the build under way.
     build_shown: bool,
     /// Configurations waiting on their steps before launch (D-615).
@@ -1618,6 +1618,10 @@ pub struct Workbench {
     /// The test results and editors failed lines were last marked for
     /// (D-622).
     failed_lines_for: (u64, Vec<WidgetId>),
+    /// Each editor's failed-line marks by their message (D-631), for
+    /// their quick fixes; and the fixes in the ⌥⏎ list now.
+    failed_marks: std::collections::HashMap<WidgetId, Vec<(String, run::FailedLine)>>,
+    test_fixes: Vec<TestFix>,
     /// The next diff of texts is titled by its path alone (D-623).
     diff_tab_as_path: bool,
     /// Collapsed folds per file, remembered (D-214), and each open
@@ -2224,7 +2228,9 @@ impl Workbench {
         tool_windows.push(usages.tool_window());
         let terminal = terminal::Terminal::default();
         tool_windows.push(terminal.tool_window());
-        let run = run::Run::default();
+        let mut run = run::Run::default();
+        // Failures' places in the project (D-631).
+        run.project = root_dir.clone();
         let git = git::Git::new(&root_dir);
         tool_windows.push(run.tool_window());
         let debug = debug::Debug::default();
@@ -2813,6 +2819,8 @@ impl Workbench {
             runnables: std::collections::HashMap::new(),
             runnable_scans: std::collections::HashSet::new(),
             failed_lines_for: (u64::MAX, Vec::new()),
+            failed_marks: std::collections::HashMap::new(),
+            test_fixes: Vec::new(),
             diff_tab_as_path: false,
             preview_parse: None,
             find_rerun: None,
@@ -4927,8 +4935,8 @@ impl Workbench {
         } else {
             None
         };
-        // And its tests, or a folder's (D-621).
-        let tests = if one { self.tests_in_path(path) } else { None };
+        // And its tests, or a folder's (D-621), or several files' (D-633).
+        let tests = self.tests_in_paths(&files);
         if program.is_some() || tests.is_some() {
             entries.push(MenuEntry::Separator);
         }
@@ -4945,11 +4953,10 @@ impl Workbench {
             acts.push(CtxAct::RunMarker(m.clone(), false));
             let row = MenuRow::new(format!("Run '{}'", m.name), acts.len() - 1);
             entries.push(if keys { row.keys("⌃⇧R") } else { row }.into());
-            if path.is_file()
-                && self
-                    .run_configs
-                    .kind(&m.kind)
-                    .is_some_and(|t| t.debug.is_some())
+            if self
+                .run_configs
+                .kind(&m.kind)
+                .is_some_and(|t| t.debug.is_some())
             {
                 acts.push(CtxAct::RunMarker(m.clone(), true));
                 let row = MenuRow::new(format!("Debug '{}'", m.name), acts.len() - 1);
@@ -5860,13 +5867,21 @@ impl Workbench {
         })
     }
 
-    /// The project tree's view, wherever its tool window is.
+    /// The project tree's view, wherever its tool window is: the Project
+    /// tool window's (another window's tree may show the project's folder
+    /// too, D-633), else any window's.
     fn project_tree_view(&self, tree: &mut WidgetTree) -> Option<WidgetId> {
-        let mut stack: Vec<WidgetId> = self
-            .areas
-            .iter()
-            .flat_map(|a| a.windows.iter().map(|w| w.1))
+        let windows = self.areas.iter().flat_map(|a| a.windows.iter());
+        let project: Vec<WidgetId> = windows
+            .clone()
+            .filter(|w| w.0.0 == "toolwindow.project")
+            .map(|w| w.1)
             .collect();
+        let mut stack: Vec<WidgetId> = if project.is_empty() {
+            windows.map(|w| w.1).collect()
+        } else {
+            project
+        };
         while let Some(id) = stack.pop() {
             if tree
                 .get_mut_quiet::<oxide_ui::tree::TreeView>(id)
@@ -6976,7 +6991,17 @@ impl Workbench {
             if let Some(r) = c.only {
                 server.retain(|a| r.keeps(a));
             }
-            let entries = intentions::merge_hiding(server, native, &hide, &c.hide_titles);
+            let mut entries: Vec<intentions::Entry> = c
+                .commands
+                .into_iter()
+                .map(intentions::Entry::Command)
+                .collect();
+            entries.extend(intentions::merge_hiding(
+                server,
+                native,
+                &hide,
+                &c.hide_titles,
+            ));
             let current = tree
                 .get_mut_quiet::<EditorView>(c.editor)
                 .filter(|e| e.buffer.version() == c.version)
@@ -7016,6 +7041,11 @@ impl Workbench {
                 .sync_preview(tree, &mut self.analysis, &styler, self.waker.as_ref());
         }
         match self.intentions.chosen(tree) {
+            Some(intentions::Chosen::Command(tag)) => {
+                if let Some(fix) = self.test_fixes.get(tag).cloned() {
+                    self.apply_test_fix(tree, fix);
+                }
+            }
             Some(intentions::Chosen::Server(editor, action)) => {
                 self.apply_server_action(tree, editor, &action);
             }
@@ -7426,7 +7456,13 @@ impl Workbench {
                 (Some(f), "No Surround With templates for this file")
             }
         };
-        if find.is_none() && !asked {
+        // A failed test's quick fixes at the caret (D-631).
+        let commands = if matches!(what, Ask::Context { .. }) {
+            self.test_fix_commands(tree, editor)
+        } else {
+            Vec::new()
+        };
+        if find.is_none() && !asked && commands.is_empty() {
             self.notice = Some(match what {
                 Ask::Context { .. } => "No language server for this file".into(),
                 _ => empty.into(),
@@ -7475,6 +7511,7 @@ impl Workbench {
             server: (!asked).then(Vec::new),
             native: find.is_none().then(Vec::new),
             hints,
+            commands,
             hide: finder
                 .as_ref()
                 .map(|f| f.hide_kinds.clone())
@@ -8934,12 +8971,17 @@ impl Workbench {
             .sync(tree, &mut self.analysis, &open, &shown, self.waker.as_ref());
         // The bulb follows the active editor's caret (D-508).
         let active = self.editors.active().map(|d| (d.editor, d.path.clone()));
+        // A failed test's line has quick fixes (D-631).
+        let fix_here = active
+            .as_ref()
+            .is_some_and(|(e, _)| self.failed_at_caret(tree, *e).is_some());
         self.bulb.sync(
             tree,
             &mut self.analysis,
             active.as_ref().map(|(e, p)| (*e, p.as_path())),
             &self.intention_finders,
             self.intentions.is_open(),
+            fix_here,
             self.waker.as_ref(),
         );
         self.run_gutter
@@ -9143,10 +9185,18 @@ impl Workbench {
             .max(indent)
             .min(text.len());
         let word = |c: char| c.is_alphanumeric() || c == '_';
-        let end = start
-            + text[start..]
+        let word_end = |from: usize| {
+            from + text[from..]
                 .find(|c: char| !word(c))
-                .unwrap_or(text.len() - start);
+                .unwrap_or(text.len() - from)
+        };
+        let (mut start, mut end) = (start, word_end(start));
+        // A path's call (`a::b::call(…)`): its last segment, the name
+        // (D-631).
+        while end > start && text[end..].starts_with("::") && text[end + 2..].starts_with(word) {
+            start = end + 2;
+            end = word_end(start);
+        }
         let end = if end > start { end } else { text.len() };
         (start, end.max(start + 1))
     }
@@ -9164,6 +9214,7 @@ impl Workbench {
         }
         self.failed_lines_for = key;
         let failed = self.run.failed_lines();
+        self.failed_marks.clear();
         for (editor, path) in &docs {
             let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) else {
                 continue;
@@ -9191,10 +9242,110 @@ impl Workbench {
                     }
                 })
                 .collect();
+            let by_message: Vec<(String, run::FailedLine)> = marks
+                .iter()
+                .zip(failed.iter().filter(|f| f.path == *path && f.line < lines))
+                .map(|(m, f)| (m.message.clone(), f.clone()))
+                .collect();
+            if !by_message.is_empty() {
+                self.failed_marks.insert(*editor, by_message);
+            }
             for r in e.set_extra_diagnostics(marks) {
                 tree.invalidate(r);
             }
         }
+    }
+
+    /// The failed test marked at `editor`'s caret (D-631), if any: a
+    /// mark of `mark_failed_lines` (moved with edits) with the caret in it.
+    fn failed_at_caret(&self, tree: &mut WidgetTree, editor: WidgetId) -> Option<run::FailedLine> {
+        let marks = self.failed_marks.get(&editor)?;
+        let e = tree.get_mut_quiet::<EditorView>(editor)?;
+        let (line, col) = e.buffer.char_to_line_col(e.buffer.caret());
+        let text = e.buffer.line(line).to_string();
+        let byte = text.char_indices().nth(col).map_or(text.len(), |(b, _)| b);
+        let d = e
+            .extra_diagnostics()
+            .iter()
+            .find(|d| d.runtime && d.line == line && d.start <= byte && byte <= d.end)?;
+        marks
+            .iter()
+            .find(|(m, _)| *m == d.message)
+            .map(|(_, f)| f.clone())
+    }
+
+    /// A failed line's quick fixes (D-631), IntelliJ's failed line
+    /// inspection's: Debug 'TEST' (when its configuration type debugs),
+    /// then Run 'TEST', the test's own ▶ configuration.
+    fn test_fix_commands(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+    ) -> Vec<intentions::Command> {
+        self.test_fixes.clear();
+        let Some(f) = self.failed_at_caret(tree, editor) else {
+            return Vec::new();
+        };
+        let Some(m) = self
+            .markers
+            .get(&editor)
+            .and_then(|(_, ms)| ms.iter().find(|m| m.test.as_deref() == Some(&f.test)))
+            .cloned()
+        else {
+            return Vec::new();
+        };
+        let debuggable = self
+            .run_configs
+            .kind(&m.kind)
+            .is_some_and(|t| t.debug.is_some());
+        let mut out = Vec::new();
+        if debuggable {
+            out.push(intentions::Command {
+                title: format!("Debug '{}'", m.name),
+                icon: Some(oxide_ui::icons::run_debug().clone()),
+                preview:
+                    "Debugs the enclosing test and adds a breakpoint on the line of this line."
+                        .into(),
+                tag: self.test_fixes.len(),
+            });
+            self.test_fixes.push(TestFix {
+                marker: m.clone(),
+                debug: true,
+                top: f.top.clone(),
+            });
+        }
+        out.push(intentions::Command {
+            title: format!("Run '{}'", m.name),
+            icon: Some(oxide_ui::icons::run_run().clone()),
+            preview: "Runs the enclosing test.".into(),
+            tag: self.test_fixes.len(),
+        });
+        self.test_fixes.push(TestFix {
+            marker: m,
+            debug: false,
+            top: None,
+        });
+        out
+    }
+
+    /// A failed line's quick fix chosen (D-631): Run runs the test's
+    /// configuration; Debug first adds a line breakpoint where the failure
+    /// is in the project (IntelliJ's top stack trace line), unless one is
+    /// there, then debugs it.
+    fn apply_test_fix(&mut self, tree: &mut WidgetTree, fix: TestFix) {
+        let name = self.marker_configuration(&fix.marker);
+        if !fix.debug {
+            self.run_configuration(&name);
+            return;
+        }
+        if let Some((path, line)) = &fix.top
+            && self.debuggable(path)
+            && self.debug.breakpoints.at(path, *line).is_none()
+        {
+            self.debug.breakpoints.add(path, *line, false);
+            self.debug.breakpoints_changed(path);
+        }
+        self.debug_configuration(tree, &name);
     }
 
     /// Run markers in open editors (recomputed when their text changes),
@@ -9392,7 +9543,17 @@ impl Workbench {
             }
         }
         self.run_hierarchy(tree);
+        self.run.autotest_delay = self.settings.int("test.autotest_delay").max(0) as u64;
         let out = self.run.sync(tree, self.waker.as_ref());
+        // Set Auto-Test Delay (D-634): the project's.
+        if let Some(secs) = out.autotest_delay {
+            self.settings.set(
+                "test.autotest_delay",
+                Some(serde_json::Value::from(secs)),
+                settings::Scope::Project,
+            );
+            self.save_settings();
+        }
         // "Nothing to show" without runs (D-239).
         for link in self.run.take_empty_links() {
             match link {
@@ -9572,26 +9733,39 @@ impl Workbench {
             .find(|m| m.test.is_none())
     }
 
-    /// The configuration running a file's or folder's tests (D-621): a
-    /// profile's, for a folder, or a file whose ▶s include a test.
-    fn tests_in_path(&self, path: &Path) -> Option<profile::RunRequest> {
+    /// The configuration running the selection's tests (D-621, D-633):
+    /// a profile's for one folder, or for the files among the selection
+    /// whose ▶s include a test (IntelliJ's "Test multiple selected
+    /// files" for several; folders in a selection of several are left
+    /// out, as there).
+    fn tests_in_paths(&self, paths: &[PathBuf]) -> Option<profile::RunRequest> {
         if self.tests_in.is_empty() {
             return None;
         }
-        if path.is_file() {
+        let with_tests = |path: &Path| -> Option<()> {
             let ext = path.extension().and_then(|x| x.to_str()).unwrap_or("");
             let (_, find) = self.run_markers.iter().find(|(e, _)| e.contains(&ext))?;
             if std::fs::metadata(path).ok()?.len() > 1 << 20 {
                 return None;
             }
             let text = std::fs::read_to_string(path).ok()?;
-            if !find.markers(path, &text).iter().any(|m| m.test.is_some()) {
-                return None;
-            }
-        } else if !path.is_dir() {
+            find.markers(path, &text)
+                .iter()
+                .any(|m| m.test.is_some())
+                .then_some(())
+        };
+        let asked: Vec<PathBuf> = match paths {
+            [one] if one.is_dir() => vec![one.clone()],
+            _ => paths
+                .iter()
+                .filter(|p| p.is_file() && with_tests(p).is_some())
+                .cloned()
+                .collect(),
+        };
+        if asked.is_empty() {
             return None;
         }
-        self.tests_in.iter().find_map(|f| f(path))
+        self.tests_in.iter().find_map(|f| f(&asked))
     }
 
     /// Run Context Configuration in the Project tree (D-621): the
@@ -9606,13 +9780,12 @@ impl Workbench {
             .get_mut_quiet::<oxide_ui::tree::TreeView>(view)
             .map(|v| v.selected_paths())
             .unwrap_or_default();
-        let [path] = selected.as_slice() else {
-            return None;
-        };
-        if let Some(m) = self.file_main_marker(path) {
+        if let [path] = selected.as_slice()
+            && let Some(m) = self.file_main_marker(path)
+        {
             return Some(m);
         }
-        let r = self.tests_in_path(path)?;
+        let r = self.tests_in_paths(&selected)?;
         Some(profile::RunMarker {
             line: 0,
             kind: r.kind,
@@ -18110,12 +18283,23 @@ struct CtxActions {
     /// Type hints on the caret's line the server can write in (D-533),
     /// listed first.
     hints: Vec<language::Intention>,
+    /// The workbench's own quick fixes (D-631), first of all.
+    commands: Vec<intentions::Command>,
     hide: Vec<&'static str>,
     hide_titles: Vec<&'static str>,
     /// What to say when nothing's found.
     empty: &'static str,
     /// Only a refactoring's actions (D-597).
     only: Option<intentions::Refactoring>,
+}
+
+/// A failed line's quick fix (D-631): the test's ▶, and for Debug where
+/// to stop first.
+#[derive(Clone)]
+struct TestFix {
+    marker: profile::RunMarker,
+    debug: bool,
+    top: Option<(PathBuf, usize)>,
 }
 
 /// What an editor's gutter icons were made from: the run markers' key,
@@ -20497,6 +20681,9 @@ mod tests {
         let line = "    (a)";
         assert_eq!(r(line, 4), (4, 7));
         assert_eq!(r("", 3), (0, 1));
+        // A path's call: its name (D-631).
+        let line = "        assert_eq!(depx::biggest(&v), 0);";
+        assert_eq!(r(line, 19), (25, 32));
     }
 
     #[test]
@@ -21288,6 +21475,74 @@ mod tests {
         // Again: the same configuration, not another.
         perform(&mut wb, &mut tree, &run::RUN_CONTEXT);
         assert_eq!(wb.run_configs.list.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A failed line's quick fixes (D-631): with the caret in its mark,
+    /// Run '…' (and Debug '…' where the type debugs) for the test's ▶;
+    /// Run runs it. Elsewhere on the line, none.
+    #[test]
+    fn a_failed_lines_quick_fixes_run_its_test() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.set_run_config_types(Rc::new(vec![run_configs::program_type()]));
+        let marker = profile::RunMarker {
+            line: 0,
+            kind: "program".into(),
+            name: "Test alpha".into(),
+            values: [("program".to_string(), "/bin/echo".to_string())].into(),
+            test: Some("t::alpha".into()),
+        };
+        let m = marker.clone();
+        wb.set_run_markers(vec![(
+            vec!["txt"],
+            profile::RunMarkers {
+                find: std::sync::Arc::new(|_, _| Vec::new()),
+                mark: Box::new(move |_, _| vec![m.clone()]),
+            },
+        )]);
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        wb.run_runs(&mut tree);
+        let editor = wb.editors.docs[0].editor;
+        let failed = run::FailedLine {
+            path: dir.join("a.txt"),
+            line: 0,
+            column: 0,
+            message: "boom".into(),
+            test: "t::alpha".into(),
+            top: Some((dir.join("a.txt"), 0)),
+        };
+        let mark = oxide_editor::EditorDiagnostic {
+            line: 0,
+            start: 0,
+            end: 3,
+            message: "Test t::alpha failed: boom".into(),
+            error: false,
+            runtime: true,
+        };
+        wb.failed_marks
+            .insert(editor, vec![(mark.message.clone(), failed.clone())]);
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        e.set_extra_diagnostics(vec![mark]);
+        e.buffer.set_caret(1, false);
+        assert_eq!(wb.failed_at_caret(&mut tree, editor), Some(failed));
+        let fixes = wb.test_fix_commands(&mut tree, editor);
+        let titles: Vec<&str> = fixes.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["Run 'Test alpha'"],
+            "no Debug: the type doesn't debug"
+        );
+        let fix = wb.test_fixes[fixes[0].tag].clone();
+        wb.apply_test_fix(&mut tree, fix);
+        assert_eq!(
+            wb.run.last.as_ref().map(|c| c.name.as_str()),
+            Some("Test alpha")
+        );
+        // Past the mark: nothing.
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        let end = e.buffer.line(0).chars().count();
+        e.buffer.set_caret(end.max(4), false);
+        assert!(wb.test_fix_commands(&mut tree, editor).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

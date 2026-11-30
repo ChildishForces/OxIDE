@@ -11,7 +11,7 @@ When a run configuration runs tests, OxIDE shows its results in a test runner in
 
 - **From the gutter:** click the ▶ beside a test, or beside a group of tests (such as a module of tests), and choose **Run '…'** or **Debug '…'**. A group's ▶ runs every test in it.
 - **From the caret:** {{action:run.runContext}} runs the test or group at or above the caret; {{action:debug.debugContext}} debugs it. The editor's context menu offers both.
-- **From the Project view:** right-click a file with tests, or a folder of tests, and choose **Run '…'**, or select it and press {{action:run.runContext}}. Which folders count depends on the language's tooling. See [Project view](doc:project-view).
+- **From the Project view:** right-click a file with tests, or a folder of tests, and choose **Run '…'** or **Debug '…'**, or select it and press {{action:run.runContext}}. Select several files (⌘-click or ⇧-click) to run all their tests at once. Which folders count, and how several files run, depends on the language's tooling. See [Project view](doc:project-view).
 - **A test configuration:** select a configuration that runs tests in the title bar and click **Run**, or press {{keys:run.run}}. Configurations the project suggests often include one per test suite. See [Run configurations](doc:run-configurations).
 
 The results open in the **Run** tool window ({{action:toolwindow.run}}), in that configuration's tab.
@@ -29,8 +29,9 @@ The toggles above the tree:
 | **Show Passed** | Shows or hides tests that passed. |
 | **Show Ignored** | Shows or hides ignored tests. |
 | **Expand All** / **Collapse All** | Opens or closes every group. |
+| **Test Runner Settings** (the gear) | **Set Auto-Test Delay**: how long [Rerun Automatically](#rerun-automatically) waits after a change, 1 to 10 seconds. |
 
-**On the right**, above the output, the status sums up the run, for example "Tests failed: 1, passed: 2 of 4 tests – 5 ms" or "Tests passed: 3 of 3 tests – 5 ms", with a progress strip that turns red once a test fails. Below it is the output: the whole run's when the tree's top node is selected, otherwise just the selected test's (or group's). A failure's message is in red, and its `file:line` reference is a link you can click.
+**On the right**, above the output, the status sums up the run, for example "Tests failed: 1, passed: 2 of 4 tests – 5 ms" or "Tests passed: 3 of 3 tests – 5 ms", with a progress strip that turns red once a test fails. Below it is the output: the whole run's when the tree's top node is selected, otherwise just the selected test's (or group's). A failure's message is in red, and its `file:line` reference is a link you can click. A failed equality assertion is printed as IntelliJ prints one: what the test printed, the assertion's message, its **Expected** and **Actual** values (when each fits on a line), a **&lt;Click to see difference&gt;** link that opens [View Difference](#view-difference), then where it failed.
 
 ## Rerun failed tests
 
@@ -40,7 +41,7 @@ To run the whole set again, use **Rerun** in the toolbar or in the title bar.
 
 ## Rerun automatically
 
-Click **Rerun Automatically** in the Run tool window's toolbar while a test run is shown to have it run again whenever the project's files change, as IntelliJ's auto-test does. The button stays pressed while it's on. Each time a file changes on disk (your saves, autosaves included, or another app's changes; not build output or other excluded folders), OxIDE waits for the delay and then reruns that configuration in its tab. A run that's still going finishes first. The delay is **AutoTest delay** in **Settings ▸ Build, Execution, Deployment ▸ Build**, 3 seconds at first. Click the button again to turn it off. It lasts until OxIDE quits.
+Click **Rerun Automatically** (a ▶ with a circling arrow) in the Run tool window's toolbar while a test run is shown to have it run again whenever the project's files change, as IntelliJ's auto-test does. The button stays pressed while it's on. Each time a file changes on disk (your saves, autosaves included, or another app's changes; not build output or other excluded folders), OxIDE waits for the delay and then reruns that configuration in its tab. A run that's still going finishes first. The delay is 3 seconds at first; change it for the project with the test runner's **Test Runner Settings** (the gear above the results tree) ▸ **Set Auto-Test Delay**, 1 to 10 seconds, as in IntelliJ. It's also **AutoTest delay** in **Settings ▸ Build, Execution, Deployment ▸ Build**. Click the button again to turn it off. It lasts until OxIDE quits.
 
 ## Going to a test's source
 
@@ -50,11 +51,16 @@ Click **Rerun Automatically** in the Run tool window's toolbar while a test run 
 
 ## The failed line in the editor
 
-When a test fails and its tool says where (the line of the failed assertion), the failing call on that line is underlined in the editor with an orange dotted line, as IntelliJ's failed line inspection marks runtime errors. Hover over it, or look at the end of the line, to read the failure's message. The mark is counted with the file's other problems and has a mark in the error stripe. It goes away when that test passes in a later run.
+When a test fails and its tool says where (the line of the failed assertion), the failing call on that line is underlined in the editor with an orange dotted line, as IntelliJ's failed line inspection marks runtime errors. When it failed somewhere else (in a helper, in a library), the mark goes on the test's own line that led there, as IntelliJ walks the stack to the test. Hover over it, or look at the end of the line, to read the failure's message. The mark is counted with the file's other problems and has a mark in the error stripe. It goes away when that test passes in a later run.
+
+With the caret on the mark, a red bulb shows, and {{action:editor.showIntentionActions}} offers the inspection's quick fixes:
+
+- **Debug '…'** adds a line breakpoint where the failure happened in your project (the innermost place in its stack that is in the project, which may be in a helper the test called) and debugs the test, so it stops just before failing;
+- **Run '…'** runs the test again.
 
 ## View Difference
 
-When a test fails an equality assertion, its expected and actual values can be compared side by side: right-click the test in the results tree and choose **View Difference**, or select it and press {{keys:editor.duplicateLine}}. The values open in a diff tab, **Expected** on the left and **Actual** on the right, with the differences highlighted, as in IntelliJ's Comparison Failure window. Which assertions count depends on the language.
+When a test fails an equality assertion, its expected and actual values can be compared side by side: right-click the test in the results tree and choose **View Difference**, select it and press {{keys:editor.duplicateLine}}, or click **&lt;Click to see difference&gt;** in its output. The values open in a diff tab, **Expected** on the left and **Actual** on the right, with the differences highlighted, as in IntelliJ's Comparison Failure window. Which assertions count depends on the language.
 
 ## Results in the gutter
 

@@ -19,7 +19,7 @@ use oxide_workbench::profile::{DebugPlan, RunConfig};
 use oxide_workbench::run_configs::{
     CWD, ConfigField, ConfigType, FieldKind, Values, folder, join_args, split_args,
 };
-use oxide_workbench::test_runner::{Failure, TestEvent, TestFormat, TestOutput};
+use oxide_workbench::test_runner::{Failure, Frame, TestEvent, TestFormat, TestOutput};
 
 /// What `cargo` calls the target a file belongs to.
 #[derive(Clone, Debug, PartialEq)]
@@ -290,8 +290,14 @@ fn libtest() -> Box<dyn TestOutput> {
 }
 
 impl TestOutput for Libtest {
-    fn failure(&self, name: &str, output: &str) -> Option<Failure> {
-        libtest_failure(name, output)
+    fn failure(&self, name: &str, output: &str, cwd: &Path) -> Option<Failure> {
+        let mut f = libtest_failure(name, output)?;
+        // A doctest's place is in the program rustdoc made of it: in its
+        // example, in the source (D-631).
+        if doctest_parts(name).is_some() {
+            f.at = f.at.take().and_then(|at| doctest_place(name, &at, cwd));
+        }
+        Some(f)
     }
 
     /// A doctest (`src/lib.rs - Point::origin (line 18)`) under its file;
@@ -357,9 +363,12 @@ fn doctest_parts(name: &str) -> Option<(&str, &str)> {
 
 /// What a failed test's output says (D-622, D-623): the panic's place
 /// (`panicked at src/lib.rs:39:9:`, or before Rust 1.73 `panicked at
-/// 'message', src/lib.rs:39:9`), its message, and an `assert_eq!`'s two
+/// 'message', src/lib.rs:39:9`), its message, an `assert_eq!`'s two
 /// sides (`left` as actual, `right` as expected, as intellij-rust has
-/// them: D-629). A doctest's place is in the generated program, so it has none.
+/// them: D-629), and its backtrace's frames (D-631; `RUST_BACKTRACE` is
+/// the configuration's, Short by default). A doctest's place is in the
+/// program rustdoc made, as printed (see [`doctest_place`]); its frames
+/// have no places of ours.
 fn libtest_failure(name: &str, output: &str) -> Option<Failure> {
     let lines: Vec<&str> = output.lines().collect();
     let at = lines.iter().position(|l| l.contains(" panicked at "))?;
@@ -404,20 +413,312 @@ fn libtest_failure(name: &str, output: &str) -> Option<Failure> {
         })
     };
     let equal = message.contains("left == right");
-    let compare = match (equal, side("left:"), side("right:")) {
-        (true, Some(l), Some(r)) => Some((pretty_debug(&r), pretty_debug(&l))),
-        _ => None,
+    let (compare, printed) = match (equal, side("left:"), side("right:")) {
+        (true, Some(l), Some(r)) => (
+            Some((pretty_debug(&r), pretty_debug(&l))),
+            Some((r.clone(), l.clone())),
+        ),
+        _ => (None, None),
     };
-    let at = if doctest_parts(name).is_some() {
-        None
+    let stack = if doctest_parts(name).is_some() {
+        Vec::new()
     } else {
-        place
+        backtrace_frames(&lines[at + 1..], name)
     };
     Some(Failure {
-        at,
+        at: place,
         message,
         compare,
+        printed,
+        stack,
     })
+}
+
+/// A backtrace's frames with places (D-631), innermost first: each
+/// `  N: function` (`N: 0x… - function::h…` with `RUST_BACKTRACE=full`)
+/// and the `at FILE:LINE:COL` under it (an inlined call has a name and a
+/// place of its own). A frame is the test's own when its function, past
+/// closures and async blocks (`{closure#0}`), is the test (`crate::` and
+/// the test's path).
+fn backtrace_frames(lines: &[&str], test: &str) -> Vec<Frame> {
+    let Some(start) = lines.iter().position(|l| l.starts_with("stack backtrace:")) else {
+        return Vec::new();
+    };
+    let own = |function: &str| {
+        let mut f = function;
+        // A full backtrace's hash.
+        if let Some((head, hash)) = f.rsplit_once("::h")
+            && hash.len() == 16
+            && hash.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            f = head;
+        }
+        while let Some((head, last)) = f.rsplit_once("::") {
+            if !last.starts_with('{') {
+                break;
+            }
+            f = head;
+        }
+        !f.starts_with('<') && (f == test || f.ends_with(&format!("::{test}")))
+    };
+    let mut out = Vec::new();
+    let mut function: Option<&str> = None;
+    for l in &lines[start + 1..] {
+        let t = l.trim();
+        if let Some(place) = t.strip_prefix("at ") {
+            let mut parts = place.rsplitn(3, ':');
+            let (Some(a), Some(b), Some(c)) = (parts.next(), parts.next(), parts.next()) else {
+                continue;
+            };
+            let (file, line, column) = match (b.parse::<usize>(), a.parse::<usize>()) {
+                (Ok(line), Ok(col)) => (c.to_string(), line, col),
+                // `FILE:LINE` without a column.
+                (Err(_), Ok(line)) => (format!("{c}:{b}"), line, 1),
+                _ => continue,
+            };
+            let file = file.strip_prefix("./").unwrap_or(&file).to_string();
+            out.push(Frame {
+                file,
+                line,
+                column,
+                test: function.is_some_and(own),
+            });
+            continue;
+        }
+        let Some((n, rest)) = t.split_once(':') else {
+            break;
+        };
+        if n.is_empty() || !n.chars().all(|c| c.is_ascii_digit()) {
+            break;
+        }
+        let rest = rest.trim();
+        // `0x… - function` in a full backtrace.
+        let rest = match rest.split_once(" - ") {
+            Some((addr, f)) if addr.starts_with("0x") => f,
+            _ => rest,
+        };
+        function = Some(rest);
+    }
+    out
+}
+
+/// Where a doctest failed in its source (D-631): rustdoc runs each
+/// example as a program of its own (its place: the example's file and
+/// its line in that program) or, from edition 2024, many in one bundle
+/// (the bundle's file and line). Either way the line is found in the
+/// example, then in the file: the opening fence is rustdoc's `(line N)`,
+/// and the example's lines follow it. `None` when it can't be told.
+fn doctest_place(
+    name: &str,
+    (file, line, col): &(String, usize, usize),
+    cwd: &Path,
+) -> Option<(String, usize, usize)> {
+    let (source, rest) = doctest_parts(name)?;
+    let fence: usize = rest
+        .rsplit_once("(line ")?
+        .1
+        .trim_end_matches(')')
+        .parse()
+        .ok()?;
+    let path = cwd
+        .ancestors()
+        .map(|d| d.join(source))
+        .find(|p| p.is_file())?;
+    let text = std::fs::read_to_string(&path).ok()?;
+    // The fence in the file (a block's may be a line below rustdoc's).
+    let (fence, example) = crate::runnables::example_lines(&text, fence)?;
+    let fence = fence + 1;
+    // rustdoc's unindent: the least indentation of the example and its
+    // fence goes.
+    let indent = |s: &str| s.chars().take_while(|c| *c == ' ').count();
+    let fence_indent = {
+        let mut scan = crate::runnables::DocScan::default();
+        let mut last = None;
+        for l in text.lines().take(fence) {
+            last = scan.line(l);
+        }
+        indent(&last?.text)
+    };
+    let unindent = example
+        .iter()
+        .filter(|d| !d.text.trim().is_empty())
+        .map(|d| indent(&d.text))
+        .chain([fence_indent])
+        .min()
+        .unwrap_or(0);
+    // Each line as rustdoc puts it in the program: unindented, a hidden
+    // line's `# ` dropped; and how many chars that drops.
+    let code: Vec<(String, usize)> = example
+        .iter()
+        .map(|d| {
+            let t: String = d.text.chars().skip(unindent).collect();
+            match t.strip_prefix("# ") {
+                Some(h) => (h.to_string(), unindent + 2),
+                None if t == "#" => (String::new(), unindent + 1),
+                None => (t, unindent),
+            }
+        })
+        .collect();
+    let index = if file.contains("doctest_bundle_") {
+        bundle_index(Path::new(file), *line, &code)?
+    } else {
+        let lib = path
+            .ancestors()
+            .find(|d| d.join("Cargo.toml").is_file())
+            .and_then(lib_name)
+            .unwrap_or_default();
+        let header = doctest_header(&text_of_root(&path), &lib, &code);
+        line.checked_sub(header + 1)?
+    };
+    let d = example.get(index)?;
+    let (_, dropped) = &code[index];
+    Some((
+        source.to_string(),
+        fence + 1 + index,
+        d.start + dropped + col,
+    ))
+}
+
+/// The library's crate root's text (`src/lib.rs`, found above `file`),
+/// for its `#![doc(test(…))]` options.
+fn text_of_root(file: &Path) -> String {
+    file.ancestors()
+        .find(|d| d.join("Cargo.toml").is_file())
+        .and_then(|d| std::fs::read_to_string(d.join("src/lib.rs")).ok())
+        .unwrap_or_default()
+}
+
+/// A package's library's crate name: its `[lib]`'s `name`, else the
+/// package's, `-` as `_`.
+fn lib_name(pkg_dir: &Path) -> Option<String> {
+    let toml = std::fs::read_to_string(pkg_dir.join("Cargo.toml")).ok()?;
+    let mut section = "";
+    let mut names: (Option<String>, Option<String>) = (None, None);
+    for line in toml.lines() {
+        let l = line.trim();
+        if l.starts_with('[') {
+            section = if l == "[lib]" {
+                "lib"
+            } else if l == "[package]" {
+                "package"
+            } else {
+                ""
+            };
+        } else if let Some(v) = l.strip_prefix("name")
+            && let Some(v) = v.trim_start().strip_prefix('=')
+        {
+            let v = Some(v.trim().trim_matches('"').to_string());
+            match section {
+                "lib" => names.0 = v,
+                "package" => names.1 = v,
+                _ => {}
+            }
+        }
+    }
+    names.0.or(names.1).map(|n| n.replace('-', "_"))
+}
+
+/// How many lines rustdoc puts before an example's first in the program
+/// it makes of it (`make_test`): `#![allow(unused)]`, or instead the
+/// crate root's `#![doc(test(attr(…)))]` attributes, a line each; the
+/// crate's own `extern crate` (two lines) when the example names the
+/// crate and doesn't declare it itself (unless `no_crate_inject`); and
+/// `fn main() {` unless the example has its own `main`. Crate attributes
+/// and `extern crate`s in the example move above `main` with it, so they
+/// don't change the count.
+fn doctest_header(root: &str, lib: &str, code: &[(String, usize)]) -> usize {
+    let test_opts = root
+        .find("#![doc(test(")
+        .map(|i| {
+            let rest = &root[i + "#![doc(test(".len()..];
+            let mut depth = 1;
+            let end = rest
+                .char_indices()
+                .find(|&(_, c)| {
+                    match c {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        _ => {}
+                    }
+                    depth == 0
+                })
+                .map_or(rest.len(), |(i, _)| i);
+            rest[..end].to_string()
+        })
+        .unwrap_or_default();
+    let no_inject = test_opts.contains("no_crate_inject");
+    let attrs = test_opts
+        .find("attr(")
+        .map(|i| {
+            // The attributes in `attr(…)`, split at top-level commas.
+            let inner = &test_opts[i + 5..];
+            let (mut depth, mut count, mut any) = (1, 1, false);
+            for c in inner.chars() {
+                match c {
+                    '(' | '[' => depth += 1,
+                    ')' | ']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    ',' if depth == 1 => count += 1,
+                    c if !c.is_whitespace() => any = true,
+                    _ => {}
+                }
+            }
+            if any { count } else { 0 }
+        })
+        .unwrap_or(0);
+    let all: String = code
+        .iter()
+        .map(|(l, _)| l.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut header = if attrs == 0 { 1 } else { attrs };
+    let declared = all.contains(&format!("extern crate {lib}"));
+    if !no_inject && !lib.is_empty() && lib != "std" && !declared && all.contains(lib) {
+        header += 2;
+    }
+    let has_main = code.iter().any(|(l, _)| {
+        let mut t = l.trim_start();
+        for q in ["pub ", "async ", "unsafe ", "const "] {
+            t = t.strip_prefix(q).unwrap_or(t);
+        }
+        t.strip_prefix("fn main")
+            .is_some_and(|r| r.trim_start().starts_with('(') || r.trim_start().starts_with('<'))
+    });
+    if !has_main {
+        header += 1;
+    }
+    header
+}
+
+/// An example's line (0-based) for a 1-based line of rustdoc's bundle of
+/// merged doctests (edition 2024): the bundle's module around it holds
+/// the example's lines in order; where they line up gives the offset.
+/// `None` if the bundle is gone (rustdoc deletes it unless asked to keep
+/// it, see [`persist_doctests`]) or doesn't hold this example.
+fn bundle_index(bundle: &Path, line: usize, code: &[(String, usize)]) -> Option<usize> {
+    let text = std::fs::read_to_string(bundle).ok()?;
+    let lines: Vec<&str> = text.lines().collect();
+    let at = line.checked_sub(1)?;
+    let start = (0..=at.min(lines.len().checked_sub(1)?))
+        .rev()
+        .find(|&i| lines[i].starts_with("pub mod __doctest_"))?;
+    let end = (start + 1..lines.len())
+        .find(|&i| lines[i].starts_with("pub mod __doctest_"))
+        .unwrap_or(lines.len());
+    let module = &lines[start..end];
+    let fits = |j: usize| {
+        code.iter().enumerate().all(|(k, (c, _))| {
+            module
+                .get(j + k)
+                .is_some_and(|m| m.trim_end() == c.trim_end())
+        })
+    };
+    let first = (0..module.len()).find(|&j| fits(j))?;
+    (at - start).checked_sub(first).filter(|&k| k < code.len())
 }
 
 /// A value's `Debug` text laid out as `{:#?}` would (D-623), so a diff
@@ -660,6 +961,15 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 env.push(("RUSTC_BOOTSTRAP".to_string(), "1".to_string()));
             }
             env.push(("RUST_BACKTRACE".to_string(), backtrace(v).to_string()));
+            let cwd = folder(root, v.get(CWD));
+            // Edition 2024's merged doctests fail in a bundle rustdoc
+            // deletes: kept, so their failed lines can be found (D-631).
+            if runs_tests(&args)
+                && !nextest
+                && let Some(flags) = persist_doctests(&args, &cwd)
+            {
+                env.push(("RUSTDOCFLAGS".to_string(), flags));
+            }
             let mut args = with_options(root, v, args);
             if nextest {
                 args = nextest_args(args);
@@ -672,7 +982,7 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 name: String::new(),
                 program,
                 args,
-                cwd: folder(root, v.get(CWD)),
+                cwd,
                 env,
             })
         }),
@@ -707,6 +1017,79 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         }),
         destination: None,
     }
+}
+
+/// `RUSTDOCFLAGS` keeping rustdoc's merged doctests (D-631): a test run
+/// that runs doctests (`--doc`, or no target chosen) in an edition 2024
+/// package (or workspace) has rustdoc keep what it builds
+/// (`-Zunstable-options --persist-doctests DIR`; test runs already have
+/// `RUSTC_BOOTSTRAP=1`), in a folder of the temporary directory emptied
+/// first, so a merged doctest's place, in its bundle, can be read. Not
+/// when the user's own rustdoc flags would be replaced (`RUSTDOCFLAGS`,
+/// `CARGO_ENCODED_RUSTDOCFLAGS`, or `rustdocflags` in a Cargo config).
+fn persist_doctests(args: &[String], cwd: &Path) -> Option<String> {
+    let cargo: Vec<&String> = args.iter().take_while(|a| *a != "--").collect();
+    let targets = [
+        "--lib",
+        "--bin",
+        "--bins",
+        "--test",
+        "--tests",
+        "--example",
+        "--examples",
+        "--bench",
+        "--benches",
+        "--all-targets",
+    ];
+    let doc = cargo.iter().any(|a| *a == "--doc");
+    if !doc && cargo.iter().any(|a| targets.contains(&a.as_str())) {
+        return None;
+    }
+    if std::env::var_os("RUSTDOCFLAGS").is_some()
+        || std::env::var_os("CARGO_ENCODED_RUSTDOCFLAGS").is_some()
+    {
+        return None;
+    }
+    let edition_2024 = |dir: &Path| {
+        std::fs::read_to_string(dir.join("Cargo.toml")).is_ok_and(|t| {
+            t.lines().any(|l| {
+                let l: String = l.chars().filter(|c| !c.is_whitespace()).collect();
+                l == "edition=\"2024\""
+            })
+        })
+    };
+    let pkg = cwd.ancestors().find(|d| d.join("Cargo.toml").is_file())?;
+    if !edition_2024(pkg) && !edition_2024(&workspace_root(pkg)) {
+        return None;
+    }
+    let home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")));
+    let configs = cwd
+        .ancestors()
+        .map(|d| d.join(".cargo"))
+        .chain(home)
+        .flat_map(|d| [d.join("config.toml"), d.join("config")]);
+    for c in configs {
+        if std::fs::read_to_string(c).is_ok_and(|t| t.contains("rustdocflags")) {
+            return None;
+        }
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    cwd.hash(&mut h);
+    let dir = std::env::temp_dir()
+        .join("oxide-doctests")
+        .join(format!("{:016x}", h.finish()));
+    let _ = std::fs::remove_dir_all(&dir);
+    if dir.to_str()?.contains(' ') {
+        // RUSTDOCFLAGS splits at spaces.
+        return None;
+    }
+    Some(format!(
+        "-Zunstable-options --persist-doctests {}",
+        dir.display()
+    ))
 }
 
 /// The configurations a Cargo workspace suggests (D-175), as RustRover's
@@ -845,7 +1228,7 @@ pub fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
         adapter: None,
         download: None,
         launch: Box::new(move |stdout: &str| {
-            let program = executable(stdout, test).ok_or("Cargo built no executable to debug")?;
+            let program = executable(stdout, test)?;
             Ok(serde_json::json!({
                 "program": program,
                 "args": program_args,
@@ -1189,12 +1572,16 @@ pub fn anything(line: &str) -> Option<oxide_workbench::profile::RunRequest> {
 }
 
 /// Running a file's or folder's tests from the Project tree (D-621), as
-/// intellij-rust's test producer does: a file is its module (`Test
-/// routes`: the target, then the module path as a filter; a target's own
-/// root, `tests/api.rs` or `src/lib.rs`, the whole target), a folder under
-/// a package's `tests` the test targets in it (`Tests in 'tests'`). The
-/// platform asks about a file only when it has tests.
-pub fn tests_in(path: &Path) -> Option<oxide_workbench::profile::RunRequest> {
+/// intellij-rust's test producer does (`CargoTestRunConfigurationProducer`):
+/// a file is its module (`Test routes`: the target, then the module path
+/// as a filter; a target's own root, `tests/api.rs` or `src/lib.rs`, the
+/// whole target); several files their targets, whole (`Test multiple
+/// selected files`, D-633; only within one package); a folder under a
+/// package's `tests` the test targets in it (`Tests in 'tests'`), the
+/// project's own folder all its tests (`All Tests`, `cargo test` there),
+/// and a package's folder its package's (`Tests in 'NAME'`, `test
+/// --package`). The platform asks about files only when they have tests.
+pub fn tests_in(paths: &[PathBuf]) -> Option<oxide_workbench::profile::RunRequest> {
     let request = |name: String, args: Vec<String>, cwd: &Path| {
         let mut values = cargo_values(&join_args(&args));
         values.insert(CWD.into(), cwd.to_string_lossy().into_owned());
@@ -1204,8 +1591,52 @@ pub fn tests_in(path: &Path) -> Option<oxide_workbench::profile::RunRequest> {
             values,
         })
     };
+    let path = match paths {
+        [one] => one.as_path(),
+        [] => return None,
+        several => {
+            // Their targets, in one package.
+            let mut pkg_dir: Option<PathBuf> = None;
+            let mut pkg = String::new();
+            let mut targets: Vec<Target> = Vec::new();
+            for p in several {
+                let (dir, name) = read_package(p)?;
+                if pkg_dir.as_ref().is_some_and(|d| *d != dir) {
+                    return None;
+                }
+                let (target, _) = locate(&dir, &name, p)?;
+                if !targets.contains(&target) {
+                    targets.push(target);
+                }
+                (pkg_dir, pkg) = (Some(dir), name);
+            }
+            let pkg_dir = pkg_dir?;
+            let mut args = vec!["test".to_string(), "--package".into(), pkg];
+            for t in targets {
+                args.extend(t.args());
+            }
+            return request("Test multiple selected files".into(), args, &pkg_dir);
+        }
+    };
     if path.is_dir() {
-        // The package the folder is in (its own manifest's, or above).
+        // The project's folder: all its tests; a member's: its own.
+        if path.join("Cargo.toml").is_file() {
+            let root = workspace_root(path);
+            if root == path {
+                return request("All Tests".into(), vec!["test".into()], path);
+            }
+            let (pkg_dir, pkg) = read_package(&path.join("Cargo.toml"))?;
+            if pkg_dir != path {
+                return None;
+            }
+            let dir = path.file_name()?.to_string_lossy().into_owned();
+            return request(
+                format!("Tests in '{dir}'"),
+                vec!["test".into(), "--package".into(), pkg],
+                &root,
+            );
+        }
+        // The package the folder is in.
         let (pkg_dir, pkg) = read_package(&path.join("Cargo.toml"))?;
         let tests = pkg_dir.join("tests");
         if !path.starts_with(&tests) {
@@ -1408,16 +1839,23 @@ fn cargo_command(values: &Values) -> (String, Vec<String>) {
     }
 }
 
-/// The executable cargo built (the last one; a test harness when `test`),
-/// from its JSON messages.
-fn executable(stdout: &str, test: bool) -> Option<String> {
-    stdout
+/// The executable cargo built (a test harness when `test`), from its
+/// JSON messages. Several (a folder's test targets, a package's binaries)
+/// can't be debugged as one: RustRover's message then (D-633).
+fn executable(stdout: &str, test: bool) -> Result<String, String> {
+    let mut found: Vec<String> = stdout
         .lines()
-        .rev()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
         .filter(|v| v["reason"] == "compiler-artifact")
         .filter(|v| !test || v["profile"]["test"] == true)
-        .find_map(|v| v["executable"].as_str().map(str::to_string))
+        .filter_map(|v| v["executable"].as_str().map(str::to_string))
+        .collect();
+    found.dedup();
+    match found.len() {
+        0 => Err("Cargo built no executable to debug".into()),
+        1 => Ok(found.remove(0)),
+        _ => Err("More than one artifact was produced. Please specify `--bin`, `--lib`, `--test` or `--example` flag explicitly.".into()),
+    }
 }
 
 /// LLDB commands loading the toolchain's Rust formatters (what
@@ -1506,6 +1944,15 @@ mod tests {
         assert!(
             (debug(&dir, &values).unwrap().launch)("").is_err(),
             "nothing built"
+        );
+        // Several test binaries (a folder's targets): RustRover's message
+        // (D-633).
+        let two = r#"{"reason":"compiler-artifact","profile":{"test":true},"executable":"/t/a-1"}
+{"reason":"compiler-artifact","profile":{"test":true},"executable":"/t/b-2"}"#;
+        let err = (debug(&dir, &values).unwrap().launch)(two).unwrap_err();
+        assert!(
+            err.starts_with("More than one artifact was produced"),
+            "{err}"
         );
         // `run` builds; what follows `--` goes to the program.
         let v = Values::from([
@@ -2008,9 +2455,154 @@ mod tests {
         assert_eq!((f.message.as_str(), f.compare), ("boom", None));
         let doc = "thread 'main' (1) panicked at src/lib.rs:6:1:\nassertion `left == right` failed\n  left: 0\n right: 1\n";
         let f = libtest_failure("src/lib.rs - Point::origin (line 18)", doc).unwrap();
-        assert_eq!(f.at, None);
+        assert_eq!(
+            f.at,
+            Some(("src/lib.rs".into(), 6, 1)),
+            "in rustdoc's program"
+        );
         assert_eq!(f.compare, Some(("1".into(), "0".into())));
+        assert_eq!(f.printed, Some(("1".into(), "0".into())));
         assert!(libtest_failure("c", "no panic here").is_none());
+    }
+
+    /// The backtrace's frames (D-631): their places, innermost first, the
+    /// test's own marked (past its closures), a full backtrace's
+    /// addresses and hashes read too.
+    #[test]
+    fn backtraces_give_frames_and_the_tests_own() {
+        let out = "\nthread 'deeper::finds_key' (35091972) panicked at src/lib.rs:46:10:\nno entry found for key\nstack backtrace:\n   0: __rustc::rust_begin_unwind\n             at /rustc/88d9/library/std/src/panicking.rs:679:5\n   1: core::panicking::panic_fmt\n             at /rustc/88d9/library/core/src/panicking.rs:80:14\n   2: core::panicking::assert_failed_inner\n   5: <std::collections::hash::map::HashMap<&str, i32> as core::ops::index::Index<&str>>::index\n             at /Users/u/.rustup/toolchains/stable/lib/rustlib/src/rust/library/std/src/collections/hash/map.rs:1517:23\n   6: s5b::deeper::lookup\n             at ./src/lib.rs:46:10\n   7: s5b::deeper::finds_key\n             at ./src/lib.rs:52:20\n   8: s5b::deeper::finds_key::{closure#0}\n             at ./src/lib.rs:50:19\n   9: <s5b::deeper::finds_key::{closure#0} as core::ops::function::FnOnce<()>>::call_once\n             at /rustc/88d9/library/core/src/ops/function.rs:250:5\nnote: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.\n";
+        let f = libtest_failure("deeper::finds_key", out).unwrap();
+        let frames: Vec<(&str, usize, usize, bool)> = f
+            .stack
+            .iter()
+            .map(|fr| (fr.file.as_str(), fr.line, fr.column, fr.test))
+            .collect();
+        assert_eq!(
+            frames,
+            [
+                ("/rustc/88d9/library/std/src/panicking.rs", 679, 5, false),
+                ("/rustc/88d9/library/core/src/panicking.rs", 80, 14, false),
+                (
+                    "/Users/u/.rustup/toolchains/stable/lib/rustlib/src/rust/library/std/src/collections/hash/map.rs",
+                    1517,
+                    23,
+                    false
+                ),
+                ("src/lib.rs", 46, 10, false),
+                ("src/lib.rs", 52, 20, true),
+                ("src/lib.rs", 50, 19, true),
+                (
+                    "/rustc/88d9/library/core/src/ops/function.rs",
+                    250,
+                    5,
+                    false
+                ),
+            ]
+        );
+        let full = "thread 'tests::t' panicked at /dep/src/lib.rs:3:5:\nboom\nstack backtrace:\n   0:        0x1000 - dep::helper::h0123456789abcdef\n                               at /dep/src/lib.rs:3:5\n   1:        0x1004 - api::tests::t::h0123456789abcdef\n                               at ./tests/api.rs:9:5\n";
+        let f = libtest_failure("tests::t", full).unwrap();
+        assert_eq!(f.stack.len(), 2);
+        assert!(!f.stack[0].test && f.stack[1].test);
+        assert_eq!(f.stack[1].file, "tests/api.rs");
+        // Without a backtrace: none.
+        let plain =
+            "thread 'b' panicked at src/lib.rs:3:1:\nboom\nnote: run with `RUST_BACKTRACE=1`\n";
+        assert!(libtest_failure("b", plain).unwrap().stack.is_empty());
+    }
+
+    /// A doctest's place in rustdoc's program, found in its example
+    /// (D-631): `///`, `#[doc]` and block examples, hidden lines, an own
+    /// `main` and the crate's injected `extern crate`; and in a bundle of
+    /// merged doctests.
+    #[test]
+    fn doctest_failures_land_in_their_examples() {
+        let dir = package_dir(true);
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"dt\"\n").unwrap();
+        let src = r#"//! Crate docs.
+//!
+//! ```
+//! assert_eq!(1, 2);
+//! ```
+
+/// One.
+///
+/// ```
+/// let a = dt::one();
+/// let b = 2;
+/// assert_eq!(a, b);
+/// ```
+pub fn one() {}
+
+/// Hidden.
+///
+/// ```
+/// # use std::collections::HashMap;
+/// # fn helper() -> i32 { 3 }
+/// let m: HashMap<i32, i32> = HashMap::new();
+///
+/// assert_eq!(helper(), 4);
+/// ```
+pub fn two() {}
+
+/// Main.
+///
+/// ```
+/// fn main() {
+///     let x = 5;
+///     assert!(x == 6, "x is {x}");
+/// }
+/// ```
+pub fn three() {}
+
+#[doc = "Attr."]
+#[doc = ""]
+#[doc = "```"]
+#[doc = "assert_eq!(7, 8);"]
+#[doc = "```"]
+pub fn four() {}
+
+/**
+ * Block.
+ *
+ * ```
+ * let v = vec![1];
+ * assert_eq!(v[0], 9);
+ * ```
+ */
+pub fn five() {}
+"#;
+        std::fs::write(dir.join("src/lib.rs"), src).unwrap();
+        let place = |name: &str, line: usize, col: usize| {
+            doctest_place(name, &("src/lib.rs".into(), line, col), &dir)
+        };
+        let at = |line: usize, col: usize| Some(("src/lib.rs".to_string(), line, col));
+        assert_eq!(place("src/lib.rs - (line 3)", 3, 1), at(4, 5));
+        // `dt` named: `extern crate dt;` and its `allow` go first.
+        assert_eq!(place("src/lib.rs - one (line 9)", 7, 1), at(12, 5));
+        assert_eq!(place("src/lib.rs - two (line 18)", 7, 1), at(23, 5));
+        assert_eq!(place("src/lib.rs - three (line 29)", 4, 5), at(32, 9));
+        assert_eq!(place("src/lib.rs - four (line 39)", 3, 1), at(40, 10));
+        // A block whose `/**` is alone: rustdoc counts a line fewer.
+        assert_eq!(place("src/lib.rs - five (line 46)", 4, 1), at(49, 4));
+        assert_eq!(place("src/lib.rs - five (line 46)", 9, 1), None, "past it");
+        // Edition 2024's bundle: the example's lines in their module.
+        let bundle = dir.join("doctest_bundle_2024.rs");
+        std::fs::write(
+            &bundle,
+            "\n#![allow(unused)]\npub mod __doctest_0 {\n\nfn main()  {\nassert_eq!(1, 2);\n}\n}\n\npub mod __doctest_1 {\n\nfn main()  {\nlet v = vec![1];\nassert_eq!(v[0], 9);\n}\npub fn __main_fn() -> impl std::process::Termination { main() } \n}\n",
+        )
+        .unwrap();
+        let b = bundle.to_string_lossy().into_owned();
+        assert_eq!(
+            doctest_place("src/lib.rs - five (line 46)", &(b.clone(), 14, 1), &dir),
+            at(49, 4)
+        );
+        assert_eq!(
+            doctest_place("src/lib.rs - one (line 9)", &(b, 14, 1), &dir),
+            None,
+            "not its module"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `Debug` text laid out as `{:#?}` (D-623).
@@ -2036,26 +2628,57 @@ mod tests {
         std::fs::write(dir.join("tests/big/main.rs"), "").unwrap();
         std::fs::write(dir.join("tests/helper.txt"), "").unwrap();
         let args = |r: &oxide_workbench::profile::RunRequest| r.values["args"].clone();
-        let r = tests_in(&dir.join("src/routes/mod.rs")).unwrap();
+        let one = |p: &Path| tests_in(&[p.to_path_buf()]);
+        let r = one(&dir.join("src/routes/mod.rs")).unwrap();
         assert_eq!(r.name, "Test routes");
         assert_eq!(args(&r), "test --package svc --lib -- routes");
         assert_eq!(r.values[CWD], dir.to_string_lossy());
-        let r = tests_in(&dir.join("src/routes/tests.rs")).unwrap();
+        let r = one(&dir.join("src/routes/tests.rs")).unwrap();
         assert_eq!(r.name, "Test routes::tests");
-        let r = tests_in(&dir.join("src/lib.rs")).unwrap();
+        let r = one(&dir.join("src/lib.rs")).unwrap();
         assert_eq!(
             (r.name.as_str(), args(&r).as_str()),
             ("Test svc", "test --package svc --lib")
         );
-        let r = tests_in(&dir.join("tests/api.rs")).unwrap();
+        let r = one(&dir.join("tests/api.rs")).unwrap();
         assert_eq!(args(&r), "test --package svc --test api");
-        let r = tests_in(&dir.join("tests")).unwrap();
+        let r = one(&dir.join("tests")).unwrap();
         assert_eq!(r.name, "Tests in 'tests'");
         assert_eq!(args(&r), "test --package svc --test api --test big");
-        let r = tests_in(&dir.join("tests/big")).unwrap();
+        let r = one(&dir.join("tests/big")).unwrap();
         assert_eq!(args(&r), "test --package svc --test big");
-        assert!(tests_in(&dir.join("src")).is_none());
-        assert!(tests_in(&dir).is_none());
+        assert!(one(&dir.join("src")).is_none());
+        // The project's folder: all its tests (D-633).
+        let r = one(&dir).unwrap();
+        assert_eq!((r.name.as_str(), args(&r).as_str()), ("All Tests", "test"));
+        // Several files: their targets, whole (D-633).
+        let r = tests_in(&[dir.join("src/routes/mod.rs"), dir.join("tests/api.rs")]).unwrap();
+        assert_eq!(r.name, "Test multiple selected files");
+        assert_eq!(args(&r), "test --package svc --lib --test api");
+        let r = tests_in(&[dir.join("src/routes/mod.rs"), dir.join("src/lib.rs")]).unwrap();
+        assert_eq!(args(&r), "test --package svc --lib");
+        // A workspace: its folder all, a member's folder its package's.
+        let ws = dir.join("ws");
+        std::fs::create_dir_all(ws.join("m/src")).unwrap();
+        std::fs::create_dir_all(ws.join("n/src")).unwrap();
+        std::fs::write(
+            ws.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"m\", \"n\"]\n",
+        )
+        .unwrap();
+        std::fs::write(ws.join("m/Cargo.toml"), "[package]\nname = \"m\"\n").unwrap();
+        std::fs::write(ws.join("n/Cargo.toml"), "[package]\nname = \"n\"\n").unwrap();
+        std::fs::write(ws.join("m/src/lib.rs"), "").unwrap();
+        std::fs::write(ws.join("n/src/lib.rs"), "").unwrap();
+        let r = one(&ws.join("m")).unwrap();
+        assert_eq!(
+            (r.name.as_str(), args(&r).as_str()),
+            ("Tests in 'm'", "test --package m")
+        );
+        assert_eq!(r.values[CWD], ws.to_string_lossy());
+        assert_eq!(one(&ws).unwrap().name, "All Tests");
+        // Across packages: none, as intellij-rust.
+        assert!(tests_in(&[ws.join("m/src/lib.rs"), ws.join("n/src/lib.rs")]).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

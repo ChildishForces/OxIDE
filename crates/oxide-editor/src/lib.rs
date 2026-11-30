@@ -2501,6 +2501,12 @@ impl EditorView {
         self.show_diagnostics(all)
     }
 
+    /// The problems from elsewhere than the language server, as they are
+    /// now (moved with edits).
+    pub fn extra_diagnostics(&self) -> &[EditorDiagnostic] {
+        &self.extra_diagnostics
+    }
+
     /// Replace the problems from elsewhere than the language server
     /// (D-622: a failed test's line), shown with its. Returns the rects
     /// to repaint, as [`Self::set_diagnostics`].

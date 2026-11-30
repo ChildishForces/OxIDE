@@ -36,6 +36,19 @@ use crate::language::Intention;
 pub enum Entry {
     Server(CodeAction),
     Native(Intention),
+    /// The workbench's own (D-631).
+    Command(Command),
+}
+
+/// A quick fix the workbench carries out itself (D-631: a failed test's
+/// Run and Debug, IntelliJ's failed line inspection's): its title, icon,
+/// what its preview says, and what the workbench knows it by.
+#[derive(Clone, Debug)]
+pub struct Command {
+    pub title: String,
+    pub icon: Option<oxide_render::Icon>,
+    pub preview: String,
+    pub tag: usize,
 }
 
 impl Entry {
@@ -43,15 +56,17 @@ impl Entry {
         match self {
             Entry::Server(a) => &a.title,
             Entry::Native(i) => &i.title,
+            Entry::Command(c) => &c.title,
         }
     }
 }
 
-/// What was chosen: a server's action, or OxIDE's intention with the
-/// text version it was found for.
+/// What was chosen: a server's action, OxIDE's intention with the text
+/// version it was found for, or one of the workbench's commands.
 pub enum Chosen {
     Server(WidgetId, CodeAction),
     Native(WidgetId, u64, Intention),
+    Command(usize),
 }
 
 struct List {
@@ -235,6 +250,8 @@ fn badge(e: &Entry) -> Option<(char, Color)> {
         // Surround With's and Unwrap's lists have none (IntelliJ's).
         Entry::Native(i) if matches!(i.id, "surround" | "unwrap" | "remove") => return None,
         Entry::Native(_) => return Some(('R', oxide_ui::theme::NOTICE.get())),
+        // Its own icon instead (IntelliJ's executor's).
+        Entry::Command(_) => return None,
         Entry::Server(a) => a,
     };
     let kind = a.kind.as_deref().unwrap_or("");
@@ -345,6 +362,10 @@ impl Intentions {
             .map(|e| PopupItem {
                 label: e.title().to_string(),
                 badge: badge(e),
+                icon: match e {
+                    Entry::Command(c) => c.icon.clone(),
+                    _ => None,
+                },
                 ..Default::default()
             })
             .collect();
@@ -444,7 +465,18 @@ impl Intentions {
                 return;
             }
         }
+        // A command says what it does (IntelliJ's HTML preview).
+        if let Entry::Command(c) = &l.entries[row] {
+            l.preview = Some(oxide_ui::kit::widgets::doc_popup::show_passive(
+                tree,
+                &c.preview,
+                Some(styler),
+                l.popup,
+            ));
+            return;
+        }
         let shown = match &l.entries[row] {
+            Entry::Command(_) => None,
             Entry::Native(i) => Some((apply_native(&l.text, i), 0)),
             Entry::Server(a) => {
                 let resolved = l.resolved.get(&row);
@@ -500,6 +532,7 @@ impl Intentions {
         let l = self.list.as_ref()?;
         if let Some(i) = l.chosen.get() {
             let picked = l.entries.get(i).map(|e| match e {
+                Entry::Command(c) => Chosen::Command(c.tag),
                 Entry::Native(n) => Chosen::Native(l.editor, l.version, n.clone()),
                 Entry::Server(a) => {
                     Chosen::Server(l.editor, l.resolved.get(&i).unwrap_or(a).clone())

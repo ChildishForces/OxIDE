@@ -144,6 +144,9 @@ pub struct FailedLine {
     pub column: usize,
     pub message: String,
     pub test: String,
+    /// Where its Debug quick fix stops (D-631): the first place of the
+    /// failure in the project, 0-based line.
+    pub top: Option<(std::path::PathBuf, usize)>,
 }
 
 /// Tests' latest results by name (the gutter's marks).
@@ -272,6 +275,8 @@ pub struct Outcome {
     pub goto_test: Option<String>,
     /// View Difference (D-623).
     pub diff: Option<Diff>,
+    /// Set Auto-Test Delay chose this many seconds (D-634).
+    pub autotest_delay: Option<u64>,
 }
 
 /// The toolbar's buttons, in order.
@@ -399,7 +404,18 @@ pub struct Run {
     /// "Nothing to show", D-239), and its links clicked.
     empty: Rc<Cell<Option<WidgetId>>>,
     empty_links: Rc<RefCell<Vec<crate::debug::EmptyLink>>>,
+    /// The project's folder: a failure's places are looked for in it
+    /// (D-631).
+    pub project: std::path::PathBuf,
+    /// Rerun Automatically's delay in seconds (the workbench's setting),
+    /// and Test Runner Settings' menu while it's open (D-634).
+    pub autotest_delay: u64,
+    settings_menu: Option<(WidgetId, Rc<Cell<Option<usize>>>)>,
 }
+
+/// Set Auto-Test Delay's choices: 1 to this many seconds (IntelliJ's
+/// `AdjustAutotestDelayActionGroup.MAX_DELAY`).
+const AUTOTEST_DELAYS: u64 = 10;
 
 /// The Run window's empty state (D-452), as RustRover's.
 const RUN_HINTS: crate::debug::StartHints = crate::debug::StartHints {
@@ -498,7 +514,7 @@ impl Run {
                             "Rerun Failed Tests".into(),
                         ),
                         (
-                            oxide_ui::icons::refresh().clone(),
+                            oxide_ui::icons::rerun_automatically().clone(),
                             "Rerun Automatically".into(),
                         ),
                         (oxide_ui::icons::run_debug().clone(), "Debug".into()),
@@ -730,6 +746,7 @@ impl Run {
                                 .as_ref()
                                 .map_or(String::new(), |f| f.message.clone()),
                             test: n.full.clone(),
+                            top: n.top.clone(),
                         });
                         by_name.insert(n.full.clone(), line);
                     }
@@ -904,6 +921,8 @@ impl Run {
         // Typing, output, processes that ended, link clicks, test trees.
         let handle = self.handle.borrow().clone();
         let mut menus = Vec::new();
+        // Test Runner Settings clicked: its toolbar (D-634).
+        let mut settings_at: Option<WidgetId> = None;
         for t in self.tabs.iter_mut() {
             let typed: Vec<Typed> = t.input.borrow_mut().drain(..).collect();
             for k in typed {
@@ -932,7 +951,7 @@ impl Run {
                         run.partial.push_str(&String::from_utf8_lossy(&b));
                         while let Some(nl) = run.partial.find('\n') {
                             let line: String = run.partial.drain(..=nl).collect();
-                            test_line(run, &mut doc, &line, &t.config.cwd);
+                            test_line(run, &mut doc, &line, &t.config.cwd, &self.project);
                         }
                         self.results_version += 1;
                     }
@@ -942,7 +961,7 @@ impl Run {
                         if let Some(run) = t.tests.as_mut() {
                             let rest = std::mem::take(&mut run.partial);
                             if !rest.is_empty() {
-                                test_line(run, &mut doc, &rest, &t.config.cwd);
+                                test_line(run, &mut doc, &rest, &t.config.cwd, &self.project);
                             }
                             run.tree.borrow_mut().finish_with(code);
                             self.results_version += 1;
@@ -983,6 +1002,7 @@ impl Run {
                     Some(TestAsk::Toggles(i)) => match i {
                         0 => self.hide_passed = !self.hide_passed,
                         1 => self.hide_ignored = !self.hide_ignored,
+                        4 => settings_at = Some(run.toggles),
                         _ => run.tree.borrow_mut().set_all_expanded(i == 2),
                     },
                     Some(TestAsk::Open(name)) => out.goto_test = Some(name),
@@ -1008,20 +1028,45 @@ impl Run {
                     None => {}
                 }
             }
-            // A click on a link opens it.
-            let clicks = tree
-                .get_mut_quiet::<EditorView>(t.editor)
-                .map(|e| {
-                    e.take_clicks()
+            // A click on a link opens it: in the run's console, or the
+            // selected test's (D-632).
+            let take = |tree: &mut WidgetTree, editor: WidgetId| {
+                tree.get_mut_quiet::<EditorView>(editor)
+                    .map(|e| {
+                        e.take_clicks()
+                            .into_iter()
+                            .map(|at| {
+                                let (line, col) = e.buffer.char_to_line_col(at);
+                                (line, e.buffer.line(line).to_string(), col)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            };
+            let mut clicks: Vec<(bool, usize, String, usize)> = take(tree, t.editor)
+                .into_iter()
+                .map(|(r, l, c)| (false, r, l, c))
+                .collect();
+            if let Some(run) = &t.tests {
+                clicks.extend(
+                    take(tree, run.node_editor)
                         .into_iter()
-                        .map(|at| {
-                            let (line, col) = e.buffer.char_to_line_col(at);
-                            (e.buffer.line(line).to_string(), col)
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            for (line, col) in clicks {
+                        .map(|(r, l, c)| (true, r, l, c)),
+                );
+            }
+            for (node_console, row, line, col) in clicks {
+                // `<Click to see difference>`: View Difference.
+                if let Some(run) = &t.tests {
+                    let doc = if node_console { &run.node_doc } else { &t.doc };
+                    let target = doc.borrow().hyperlink_at(row, col).map(str::to_string);
+                    if let Some(name) = target {
+                        let tree_ = run.tree.borrow();
+                        if let Some(i) = tree_.index_of(&name) {
+                            out.diff = node_diff(&tree_, i);
+                        }
+                        continue;
+                    }
+                }
                 match t.styles.link_at(&line, col) {
                     Some(LinkTarget::Url(u)) => {
                         oxide_ui::open_url(&u);
@@ -1041,6 +1086,37 @@ impl Run {
                     None => {}
                 }
             }
+        }
+        // Test Runner Settings (D-634), IntelliJ's: Set Auto-Test Delay ▸
+        // 1s to 10s, the current one checked.
+        if let Some((menu, chosen)) = self.settings_menu.take() {
+            match chosen.get() {
+                Some(secs) => {
+                    tree.close_overlay(menu);
+                    out.autotest_delay = Some(secs as u64);
+                }
+                None if tree.is_overlay(menu) => self.settings_menu = Some((menu, chosen)),
+                None => {}
+            }
+        }
+        if let Some(bar) = settings_at
+            && let Some(r) = tree.get_mut_quiet::<IconBar>(bar).map(|b| b.button_rect(4))
+        {
+            use oxide_ui::kit::widgets::{ContextMenu, MenuRow};
+            let delays = (1..=AUTOTEST_DELAYS)
+                .map(|s| {
+                    let row = MenuRow::new(format!("{s}s"), s as usize);
+                    if s == self.autotest_delay {
+                        row.icon(oxide_ui::icons::actions_checked()).into()
+                    } else {
+                        row.into()
+                    }
+                })
+                .collect();
+            let entries = vec![MenuRow::submenu("Set Auto-Test Delay", delays).into()];
+            let chosen: Rc<Cell<Option<usize>>> = Rc::default();
+            let menu = ContextMenu::show(tree, entries, (r.x, r.y + r.h), chosen.clone());
+            self.settings_menu = Some((menu, chosen));
         }
         // A test's menu: Run, Debug, Go to Source.
         if let Some((pos, tests, label, full, diff)) = menus.pop()
@@ -1551,8 +1627,13 @@ fn test_layout(
                 oxide_ui::icons::general_collapse_all().clone(),
                 "Collapse All".into(),
             ),
+            // IntelliJ's Test Runner Settings (D-634).
+            (
+                oxide_ui::icons::general_settings().clone(),
+                "Test Runner Settings".into(),
+            ),
         ])
-        .groups(&[2, 2])
+        .groups(&[2, 2, 1])
         .on_click(move |_, i| tc.borrow_mut().push(i)),
     );
     let (_, doc) = scroll_view(tree, left, fill(FlexDirection::Column));
@@ -1629,7 +1710,10 @@ fn node_output(tree: &TestTree, node: usize, doc: &mut ConsoleDoc) {
         } else {
             Kind::Out
         };
-        if n.output.is_empty() {
+        if n.status == Status::Failed && !n.output.is_empty() {
+            // A failed comparison with its link (D-632).
+            write_failed(doc, &n.full, &n.output, n.failure.as_ref());
+        } else if n.output.is_empty() {
             let note = match n.status {
                 Status::Passed => "Passed",
                 Status::Failed => "Failed",
@@ -1670,38 +1754,134 @@ fn node_diff(tree: &TestTree, node: usize) -> Option<Diff> {
 /// A line of a test run's standard output: its events into the tree (and
 /// a finished test's output into the run's output, red when it failed), or
 /// the line itself into the output.
-fn test_line(run: &mut TestRun, doc: &mut ConsoleDoc, line: &str, cwd: &std::path::Path) {
+fn test_line(
+    run: &mut TestRun,
+    doc: &mut ConsoleDoc,
+    line: &str,
+    cwd: &std::path::Path,
+    project: &std::path::Path,
+) {
     match run.reader.line(line.trim_end_matches(['\n', '\r'])) {
         Some(events) => {
             for e in events {
                 // A failure's line and values (D-622, D-623).
                 let failure = match &e {
-                    TestEvent::Failed { name, output, .. } => {
-                        run.reader.failure(name, output).map(|f| (name.clone(), f))
-                    }
+                    TestEvent::Failed { name, output, .. } => run
+                        .reader
+                        .failure(name, output, cwd)
+                        .map(|f| (name.clone(), f)),
                     _ => None,
                 };
                 match &e {
                     TestEvent::Passed { output, .. } if !output.is_empty() => {
                         doc.write_bytes(output.as_bytes(), Kind::Out)
                     }
-                    TestEvent::Failed { output, .. } if !output.is_empty() => {
-                        doc.write_bytes(output.as_bytes(), Kind::Err)
+                    TestEvent::Failed { name, output, .. } if !output.is_empty() => {
+                        write_failed(doc, name, output, failure.as_ref().map(|(_, f)| f))
                     }
                     TestEvent::Output(text) => doc.write_bytes(text.as_bytes(), Kind::Out),
                     _ => {}
                 }
                 run.tree.borrow_mut().event(e);
                 if let Some((name, f)) = failure {
-                    let location = f.at.as_ref().and_then(|(file, line, col)| {
-                        let found = failure_file(cwd, file)?;
-                        Some((found, line.saturating_sub(1), col.saturating_sub(1)))
-                    });
-                    run.tree.borrow_mut().set_failure(&name, f, location);
+                    let (location, top) = failure_places(&f, cwd, project);
+                    run.tree.borrow_mut().set_failure(&name, f, location, top);
                 }
             }
         }
         None => doc.write_bytes(line.as_bytes(), Kind::Out),
+    }
+}
+
+/// Where a failure is marked, and where its Debug quick fix stops (D-631),
+/// as IntelliJ's test stack trace parser: the test's own frame in the
+/// project marks its line (the call it failed in); without one, the
+/// failure's place if it's in the project, else the first frame that is.
+/// Debug stops at the first frame in the project (IntelliJ's top stack
+/// trace line), else at the place. Lines and columns 0-based.
+#[allow(clippy::type_complexity)]
+fn failure_places(
+    f: &crate::test_runner::Failure,
+    cwd: &std::path::Path,
+    project: &std::path::Path,
+) -> (
+    Option<(std::path::PathBuf, usize, usize)>,
+    Option<(std::path::PathBuf, usize)>,
+) {
+    // In the project, through links (`/tmp` is `/private/tmp` on macOS):
+    // as the project's path names it.
+    let real_project = project.canonicalize().ok();
+    let place = |file: &str, line: usize, col: usize| {
+        let found = failure_file(cwd, file)?;
+        let found = if found.starts_with(project) {
+            found
+        } else {
+            let real = found.canonicalize().ok()?;
+            project.join(real.strip_prefix(real_project.as_ref()?).ok()?)
+        };
+        Some((found, line.saturating_sub(1), col.saturating_sub(1)))
+    };
+    let at = f.at.as_ref().and_then(|(file, l, c)| place(file, *l, *c));
+    let frames: Vec<(bool, Option<(std::path::PathBuf, usize, usize)>)> = f
+        .stack
+        .iter()
+        .map(|fr| (fr.test, place(&fr.file, fr.line, fr.column)))
+        .collect();
+    let own = frames.iter().find(|(t, p)| *t && p.is_some());
+    let first = frames.iter().find_map(|(_, p)| p.clone());
+    let location = own
+        .and_then(|(_, p)| p.clone())
+        .or_else(|| at.clone())
+        .or_else(|| first.clone());
+    let top = first.or(at).map(|(p, l, _)| (p, l));
+    (location, top)
+}
+
+/// A failed test's output (D-632). A failed comparison is printed as
+/// IntelliJ prints one: what the test printed, then the failure's
+/// message, `Expected :` and `Actual   :` (one-line values), a
+/// `<Click to see difference>` link (View Difference) and the rest (where
+/// it failed, its backtrace). Other failures as they came, in red.
+fn write_failed(
+    doc: &mut ConsoleDoc,
+    name: &str,
+    output: &str,
+    failure: Option<&crate::test_runner::Failure>,
+) {
+    let Some(f) = failure.filter(|f| f.compare.is_some()) else {
+        doc.write_bytes(output.as_bytes(), Kind::Err);
+        return;
+    };
+    // What it printed comes before its failure (`thread '…' panicked`).
+    let split = output
+        .match_indices('\n')
+        .map(|(i, _)| i + 1)
+        .chain([0])
+        .filter(|&i| output[i..].trim_start().starts_with("thread "))
+        .min()
+        .unwrap_or(output.len());
+    let (printed, details) = output.split_at(split);
+    let printed = printed.trim_end_matches('\n');
+    if !printed.is_empty() {
+        doc.write_bytes(printed.as_bytes(), Kind::Out);
+        doc.write("\n", Kind::Out);
+    }
+    doc.write(&format!("\n{}", f.message.trim_end()), Kind::Err);
+    if let Some((expected, actual)) = &f.printed
+        && !expected.contains('\n')
+        && !actual.contains('\n')
+    {
+        doc.write("\nExpected :", Kind::System);
+        doc.write(expected, Kind::Err);
+        doc.write("\nActual   :", Kind::System);
+        doc.write(actual, Kind::Err);
+    }
+    doc.write("\n", Kind::Err);
+    doc.write_hyperlink("<Click to see difference>", name);
+    doc.write("\n\n", Kind::Err);
+    doc.write_bytes(details.trim_start_matches('\n').as_bytes(), Kind::Err);
+    if !output.ends_with('\n') {
+        doc.write("\n", Kind::Err);
     }
 }
 
@@ -1803,6 +1983,110 @@ fn sync_tests(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A failure's mark and Debug's stop (D-631): the test's own frame in
+    /// the project marks it, the first frame in the project is the stop;
+    /// places outside the project (the standard library, a dependency)
+    /// are passed over.
+    #[test]
+    fn failures_are_placed_in_the_project() {
+        use crate::test_runner::{Failure, Frame};
+        let dir = std::env::temp_dir().join(format!("oxide-failure-places-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let project = dir.join("p");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("dep/src")).unwrap();
+        std::fs::write(project.join("src/lib.rs"), "").unwrap();
+        std::fs::write(dir.join("dep/src/lib.rs"), "").unwrap();
+        let dep = dir.join("dep/src/lib.rs").to_string_lossy().into_owned();
+        let frame = |file: &str, line, test| Frame {
+            file: file.into(),
+            line,
+            column: 5,
+            test,
+        };
+        // In a helper of the project, called by the test.
+        let f = Failure {
+            at: Some(("src/lib.rs".into(), 46, 10)),
+            stack: vec![
+                frame("/toolchain/library/core/src/option.rs", 2260, false),
+                frame("src/lib.rs", 46, false),
+                frame("src/lib.rs", 52, true),
+            ],
+            ..Default::default()
+        };
+        let lib = project.join("src/lib.rs");
+        assert_eq!(
+            failure_places(&f, &project, &project),
+            (Some((lib.clone(), 51, 4)), Some((lib.clone(), 45)))
+        );
+        // In a dependency: the test's frame both marks and stops.
+        let f = Failure {
+            at: Some((dep.clone(), 3, 5)),
+            stack: vec![frame(&dep, 3, false), frame("src/lib.rs", 9, true)],
+            ..Default::default()
+        };
+        assert_eq!(
+            failure_places(&f, &project, &project),
+            (Some((lib.clone(), 8, 4)), Some((lib.clone(), 8)))
+        );
+        // No backtrace: its place, when it's the project's.
+        let f = Failure {
+            at: Some(("src/lib.rs".into(), 39, 9)),
+            ..Default::default()
+        };
+        assert_eq!(
+            failure_places(&f, &project, &project),
+            (Some((lib.clone(), 38, 8)), Some((lib, 38)))
+        );
+        let f = Failure {
+            at: Some((dep, 3, 5)),
+            ..Default::default()
+        };
+        assert_eq!(failure_places(&f, &project, &project), (None, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A failed comparison prints as IntelliJ's (D-632): what the test
+    /// printed, the message, Expected and Actual, the link to the
+    /// difference, then where it failed; the link knows its test.
+    #[test]
+    fn a_failed_comparison_prints_its_difference_link() {
+        let f = crate::test_runner::Failure {
+            message: "assertion `left == right` failed\n  left: [3, 4]\n right: [3, 5]".into(),
+            compare: Some(("[\n    3,\n    5,\n]".into(), "[\n    3,\n    4,\n]".into())),
+            printed: Some(("[3, 5]".into(), "[3, 4]".into())),
+            ..Default::default()
+        };
+        let out = "hello\nthread 'tests::w' panicked at src/lib.rs:39:9:\nassertion `left == right` failed\n  left: [3, 4]\n right: [3, 5]\n";
+        let mut doc = ConsoleDoc::default();
+        write_failed(&mut doc, "tests::w", out, Some(&f));
+        assert_eq!(
+            doc.lines,
+            [
+                "hello",
+                "",
+                "assertion `left == right` failed",
+                "  left: [3, 4]",
+                " right: [3, 5]",
+                "Expected :[3, 5]",
+                "Actual   :[3, 4]",
+                "<Click to see difference>",
+                "",
+                "thread 'tests::w' panicked at src/lib.rs:39:9:",
+                "assertion `left == right` failed",
+                "  left: [3, 4]",
+                " right: [3, 5]",
+                "",
+            ]
+        );
+        assert_eq!(doc.hyperlink_at(7, 3), Some("tests::w"));
+        assert_eq!(doc.hyperlink_at(6, 3), None);
+        // Without a comparison: as it came.
+        let mut doc = ConsoleDoc::default();
+        write_failed(&mut doc, "tests::w", "boom\n", None);
+        assert_eq!(doc.lines, ["boom", ""]);
+    }
 
     /// Rerun Automatically (D-625): a change on disk (not Git's own
     /// state) makes a rerun due after the delay, only while it's on for

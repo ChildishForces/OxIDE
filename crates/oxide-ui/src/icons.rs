@@ -56,6 +56,8 @@ icon!(vcs_outgoing, "vcsOutgoing.svg");
 icon!(general_history, "generalHistory.svg");
 icon!(status_warning, "statusWarning.svg");
 icon!(actions_checked, "actionsChecked.svg");
+// The test runner's Rerun Automatically (D-634): `actions/rerunAutomatically`.
+icon!(rerun_automatically, "rerunAutomatically.svg");
 icon!(vcs_current_branch, "vcsCurrentBranch.svg");
 icon!(vcs_favorite, "vcsFavorite.svg");
 icon!(vcs_not_favorite, "vcsNotFavorite.svg");

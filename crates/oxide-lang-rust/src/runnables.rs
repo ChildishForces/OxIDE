@@ -51,7 +51,12 @@ pub fn find(_file: &Path, text: &str) -> Vec<Runnable> {
             .chain([name.to_string()])
             .collect()
     };
+    // Block doc comments' lines aren't code (D-631).
+    let mut docs = DocScan::default();
     for (i, line) in text.lines().enumerate() {
+        if docs.line(line).is_some_and(|d| d.block) {
+            continue;
+        }
         let t = line.trim();
         if t.starts_with("#[") && t.contains("test") && t.ends_with(']') {
             test_attr = true;
@@ -216,19 +221,183 @@ fn item_name(t: &str) -> Option<(String, bool)> {
     ident(words).map(|n| (n, false))
 }
 
+/// A line of a doc comment (D-624, D-631): its text (after `///` or
+/// `//!`, a `#[doc = "…"]`'s string, or a `/** */` block's line with its
+/// leading `*` dropped), where that text starts in the line (in chars),
+/// whether it documents the scope it's in (`//!`, `#![doc]`, `/*!`),
+/// whether it's a block comment's, and how many lines fewer rustdoc
+/// counts to it: a block whose first line is blank (`/**` alone) has it
+/// dropped, so rustdoc's `(line N)` for its examples is one less.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocLine {
+    pub text: String,
+    pub start: usize,
+    pub inner: bool,
+    pub block: bool,
+    pub shift: usize,
+}
+
+/// Reads doc comments a line at a time: `///`, `//!`, `#[doc = "…"]`,
+/// `#![doc = "…"]`, and `/** … */` and `/*! … */` blocks over lines.
+#[derive(Default)]
+pub struct DocScan {
+    /// Inside a block doc comment: whether it's inner, and its shift.
+    block: Option<(bool, usize)>,
+}
+
+impl DocScan {
+    /// The doc text on `line`, if it's a doc comment's.
+    pub fn line(&mut self, line: &str) -> Option<DocLine> {
+        let chars = |s: &str| s.chars().count();
+        let lead = chars(line) - chars(line.trim_start());
+        let t = line.trim_start();
+        if let Some((inner, shift)) = self.block {
+            // A line of a block: its leading `*` (and a space) dropped.
+            let (body, ended) = match t.find("*/") {
+                Some(e) => (&t[..e], true),
+                None => (t, false),
+            };
+            if ended {
+                self.block = None;
+            }
+            let (text, skip) = match body.strip_prefix('*') {
+                Some(r) => (r, 1),
+                None => (body, 0),
+            };
+            return Some(DocLine {
+                text: text.to_string(),
+                start: lead + skip,
+                inner,
+                block: true,
+                shift,
+            });
+        }
+        for (open, inner) in [("/**", false), ("/*!", true)] {
+            if let Some(rest) = t.strip_prefix(open)
+                && !(open == "/**" && (rest.starts_with('*') || rest.starts_with('/')))
+            {
+                let text = match rest.find("*/") {
+                    Some(e) => &rest[..e],
+                    None => {
+                        self.block = Some((inner, usize::from(rest.trim().is_empty())));
+                        rest
+                    }
+                };
+                return Some(DocLine {
+                    text: text.to_string(),
+                    start: lead + 3,
+                    inner,
+                    block: true,
+                    shift: 0,
+                });
+            }
+        }
+        for (prefix, inner) in [("///", false), ("//!", true)] {
+            if let Some(rest) = t.strip_prefix(prefix)
+                && !(prefix == "///" && rest.starts_with('/'))
+            {
+                return Some(DocLine {
+                    text: rest.to_string(),
+                    start: lead + 3,
+                    inner,
+                    block: false,
+                    shift: 0,
+                });
+            }
+        }
+        // `#[doc = "…"]`, `#![doc = r"…"]`.
+        let (inner, rest) = match t.strip_prefix("#![") {
+            Some(r) => (true, r),
+            None => (false, t.strip_prefix("#[")?),
+        };
+        let rest = rest.trim_start().strip_prefix("doc")?.trim_start();
+        let rest = rest.strip_prefix('=')?.trim_start();
+        let at = lead + chars(t) - chars(rest);
+        let (text, open) = string_literal(rest)?;
+        Some(DocLine {
+            text,
+            start: at + open,
+            inner,
+            block: false,
+            shift: 0,
+        })
+    }
+}
+
+/// A string literal's value at the start of `s` (`"…"` with its escapes,
+/// or a raw `r"…"`, `r#"…"#`), and how many chars open it.
+fn string_literal(s: &str) -> Option<(String, usize)> {
+    if let Some(raw) = s.strip_prefix('r') {
+        let hashes = raw.chars().take_while(|c| *c == '#').count();
+        let body = raw[hashes..].strip_prefix('"')?;
+        let close = format!("\"{}", "#".repeat(hashes));
+        let end = body.find(&close)?;
+        return Some((body[..end].to_string(), hashes + 2));
+    }
+    let body = s.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some((out, 1)),
+            '\\' => match chars.next()? {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                c => out.push(c),
+            },
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+/// A doc example's lines (D-631), for rustdoc's `(line N)`: its opening
+/// fence's 0-based line in the file, and the lines after it up to its
+/// closing fence, as doc lines.
+pub fn example_lines(text: &str, line: usize) -> Option<(usize, Vec<DocLine>)> {
+    let mut scan = DocScan::default();
+    let mut lines = text.lines().enumerate();
+    let mut fence = None;
+    for (i, l) in lines.by_ref() {
+        let Some(d) = scan.line(l) else {
+            if i + 1 > line {
+                return None;
+            }
+            continue;
+        };
+        if i + 1 == line + d.shift {
+            d.text.trim_start().starts_with("```").then_some(())?;
+            fence = Some(i);
+            break;
+        }
+    }
+    let mut out = Vec::new();
+    for (_, l) in lines {
+        let d = scan.line(l)?;
+        if d.text.trim_start().starts_with("```") {
+            break;
+        }
+        out.push(d);
+    }
+    Some((fence?, out))
+}
+
 /// The doc comments' code examples (D-624): a `Test` runnable on each
 /// Rust block's opening fence, its path [`DOCTEST`], rustdoc's line, then
-/// the documented item's path in the file. Outer docs (`///`) name the
-/// item after them, inner ones (`//!`) the scope they're in.
+/// the documented item's path in the file. Outer docs (`///`, `/** */`,
+/// `#[doc = "…"]`) name the item after them, inner ones (`//!`, `/*! */`,
+/// `#![doc = "…"]`) the scope they're in.
 fn doctests(text: &str) -> Vec<Runnable> {
     let mut out = Vec::new();
     // Scopes open: (name, the depth inside it); one waiting for its `{`.
     let mut scopes: Vec<(String, i32)> = Vec::new();
     let mut waiting: Option<String> = None;
     let mut depth = 0i32;
-    // Fences of the outer docs read so far: (0-based line).
-    let mut pending: Vec<usize> = Vec::new();
+    // Fences of the outer docs read so far: their 0-based line, and
+    // rustdoc's (0-based).
+    let mut pending: Vec<(usize, usize)> = Vec::new();
     let mut in_code = false;
+    let mut docs = DocScan::default();
     let path_of = |scopes: &[(String, i32)], name: Option<&str>, line: usize| -> Vec<String> {
         [DOCTEST.to_string(), (line + 1).to_string()]
             .into_iter()
@@ -238,13 +407,11 @@ fn doctests(text: &str) -> Vec<Runnable> {
     };
     for (i, line) in text.lines().enumerate() {
         let t = line.trim();
-        let doc = t
-            .strip_prefix("///")
-            .filter(|r| !r.starts_with('/'))
-            .map(|r| (r, false))
-            .or_else(|| t.strip_prefix("//!").map(|r| (r, true)));
-        if let Some((rest, inner)) = doc {
-            let r = rest.strip_prefix(' ').unwrap_or(rest).trim_start();
+        if let Some(d) = docs.line(line) {
+            let inner = d.inner;
+            // rustdoc's line for it.
+            let at = i - d.shift;
+            let r = d.text.trim_start();
             if let Some(info) = r.strip_prefix("```") {
                 if in_code {
                     in_code = false;
@@ -255,11 +422,11 @@ fn doctests(text: &str) -> Vec<Runnable> {
                             out.push(Runnable {
                                 line: i,
                                 kind: RunnableKind::Test {
-                                    path: path_of(&scopes, None, i),
+                                    path: path_of(&scopes, None, at),
                                 },
                             });
                         } else {
-                            pending.push(i);
+                            pending.push((i, at));
                         }
                     }
                 }
@@ -273,9 +440,9 @@ fn doctests(text: &str) -> Vec<Runnable> {
         let item = item_name(t);
         if !pending.is_empty() {
             if let Some((name, _)) = &item {
-                for at in pending.drain(..) {
+                for (line, at) in pending.drain(..) {
                     out.push(Runnable {
-                        line: at,
+                        line,
                         kind: RunnableKind::Test {
                             path: path_of(&scopes, Some(name), at),
                         },
@@ -423,6 +590,81 @@ mod inner {
                 (30, path(&["31", "E", "A"])),
                 (42, path(&["43", "inner", "f"])),
             ]
+        );
+    }
+
+    /// Examples in `#[doc = "…"]` attributes and `/** */` blocks too
+    /// (D-631), at rustdoc's lines (a block's first line, when blank,
+    /// isn't counted); a block's code isn't the file's.
+    #[test]
+    fn attribute_and_block_examples_are_doctests() {
+        let src = r#"#![doc = "```"]
+#![doc = "x();"]
+#![doc = "```"]
+
+#[doc = "Attr."]
+#[doc = r"```rust"]
+#[doc = "assert_eq!(7, 8);"]
+#[doc = "```"]
+pub fn four() {}
+
+/**
+ * Block.
+ *
+ * ```
+ * fn main() {}
+ * ```
+ */
+pub fn five() {}
+
+/** Plain
+```
+fn main() {
+    #[test]
+    fn t() {}
+}
+```
+*/
+pub fn six() {}
+
+#[doc(hidden)]
+/*! not a fence
+```text
+x
+```
+*/
+"#;
+        let all = find(Path::new("lib.rs"), src);
+        let docs: Vec<(usize, Vec<String>)> = all
+            .iter()
+            .filter_map(|r| match &r.kind {
+                RunnableKind::Test { path } if path[0] == DOCTEST => {
+                    Some((r.line, path[1..].to_vec()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            docs,
+            [
+                (0, path(&["1"])),
+                (5, path(&["6", "four"])),
+                (13, path(&["13", "five"])),
+                (20, path(&["21", "six"])),
+            ]
+        );
+        assert_eq!(all.len(), 4, "nothing in the blocks runs");
+        let (fence, lines) = example_lines(src, 13).unwrap();
+        assert_eq!(fence, 13);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            (lines[0].text.as_str(), lines[0].start),
+            (" fn main() {}", 2)
+        );
+        let (_, lines) = example_lines(src, 6).unwrap();
+        assert_eq!(
+            (lines[0].text.as_str(), lines[0].start),
+            ("assert_eq!(7, 8);", 9)
         );
     }
 

@@ -46,8 +46,10 @@ pub trait TestOutput {
     fn line(&mut self, line: &str) -> Option<Vec<TestEvent>>;
 
     /// What a failed test's output says of its failure (D-622): where it
-    /// failed and why, and an equality assertion's two sides.
-    fn failure(&self, _name: &str, _output: &str) -> Option<Failure> {
+    /// failed and why, its stack, and an equality assertion's two sides.
+    /// `cwd` is the run's folder (a tool may read the sources to place
+    /// what it printed, D-631).
+    fn failure(&self, _name: &str, _output: &str, _cwd: &std::path::Path) -> Option<Failure> {
         None
     }
 
@@ -69,6 +71,25 @@ pub struct Failure {
     /// An equality assertion's expected and actual values (View
     /// Difference, D-623).
     pub compare: Option<(String, String)>,
+    /// The same, as the output printed them (one line each: the
+    /// console's `Expected :` and `Actual   :` lines, D-632).
+    pub printed: Option<(String, String)>,
+    /// The stack where it failed, innermost first (D-631): the test's own
+    /// frame marks its line when the failure's place is elsewhere, and the
+    /// first frame in the project is where Debug stops.
+    pub stack: Vec<Frame>,
+}
+
+/// A frame of a failed test's stack (D-631).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Frame {
+    /// As the output names it: relative to the run's folder (or one above
+    /// it), or absolute; 1-based line and column.
+    pub file: String,
+    pub line: usize,
+    pub column: usize,
+    /// The test function's own frame.
+    pub test: bool,
 }
 
 /// Makes a reader for a run (a configuration type's, for its values).
@@ -119,6 +140,9 @@ pub struct Node {
     /// the path, 0-based line and column.
     pub failure: Option<Failure>,
     pub location: Option<(std::path::PathBuf, usize, usize)>,
+    /// Where Debug stops for it (D-631): the first place of its failure
+    /// in the project, 0-based line.
+    pub top: Option<(std::path::PathBuf, usize)>,
 }
 
 /// Splits a test's name into the tree's levels.
@@ -160,6 +184,7 @@ impl Default for TestTree {
                 expanded: true,
                 failure: None,
                 location: None,
+                top: None,
             }],
             by_name: HashMap::new(),
             expected: 0,
@@ -226,6 +251,7 @@ impl TestTree {
                         expanded: true,
                         failure: None,
                         location: None,
+                        top: None,
                     });
                     self.nodes[parent].children.push(i);
                     i
@@ -249,7 +275,7 @@ impl TestTree {
                 let i = self.test(&name);
                 let n = &mut self.nodes[i];
                 (n.status, n.secs, n.output) = (Status::Passed, secs, output);
-                (n.failure, n.location) = (None, None);
+                (n.failure, n.location, n.top) = (None, None, None);
             }
             TestEvent::Failed { name, secs, output } => {
                 let i = self.test(&name);
@@ -292,15 +318,22 @@ impl TestTree {
     }
 
     /// Test `name`'s failure (D-622) and where its line is on disk.
+    /// A test's node, by its full name.
+    pub fn index_of(&self, name: &str) -> Option<usize> {
+        self.by_name.get(name).copied()
+    }
+
     pub fn set_failure(
         &mut self,
         name: &str,
         failure: Failure,
         location: Option<(std::path::PathBuf, usize, usize)>,
+        top: Option<(std::path::PathBuf, usize)>,
     ) {
         if let Some(&i) = self.by_name.get(name) {
             self.nodes[i].failure = Some(failure);
             self.nodes[i].location = location;
+            self.nodes[i].top = top;
             self.changes += 1;
         }
     }
@@ -861,8 +894,9 @@ mod tests {
             at: Some(("src/lib.rs".into(), 4, 5)),
             message: "boom".into(),
             compare: Some(("1".into(), "2".into())),
+            ..Default::default()
         };
-        t.set_failure(name, f.clone(), Some(("/p/src/lib.rs".into(), 3, 4)));
+        t.set_failure(name, f.clone(), Some(("/p/src/lib.rs".into(), 3, 4)), None);
         assert_eq!(t.nodes[2].failure, Some(f));
         t.event(passed(name, 0.1));
         assert_eq!(

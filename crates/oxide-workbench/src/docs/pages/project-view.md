@@ -114,7 +114,7 @@ Right-click a file or folder to select it and open its menu:
 | Move… | Moves them to another folder, asking which |
 | Delete… | Moves it to the Trash, after asking |
 | Run '…', Debug '…' | Runs or debugs the file's program, for a file with one (a ▶ that isn't a test, such as a program's entry point), as its ▶ would: a temporary configuration, selected in the title bar. See [Run configurations](doc:run-configurations) |
-| Run '…' (tests) | Runs the tests in the file, for a file with tests, or in the folder, where the project's tooling knows how (for example a Rust package's `tests` folder); Debug '…' too for a file. {{action:run.runContext}} with the file or folder selected does the same. See [Tests](doc:tests) |
+| Run '…', Debug '…' (tests) | Runs or debugs the tests in the file, for a file with tests, or in the folder, where the project's tooling knows how (for example a Rust package's `tests` folder or the project's own folder), or in all the selected files with tests when several are selected. {{action:run.runContext}} with them selected does the same. See [Tests](doc:tests) |
 | Open In ▸ Finder | Shows it in the Finder (the file manager on other systems) |
 | Open In ▸ Terminal | Opens a new [terminal](doc:terminal) session in that folder |
 | Mark Directory as ▸ | Sets a folder's kind (folders only) |

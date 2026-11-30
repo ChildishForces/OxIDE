@@ -132,11 +132,16 @@ pub struct Contributions {
     pub build: Option<ProjectBuild>,
     /// Commands Run Anything offers and runs (D-618).
     pub run_anything: Vec<RunAnything>,
-    /// The configuration running the tests in a file or folder (D-621):
-    /// the Project tree's Run '…'. Asked about a file only when its ▶s
-    /// include a test.
-    pub tests_in: Option<fn(&std::path::Path) -> Option<RunRequest>>,
+    /// The configuration running the tests in a file or folder (D-621),
+    /// or in several selected files (D-633): the Project tree's Run '…'.
+    /// Asked about files only when their ▶s include a test; several paths
+    /// are always files.
+    pub tests_in: Option<TestsIn>,
 }
+
+/// The configuration for the tests in some paths (see
+/// [`Contributions::tests_in`]).
+pub type TestsIn = fn(&[std::path::PathBuf]) -> Option<RunRequest>;
 
 /// How a project builds (see [`Contributions::build`]).
 pub type ProjectBuild = Rc<dyn Fn(&Settings) -> Option<crate::builds::BuildCommand>>;

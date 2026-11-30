@@ -58,8 +58,10 @@ impl Default for Bulb {
 }
 
 impl Bulb {
-    /// Follow the active editor's caret; ask once it rests. Returns
-    /// whether the bulb moved, appeared or went.
+    /// Follow the active editor's caret; ask once it rests. `fix_here`:
+    /// the workbench has a quick fix of its own at the caret (D-631: a
+    /// failed test's line), the red bulb then. Returns whether the bulb
+    /// moved, appeared or went.
     #[allow(clippy::too_many_arguments)]
     pub fn sync(
         &mut self,
@@ -68,6 +70,7 @@ impl Bulb {
         active: Option<(WidgetId, &Path)>,
         finders: &[IntentionContribution],
         list_open: bool,
+        fix_here: bool,
         waker: Option<&Waker>,
     ) -> bool {
         let before = self.shown;
@@ -177,7 +180,12 @@ impl Bulb {
                 }
             }
         }
-        if self.asked == Some(key) && (self.native == Some(true) || self.server == Some(true)) {
+        if self.asked == Some(key) && fix_here {
+            self.fix = true;
+        }
+        if self.asked == Some(key)
+            && (fix_here || self.native == Some(true) || self.server == Some(true))
+        {
             self.shown = Some((editor, line));
         }
         before != self.shown
