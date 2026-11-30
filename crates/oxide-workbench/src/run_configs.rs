@@ -30,6 +30,8 @@ pub enum FieldKind {
     Choice(Vec<(&'static str, &'static str)>),
     /// `"true"` or `"false"`.
     Toggle,
+    /// Other configurations, by name, one a line (D-617: a compound's).
+    Configurations,
 }
 
 /// A field of a type's form.
@@ -176,6 +178,60 @@ pub fn program_type() -> ConfigType {
         for_tests: None,
         test_id: None,
     }
+}
+
+/// The platform's compound type's id (D-617).
+pub const COMPOUND: &str = "compound";
+/// Its field: the configurations it runs.
+pub const MEMBERS: &str = "configurations";
+
+/// IntelliJ's Compound type (D-617): runs other configurations together,
+/// each in its own Run tab, each after its own steps before launch.
+pub fn compound_type() -> ConfigType {
+    ConfigType {
+        id: COMPOUND,
+        name: "Compound",
+        icon: Some(oxide_ui::icons::run_run().clone()),
+        fields: vec![ConfigField {
+            key: MEMBERS,
+            title: "Run together",
+            kind: FieldKind::Configurations,
+            default: "",
+            placeholder: "",
+            help: "",
+        }],
+        command: Box::new(|_, v| {
+            let n = members(v).len();
+            Err(match n {
+                0 => "Add the configurations to run together".to_string(),
+                1 => "Runs 1 configuration".to_string(),
+                n => format!("Runs {n} configurations together"),
+            })
+        }),
+        debug: None,
+        runnables: None,
+        upgrade: None,
+        destination: None,
+        detect: None,
+        tests: None,
+        for_tests: None,
+        test_id: None,
+        build: None,
+    }
+}
+
+/// A compound's configurations (D-617), in order.
+pub fn members(values: &Values) -> Vec<String> {
+    values
+        .get(MEMBERS)
+        .map(|v| {
+            v.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// A working directory value: relative to the project, empty for its root.
@@ -870,6 +926,31 @@ mod tests {
         c.adopt_edited(&detected);
         assert!(!c.list[0].detected, "edited: the user's now");
         assert!(c.local_json().to_string().contains("Serve"));
+    }
+
+    /// A compound (D-617) names its configurations, one a line, and has
+    /// no command or steps of its own.
+    #[test]
+    fn a_compound_lists_what_it_runs() {
+        let c = RunConfigs {
+            types: Rc::new(vec![program_type(), compound_type()]),
+            ..Default::default()
+        };
+        let mut v = Values::new();
+        v.insert(MEMBERS.into(), "Serve\n\n Watch \n".into());
+        assert_eq!(members(&v), ["Serve", "Watch"]);
+        let compound = RunConfiguration {
+            name: "Both".into(),
+            kind: COMPOUND.into(),
+            values: v,
+            ..Default::default()
+        };
+        assert_eq!(
+            c.command(Path::new("/p"), &compound).unwrap_err(),
+            "Runs 2 configurations together"
+        );
+        assert!(c.before_launch(&compound).is_empty());
+        assert!(c.debug_plan(Path::new("/p"), &compound).is_err());
     }
 
     #[test]

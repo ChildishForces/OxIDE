@@ -150,26 +150,44 @@ struct Running {
     purpose: Purpose,
 }
 
-/// Runs builds, one at a time: a new one stops the one under way.
+/// Runs builds, one at a time: a new one stops the one under way, but
+/// builds before launches wait for each other (D-617: a compound's).
 #[derive(Default)]
 pub struct Builder {
     running: Option<Running>,
     /// The last build asked for (Rerun).
     pub last: Option<BuildCommand>,
     events: Vec<BuildEvent>,
-    /// A build that couldn't start: ended at once.
-    failed_at_once: Option<Finished>,
+    /// Builds that ended without running out (they couldn't start, or a
+    /// new build stopped them).
+    ended: Vec<Finished>,
+    /// Builds before launches waiting for the one under way.
+    queue: std::collections::VecDeque<(BuildCommand, Purpose, crate::console::Wake)>,
 }
 
 impl Builder {
-    /// Start `command`, stopping a build under way. Its events and its end
-    /// come from `poll`.
+    /// Start `command`, stopping a build under way (a build before a
+    /// launch waits for another such instead). Its events and its end come
+    /// from `poll`.
     pub fn start(&mut self, command: BuildCommand, purpose: Purpose, wake: crate::console::Wake) {
+        let before = |p: &Purpose| matches!(p, Purpose::BeforeLaunch(_));
+        if let Some(r) = &self.running
+            && before(&purpose)
+            && before(&r.purpose)
+        {
+            self.queue.push_back((command, purpose, wake));
+            return;
+        }
         if let Some(r) = self.running.take() {
             r.program.terminate();
             self.events.push(BuildEvent::Finished {
                 ok: false,
                 message: Some("stopped".into()),
+            });
+            self.ended.push(Finished {
+                ok: false,
+                messages: r.messages,
+                purpose: r.purpose,
             });
         }
         self.events.push(BuildEvent::Started {
@@ -206,7 +224,7 @@ impl Builder {
                     message: Some(format!("can't run {}", c.program)),
                 });
                 // Nothing to wait for: it ended now.
-                self.failed_at_once = Some(Finished {
+                self.ended.push(Finished {
                     ok: false,
                     messages: Vec::new(),
                     purpose,
@@ -231,9 +249,10 @@ impl Builder {
     }
 
     /// What happened since the last call: the Build window's events, and
-    /// the build's end once it has ended.
-    pub fn poll(&mut self) -> (Vec<BuildEvent>, Option<Finished>) {
-        let mut done = self.failed_at_once.take();
+    /// the builds that ended (the next waiting one started).
+    pub fn poll(&mut self) -> (Vec<BuildEvent>, Vec<Finished>) {
+        let mut ended = std::mem::take(&mut self.ended);
+        let mut done = None;
         if let Some(r) = &mut self.running {
             for chunk in r.program.poll() {
                 match chunk {
@@ -298,7 +317,14 @@ impl Builder {
                 self.running = None;
             }
         }
-        (std::mem::take(&mut self.events), done)
+        ended.extend(done);
+        if self.running.is_none()
+            && let Some((c, p, w)) = self.queue.pop_front()
+        {
+            self.start(c, p, w);
+        }
+        ended.append(&mut self.ended);
+        (std::mem::take(&mut self.events), ended)
     }
 }
 
@@ -443,7 +469,7 @@ mod tests {
         let finished = loop {
             let (e, done) = b.poll();
             events.extend(e);
-            if let Some(d) = done {
+            if let Some(d) = done.into_iter().next() {
                 break d;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));

@@ -332,6 +332,7 @@ fn main() {
             .flat_map(|l| l.contributions().config_types)
             .collect();
         types.push(oxide_workbench::run_configs::program_type());
+        types.push(oxide_workbench::run_configs::compound_type());
         docs::serve_mcp(langs, profiles(), types);
         return;
     }
@@ -595,6 +596,7 @@ fn project_window(
     // (ADR 0010, D-174).
     let mut config_types = std::mem::take(&mut languages.config_types);
     config_types.push(oxide_workbench::run_configs::program_type());
+    config_types.push(oxide_workbench::run_configs::compound_type());
     let config_types = std::rc::Rc::new(config_types);
     let run_markers = language::run_markers(
         std::mem::take(&mut languages.runnables),

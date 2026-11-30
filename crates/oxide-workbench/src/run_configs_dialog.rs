@@ -37,8 +37,8 @@ use oxide_ui::kit::{
 use oxide_ui::theme;
 
 use crate::run_configs::{
-    ADAPTER, BeforeLaunch, ConfigField, ConfigType, FieldKind, RunConfigs, RunConfiguration,
-    join_args,
+    ADAPTER, BeforeLaunch, COMPOUND, ConfigField, ConfigType, FieldKind, RunConfigs,
+    RunConfiguration, join_args,
 };
 use crate::settings_dialog::{self, Scrim};
 use crate::status::Choices;
@@ -137,7 +137,10 @@ impl Component for Form {
         let steps_changed: State<u32> = cx.state(|| 0);
         let add_step: State<String> = cx.state(String::new);
         let add_command: State<String> = cx.state(String::new);
+        // A compound's configuration to add (D-617).
+        let add_member: State<String> = cx.state(String::new);
         let _ = steps_changed.get();
+        let compound = c.kind == COMPOUND;
         let texts: Vec<State<String>> = fields
             .iter()
             .map(|f| {
@@ -168,6 +171,8 @@ impl Component for Form {
             for (i, f) in fields.iter().enumerate() {
                 let v = match f.kind {
                     FieldKind::Toggle => flags[i].get().to_string(),
+                    // Edited in the draft itself (its rows' buttons).
+                    FieldKind::Configurations => continue,
                     _ => texts[i].get(),
                 };
                 e.values.insert(f.key.to_string(), v);
@@ -227,6 +232,9 @@ impl Component for Form {
                         .spacing(GAP)
                         .boxed(),
                 ),
+                FieldKind::Configurations => {
+                    items.extend(self.members(&c, f, (steps_changed, add_member)))
+                }
                 FieldKind::Choice(options) => items.push(row(
                     f.title,
                     picker(
@@ -243,6 +251,10 @@ impl Component for Form {
             if !f.help.is_empty() {
                 items.push(help(f.help));
             }
+        }
+        // A compound has no environment, steps or command of its own.
+        if compound {
+            return view::vstack(items).spacing(12.0).padding(20.0);
         }
         items.push(row(
             "Environment variables",
@@ -308,6 +320,96 @@ impl Component for Form {
 }
 
 impl Form {
+    /// A compound's configurations (D-617), IntelliJ's list: each with
+    /// Remove; under it, another configuration to add and Add.
+    fn members(
+        &self,
+        c: &RunConfiguration,
+        f: &ConfigField,
+        (changed, add): (State<u32>, State<String>),
+    ) -> Vec<AnyView> {
+        let names = crate::run_configs::members(&c.values);
+        let edit = {
+            let (draft, index, key) = (self.draft.clone(), self.index, f.key);
+            Rc::new(move |f: &dyn Fn(&mut Vec<String>)| {
+                {
+                    let mut d = draft.0.borrow_mut();
+                    let e = &mut d.list[index];
+                    let mut v = crate::run_configs::members(&e.values);
+                    f(&mut v);
+                    e.values.insert(key.to_string(), v.join("\n"));
+                }
+                changed.set(changed.get().wrapping_add(1));
+            })
+        };
+        let mut items: Vec<AnyView> = Vec::new();
+        if names.is_empty() {
+            items.push(row(
+                f.title,
+                label("None yet: add the configurations to run together.")
+                    .secondary()
+                    .boxed(),
+            ));
+        }
+        for (k, n) in names.iter().enumerate() {
+            let remove = edit.clone();
+            let known = self.draft.0.borrow().list.iter().any(|o| o.name == *n);
+            let text = if known {
+                n.clone()
+            } else {
+                format!("{n} (not found)")
+            };
+            items.push(row(
+                if k == 0 { f.title } else { "" },
+                oxide_ui::hstack![
+                    label(text).width(FIELD_W - 100.0),
+                    button("Remove").on_click(move || remove(&|v| {
+                        v.remove(k);
+                    })),
+                ]
+                .spacing(8.0)
+                .alignment(view::Alignment::Center)
+                .boxed(),
+            ));
+        }
+        let options: Vec<(String, String)> = self
+            .draft
+            .0
+            .borrow()
+            .list
+            .iter()
+            .filter(|o| o.name != c.name && !names.contains(&o.name))
+            .map(|o| (o.name.clone(), o.name.clone()))
+            .collect();
+        if let Some(first) = options.first()
+            && !options.iter().any(|(v, _)| *v == add.get())
+        {
+            add.set(first.0.clone());
+        }
+        if !options.is_empty() {
+            let push = edit.clone();
+            items.push(row(
+                "Add",
+                oxide_ui::hstack![
+                    picker(options, add).width(FIELD_W - 100.0),
+                    button("Add").on_click(move || {
+                        let n = add.get();
+                        if !n.is_empty() {
+                            push(&|v| v.push(n.clone()));
+                        }
+                    }),
+                ]
+                .spacing(8.0)
+                .alignment(view::Alignment::Center)
+                .boxed(),
+            ));
+        }
+        items.push(help(
+            "Each runs in its own Run tab, after its own steps before launch.",
+        ));
+        items
+    }
+
     /// The Before launch list (D-615), IntelliJ's: each step in order,
     /// with Move Up, Move Down and Remove; under it, a step to add (Build,
     /// another configuration, a command) and Add.

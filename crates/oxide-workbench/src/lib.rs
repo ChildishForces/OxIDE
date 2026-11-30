@@ -1524,8 +1524,8 @@ pub struct Workbench {
     run_anything: Vec<profile::RunAnything>,
     /// The Build window was shown for the build under way.
     build_shown: bool,
-    /// A configuration waiting on its steps before launch (D-615).
-    launching: Option<Launching>,
+    /// Configurations waiting on their steps before launch (D-615).
+    launching: Vec<Launching>,
     launch_seq: u64,
     /// Coding agents (ADR 0014, D-260).
     agents: agents::Agents,
@@ -1816,6 +1816,9 @@ struct Launching {
     debug: bool,
     steps: std::collections::VecDeque<run_configs::BeforeLaunch>,
     waiting: Option<LaunchWait>,
+    /// The title bar's configuration once it's launched: itself, or the
+    /// compound it's in (D-617).
+    select: String,
 }
 
 /// What a launch waits for: a build (or command) it started, or another
@@ -2734,7 +2737,7 @@ impl Workbench {
             project_builds: Vec::new(),
             run_anything: Vec::new(),
             build_shown: false,
-            launching: None,
+            launching: Vec::new(),
             launch_seq: 0,
             agents,
             notifications,
@@ -7410,12 +7413,12 @@ impl Workbench {
     /// Run a configuration (it becomes the selected one), after the steps
     /// before it launches (D-615).
     fn run_configuration(&mut self, name: &str) {
-        self.launch(name, false);
+        self.launch(name, false, &mut Vec::new());
     }
 
     /// Debug a configuration, after the steps before it launches (D-615).
     fn debug_configuration(&mut self, tree: &mut WidgetTree, name: &str) {
-        if self.launch(name, true) {
+        if self.launch(name, true, &mut Vec::new()) {
             self.debug_now(tree, name);
         }
     }
@@ -7423,26 +7426,54 @@ impl Workbench {
     /// Launch `name` once its steps before launch are done (D-615): with
     /// none, says so (true) for the caller to launch it now (`run` is
     /// started here); else they go as builds, runs and commands from
-    /// `advance_launch`, each waited for.
-    fn launch(&mut self, name: &str, debug: bool) -> bool {
+    /// `advance_launch`, each waited for. A compound launches each of its
+    /// configurations so (D-617; `seen` stops one that holds itself).
+    fn launch(&mut self, name: &str, debug: bool, seen: &mut Vec<String>) -> bool {
         let Some(c) = self.run_configs.get(name).cloned() else {
             return false;
         };
-        self.run_configs.selected = Some(c.name.clone());
+        if seen.contains(&c.name) {
+            return false;
+        }
+        seen.push(c.name.clone());
+        if c.kind == run_configs::COMPOUND {
+            // One debug session at a time: a compound runs (D-617).
+            if debug {
+                self.notice = Some("Compound configurations can't be debugged yet".into());
+                return false;
+            }
+            let members = run_configs::members(&c.values);
+            if members.is_empty() {
+                self.notice = Some(format!("\u{201c}{}\u{201d} has nothing to run", c.name));
+            }
+            for m in members {
+                self.launch(&m, false, seen);
+            }
+            // The compound stays the title bar's.
+            self.run_configs.selected = Some(c.name.clone());
+            return false;
+        }
+        // What the title bar keeps: this, or the compound it's in.
+        let select = seen.first().cloned().unwrap_or_else(|| c.name.clone());
+        self.run_configs.selected = Some(select.clone());
         let steps = self.run_configs.before_launch(&c);
         if steps.is_empty() {
             if !debug {
                 self.run_now(name);
+                self.run_configs.selected = Some(select);
             }
             return true;
         }
+        // Launching it again: the last launch of it gives way.
+        self.launching.retain(|l| l.name != c.name);
         self.launch_seq += 1;
-        self.launching = Some(Launching {
+        self.launching.push(Launching {
             id: self.launch_seq,
             name: name.to_string(),
             debug,
             steps: steps.into(),
             waiting: None,
+            select,
         });
         if let Some(w) = &self.waker {
             w.wake();
@@ -7450,51 +7481,63 @@ impl Workbench {
         false
     }
 
-    /// The launch's next step, unless it waits for one (D-615); at the end,
-    /// the configuration itself.
+    /// Each launch's next step, unless it waits for one (D-615); at the
+    /// end, the configuration itself.
     fn advance_launch(&mut self, tree: &mut WidgetTree) {
+        let mut k = 0;
+        while k < self.launching.len() {
+            if self.advance_one(tree, k) {
+                self.launching.remove(k);
+            } else {
+                k += 1;
+            }
+        }
+    }
+
+    /// Launch `k`'s steps on; true once it's done with (launched or
+    /// given up).
+    fn advance_one(&mut self, tree: &mut WidgetTree, k: usize) -> bool {
         loop {
-            let Some(l) = &mut self.launching else {
-                return;
-            };
+            let l = &mut self.launching[k];
             match &l.waiting {
-                Some(LaunchWait::Build) => return,
+                Some(LaunchWait::Build) => return false,
                 Some(LaunchWait::Run(n)) => {
-                    if self.run.busy(n) {
-                        return;
+                    let n = n.clone();
+                    if self.run.busy(&n) {
+                        return false;
                     }
-                    l.waiting = None;
+                    self.launching[k].waiting = None;
                 }
                 None => {}
             }
-            let (id, name) = (l.id, l.name.clone());
+            let l = &mut self.launching[k];
+            let (id, name, debug) = (l.id, l.name.clone(), l.debug);
             let Some(step) = l.steps.pop_front() else {
-                let l = self.launching.take().expect("a launch");
-                self.run_configs.selected = Some(l.name.clone());
-                if l.debug {
-                    self.debug_now(tree, &l.name);
+                let select = l.select.clone();
+                if debug {
+                    self.debug_now(tree, &name);
                 } else {
-                    self.run_now(&l.name);
+                    self.run_now(&name);
                 }
-                return;
+                self.run_configs.selected = Some(select);
+                return true;
             };
             let purpose = builds::Purpose::BeforeLaunch(id);
             match step {
                 run_configs::BeforeLaunch::Build => {
                     let Some(c) = self.run_configs.get(&name).cloned() else {
-                        self.launching = None;
-                        return;
+                        return true;
                     };
                     // A type that doesn't build: nothing to do.
                     if let Ok(b) = self.run_configs.build_command(&self.root_dir, &c) {
                         self.start_build(b, purpose);
-                        self.set_launch_wait(LaunchWait::Build);
+                        self.launching[k].waiting = Some(LaunchWait::Build);
                     }
                 }
                 run_configs::BeforeLaunch::Run(other) => {
                     if other != name && self.run_configs.get(&other).is_some() {
                         self.run_now(&other);
-                        self.set_launch_wait(LaunchWait::Run(other));
+                        self.launching[k].waiting = Some(LaunchWait::Run(other));
                     }
                 }
                 run_configs::BeforeLaunch::Command(line) => {
@@ -7517,15 +7560,9 @@ impl Workbench {
                         },
                         purpose,
                     );
-                    self.set_launch_wait(LaunchWait::Build);
+                    self.launching[k].waiting = Some(LaunchWait::Build);
                 }
             }
-        }
-    }
-
-    fn set_launch_wait(&mut self, w: LaunchWait) {
-        if let Some(l) = &mut self.launching {
-            l.waiting = Some(w);
         }
     }
 
@@ -7535,21 +7572,18 @@ impl Workbench {
         let builds::Purpose::BeforeLaunch(id) = f.purpose else {
             return;
         };
-        let Some(l) = &mut self.launching else {
+        let Some(k) = self.launching.iter().position(|l| l.id == id) else {
             return;
         };
-        if l.id != id {
-            return;
-        }
         if f.ok {
-            l.waiting = None;
+            self.launching[k].waiting = None;
             self.advance_launch(tree);
         } else {
+            let l = self.launching.remove(k);
             self.notice = Some(format!(
                 "\u{201c}{}\u{201d} didn't launch: a step before it failed",
                 l.name
             ));
-            self.launching = None;
         }
     }
 
@@ -7617,7 +7651,7 @@ impl Workbench {
                 self.show_tool_window(tree, &build::action(), false);
             }
         }
-        if let Some(f) = done {
+        for f in done {
             if !f.ok {
                 crate::sounds::event(crate::sounds::SoundEvent::RunFailed);
                 if self.settings.bool("build.show_first_error")

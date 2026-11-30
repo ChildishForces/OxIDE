@@ -9169,6 +9169,13 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
 - **Not done:** "Automatically add required features" (needs each target's `required-features` where the command is made), "Emulate terminal in output console" (runs are on pipes, D-176), "Allow multiple instances" (a rerun replaces its tab), and the Low ones (root privileges, redirect input).
 - **Differs from RustRover:** the switcher is in the status bar, not the main toolbar, as the target switcher is (D-602). (open question for Chris: the title bar beside the run widget instead?)
 
+### D-617 · Compound configurations
+
+- **What:** IntelliJ's **Compound** type, from the platform (`run_configs::compound_type`, beside Program): a list of configurations (`FieldKind::Configurations`, names one a line under `configurations`) run together, each in its own Run tab after its own steps before launch (D-615). The title bar keeps the compound selected. Edit Configurations lists its configurations with Remove, and adds one from a picker of the others; a compound has no environment, steps or command line of its own.
+- **How:** `launch` runs each member through the same path as a single configuration; a compound inside itself (directly or not) is skipped. Launches are a list now (several can wait on their steps at once), and the builder queues a build before a launch behind another such instead of stopping it (a build asked for still stops what's under way, telling a launch waiting on it that it failed).
+- **Live:** a shared compound "Both" of `cargo run okrun` and `cargo test okrun`, chosen from Run… (⌃⌥R): each built, then each ran in its own tab, with "Both" still in the title bar.
+- **Not done:** debugging a compound (the debugger has one session at a time; it says "Compound configurations can't be debugged yet"), and IntelliJ's other way to run several at once, selecting several in the run widget's list; the compound covers the need.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -345,7 +345,10 @@ mod tests {
         let contributed = pages(
             &langs,
             &profiles,
-            &[oxide_workbench::run_configs::program_type()],
+            &[
+                oxide_workbench::run_configs::program_type(),
+                oxide_workbench::run_configs::compound_type(),
+            ],
         );
         let made = t.elapsed();
         let t = std::time::Instant::now();

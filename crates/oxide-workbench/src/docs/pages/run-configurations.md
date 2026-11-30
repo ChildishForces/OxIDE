@@ -84,6 +84,10 @@ OxIDE itself always provides the **Program** type: any executable, with:
 
 The Program type can't be debugged.
 
+### Compound configurations
+
+A **Compound** configuration runs several others together, as IntelliJ's does: a server and its client, say, or a program and a watcher. Add one with **Add New Configuration ▸ Compound**, then add the configurations it runs under **Run together** (each with **Remove**). Running it runs each one in its own Run tab, after that configuration's own steps before launch, and leaves the compound selected in the title bar. A compound has no command, environment or steps of its own, and can't be debugged yet. In `.oxide/run.toml` its `configurations` holds the names, one a line.
+
 ## Shared configurations: .oxide/run.toml
 
 A configuration with **Store as project file** turned on is saved in the project, in `.oxide/run.toml`, so you can commit it and share it with everyone working on the project. Other configurations are kept in OxIDE's own state for the project, outside the project folder.
