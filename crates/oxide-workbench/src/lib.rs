@@ -5705,9 +5705,11 @@ impl Workbench {
                 g.save_under(tree, from);
             }
         }
+        // Languages' references to files follow (D-649).
+        let refs = self.file_ref_edits(tree, &moves);
         let waiting = self.analysis.will_rename(&moves);
         if waiting.is_empty() {
-            self.finish_move(tree, moves, Vec::new());
+            self.finish_move(tree, moves, refs);
             return;
         }
         let deadline = std::time::Instant::now() + MOVE_WAIT;
@@ -5716,9 +5718,48 @@ impl Workbench {
         self.file_move = Some(FileMove {
             moves,
             waiting,
-            edits: Vec::new(),
+            edits: refs,
             deadline,
         });
+    }
+
+    /// What `moves` do to the languages' references to files (D-649:
+    /// `#[path]`, `include_str!`), as an edit of the files that name them.
+    fn file_ref_edits(
+        &mut self,
+        tree: &mut WidgetTree,
+        moves: &[(PathBuf, PathBuf)],
+    ) -> Vec<oxide_lsp::WorkspaceEdit> {
+        let open = self.open_texts(tree);
+        let read = |p: &Path| {
+            open.get(p)
+                .cloned()
+                .or_else(|| oxide_text::read_text(p).ok().map(|(t, _)| t))
+        };
+        let mut edit = oxide_lsp::WorkspaceEdit::default();
+        for m in &self.moves {
+            let Some(f) = m.file_refs else { continue };
+            for (path, new) in f(moves, &read) {
+                let Some(old) = read(&path) else { continue };
+                let (r, t) = change_signature::minimal_edit(&old, &new);
+                edit.changes.push(oxide_lsp::FileChange::Edit {
+                    uri: oxide_lsp::path_to_uri(&path),
+                    version: None,
+                    edits: vec![(
+                        oxide_lsp::Range {
+                            start: lsp_position(&old, r.start),
+                            end: lsp_position(&old, r.end),
+                        },
+                        t,
+                    )],
+                });
+            }
+        }
+        if edit.changes.is_empty() {
+            Vec::new()
+        } else {
+            vec![edit]
+        }
     }
 
     /// The servers' answers for the move under way; done when all have
@@ -11297,6 +11338,137 @@ impl Workbench {
         });
     }
 
+    /// Files of the same names in the folder moved to (D-649), IntelliJ's
+    /// `CopyFilesOrDirectoriesHandler.checkFileExist`: asked about one
+    /// at a time ("File 'X' already exists in directory 'Y'": Overwrite or
+    /// Skip, and for all when several are moved); then the move of what's
+    /// left. `all`: the for-all answer so far (0 Overwrite, 1 Skip).
+    fn files_ask_existing(
+        &mut self,
+        tree: &mut WidgetTree,
+        mut paths: Vec<PathBuf>,
+        mover: Option<(usize, language::MoveFilesStart)>,
+        a: move_dialog::FilesAnswer,
+        mut done: Vec<PathBuf>,
+        all: Option<usize>,
+    ) {
+        let target = {
+            let t = PathBuf::from(a.target.trim());
+            if t.is_absolute() {
+                t
+            } else {
+                self.root_dir.join(t)
+            }
+        };
+        let several = paths.len() > 1 || paths.iter().any(|p| p.is_dir());
+        let clash = paths.iter().find(|p| {
+            !done.contains(p)
+                && p.is_file()
+                && p.parent() != Some(target.as_path())
+                && p.file_name().is_some_and(|n| target.join(n).is_file())
+        });
+        let Some(clash) = clash.cloned() else {
+            if paths.is_empty() {
+                return;
+            }
+            // What's skipped isn't moved; its declarations aren't asked
+            // about.
+            let mover = mover.map(|(i, mut st)| {
+                st.elements
+                    .retain(|e| paths.iter().any(|p| e.starts_with(p) || p.starts_with(e)));
+                st.decls
+                    .retain(|(f, _)| paths.iter().any(|p| f.starts_with(p)));
+                (i, st)
+            });
+            return self.files_chosen(tree, paths, mover, a, target);
+        };
+        let name = clash
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let existing = target.join(&name);
+        match all {
+            Some(0) => {
+                self.delete_path(tree, &existing);
+                done.push(clash);
+                return self.files_ask_existing(tree, paths, mover, a, done, all);
+            }
+            Some(_) => {
+                paths.retain(|p| *p != clash);
+                return self.files_ask_existing(tree, paths, mover, a, done, all);
+            }
+            None => {}
+        }
+        let message = format!(
+            "File \u{2018}{name}\u{2019} already exists in directory \u{2018}{}\u{2019}",
+            target.display()
+        );
+        let buttons: &[&str] = if several {
+            &["Overwrite", "Skip", "Overwrite for all", "Skip for all"]
+        } else {
+            &["Overwrite", "Skip"]
+        };
+        let (overlay, choice) =
+            oxide_ui::kit::widgets::Dialog::show(tree, "Move", &[&message], buttons, 0, 1);
+        self.files_flow = Some(FilesFlow::Exists {
+            overlay,
+            choice,
+            paths,
+            mover,
+            answer: a,
+            done,
+            clash,
+        });
+    }
+
+    /// The files' dialog answered, nothing in the way: the references to
+    /// find, then the plan.
+    fn files_chosen(
+        &mut self,
+        tree: &mut WidgetTree,
+        paths: Vec<PathBuf>,
+        mover: Option<(usize, language::MoveFilesStart)>,
+        a: move_dialog::FilesAnswer,
+        target: PathBuf,
+    ) {
+        let Some((i, start)) = mover else {
+            // No language moves these: as any file moves.
+            if let Err(e) = std::fs::create_dir_all(&target) {
+                self.notice = Some(format!("Can't make {}: {e}", target.display()));
+                return;
+            }
+            let moves = paths
+                .iter()
+                .filter_map(|p| Some((p.clone(), target.join(p.file_name()?))))
+                .collect();
+            self.start_move(tree, moves);
+            return;
+        };
+        let mut asks = Vec::new();
+        if a.search_references {
+            for (file, at) in &start.decls {
+                if let Some((s, id)) =
+                    self.sig_ask(tree, file, *at, "textDocument/references", Some(false))
+                {
+                    asks.push((file.clone(), *at, s, id));
+                }
+            }
+        }
+        let f = FilesFind {
+            paths,
+            mover: i,
+            target,
+            search: a.search_references,
+            open: a.open_in_editor,
+            asks,
+            refs: Vec::new(),
+        };
+        if f.asks.is_empty() {
+            self.files_plan(tree, f);
+        } else {
+            self.files_flow = Some(FilesFlow::Finding(f));
+        }
+    }
+
     /// Moving files and folders (D-612), each frame: the dialog answered,
     /// the references found, then the language's plan, its question or
     /// problems, and the change.
@@ -11318,58 +11490,53 @@ impl Workbench {
                     })
                 }
                 Some(None) => {}
-                Some(Some(a)) => {
+                Some(Some(a)) => self.files_ask_existing(tree, paths, mover, a, Vec::new(), None),
+            },
+            FilesFlow::Exists {
+                overlay,
+                choice,
+                mut paths,
+                mover,
+                answer,
+                mut done,
+                clash,
+            } => {
+                let Some(c) = choice.get() else {
+                    if tree.is_overlay(overlay) {
+                        self.files_flow = Some(FilesFlow::Exists {
+                            overlay,
+                            choice,
+                            paths,
+                            mover,
+                            answer,
+                            done,
+                            clash,
+                        });
+                    }
+                    return;
+                };
+                tree.close_overlay(overlay);
+                let all = (c >= 2).then(|| c - 2);
+                if c % 2 == 0 {
+                    // Overwrite: the file there goes to the Trash.
                     let target = {
-                        let t = PathBuf::from(a.target.trim());
+                        let t = PathBuf::from(answer.target.trim());
                         if t.is_absolute() {
                             t
                         } else {
                             self.root_dir.join(t)
                         }
                     };
-                    let Some((i, start)) = mover else {
-                        // No language moves these: as any file moves.
-                        if let Err(e) = std::fs::create_dir_all(&target) {
-                            self.notice = Some(format!("Can't make {}: {e}", target.display()));
-                            return;
-                        }
-                        let moves = paths
-                            .iter()
-                            .filter_map(|p| Some((p.clone(), target.join(p.file_name()?))))
-                            .collect();
-                        self.start_move(tree, moves);
-                        return;
-                    };
-                    let mut asks = Vec::new();
-                    if a.search_references {
-                        for (file, at) in &start.decls {
-                            if let Some((s, id)) = self.sig_ask(
-                                tree,
-                                file,
-                                *at,
-                                "textDocument/references",
-                                Some(false),
-                            ) {
-                                asks.push((file.clone(), *at, s, id));
-                            }
-                        }
+                    if let Some(n) = clash.file_name() {
+                        let existing = target.join(n);
+                        self.delete_path(tree, &existing);
                     }
-                    let f = FilesFind {
-                        paths,
-                        mover: i,
-                        target,
-                        search: a.search_references,
-                        open: a.open_in_editor,
-                        asks,
-                        refs: Vec::new(),
-                    };
-                    if f.asks.is_empty() {
-                        self.files_plan(tree, f);
-                    } else {
-                        self.files_flow = Some(FilesFlow::Finding(f));
-                    }
+                    done.push(clash);
+                } else {
+                    paths.retain(|p| *p != clash);
                 }
-            },
+                self.files_ask_existing(tree, paths, mover, answer, done, all);
+            }
             FilesFlow::Finding(mut f) => {
                 let mine: Vec<(usize, oxide_lsp::RequestId, Option<serde_json::Value>)> = self
                     .analysis
@@ -19014,6 +19181,18 @@ enum FilesFlow {
         paths: Vec<PathBuf>,
         mover: Option<(usize, language::MoveFilesStart)>,
     },
+    /// "File 'X' already exists in directory 'Y'" (D-649): Overwrite,
+    /// Skip, and for all when several move.
+    Exists {
+        overlay: WidgetId,
+        choice: Rc<std::cell::Cell<Option<usize>>>,
+        paths: Vec<PathBuf>,
+        mover: Option<(usize, language::MoveFilesStart)>,
+        answer: move_dialog::FilesAnswer,
+        /// Those whose clash is settled (Overwrite).
+        done: Vec<PathBuf>,
+        clash: PathBuf,
+    },
     /// The declarations' references being found.
     Finding(FilesFind),
     /// A question (OK: only the moves), or problems to confirm (Continue);
@@ -21298,6 +21477,7 @@ mod tests {
                         decls: vec![(paths[0].with_file_name("lib.mv"), 4)],
                     })
             },
+            file_refs: None,
             plan_files: |r| {
                 let lib = r.paths[0].with_file_name("lib.mv");
                 let n = (r.refs)(&lib, 4).len();
@@ -21459,6 +21639,42 @@ mod tests {
             "hi\n"
         );
         assert!(!t.exists());
+        // A file of the same name there (D-649): IntelliJ's question;
+        // Skip leaves both where they are.
+        let n = src.join("notes.txt");
+        std::fs::write(&n, "new\n").unwrap();
+        answer(&mut wb, &mut tree, &n, "docs");
+        let Some(FilesFlow::Exists { choice, .. }) = &wb.files_flow else {
+            panic!("the question")
+        };
+        let message: Vec<String> = {
+            let FilesFlow::Exists { overlay, .. } = wb.files_flow.as_ref().unwrap() else {
+                unreachable!()
+            };
+            let mut out = Vec::new();
+            let mut stack = vec![*overlay];
+            while let Some(w) = stack.pop() {
+                if let Some(l) = tree.get_mut_quiet::<oxide_ui::kit::widgets::Label>(w) {
+                    out.push(l.text().to_string());
+                }
+                stack.extend(tree.children(w).to_vec());
+            }
+            out
+        };
+        assert!(
+            message.iter().any(
+                |m| m.starts_with("File \u{2018}notes.txt\u{2019} already exists in directory")
+            ),
+            "{message:?}"
+        );
+        choice.set(Some(1));
+        wb.run_move_files(&mut tree);
+        assert!(wb.files_flow.is_none());
+        assert_eq!(std::fs::read_to_string(&n).unwrap(), "new\n", "skipped");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("docs/notes.txt")).unwrap(),
+            "hi\n"
+        );
     }
 
     /// Move (D-611): F6 to the dialog with the caret's item ticked; the
@@ -21510,6 +21726,7 @@ mod tests {
             files_title: "Move",
             files_start: |_, _| None,
             plan_files: |_| Err("no".into()),
+            file_refs: None,
         }];
         let editor = wb.editors.active().unwrap().editor;
         tree.get_mut_quiet::<EditorView>(editor)

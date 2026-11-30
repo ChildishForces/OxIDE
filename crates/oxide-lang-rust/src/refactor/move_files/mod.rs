@@ -117,11 +117,16 @@ fn filter_ancestors(paths: Vec<PathBuf>) -> Vec<PathBuf> {
 }
 
 /// The handler's `canMove`, before a target is known: each a Rust file
-/// module in a crate's tree, not a crate's root, its declaration without
-/// `#[path]`, all in one parent module.
+/// module in a crate's tree of the 2018 edition or later, not a crate's
+/// root, its declaration without `#[path]`, all in one parent module.
 fn to_move(m: &Model, files: &[PathBuf]) -> Option<Vec<ToMove>> {
     let mut out = Vec::new();
     for f in files {
+        // The plugin doesn't move 2015 edition modules (`canBeMoved`'s
+        // `isAtLeastEdition2018`): the plain move takes them (D-649).
+        if super::model::package_of(f).is_none_or(|p| super::model::package_edition(&p) < 2018) {
+            return None;
+        }
         let id = m.module_of_file(f)?;
         if id.path.is_empty() {
             return None;
@@ -457,10 +462,260 @@ pub fn plan(req: &MoveFilesRequest) -> Result<MoveFilesOutcome, String> {
 }
 
 /// `plan`, imports nothing uses removed or not (`Request::remove_unused`).
+/// Then file references follow (D-649).
 pub(super) fn plan_with(
     req: &MoveFilesRequest,
     remove_unused: bool,
 ) -> Result<MoveFilesOutcome, String> {
+    let mut out = plan_modules(req, remove_unused)?;
+    retarget_file_refs(&mut out, req.read, req.search);
+    Ok(out)
+}
+
+/// The paths files and folders will have after `moves`.
+fn moved_to(moves: &[(PathBuf, PathBuf)], p: &Path) -> PathBuf {
+    for (from, to) in moves {
+        if let Ok(rest) = p.strip_prefix(from) {
+            return if rest.as_os_str().is_empty() {
+                to.clone()
+            } else {
+                to.join(rest)
+            };
+        }
+    }
+    p.to_path_buf()
+}
+
+/// `p` with `.` and `..` worked out (lexically).
+fn normalize(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// `to` relative to the folder `from`, with `/` (as Rust source writes).
+fn relative(from: &Path, to: &Path) -> String {
+    let a: Vec<_> = from.components().collect();
+    let b: Vec<_> = to.components().collect();
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let mut parts: Vec<String> = vec!["..".to_string(); a.len() - common];
+    parts.extend(
+        b[common..]
+            .iter()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned()),
+    );
+    parts.join("/")
+}
+
+/// A file's references to other files (D-649), as intellij-rust's
+/// `RsFileReferenceProvider` makes them: `#[path = "…"]` on a `mod`
+/// (relative to the file's folder; inside inline modules, that folder,
+/// the file's stem unless it's a `mod.rs`-like root, and the modules'
+/// names, as the Rust reference has it), and the string an `include!`,
+/// `include_str!` or `include_bytes!` starts with (relative to the
+/// file's folder). Each: the literal's content's bytes, the value, and
+/// the folder it's relative to, for the file at `file`.
+fn file_refs(text: &str, file: &Path) -> Vec<(Range<usize>, String, PathBuf)> {
+    let Some(tree) = parse(text) else {
+        return Vec::new();
+    };
+    let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
+    let stem = file
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mod_rs = matches!(stem.as_str(), "mod" | "lib" | "main");
+    let content = |lit: Node| -> Option<(Range<usize>, String)> {
+        if lit.kind() != "string_literal" {
+            return None;
+        }
+        let raw = txt(text, lit);
+        let inner = raw.strip_prefix('"')?.strip_suffix('"')?;
+        if inner.contains('\\') {
+            return None;
+        }
+        Some((lit.start_byte() + 1..lit.end_byte() - 1, inner.to_string()))
+    };
+    let mut out = Vec::new();
+    let mut stack = vec![tree.root_node()];
+    while let Some(n) = stack.pop() {
+        match n.kind() {
+            "mod_item" if n.child_by_field_name("body").is_none() => {
+                // Its outer attributes come before it, as siblings.
+                let mut prev = n.prev_named_sibling();
+                while let Some(a) = prev.filter(|a| a.kind() == "attribute_item") {
+                    if let Some(attr) = a.named_child(0)
+                        && attr.kind() == "attribute"
+                        && attr.named_child(0).is_some_and(|i| txt(text, i) == "path")
+                        && let Some(v) = attr.child_by_field_name("value")
+                        && let Some((r, value)) = content(v)
+                    {
+                        // Inline modules around it: their names.
+                        let mut inline: Vec<String> = Vec::new();
+                        let mut up = n.parent();
+                        while let Some(u) = up {
+                            if u.kind() == "mod_item"
+                                && let Some(nm) = u.child_by_field_name("name")
+                            {
+                                inline.push(txt(text, nm).to_string());
+                            }
+                            up = u.parent();
+                        }
+                        inline.reverse();
+                        let mut base = dir.clone();
+                        if !inline.is_empty() {
+                            if !mod_rs {
+                                base.push(&stem);
+                            }
+                            for i in &inline {
+                                base.push(i);
+                            }
+                        }
+                        out.push((r, value, base));
+                    }
+                    prev = a.prev_named_sibling();
+                }
+            }
+            "macro_invocation" => {
+                let name = n
+                    .child_by_field_name("macro")
+                    .map(|m| txt(text, m).rsplit("::").next().unwrap_or("").to_string())
+                    .unwrap_or_default();
+                if matches!(name.as_str(), "include" | "include_str" | "include_bytes")
+                    && let Some(args) =
+                        n.named_child((n.named_child_count() as u32).saturating_sub(1))
+                    && args.kind() == "token_tree"
+                    && let Some(first) = args.named_child(0)
+                    && let Some((r, value)) = content(first)
+                {
+                    out.push((r, value, dir.clone()));
+                }
+            }
+            _ => {}
+        }
+        let mut c = n.walk();
+        let kids: Vec<Node> = n.children(&mut c).collect();
+        stack.extend(kids.into_iter().rev());
+    }
+    out
+}
+
+/// File references follow a move (D-649), as IntelliJ's file move keeps
+/// them: in the moved Rust files (always, `encodeFileReferences`), and
+/// in the package's other Rust files when references are searched for,
+/// each still naming the file it named, wherever both now are.
+fn retarget_file_refs(
+    out: &mut MoveFilesOutcome,
+    read: &dyn Fn(&Path) -> Option<String>,
+    search: bool,
+) {
+    let moves = out.moves.clone();
+    if moves.is_empty() {
+        return;
+    }
+    // The Rust files to look in: those moving, and the package's others.
+    let mut files: Vec<PathBuf> = Vec::new();
+    let walk = |dir: &Path, files: &mut Vec<PathBuf>| {
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            let Ok(entries) = std::fs::read_dir(&d) else {
+                continue;
+            };
+            for e in entries.flatten() {
+                let p = e.path();
+                let name = e.file_name().to_string_lossy().into_owned();
+                if p.is_dir() {
+                    if name != "target" && !name.starts_with('.') {
+                        todo.push(p);
+                    }
+                } else if p.extension().is_some_and(|x| x == "rs") && !files.contains(&p) {
+                    files.push(p);
+                }
+            }
+        }
+    };
+    for (from, _) in &moves {
+        if from.is_dir() {
+            walk(from, &mut files);
+        } else if from.extension().is_some_and(|x| x == "rs") && !files.contains(from) {
+            files.push(from.clone());
+        }
+    }
+    if search && let Some(pkg) = moves.first().and_then(|(f, _)| super::model::package_of(f)) {
+        walk(&pkg, &mut files);
+    }
+    for f in files {
+        let moving = moves.iter().any(|(from, _)| f.starts_with(from));
+        if !moving && !search {
+            continue;
+        }
+        let text = out
+            .files
+            .iter()
+            .find(|(p, _)| *p == f)
+            .map(|(_, t)| t.clone())
+            .or_else(|| read(&f));
+        let Some(text) = text else { continue };
+        let f_new = moved_to(&moves, &f);
+        let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+        for (r, value, base) in file_refs(&text, &f) {
+            if Path::new(&value).is_absolute() {
+                continue;
+            }
+            let target = normalize(&base.join(&value));
+            let target_new = moved_to(&moves, &target);
+            // The same folder, seen from where the file goes.
+            let base_new = match base.strip_prefix(f.parent().unwrap_or(Path::new(""))) {
+                Ok(rest) => f_new.parent().map(|p| p.join(rest)).unwrap_or_default(),
+                Err(_) => base.clone(),
+            };
+            if target_new == target && base_new == base {
+                continue;
+            }
+            let new_value = relative(&normalize(&base_new), &target_new);
+            if new_value != value {
+                edits.push((r, new_value));
+            }
+        }
+        if edits.is_empty() {
+            continue;
+        }
+        let mut t = text;
+        edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+        for (r, v) in edits {
+            t.replace_range(r, &v);
+        }
+        match out.files.iter_mut().find(|(p, _)| *p == f) {
+            Some(e) => e.1 = t,
+            None => out.files.push((f, t)),
+        }
+    }
+}
+
+/// Any other move of files (D-649): the package's Rust files whose
+/// `#[path]` and `include*!` references follow, by their paths before.
+pub fn file_refs_after(
+    moves: &[(PathBuf, PathBuf)],
+    read: &dyn Fn(&Path) -> Option<String>,
+) -> Vec<(PathBuf, String)> {
+    let mut out = MoveFilesOutcome {
+        moves: moves.to_vec(),
+        ..Default::default()
+    };
+    retarget_file_refs(&mut out, read, true);
+    out.files
+}
+
+/// The plan itself (`plan_with` without the file references).
+fn plan_modules(req: &MoveFilesRequest, remove_unused: bool) -> Result<MoveFilesOutcome, String> {
     let read = req.read;
     let (files, elements) =
         adjust(&req.paths, read).ok_or("One of moved file is not included in module tree")?;

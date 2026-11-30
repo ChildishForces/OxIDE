@@ -239,6 +239,51 @@ fn manifest(pkg: &Path) -> String {
     std::fs::read_to_string(pkg.join("Cargo.toml")).unwrap_or_default()
 }
 
+/// A package's edition (D-649): its `[package]`'s `edition`, a
+/// workspace's when it says `edition.workspace = true`, else 2015 (Cargo's
+/// default when none is given).
+pub fn package_edition(pkg: &Path) -> u16 {
+    fn read(text: &str, section: &str) -> Option<String> {
+        let mut inside = false;
+        for line in text.lines() {
+            let t = line.trim();
+            if t.starts_with('[') {
+                inside = t == section;
+                continue;
+            }
+            if inside && let Some(v) = t.strip_prefix("edition") {
+                let v = v.trim_start();
+                if v.starts_with(".workspace") || v.starts_with("= {") && v.contains("workspace") {
+                    return Some("workspace".into());
+                }
+                if let Some(v) = v.strip_prefix('=') {
+                    return Some(v.trim().trim_matches('"').to_string());
+                }
+            }
+        }
+        None
+    }
+    let own = read(&manifest(pkg), "[package]");
+    let value = match own.as_deref() {
+        Some("workspace") => {
+            // The workspace's `[workspace.package]`, above.
+            let mut d = pkg.parent();
+            let mut found = None;
+            while let Some(dir) = d {
+                let m = manifest(dir);
+                if m.contains("[workspace") {
+                    found = read(&m, "[workspace.package]");
+                    break;
+                }
+                d = dir.parent();
+            }
+            found
+        }
+        _ => own,
+    };
+    value.and_then(|v| v.parse().ok()).unwrap_or(2015)
+}
+
 /// A package's name, as code names its library (`-` as `_`).
 pub fn package_name(pkg: &Path) -> String {
     let mut in_package = false;

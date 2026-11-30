@@ -80,6 +80,8 @@ impl Language for Rust {
                 files_title: "Move (Rust)",
                 files_start: refactor::move_files::start,
                 plan_files: refactor::move_files::plan,
+                // `#[path]` and `include*!` follow any other move (D-649).
+                file_refs: Some(refactor::move_files::file_refs_after),
             }],
             // rust-analyzer has no organize imports; its quick fix over
             // the whole file removes the unused ones (D-593).

@@ -158,9 +158,13 @@ Where the language supports it, a file that's one of its modules moves as a modu
 - the moved files' paths to their old surroundings are fixed (relative ones replaced, imports added where needed), and so are the paths to the moved module everywhere else, in the same style as the item move above;
 - the files and folders move, and open tabs follow them.
 
-Before anything changes, **Problems Detected** lists what wouldn't be visible after the move (an item, a field or a module private to the old place), with **Continue** and **Cancel**. Some moves are refused with a message: into the same folder ("Please choose target directory different from current"), over a file of the same name, or where the new parent module already has a module of that name. If no module owns the target folder, OxIDE asks "File will not be included in module tree after move. Continue?": **OK** moves the files without changing any code.
+Before anything changes, **Problems Detected** lists what wouldn't be visible after the move (an item, a field or a module private to the old place), with **Continue** and **Cancel**. Some moves are refused with a message: into the same folder ("Please choose target directory different from current"), or where the new parent module already has a module of that name. If no module owns the target folder, OxIDE asks "File will not be included in module tree after move. Continue?": **OK** moves the files without changing any code.
 
-Files the language doesn't move as modules (other kinds of file, or a module declared with an explicit path) move as any file does, with what the language server offers for renamed files.
+Files the language doesn't move as modules (other kinds of file, a module declared with an explicit path, or, for Rust, a package of the 2015 edition) move as any file does, with what the language server offers for renamed files.
+
+If the target folder already has a file of the same name, OxIDE asks first, as JetBrains IDEs do: "File '…' already exists in directory '…'". **Overwrite** moves the one there to the Trash and moves yours; **Skip** leaves yours where it is. Moving several files or a folder adds **Overwrite for all** and **Skip for all**.
+
+References to files written in the code follow every move, in the moved files and in the files that name a moved one: in Rust, a module's `#[path = "…"]` and the file an `include!`, `include_str!` or `include_bytes!` names keep naming the same file, rewritten relative to where each now is. (With **Search for references** off, only the moved files' own are rewritten.)
 
 ## Reformatting code
 

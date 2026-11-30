@@ -41,7 +41,8 @@ fn project(files: &[(String, String)]) -> Project {
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(
         dir.join("Cargo.toml"),
-        "[package]\nname = \"test-package\"\n",
+        // The plugin's tests run on the 2021 edition (2015 isn't moved).
+        "[package]\nname = \"test-package\"\nedition = \"2021\"\n",
     )
     .unwrap();
     let mut texts = BTreeMap::new();
@@ -271,7 +272,15 @@ pub fn check_conflicts(elements: &[&str], target: &str, before: &str) {
 /// `checkCantMove`: the handler's `canMove` says no (the plain move is
 /// used).
 pub fn check_cant_move(elements: &[&str], target: &str, before: &str) {
+    check_cant_move_in(None, elements, target, before);
+}
+
+/// [`check_cant_move`] with the package's manifest as given.
+pub fn check_cant_move_in(manifest: Option<&str>, elements: &[&str], target: &str, before: &str) {
     let p = project(&files(before));
+    if let Some(m) = manifest {
+        std::fs::write(p.dir.join("Cargo.toml"), m).unwrap();
+    }
     let src = p.dir.join("src");
     let paths: Vec<PathBuf> = elements.iter().map(|e| src.join(e)).collect();
     std::fs::create_dir_all(src.join(target)).unwrap();

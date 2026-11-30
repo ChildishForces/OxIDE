@@ -881,7 +881,15 @@ pub struct MoveContribution {
     /// The move of files and folders: a question to ask first, problems to
     /// confirm, the files' new texts and the moves.
     pub plan_files: fn(&MoveFilesRequest) -> Result<MoveFilesOutcome, String>,
+    /// Any other move of files (D-649): the language's files whose
+    /// references to files (paths in its source) follow, by their paths
+    /// before the moves, and their new texts.
+    pub file_refs: Option<FileRefs>,
 }
+
+/// What a move of files does to a language's references to files.
+pub type FileRefs =
+    fn(&[(PathBuf, PathBuf)], &dyn Fn(&Path) -> Option<String>) -> Vec<(PathBuf, String)>;
 
 /// Whether a language moves files and folders itself (D-612): given
 /// them and the files' texts, what moves.
