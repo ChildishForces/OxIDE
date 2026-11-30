@@ -12940,6 +12940,10 @@ impl Workbench {
         }
         self.reload_changed(tree, &paths);
         self.analysis.files_changed(&paths);
+        // Rerun Automatically (D-625).
+        let delay =
+            std::time::Duration::from_secs(self.settings.int("test.autotest_delay").max(0) as u64);
+        self.run.files_changed(&paths, delay, self.waker.as_ref());
         if let Some(w) = &self.waker {
             for (t, _) in &mut self.tasks {
                 t.files_changed(&paths, w);

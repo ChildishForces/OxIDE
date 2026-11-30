@@ -179,7 +179,7 @@
 - [x] Run Anything popup (double Ctrl) (§2 Run Anything; Medium): D-618 (no Shift+Enter debug, recent projects or HTTP requests)
 - [x] **Break on panic** (§2 Breakpoints; High): D-613, a function breakpoint on `rust_panic`, on by default, in View Breakpoints
 - [x] Run tests in a folder / file from the Project view (§2 Run tests; Medium): D-621, a file's module or target, a folder under `tests`
-- [ ] Rerun Automatically (auto-test) (§2 Run tests; Medium)
+- [x] Rerun Automatically (auto-test) (§2 Run tests; Medium): D-625, a toggle in the Run window, the delay a setting
 - [x] Failed line in test inspection (§2 Explore test results; Medium): D-622, a warning underline with the failure's message
 - [x] View difference for `assert_eq!` failures (§2 Explore test results; Medium): D-623, ⌘D or the test's menu
 - [x] Doctest ▶ markers and doctest runs (§2 Doctests; Medium): D-624, `cargo test --doc` filtered by the item

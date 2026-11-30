@@ -280,6 +280,8 @@ enum Tool {
     Rerun,
     /// Rerun Failed Tests (a test run with failures).
     RerunFailed,
+    /// Rerun Automatically (D-625): a test run's toggle.
+    AutoTest,
     Debug,
     Stop,
     Find,
@@ -290,9 +292,10 @@ enum Tool {
 }
 
 /// In IntelliJ's groups: the run's, the output's, the configuration's.
-const TOOLS: [Tool; 8] = [
+const TOOLS: [Tool; 9] = [
     Tool::Rerun,
     Tool::RerunFailed,
+    Tool::AutoTest,
     Tool::Debug,
     Tool::Stop,
     Tool::Find,
@@ -300,7 +303,7 @@ const TOOLS: [Tool; 8] = [
     Tool::Clear,
     Tool::Edit,
 ];
-const TOOL_GROUPS: [usize; 3] = [4, 3, 1];
+const TOOL_GROUPS: [usize; 3] = [5, 3, 1];
 
 /// What the find field asks.
 enum FindRequest {
@@ -386,6 +389,12 @@ pub struct Run {
     /// The last configuration run (⌃R).
     pub last: Option<RunConfig>,
     shown_running: Vec<bool>,
+    /// Rerun Automatically (D-625): the configurations it's on for, by
+    /// name, and when they're due to run again (a change on disk, after
+    /// the delay).
+    auto_test: std::collections::HashSet<String>,
+    auto_due: Option<std::time::Instant>,
+    shown_auto: Option<bool>,
     /// How to start a run, over the window without runs (D-452; it said
     /// "Nothing to show", D-239), and its links clicked.
     empty: Rc<Cell<Option<WidgetId>>>,
@@ -488,6 +497,10 @@ impl Run {
                             oxide_ui::icons::run_restart_failed().clone(),
                             "Rerun Failed Tests".into(),
                         ),
+                        (
+                            oxide_ui::icons::refresh().clone(),
+                            "Rerun Automatically".into(),
+                        ),
                         (oxide_ui::icons::run_debug().clone(), "Debug".into()),
                         (oxide_ui::icons::run_stop().clone(), "Stop  ⌘F2".into()),
                         (oxide_ui::icons::general_search().clone(), "Find  ⌘F".into()),
@@ -581,6 +594,78 @@ impl Run {
     /// start.
     pub fn has_tabs(&self) -> bool {
         !self.tabs.is_empty() || !self.pending.is_empty()
+    }
+
+    /// Files changed on disk (D-625): test runs with Rerun Automatically
+    /// on run again once `delay` has passed without another change (Git's
+    /// own state doesn't count). The waker wakes the UI then.
+    pub fn files_changed(
+        &mut self,
+        paths: &[std::path::PathBuf],
+        delay: std::time::Duration,
+        waker: Option<&Waker>,
+    ) {
+        if self.auto_test.is_empty()
+            || !paths
+                .iter()
+                .any(|p| !p.components().any(|c| c.as_os_str() == ".git"))
+        {
+            return;
+        }
+        self.auto_due = Some(std::time::Instant::now() + delay);
+        if let Some(w) = waker {
+            let w = w.clone();
+            let _ = std::thread::Builder::new()
+                .name("auto-test".into())
+                .spawn(move || {
+                    std::thread::sleep(delay);
+                    w.wake();
+                });
+        }
+    }
+
+    /// Rerun Automatically is on for configuration `name` (D-625).
+    #[cfg(test)]
+    pub fn auto_test(&self, name: &str) -> bool {
+        self.auto_test.contains(name)
+    }
+
+    /// Turn Rerun Automatically on or off for configuration `name`.
+    pub fn set_auto_test(&mut self, name: &str, on: bool) {
+        if on {
+            self.auto_test.insert(name.to_string());
+        } else {
+            self.auto_test.remove(name);
+        }
+    }
+
+    /// The due automatic reruns (D-625): those whose run has ended start
+    /// again; one still running waits for its end (the wake it sends).
+    fn run_auto_tests(&mut self) {
+        let Some(due) = self.auto_due else { return };
+        if std::time::Instant::now() < due {
+            return;
+        }
+        let mut waiting = false;
+        let mut again = Vec::new();
+        for t in &self.tabs {
+            if t.tests.is_none() || !self.auto_test.contains(&t.config.name) {
+                continue;
+            }
+            if t.program.exited {
+                again.push((t.config.clone(), t.format));
+            } else {
+                waiting = true;
+            }
+        }
+        if !waiting {
+            self.auto_due = None;
+        }
+        for (c, f) in again {
+            if !self.pending.iter().any(|(p, _)| p.name == c.name) {
+                self.pending.push((c, f));
+            }
+        }
     }
 
     /// ⌘R in the Run window: the shown tab's configuration again.
@@ -715,6 +800,7 @@ impl Run {
         let Some((bar, deck)) = self.ids.get() else {
             return out;
         };
+        self.run_auto_tests();
         if let Some(w) = waker {
             for (config, format) in std::mem::take(&mut self.pending) {
                 let w = w.clone();
@@ -1045,6 +1131,17 @@ impl Run {
             let Some(v) = view else { continue };
             match TOOLS.get(i) {
                 Some(Tool::Rerun) => self.rerun_current(),
+                Some(Tool::AutoTest) => {
+                    if let Some(name) = self
+                        .selected
+                        .and_then(|i| self.tabs.get(i))
+                        .filter(|t| t.tests.is_some())
+                        .map(|t| t.config.name.clone())
+                    {
+                        let on = !self.auto_test.contains(&name);
+                        self.set_auto_test(&name, on);
+                    }
+                }
                 Some(Tool::RerunFailed) => {
                     if let Some(t) = self.selected.and_then(|i| self.tabs.get(i))
                         && let Some(run) = &t.tests
@@ -1140,6 +1237,28 @@ impl Run {
             .and_then(|i| self.tabs.get(i))
             .and_then(|t| t.tests.as_ref())
             .is_some_and(|r| !r.tree.borrow().failed().is_empty());
+        let tests = self
+            .selected
+            .and_then(|i| self.tabs.get(i))
+            .is_some_and(|t| t.tests.is_some());
+        // Rerun Automatically shows pressed while on (D-625).
+        let auto = self
+            .selected
+            .and_then(|i| self.tabs.get(i))
+            .is_some_and(|t| t.tests.is_some() && self.auto_test.contains(&t.config.name));
+        if self.shown_auto != Some(auto) {
+            self.shown_auto = Some(auto);
+            let i = TOOLS
+                .iter()
+                .position(|t| *t == Tool::AutoTest)
+                .expect("the toggle");
+            if let Some(r) = tree
+                .get_mut_quiet::<IconBar>(bar)
+                .and_then(|b| b.set_on(i, auto))
+            {
+                tree.invalidate(r);
+            }
+        }
         let enabled: Vec<bool> = TOOLS
             .iter()
             .map(|t| {
@@ -1147,6 +1266,7 @@ impl Run {
                     && match t {
                         Tool::Stop => running,
                         Tool::RerunFailed => failures && !running,
+                        Tool::AutoTest => tests,
                         _ => true,
                     }
             })
@@ -1678,4 +1798,37 @@ fn sync_tests(
     }
     tree.set_needs_layout();
     ask
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Rerun Automatically (D-625): a change on disk (not Git's own
+    /// state) makes a rerun due after the delay, only while it's on for
+    /// something; with nothing left to rerun, it's no longer due.
+    #[test]
+    fn auto_test_is_due_after_a_change() {
+        let mut run = Run::default();
+        let delay = std::time::Duration::from_secs(60);
+        let file = [std::path::PathBuf::from("/p/src/lib.rs")];
+        run.files_changed(&file, delay, None);
+        assert!(run.auto_due.is_none(), "off for everything");
+        run.set_auto_test("unit tests", true);
+        assert!(run.auto_test("unit tests"));
+        run.files_changed(&[std::path::PathBuf::from("/p/.git/index")], delay, None);
+        assert!(run.auto_due.is_none(), "Git's state isn't a change");
+        run.files_changed(&file, delay, None);
+        assert!(run.auto_due.is_some());
+        run.run_auto_tests();
+        assert!(run.auto_due.is_some(), "not yet");
+        run.files_changed(&file, std::time::Duration::ZERO, None);
+        run.run_auto_tests();
+        assert!(
+            run.auto_due.is_none() && run.pending.is_empty(),
+            "no run to repeat"
+        );
+        run.set_auto_test("unit tests", false);
+        assert!(!run.auto_test("unit tests"));
+    }
 }

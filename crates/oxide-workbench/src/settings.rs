@@ -996,6 +996,18 @@ pub fn platform() -> Vec<SettingDef> {
             true,
         )
         .help("When a build fails, its first error opens in the editor."),
+        // Rerun Automatically's delay (D-625), IntelliJ's Set AutoTest
+        // Delay.
+        SettingDef::int(
+            "test.autotest_delay",
+            "AutoTest delay (seconds)",
+            "Build, Execution, Deployment/Build",
+            3,
+            0,
+            60,
+        )
+        .section("Testing")
+        .help("How long after a file changes a test run with Rerun Automatically on runs again."),
         // Version Control.
         SettingDef::text(
             "git.path",

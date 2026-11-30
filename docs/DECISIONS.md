@@ -9231,6 +9231,15 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
 - **Live** (`/tmp/oxide-s1/s5b`, `--snapshot`): ▶ on lines 3 and 18 of `lib.rs`; Run on line 18's ran `cargo test --doc --package s5b -- Point::origin`, the tree showed `src/lib.rs` ▸ `Point::origin (line 18)` failed, and the ▶ turned red.
 - **Not done:** a doc example's failed line (its panic's place is in the generated program); no ▶ for `#[doc = "…"]` attributes or `/** */` blocks.
 
+### D-625 · Rerun Automatically (auto-test)
+
+- **What:** IntelliJ's **Rerun Automatically** toggle in the Run window's toolbar (after Rerun Failed Tests), for a test run: while it's on for a configuration, a change on disk reruns it in its tab once the delay has passed without another change (IntelliJ's AutoTest delay, 3 s, as **AutoTest delay** under Settings ▸ Build, Execution, Deployment ▸ Build ▸ Testing). The button shows pressed while on.
+- **How:** the workbench's watch batches (D-117: saves, autosaves and other apps' changes; excluded folders such as `target` aren't reported, so a run's own build doesn't set it off) go to `Run::files_changed`, which ignores `.git` paths, sets the time due and starts a thread that sleeps the delay and wakes the UI (no polling). On the wake, each auto-test configuration whose run has ended starts again with its test reader; one still running waits for its end. It's kept by configuration name, so it survives its reruns; not across sessions.
+- **Live** (`/tmp/oxide-s1/s5b`, `--snapshot`): `cargo test s5b` ran with `adds_wrong` failing; Rerun Automatically on; fixing the assertion from a shell 14 s in reran it on its own: `adds_wrong` passed, the doctests ran after ("Tests failed: 1, passed: 4 of 5 tests"; the remaining failure is the deliberately failing doctest).
+- **Differs from IntelliJ:** its icon is the platform's refresh arrow (IntelliJ's own wasn't to hand); the delay is a setting rather than the toolbar's "Set AutoTest Delay"; there's no mark on the editor's tab. (open question for Chris: an indicator in the editor or the Run tab's title while auto-test is on?)
+- **Also fixed:** D-624's entry had dropped this log's "Open Phase 0 items" heading again; it's back.
+
+## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
 

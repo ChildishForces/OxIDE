@@ -38,6 +38,10 @@ After a run with failures, click **Rerun Failed Tests** in the Run tool window's
 
 To run the whole set again, use **Rerun** in the toolbar or in the title bar.
 
+## Rerun automatically
+
+Click **Rerun Automatically** in the Run tool window's toolbar while a test run is shown to have it run again whenever the project's files change, as IntelliJ's auto-test does. The button stays pressed while it's on. Each time a file changes on disk (your saves, autosaves included, or another app's changes; not build output or other excluded folders), OxIDE waits for the delay and then reruns that configuration in its tab. A run that's still going finishes first. The delay is **AutoTest delay** in **Settings ▸ Build, Execution, Deployment ▸ Build**, 3 seconds at first. Click the button again to turn it off. It lasts until OxIDE quits.
+
 ## Going to a test's source
 
 - Double-click a test or group in the tree, or select it and press Enter, to open its source in the editor.
