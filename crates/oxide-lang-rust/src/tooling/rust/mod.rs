@@ -9,6 +9,7 @@
 //! - `cargo run` / `cargo test` for the language's runnables (D-142);
 //! - Clippy on save, as rust-analyzer settings (D-125).
 
+mod cargo_options;
 mod features;
 mod fmt;
 mod window;
@@ -83,6 +84,7 @@ impl LanguageProfile for RustProfile {
         let shown = view.clone();
         let features_view = view.clone();
         let anything_view = view.clone();
+        let complete_view = view.clone();
         Contributions {
             // Cargo's build output.
             excluded_dirs: vec!["target"],
@@ -257,6 +259,20 @@ impl LanguageProfile for RustProfile {
                 },
                 configuration: crate::run::anything,
                 action: Some(EXECUTE),
+                // Cargo's commands, options and their values as typed
+                // (D-639), intellij-rust's `CargoCommandCompletionProvider`.
+                complete: {
+                    let view = complete_view;
+                    Some(Rc::new(move |typed: &str| {
+                        let packages = view.packages.borrow();
+                        let packages = packages
+                            .as_ref()
+                            .and_then(|r| r.as_ref().ok())
+                            .map_or(&[][..], |p| p.as_slice());
+                        let targets = view.targets.borrow().1.clone();
+                        complete_cargo(typed, packages, &targets)
+                    }))
+                },
             }],
             // The Project tree's Run 'Test …' (D-621).
             tests_in: Some(crate::run::tests_in),
@@ -296,6 +312,90 @@ fn anything_suggestions(view: &window::View) -> Vec<String> {
         }
     }
     out
+}
+
+/// Run Anything's completion of a `cargo` line (D-639), as intellij-rust's
+/// `RsRunAnythingProvider.getValues` with `RsCommandCompletionProvider`:
+/// the words before the last space are the context, the last the prefix
+/// (the popup filters by it); the context's completions follow it.
+/// `cargo` (or its start) alone: every command. A command: its options
+/// not given yet. An option that takes a value (`--bin`, `--example`,
+/// `--test`, `--bench`, `--package`, `--manifest-path`, `--target`): the
+/// workspace's values for it. Nothing after `--`.
+pub fn complete_cargo(typed: &str, packages: &[Package], triples: &[String]) -> Vec<String> {
+    const WORD: &str = "cargo";
+    let typed = typed.trim_start();
+    if !typed.starts_with(WORD) {
+        // A start of the word: the commands.
+        return if !typed.trim().is_empty() && WORD.starts_with(typed.trim()) {
+            cargo_options::CARGO_COMMANDS
+                .iter()
+                .map(|(c, ..)| format!("{WORD} {c}"))
+                .collect()
+        } else {
+            Vec::new()
+        };
+    }
+    let rest = &typed[WORD.len()..];
+    if !(rest.is_empty() || rest.starts_with(char::is_whitespace)) {
+        return Vec::new();
+    }
+    // Kotlin's `substringBeforeLast(' ')`: all of it when there's none.
+    let before_last = |s: &str| s.rfind(' ').map_or(s.to_string(), |i| s[..i].to_string());
+    let context = before_last(rest);
+    let prefix = before_last(typed);
+    let args = oxide_workbench::run_configs::split_args(&context);
+    if args.iter().any(|a| a == "--") {
+        return Vec::new();
+    }
+    let Some(first) = args.first() else {
+        return cargo_options::CARGO_COMMANDS
+            .iter()
+            .map(|(c, ..)| format!("{prefix} {c}"))
+            .collect();
+    };
+    let Some((_, _, options)) = cargo_options::CARGO_COMMANDS
+        .iter()
+        .find(|(c, ..)| c == first)
+    else {
+        return Vec::new();
+    };
+    let targets = |kind: &str| -> Vec<String> {
+        packages
+            .iter()
+            .flat_map(|p| p.targets.iter())
+            .filter(|t| t.kind == kind)
+            .map(|t| t.name.clone())
+            .collect()
+    };
+    let last = args.last().map(String::as_str).unwrap_or("");
+    let values: Option<Vec<String>> = match last.strip_prefix("--") {
+        Some(name) if options.iter().any(|(o, _)| *o == name) => match name {
+            "bin" => Some(targets("bin")),
+            "example" => Some(targets("example")),
+            "test" => Some(targets("test")),
+            "bench" => Some(targets("bench")),
+            "package" => Some(packages.iter().map(|p| p.name.clone()).collect()),
+            "manifest-path" => Some(
+                packages
+                    .iter()
+                    .map(|p| p.manifest.to_string_lossy().into_owned())
+                    .collect(),
+            ),
+            "target" => Some(triples.to_vec()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let words: Vec<String> = match values {
+        Some(v) => v,
+        None => options
+            .iter()
+            .map(|(o, _)| format!("--{o}"))
+            .filter(|o| !args.contains(o))
+            .collect(),
+    };
+    words.into_iter().map(|w| format!("{prefix} {w}")).collect()
 }
 
 /// RustRover's profile switcher (D-616), in the status bar beside the
@@ -788,6 +888,7 @@ impl BackgroundTask for CargoSync {
             self.view.synced.set(self.view.synced.get() + 1);
         }
         window::sync(tree, &self.view);
+        window::poll_menu(tree, &self.view);
         None
     }
 
@@ -799,6 +900,16 @@ impl BackgroundTask for CargoSync {
     /// Targets run from the Cargo window (D-619).
     fn take_runs(&mut self) -> Vec<oxide_workbench::profile::RunRequest> {
         std::mem::take(&mut *self.view.runs.borrow_mut())
+    }
+
+    /// Targets debugged or edited from the Cargo window's menu (D-640).
+    fn take_run_asks(
+        &mut self,
+    ) -> Vec<(
+        oxide_workbench::profile::RunRequest,
+        oxide_workbench::profile::RunAsk,
+    )> {
+        std::mem::take(&mut *self.view.asks.borrow_mut())
     }
 
     /// The linter's builds (D-619).
@@ -877,6 +988,51 @@ fn folder_kind(name: &str, siblings: &[&str]) -> Option<oxide_ui::tree::FolderKi
 mod tests {
     use super::*;
     use oxide_workbench::language::Language;
+
+    /// Run Anything's Cargo completion (D-639), as intellij-rust's:
+    /// commands, then options not given yet, then an option's values.
+    #[test]
+    fn cargo_lines_complete_as_typed() {
+        let t = |kind: &str, name: &str| Target {
+            kind: kind.into(),
+            name: name.into(),
+            src: PathBuf::new(),
+            required_features: Vec::new(),
+        };
+        let packages = vec![Package {
+            name: "app".into(),
+            version: "0.1.0".into(),
+            manifest: "/w/Cargo.toml".into(),
+            targets: vec![t("bin", "serve"), t("bin", "cli"), t("example", "demo")],
+            deps: Vec::new(),
+            features: Vec::new(),
+        }];
+        let c = |s: &str| complete_cargo(s, &packages, &["wasm32-unknown-unknown".into()]);
+        let all = c("cargo");
+        assert!(all.contains(&"cargo run".to_string()) && all.contains(&"cargo build".to_string()));
+        assert_eq!(c("car"), all, "a start of the word");
+        assert_eq!(c("cargo ru"), all, "the popup filters by the prefix");
+        let run = c("cargo run --");
+        assert!(run.contains(&"cargo run --release".to_string()));
+        assert!(run.contains(&"cargo run --bin".to_string()));
+        assert!(
+            !c("cargo run --release --").contains(&"cargo run --release --release".to_string()),
+            "not twice"
+        );
+        assert_eq!(
+            c("cargo run --bin "),
+            ["cargo run --bin serve", "cargo run --bin cli"]
+        );
+        assert_eq!(c("cargo run --example d"), ["cargo run --example demo"]);
+        assert_eq!(c("cargo build --package "), ["cargo build --package app"]);
+        assert_eq!(
+            c("cargo build --target "),
+            ["cargo build --target wasm32-unknown-unknown"]
+        );
+        assert!(c("cargo run -- ").is_empty(), "the program's arguments");
+        assert!(c("cargo nosuch ").is_empty());
+        assert!(c("cargox").is_empty() && c("ls").is_empty());
+    }
 
     #[test]
     fn detects_cargo_projects_and_contributes_cargo() {

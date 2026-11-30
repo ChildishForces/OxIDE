@@ -92,6 +92,8 @@ Double-click a target, or select it and press Enter, to run it, as RustRover doe
 | Select a package and press Enter | the package's `Cargo.toml` (double-clicking a package expands or collapses it) |
 | Select a path dependency and press Enter | that dependency's `Cargo.toml` |
 
+Right-click a target for its menu: **Run '…'**, **Debug '…'** (for binaries, examples, tests and benches; a library only builds), **Modify Run Configuration…** (opens Edit Configurations on the configuration the target would run as) and **Jump to Source**.
+
 ### Filtering packages and targets
 
 Type in the **Filter packages and targets** field at the top to narrow the tree. Matching ignores case and finds the text anywhere in a name:
@@ -117,7 +119,9 @@ The header also has the usual Options and Hide buttons; see [Tool windows](doc:t
 
 ### Cargo commands in Run Anything
 
-Run Anything ({{action:ide.runAnything}}, or press Control twice) suggests Cargo's commands (`cargo build`, `cargo check`, `cargo clippy`, `cargo run`, `cargo test`…) and, once the project has synced, each member's targets (`cargo run --package P --bin B`, `cargo test --package P --test T`…) and tests (`cargo test --package P`). A line starting with `cargo`, chosen or typed, runs as a temporary Cargo configuration named for it, so its options, profile and steps before launch apply.
+Run Anything ({{action:ide.runAnything}}, or press Control twice) suggests Cargo's commands (`cargo build`, `cargo check`, `cargo clippy`, `cargo run`, `cargo test`…) and, once the project has synced, each member's targets (`cargo run --package P --bin B`, `cargo test --package P --test T`…) and tests (`cargo test --package P`). A line starting with `cargo`, chosen or typed, runs as a temporary Cargo configuration named for it, so its options, profile and steps before launch apply. Shift+Enter debugs it instead.
+
+As you type, Run Anything completes the line as RustRover does: after `cargo`, Cargo's commands; after a command, its options not given yet (`cargo run --` lists `--bin`, `--release`, `--features`…); after an option that takes a value, the workspace's values for it: `--bin`, `--example`, `--test` and `--bench` list those targets, `--package` the packages, `--manifest-path` their manifests and `--target` the target triples. Nothing is completed after `--`, where the program's own arguments start.
 
 ## Cargo sync
 

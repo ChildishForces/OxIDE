@@ -50,6 +50,116 @@ pub(crate) struct View {
     pub targets: RefCell<(String, Vec<String>)>,
     /// Bumped by each sync's result (D-602).
     pub synced: Cell<u64>,
+    /// Each node's path in the tree (its names from the root), to find a
+    /// right-clicked row's node.
+    pub node_paths: RefCell<Vec<PathBuf>>,
+    /// A target's context menu while open (D-640): its overlay, the row
+    /// chosen, and the target's node.
+    pub menu: RefCell<Option<OpenMenu>>,
+    /// Debugs and edits asked for from the menu (D-640).
+    pub asks: RefCell<Vec<(RunRequest, oxide_workbench::profile::RunAsk)>>,
+}
+
+/// An open menu: its overlay, the row chosen, the target's node.
+pub(crate) type OpenMenu = (WidgetId, Rc<Cell<Option<usize>>>, u32);
+
+/// The context menu's rows (D-640), IntelliJ's run context group's.
+const MENU_RUN: usize = 0;
+const MENU_DEBUG: usize = 1;
+const MENU_EDIT: usize = 2;
+const MENU_SOURCE: usize = 3;
+
+/// A target's context menu (D-640), as RustRover's (IntelliJ's run
+/// context actions on it): Run '…' and Debug '…' (Debug for what runs a
+/// program or tests), Modify Run Configuration…, then Jump to Source.
+fn show_menu(cx: &mut oxide_ui::kit::EventCx, view: &View, node: u32, at: (f32, f32)) {
+    use oxide_ui::kit::widgets::{ContextMenu, MenuEntry, MenuRow};
+    let run = view
+        .node_runs
+        .borrow()
+        .get(node as usize)
+        .cloned()
+        .flatten();
+    let src = view.srcs.borrow().get(node as usize).cloned().flatten();
+    let mut entries: Vec<MenuEntry> = Vec::new();
+    if let Some(r) = &run {
+        let debuggable = r
+            .values
+            .get("args")
+            .is_some_and(|a| a.starts_with("run ") || a.starts_with("test "));
+        entries.push(
+            MenuRow::new(format!("Run '{}'", r.name), MENU_RUN)
+                .icon(oxide_ui::icons::run_run())
+                .into(),
+        );
+        entries.push(
+            MenuRow::new(format!("Debug '{}'", r.name), MENU_DEBUG)
+                .icon(oxide_ui::icons::run_debug())
+                .enabled(debuggable)
+                .into(),
+        );
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuRow::new("Modify Run Configuration…", MENU_EDIT).into());
+    }
+    if src.is_some() {
+        if !entries.is_empty() {
+            entries.push(MenuEntry::Separator);
+        }
+        entries.push(MenuRow::new("Jump to Source", MENU_SOURCE).into());
+    }
+    if entries.is_empty() {
+        return;
+    }
+    let chosen: Rc<Cell<Option<usize>>> = Rc::default();
+    let menu = cx.show_overlay(
+        ContextMenu::new(entries, chosen.clone()),
+        oxide_render::Rect::new(at.0, at.1, 1.0, 1.0),
+        oxide_ui::kit::OverlayOptions {
+            placement: oxide_ui::kit::Placement::At,
+            gap: 0.0,
+            takes_keys_first: true,
+            dismiss_on_outside_click: true,
+        },
+    );
+    *view.menu.borrow_mut() = Some((menu, chosen, node));
+}
+
+/// The context menu's choice, once (D-640): a run, a debug, an edit or the
+/// source asked for.
+pub(crate) fn poll_menu(tree: &mut WidgetTree, view: &View) {
+    let Some((menu, chosen, node)) = view.menu.borrow_mut().take() else {
+        return;
+    };
+    let Some(i) = chosen.get() else {
+        if tree.is_overlay(menu) {
+            *view.menu.borrow_mut() = Some((menu, chosen, node));
+        }
+        return;
+    };
+    tree.close_overlay(menu);
+    let run = view
+        .node_runs
+        .borrow()
+        .get(node as usize)
+        .cloned()
+        .flatten();
+    match (i, run) {
+        (MENU_RUN, Some(r)) => view.runs.borrow_mut().push(r),
+        (MENU_DEBUG, Some(r)) => view
+            .asks
+            .borrow_mut()
+            .push((r, oxide_workbench::profile::RunAsk::Debug)),
+        (MENU_EDIT, Some(r)) => view
+            .asks
+            .borrow_mut()
+            .push((r, oxide_workbench::profile::RunAsk::Edit)),
+        (MENU_SOURCE, _) => {
+            if let Some(Some(src)) = view.srcs.borrow().get(node as usize) {
+                view.opens.borrow_mut().push(src.clone());
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The window's widgets: the filter, the note line and the tree.
@@ -105,7 +215,7 @@ pub(crate) fn content(tree: &mut WidgetTree, view: Rc<View>) -> WidgetId {
             }),
     );
     let v = view.clone();
-    let mut list = TreeView::new(FileTree {
+    let list = TreeView::new(FileTree {
         root: PathBuf::new(),
         nodes: vec![node("", 0, 0, true)],
     })
@@ -120,6 +230,15 @@ pub(crate) fn content(tree: &mut WidgetTree, view: Rc<View>) -> WidgetId {
             v.opens.borrow_mut().push(src.clone());
         }
     });
+    // A right-click: the target's menu (D-640).
+    let v = view.clone();
+    let list = list.on_menu(move |cx, path, at| {
+        let node = v.node_paths.borrow().iter().position(|p| *p == path);
+        if let Some(n) = node {
+            show_menu(cx, &v, n as u32, at);
+        }
+    });
+    let mut list = list;
     list.set_hide_root(true);
     list.set_indent_guides(true);
     let list = tree.add_child(host, list);
@@ -358,10 +477,14 @@ pub(crate) fn sync(tree: &mut WidgetTree, view: &View) {
                 .collect(),
         );
     }
-    v.set_tree(FileTree {
+    let file_tree = FileTree {
         root: PathBuf::new(),
         nodes: r.nodes,
-    });
+    };
+    *view.node_paths.borrow_mut() = (0..file_tree.nodes.len() as u32)
+        .map(|n| PathBuf::new().join(file_tree.path(n)))
+        .collect();
+    v.set_tree(file_tree);
     v.set_node_icons(r.icons);
     v.set_node_details(r.details);
     v.set_node_spans(r.spans);
@@ -447,6 +570,53 @@ mod tests {
 
     fn names(r: &Rows) -> Vec<String> {
         r.nodes.iter().skip(1).map(|n| n.name.to_string()).collect()
+    }
+
+    /// A target's context menu (D-640): its paths found by the tree's
+    /// rows, and each choice asked for.
+    #[test]
+    fn a_targets_menu_runs_debugs_edits_and_jumps() {
+        let mut tree = WidgetTree::new();
+        let view: Rc<View> = Rc::default();
+        let host = content(&mut tree, view.clone());
+        tree.set_root(host);
+        *view.packages.borrow_mut() = Some(Ok(packages()));
+        view.dirty.set(true);
+        sync(&mut tree, &view);
+        let paths = view.node_paths.borrow().clone();
+        let smoke = paths
+            .iter()
+            .position(|p| p.ends_with("smoke"))
+            .expect("the binary's row") as u32;
+        assert!(view.node_runs.borrow()[smoke as usize].is_some());
+        use oxide_workbench::profile::RunAsk;
+        for (row, want) in [
+            (MENU_RUN, None),
+            (MENU_DEBUG, Some(RunAsk::Debug)),
+            (MENU_EDIT, Some(RunAsk::Edit)),
+            (MENU_SOURCE, None),
+        ] {
+            let overlay = tree.show_overlay(
+                Panel::new(Style::default()),
+                oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0),
+                Default::default(),
+            );
+            let chosen: Rc<Cell<Option<usize>>> = Rc::default();
+            *view.menu.borrow_mut() = Some((overlay, chosen.clone(), smoke));
+            poll_menu(&mut tree, &view);
+            assert!(view.menu.borrow().is_some(), "open until chosen");
+            chosen.set(Some(row));
+            poll_menu(&mut tree, &view);
+            assert!(view.menu.borrow().is_none() && !tree.is_overlay(overlay));
+            match want {
+                Some(ask) => assert_eq!(view.asks.borrow_mut().pop().map(|a| a.1), Some(ask)),
+                None if row == MENU_RUN => assert_eq!(view.runs.borrow_mut().len(), 1),
+                None => assert_eq!(
+                    view.opens.borrow().as_slice(),
+                    [PathBuf::from("/w/smoke.rs")]
+                ),
+            }
+        }
     }
 
     /// The whole workspace unfiltered: each package (its version on the

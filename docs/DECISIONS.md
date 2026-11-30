@@ -9359,6 +9359,23 @@ Chris's answers to the questions left in D-616, D-618, D-622, D-623, D-625, D-62
 - **Not done:** Windows elevation (IntelliJ ships its own `launcher.exe` for it; OxIDE has none, and there's no Windows machine here to check one): the option says it isn't available there yet.
 - **Verified:** unit tests (features added for `--bin`, `--example=`, `--lib`, none for a target without; `--package` to `--manifest-path` from the root; nothing when the package can't be told; through the configuration and its build, and off when unticked; terminal and input passed on; the runner's `--config` for `run`, Cargo through the helper for `install`, nothing for tests). The helper's quoting was run with its last command swapped for `printf`/`env` (arguments with quotes, spaces, backslashes and a `'` in a variable came through), and its AppleScript string ran through `osascript`'s `do shell script` without `with administrator privileges`; Cargo ran a fake runner given in that `--config` form, with the program and its arguments after the helper's `--`. Nothing was run as root. Live (`/tmp/oxide-s1/s5c`, `--snapshot`): `cargo run -p s5c --bin tool` (a bin with `required-features = ["cli"]`) ran as `… --bin tool --features=cli` and printed "tool with cli: true"; with Emulate terminal the program saw a terminal (`is_terminal: true`) in a terminal tab, Cargo's colours kept, its redirected input read; Edit Configurations listed the new options.
 
+### D-639 · Run Anything, finished: completion as typed, Shift+Enter, recent projects, kept lines
+
+- **What:** D-618's gaps, as IntelliJ's and RustRover's Run Anything:
+  - **Completion of the line typed** (a profile's `RunAnything::complete`), Rust's ported from intellij-rust's `RsRunAnythingProvider.getValues` with `RsCommandCompletionProvider` and `CargoCommandCompletionProvider` (MIT): `cargo` or a start of it gives every command; a command, its options not given yet; an option with a completer (`--bin`, `--example`, `--test`, `--bench`, `--package`, `--manifest-path`, `--target`), the workspace's values; nothing after `--`. The commands and options are intellij-rust's `CargoOptions.kt` as Rust tables (`tooling/rust/cargo_options.rs`; all 31 commands and their options checked against the Kotlin). The popup's rows are rebuilt as the line changes (`Choices::set_choices`, keeping the footer row).
+  - **Shift+Enter debugs** the choice (a configuration, a line chosen or typed), as `RunAnythingAction.EXECUTOR_KEY` with the debug executor; the footer row says "⇧⏎ to debug".
+  - **Recent projects** listed last, opening the project chosen (IntelliJ's `RunAnythingRecentProjectProvider`).
+  - **Command lines run are kept with the project** (`workspace.run["anything"]`), as IntelliJ's per-project `RunAnythingCache`.
+- **Left out:** HTTP requests in the list need the HTTP client (roadmap stage S12).
+- **Live** (`/tmp/oxide-s1/b2`, its own state folder): `cargo run --` typed listed `--package`, `--bin`, `--example`, `--features`… with the footer's "⇧⏎ to debug".
+
+### D-640 · The Cargo window's target menu
+
+- **What:** D-619's gap: a right-click on a target opens IntelliJ's run context actions on it: **Run '…'**, **Debug '…'** (enabled for what runs a program or tests: `cargo run`/`cargo test`; a library's `cargo build` isn't debuggable), **Modify Run Configuration…** (Edit Configurations on the temporary configuration the target runs as) and **Jump to Source**. intellij-rust's own Cargo window has no context menu (only the double-click, `CargoProjectsTree`); RustRover's has these.
+- **How:** the platform's `LanguageProfile` task gains `take_run_asks` (`RunAsk::Debug` or `RunAsk::Edit` with the `RunRequest`), polled as `take_runs` is; the Cargo window keeps each node's tree path to find the right-clicked row's node.
+- **Live** (`/tmp/oxide-s1/b2`): the library's menu showed Run 'Build s5b', Debug greyed, Modify Run Configuration… and Jump to Source; Debug on the `api` test target started a debug session of "Test api".
+- **Found while checking:** scripted snapshot steps past `OXIDE_SNAPSHOT_WAIT`'s budget are dropped silently, as CLAUDE.md says; with a sync and a language server starting, 14 s wasn't enough for a dozen steps. Not a bug in the app.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -240,6 +240,9 @@ pub struct Choices<T> {
     /// runs it), and the field and lists to set it in.
     typed: Rc<RefCell<String>>,
     search: Option<SearchParts>,
+    /// The choice was made with Shift held (Shift+Enter; D-639: Run
+    /// Anything debugs then, as IntelliJ's).
+    alt: Rc<Cell<bool>>,
 }
 
 /// A searchable popup's field, scroll view and lists.
@@ -255,6 +258,7 @@ impl<T> Default for Choices<T> {
             focus_before: None,
             typed: Rc::default(),
             search: None,
+            alt: Rc::default(),
         }
     }
 }
@@ -266,6 +270,7 @@ impl<T> Default for Choices<T> {
 struct ChoicesBox {
     ids: Rc<Cell<Option<SearchIds>>>,
     chosen: Rc<Cell<Option<usize>>>,
+    alt: Rc<Cell<bool>>,
 }
 
 /// A searchable popup's lists: the choices (in a scroll view) and the
@@ -279,12 +284,14 @@ struct SearchIds {
 }
 
 impl ChoicesBox {
-    const KEYS: [Action; 6] = [
+    const KEYS: [Action; 7] = [
         actions::MOVE_UP,
         actions::MOVE_DOWN,
         actions::PAGE_UP,
         actions::PAGE_DOWN,
         actions::INSERT_NEWLINE,
+        // Shift+Enter: chosen, Shift held (D-639).
+        actions::START_NEW_LINE,
         actions::CANCEL,
     ];
 }
@@ -355,7 +362,8 @@ impl Widget for ChoicesBox {
         let (Some((row, n)), Some((frow, f))) = (at(cx, ids.list), at(cx, ids.footer)) else {
             return false;
         };
-        if *action == actions::INSERT_NEWLINE {
+        if *action == actions::INSERT_NEWLINE || *action == actions::START_NEW_LINE {
+            self.alt.set(*action == actions::START_NEW_LINE);
             let pick = match (row, frow) {
                 (_, Some(k)) => Some(ids.choices + k),
                 (Some(_), None) => cx
@@ -496,6 +504,7 @@ impl<T: Clone> Choices<T> {
         footer: usize,
     ) {
         self.close(tree);
+        self.alt.set(false);
         let choices = rows.len() - footer.min(rows.len());
         let items: Vec<PopupItem> = rows.iter().map(|(item, _)| item.clone()).collect();
         let (main, pinned) = items.split_at(choices);
@@ -505,6 +514,7 @@ impl<T: Clone> Choices<T> {
             ChoicesBox {
                 ids: ids.clone(),
                 chosen: chosen.clone(),
+                alt: self.alt.clone(),
             },
             anchor,
             OverlayOptions {
@@ -605,10 +615,10 @@ impl<T: Clone> Choices<T> {
             })
             .background(theme::BORDER),
         );
-        let c = chosen.clone();
+        let (c, i) = (chosen.clone(), ids.clone());
         let mut foot = PopupList::new(pinned.to_vec(), 0)
             .ui_font()
-            .on_accept(move |_, k| c.set(Some(choices + k)));
+            .on_accept(move |_, k| c.set(Some(i.get().map_or(choices, |s| s.choices) + k)));
         if selected.is_some_and(|i| i >= choices) {
             foot.set_selected(selected.unwrap_or(0) - choices);
         } else {
@@ -637,6 +647,55 @@ impl<T: Clone> Choices<T> {
         }
         self.search = Some((field, scroll, ids));
         self.open = Some((popup, rows.into_iter().map(|(_, t)| t).collect(), chosen));
+    }
+
+    /// Whether the last choice was made with Shift+Enter (D-639).
+    pub fn chosen_with_shift(&self) -> bool {
+        self.alt.get()
+    }
+
+    /// Replace an open searchable popup's choices (not its footer), the
+    /// query typed applied to them (D-639: Run Anything's completions
+    /// follow what's typed).
+    pub fn set_choices(&mut self, tree: &mut WidgetTree, rows: Vec<(PopupItem, T)>) {
+        let Some((_, scroll, ids)) = self.search.clone() else {
+            return;
+        };
+        let (Some((_, values, _)), Some(mut sid)) = (self.open.as_mut(), ids.get()) else {
+            return;
+        };
+        let footer = values.split_off(sid.choices.min(values.len()));
+        *values = rows.iter().map(|(_, t)| t.clone()).collect();
+        values.extend(footer);
+        sid.choices = rows.len();
+        ids.set(Some(sid));
+        let query = self.typed.borrow().trim().to_string();
+        let n = tree.get_mut::<PopupList>(sid.list).map(|l| {
+            l.set_items(rows.into_iter().map(|(i, _)| i).collect(), 0);
+            l.set_query(query.clone());
+            l.len()
+        });
+        if let Some(v) = tree.get_mut::<ScrollView>(scroll) {
+            v.style.size.height = Dimension::length(list_height(n.unwrap_or(0)));
+            v.set_offset_y(0.0);
+        }
+        if let Some(f) = tree.get_mut_quiet::<PopupList>(sid.footer) {
+            if n == Some(0) {
+                f.set_selected(0);
+            } else {
+                f.select_none();
+            }
+        }
+        for id in [sid.list, sid.footer] {
+            let r = tree.frame(id);
+            tree.invalidate(r);
+        }
+        tree.set_needs_layout();
+    }
+
+    /// Whether a popup is open.
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
     }
 
     /// What's typed in the searchable popup's field.
@@ -1012,5 +1071,51 @@ mod tests {
         assert_eq!(c.chosen(&mut tree), None);
         assert!(c.open.is_none(), "closed");
         assert_eq!(tree.focused(), Some(editor));
+        // Shift+Enter chooses, saying so (D-639); new choices replace the
+        // list and the footer's value follows them.
+        c.show_searchable(
+            &mut tree,
+            at,
+            rows(13),
+            Some(0),
+            Placement::Below,
+            "Search",
+            1,
+        );
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        assert!(!c.chosen_with_shift());
+        let fresh: Vec<(PopupItem, usize)> = (0..3)
+            .map(|i| {
+                (
+                    PopupItem {
+                        label: format!("new {i}"),
+                        ..Default::default()
+                    },
+                    100 + i,
+                )
+            })
+            .collect();
+        c.set_choices(&mut tree, fresh);
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        tree.perform_action(&actions::MOVE_DOWN);
+        tree.perform_action(&actions::START_NEW_LINE);
+        assert_eq!(c.chosen(&mut tree), Some(101));
+        assert!(c.chosen_with_shift());
+        c.show_searchable(
+            &mut tree,
+            at,
+            rows(13),
+            Some(0),
+            Placement::Below,
+            "Search",
+            1,
+        );
+        let ids = c.search.as_ref().unwrap().2.get().unwrap();
+        c.set_choices(&mut tree, Vec::new());
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        let _ = ids;
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        assert_eq!(c.chosen(&mut tree), Some(12), "the footer's, after no rows");
+        assert!(!c.chosen_with_shift());
     }
 }

@@ -1587,6 +1587,11 @@ pub struct Workbench {
     /// from it, latest first.
     anything: status::Choices<Anything>,
     anything_recent: Vec<String>,
+    /// What Run Anything's rows were last made for (D-639: completions
+    /// follow what's typed).
+    anything_typed: String,
+    /// The recent projects Run Anything lists, read when it opens.
+    anything_projects: Vec<std::path::PathBuf>,
     run_dialog: run_configs_dialog::RunConfigsDialog,
     /// The debugger's hover asked about (editor, word, its rect), and the
     /// stopped file's inline values with what they were computed from
@@ -1849,6 +1854,9 @@ enum Anything {
     Command(String),
     /// What's typed.
     Typed,
+    /// A recent project, to open (D-639: IntelliJ's
+    /// `RunAnythingRecentProjectProvider`).
+    Project(std::path::PathBuf),
 }
 
 /// A configuration launching after its steps (D-615).
@@ -2820,6 +2828,8 @@ impl Workbench {
             run_menu: status::Choices::default(),
             anything: status::Choices::default(),
             anything_recent: Vec::new(),
+            anything_typed: String::new(),
+            anything_projects: Vec::new(),
             run_dialog: run_configs_dialog::RunConfigsDialog::default(),
             debug_hover: None,
             bp_ui: debug_breakpoints::BreakpointsUi::default(),
@@ -7923,52 +7933,17 @@ impl Workbench {
     /// typed shows what it suggests), then the configurations. Enter on
     /// what's typed (when nothing matches, or on the last row) runs it.
     fn show_run_anything(&mut self, tree: &mut WidgetTree, typed: &str) {
-        let mut rows: Vec<(oxide_ui::kit::widgets::PopupItem, Anything)> = Vec::new();
-        let icon_of = |wb: &Self, line: &str| {
-            wb.anything_request(line)
-                .and_then(|r| wb.run_configs.kind(&r.kind))
-                .and_then(|t| t.icon.clone())
-        };
-        let mut seen: Vec<String> = Vec::new();
-        for line in &self.anything_recent {
-            seen.push(line.clone());
-            rows.push((
-                oxide_ui::kit::widgets::PopupItem {
-                    label: line.clone(),
-                    icon: icon_of(self, line),
-                    detail: "recent".into(),
-                    ..Default::default()
-                },
-                Anything::Command(line.clone()),
-            ));
-        }
-        for p in &self.run_anything {
-            for line in (p.suggestions)() {
-                if seen.contains(&line) {
-                    continue;
-                }
-                seen.push(line.clone());
-                rows.push((
-                    oxide_ui::kit::widgets::PopupItem {
-                        label: line.clone(),
-                        icon: icon_of(self, &line),
-                        ..Default::default()
-                    },
-                    Anything::Command(line),
-                ));
-            }
-        }
-        for c in &self.run_configs.list {
-            let mut item = self.config_item(c, c.name.clone());
-            if item.detail.is_empty() {
-                item.detail = "configuration".into();
-            }
-            rows.push((item, Anything::Configuration(c.name.clone())));
-        }
+        // Other projects opened lately (D-639), newest first.
+        self.anything_projects = state::recent()
+            .into_iter()
+            .filter(|p| *p != self.root_dir)
+            .collect();
+        let mut rows = self.anything_rows(typed);
         rows.push((
             oxide_ui::kit::widgets::PopupItem {
                 label: "Run the command typed".into(),
                 icon: Some(oxide_ui::icons::run_run().clone()),
+                detail: "⇧⏎ to debug".into(),
                 ..Default::default()
             },
             Anything::Typed,
@@ -7984,9 +7959,97 @@ impl Workbench {
             "Run a command or configuration",
             1,
         );
+        self.anything_typed = typed.to_string();
         if !typed.is_empty() {
             self.anything.set_typed(tree, typed);
         }
+    }
+
+    /// Run Anything's rows for what's typed (D-618, D-639), as IntelliJ's
+    /// groups: a tool's completions of the line typed (its commands, then
+    /// a command's options, then an option's values: `cargo run --bin `
+    /// lists the binaries), the command lines run before, the tools'
+    /// suggestions, the configurations, then the recent projects.
+    fn anything_rows(&self, typed: &str) -> Vec<(oxide_ui::kit::widgets::PopupItem, Anything)> {
+        let mut rows: Vec<(oxide_ui::kit::widgets::PopupItem, Anything)> = Vec::new();
+        let icon_of = |wb: &Self, line: &str| {
+            wb.anything_request(line)
+                .and_then(|r| wb.run_configs.kind(&r.kind))
+                .and_then(|t| t.icon.clone())
+        };
+        let mut seen: Vec<String> = Vec::new();
+        let line_row = |rows: &mut Vec<_>, seen: &mut Vec<String>, line: String, detail: &str| {
+            if seen.contains(&line) {
+                return;
+            }
+            seen.push(line.clone());
+            rows.push((
+                oxide_ui::kit::widgets::PopupItem {
+                    label: line.clone(),
+                    icon: icon_of(self, &line),
+                    detail: detail.into(),
+                    ..Default::default()
+                },
+                Anything::Command(line),
+            ));
+        };
+        let t = typed.trim_start();
+        for p in &self.run_anything {
+            let Some(complete) = &p.complete else {
+                continue;
+            };
+            if t.starts_with(p.word) || (!t.trim().is_empty() && p.word.starts_with(t.trim())) {
+                for line in complete(t) {
+                    line_row(&mut rows, &mut seen, line, "");
+                }
+            }
+        }
+        for line in &self.anything_recent {
+            line_row(&mut rows, &mut seen, line.clone(), "recent");
+        }
+        for p in &self.run_anything {
+            for line in (p.suggestions)() {
+                line_row(&mut rows, &mut seen, line, "");
+            }
+        }
+        for c in &self.run_configs.list {
+            let mut item = self.config_item(c, c.name.clone());
+            if item.detail.is_empty() {
+                item.detail = "configuration".into();
+            }
+            rows.push((item, Anything::Configuration(c.name.clone())));
+        }
+        for path in &self.anything_projects {
+            let name = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            rows.push((
+                oxide_ui::kit::widgets::PopupItem {
+                    label: name,
+                    icon: Some(oxide_ui::icons::folder().clone()),
+                    detail: welcome::recent::tilde(path),
+                    ..Default::default()
+                },
+                Anything::Project(path.clone()),
+            ));
+        }
+        rows
+    }
+
+    /// Run Anything's rows follow what's typed (D-639): a tool's
+    /// completions change with each word.
+    fn run_anything_typing(&mut self, tree: &mut WidgetTree) {
+        if !self.anything.is_open() {
+            return;
+        }
+        let typed = self.anything.typed();
+        if typed == self.anything_typed {
+            return;
+        }
+        self.anything_typed = typed.clone();
+        let rows = self.anything_rows(&typed);
+        self.anything.set_choices(tree, rows);
     }
 
     /// A tool's configuration for a command line starting with its word
@@ -8005,8 +8068,12 @@ impl Workbench {
         let Some(choice) = self.anything.chosen(tree) else {
             return;
         };
+        // Shift+Enter debugs (D-639), as IntelliJ's Run Anything.
+        let debug = self.anything.chosen_with_shift();
         let line = match choice {
+            Anything::Configuration(n) if debug => return self.debug_configuration(tree, &n),
             Anything::Configuration(n) => return self.run_configuration(&n),
+            Anything::Project(path) => return self.open_project(&path),
             Anything::Command(line) => line,
             Anything::Typed => self.anything.typed(),
         };
@@ -8030,7 +8097,11 @@ impl Workbench {
                 self.run_configs.temporary("program", &line, values)
             }
         };
-        self.run_configuration(&name);
+        if debug {
+            self.debug_configuration(tree, &name);
+        } else {
+            self.run_configuration(&name);
+        }
     }
 
     /// Build ▸ Build Project (⌘F9, D-614): the first active profile's
@@ -13070,6 +13141,9 @@ impl Workbench {
             .map(|(id, to)| (id.clone(), to.key().to_string()))
             .collect();
         ws.run = self.run_configs.local_json();
+        // Run Anything's command lines (D-639), kept per project as
+        // IntelliJ's `RunAnythingCache`.
+        ws.run["anything"] = serde_json::json!(self.anything_recent);
         ws.debug = serde_json::json!({
             "breakpoints": self.debug.breakpoints.to_json(&self.root_dir),
             "exceptions": self.debug.breakpoints.exceptions_json(),
@@ -13169,6 +13243,14 @@ impl Workbench {
             self.rescan_project(tree);
         }
         self.load_run_configs(&ws.run);
+        self.anything_recent = ws.run["anything"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
         // Breakpoints and watches (D-180).
         self.debug
             .breakpoints
@@ -13583,6 +13665,7 @@ impl Workbench {
             let mut opens = Vec::new();
             let mut asked = Vec::new();
             let mut runs = Vec::new();
+            let mut asks_run = Vec::new();
             let mut builds = Vec::new();
             for (t, status) in &mut self.tasks {
                 if let Some(s) = t.poll(tree) {
@@ -13591,6 +13674,7 @@ impl Workbench {
                 opens.extend(t.take_opens());
                 asked.extend(t.take_actions());
                 runs.extend(t.take_runs());
+                asks_run.extend(t.take_run_asks());
                 builds.extend(t.take_builds());
                 // Syncs and builds in the Build window (D-252); one that
                 // fails shows it, as IntelliJ does.
@@ -13608,7 +13692,20 @@ impl Workbench {
             }
             self.run_builds(tree);
             self.advance_launch(tree);
+            self.run_anything_typing(tree);
             self.run_anything_choice(tree);
+            // Debugs and edits a profile asked for (D-640), on the
+            // configuration a ▶ would make.
+            for (r, ask) in asks_run {
+                let n = self.run_configs.temporary(&r.kind, &r.name, r.values);
+                match ask {
+                    profile::RunAsk::Debug => self.debug_configuration(tree, &n),
+                    profile::RunAsk::Edit => {
+                        self.run_configs.selected = Some(n);
+                        self.edit_run_configs(tree);
+                    }
+                }
+            }
             // Runs a profile asked for (D-464), as a ▶'s.
             for r in runs {
                 let n = self.run_configs.temporary(&r.kind, &r.name, r.values);
@@ -19072,6 +19169,55 @@ mod tests {
         let mut text = oxide_render::TextSystem::new();
         tree.layout((1200.0, 800.0), 1.0, &mut text);
         (tree, wb, dir)
+    }
+
+    /// Run Anything (D-639): a tool's completions follow what's typed,
+    /// recent projects are listed and open, Shift+Enter debugs, and the
+    /// command lines run are kept with the project.
+    #[test]
+    fn run_anything_completes_lists_projects_and_keeps_lines() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.run_anything = vec![profile::RunAnything {
+            word: "tool",
+            suggestions: Rc::new(Vec::new),
+            configuration: |_| None,
+            action: None,
+            complete: Some(Rc::new(|typed: &str| {
+                if typed.starts_with("tool go ") {
+                    vec!["tool go fast".into(), "tool go slow".into()]
+                } else {
+                    vec!["tool go".into(), "tool stop".into()]
+                }
+            })),
+        }];
+        wb.anything_recent = vec!["ls -l".into()];
+        wb.show_run_anything(&mut tree, "");
+        wb.anything_projects = vec![PathBuf::from("/p/other")];
+        let labels = |wb: &Workbench, t: &str| -> Vec<String> {
+            wb.anything_rows(t).into_iter().map(|r| r.0.label).collect()
+        };
+        assert_eq!(labels(&wb, ""), ["ls -l", "other"]);
+        assert_eq!(
+            labels(&wb, "to"),
+            ["tool go", "tool stop", "ls -l", "other"]
+        );
+        assert_eq!(
+            labels(&wb, "tool go f"),
+            ["tool go fast", "tool go slow", "ls -l", "other"]
+        );
+        // The popup's rows follow the typing.
+        wb.anything.set_typed(&mut tree, "tool go ");
+        wb.run_anything_typing(&mut tree);
+        assert_eq!(wb.anything_typed, "tool go ");
+        // A recent project is one to open.
+        assert!(
+            matches!(wb.anything_rows("").last(), Some((_, Anything::Project(p))) if p == Path::new("/p/other"))
+        );
+        wb.anything.close(&mut tree);
+        // Kept with the project's state.
+        let ws = wb.capture_state(&mut tree);
+        assert_eq!(ws.run["anything"], serde_json::json!(["ls -l"]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Steps before launch (D-637): another configuration runs after its

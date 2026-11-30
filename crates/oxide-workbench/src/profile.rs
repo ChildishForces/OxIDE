@@ -161,6 +161,11 @@ pub struct RunAnything {
     /// An action that opens Run Anything with the word typed (the
     /// profile's "Execute … Command" button).
     pub action: Option<Action>,
+    /// Completions of a line being typed (D-639), whole lines, as
+    /// intellij-rust's `RsRunAnythingProvider.getValues`: given what's
+    /// typed (starting with the word, or a start of it), the tool's
+    /// commands, a command's options, or an option's values.
+    pub complete: Option<CompleteLine>,
 }
 
 /// Checkboxes in the gutter (D-602): items a file names that settings
@@ -227,6 +232,19 @@ pub struct RunConfig {
     pub terminal: bool,
     /// A file its standard input reads (D-638: "Redirect input from").
     pub input: Option<PathBuf>,
+}
+
+/// Completes a line typed in Run Anything (D-639): whole lines.
+pub type CompleteLine = Rc<dyn Fn(&str) -> Vec<String>>;
+
+/// What a profile asks of a configuration besides running it (D-640).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunAsk {
+    /// Debug it.
+    Debug,
+    /// Open it in Edit Configurations (IntelliJ's "Modify Run
+    /// Configuration…").
+    Edit,
 }
 
 /// A configuration a profile asks to run (D-464): its type, name and
@@ -411,6 +429,13 @@ pub trait BackgroundTask {
     /// double-clicked in the profile's tool window, D-464): each runs as a
     /// ▶ does, as a temporary configuration. Polled on the UI thread.
     fn take_runs(&mut self) -> Vec<RunRequest> {
+        Vec::new()
+    }
+    /// Configurations to debug or edit, asked for since the last call
+    /// (D-640: a target's context menu in the profile's tool window), each
+    /// as a temporary configuration, as `take_runs`'. Polled on the UI
+    /// thread.
+    fn take_run_asks(&mut self) -> Vec<(RunRequest, RunAsk)> {
         Vec::new()
     }
     /// Builds to run, asked for since the last call (D-619: the linter

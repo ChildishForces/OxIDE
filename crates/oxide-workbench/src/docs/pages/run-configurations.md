@@ -20,11 +20,13 @@ If there's nothing to run where the caret is, OxIDE says "Nothing to run here".
 
 Press Control twice (Control pressed and released on its own, then again), or choose {{action:ide.runAnything}}, to open **Run Anything**: one field to run whatever you need. As you type, the list keeps the rows that contain what you typed:
 
-- the command lines you ran from it before (marked "recent");
+- completions of the line you're typing, when it starts with a tool's name: the tool's commands, then the options of the command typed, then the values an option takes (for example the project's programs after an option naming one);
+- the command lines you ran from it before (marked "recent"), kept with the project between sessions;
 - commands your languages' tools offer, and the project's own (its programs and tests);
-- every run configuration.
+- every run configuration;
+- the projects you opened recently, to open one.
 
-Pick one with ↑↓ and Enter to run it. To run a command line of your own, type it; when nothing in the list matches, Enter runs what you typed (the last row, **Run the command typed**, does too). A command line that starts with a tool's name runs as that tool's temporary configuration; any other runs as a **Program** configuration in the project's folder. Either way it's selected in the title bar and keeps its steps before launch. A tool's window may have a button that opens Run Anything with its name already typed.
+Pick one with ↑↓ and Enter to run it, or Shift+Enter to debug it instead. To run a command line of your own, type it; when nothing in the list matches, Enter runs what you typed (the last row, **Run the command typed**, does too). A command line that starts with a tool's name runs as that tool's temporary configuration; any other runs as a **Program** configuration in the project's folder. Either way it's selected in the title bar and keeps its steps before launch. A tool's window may have a button that opens Run Anything with its name already typed.
 
 All of these are also in the **Run** menu, next to **Edit Configurations…** and **Stop**.
 
