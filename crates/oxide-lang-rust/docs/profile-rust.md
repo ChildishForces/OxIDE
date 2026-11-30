@@ -243,6 +243,9 @@ Completion offers names from modules you haven't imported, and adds the `use` wh
 
 ### Features and target
 
-rust-analyzer analyses your code with the crate's default features for this machine, so code under `#[cfg(feature = "…")]` for other features, or `#[cfg(target_os = "…")]` for another platform, is shown faded as inactive. To analyse it as built differently, set **Features** (names separated by commas, or `all`), **Without default features** and **Target** (a target triple such as `aarch64-apple-ios` or `wasm32-unknown-unknown`) on the Cargo page. rust-analyzer restarts with them, and the faded code follows.
+rust-analyzer analyses your code with the crate's default features for this machine, so code under `#[cfg(feature = "…")]` for other features, or `#[cfg(target_os = "…")]` for another platform, is shown faded as inactive.
 
-The Cargo page appears only while the Rust profile is active. For every setting, see the [settings reference](doc:reference-settings) and [Settings](doc:settings).
+- **Feature checkboxes:** each feature in `Cargo.toml`'s `[features]` table, and each `feature = "…"` in a `cfg` attribute or `cfg!`, has a checkbox in the gutter, ticked while the feature is on (asked for, or on by default, or turned on by one that is). Click it to turn the feature on or off for analysis. rust-analyzer restarts with it, and the faded code follows. Turning off a default feature turns default features off and keeps the other defaults on.
+- **Target:** the status bar shows the target analysed for (this machine's unless you chose another). Click it to choose from this machine's and those `rustup` has installed.
+
+Both are saved with the project, in **Features**, **Without default features** and **Target** on the Cargo settings page, where you can also type them (feature names separated by commas, or `all`; any target triple).

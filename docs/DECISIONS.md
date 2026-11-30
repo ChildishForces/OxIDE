@@ -8918,6 +8918,32 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
   - Typed `let s: BTreeSet<u8> = BTreeSet::new()` and Enter: `use std::collections::{BTreeSet, HashMap};`.
   - Pasted `VecDeque`, `BTreeMap` and `Error` uses (through the system clipboard, which was empty and emptied after): `VecDeque` and `BTreeMap` imported, ambiguous `Error` not, twice.
 
+### D-602 · Cargo features in the gutter, the target in the status bar (S4 follow-up)
+
+- **What:** RustRover's feature toggles and target switcher, replacing D-599's settings-only version.
+  - A checkbox in the gutter beside each feature in `Cargo.toml`'s `[features]` (not `default`), and beside each `feature = "…"` in a `cfg` attribute or `cfg!`.
+  - It's ticked while the feature is on: asked for, or a default (unless default features are off), or turned on by one that is, across the workspace.
+  - A click flips it in the project's settings: `cargo.features`, and `cargo.no_default_features` when a default goes off, the other defaults then asked for. rust-analyzer restarts.
+  - The status bar shows the target analysed for. A click lists this machine's (`rustc -vV`'s host) and those `rustup target list --installed` gives, with one typed in settings kept too.
+- **Platform contributions (profile.rs), naming no tool:**
+  - `GutterToggles`: files, a finder, `is_on`, `set`, and a generation for state besides the settings.
+  - `StatusChoice`: label, choices, choose.
+  - The workbench puts the checkboxes after a line's hierarchy markers and before the bulb (D-493 order), with their own click route and tooltips, and the status choices after the indent.
+- **The Rust profile:**
+  - The Cargo sync now keeps each package's features from `cargo metadata` and asks for the targets on its worker.
+  - The checkboxes read the last sync's packages; its generation makes them be worked out again when a sync lands (the first live run showed `json`, a default, unticked: worked out before the sync).
+- **Icons:** `gutterCheckboxOn` and `gutterCheckboxOff`, OxIDE's own.
+- **Tests:**
+  - Features found in a manifest and in `cfg`s.
+  - Which are on (defaults, what they turn on, `all`); flipping on and off a default.
+  - The target choices.
+  - In a workbench: checkboxes found, ordered, clicked through `gutter_icon`, flipped, settings applied and worked out again; a status choice shown, listed and chosen.
+- **Live check** (copy of `axum-service` with `default = ["json"]`, `json`, `fast`):
+  - `json` ticked and `fast` not, in Cargo.toml and in state.rs's `cfg`s, with `fast_only` faded.
+  - Clicking `fast` gave "Feature `fast` turned on" and, after the restart, `fast_only` no longer faded.
+  - The status bar showed `aarch64-apple-darwin`; its list matched `rustup target list --installed`.
+  - Choosing `x86_64-pc-windows-msvc` un-faded a `#[cfg(target_os = "windows")]` function.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

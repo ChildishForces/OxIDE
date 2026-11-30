@@ -208,6 +208,15 @@ impl Workbench {
             .iter()
             .flat_map(|p| p.contributions.agent_env.iter().cloned())
             .collect();
+        // Gutter checkboxes and status bar choices (D-602).
+        self.gutter_toggles = parts
+            .iter()
+            .flat_map(|p| p.contributions.gutter_toggles.iter().cloned())
+            .collect();
+        self.status_choices = parts
+            .iter()
+            .flat_map(|p| p.contributions.status_choices.iter().cloned())
+            .collect();
         let live: Vec<live_preview::LivePreviewContribution> = parts
             .iter()
             .flat_map(|p| p.contributions.live_previews.iter().cloned())

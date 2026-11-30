@@ -9,6 +9,7 @@
 //! - `cargo run` / `cargo test` for the language's runnables (D-142);
 //! - Clippy on save, as rust-analyzer settings (D-125).
 
+mod features;
 mod fmt;
 mod window;
 
@@ -74,6 +75,7 @@ impl LanguageProfile for RustProfile {
             |n| n.to_string_lossy().into_owned(),
         );
         let shown = view.clone();
+        let features_view = view.clone();
         Contributions {
             // Cargo's build output.
             excluded_dirs: vec!["target"],
@@ -190,6 +192,9 @@ impl LanguageProfile for RustProfile {
             ],
             live_previews: Vec::new(),
             project_views: Vec::new(),
+            // Features' checkboxes and the target switcher (D-602).
+            gutter_toggles: vec![features::toggles(features_view.clone())],
+            status_choices: vec![features::target_choice(features_view)],
         }
     }
 }
@@ -210,6 +215,8 @@ pub struct Package {
     /// What it depends on, normal ones first, then build, then dev, each
     /// by name (D-291).
     pub deps: Vec<Dependency>,
+    /// Its features and what each turns on (D-602), `default` included.
+    pub features: Vec<(String, Vec<String>)>,
 }
 
 /// A package's dependency as declared (D-291), with the version
@@ -248,6 +255,24 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Package>, String> {
             name: p["name"].as_str().unwrap_or("?").to_string(),
             version: p["version"].as_str().unwrap_or("").to_string(),
             manifest: p["manifest_path"].as_str().unwrap_or("").into(),
+            features: p["features"]
+                .as_object()
+                .map(|f| {
+                    f.iter()
+                        .map(|(k, v)| {
+                            let on = v
+                                .as_array()
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(|x| x.as_str().map(str::to_string))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            (k.clone(), on)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             deps: {
                 let mut deps: Vec<Dependency> = p["dependencies"]
                     .as_array()
@@ -366,6 +391,8 @@ fn version_key(v: &str) -> Vec<u64> {
 enum SyncMsg {
     Event(BuildEvent),
     Done(Result<Vec<Package>, String>),
+    /// This machine's target and those installed (D-602).
+    Targets(String, Vec<String>),
 }
 
 /// Runs `cargo metadata` off the UI thread and fills the Cargo tool window.
@@ -535,6 +562,12 @@ impl CargoSync {
                         kind: OutputKind::Out,
                     });
                 }
+                // The targets to analyse for (D-602): this machine's, and
+                // those rustup has installed.
+                if !stopped {
+                    let (host, installed) = features::targets(&root);
+                    let _ = tx.send(SyncMsg::Targets(host, installed));
+                }
                 send(BuildEvent::Finished {
                     ok: result.is_ok(),
                     message: result.as_ref().err().cloned(),
@@ -564,6 +597,9 @@ impl BackgroundTask for CargoSync {
                     result = Some(r);
                     self.rx = None;
                 }
+                SyncMsg::Targets(host, installed) => {
+                    *self.view.targets.borrow_mut() = (host, installed);
+                }
             }
         }
         // Packages (or why not) into the Cargo window, which rebuilds when
@@ -572,6 +608,7 @@ impl BackgroundTask for CargoSync {
         if let Some(r) = result {
             *self.view.packages.borrow_mut() = Some(r);
             self.view.dirty.set(true);
+            self.view.synced.set(self.view.synced.get() + 1);
         }
         window::sync(tree, &self.view);
         None

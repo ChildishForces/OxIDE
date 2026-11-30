@@ -30,6 +30,8 @@ pub enum Button {
     LineEnding,
     Encoding,
     Indent,
+    /// A profile's choice (D-602), by index.
+    Choice(usize),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -688,6 +690,20 @@ impl<T: Clone> Choices<T> {
         if let Some((popup, ..)) = self.open.take() {
             tree.close_overlay(popup);
             self.give_focus_back(tree);
+        }
+    }
+
+    /// Whether it's open (tests).
+    #[cfg(test)]
+    pub fn is_open_for_tests(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Choose row `i` as a click would (tests).
+    #[cfg(test)]
+    pub fn choose_for_tests(&self, i: usize) {
+        if let Some((_, _, chosen)) = &self.open {
+            chosen.set(Some(i));
         }
     }
 }

@@ -177,6 +177,9 @@ icon!(general_collapse_all, "generalCollapseAll.svg");
 // Call Hierarchy's Callers and Callees (D-596).
 icon!(hierarchy_supertypes, "hierarchySupertypes.svg");
 icon!(hierarchy_subtypes, "hierarchySubtypes.svg");
+// Gutter checkboxes (D-602): OxIDE's own.
+icon!(gutter_checkbox_on, "gutterCheckboxOn.svg");
+icon!(gutter_checkbox_off, "gutterCheckboxOff.svg");
 icon!(gutter_run_success, "gutterRunSuccess.svg");
 icon!(gutter_run_error, "gutterRunError.svg");
 // What implements what (D-482): IntelliJ's `gutter/implementingMethod`,

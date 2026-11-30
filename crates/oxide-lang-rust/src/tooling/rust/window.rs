@@ -40,6 +40,10 @@ pub(crate) struct View {
     /// The packages open when a filter began, to open again when it's
     /// cleared (filtering opens everything).
     pub open_before: RefCell<Option<Vec<String>>>,
+    /// This machine's target and those installed (D-602), once synced.
+    pub targets: RefCell<(String, Vec<String>)>,
+    /// Bumped by each sync's result (D-602).
+    pub synced: Cell<u64>,
 }
 
 /// The window's widgets: the filter, the note line and the tree.
@@ -390,6 +394,7 @@ mod tests {
                     dep("core", "*", "", None),
                     dep("insta", "^1.40", "dev", None),
                 ],
+                features: Vec::new(),
             },
             Package {
                 name: "core".into(),
@@ -397,6 +402,7 @@ mod tests {
                 manifest: PathBuf::new(),
                 targets: vec![t("lib", "core"), t("bench", "parse_speed")],
                 deps: Vec::new(),
+                features: Vec::new(),
             },
         ]
     }

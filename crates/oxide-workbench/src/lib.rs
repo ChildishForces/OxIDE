@@ -1466,6 +1466,17 @@ pub struct Workbench {
     notifications: notifications::Notifications,
     /// Profiles' environment for the agents (D-267).
     agent_env: Vec<(String, String)>,
+    /// Active profiles' gutter checkboxes and status bar choices (D-602).
+    gutter_toggles: Vec<profile::GutterToggles>,
+    status_choices: Vec<profile::StatusChoice>,
+    /// Each editor's checkboxes: (text version, settings generation),
+    /// and (line, item, on, which contribution).
+    toggle_marks: std::collections::HashMap<WidgetId, ToggleMarks>,
+    /// The status bar choice open: its popup (value chosen) and which.
+    choice_popup: status::Choices<String>,
+    choice_open: Option<usize>,
+    /// Bumped each time settings are applied.
+    settings_gen: u64,
     debug_adapters: Vec<language::DebugAdapter>,
     /// Run configurations (ADR 0010, D-170): the list, the title bar's run
     /// widget and its clicks, and the popups (its dropdown, a ▶'s menu,
@@ -2627,6 +2638,12 @@ impl Workbench {
             agents,
             notifications,
             agent_env: Vec::new(),
+            gutter_toggles: Vec::new(),
+            status_choices: Vec::new(),
+            toggle_marks: std::collections::HashMap::new(),
+            choice_popup: status::Choices::default(),
+            choice_open: None,
+            settings_gen: 0,
             debug_adapters: Vec::new(),
             run_configs: run_configs::RunConfigs::default(),
             run_widget,
@@ -3336,6 +3353,7 @@ impl Workbench {
     }
 
     fn apply_settings(&mut self, tree: &mut WidgetTree) {
+        self.settings_gen += 1;
         self.apply_agent_settings();
         // Zoom IDE and the UI font (D-591): everything laid out and
         // shaped again.
@@ -8207,6 +8225,7 @@ impl Workbench {
                             self.hierarchy_clicks.push((*editor, line, nth, rect));
                         }
                         GutterIcon::Bulb => self.pending_actions = Some(*editor),
+                        GutterIcon::Toggle(nth) => self.flip_toggle(tree, *editor, line, nth),
                         GutterIcon::Run | GutterIcon::None => {}
                     }
                 }
@@ -8235,11 +8254,18 @@ impl Workbench {
             .retain(|e, _| open.iter().any(|(d, _)| d == e));
         self.gutter_keys
             .retain(|e, _| open.iter().any(|(d, _)| d == e));
+        self.sync_toggle_marks(tree, &open);
         for (editor, _) in &open {
             let key = (
                 self.markers.get(editor).map(|m| m.0),
                 self.hierarchy.generation(*editor),
                 self.bulb.line_in(*editor).map(|l| (l, self.bulb.fix)),
+                self.toggle_marks.get(editor).map_or(0, |(k, m)| {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    (k, m).hash(&mut h);
+                    h.finish()
+                }),
             );
             if self.gutter_keys.get(editor) == Some(&key) {
                 continue;
@@ -8252,6 +8278,25 @@ impl Workbench {
                 let nth = gutter.iter().filter(|m| m.0 == line).count();
                 gutter.push((line, icon));
                 tips.push(((line, nth), tip));
+            }
+            // Then a profile's checkboxes (D-602).
+            if let Some((_, marks)) = self.toggle_marks.get(editor) {
+                for (line, item, on, i) in marks {
+                    let nth = gutter.iter().filter(|m| m.0 == *line).count();
+                    let icon = if *on {
+                        oxide_ui::icons::gutter_checkbox_on()
+                    } else {
+                        oxide_ui::icons::gutter_checkbox_off()
+                    };
+                    gutter.push((*line, icon.clone()));
+                    let what = self.gutter_toggles.get(*i).map_or("", |t| t.what);
+                    let tip = if *on {
+                        format!("{what} `{item}` is on: click to turn it off")
+                    } else {
+                        format!("{what} `{item}` is off: click to turn it on")
+                    };
+                    tips.push(((*line, nth), tip));
+                }
             }
             // Then the bulb, last on its line.
             if let Some(line) = self.bulb.line_in(*editor) {
@@ -8288,6 +8333,79 @@ impl Workbench {
         }
     }
 
+    /// Each open editor's checkboxes (D-602), worked out again when its
+    /// text or the settings change.
+    fn sync_toggle_marks(&mut self, tree: &mut WidgetTree, open: &[(WidgetId, PathBuf)]) {
+        self.toggle_marks
+            .retain(|e, _| open.iter().any(|(d, _)| d == e));
+        if self.gutter_toggles.is_empty() {
+            self.toggle_marks.clear();
+            return;
+        }
+        for (editor, path) in open {
+            let name = path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let ext = language::file_ext(path).unwrap_or_default();
+            let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) else {
+                continue;
+            };
+            // The profiles' own state too (a sync's packages).
+            let state: u64 = self
+                .gutter_toggles
+                .iter()
+                .map(|t| (t.generation)())
+                .fold(0, u64::wrapping_add);
+            let key = (
+                e.buffer.version(),
+                self.settings_gen.wrapping_add(state << 32),
+            );
+            if self
+                .toggle_marks
+                .get(editor)
+                .is_some_and(|(k, _)| *k == key)
+            {
+                continue;
+            }
+            let mut marks = Vec::new();
+            let mut text = None;
+            for (i, t) in self.gutter_toggles.iter().enumerate() {
+                if !t.names.contains(&name.as_str()) && !t.extensions.contains(&ext.as_str()) {
+                    continue;
+                }
+                let text = text.get_or_insert_with(|| e.buffer.rope().to_string());
+                for (line, item) in (t.find)(&name, text) {
+                    let on = (t.is_on)(&self.settings, &item);
+                    marks.push((line, item, on, i));
+                }
+            }
+            self.toggle_marks.insert(*editor, (key, marks));
+        }
+    }
+
+    /// A gutter checkbox clicked (D-602): its item flipped in the
+    /// settings, applied (language servers restart with it).
+    fn flip_toggle(&mut self, tree: &mut WidgetTree, editor: WidgetId, line: usize, nth: usize) {
+        let Some((item, on, i)) = self.toggle_marks.get(&editor).and_then(|(_, m)| {
+            m.iter()
+                .filter(|t| t.0 == line)
+                .nth(nth)
+                .map(|t| (t.1.clone(), t.2, t.3))
+        }) else {
+            return;
+        };
+        let Some(t) = self.gutter_toggles.get(i).cloned() else {
+            return;
+        };
+        (t.set)(&mut self.settings, &item, !on);
+        self.notice = Some(format!(
+            "{} `{item}` turned {}",
+            t.what,
+            if on { "off" } else { "on" }
+        ));
+        self.apply_settings(tree);
+    }
+
     /// Which of a line's gutter icons the `i`th is (D-493): its ▶, then
     /// its hierarchy markers, then the bulb (D-508).
     fn gutter_icon(&self, editor: WidgetId, line: usize, i: usize) -> GutterIcon {
@@ -8305,9 +8423,15 @@ impl Workbench {
             .iter()
             .filter(|m| m.0 == line)
             .count();
+        let toggles = self
+            .toggle_marks
+            .get(&editor)
+            .map_or(0, |(_, m)| m.iter().filter(|t| t.0 == line).count());
         if i - run < marks {
             GutterIcon::Hierarchy(i - run)
-        } else if i - run == marks && self.bulb.line_in(editor) == Some(line) {
+        } else if i - run - marks < toggles {
+            GutterIcon::Toggle(i - run - marks)
+        } else if i - run - marks == toggles && self.bulb.line_in(editor) == Some(line) {
             GutterIcon::Bulb
         } else {
             GutterIcon::None
@@ -8441,6 +8565,10 @@ impl Workbench {
                         }
                         GutterIcon::Bulb => {
                             self.pending_actions = Some(*editor);
+                            continue;
+                        }
+                        GutterIcon::Toggle(nth) => {
+                            self.flip_toggle(tree, *editor, line, nth);
                             continue;
                         }
                         GutterIcon::None => continue,
@@ -11984,14 +12112,25 @@ impl Workbench {
             .and_then(|d| tree.get_mut_quiet::<EditorView>(d.editor))
             .map(|e| e.buffer.format());
         for b in clicks {
-            let Some(f) = format else { continue };
             let Some(anchor) = tree
                 .get_mut_quiet::<status::Segments>(self.status_right)
                 .and_then(|s| s.button_rect(b))
             else {
                 continue;
             };
+            // A profile's choice (D-602), with or without a file.
+            if let Button::Choice(i) = b {
+                if let Some(c) = self.status_choices.get(i) {
+                    let (rows, at) = (c.choices)(&self.settings);
+                    let rows = rows.into_iter().map(|(v, l)| (l, v)).collect();
+                    self.choice_open = Some(i);
+                    self.choice_popup.show(tree, anchor, rows, at);
+                }
+                continue;
+            }
+            let Some(f) = format else { continue };
             match b {
+                Button::Choice(_) => {}
                 Button::Position => self.show_goto_line(tree),
                 Button::LineEnding => {
                     let rows = vec![
@@ -12048,6 +12187,15 @@ impl Workbench {
         }
         if let Some(i) = self.indents.chosen(tree) {
             change(tree, self, &|f| f.indent = i);
+        }
+        if let Some(v) = self.choice_popup.chosen(tree)
+            && let Some(c) = self
+                .choice_open
+                .and_then(|i| self.status_choices.get(i))
+                .cloned()
+        {
+            (c.choose)(&mut self.settings, &v);
+            self.apply_settings(tree);
         }
         if let Some((line, col)) = self.goto_line.take(tree)
             && let Some(d) = self.editors.active()
@@ -13824,6 +13972,13 @@ impl Workbench {
                 segments.push(Segment::button(f.encoding_label(), Button::Encoding));
                 segments.push(Segment::button(f.indent.label(), Button::Indent));
             }
+        }
+        // Profiles' choices (D-602): the target analysed for.
+        for (i, c) in self.status_choices.iter().enumerate() {
+            segments.push(Segment::button(
+                (c.label)(&self.settings),
+                Button::Choice(i),
+            ));
         }
         // The Git branch is the title bar's (D-257); not here too (D-560).
         if tree
@@ -15675,12 +15830,19 @@ struct CtxActions {
 
 /// What an editor's gutter icons were made from: the run markers' key,
 /// the hierarchy's generation, the bulb's line and whether it's red.
-type GutterKey = (Option<u64>, u64, Option<(usize, bool)>);
+type GutterKey = (Option<u64>, u64, Option<(usize, bool)>, u64);
+
+/// An editor's checkboxes (D-602): what they were worked out for (text
+/// version, settings and profile state), and each one's (line, item, on,
+/// which contribution).
+type ToggleMarks = ((u64, u64), Vec<(usize, String, bool, usize)>);
 
 /// A gutter icon clicked (D-493, D-508).
 enum GutterIcon {
     Run,
     Hierarchy(usize),
+    /// A profile's checkbox (D-602): the line's nth.
+    Toggle(usize),
     Bulb,
     None,
 }
@@ -16890,6 +17052,106 @@ mod tests {
     /// Type Info and Quick Definition (D-595): the hover's code block
     /// alone; a link's whole target range, or a location's next lines,
     /// fenced by the file's extension, with where it is.
+    /// A profile's gutter checkboxes (D-602): found in matching files,
+    /// on or off from the settings, after the line's other markers; a
+    /// click flips the item through the profile and applies settings.
+    #[test]
+    fn gutter_checkboxes_flip_their_items() {
+        let (mut tree, mut wb, dir) = bench();
+        std::fs::write(dir.join("f.txt"), "plain\nfeature x\nfeature y\n").unwrap();
+        wb.open(&mut tree, &dir.join("f.txt")).unwrap();
+        let editor = wb.editors.active().unwrap().editor;
+        let flipped: Rc<RefCell<Vec<(String, bool)>>> = Rc::default();
+        let f = flipped.clone();
+        wb.gutter_toggles = vec![profile::GutterToggles {
+            names: vec![],
+            extensions: vec!["txt"],
+            find: |_, text| {
+                text.lines()
+                    .enumerate()
+                    .filter_map(|(i, l)| l.strip_prefix("feature ").map(|n| (i, n.to_string())))
+                    .collect()
+            },
+            is_on: Rc::new(|_, item| item == "x"),
+            set: Rc::new(move |_, item, on| f.borrow_mut().push((item.to_string(), on))),
+            what: "Feature",
+            generation: Rc::new(|| 0),
+        }];
+        let open = wb.all_docs();
+        wb.sync_toggle_marks(&mut tree, &open);
+        let marks = &wb.toggle_marks[&editor].1;
+        assert_eq!(
+            marks
+                .iter()
+                .map(|m| (m.0, m.1.as_str(), m.2))
+                .collect::<Vec<_>>(),
+            [(1, "x", true), (2, "y", false)]
+        );
+        assert!(matches!(
+            wb.gutter_icon(editor, 2, 0),
+            GutterIcon::Toggle(0)
+        ));
+        assert!(matches!(wb.gutter_icon(editor, 0, 0), GutterIcon::None));
+        let before = wb.settings_gen;
+        wb.flip_toggle(&mut tree, editor, 1, 0);
+        assert_eq!(*flipped.borrow(), [("x".to_string(), false)]);
+        assert_eq!(wb.notice.as_deref(), Some("Feature `x` turned off"));
+        assert!(wb.settings_gen > before, "settings applied");
+        // Worked out again for the new settings.
+        let open = wb.all_docs();
+        wb.sync_toggle_marks(&mut tree, &open);
+        assert_eq!(wb.toggle_marks[&editor].0.1, wb.settings_gen);
+    }
+
+    /// A profile's status bar choice (D-602): its label a button; a click
+    /// lists its choices, the current one selected; choosing one sets it
+    /// and applies the settings.
+    #[test]
+    fn status_choices_switch_settings() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        let chosen: Rc<RefCell<Vec<String>>> = Rc::default();
+        let c = chosen.clone();
+        wb.status_choices = vec![profile::StatusChoice {
+            label: Rc::new(|_| "host-triple".into()),
+            choices: Rc::new(|_| {
+                (
+                    vec![
+                        (String::new(), "Host".into()),
+                        ("wasm32".into(), "wasm32".into()),
+                    ],
+                    Some(0),
+                )
+            }),
+            choose: Rc::new(move |_, v| c.borrow_mut().push(v.to_string())),
+        }];
+        wb.update_status(&mut tree);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        // Drawn: where its segment is.
+        tree.paint(&mut oxide_render::Scene::new(1.0), &mut text);
+        let segments = tree
+            .get_mut_quiet::<status::Segments>(wb.status_right)
+            .unwrap()
+            .segments()
+            .to_vec();
+        assert!(
+            segments
+                .iter()
+                .any(|s| s.text == "host-triple" && s.button == Some(status::Button::Choice(0)))
+        );
+        wb.status_clicks
+            .borrow_mut()
+            .push(status::Button::Choice(0));
+        wb.run_status(&mut tree);
+        assert!(wb.choice_popup.is_open_for_tests(), "listed");
+        wb.choice_popup.choose_for_tests(1);
+        let before = wb.settings_gen;
+        wb.run_status(&mut tree);
+        assert_eq!(*chosen.borrow(), ["wasm32"]);
+        assert!(wb.settings_gen > before);
+    }
+
     /// Refactorings (D-597): only their own of the server's actions; a
     /// dedicated one with a single match applied at once, several listed,
     /// none said in the status bar; Refactor This always lists.

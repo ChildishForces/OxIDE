@@ -6,12 +6,14 @@
 //! next.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use oxide_ui::Waker;
 use oxide_ui::kit::{Action, WidgetTree};
 
 use crate::ToolWindow;
 use crate::language::FileIcon;
+use crate::settings::Settings;
 
 /// A profile: detects whether it fits a project and contributes tooling
 /// for it.
@@ -120,6 +122,51 @@ pub struct Contributions {
     /// Other views of the project beside its files, in the Project tool
     /// window's view switch (ADR 0016: Xcode's navigator).
     pub project_views: Vec<ProjectView>,
+    /// Checkboxes in the gutter for things in files it turns on and off
+    /// in settings (D-602: Cargo's features).
+    pub gutter_toggles: Vec<GutterToggles>,
+    /// Choices in the status bar (D-602: the target analysed for).
+    pub status_choices: Vec<StatusChoice>,
+}
+
+/// Checkboxes in the gutter (D-602): items a file names that settings
+/// turn on and off; a click flips one.
+#[derive(Clone)]
+pub struct GutterToggles {
+    /// Files it marks: by name, or by extension.
+    pub names: Vec<&'static str>,
+    pub extensions: Vec<&'static str>,
+    /// A file's items: (0-based line, item), from its name and text.
+    pub find: fn(&str, &str) -> Vec<(usize, String)>,
+    /// Whether an item is on.
+    pub is_on: IsOn,
+    /// Turn an item on or off.
+    pub set: SetItem,
+    /// What an item is, for its tooltip ("Feature").
+    pub what: &'static str,
+    /// Bumped when what `is_on` reads besides the settings changes (a
+    /// sync), so the checkboxes are worked out again.
+    pub generation: Rc<dyn Fn() -> u64>,
+}
+
+/// Whether a gutter checkbox's item is on.
+pub type IsOn = Rc<dyn Fn(&Settings, &str) -> bool>;
+/// Turn a gutter checkbox's item on or off.
+pub type SetItem = Rc<dyn Fn(&mut Settings, &str, bool)>;
+/// Choose a status choice's value.
+pub type Choose = Rc<dyn Fn(&mut Settings, &str)>;
+
+/// A status choice's rows, (value, label), and which is current.
+pub type Choices = (Vec<(String, String)>, Option<usize>);
+
+/// A choice in the status bar (D-602): its label from the settings, and
+/// what choosing changes.
+#[derive(Clone)]
+pub struct StatusChoice {
+    pub label: Rc<dyn Fn(&Settings) -> String>,
+    /// The choices now: (value, label), and which is current.
+    pub choices: Rc<dyn Fn(&Settings) -> Choices>,
+    pub choose: Choose,
 }
 
 /// A view of the project in the Project tool window (D-337): its title

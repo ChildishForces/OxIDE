@@ -80,3 +80,5 @@ resources icon.
 For the image and font viewers' toolbar (D-544): OpenIDEA's (Apache License 2.0) `openidea/general/zoomIn`, `zoomOut` and `actualZoom`, as `generalZoomIn.svg`, `generalZoomOut.svg` and `generalActualZoom.svg`, **modified**: recoloured from the light variant's `#6C707E` to the dark one's `#CED0D6`, as OpenIDEA has only light ones. `generalFitContent.svg` (corners round a picture: fit it to the view) is OxIDE's own, in the same style.
 
 For font files (D-547): IntelliJ's expui `fileTypes/font`, as `font.svg` (the dark variant, from OpenIDEA's copy of the expui set; renamed, unchanged).
+
+`gutterCheckboxOn.svg` and `gutterCheckboxOff.svg` (a checked and an empty box: the gutter's checkboxes for Cargo's features, D-602) are OxIDE's own, in the same style.
