@@ -455,6 +455,17 @@ impl Keymap {
         self.bindings.entry(k).or_default().push(action);
     }
 
+    /// Bind `action` ahead of what `keystroke` already does (D-651: ⌃M's
+    /// Commit Message History in the message box before Move to Matching
+    /// Brace, which then runs wherever it doesn't apply).
+    pub fn bind_first(&mut self, keystroke: &str, action: Action) {
+        let k =
+            Keystroke::parse(keystroke).unwrap_or_else(|| panic!("bad keystroke {keystroke:?}"));
+        let v = self.bindings.entry(k).or_default();
+        v.retain(|a| *a != action);
+        v.insert(0, action);
+    }
+
     pub fn lookup(&self, k: &Keystroke) -> &[Action] {
         self.bindings.get(k).map_or(&[], Vec::as_slice)
     }

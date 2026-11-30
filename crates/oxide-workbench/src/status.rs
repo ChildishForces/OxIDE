@@ -724,6 +724,15 @@ impl<T: Clone> Choices<T> {
         self.open.is_some()
     }
 
+    /// The row selected now in an open searchable popup (D-651: Commit
+    /// Message History previews it in the message box).
+    pub fn selected(&self, tree: &mut WidgetTree) -> Option<T> {
+        let (_, _, ids) = self.search.as_ref()?;
+        let sid = ids.get()?;
+        let i = tree.get_mut_quiet::<PopupList>(sid.list)?.selected_item()?;
+        self.open.as_ref()?.1.get(i).cloned()
+    }
+
     /// What's typed in the searchable popup's field.
     pub fn typed(&self) -> String {
         self.typed.borrow().clone()

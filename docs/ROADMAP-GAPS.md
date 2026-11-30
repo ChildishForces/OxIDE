@@ -212,7 +212,7 @@
 - [ ] **Git staging area mode** (§4 Commit; High)
 - [ ] Commit from the gutter (§4 Commit; Medium)
 - [ ] **Commit checks** (§4 Commit; High)
-- [ ] Commit message history, completion and inspections (§4 Commit; Medium)
+- [x] Commit message history, completion and inspections (§4 Commit; Medium)
 - [x] **Push Commits dialog** (§4 Push; High) (D-650)
 - [x] **Force push (`--force-with-lease`) and protected branches** (§4 Push; High) (D-650)
 - [x] Push Rejected handling (§4 Push; Medium) (D-650)

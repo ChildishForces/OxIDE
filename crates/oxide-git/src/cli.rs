@@ -100,6 +100,37 @@ pub fn commit(
     amend: bool,
     signoff: bool,
 ) -> Result<String, String> {
+    commit_with(
+        root,
+        paths,
+        message,
+        &CommitOptions {
+            amend,
+            signoff,
+            ..Default::default()
+        },
+    )
+}
+
+/// A commit's options (D-651, IntelliJ's Commit Options): amend, sign
+/// off, another author (`Name <email>`, `--author`), and the hooks
+/// skipped (Run Git hooks off: `--no-verify`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CommitOptions {
+    pub amend: bool,
+    pub signoff: bool,
+    pub author: Option<String>,
+    pub no_verify: bool,
+}
+
+/// `commit` with every option.
+pub fn commit_with(
+    root: &Path,
+    paths: &[PathBuf],
+    message: &str,
+    o: &CommitOptions,
+) -> Result<String, String> {
+    let (amend, signoff) = (o.amend, o.signoff);
     if paths.is_empty() && !amend {
         return Err("No files selected to commit".into());
     }
@@ -132,11 +163,69 @@ pub fn commit(
     if signoff {
         args.push("--signoff");
     }
+    let author = o.author.as_ref().map(|a| format!("--author={a}"));
+    if let Some(a) = &author {
+        args.push(a);
+    }
+    if o.no_verify {
+        args.push("--no-verify");
+    }
     if !rels.is_empty() {
         args.push("--");
         args.extend(rels.iter().map(String::as_str));
     }
     git(root, &args)
+}
+
+/// The authors the history has (`Name <email>`, most recent first, each
+/// once): the Author field's completion (`getKnownCommitAuthors`).
+pub fn known_authors(root: &Path, limit: usize) -> Vec<String> {
+    let n = format!("-n{limit}");
+    let out = git_unlogged(root, &["log", "--format=%an <%ae>", &n]).unwrap_or_default();
+    let mut seen = Vec::new();
+    for l in out.lines() {
+        if !l.trim().is_empty() && !seen.iter().any(|s: &String| s == l) {
+            seen.push(l.to_string());
+        }
+    }
+    seen
+}
+
+/// Whether the repository has a hook of `name` (`pre-commit`, …): the
+/// Run Git hooks option shows then.
+pub fn has_hook(root: &Path, name: &str) -> bool {
+    let dir = match git(root, &["config", "--get", "core.hooksPath"]) {
+        Ok(p) if !p.is_empty() => {
+            let p = PathBuf::from(p);
+            if p.is_absolute() { p } else { root.join(p) }
+        }
+        _ => match git(root, &["rev-parse", "--git-path", "hooks"]) {
+            Ok(d) => {
+                let d = PathBuf::from(d);
+                if d.is_absolute() { d } else { root.join(d) }
+            }
+            Err(_) => return false,
+        },
+    };
+    dir.join(name).is_file()
+}
+
+/// The commit message template (`commit.template`, D-651), as IntelliJ's
+/// `GitCommitTemplateTracker` reads it: the file it names (`~/` is the
+/// home folder; a relative path is from the repository), its text.
+pub fn commit_template(root: &Path) -> Option<String> {
+    let p = git(root, &["config", "--get", "commit.template"]).ok()?;
+    let p = p.trim();
+    if p.is_empty() {
+        return None;
+    }
+    let path = if let Some(rest) = p.strip_prefix("~/") {
+        PathBuf::from(std::env::var("HOME").ok()?).join(rest)
+    } else {
+        let p = PathBuf::from(p);
+        if p.is_absolute() { p } else { root.join(p) }
+    };
+    std::fs::read_to_string(path).ok()
 }
 
 /// Undo the changes to `files` (IntelliJ's Rollback): tracked files go
@@ -707,6 +796,59 @@ mod clone_tests {
         )
         .unwrap_err();
         assert!(e.contains("fatal"), "{e}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod commit_option_tests {
+    use super::*;
+
+    /// Commit Options (D-651): another author, the hooks skipped, the
+    /// history's authors, the hooks found, and the template read.
+    #[test]
+    fn commits_with_options_and_reads_the_setup() {
+        let tmp = std::env::temp_dir().join(format!("oxide-commit-opts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        git(&tmp, &["init", "-q"]).unwrap();
+        git(&tmp, &["config", "user.name", "Me"]).unwrap();
+        git(&tmp, &["config", "user.email", "me@x"]).unwrap();
+        git(&tmp, &["config", "commit.gpgsign", "false"]).unwrap();
+        assert_eq!(commit_template(&tmp), None);
+        assert!(!has_hook(&tmp, "pre-commit"));
+        let a = tmp.join("a.txt");
+        std::fs::write(&a, "a").unwrap();
+        commit(&tmp, std::slice::from_ref(&a), "one", false, false).unwrap();
+        // A hook that refuses: the commit fails, unless skipped.
+        let hooks = tmp.join(".git/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let hook = hooks.join("pre-commit");
+        std::fs::write(&hook, "#!/bin/sh\necho refused >&2\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(has_hook(&tmp, "pre-commit"));
+        std::fs::write(&a, "b").unwrap();
+        #[cfg(unix)]
+        assert!(commit(&tmp, std::slice::from_ref(&a), "two", false, false).is_err());
+        let o = CommitOptions {
+            author: Some("Ann <ann@x>".into()),
+            no_verify: true,
+            ..Default::default()
+        };
+        commit_with(&tmp, std::slice::from_ref(&a), "two", &o).unwrap();
+        assert_eq!(
+            git(&tmp, &["log", "-1", "--format=%an <%ae>|%cn"]).unwrap(),
+            "Ann <ann@x>|Me"
+        );
+        assert_eq!(known_authors(&tmp, 10), ["Ann <ann@x>", "Me <me@x>"]);
+        // The template: a path from the repository.
+        std::fs::write(tmp.join("tpl.txt"), "Subject\n\nWhy:\n").unwrap();
+        git(&tmp, &["config", "commit.template", "tpl.txt"]).unwrap();
+        assert_eq!(commit_template(&tmp).as_deref(), Some("Subject\n\nWhy:\n"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

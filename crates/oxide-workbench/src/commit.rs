@@ -32,6 +32,10 @@ pub enum Request {
     Amend(bool),
     /// Create Git Repository… (no repository yet; D-158).
     Init,
+    /// Commit Message History (⌃M, D-651).
+    History,
+    /// Commit Options: the gear's popover (D-651).
+    Options,
 }
 
 /// What the Git windows show without a repository (D-158): a line saying
@@ -649,11 +653,53 @@ impl Commit {
                         ..Default::default()
                     }),
                 );
+                // Amend, then the message's history and the options
+                // (IntelliJ's gear) at the right (D-651).
+                let options_row = tree.add_child(
+                    bottom,
+                    Panel::new(Style {
+                        flex_direction: FlexDirection::Row,
+                        align_items: oxide_ui::kit::taffy::AlignItems::CENTER,
+                        size: oxide_ui::kit::taffy::Size {
+                            width: Dimension::percent(1.0),
+                            height: Dimension::auto(),
+                        },
+                        ..Default::default()
+                    }),
+                );
                 let r = requests.clone();
                 let amend = tree.add_child(
-                    bottom,
+                    options_row,
                     Toggle::new("Amend", false)
                         .on_change(move |_, on| r.borrow_mut().push(Request::Amend(on))),
+                );
+                tree.add_child(
+                    options_row,
+                    Panel::new(Style {
+                        flex_grow: 1.0,
+                        ..Default::default()
+                    }),
+                );
+                let r = requests.clone();
+                tree.add_child(
+                    options_row,
+                    IconBar::new(vec![
+                        (
+                            oxide_ui::icons::general_history().clone(),
+                            "Commit Message History  ⌃M".to_string(),
+                        ),
+                        (
+                            oxide_ui::icons::general_settings().clone(),
+                            "Commit Options".to_string(),
+                        ),
+                    ])
+                    .on_click(move |_, i| {
+                        r.borrow_mut().push(if i == 0 {
+                            Request::History
+                        } else {
+                            Request::Options
+                        });
+                    }),
                 );
                 let message_box = tree.add_child(
                     bottom,
@@ -666,10 +712,11 @@ impl Commit {
                         ..Default::default()
                     }),
                 );
-                let message = tree.add_child(
-                    message_box,
-                    EditorView::new("", None, Box::new(|_| Vec::new())).plain("Commit Message"),
-                );
+                // Soft-wrapped, as IntelliJ's (`SoftWrapsEditorCustomization`).
+                let mut editor =
+                    EditorView::new("", None, Box::new(|_| Vec::new())).plain("Commit Message");
+                editor.set_soft_wrap(true);
+                let message = tree.add_child(message_box, editor);
                 let buttons = tree.add_child(
                     bottom,
                     Panel::new(Style {
@@ -778,9 +825,10 @@ impl Commit {
         }
     }
 
-    /// After committing: untick Amend.
-    pub fn committed(&self, tree: &mut WidgetTree) {
-        self.set_message(tree, "");
+    /// After committing: untick Amend, and the message as the settings
+    /// say (D-651: empty, or the template).
+    pub fn committed(&self, tree: &mut WidgetTree, message: &str) {
+        self.set_message(tree, message);
         let Some(ids) = *self.ids.borrow() else {
             return;
         };

@@ -52,6 +52,30 @@ OxIDE saves every open editor first, then commits exactly the ticked files, what
 
 To sign off every commit (a `Signed-off-by` line), turn on **Settings ▸ Version Control ▸ Commit ▸ Sign off commits** (a per-project setting).
 
+### Commit options
+
+The gear beside **Amend** opens **Commit Options**:
+
+- **Author**: commit as someone else (`Name <email>`). The authors in the history are listed under the field; click one to use it. It applies to the next commit only.
+- **Sign-off commit**: the same as the setting above.
+- **Run Git hooks**: shown when the repository has commit hooks (`pre-commit`, `commit-msg`). Untick it to skip them (`git commit --no-verify`).
+
+### Writing the commit message
+
+The message box wraps long lines to fit, and shows a line at the body's right margin (72 characters to start).
+
+- **Commit Message History** ({{keys:vcs.showMessageHistory}}, or the clock icon beside the gear) lists your last 25 messages, newest first. Type to search them. The selected one shows in the box as you move through the list. Press Enter to keep it, or Escape to put back what you had.
+- **Completion** ({{keys:editor.completeCode}}) suggests the names and paths of the changed files that match the word before the caret.
+- If the repository sets a message template (`git config commit.template`), the box starts with it, and goes back to it after each commit. Turn on **Settings ▸ Version Control ▸ Commit ▸ Clear initial commit message** to start each commit empty instead.
+
+**Settings ▸ Version Control ▸ Commit ▸ Commit message inspections** checks the message as you type. Each check is off to start with:
+
+- **Blank line between subject and body** marks a second line that isn't blank.
+- **Limit subject line** marks the part of the subject past its right margin.
+- **Limit body line** marks the part of each body line past the body's right margin.
+
+Press {{keys:editor.showIntentionActions}} on a marked line for its fixes: **Add blank line**, **Wrap line**, or **Reformat commit message**, which applies every check's fix at once. {{keys:editor.reformatCode}} in the message box reformats it the same way. **Wrap when typing reaches right margin** moves the word you're typing onto a new line once the line passes the body's margin.
+
 ### Amending the last commit
 
 Tick **Amend** to change the last commit instead of making a new one. If the message is empty when you tick it, the last commit's message is filled in for you to edit.

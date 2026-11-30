@@ -97,6 +97,9 @@ pub enum Done {
     /// What a push would send, and its commits' files (D-650); `true`:
     /// asked for by Commit and Push.
     PushInfo(Result<crate::push_dialog::Loaded, String>, bool),
+    /// The commit message's template, the history's authors, and whether
+    /// there are commit hooks (D-651).
+    CommitSetup(crate::commit_box::Setup),
     /// A push's result (D-650), and what it was.
     Pushed(
         Result<String, oxide_git::push::PushError>,

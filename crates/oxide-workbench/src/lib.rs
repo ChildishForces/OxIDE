@@ -34,6 +34,8 @@ mod code_vision;
 pub mod color_scheme;
 pub mod color_scheme_page;
 mod commit;
+mod commit_box;
+mod commit_message;
 mod completion;
 pub mod components;
 pub mod components_page;
@@ -190,6 +192,8 @@ pub mod workbench_actions {
     pub const GIT_PUSH: Action = Action::new("git.push");
     /// Git ▸ Commit… (⌘K): the Commit tool window, its message focused.
     pub const GIT_COMMIT: Action = Action::new("git.commit");
+    /// Commit Message History (⌃M in the message box, D-651).
+    pub const SHOW_MESSAGE_HISTORY: Action = Action::new("vcs.showMessageHistory");
     /// File ▸ Local History ▸ Show History, Revert… (D-219).
     pub const LOCAL_HISTORY: Action = Action::new("localHistory.show");
     pub const LOCAL_HISTORY_REVERT: Action = Action::new("localHistory.revert");
@@ -1369,6 +1373,29 @@ pub struct Workbench {
     push_flow: Option<PushFlow>,
     /// Commit and Push's commit is under way (D-650).
     push_after_commit: bool,
+    /// The commit message (D-651): its recent messages (oldest first, at
+    /// most 25, per project), the template, what the inspections last saw,
+    /// and the history, fixes and completion lists.
+    commit_messages: Vec<String>,
+    commit_template: Option<String>,
+    message_seen: (u64, u64),
+    message_history: status::Choices<String>,
+    /// The message before the history's preview, to go back to.
+    message_before_preview: Option<String>,
+    message_fixes: status::Choices<commit_message::Fix>,
+    message_completion: status::Choices<String>,
+    /// The history's selection shown in the box.
+    message_previewed: Option<String>,
+    /// The box's length when last looked at: one more is a keystroke
+    /// (wrapping while typing).
+    message_chars: usize,
+    /// The repository's template, authors and hooks asked for.
+    commit_setup_asked: bool,
+    commit_authors: Vec<String>,
+    commit_hooks: bool,
+    /// Commit Options' Author: for the next commit alone.
+    commit_author: Option<String>,
+    commit_options: Option<commit_box::OptionsDialog>,
     /// The branch the Push dialog is for (`None`: the current one).
     push_local: Option<String>,
     /// What pushing remembers per project: the Push tags mode, and the
@@ -2046,6 +2073,11 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         if registry.title(&action).is_none() {
             registry.register_owned(action, title.to_string());
         }
+    }
+    // In the commit message, before Move to Matching Brace (D-651).
+    keymap.bind_first("ctrl+m", SHOW_MESSAGE_HISTORY);
+    if registry.title(&SHOW_MESSAGE_HISTORY).is_none() {
+        registry.register_owned(SHOW_MESSAGE_HISTORY, "Commit Message History…".to_string());
     }
     for (action, title) in [
         (TOGGLE_MINIMAP, "Minimap"),
@@ -2828,6 +2860,20 @@ impl Workbench {
             push_flow: None,
             push_memory: PushMemory::default(),
             push_after_commit: false,
+            commit_messages: Vec::new(),
+            commit_template: None,
+            message_seen: (u64::MAX, u64::MAX),
+            message_history: status::Choices::default(),
+            message_before_preview: None,
+            message_fixes: status::Choices::default(),
+            message_completion: status::Choices::default(),
+            message_previewed: None,
+            message_chars: 0,
+            commit_setup_asked: false,
+            commit_authors: Vec::new(),
+            commit_hooks: false,
+            commit_author: None,
+            commit_options: None,
             push_local: None,
             rerun_ask_name: None,
             rerun_ask: None,
@@ -13811,6 +13857,7 @@ impl Workbench {
             .collect();
         ws.branches = self.branch_memory.to_json();
         ws.branches["push"] = self.push_memory.to_json();
+        ws.branches["commit_messages"] = serde_json::json!(self.commit_messages);
         ws.folders = self.folders.marks_json();
         ws.stripes = self.stripe_order(tree);
         // Where Find in Files' and Settings' windows were (ADR 0013,
@@ -13877,6 +13924,14 @@ impl Workbench {
         self.bookmarks = ws.bookmarks.clone();
         self.branch_memory = branches::model::Memory::from_json(&ws.branches);
         self.push_memory = PushMemory::from_json(&ws.branches["push"]);
+        self.commit_messages = ws.branches["commit_messages"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
         // Folders marked (D-382): read again with them.
         self.folders.set_marks_json(&ws.folders);
         if !self.folders.marks.is_empty() {
@@ -15529,6 +15584,7 @@ impl Workbench {
                         self.open_diff(tree, &path, text.unwrap_or_default(), &title);
                     }
                 }
+                git::Done::CommitSetup(setup) => self.commit_setup_loaded(tree, setup),
                 git::Done::PushInfo(result, after_commit) => {
                     self.push_loaded(tree, result, after_commit);
                 }
@@ -15537,7 +15593,13 @@ impl Workbench {
                 }
                 git::Done::Op(title, result) => {
                     if title.starts_with("Commit") && result.is_ok() {
-                        self.commit.committed(tree);
+                        self.after_commit();
+                        let next = if self.settings.bool("commit.clear_initial_message") {
+                            String::new()
+                        } else {
+                            self.commit_template.clone().unwrap_or_default()
+                        };
+                        self.commit.committed(tree, &next);
                     }
                     // Commit and Push (D-650): on to the push.
                     if title == "Commit and Push"
@@ -15576,6 +15638,7 @@ impl Workbench {
         self.commit.set_repository(tree, has);
         self.git_log.set_repository(tree, has);
         self.run_commit(tree);
+        self.run_commit_box(tree);
         // The Log asks once it's built (the window opened).
         if self.git_log.built() && !self.log_asked {
             self.log_asked = true;
@@ -15898,6 +15961,8 @@ impl Workbench {
             match r {
                 commit::Request::Refresh => self.git.refresh(),
                 commit::Request::Init => self.git.init(),
+                commit::Request::History => self.show_message_history(tree),
+                commit::Request::Options => self.show_commit_options(tree),
                 // A conflicted file opens in the merge view (D-308).
                 commit::Request::Diff(p)
                     if self.git.status.get(&p) == Some(&oxide_git::StatusKind::Conflicted) =>
@@ -15949,15 +16014,17 @@ impl Workbench {
                     }
                     // What's committed is what's on disk: save first.
                     self.save_everything(tree);
+                    // Into the message history (`saveCommitMessage`).
+                    self.remember_message(&message);
                     let title = if push { "Commit and Push" } else { "Commit" };
-                    let signoff = self.settings.bool("git.signoff");
+                    let options = self.commit_options_now(amend);
                     // Commit and Push (D-650): the commit, then the Push
                     // dialog as the settings say (or the push).
                     if push {
                         self.push_after_commit = true;
                     }
                     self.git.run(title, move |root| {
-                        let out = oxide_git::cli::commit(root, &files, &message, amend, signoff)?;
+                        let out = oxide_git::cli::commit_with(root, &files, &message, &options)?;
                         Ok(out.lines().next().unwrap_or("").to_string())
                     });
                 }
@@ -17879,6 +17946,10 @@ impl Workbench {
     }
 
     pub fn perform_action_without_cx(&mut self, tree: &mut WidgetTree, action: &Action) -> bool {
+        // The commit message box's own (D-651) before the editors'.
+        if self.message_box_action(tree, action) {
+            return true;
+        }
         if let Some(w) = &self.waker
             && self.tasks.iter_mut().any(|(t, _)| t.perform(action, w))
         {
@@ -18906,6 +18977,11 @@ impl WindowDelegate for Workbench {
     }
 
     fn validate_action(&self, action: &Action) -> bool {
+        // The commit message box's (D-651): ⌃M before Move to Matching
+        // Brace, which `perform` falls through to elsewhere.
+        if *action == SHOW_MESSAGE_HISTORY {
+            return self.commit.message().is_some();
+        }
         // A plugin's action, for the active file (D-380).
         if let Some(a) = self.extensions.actions.iter().find(|a| a.action == *action) {
             return self.editors.active().is_some_and(|d| a.applies_to(&d.path));
@@ -20307,6 +20383,139 @@ mod tests {
         let mut text = oxide_render::TextSystem::new();
         tree.layout((1200.0, 800.0), 1.0, &mut text);
         (tree, wb, dir)
+    }
+
+    /// The commit message box (D-651): its history (newest first, 25 at
+    /// most, previewed and put back on Escape), its inspections and their
+    /// fixes, Reformat, file-name completion, and Commit Options.
+    #[test]
+    fn the_commit_message_box_as_intellijs() {
+        let (mut tree, mut wb, dir) = bench();
+        let mut text = oxide_render::TextSystem::new();
+        wb.perform_action_without_cx(&mut tree, &GIT_COMMIT);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        let id = wb.commit.message().expect("the message box");
+        assert_eq!(tree.focused(), Some(id));
+        let message = |tree: &mut WidgetTree| {
+            tree.get_mut_quiet::<EditorView>(id)
+                .map(|e| e.buffer.text())
+                .unwrap_or_default()
+        };
+        // The history: once each, newest last, 25 at most.
+        for i in 0..30 {
+            wb.remember_message(&format!("Message {i}"));
+        }
+        wb.remember_message("First\n\nbody\n");
+        wb.remember_message("Second");
+        wb.remember_message("First\n\nbody");
+        assert_eq!(wb.commit_messages.len(), 25);
+        assert_eq!(
+            wb.commit_messages.last().map(String::as_str),
+            Some("First\n\nbody")
+        );
+        assert_eq!(wb.commit_messages[23], "Second");
+        // ⌃M: the newest previewed; Escape puts the draft back.
+        wb.commit.set_message(&mut tree, "draft");
+        assert!(wb.perform_action_without_cx(&mut tree, &SHOW_MESSAGE_HISTORY));
+        assert!(wb.message_history.is_open());
+        wb.run_commit_box(&mut tree);
+        assert_eq!(message(&mut tree), "First\n\nbody");
+        wb.message_history.close(&mut tree);
+        wb.run_commit_box(&mut tree);
+        assert_eq!(message(&mut tree), "draft");
+        // Chosen: kept.
+        tree.set_focus(Some(id));
+        wb.perform_action_without_cx(&mut tree, &SHOW_MESSAGE_HISTORY);
+        wb.message_history.choose_for_tests(1);
+        wb.run_commit_box(&mut tree);
+        assert_eq!(message(&mut tree), "Second");
+        // Elsewhere ⌃M is Move to Matching Brace's.
+        tree.set_focus(None);
+        assert!(!wb.message_box_action(&mut tree, &SHOW_MESSAGE_HISTORY));
+        tree.set_focus(Some(id));
+        // The inspections, on: problems marked, ⌥⏎'s fixes, ⌥⌘L.
+        for (k, v) in [
+            ("commit.inspect_blank_line", serde_json::json!(true)),
+            ("commit.inspect_body", serde_json::json!(true)),
+            ("commit.body_margin", serde_json::json!(10)),
+        ] {
+            wb.settings.set(k, Some(v), settings::Scope::Project);
+        }
+        wb.commit
+            .set_message(&mut tree, "Subj\nthis body line is long");
+        wb.run_commit_box(&mut tree);
+        let marks: Vec<String> = tree
+            .get_mut_quiet::<EditorView>(id)
+            .map(|e| {
+                e.extra_diagnostics()
+                    .iter()
+                    .map(|d| d.message.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            marks,
+            [
+                "Missing blank line between subject and body",
+                "Body lines cannot exceed 10 characters"
+            ]
+        );
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(id) {
+            e.buffer.set_caret(6, false);
+        }
+        assert!(wb.perform_action_without_cx(&mut tree, &actions::SHOW_INTENTION_ACTIONS));
+        assert!(wb.message_fixes.is_open());
+        wb.message_fixes.choose_for_tests(0);
+        wb.run_commit_box(&mut tree);
+        assert_eq!(message(&mut tree), "Subj\n\nthis body line is long");
+        wb.perform_action_without_cx(&mut tree, &actions::REFORMAT_CODE);
+        assert_eq!(message(&mut tree), "Subj\n\nthis body\nline is\nlong");
+        // Wrap when typing reaches the margin: a keystroke past it moves
+        // the word to a new line (a paste doesn't).
+        wb.settings.set(
+            "commit.wrap_typing",
+            Some(serde_json::json!(true)),
+            settings::Scope::Project,
+        );
+        wb.commit.set_message(&mut tree, "S\n\none two thre");
+        wb.run_commit_box(&mut tree);
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(id) {
+            e.buffer.set_caret(15, false);
+            e.buffer.insert("e");
+        }
+        wb.run_commit_box(&mut tree);
+        assert_eq!(message(&mut tree), "S\n\none two\nthree");
+        assert_eq!(
+            tree.get_mut_quiet::<EditorView>(id)
+                .map(|e| e.buffer.caret()),
+            Some(16)
+        );
+        // ⌃Space: the changed files' names.
+        wb.git
+            .status
+            .insert(dir.join("src/thing.rs"), oxide_git::StatusKind::Modified);
+        wb.commit.set_message(&mut tree, "fix thi");
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(id) {
+            e.buffer.set_caret(7, false);
+        }
+        assert!(wb.perform_action_without_cx(&mut tree, &actions::CODE_COMPLETION));
+        wb.message_completion.choose_for_tests(0);
+        wb.run_commit_box(&mut tree);
+        assert_eq!(message(&mut tree), "fix thing.rs");
+        // Commit Options: the author for the next commit alone.
+        wb.show_commit_options(&mut tree);
+        let d = wb.commit_options.as_ref().expect("the options");
+        if let Some(t) = tree.get_mut_quiet::<oxide_ui::kit::widgets::TextField>(d.author) {
+            t.set_text("Ann <ann@example.com>".to_string());
+        }
+        d.choice.set(Some(1));
+        wb.run_commit_box(&mut tree);
+        assert!(wb.commit_options.is_none());
+        let o = wb.commit_options_now(false);
+        assert_eq!(o.author.as_deref(), Some("Ann <ann@example.com>"));
+        assert!(!o.no_verify);
+        wb.after_commit();
+        assert_eq!(wb.commit_options_now(false).author, None);
     }
 
     /// Run Anything (D-639): a tool's completions follow what's typed,

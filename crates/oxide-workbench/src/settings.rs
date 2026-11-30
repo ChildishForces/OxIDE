@@ -1080,6 +1080,88 @@ pub fn platform() -> Vec<SettingDef> {
         .help("Adds a Signed-off-by line (git commit --signoff).")
         .per_project(),
         SettingDef::bool(
+            "git.run_hooks",
+            "Run Git hooks",
+            "Version Control/Commit",
+            true,
+        )
+        .help("Off: commits skip the repository's pre-commit and commit-msg hooks (git commit --no-verify). Commit Options offers it when the repository has hooks.")
+        .per_project(),
+        // The commit message (D-651), IntelliJ's Version Control ▸
+        // Commit: its inspections (off to start, as IntelliJ's), its right
+        // margin, and what follows a commit.
+        SettingDef::bool(
+            "commit.clear_initial_message",
+            "Clear initial commit message",
+            "Version Control/Commit",
+            false,
+        )
+        .section("Commit message")
+        .help("After a commit, the message box is left empty rather than filled with the commit.template.")
+        .per_project(),
+        SettingDef::bool(
+            "commit.inspect_blank_line",
+            "Blank line between subject and body",
+            "Version Control/Commit",
+            false,
+        )
+        .section("Commit message inspections")
+        .per_project(),
+        SettingDef::bool(
+            "commit.inspect_subject",
+            "Limit subject line",
+            "Version Control/Commit",
+            false,
+        )
+        .section("Commit message inspections")
+        .per_project(),
+        SettingDef::int(
+            "commit.subject_margin",
+            "Subject right margin",
+            "Version Control/Commit",
+            72,
+            1,
+            500,
+        )
+        .section("Commit message inspections")
+        .per_project(),
+        SettingDef::bool(
+            "commit.inspect_body",
+            "Limit body line",
+            "Version Control/Commit",
+            false,
+        )
+        .section("Commit message inspections")
+        .per_project(),
+        SettingDef::int(
+            "commit.body_margin",
+            "Body right margin",
+            "Version Control/Commit",
+            72,
+            1,
+            500,
+        )
+        .section("Commit message inspections")
+        .per_project(),
+        SettingDef::bool(
+            "commit.show_margin",
+            "Show right margin",
+            "Version Control/Commit",
+            true,
+        )
+        .section("Commit message inspections")
+        .help("A line at the body's right margin in the message box.")
+        .per_project(),
+        SettingDef::bool(
+            "commit.wrap_typing",
+            "Wrap when typing reaches right margin",
+            "Version Control/Commit",
+            false,
+        )
+        .section("Commit message inspections")
+        .help("Typing past the body's right margin moves the word to a new line.")
+        .per_project(),
+        SettingDef::bool(
             "git.change_markers",
             "Mark changed lines in the gutter",
             "Version Control/Git",
