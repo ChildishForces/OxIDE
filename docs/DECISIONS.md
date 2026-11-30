@@ -9010,6 +9010,31 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
   - In a workbench, Preview lists the lines and changes nothing; Refactor then writes them, return type included.
 - **Live check** (copy of `axum-service`): Change Signature on `get` showed Return type `AppResult<Todo>`. `get_one` then Preview listed `state.rs:33  pub fn get_one(&self, id: Uuid) -> AppResult<Todo> {` and `todos.rs:22  state.get_one(id).map(Json)`; the files were unchanged.
 
+### D-608 · Move: several items, a new file, another package (user)
+
+- **What:** Chris asked for D-604's remaining parts (user).
+- **Several items:**
+  - The items any part of the selection covers move one after another (`MoveContribution::items_in`).
+  - Each asks for its references only once the server has settled (`Analysis::settled`) after the last move's edits: a timed wake at 200 ms, after a second for a new file.
+- **A new file:** **New file…** is pinned under the target list.
+  - A module name is asked for. `new_target` makes `name.rs` beside the item's module and declares it in the parent's file: crate root `mod name;` after its last `mod`; nested `pub(crate) mod name;`.
+  - A bad or taken name is refused.
+- **Another package:**
+  - The targets include the workspace's other packages' `src/` files.
+  - The target package must be a library, and every package using the item must depend on it. If not, the move is refused with the names, nothing changed.
+  - Paths name its crate (`shared::api::X`) outside it and `crate::` inside. The item becomes `pub`, and so do the modules on its way (`mod api;` → `pub mod api;`).
+  - A use of the old package's code, or of a crate the target doesn't depend on, refuses the move with what's needed.
+- **Imports join their module:** an import added for a moved item joins an existing `use` from the same module (`use a::X;` → `use a::{X, Y};`, a group gains it).
+  - Moving two structs live had given two `use crate::inputs::…;` lines.
+  - Into an empty file the imports and item are one insertion, imports first (live they had come out after the first struct).
+- **Found live and fixed:** the first of two items moved into a new file had its references left unchanged, so the code didn't build. Its references were asked for before rust-analyzer had taken in the new module, and the answer was short. The settled wait fixed it (three runs, each `cargo check` clean).
+- **Tests:**
+  - Rust: items in a selection; new targets (root, nested, bad, taken); between packages (crate paths, `pub`, `pub mod`, a missing dependency refused, a use of the old package refused); imports joining; imports first into an empty file.
+  - Workbench: two selected items moved in turn with their answers, and the status bar naming both.
+- **Live checks** (copies of `axum-service`):
+  - `CreateTodo` and `UpdateTodo` selected, New file… `inputs`: `inputs.rs` with `use serde::Deserialize;` and both structs, `mod inputs;` in main.rs, `use crate::inputs::{CreateTodo, UpdateTodo};` in state.rs and routes/todos.rs. `cargo check` clean, three times.
+  - In a two-package workspace (`app` depending on `shared`), `ListQuery` to `shared/src/api.rs`: `pub mod api;`, the struct with its import, `use shared::api::ListQuery;` in app's two files, `cargo check` clean.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

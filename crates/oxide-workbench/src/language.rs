@@ -770,11 +770,24 @@ pub struct MoveContribution {
     /// The name of the item that can move, where byte `at` is (on its
     /// name).
     pub item_at: fn(&str, usize) -> Option<String>,
-    /// The files it can move to from `path` (in the same package).
+    /// The items that can move within a range of the text (a
+    /// selection): each name and its byte (D-608).
+    pub items_in: ItemsIn,
+    /// The files it can move to from `path`.
     pub targets: fn(&Path) -> Vec<PathBuf>,
+    /// A new file named so beside `path`'s, to move to (D-608): its path
+    /// and the edits declaring it; texts read through the function given.
+    pub new_target: NewTarget,
     /// The edits that move it.
     pub plan: fn(&MoveInput) -> Result<Vec<FileEdits>, String>,
 }
+
+/// Move's items in a range of a text: each name and its byte (D-608).
+pub type ItemsIn = fn(&str, std::ops::Range<usize>) -> Vec<(String, usize)>;
+
+/// Makes Move's new target (D-608).
+pub type NewTarget =
+    fn(&Path, &str, &dyn Fn(&Path) -> Option<String>) -> Result<(PathBuf, Vec<FileEdits>), String>;
 
 /// What Move knows (D-604): the item's file, text and name's byte, the
 /// target's file and text, and each reference the server found (its

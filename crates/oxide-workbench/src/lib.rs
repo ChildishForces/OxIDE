@@ -1351,13 +1351,13 @@ pub struct Workbench {
     signatures: Vec<language::SignatureContribution>,
     change_sig_ask: Option<(usize, oxide_lsp::RequestId, PathBuf, usize)>,
     change_sig: Option<ChangeSig>,
-    /// Move (D-604): languages' movers; the target list open, for (the
-    /// file, the caret's byte and UTF-16 position); then the references
-    /// asked for (server, id, file, byte, target).
+    /// Move (D-604, D-608): languages' movers; the target list (and the
+    /// new file's name) open for a file's items; the moves under way.
     moves: Vec<language::MoveContribution>,
     move_targets: status::Choices<PathBuf>,
-    move_from: Option<(PathBuf, usize, (u32, u32))>,
-    move_ask: Option<(usize, oxide_lsp::RequestId, PathBuf, usize, PathBuf)>,
+    move_prompt: status::GoToLine,
+    move_from: Option<MoveFrom>,
+    move_job: Option<MoveJob>,
     /// Local History (D-219): revisions kept, each editor's saved text as
     /// last kept, and the revisions popup (a revision, and whether to
     /// revert to it rather than compare).
@@ -2625,8 +2625,9 @@ impl Workbench {
             change_sig: None,
             moves: Vec::new(),
             move_targets: status::Choices::default(),
+            move_prompt: status::GoToLine::default(),
             move_from: None,
-            move_ask: None,
+            move_job: None,
             history: history::History::default(),
             history_seen: std::collections::HashMap::new(),
             history_choices: status::Choices::default(),
@@ -9616,88 +9617,215 @@ impl Workbench {
         self.moves = moves;
     }
 
-    /// Move (D-604): a target chosen, the references asked for; once
-    /// they're here, the language's edits applied.
+    /// Move (D-604, D-608): a target chosen (or a new file named and
+    /// made), then the items moved one by one: references asked for,
+    /// the language's edits applied, the next asked for once those have
+    /// reached the server.
     fn run_move(&mut self, tree: &mut WidgetTree) {
         if let Some(target) = self.move_targets.chosen(tree)
-            && let Some((path, byte, (line, character))) = self.move_from.take()
+            && let Some(from) = self.move_from.take()
         {
-            let editor = self
+            if target.as_os_str().is_empty() {
+                // New file…: its name first.
+                self.move_prompt.show_titled_with(
+                    tree,
+                    from.anchor,
+                    "New File",
+                    "Module name",
+                    "",
+                    0..0,
+                );
+                self.move_from = Some(from);
+            } else {
+                self.start_item_move(from, target);
+            }
+        }
+        if let Some(name) = self.move_prompt.take_text(tree)
+            && let Some(from) = self.move_from.take()
+            && let Some(mover) = language::move_for(&self.moves, &from.path)
+        {
+            let open: std::collections::HashMap<PathBuf, String> = self
                 .all_docs()
                 .into_iter()
-                .find(|(_, p)| *p == path)
-                .map(|(e, _)| e);
-            let ids =
-                editor.and_then(|e| Some((self.analysis.server_of(e)?, self.analysis.uri_of(e)?)));
-            match ids {
-                Some((server, uri)) => {
-                    let params = serde_json::json!({
-                        "textDocument": { "uri": uri },
-                        "position": { "line": line, "character": character },
-                        "context": { "includeDeclaration": true },
-                    });
-                    if let Some(id) = self.analysis.ask(server, "textDocument/references", params) {
-                        self.move_ask = Some((server, id, path, byte, target));
+                .filter_map(|(e, p)| Some((p, tree.get_mut_quiet::<EditorView>(e)?.buffer.text())))
+                .collect();
+            let text_of = |p: &Path| {
+                open.get(p)
+                    .cloned()
+                    .or_else(|| oxide_text::read_text(p).ok().map(|(t, _)| t))
+            };
+            match (mover.new_target)(&from.path, name.trim(), &text_of) {
+                Ok((target, decl)) => {
+                    if let Err(e) = std::fs::write(&target, "") {
+                        self.notice = Some(format!("Can't make {}: {e}", target.display()));
+                        return;
+                    }
+                    let edit = self.bytes_edit(tree, decl);
+                    self.apply_edit(tree, &edit);
+                    self.start_item_move(from, target);
+                    // A new module: the server reloads; a moment first.
+                    let when = std::time::Instant::now() + std::time::Duration::from_secs(1);
+                    if let Some(job) = &mut self.move_job {
+                        job.not_before = Some(when);
+                    }
+                    tree.invalidate_at(oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0), when);
+                }
+                Err(msg) => self.notice = Some(msg),
+            }
+        }
+        self.step_move(tree);
+    }
+
+    /// Start moving `from`'s items to `target`.
+    fn start_item_move(&mut self, from: MoveFrom, target: PathBuf) {
+        self.move_job = Some(MoveJob {
+            source: from.path,
+            target,
+            names: from.names.into(),
+            done: Vec::new(),
+            ask: None,
+            not_before: None,
+        });
+    }
+
+    /// The moves' next step (D-608).
+    fn step_move(&mut self, tree: &mut WidgetTree) {
+        let Some(job) = &mut self.move_job else {
+            return;
+        };
+        let Some(mover) = language::move_for(&self.moves, &job.source) else {
+            self.move_job = None;
+            return;
+        };
+        match job.ask {
+            None => {
+                if job
+                    .not_before
+                    .is_some_and(|t| std::time::Instant::now() < t)
+                {
+                    return;
+                }
+                let Some(name) = job.names.pop_front() else {
+                    let job = self.move_job.take().expect("there");
+                    let file = job
+                        .target
+                        .file_name()
+                        .map_or_else(String::new, |f| f.to_string_lossy().into_owned());
+                    let names: Vec<String> = job.done.iter().map(|n| format!("`{n}`")).collect();
+                    if !names.is_empty() {
+                        self.notice = Some(format!("Moved {} to {file}", names.join(", ")));
+                    }
+                    return;
+                };
+                let source = job.source.clone();
+                let Some(text) = self.text_now(tree, &source) else {
+                    self.move_job = None;
+                    return;
+                };
+                let Some(byte) = (mover.items_in)(&text, 0..text.len())
+                    .into_iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, b)| b)
+                else {
+                    self.notice = Some(format!("`{name}` isn't in the file any more"));
+                    return;
+                };
+                let editor = self
+                    .all_docs()
+                    .into_iter()
+                    .find(|(_, p)| *p == source)
+                    .map(|(e, _)| e);
+                let ids = editor
+                    .and_then(|e| Some((self.analysis.server_of(e)?, self.analysis.uri_of(e)?)));
+                let Some((server, uri)) = ids else {
+                    self.notice = Some("No language server for this file".into());
+                    self.move_job = None;
+                    return;
+                };
+                // Only once the server has taken in the last changes (a new
+                // file reloads it): its references would be short.
+                if editor.is_some_and(|e| !self.analysis.settled(e)) {
+                    if let Some(job) = &mut self.move_job {
+                        job.names.push_front(name);
+                    }
+                    let when = std::time::Instant::now() + std::time::Duration::from_millis(200);
+                    tree.invalidate_at(oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0), when);
+                    return;
+                }
+                let pos = lsp_position(&text, byte);
+                let params = serde_json::json!({
+                    "textDocument": { "uri": uri },
+                    "position": { "line": pos.line, "character": pos.character },
+                    "context": { "includeDeclaration": true },
+                });
+                if let Some(id) = self.analysis.ask(server, "textDocument/references", params)
+                    && let Some(job) = &mut self.move_job
+                {
+                    job.ask = Some((server, id, byte));
+                }
+            }
+            Some((server, id, at)) => {
+                let Some(i) = self
+                    .analysis
+                    .answers
+                    .iter()
+                    .position(|(s, a, _)| (*s, *a) == (server, id))
+                else {
+                    return;
+                };
+                let (_, _, answer) = self.analysis.answers.remove(i);
+                job.ask = None;
+                let (source, target) = (job.source.clone(), job.target.clone());
+                let (Some(src), Some(dst)) =
+                    (self.text_now(tree, &source), self.text_now(tree, &target))
+                else {
+                    self.notice = Some("Can't read the files".into());
+                    self.move_job = None;
+                    return;
+                };
+                let mut refs = Vec::new();
+                for loc in answer
+                    .as_ref()
+                    .and_then(|a| a.as_array())
+                    .into_iter()
+                    .flatten()
+                {
+                    let Some(p) = loc["uri"].as_str().and_then(oxide_lsp::uri_to_path) else {
+                        continue;
+                    };
+                    let Some(text) = self.text_now(tree, &p) else {
+                        continue;
+                    };
+                    let r = oxide_lsp::range_json(&loc["range"]);
+                    let (a, b) = (byte_at(&text, r.start), byte_at(&text, r.end));
+                    refs.push((p, text, a..b));
+                }
+                let name = (mover.item_at)(&src, at).unwrap_or_default();
+                let input = language::MoveInput {
+                    source: (source, src),
+                    at,
+                    target: (target, dst),
+                    refs,
+                };
+                match (mover.plan)(&input) {
+                    Ok(edits) => {
+                        let edit = self.bytes_edit(tree, edits);
+                        self.apply_edit(tree, &edit);
+                        let when =
+                            std::time::Instant::now() + std::time::Duration::from_millis(200);
+                        if let Some(job) = &mut self.move_job {
+                            job.done.push(name);
+                            job.not_before = Some(when);
+                        }
+                        // Woken then for the next.
+                        tree.invalidate_at(oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0), when);
+                    }
+                    Err(msg) => {
+                        self.notice = Some(msg);
+                        self.move_job = None;
                     }
                 }
-                None => self.notice = Some("No language server for this file".into()),
             }
-        }
-        let Some((server, id, ..)) = self.move_ask.clone() else {
-            return;
-        };
-        let Some(i) = self
-            .analysis
-            .answers
-            .iter()
-            .position(|(s, a, _)| (*s, *a) == (server, id))
-        else {
-            return;
-        };
-        let (_, _, answer) = self.analysis.answers.remove(i);
-        let (_, _, path, at, target) = self.move_ask.take().expect("asked");
-        let Some(mover) = language::move_for(&self.moves, &path) else {
-            return;
-        };
-        let (Some(src), Some(dst)) = (self.text_now(tree, &path), self.text_now(tree, &target))
-        else {
-            self.notice = Some("Can't read the files".into());
-            return;
-        };
-        let mut refs = Vec::new();
-        for loc in answer
-            .as_ref()
-            .and_then(|a| a.as_array())
-            .into_iter()
-            .flatten()
-        {
-            let Some(p) = loc["uri"].as_str().and_then(oxide_lsp::uri_to_path) else {
-                continue;
-            };
-            let Some(text) = self.text_now(tree, &p) else {
-                continue;
-            };
-            let r = oxide_lsp::range_json(&loc["range"]);
-            let (a, b) = (byte_at(&text, r.start), byte_at(&text, r.end));
-            refs.push((p, text, a..b));
-        }
-        let name = (mover.item_at)(&src, at).unwrap_or_default();
-        let input = language::MoveInput {
-            source: (path, src),
-            at,
-            target: (target.clone(), dst),
-            refs,
-        };
-        match (mover.plan)(&input) {
-            Ok(edits) => {
-                let edit = self.bytes_edit(tree, edits);
-                self.apply_edit(tree, &edit);
-                let file = target
-                    .file_name()
-                    .map_or_else(String::new, |f| f.to_string_lossy().into_owned());
-                self.notice = Some(format!("Moved `{name}` to {file}"));
-            }
-            Err(msg) => self.notice = Some(msg),
         }
     }
 
@@ -15337,7 +15465,8 @@ impl Workbench {
             }
             self.pending_format = Some(d.editor);
         } else if *action == actions::MOVE {
-            // Move (D-604): the item at the caret, and where to.
+            // Move (D-604, D-608): the items at the caret or in the
+            // selection, and where to.
             let Some(d) = self.editors.active() else {
                 return false;
             };
@@ -15350,45 +15479,62 @@ impl Workbench {
                 return false;
             };
             let text = e.buffer.text();
-            let caret = e.buffer.caret();
-            let byte = e
-                .buffer
-                .rope()
-                .char_to_byte(caret.min(e.buffer.len_chars()));
-            let pos = e.buffer.utf16_position(caret);
-            let anchor = e.char_rect(caret);
-            let Some(name) = (mover.item_at)(&text, byte) else {
+            let rope = e.buffer.rope().clone();
+            let byte = |c: usize| rope.char_to_byte(c.min(rope.len_chars()));
+            let sel = e.buffer.sel.range();
+            let anchor = e.char_rect(e.buffer.caret());
+            let names: Vec<String> = if sel.is_empty() {
+                (mover.item_at)(&text, byte(sel.start))
+                    .into_iter()
+                    .collect()
+            } else {
+                (mover.items_in)(&text, byte(sel.start)..byte(sel.end))
+                    .into_iter()
+                    .map(|(n, _)| n)
+                    .collect()
+            };
+            if names.is_empty() {
                 self.notice =
                     Some("Put the caret on the name of an item at the top of its file".into());
                 return true;
-            };
-            let root = self.root_dir.clone();
-            let rows: Vec<(oxide_ui::kit::widgets::PopupItem, PathBuf)> = (mover.targets)(&path)
-                .into_iter()
-                .map(|p| {
-                    let label = p.strip_prefix(&root).unwrap_or(&p).display().to_string();
-                    (
-                        oxide_ui::kit::widgets::PopupItem {
-                            label,
-                            ..Default::default()
-                        },
-                        p,
-                    )
-                })
-                .collect();
-            if rows.is_empty() {
-                self.notice = Some("No other file to move it to".into());
-                return true;
             }
-            self.move_from = Some((path, byte, pos));
+            let root = self.root_dir.clone();
+            let mut rows: Vec<(oxide_ui::kit::widgets::PopupItem, PathBuf)> =
+                (mover.targets)(&path)
+                    .into_iter()
+                    .map(|p| {
+                        let label = p.strip_prefix(&root).unwrap_or(&p).display().to_string();
+                        (
+                            oxide_ui::kit::widgets::PopupItem {
+                                label,
+                                ..Default::default()
+                            },
+                            p,
+                        )
+                    })
+                    .collect();
+            // A new file, pinned under the list.
+            rows.push((
+                oxide_ui::kit::widgets::PopupItem {
+                    label: "New file…".into(),
+                    ..Default::default()
+                },
+                PathBuf::new(),
+            ));
+            let what: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+            self.move_from = Some(MoveFrom {
+                path,
+                names,
+                anchor,
+            });
             self.move_targets.show_searchable(
                 tree,
                 anchor,
                 rows,
                 Some(0),
                 oxide_ui::kit::Placement::Below,
-                &format!("Move `{name}` to…"),
-                0,
+                &format!("Move {} to…", what.join(", ")),
+                1,
             );
         } else if *action == actions::CHANGE_SIGNATURE {
             // Change Signature (D-603): the references first.
@@ -16316,6 +16462,27 @@ struct CtxActions {
 /// What an editor's gutter icons were made from: the run markers' key,
 /// the hierarchy's generation, the bulb's line and whether it's red.
 type GutterKey = (Option<u64>, u64, Option<(usize, bool)>, u64);
+
+/// Items to move (D-608): their file, their names, and where the list
+/// opened.
+struct MoveFrom {
+    path: PathBuf,
+    names: Vec<String>,
+    anchor: oxide_render::Rect,
+}
+
+/// Moves under way (D-608), one item at a time: each asks for its
+/// references once the last move's edits have reached the server.
+struct MoveJob {
+    source: PathBuf,
+    target: PathBuf,
+    names: std::collections::VecDeque<String>,
+    done: Vec<String>,
+    /// The references asked for: (server, id, name's byte).
+    ask: Option<(usize, oxide_lsp::RequestId, usize)>,
+    /// Not before then (the last move's edits on their way).
+    not_before: Option<std::time::Instant>,
+}
 
 /// An open Change Signature (D-603): the dialog, the declaration and its
 /// file, and the references found.
@@ -17696,52 +17863,97 @@ mod tests {
         fn targets(p: &Path) -> Vec<PathBuf> {
             vec![p.with_file_name("b.mv")]
         }
+        fn items_in(text: &str, r: std::ops::Range<usize>) -> Vec<(String, usize)> {
+            text.match_indices("item ")
+                .map(|(i, _)| (text[i + 5..].lines().next().unwrap().to_string(), i + 5))
+                .filter(|(_, at)| *at < r.end.max(r.start + 1) && r.start <= at + 3)
+                .collect()
+        }
         wb.moves = vec![language::MoveContribution {
             extensions: vec!["mv"],
-            item_at: |text, at| text[at..].starts_with("one").then(|| "one".to_string()),
+            item_at: |text, at| {
+                items_in(text, 0..text.len())
+                    .into_iter()
+                    .find(|(_, b)| *b <= at && at <= b + 3)
+                    .map(|(n, _)| n)
+            },
+            items_in,
             targets,
-            // `item one` moves: out of the source, onto the target, its
+            new_target: |source, name, _| {
+                Ok((source.with_file_name(format!("{name}.mv")), Vec::new()))
+            },
+            // `item <name>` moves: out of the source, onto the target, its
             // references counted in.
             plan: |input| {
-                let line = input.source.1.find("item one\n").unwrap();
+                let name = &input.source.1[input.at..]
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .to_string();
+                let line = input.source.1.find(&format!("item {name}\n")).unwrap();
+                let len = name.len() + 6;
                 Ok(vec![
                     (
                         input.source.0.clone(),
-                        vec![(line..line + 9, String::new())],
+                        vec![(line..line + len, String::new())],
                     ),
                     (
                         input.target.0.clone(),
-                        vec![(0..0, format!("item one // {} refs\n", input.refs.len()))],
+                        vec![(
+                            input.target.1.len()..input.target.1.len(),
+                            format!("item {name} // {} refs\n", input.refs.len()),
+                        )],
                     ),
                 ])
             },
         }];
         let editor = wb.editors.active().unwrap().editor;
-        tree.get_mut_quiet::<EditorView>(editor)
-            .unwrap()
-            .buffer
-            .set_caret(5, false);
+        {
+            let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+            // Both items selected.
+            e.buffer.set_caret(0, false);
+            e.buffer.set_caret(16, true);
+        }
         let mut text = oxide_render::TextSystem::new();
         tree.layout((1200.0, 800.0), 1.0, &mut text);
         perform(&mut wb, &mut tree, &actions::MOVE);
         assert!(wb.move_targets.is_open_for_tests(), "the targets listed");
-        assert_eq!(wb.move_from.as_ref().map(|m| m.1), Some(5));
-        // As if chosen and asked: the server's answer.
+        assert_eq!(
+            wb.move_from.as_ref().map(|m| m.names.clone()),
+            Some(vec!["one".to_string(), "two".to_string()])
+        );
+        // As if chosen: the moves, one by one, each with its answer.
         wb.move_targets.close(&mut tree);
-        wb.move_from = None;
-        wb.move_ask = Some((0, 7, a.clone(), 5, b.clone()));
-        let loc = serde_json::json!([{ "uri": oxide_lsp::path_to_uri(&a), "range": {
-            "start": { "line": 0, "character": 5 }, "end": { "line": 0, "character": 8 } } }]);
-        wb.analysis.answers.push((0, 7, Some(loc)));
-        wb.run_move(&mut tree);
+        let from = wb.move_from.take().unwrap();
+        wb.start_item_move(from, b.clone());
+        for id in [7, 8] {
+            let at = items_in(&wb.text_now(&mut tree, &a).unwrap(), 0..99)[0].1;
+            if let Some(job) = &mut wb.move_job {
+                job.not_before = None;
+                job.ask = Some((0, id, at));
+                job.names.pop_front();
+            }
+            let loc = serde_json::json!([{ "uri": oxide_lsp::path_to_uri(&a), "range": {
+                "start": { "line": 0, "character": 5 }, "end": { "line": 0, "character": 8 } } }]);
+            wb.analysis.answers.push((0, id, Some(loc)));
+            wb.step_move(&mut tree);
+        }
+        if let Some(job) = &mut wb.move_job {
+            job.not_before = None;
+        }
+        wb.step_move(&mut tree);
         let now = tree
             .get_mut_quiet::<EditorView>(editor)
             .unwrap()
             .buffer
             .text();
-        assert_eq!(now, "item two\n");
-        assert_eq!(std::fs::read_to_string(&b).unwrap(), "item one // 1 refs\n");
-        assert_eq!(wb.notice.as_deref(), Some("Moved `one` to b.mv"));
+        assert_eq!(now, "");
+        assert_eq!(
+            std::fs::read_to_string(&b).unwrap(),
+            "item one // 1 refs\nitem two // 1 refs\n"
+        );
+        assert_eq!(wb.notice.as_deref(), Some("Moved `one`, `two` to b.mv"));
+        assert!(wb.move_job.is_none());
     }
 
     /// A profile's gutter checkboxes (D-602): found in matching files,

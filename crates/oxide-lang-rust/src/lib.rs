@@ -65,7 +65,9 @@ impl Language for Rust {
             moves: vec![oxide_workbench::language::MoveContribution {
                 extensions: vec!["rs"],
                 item_at: moving::item_at,
+                items_in: moving::items_in,
                 targets: moving::targets,
+                new_target: moving::new_target,
                 plan: moving::plan,
             }],
             // rust-analyzer has no organize imports; its quick fix over

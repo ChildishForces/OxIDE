@@ -93,12 +93,14 @@ Extract and Inline run at once when the server offers a single way to do it, and
 
 ## Move
 
-{{action:refactoring.move}} (**Refactor** menu) on the name of an item at the top of its file (a function, type, trait, constant) lists the files it can move to. Type to filter, and pick one. The item goes, with its attributes and doc comments, to the end of that file, and the code that uses it follows:
+{{action:refactoring.move}} (**Refactor** menu) on the name of an item at the top of its file (a function, type, trait, constant) lists the files it can move to: its own package's, then the workspace's other packages'. Type to filter, and pick one. To move several items, select them (any part of each) first. To move into a new file, choose **New file…** under the list and type the module's name: the file is made beside the item's own module and declared in its parent. The item goes, with its attributes and doc comments, to the end of that file, and the code that uses it follows:
 
 - imports of it, and paths to it, point at its new place;
 - the file it left imports it if it still uses it;
 - the file it joins gets the imports it needs, and loses any import of the item itself;
 - it becomes visible across the package if it's now used from another file, as do the items it uses from its old file.
+
+To another package, paths name that package's crate, and the item and the modules on its way become public. The packages that use it must already depend on the one it goes to, and that one must have what the item uses; if not, the status bar says what's missing and nothing changes.
 
 The status bar says where it went. It's available where the file's language supports it.
 
