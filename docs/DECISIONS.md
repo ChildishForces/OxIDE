@@ -9283,6 +9283,12 @@ Chris's answers to the questions left in D-616, D-618, D-622, D-623, D-625, D-62
 - **Save as Live Template (D-628):** in a **Tools** menu, as RustRover has it (Tools ▸ Save as Live Template), between Run and Git as IntelliJ's bar orders them (Build, Run, Tools, Git, Window). It's the menu's only item for now; nothing else OxIDE has belongs to IntelliJ's Tools menu.
 - **Live** (`/tmp/oxide-s1/s5b`, its own state folder, `--snapshot`): Run Context on `adds_wrong` underlined `assert_eq` on line 39 with orange dots, a red mark in the stripe, and the problems widget counted 1 warning.
 
+### D-630 · Finish what you start (user)
+
+- **What:** a policy from Chris. A piece of work continues until all of it is done, matching its reference (RustRover, IntelliJ), rather than ending with a "Not done" list of parts that could have been built. Something is left out only when it is genuinely blocked: a decision that is Chris's, a tool or service that isn't available here, or work that belongs to a separate roadmap stage. Each such gap is named, with the reason.
+- **Why:** recent stages (S5, S6, Move, Change Signature) ended with long "Not done" lists of buildable parts.
+- **Where:** CLAUDE.md's Process rules.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

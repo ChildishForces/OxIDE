@@ -11,6 +11,7 @@ These rules apply to anyone (human or agent) working in this repo.
 - **Ask when a decision is genuinely Chris's.** Otherwise choose a sensible default, log it, and keep going.
 - **Keep the "Open Phase 0 items" checklist** at the end of `DECISIONS.md` current.
 - **Report honestly.** Give measured numbers, say what you couldn't verify and why, and include results that didn't go as hoped (see D-047).
+- **Finish what you start (user, D-630).** A feature is done when all of it works as its reference (RustRover, IntelliJ) does, not when the main path works. Don't end a task with a "Not done" list of parts you could have built: build them. Leave something out only when it's genuinely blocked (it needs a decision that is Chris's, a tool or service that isn't available, or it belongs to a separate roadmap stage), and say which and why.
 
 ## Git
 
