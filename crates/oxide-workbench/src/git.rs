@@ -109,6 +109,13 @@ pub enum Done {
         /// (`staging::index_writes`).
         seq: u64,
     },
+    /// A file's text at a revision for Get from Revision (D-660): `None`,
+    /// it isn't there.
+    GotRevision {
+        path: PathBuf,
+        rev: String,
+        text: Option<String>,
+    },
     /// A History tab's commits (D-659), each with the file's name there.
     History {
         id: u32,
@@ -198,7 +205,15 @@ pub enum ListKind {
     Compare { name: String, current: String },
     /// The files that differ between a ref (its commit) and the working
     /// tree.
-    WorkingTree { rev: String, commit: String },
+    WorkingTree {
+        rev: String,
+        commit: String,
+        /// Only under this folder (relative; D-660).
+        scope: Option<String>,
+    },
+    /// A file's or folder's revisions to compare with (D-660: Compare with
+    /// Revision…).
+    Revisions { path: PathBuf, file: bool },
     /// The files that differ between two commits (D-658: Compare
     /// Versions).
     Versions { old: String, new: String },

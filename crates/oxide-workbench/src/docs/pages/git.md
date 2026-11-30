@@ -257,6 +257,20 @@ An item that needs one commit, or two, is greyed out when a different number is 
 
 Close a History tab with its ×.
 
+Right-click a file in a commit's changes (in the log or a History tab) for **Show Diff**, **Compare with Local** (that version against yours), **Get from Revision** (replace yours with that version) and **Show History**.
+
+### Comparing with a revision, branch or tag
+
+- **Compare with Revision…** lists the commits that changed the file or folder.
+  - For a file, choose one to see that version against yours.
+  - For a folder, choose one to list the files in it that differ from yours.
+- **Compare with Branch or Tag…** lists the branches and tags (type to narrow them).
+  - For a file, choose one to compare that version with yours.
+  - For a folder, choose one to list the files that differ.
+- **Get from Revision:** in any list of files that differ from yours, it replaces your file with that version. In an open file it's one undo step.
+
+Both commands are in the **Git** menu, the editor's **Git** submenu, and the Project view's **Git** submenu, for the file or folder you right-clicked.
+
 ### The branches pane
 
 The branches pane lists **HEAD (Current Branch)**, **Local** and **Remote**, with names containing `/` grouped into folders. Favourites have a star; arrows show a branch behind (↙) or ahead of (↗) its upstream. Type in **Branch or tag** to narrow the list. Click a branch to filter the log to it; right-click it for the same menu as in the Branches popup.

@@ -575,7 +575,18 @@ pub fn log_range(root: &Path, range: &str, limit: usize) -> Result<Vec<crate::Co
 /// The files that differ between `rev` and the working tree: (status
 /// letter, path relative to the repository).
 pub fn diff_files(root: &Path, rev: &str) -> Result<Vec<(char, String)>, String> {
-    let out = git(root, &["diff", "--name-status", "--no-renames", rev, "--"])?;
+    diff_files_in(root, rev, None)
+}
+
+/// `diff_files` under `scope` (a folder or file, relative; D-660).
+pub fn diff_files_in(
+    root: &Path,
+    rev: &str,
+    scope: Option<&str>,
+) -> Result<Vec<(char, String)>, String> {
+    let mut args = vec!["diff", "--name-status", "--no-renames", rev, "--"];
+    args.extend(scope);
+    let out = git(root, &args)?;
     Ok(out
         .lines()
         .filter_map(|l| {

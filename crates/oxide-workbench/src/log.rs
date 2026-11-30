@@ -55,6 +55,13 @@ pub enum Request {
     Commit(CommitOp),
     /// A commit selected in History tab `history` (D-659): load its files.
     HistorySelect { history: u32, commit: String },
+    /// A right-click on a commit's file (D-660): its menu at `at`.
+    FileMenu {
+        commit: String,
+        parent: Option<String>,
+        path: PathBuf,
+        at: (f32, f32),
+    },
 }
 
 /// What a commit's context menu asked for (D-658), as IntelliJ's log's.
@@ -1268,6 +1275,18 @@ struct Changes {
 }
 
 impl Changes {
+    /// A right-click on the tree's file `shown` (D-660): its menu.
+    fn menu(&self, shown: &std::path::Path, at: (f32, f32)) -> Option<Request> {
+        let c = self.commit.as_ref()?;
+        let path = self.files.get(shown)?;
+        Some(Request::FileMenu {
+            commit: c.id.clone(),
+            parent: c.parents.first().cloned(),
+            path: path.clone(),
+            at,
+        })
+    }
+
     /// What opening the tree's file `shown` asks: its diff in the commit
     /// (none for a folder).
     fn diff(&self, shown: &std::path::Path) -> Option<Request> {
@@ -1347,6 +1366,14 @@ fn details_pane(
     .on_open(move |_, p| {
         if let Some(r) = st.borrow().diff(&p) {
             rq.borrow_mut().push(r);
+        }
+    })
+    .on_menu({
+        let (st, rq) = (changes.clone(), requests.clone());
+        move |_, p, at| {
+            if let Some(r) = st.borrow().menu(&p, at) {
+                rq.borrow_mut().push(r);
+            }
         }
     });
     files.set_hide_root(true);

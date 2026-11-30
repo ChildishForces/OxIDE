@@ -223,18 +223,18 @@
 
 **Needs:** Nothing. The log menu's rewriting items come in S9.
 
-- [ ] Get from Branch / Get from Revision (§4 Merge, rebase and cherry-pick; Medium)
+- [x] Get from Branch / Get from Revision (§4 Merge, rebase and cherry-pick; Medium)
 - [x] New Branch from a commit (§4 Branches; Medium)
-- [ ] **Compare with Revision / Branch or Tag, for a file or folder** (§4 Diff viewer; High)
+- [x] **Compare with Revision / Branch or Tag, for a file or folder** (§4 Diff viewer; High)
 - [ ] Moving across files (§4 Diff viewer; Medium)
 - [x] **A commit context menu in the log** (§4 Log and history investigation; High)
 - [x] **File history (Show History)** (§4 Log and history investigation; High)
 - [x] Show History for Selection (§4 Log and history investigation; Medium)
 - [x] Compare two commits (§4 Log and history investigation; Medium)
-- [ ] Compare a commit's file with the local version, and Get from Revision (§4 Log and history investigation; Medium)
+- [x] Compare a commit's file with the local version, and Get from Revision (§4 Log and history investigation; Medium)
 - [ ] Annotation interactions (§4 Blame; Medium)
 - [ ] Annotate Revision / Annotate Previous Revision / Hide Revision (§4 Blame; Medium)
-- [ ] Get a previous revision of a file (§4 Undoing changes; Medium)
+- [x] Get a previous revision of a file (§4 Undoing changes; Medium)
 - [x] New Tag (§4 Tags; Medium)
 
 ### S9. VCS: rewrite history, stash and patches

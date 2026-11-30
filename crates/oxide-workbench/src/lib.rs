@@ -192,6 +192,9 @@ pub mod workbench_actions {
     pub const GIT_SHOW_HISTORY: Action = Action::new("git.showHistory");
     /// Show History for Selection (D-659): the selected lines' commits.
     pub const GIT_SHOW_HISTORY_SELECTION: Action = Action::new("git.showHistoryForSelection");
+    /// Compare with Revision… and Compare with Branch or Tag… (D-660).
+    pub const GIT_COMPARE_REVISION: Action = Action::new("git.compareWithRevision");
+    pub const GIT_COMPARE_BRANCH: Action = Action::new("git.compareWithBranch");
     /// In a diff: the next and previous difference (F7, ⇧F7; D-297).
     pub const DIFF_NEXT: Action = Action::new("diff.next");
     pub const DIFF_PREV: Action = Action::new("diff.previous");
@@ -531,6 +534,38 @@ const IMAGE_TYPES: &[&str] = &[
 /// Files a picker chose for a chat (D-285).
 type Chosen = (usize, Vec<PathBuf>);
 
+/// What a Git file menu row does (D-660).
+#[derive(Clone, Debug, PartialEq)]
+enum GitFileAct {
+    /// What a commit changed in the file.
+    Diff {
+        commit: String,
+        parent: Option<String>,
+        path: PathBuf,
+    },
+    /// The file at a revision against the local one.
+    CompareLocal {
+        rev: String,
+        path: PathBuf,
+    },
+    /// The file's text at a revision put in place.
+    Get {
+        rev: String,
+        path: PathBuf,
+    },
+    History(PathBuf),
+    /// Compare with Branch or Tag…'s choice: a file's diff, or a folder's
+    /// files that differ.
+    CompareRef {
+        rev: String,
+        path: PathBuf,
+    },
+    /// The Project menu's Compare with Revision… and Compare with Branch
+    /// or Tag… for a file or folder.
+    ChooseRevision(PathBuf),
+    ChooseRef(PathBuf),
+}
+
 /// What a context menu's row does (D-244): an action (the editor's menu,
 /// through the focused editor then the workbench), or a file operation.
 #[derive(Clone, Debug, PartialEq)]
@@ -554,6 +589,8 @@ enum CtxAct {
     CopyAbsolute(PathBuf),
     /// Git ▸ Show History (D-659).
     ShowHistory(PathBuf),
+    /// A Git file action (D-660).
+    GitFile(GitFileAct),
     CopyRelative(PathBuf),
     CopyName(PathBuf),
     Reveal(PathBuf),
@@ -1605,6 +1642,7 @@ pub struct Workbench {
     /// Compare Versions' file diffs asked for (D-658): the file, the newer
     /// commit and the older, to title the diff by both.
     version_pairs: Vec<(PathBuf, String, String)>,
+
     /// A conflict without lines to merge, being asked about (D-310): the
     /// file, the dialog, its answer, and what each button does.
     resolution: Option<Resolution>,
@@ -2160,6 +2198,8 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (GIT_SHOW_DIFF, "Show Diff"),
         (GIT_SHOW_HISTORY, "Show History"),
         (GIT_SHOW_HISTORY_SELECTION, "Show History for Selection"),
+        (GIT_COMPARE_REVISION, "Compare with Revision…"),
+        (GIT_COMPARE_BRANCH, "Compare with Branch or Tag…"),
         (GIT_FETCH, "Fetch"),
         (GIT_PULL, "Pull"),
         (GIT_ANNOTATE, "Annotate with Git Blame"),
@@ -3025,6 +3065,7 @@ impl Workbench {
             threeways: Vec::new(),
             index_written: std::collections::HashMap::new(),
             version_pairs: Vec::new(),
+
             resolution: None,
             diff_wanted: Vec::new(),
             run_markers: Vec::new(),
@@ -5270,12 +5311,21 @@ impl Workbench {
         entries.push(Self::open_in_rows(path, &mut acts));
         // Git ▸ (D-659), in a repository.
         if self.git.repo.is_some() {
-            acts.push(CtxAct::ShowHistory(path.to_path_buf()));
-            let rows = vec![
-                MenuRow::new("Show History", acts.len() - 1)
-                    .enabled(one)
-                    .into(),
-            ];
+            let mut rows = Vec::new();
+            for (title, act) in [
+                ("Show History", CtxAct::ShowHistory(path.to_path_buf())),
+                (
+                    "Compare with Revision…",
+                    CtxAct::GitFile(GitFileAct::ChooseRevision(path.to_path_buf())),
+                ),
+                (
+                    "Compare with Branch or Tag…",
+                    CtxAct::GitFile(GitFileAct::ChooseRef(path.to_path_buf())),
+                ),
+            ] {
+                acts.push(act);
+                rows.push(MenuRow::new(title, acts.len() - 1).enabled(one).into());
+            }
             entries.push(MenuRow::submenu("Git", rows).into());
         }
         // Mark Directory as ▸ (D-382), for a folder other than the root.
@@ -5438,6 +5488,15 @@ impl Workbench {
                 "Show History for Selection",
                 "",
                 GIT_SHOW_HISTORY_SELECTION,
+            )
+            .into(),
+            row(tr, wb, "Compare with Revision…", "", GIT_COMPARE_REVISION).into(),
+            row(
+                tr,
+                wb,
+                "Compare with Branch or Tag…",
+                "",
+                GIT_COMPARE_BRANCH,
             )
             .into(),
             row(tr, wb, "Annotate with Git Blame", "", GIT_ANNOTATE).into(),
@@ -5665,6 +5724,7 @@ impl Workbench {
                 }
             }
             CtxAct::ShowHistory(p) => self.show_history(tree, p, None),
+            CtxAct::GitFile(a) => self.git_file_act(tree, a),
             CtxAct::Reveal(p) => {
                 oxide_ui::reveal_in_file_manager(&p);
             }
@@ -14766,6 +14826,8 @@ impl Workbench {
                             MenuItem::Action(GIT_SHOW_DIFF),
                             MenuItem::Action(GIT_SHOW_HISTORY),
                             MenuItem::Action(GIT_SHOW_HISTORY_SELECTION),
+                            MenuItem::Action(GIT_COMPARE_REVISION),
+                            MenuItem::Action(GIT_COMPARE_BRANCH),
                             MenuItem::Action(GIT_ANNOTATE),
                             MenuItem::Action(GIT_RESOLVE),
                             MenuItem::Action(GIT_BRANCHES),
@@ -15781,6 +15843,9 @@ impl Workbench {
                         None => {}
                     }
                 }
+                git::Done::GotRevision { path, rev, text } => {
+                    self.got_revision(tree, path, rev, text)
+                }
                 git::Done::History { id, result } => match result {
                     Ok(commits) => self.git_log.set_history(tree, id, commits),
                     Err(e) => self.notice = Some(format!("Show History: {}", first_line(&e))),
@@ -15880,6 +15945,12 @@ impl Workbench {
                     path,
                 } => self.git.pair(&path, parent, &commit),
                 log::Request::Commit(op) => self.commit_op(tree, op),
+                log::Request::FileMenu {
+                    commit,
+                    parent,
+                    path,
+                    at,
+                } => self.show_file_menu(tree, commit, parent, path, at),
                 log::Request::HistorySelect { history, commit } => {
                     self.git.spawn(move |root| {
                         let result = oxide_git::cli::commit_files(root, &commit);
@@ -17397,32 +17468,7 @@ impl Workbench {
                     );
                 }
                 Op::Compare(name) => self.compare_branch(tree, &name),
-                Op::DiffWorkingTree(name) => {
-                    self.git.spawn(move |root| {
-                        let commit = oxide_git::cli::git(
-                            root,
-                            &["rev-parse", &format!("{name}^{{commit}}")],
-                        )
-                        .map(|c| c.trim().to_string());
-                        let result = commit.clone().and_then(|_| {
-                            oxide_git::cli::diff_files(root, &name).map(|f| {
-                                f.into_iter()
-                                    .map(|(status, path)| branches::commits::Item::File {
-                                        status,
-                                        path,
-                                    })
-                                    .collect()
-                            })
-                        });
-                        git::Done::List {
-                            kind: git::ListKind::WorkingTree {
-                                rev: name,
-                                commit: commit.unwrap_or_default(),
-                            },
-                            result,
-                        }
-                    });
-                }
+                Op::DiffWorkingTree(name) => self.diff_working_tree(name, None),
             },
         }
     }
@@ -17799,10 +17845,23 @@ impl Workbench {
                 640.0,
                 Some("Open in Git Log"),
             ),
-            git::ListKind::WorkingTree { rev, .. } => (
-                format!("Difference between {rev} and the working tree"),
+            git::ListKind::WorkingTree { rev, scope, .. } => (
+                match scope {
+                    Some(s) => format!("Difference between {rev} and the working tree in {s}"),
+                    None => format!("Difference between {rev} and the working tree"),
+                },
                 "No differences".to_string(),
                 560.0,
+                Some("Get from Revision"),
+            ),
+            git::ListKind::Revisions { path, .. } => (
+                format!(
+                    "Compare {} with Revision",
+                    path.file_name()
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+                ),
+                "No history".to_string(),
+                640.0,
                 None,
             ),
             git::ListKind::Versions { old, new } => (
@@ -17831,6 +17890,7 @@ impl Workbench {
         };
         let out = p.sync(tree);
         let open = p.is_open(tree);
+        let footer = matches!(out, Some(Outcome::Footer(Some(_))));
         let chosen = match out {
             Some(Outcome::Chosen(i)) | Some(Outcome::Footer(Some(i))) => p.item(i),
             _ => None,
@@ -17839,12 +17899,39 @@ impl Workbench {
         if !open {
             self.commits_popup = None;
         }
+        let abs = |wb: &Self, path: &str| {
+            wb.git
+                .repo
+                .as_ref()
+                .map_or_else(|| std::path::PathBuf::from(path), |r| r.root().join(path))
+        };
         match (chosen, kind) {
+            // Compare with Revision… (D-660): a file's diff with it, or a
+            // folder's files that differ.
+            (Some(Item::Commit(c)), Some(git::ListKind::Revisions { path, file })) => {
+                if file {
+                    self.compare_with_rev(path, c.id.clone());
+                } else {
+                    let rel = self.repo_rel(&path);
+                    let short = c.id[..c.id.len().min(8)].to_string();
+                    self.diff_working_tree_at(short, c.id.clone(), rel);
+                }
+            }
+            // Get from Revision (D-660): the footer's button.
+            (Some(Item::File { path, .. }), Some(git::ListKind::WorkingTree { commit, .. }))
+                if footer =>
+            {
+                let path = abs(self, &path);
+                self.get_from_revision(path, commit);
+            }
             (Some(Item::Commit(c)), _) => {
                 self.git_log.select(tree, &c.id);
                 self.show_tool_window(tree, &Action(String::from("toolwindow.git").into()), false);
             }
-            (Some(Item::File { path, .. }), Some(git::ListKind::WorkingTree { rev, commit })) => {
+            (
+                Some(Item::File { path, .. }),
+                Some(git::ListKind::WorkingTree { rev, commit, .. }),
+            ) => {
                 let path = self
                     .git
                     .repo
@@ -17869,6 +17956,245 @@ impl Workbench {
             }
             _ => {}
         }
+    }
+
+    /// `path` relative to the repository (`None`: it's the root, or
+    /// outside), through the real paths.
+    fn repo_rel(&self, path: &Path) -> Option<String> {
+        let root = self.git.repo.as_ref()?.root().to_path_buf();
+        let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let canon_root = root.canonicalize().unwrap_or(root);
+        let rel = canon.strip_prefix(&canon_root).ok()?;
+        let rel = rel.to_string_lossy().into_owned();
+        (!rel.is_empty()).then_some(rel)
+    }
+
+    /// The files that differ between `rev` and the working tree (under
+    /// `scope`), as a list to choose from (D-320, D-660).
+    fn diff_working_tree(&mut self, rev: String, scope: Option<String>) {
+        self.git.spawn(move |root| {
+            let commit = oxide_git::cli::git(root, &["rev-parse", &format!("{rev}^{{commit}}")])
+                .map(|c| c.trim().to_string());
+            let result = commit.clone().and_then(|_| {
+                oxide_git::cli::diff_files_in(root, &rev, scope.as_deref()).map(|f| {
+                    f.into_iter()
+                        .map(|(status, path)| branches::commits::Item::File { status, path })
+                        .collect()
+                })
+            });
+            git::Done::List {
+                kind: git::ListKind::WorkingTree {
+                    rev,
+                    commit: commit.unwrap_or_default(),
+                    scope,
+                },
+                result,
+            }
+        });
+    }
+
+    /// `diff_working_tree` for a commit known, titled `title`.
+    fn diff_working_tree_at(&mut self, title: String, commit: String, scope: Option<String>) {
+        self.git.spawn(move |root| {
+            let result = oxide_git::cli::diff_files_in(root, &commit, scope.as_deref()).map(|f| {
+                f.into_iter()
+                    .map(|(status, path)| branches::commits::Item::File { status, path })
+                    .collect()
+            });
+            git::Done::List {
+                kind: git::ListKind::WorkingTree {
+                    rev: title,
+                    commit,
+                    scope,
+                },
+                result,
+            }
+        });
+    }
+
+    /// A file at `rev` against the local one (D-660), in a diff tab.
+    fn compare_with_rev(&mut self, path: PathBuf, rev: String) {
+        let short = rev[..rev.len().min(8)].to_string();
+        self.diff_wanted.push((
+            path.clone(),
+            Some(rev.clone()),
+            format!("{short} (Read-only)"),
+        ));
+        self.git.text(&path, Some(rev));
+    }
+
+    /// Get from Revision (D-660), IntelliJ's Get: the file's text at
+    /// `rev` put in place of the local one (its document's, undoably).
+    pub(crate) fn get_from_revision(&mut self, path: PathBuf, rev: String) {
+        self.git.spawn(move |root| {
+            let text = oxide_git::cli::text_at_rev(root, &rev, &path);
+            git::Done::GotRevision { path, rev, text }
+        });
+    }
+
+    /// The text got (D-660): into the open document (one undo step, then
+    /// saved), or the file.
+    fn got_revision(
+        &mut self,
+        tree: &mut WidgetTree,
+        path: PathBuf,
+        rev: String,
+        text: Option<String>,
+    ) {
+        let short = rev[..rev.len().min(8)].to_string();
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let Some(text) = text else {
+            self.notice = Some(format!("{name} isn't in {short}"));
+            return;
+        };
+        let open = self
+            .all_docs()
+            .into_iter()
+            .find(|(_, p)| *p == path)
+            .map(|(e, _)| e);
+        match open.and_then(|e| tree.get_mut::<EditorView>(e)) {
+            Some(e) => {
+                if e.buffer.text() != text {
+                    let all = 0..e.buffer.len_chars();
+                    e.buffer.apply_edits(vec![(all, text)], 0);
+                }
+                self.save_everything(tree);
+            }
+            None => {
+                let format = oxide_text::read_text(&path)
+                    .map(|(_, f)| f)
+                    .unwrap_or_default();
+                if let Err(e) = std::fs::write(&path, oxide_text::encode(&text, &format)) {
+                    self.notice = Some(format!("Can't write {name}: {e}"));
+                    return;
+                }
+            }
+        }
+        self.notice = Some(format!("Got {name} from {short}"));
+    }
+
+    /// Compare with Revision… (D-660): the file's or folder's commits to
+    /// choose from.
+    pub(crate) fn compare_with_revision(&mut self, path: PathBuf) {
+        let Some(rel) = self.repo_rel(&path) else {
+            self.notice = Some("Not in the repository".into());
+            return;
+        };
+        let file = !path.is_dir();
+        self.git.spawn(move |root| {
+            let result = oxide_git::history::file_history(root, &rel, file).map(|cs| {
+                cs.into_iter()
+                    .map(|(c, _)| branches::commits::Item::Commit(c))
+                    .collect()
+            });
+            git::Done::List {
+                kind: git::ListKind::Revisions { path, file },
+                result,
+            }
+        });
+    }
+
+    /// Compare with Branch or Tag… (D-660): the branches and tags to
+    /// choose from, searchable.
+    pub(crate) fn compare_with_branch(&mut self, tree: &mut WidgetTree, path: PathBuf) {
+        use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+        let b = &self.git.branches;
+        let mut names: Vec<String> = b.local.clone();
+        names.extend(b.remote.iter().cloned());
+        names.extend(b.tags.iter().cloned());
+        if names.is_empty() {
+            self.notice = Some("No branches or tags".into());
+            return;
+        }
+        let mut acts = Vec::new();
+        let mut entries: Vec<MenuEntry> = Vec::new();
+        for n in names {
+            acts.push(CtxAct::GitFile(GitFileAct::CompareRef {
+                rev: n.clone(),
+                path: path.clone(),
+            }));
+            entries.push(MenuRow::new(n, acts.len() - 1).into());
+        }
+        if let Some((m, ..)) = self.ctx_menu.take() {
+            tree.close_overlay(m);
+        }
+        let f = tree.frame(self.editors.container);
+        let at = self
+            .menu_anchor
+            .unwrap_or((f.x + f.w / 2.0 - 150.0, f.y + 40.0));
+        let chosen: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
+        let menu = oxide_ui::kit::widgets::ContextMenu::new(entries, chosen.clone())
+            .searchable("Branch or tag");
+        let menu = oxide_ui::kit::widgets::ContextMenu::show_menu(tree, menu, at);
+        self.ctx_menu = Some((menu, chosen, acts));
+    }
+
+    /// A Git file action chosen from a menu (D-660).
+    fn git_file_act(&mut self, tree: &mut WidgetTree, act: GitFileAct) {
+        match act {
+            GitFileAct::Diff {
+                commit,
+                parent,
+                path,
+            } => self.git.pair(&path, parent, &commit),
+            GitFileAct::CompareLocal { rev, path } => self.compare_with_rev(path, rev),
+            GitFileAct::Get { rev, path } => self.get_from_revision(path, rev),
+            GitFileAct::History(path) => self.show_history(tree, path, None),
+            GitFileAct::ChooseRevision(path) => self.compare_with_revision(path),
+            GitFileAct::ChooseRef(path) => self.compare_with_branch(tree, path),
+            GitFileAct::CompareRef { rev, path } => {
+                if path.is_dir() {
+                    let scope = self.repo_rel(&path);
+                    self.diff_working_tree(rev, scope);
+                } else {
+                    self.diff_wanted.push((
+                        path.clone(),
+                        Some(rev.clone()),
+                        format!("{rev} (Read-only)"),
+                    ));
+                    self.git.text(&path, Some(rev));
+                }
+            }
+        }
+    }
+
+    /// A right-click on a commit's file in the log or a History tab
+    /// (D-660), as IntelliJ's.
+    fn show_file_menu(
+        &mut self,
+        tree: &mut WidgetTree,
+        commit: String,
+        parent: Option<String>,
+        path: PathBuf,
+        at: (f32, f32),
+    ) {
+        use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+        let acts = vec![
+            CtxAct::GitFile(GitFileAct::Diff {
+                commit: commit.clone(),
+                parent,
+                path: path.clone(),
+            }),
+            CtxAct::GitFile(GitFileAct::CompareLocal {
+                rev: commit.clone(),
+                path: path.clone(),
+            }),
+            CtxAct::GitFile(GitFileAct::Get {
+                rev: commit,
+                path: path.clone(),
+            }),
+            CtxAct::GitFile(GitFileAct::History(path)),
+        ];
+        let entries: Vec<MenuEntry> = vec![
+            MenuRow::new("Show Diff", 0).into(),
+            MenuRow::new("Compare with Local", 1).into(),
+            MenuRow::new("Get from Revision", 2).into(),
+            MenuEntry::Separator,
+            MenuRow::new("Show History", 3).into(),
+        ];
+        self.show_ctx_menu(tree, entries, acts, at);
     }
 
     /// Show History and Show History for Selection (D-659): a History
@@ -18975,6 +19301,12 @@ impl Workbench {
             self.git.init();
         } else if *action == GIT_ANNOTATE {
             self.toggle_annotate(tree);
+        } else if *action == GIT_COMPARE_REVISION || *action == GIT_COMPARE_BRANCH {
+            match self.editors.active().map(|d| d.path.clone()) {
+                Some(p) if *action == GIT_COMPARE_REVISION => self.compare_with_revision(p),
+                Some(p) => self.compare_with_branch(tree, p),
+                None => self.notice = Some("No file to compare".into()),
+            }
         } else if *action == GIT_SHOW_HISTORY || *action == GIT_SHOW_HISTORY_SELECTION {
             let selection = *action == GIT_SHOW_HISTORY_SELECTION;
             match self.editors.active().map(|d| (d.path.clone(), d.editor)) {
@@ -21702,6 +22034,99 @@ mod tests {
                 .text(),
             "ONE\ntwo\nthree\nfour\n"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Compare with Revision, Branch or Tag and Get from Revision (D-660)
+    /// on a real repository.
+    #[test]
+    fn compare_with_revisions_and_get_from_them() {
+        let dir = std::env::temp_dir().join(format!("oxide-compare-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("a.txt"), "v1\n").unwrap();
+        std::fs::write(dir.join("src/s.txt"), "s1\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "b1\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "one"]);
+        let first = git(&["rev-parse", "HEAD"]).trim().to_string();
+        git(&["branch", "feature"]);
+        std::fs::write(dir.join("a.txt"), "v2\n").unwrap();
+        std::fs::write(dir.join("src/s.txt"), "s2\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "b2\n").unwrap();
+        git(&["commit", "-qam", "two"]);
+        std::fs::write(dir.join("a.txt"), "v3\n").unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let pump = |wb: &mut Workbench,
+                    tree: &mut WidgetTree,
+                    until: &dyn Fn(&Workbench, &mut WidgetTree) -> bool| {
+            for _ in 0..400 {
+                wb.run_git(tree);
+                if until(wb, tree) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("timed out");
+        };
+        let a = dir.join("a.txt");
+        // Compare with Revision…: a.txt's two commits to choose from.
+        wb.compare_with_revision(a.clone());
+        pump(&mut wb, &mut tree, &|wb, _| {
+            wb.commits_popup.as_ref().is_some_and(|(p, k)| {
+                matches!(k, git::ListKind::Revisions { file: true, .. })
+                    && matches!(p.item(1), Some(branches::commits::Item::Commit(_)))
+            })
+        });
+        // A revision chosen: its diff with the local file asked for (the
+        // text comes from the git worker, which tests don't run).
+        wb.compare_with_rev(a.clone(), first.clone());
+        assert!(wb.diff_wanted.iter().any(|(p, r, t)| {
+            *p == a && r.as_deref() == Some(first.as_str()) && t.ends_with("(Read-only)")
+        }));
+        // Compare with Branch or Tag… on the folder: what differs there.
+        wb.git_file_act(
+            &mut tree,
+            GitFileAct::CompareRef {
+                rev: "feature".into(),
+                path: dir.join("src"),
+            },
+        );
+        pump(&mut wb, &mut tree, &|wb, _| {
+            wb.commits_popup.as_ref().is_some_and(|(p, k)| {
+                matches!(k, git::ListKind::WorkingTree { scope: Some(s), .. } if s == "src")
+                    && matches!(p.item(0), Some(branches::commits::Item::File { path, .. }) if path == "src/s.txt")
+                    && p.item(1).is_none()
+            })
+        });
+        // Get from Revision into the open document: one undo step, saved.
+        wb.open(&mut tree, &a).unwrap();
+        wb.get_from_revision(a.clone(), first.clone());
+        pump(&mut wb, &mut tree, &|_, _| {
+            std::fs::read_to_string(&a).unwrap() == "v1\n"
+        });
+        let e = wb.all_docs().into_iter().find(|(_, p)| *p == a).unwrap().0;
+        assert_eq!(
+            tree.get_mut_quiet::<EditorView>(e).unwrap().buffer.text(),
+            "v1\n"
+        );
+        // And into a file not open.
+        wb.get_from_revision(dir.join("b.txt"), first.clone());
+        pump(&mut wb, &mut tree, &|_, _| {
+            std::fs::read_to_string(dir.join("b.txt")).unwrap() == "b1\n"
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -9708,6 +9708,33 @@ IntelliJ's Show History (`Vcs.ShowTabbedFileHistory`) and Show History for Selec
     - Selection history: `change`, `add`.
   - **Live snapshot:** the `History: notes.txt` tab with its two commits, the newest's change and its message.
 
+### D-660 · Compare with Revision, Branch or Tag, and Get from Revision
+
+IntelliJ's Compare with Revision… and Compare with Branch or Tag… for a file or folder, its Get (Get from Revision, Get from Branch), and the changes' menu in the log and history.
+
+- **Compare with Revision…:** the file's or folder's history (`file_history`, D-659) in the commits popup, titled "Compare notes.txt with Revision".
+  - For a file, a commit opens its diff with the local file, the left side read-only.
+  - For a folder, a commit lists the files under it that differ from the working tree (`diff_files_in` with a scope).
+- **Compare with Branch or Tag…:** a searchable menu of the local branches, the remote ones and the tags. A file compares with that ref's version; a folder lists the files under it that differ.
+- **Get from Revision:** the file's text at the revision replaces the local one.
+  - In an open document, it's one undoable edit, then a save.
+  - Otherwise it writes the file, keeping its line endings.
+  - Where it's offered: the "differs from the working tree" lists' footer button (Get from Branch in IntelliJ's compare dialog), and the changes' menu.
+  - A file absent from that revision is left alone, with a notice. IntelliJ deletes it.
+- **The changes' menu:** right-click a file in a commit's changes, in the log or a History tab, for Show Diff, Compare with Local, Get from Revision and Show History. This covers "Compare a commit's file with the local version" and "Get a previous revision of a file".
+- **Where offered:** the Git menu and the editor's Git submenu, for the active file. In the Project view's Git submenu, the right-clicked file or folder goes with the row, so no target is left behind.
+- **Where:**
+  - `Workbench::{compare_with_revision, compare_with_branch, compare_with_rev, get_from_revision, got_revision, diff_working_tree, show_file_menu, git_file_act}`.
+  - `GitFileAct`, `ListKind::Revisions`, `WorkingTree::scope`, `Done::GotRevision`, `log::Request::FileMenu`.
+  - `cli::diff_files_in`.
+- **Verified:**
+  - **Workbench test on a real repository:**
+    - Compare with Revision listed `a.txt`'s two commits, and choosing one asked for its diff.
+    - Compare with Branch `feature` on `src/` listed only `src/s.txt`.
+    - Get from Revision put `v1` into the open document and saved it.
+    - Get from Revision rewrote a file that wasn't open.
+  - **Live snapshots:** the popup with `notes.txt`'s two commits. Enter opened `beea1db6 (Read-only)` against Your version, with two differences.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
