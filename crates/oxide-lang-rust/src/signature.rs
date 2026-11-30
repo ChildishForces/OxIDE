@@ -54,11 +54,15 @@ pub fn declaration(text: &str, at: usize) -> Option<Declaration> {
             list.push(t);
         }
     }
+    let ret = f.child_by_field_name("return_type");
     Some(Declaration {
         name: name.byte_range(),
         params: inside(params),
         receiver,
         list,
+        ret_span: params.end_byte()..ret.map_or(params.end_byte(), |r| r.end_byte()),
+        ret: ret.map(|r| text[r.byte_range()].to_string()),
+        ret_format: " -> {}",
     })
 }
 
@@ -118,10 +122,12 @@ mod tests {
         assert_eq!(&src[d.params.clone()], "&mut self, a: u32, b: &str");
         assert_eq!(d.receiver.as_deref(), Some("&mut self"));
         assert_eq!(d.list, ["a: u32", "b: &str"]);
+        assert_eq!(d.ret.as_deref(), Some("u32"));
+        assert_eq!(&src[d.ret_span.clone()], " -> u32");
         let d = declaration(src, src.find("free").unwrap()).unwrap();
         assert_eq!(
-            (d.receiver, d.list),
-            (None, vec!["x: Vec<(u8, u8)>".to_string()])
+            (d.ret_span.is_empty(), d.receiver, d.list),
+            (true, None, vec!["x: Vec<(u8, u8)>".to_string()])
         );
         assert!(
             declaration(src, src.find("0 }").unwrap()).is_none(),

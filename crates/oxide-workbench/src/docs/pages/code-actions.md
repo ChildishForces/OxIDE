@@ -86,6 +86,8 @@ Extract and Inline run at once when the server offers a single way to do it, and
 - **Edit** a parameter's text (`count: usize`), or the name.
 - **↑** and **↓** reorder parameters; **Remove** takes one out.
 - **Add Parameter** adds one, with a **Value in calls**: what existing calls pass for it (`todo!()` if you leave it empty).
+- **Return type** changes it; empty takes it away.
+- **Preview** lists every line that will change, as it will read, in the dialog, without changing anything yet.
 
 **Refactor** rewrites the declaration and every call the language server finds, across the project. Arguments follow their parameters, removed ones are dropped, and added ones get their value. A receiver such as `&self` stays first. A use that isn't a call (the function passed as a value) takes a new name only. A call with fewer arguments than the function had is left as it was, and the status bar says how many. It's available where the file's language says how to read its functions.
 

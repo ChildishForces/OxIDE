@@ -55,6 +55,7 @@ pub fn plan(
     decl: &Declaration,
     name: &str,
     params: &[NewParam],
+    ret: &str,
     refs: &[Reference],
     text_of: &dyn Fn(&std::path::Path) -> Option<String>,
 ) -> Plan {
@@ -73,6 +74,16 @@ pub fn plan(
     let mut decl_params = decl.receiver.iter().cloned().collect::<Vec<_>>();
     decl_params.extend(new_list);
     push(decl_path, decl.params.clone(), decl_params.join(", "));
+    // The return type (D-607): changed, added or taken away.
+    let ret = ret.trim();
+    if ret != decl.ret.as_deref().unwrap_or("").trim() {
+        let written = if ret.is_empty() {
+            String::new()
+        } else {
+            decl.ret_format.replace("{}", ret)
+        };
+        push(decl_path, decl.ret_span.clone(), written);
+    }
     if !renamed.is_empty() && renamed != old_name {
         push(decl_path, decl.name.clone(), renamed.to_string());
     }
@@ -117,12 +128,80 @@ pub fn plan(
     (by_file, skipped)
 }
 
+/// The changed lines as they'll read (D-607): `file:line  text`, a line
+/// once, at most `max` (then how many more).
+pub fn preview(
+    edits: &[FileEdits],
+    text_of: &dyn Fn(&std::path::Path) -> Option<String>,
+    max: usize,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for (path, list) in edits {
+        let Some(text) = text_of(path) else { continue };
+        let mut list = list.clone();
+        list.sort_by_key(|(r, _)| (r.start, r.end));
+        // Applied in order, each edit's new start.
+        let mut new = String::with_capacity(text.len());
+        let mut at = 0;
+        let mut starts = Vec::new();
+        for (r, t) in &list {
+            if r.start < at {
+                continue; // overlapping: skipped as the editor would refuse it
+            }
+            new.push_str(&text[at..r.start]);
+            starts.push(new.len());
+            new.push_str(t);
+            at = r.end;
+        }
+        new.push_str(&text[at..]);
+        let file = path
+            .file_name()
+            .map_or_else(String::new, |f| f.to_string_lossy().into_owned());
+        let mut lines: Vec<usize> = starts
+            .iter()
+            .map(|&b| new[..b.min(new.len())].matches('\n').count())
+            .collect();
+        lines.dedup();
+        for l in lines {
+            let line = new.lines().nth(l).unwrap_or("").trim();
+            let line = if line.is_empty() { "(removed)" } else { line };
+            out.push(format!("{file}:{}  {line}", l + 1));
+        }
+    }
+    if out.len() > max {
+        let more = out.len() - max;
+        out.truncate(max);
+        out.push(format!("… and {more} more"));
+    }
+    out
+}
+
+/// What the dialog was left with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Answer {
+    pub name: String,
+    pub params: Vec<NewParam>,
+    /// The return type as written (empty: none).
+    pub ret: String,
+}
+
+/// A button pressed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Choice {
+    Refactor(Answer),
+    /// Show what would change, the dialog staying open.
+    Preview(Answer),
+    Cancel,
+}
+
 #[derive(Default)]
 struct Handles {
     name: Option<State<String>>,
     origins: Option<State<Vec<Option<usize>>>>,
     texts: Vec<State<String>>,
     defaults: Vec<State<String>>,
+    ret: Option<State<String>>,
+    preview: Option<State<Vec<String>>>,
 }
 
 #[derive(Clone)]
@@ -130,6 +209,7 @@ struct Form {
     title: String,
     name: String,
     params: Vec<String>,
+    ret: String,
     handles: Rc<RefCell<Handles>>,
 }
 
@@ -148,8 +228,12 @@ impl Component for Form {
             .map(|i| cx.state(|| self.params.get(i).cloned().unwrap_or_default()))
             .collect();
         let defaults: Vec<State<String>> = (0..MAX_PARAMS).map(|_| cx.state(String::new)).collect();
+        let ret = cx.state(|| self.ret.clone());
+        let preview = cx.state(Vec::<String>::new);
         {
             let mut h = self.handles.borrow_mut();
+            h.ret = Some(ret);
+            h.preview = Some(preview);
             h.name = Some(name);
             h.origins = Some(origins);
             h.texts = texts.clone();
@@ -222,6 +306,26 @@ impl Component for Form {
                     origins.update(|o| o.push(None));
                 }
             }),
+            hstack![
+                label("Return type"),
+                text_field("None", ret).frame(Some(260.0), None)
+            ]
+            .spacing(8.0),
+            // The preview, once asked for (D-607).
+            (!preview.get().is_empty()).then(|| {
+                vstack![
+                    label("Preview").size(12.0).secondary(),
+                    oxide_ui::kit::view::vstack(
+                        preview
+                            .get()
+                            .into_iter()
+                            .map(|l| label(l).size(12.0))
+                            .collect::<Vec<_>>()
+                    )
+                    .spacing(2.0),
+                ]
+                .spacing(4.0)
+            }),
         ]
         .spacing(8.0)
         .padding(4.0)
@@ -238,12 +342,13 @@ pub struct ChangeSignatureDialog {
 
 impl ChangeSignatureDialog {
     /// Show it for a function named `name` with `params` (as written).
-    pub fn show(tree: &mut WidgetTree, name: &str, params: Vec<String>) -> Self {
+    pub fn show(tree: &mut WidgetTree, name: &str, params: Vec<String>, ret: &str) -> Self {
         let handles: Rc<RefCell<Handles>> = Rc::default();
         let form = Form {
             title: format!("Change the signature of {name}"),
             name: name.to_string(),
             params,
+            ret: ret.to_string(),
             handles: handles.clone(),
         };
         let (overlay, choice) = Dialog::show_with(
@@ -253,9 +358,9 @@ impl ChangeSignatureDialog {
             Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
                 oxide_ui::kit::view::hosting(tree, body, form);
             })),
-            &["Refactor", "Cancel"],
+            &["Refactor", "Preview", "Cancel"],
             0,
-            1,
+            2,
         );
         Self {
             overlay,
@@ -264,18 +369,31 @@ impl ChangeSignatureDialog {
         }
     }
 
-    /// Each frame: the answer once given (`Some(None)`: cancelled).
-    pub fn sync(&mut self, tree: &mut WidgetTree) -> Option<Option<(String, Vec<NewParam>)>> {
+    /// Each frame: a button pressed, if one was. Refactor and Cancel
+    /// close the dialog; Preview leaves it open.
+    pub fn sync(&mut self, tree: &mut WidgetTree) -> Option<Choice> {
         let c = self.choice.take()?;
-        tree.close_overlay(self.overlay);
-        if c != 0 {
-            return Some(None);
+        if c == 1 {
+            return Some(Choice::Preview(self.answer()));
         }
-        Some(Some(self.answer()))
+        tree.close_overlay(self.overlay);
+        Some(if c == 0 {
+            Choice::Refactor(self.answer())
+        } else {
+            Choice::Cancel
+        })
     }
 
-    /// The name and parameters as they stand (empty ones left out).
-    pub fn answer(&self) -> (String, Vec<NewParam>) {
+    /// Show the preview's lines in the dialog.
+    pub fn set_preview(&self, lines: Vec<String>) {
+        if let Some(p) = self.handles.borrow().preview {
+            p.set(lines);
+        }
+    }
+
+    /// The name, parameters and return type as they stand (empty
+    /// parameters left out).
+    pub fn answer(&self) -> Answer {
         let h = self.handles.borrow();
         let name = h.name.map(|s| s.get()).unwrap_or_default();
         let origins = h.origins.map(|s| s.get()).unwrap_or_default();
@@ -289,7 +407,26 @@ impl ChangeSignatureDialog {
             })
             .filter(|p| !p.text.trim().is_empty())
             .collect();
-        (name, params)
+        let ret = h.ret.map(|s| s.get()).unwrap_or_default();
+        Answer { name, params, ret }
+    }
+
+    /// The preview's lines shown (tests).
+    #[cfg(test)]
+    pub fn preview_for_tests(&self) -> Vec<String> {
+        self.handles
+            .borrow()
+            .preview
+            .map(|p| p.get())
+            .unwrap_or_default()
+    }
+
+    /// Set the return type as typing would (tests).
+    #[cfg(test)]
+    pub fn set_ret_for_tests(&self, ret: &str) {
+        if let Some(r) = self.handles.borrow().ret {
+            r.set(ret.into());
+        }
     }
 
     /// Set a row as typing would, or add one (tests).
@@ -317,6 +454,68 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    /// A return type taken away, or changed; the same one leaves it.
+    #[test]
+    fn return_types_change() {
+        let a = "fn f(x: u8) -> u32 { 0 }\n";
+        let decl = Declaration {
+            name: 3..4,
+            params: 5..10,
+            receiver: None,
+            list: vec!["x: u8".into()],
+            ret_span: 11..18,
+            ret: Some("u32".into()),
+            ret_format: " -> {}",
+        };
+        let keep = [NewParam {
+            origin: Some(0),
+            text: "x: u8".into(),
+            default: String::new(),
+        }];
+        let text_of = |_: &std::path::Path| Some(a.to_string());
+        let run = |ret: &str| {
+            let (e, _) = plan(Path::new("a.rs"), &decl, "f", &keep, ret, &[], &text_of);
+            let mut out = a.to_string();
+            let mut list = e[0].1.clone();
+            list.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+            for (r, t) in list {
+                out.replace_range(r, &t);
+            }
+            out
+        };
+        assert_eq!(run(""), "fn f(x: u8) { 0 }\n");
+        assert_eq!(run("u64"), "fn f(x: u8) -> u64 { 0 }\n");
+        assert_eq!(run(" u32 "), a);
+    }
+
+    /// The preview: each changed line as it'll read, once, capped.
+    #[test]
+    fn preview_lists_changed_lines() {
+        let a = "fn f(a: u8) {}\nfn g() {\n    f(1);\n    f(2);\n}\n";
+        let at = |s: &str, nth: usize| a.match_indices(s).nth(nth).unwrap().0;
+        let edits = vec![(
+            PathBuf::from("/p/a.rs"),
+            vec![
+                (
+                    at("a: u8", 0)..at("a: u8", 0) + 5,
+                    "a: u8, b: bool".to_string(),
+                ),
+                (at("1", 0)..at("1", 0) + 1, "1, true".to_string()),
+                (at("2", 0)..at("2", 0) + 1, "2, true".to_string()),
+            ],
+        )];
+        let text_of = |_: &std::path::Path| Some(a.to_string());
+        assert_eq!(
+            preview(&edits, &text_of, 10),
+            [
+                "a.rs:1  fn f(a: u8, b: bool) {}",
+                "a.rs:3  f(1, true);",
+                "a.rs:4  f(2, true);"
+            ]
+        );
+        assert_eq!(preview(&edits, &text_of, 2)[2], "… and 1 more");
+    }
+
     /// The declaration rewritten; calls reordered, an added argument
     /// given its value, a removed one dropped; a path call keeps its
     /// receiver first; a reference that isn't a call only renamed; a call
@@ -333,6 +532,9 @@ mod tests {
             params: span(a, "&self, a: u32, b: &str", 0),
             receiver: Some("&self".into()),
             list: vec!["a: u32".into(), "b: &str".into()],
+            ret_span: at(a, ") {}", 0) + 1..at(a, ") {}", 0) + 1,
+            ret: None,
+            ret_format: " -> {}",
         };
         let call = |args: Range<usize>, list: Vec<Range<usize>>, by_path| CallSite {
             args,
@@ -391,7 +593,15 @@ mod tests {
                 default: "false".into(),
             },
         ];
-        let (edits, skipped) = plan(Path::new("a.rs"), &decl, "plus", &params, &refs, &text_of);
+        let (edits, skipped) = plan(
+            Path::new("a.rs"),
+            &decl,
+            "plus",
+            &params,
+            "bool",
+            &refs,
+            &text_of,
+        );
         assert_eq!(skipped, 1, "`s.add()` has too few arguments");
         let apply = |t: &str, file: &str| {
             let mut e = edits
@@ -408,7 +618,7 @@ mod tests {
         };
         assert_eq!(
             apply(a, "a.rs"),
-            "impl S { fn plus(&self, b: &str, c: bool) {} }\n"
+            "impl S { fn plus(&self, b: &str, c: bool) -> bool {} }\n"
         );
         assert_eq!(
             apply(b, "b.rs"),

@@ -9719,12 +9719,21 @@ impl Workbench {
         let Some(cs) = &mut self.change_sig else {
             return;
         };
-        let Some(answer) = cs.dialog.sync(tree) else {
+        let Some(choice) = cs.dialog.sync(tree) else {
             return;
         };
-        let cs = self.change_sig.take().expect("open");
-        let Some((name, params)) = answer else {
-            return;
+        let (answer, preview) = match choice {
+            change_signature::Choice::Cancel => {
+                self.change_sig = None;
+                return;
+            }
+            change_signature::Choice::Preview(a) => (a, true),
+            change_signature::Choice::Refactor(a) => (a, false),
+        };
+        let cs = if preview {
+            self.change_sig.as_ref().expect("open")
+        } else {
+            &self.change_sig.take().expect("open")
         };
         // The files' texts now, read once.
         let mut texts: std::collections::HashMap<PathBuf, String> = Default::default();
@@ -9736,8 +9745,27 @@ impl Workbench {
             }
         }
         let text_of = |p: &Path| texts.get(p).cloned();
-        let (edits, skipped) =
-            change_signature::plan(&cs.path, &cs.decl, &name, &params, &cs.refs, &text_of);
+        let (edits, skipped) = change_signature::plan(
+            &cs.path,
+            &cs.decl,
+            &answer.name,
+            &answer.params,
+            &answer.ret,
+            &cs.refs,
+            &text_of,
+        );
+        // Preview (D-607): the lines as they'll read, in the dialog.
+        if preview {
+            let mut lines = change_signature::preview(&edits, &text_of, 40);
+            if skipped > 0 {
+                lines.push(format!(
+                    "{skipped} call{} with too few arguments will be left",
+                    if skipped == 1 { "" } else { "s" }
+                ));
+            }
+            cs.dialog.set_preview(lines);
+            return;
+        }
         let edit = self.bytes_edit(tree, edits);
         let files = edit.changes.len();
         self.apply_edit(tree, &edit);
@@ -9807,7 +9835,12 @@ impl Workbench {
             .collect();
         let text = self.text_now(tree, &decl_path).unwrap_or_default();
         let name = text.get(decl.name.clone()).unwrap_or("").to_string();
-        let dialog = change_signature::ChangeSignatureDialog::show(tree, &name, decl.list.clone());
+        let dialog = change_signature::ChangeSignatureDialog::show(
+            tree,
+            &name,
+            decl.list.clone(),
+            decl.ret.as_deref().unwrap_or(""),
+        );
         self.change_sig = Some(ChangeSig {
             dialog,
             decl,
@@ -17555,6 +17588,9 @@ mod tests {
                         .split(", ")
                         .map(str::to_string)
                         .collect(),
+                    ret_span: close + 1..close + 1,
+                    ret: None,
+                    ret_format: " -> {}",
                 })
             },
             call: |text, at| {
@@ -17584,8 +17620,17 @@ mod tests {
         cs.dialog.edit_for_tests(0, "b", "");
         cs.dialog.edit_for_tests(1, "", "");
         cs.dialog.edit_for_tests(2, "c", "0");
-        let (_, params) = cs.dialog.answer();
-        assert_eq!(params.len(), 2);
+        cs.dialog.set_ret_for_tests("int");
+        assert_eq!(cs.dialog.answer().params.len(), 2);
+        // Preview first: the lines in the dialog, nothing changed yet.
+        cs.dialog.choose_for_tests(1);
+        wb.run_change_signature(&mut tree);
+        let cs = wb.change_sig.as_ref().expect("still open");
+        assert_eq!(
+            cs.dialog.preview_for_tests(),
+            ["a.sig:1  def add(b, c) -> int", "b.sig:2  call add(1, 0)"]
+        );
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "x\ncall add(1, 2)\n");
         cs.dialog.choose_for_tests(0);
         wb.run_change_signature(&mut tree);
         let editor = wb.editors.active().unwrap().editor;
@@ -17596,7 +17641,7 @@ mod tests {
             .text();
         // Row 0 kept its origin (a) but now reads `b`: the dialog's text
         // is what's written; calls follow the origins.
-        assert_eq!(text, "def add(b, c)\n");
+        assert_eq!(text, "def add(b, c) -> int\n");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "x\ncall add(1, 0)\n");
         assert_eq!(wb.notice.as_deref(), Some("Signature changed in 2 files"));
     }

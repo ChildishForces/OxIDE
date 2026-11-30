@@ -741,6 +741,13 @@ pub struct Declaration {
     pub receiver: Option<String>,
     /// The other parameters, as written (`count: usize`).
     pub list: Vec<String>,
+    /// From the parameters' closing parenthesis to the end of the return
+    /// type (empty, after the parenthesis, if it has none), and the type
+    /// as written.
+    pub ret_span: std::ops::Range<usize>,
+    pub ret: Option<String>,
+    /// How a return type is written there (`" -> {}"`).
+    pub ret_format: &'static str,
 }
 
 /// A call (D-603), in bytes of its file.

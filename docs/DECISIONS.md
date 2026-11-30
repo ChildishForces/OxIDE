@@ -8998,6 +8998,18 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
 - **Tests:** offers collected until all pasted names answered, then taken together; approval; in a workbench, the dialog opening with all ticked and OK approving only the ticked.
 - **Live check** (copy of `axum-service`, settings in a scratch state folder): pasting `VecDeque` and `BTreeMap` uses showed the dialog with both ticked; unticking `VecDeque` and OK gave `use std::collections::{BTreeMap, HashMap};`. The system clipboard was empty before and holds an empty string after.
 
+### D-607 · Change Signature: the return type and a preview (user)
+
+- **What:** Chris asked for D-603's remaining parts (user).
+  - **Return type:** a field in the dialog. Changed, added or emptied (taken away); the declaration's `ret_span` (from `)` to the type's end) is rewritten in the language's form (`ret_format`, Rust's ` -> {}`).
+  - **Preview:** a button between Refactor and Cancel. The dialog stays open and lists each changed line as it'll read (`file:line  text`, a line once, 40 at most), with how many calls would be left (too few arguments).
+- **Tests:**
+  - Rust's reader gives the return type and its span.
+  - The plan adds, changes, removes, or leaves the return type.
+  - The preview lists the changed lines and caps them.
+  - In a workbench, Preview lists the lines and changes nothing; Refactor then writes them, return type included.
+- **Live check** (copy of `axum-service`): Change Signature on `get` showed Return type `AppResult<Todo>`. `get_one` then Preview listed `state.rs:33  pub fn get_one(&self, id: Uuid) -> AppResult<Todo> {` and `todos.rs:22  state.get_one(id).map(Json)`; the files were unchanged.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
