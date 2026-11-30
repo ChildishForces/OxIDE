@@ -9161,6 +9161,14 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
 - **Live:** `run.run` on a crate with an error built it, failed, opened the error and didn't run; on a working crate it built, then ran ("hello from okrun", exit code 0).
 - **Differs from IntelliJ:** a configuration run as a step doesn't run its own steps first (no chains), and only Build, another configuration and a command are offered (no Gradle-style tasks, no "Show this page"; those are Low). External commands run in the Build window, not in a Run tab of their own.
 
+### D-616 · Cargo configuration options and the profile switcher
+
+- **What:** the Cargo run configuration's options RustRover has that matter most: **Channel** (Default, Stable, Beta, Nightly, Dev: `cargo +nightly …`), **Backtrace** (Short, the default, Full or No: `RUST_BACKTRACE=short`, `full` or `0`, which a variable in the configuration's environment overrides) and **Use all features in tests** (`--all-features` on `test` and `bench`). They apply to running, building (D-614) and debugging alike; debugging passes the backtrace in the launch's environment.
+- **The profile switcher:** RustRover's toolbar switcher, as a status bar choice beside the target's (D-602): **Profile: dev**, with `dev`, `release` and the workspace's own profiles (the root manifest's `[profile.NAME]`, read when the list opens). It's the per-project setting `cargo.profile`. Every Cargo command that builds (`build`, `run`, `test`, `bench`, `check`, `clippy`, `doc`, `rustc`, `rustdoc`) and Build Project get `--release` or `--profile NAME` before `--`, unless they already name one (`--release`, `-r`, `--profile`); `dev` adds nothing. Configuration types are made by the language without the settings, so the tooling hands the profile to `run.rs` by project folder (`set_profile`, from `settings_changed`); a configuration looks it up by its project root. (Several project windows in one process each keep their own.)
+- **Live:** with a `[profile.fast]` in a copy's manifest, the switcher listed dev, release and fast; choosing fast showed **Profile: fast**, and Build Project ran `cargo build --workspace --all-targets --message-format=json-diagnostic-rendered-ansi --profile fast` ("Finished `fast` profile [optimized]").
+- **Not done:** "Automatically add required features" (needs each target's `required-features` where the command is made), "Emulate terminal in output console" (runs are on pipes, D-176), "Allow multiple instances" (a rerun replaces its tab), and the Low ones (root privileges, redirect input).
+- **Differs from RustRover:** the switcher is in the status bar, not the main toolbar, as the target switcher is (D-602). (open question for Chris: the title bar beside the run widget instead?)
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

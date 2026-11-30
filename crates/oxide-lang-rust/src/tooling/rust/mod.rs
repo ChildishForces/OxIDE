@@ -124,6 +124,11 @@ impl LanguageProfile for RustProfile {
                 )
                 .section("Features and Target")
                 .per_project(),
+                // The profile switcher's (D-616).
+                SettingDef::text("cargo.profile", "Profile", PAGE, "dev")
+                    .help("The Cargo profile builds, runs and tests use unless a configuration names one (`--release`, `--profile`): `dev`, `release` or one of the workspace's own.")
+                    .section("Profile")
+                    .per_project(),
                 SettingDef::text("cargo.target", "Target", PAGE, "")
                     .help("The target triple to analyse for (`aarch64-apple-ios`, `wasm32-unknown-unknown`); empty: this machine's.")
                     .section("Features and Target")
@@ -194,14 +199,56 @@ impl LanguageProfile for RustProfile {
             project_views: Vec::new(),
             // Features' checkboxes and the target switcher (D-602).
             gutter_toggles: vec![features::toggles(features_view.clone())],
-            status_choices: vec![features::target_choice(features_view)],
+            status_choices: vec![
+                profile_choice(root.to_path_buf()),
+                features::target_choice(features_view),
+            ],
             // Build ▸ Build Project (D-614): the workspace, all targets.
             build: Some({
                 let root = root.to_path_buf();
-                Rc::new(move |_: &Settings| Some(crate::run::project_build(&root)))
+                Rc::new(move |s: &Settings| {
+                    Some(crate::run::project_build(&root, &s.text("cargo.profile")))
+                })
             }),
             run_anything: Vec::new(),
         }
+    }
+}
+
+/// RustRover's profile switcher (D-616), in the status bar beside the
+/// target's: `dev`, `release` and the workspace's own profiles (its
+/// manifest's `[profile.NAME]`, read when the list opens).
+fn profile_choice(root: PathBuf) -> oxide_workbench::profile::StatusChoice {
+    let current = |s: &Settings| {
+        let p = s.text("cargo.profile");
+        let p = p.trim();
+        if p.is_empty() {
+            "dev".to_string()
+        } else {
+            p.to_string()
+        }
+    };
+    oxide_workbench::profile::StatusChoice {
+        label: Rc::new(move |s| format!("Profile: {}", current(s))),
+        choices: Rc::new(move |s| {
+            let mut names = vec!["dev".to_string(), "release".to_string()];
+            if let Ok(text) = std::fs::read_to_string(root.join("Cargo.toml")) {
+                names.extend(crate::run::custom_profiles(&text));
+            }
+            let set = current(s);
+            if !names.contains(&set) {
+                names.push(set.clone());
+            }
+            let at = names.iter().position(|n| *n == set);
+            (names.iter().map(|n| (n.clone(), n.clone())).collect(), at)
+        }),
+        choose: Rc::new(|s, v| {
+            s.set(
+                "cargo.profile",
+                Some(json!(v)),
+                oxide_workbench::settings::Scope::Project,
+            );
+        }),
     }
 }
 
@@ -641,6 +688,8 @@ impl BackgroundTask for CargoSync {
     /// external changes. Not on `Cargo.lock`: `cargo metadata` writes it.
     fn settings_changed(&mut self, settings: &Settings) {
         self.sync_on_change = settings.bool("cargo.sync_on_change");
+        // The profile switcher (D-616) for the configurations' commands.
+        crate::run::set_profile(&self.root, &settings.text("cargo.profile"));
     }
 
     fn files_changed(&mut self, paths: &[PathBuf], waker: &Waker) {

@@ -342,6 +342,37 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 placeholder: "Project root",
                 help: "",
             },
+            // RustRover's options (D-616).
+            ConfigField {
+                key: CHANNEL,
+                title: "Channel",
+                kind: FieldKind::Choice(vec![
+                    ("", "Default"),
+                    ("stable", "Stable"),
+                    ("beta", "Beta"),
+                    ("nightly", "Nightly"),
+                    ("dev", "Dev"),
+                ]),
+                default: "",
+                placeholder: "",
+                help: "The toolchain to run with (`cargo +nightly …`); Default: the project's.",
+            },
+            ConfigField {
+                key: BACKTRACE,
+                title: "Backtrace",
+                kind: FieldKind::Choice(vec![("short", "Short"), ("full", "Full"), ("no", "No")]),
+                default: "short",
+                placeholder: "",
+                help: "RUST_BACKTRACE for the program, unless the environment variables set it.",
+            },
+            ConfigField {
+                key: ALL_FEATURES,
+                title: "Use all features in tests",
+                kind: FieldKind::Toggle,
+                default: "false",
+                placeholder: "",
+                help: "",
+            },
         ],
         command: Box::new(|root, v| {
             let (program, mut args) = cargo_command(v);
@@ -354,6 +385,8 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 with_json_tests(&mut args);
                 env.push(("RUSTC_BOOTSTRAP".to_string(), "1".to_string()));
             }
+            env.push(("RUST_BACKTRACE".to_string(), backtrace(v).to_string()));
+            let args = with_options(root, v, args);
             Ok(RunConfig {
                 name: String::new(),
                 program,
@@ -507,6 +540,8 @@ pub fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
     if !args.iter().any(|a| a.starts_with("--message-format")) {
         args.push("--message-format=json-render-diagnostics".into());
     }
+    let args = with_options(root, values, args);
+    let backtrace = backtrace(values);
     let cwd = folder(root, values.get(CWD));
     let launch_cwd = cwd.clone();
     Ok(DebugPlan {
@@ -530,10 +565,148 @@ pub fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
                 "program": program,
                 "args": program_args,
                 "cwd": launch_cwd,
+                "env": [format!("RUST_BACKTRACE={backtrace}")],
                 "initCommands": pretty_printers(&launch_cwd),
             }))
         }),
     })
+}
+
+/// The Cargo configuration's options (D-616): its toolchain channel,
+/// `RUST_BACKTRACE`, and all features for tests.
+const CHANNEL: &str = "channel";
+const BACKTRACE: &str = "backtrace";
+const ALL_FEATURES: &str = "all_features";
+
+/// `RUST_BACKTRACE`'s value for the Backtrace option (RustRover's: Short
+/// by default).
+fn backtrace(values: &Values) -> &'static str {
+    match values.get(BACKTRACE).map(String::as_str) {
+        Some("full") => "full",
+        Some("no") => "0",
+        _ => "short",
+    }
+}
+
+/// Cargo's subcommands that take `--profile` and `--release` (D-616).
+fn takes_profile(sub: &str) -> bool {
+    matches!(
+        sub,
+        "build"
+            | "b"
+            | "run"
+            | "r"
+            | "test"
+            | "t"
+            | "bench"
+            | "check"
+            | "c"
+            | "clippy"
+            | "doc"
+            | "d"
+            | "rustc"
+            | "rustdoc"
+    )
+}
+
+/// The Cargo profile chosen for each project (D-616: the profile
+/// switcher), by its folder; the tooling sets it from the settings.
+static PROFILES: std::sync::Mutex<Vec<(PathBuf, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Choose `profile` for the project at `root` (`dev`: Cargo's default).
+pub fn set_profile(root: &Path, profile: &str) {
+    let mut p = PROFILES.lock().unwrap_or_else(|e| e.into_inner());
+    p.retain(|(r, _)| r != root);
+    p.push((root.to_path_buf(), profile.to_string()));
+}
+
+/// The profile chosen for the project holding `dir`.
+fn profile_for(dir: &Path) -> String {
+    let p = PROFILES.lock().unwrap_or_else(|e| e.into_inner());
+    p.iter()
+        .filter(|(r, _)| dir.starts_with(r))
+        .max_by_key(|(r, _)| r.as_os_str().len())
+        .map(|(_, p)| p.clone())
+        .unwrap_or_default()
+}
+
+/// `args` with a profile, where the command takes one and doesn't name
+/// one itself (`--release`, `--profile`), as RustRover's switcher does:
+/// `release` is `--release`, `dev` nothing, another `--profile NAME`.
+/// Options go before `--`.
+pub fn with_profile(mut args: Vec<String>, profile: &str) -> Vec<String> {
+    let profile = profile.trim();
+    let named = args
+        .iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a == "--release" || a == "-r" || a.starts_with("--profile"));
+    if profile.is_empty()
+        || profile == "dev"
+        || named
+        || !args.first().is_some_and(|s| takes_profile(s))
+    {
+        return args;
+    }
+    let at = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let add: Vec<String> = if profile == "release" {
+        vec!["--release".into()]
+    } else {
+        vec!["--profile".into(), profile.into()]
+    };
+    args.splice(at..at, add);
+    args
+}
+
+/// A configuration's Cargo arguments with its options (D-616): all
+/// features for tests, the project's profile, then the channel first
+/// (`+nightly`).
+fn with_options(root: &Path, values: &Values, mut args: Vec<String>) -> Vec<String> {
+    let cargo_part = |a: &[String]| {
+        a.iter()
+            .take_while(|x| *x != "--")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    if values.get(ALL_FEATURES).is_some_and(|v| v == "true")
+        && args
+            .first()
+            .is_some_and(|s| ["test", "t", "bench"].contains(&s.as_str()))
+        && !cargo_part(&args).iter().any(|a| a == "--all-features")
+    {
+        let at = args.iter().position(|a| a == "--").unwrap_or(args.len());
+        args.insert(at, "--all-features".into());
+    }
+    let mut args = with_profile(args, &profile_for(root));
+    if let Some(ch) = values
+        .get(CHANNEL)
+        .map(|c| c.trim())
+        .filter(|c| !c.is_empty())
+        && !args.first().is_some_and(|a| a.starts_with('+'))
+    {
+        args.insert(0, format!("+{ch}"));
+    }
+    args
+}
+
+/// The Cargo profiles a project's manifest defines besides Cargo's own
+/// (`[profile.NAME]`), for the switcher (D-616).
+pub fn custom_profiles(manifest: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in manifest.lines() {
+        let l = line.trim();
+        if let Some(name) = l
+            .strip_prefix("[profile.")
+            .and_then(|r| r.strip_suffix(']'))
+            .filter(|n| !n.contains('.'))
+        {
+            let name = name.trim().trim_matches('"').to_string();
+            if !["dev", "release", "test", "bench"].contains(&name.as_str()) && !out.contains(&name)
+            {
+                out.push(name);
+            }
+        }
+    }
+    out
 }
 
 /// Cargo's messages as JSON, rendered with colours (D-614).
@@ -566,7 +739,7 @@ pub fn build_args(args: &[String]) -> Result<Vec<String>, String> {
 /// Build window.
 pub fn build_command(root: &Path, values: &Values) -> Result<BuildCommand, String> {
     let (program, args) = cargo_command(values);
-    let args = build_args(&args)?;
+    let args = with_options(root, values, build_args(&args)?);
     let name = root
         .file_name()
         .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
@@ -586,7 +759,7 @@ pub fn build_command(root: &Path, values: &Values) -> Result<BuildCommand, Strin
 /// Build ▸ Build Project (D-614), as RustRover's: `cargo build` of the
 /// whole workspace, all its targets (tests, examples and benches too, as
 /// its "Compile all project targets" does by default).
-pub fn project_build(root: &Path) -> BuildCommand {
+pub fn project_build(root: &Path, profile: &str) -> BuildCommand {
     let name = root
         .file_name()
         .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
@@ -595,9 +768,12 @@ pub fn project_build(root: &Path) -> BuildCommand {
         config: RunConfig {
             name: String::new(),
             program: "cargo".into(),
-            args: ["build", "--workspace", "--all-targets", JSON_MESSAGES]
-                .map(String::from)
-                .into(),
+            args: with_profile(
+                ["build", "--workspace", "--all-targets", JSON_MESSAGES]
+                    .map(String::from)
+                    .into(),
+                profile,
+            ),
             cwd: root.to_path_buf(),
             env: Vec::new(),
         },
@@ -898,6 +1074,68 @@ mod tests {
         assert_eq!(r.line(abort), [BuildLine::Text("error: aborting\n".into())]);
     }
 
+    /// RustRover's options (D-616): the channel first, all features for
+    /// tests, the backtrace in the environment, and the project's profile
+    /// unless the command names one.
+    #[test]
+    fn options_and_the_profile_shape_the_command() {
+        let a = |s: &str| split_args(s);
+        assert_eq!(
+            with_profile(a("run --bin app -- x"), "release"),
+            a("run --bin app --release -- x")
+        );
+        assert_eq!(
+            with_profile(a("test --release"), "fast"),
+            a("test --release")
+        );
+        assert_eq!(with_profile(a("build"), "fast"), a("build --profile fast"));
+        assert_eq!(with_profile(a("fmt"), "release"), a("fmt"));
+        assert_eq!(with_profile(a("build"), "dev"), a("build"));
+        assert_eq!(
+            custom_profiles(
+                "[profile.release]\nlto = true\n[profile.fast]\ninherits = \"release\"\n[profile.dev.package.foo]\n"
+            ),
+            ["fast"]
+        );
+        let root = std::env::temp_dir().join(format!("oxide-profile-{}", std::process::id()));
+        set_profile(&root, "release");
+        let cargo = config_type(None);
+        let mut v = Values::from([
+            ("command".to_string(), "cargo".to_string()),
+            ("args".to_string(), "test -p core -- adds".to_string()),
+            (CHANNEL.to_string(), "nightly".to_string()),
+            (ALL_FEATURES.to_string(), "true".to_string()),
+            (BACKTRACE.to_string(), "full".to_string()),
+        ]);
+        let run = (cargo.command)(&root, &v).unwrap();
+        assert_eq!(
+            run.args[..6],
+            a("+nightly test -p core --all-features --release --")[..6]
+        );
+        assert!(
+            run.env
+                .contains(&("RUST_BACKTRACE".to_string(), "full".to_string()))
+        );
+        let b = build_command(&root, &v).unwrap();
+        assert_eq!(b.config.args[..3], a("+nightly test --no-run")[..]);
+        assert!(b.config.args.contains(&"--release".to_string()));
+        v.insert(BACKTRACE.into(), "no".into());
+        v.insert(CHANNEL.into(), String::new());
+        let run = (cargo.command)(&root, &v).unwrap();
+        assert_eq!(run.args[0], "test");
+        assert!(
+            run.env
+                .contains(&("RUST_BACKTRACE".to_string(), "0".to_string()))
+        );
+        set_profile(&root, "dev");
+        assert!(
+            !(cargo.command)(&root, &v)
+                .unwrap()
+                .args
+                .contains(&"--release".to_string())
+        );
+    }
+
     #[test]
     fn a_workspace_suggests_its_binaries_then_its_tests() {
         let m = serde_json::json!({
@@ -958,14 +1196,24 @@ mod tests {
                 "--show-output"
             ]
         );
-        assert_eq!(run.env, [("RUSTC_BOOTSTRAP".to_string(), "1".to_string())]);
+        assert_eq!(
+            run.env,
+            [
+                ("RUSTC_BOOTSTRAP".to_string(), "1".to_string()),
+                ("RUST_BACKTRACE".to_string(), "short".to_string())
+            ]
+        );
         assert!((cargo.tests.unwrap())(&v).is_some());
         let r = Values::from([("args".to_string(), "run --bin app".to_string())]);
         assert!(
             (cargo.tests.unwrap())(&r).is_none(),
             "a run isn't a test run"
         );
-        assert!((cargo.command)(Path::new("/p"), &r).unwrap().env.is_empty());
+        assert_eq!(
+            (cargo.command)(Path::new("/p"), &r).unwrap().env,
+            [("RUST_BACKTRACE".to_string(), "short".to_string())],
+            "no test runner's switch"
+        );
         let failed = (cargo.for_tests.unwrap())(&v, &["a::one".into(), "b::two".into()]);
         assert_eq!(failed["args"], "test -p app -- a::one b::two --exact");
     }

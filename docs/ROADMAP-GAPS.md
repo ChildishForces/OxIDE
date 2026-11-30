@@ -172,8 +172,8 @@
 - [ ] Execute Cargo Command button (§2 Cargo tool window; Medium)
 - [x] Before launch tasks (§2 Run/debug configurations; Medium): D-615, Build, another configuration, a command
 - [ ] Run several configurations at once / compound configurations (§2 Run/debug configurations; Medium)
-- [ ] Cargo configuration options (§2 Cargo run/debug configuration; Medium)
-- [ ] Profile switcher (dev / release / custom) (§2 Switch Cargo profiles; Medium)
+- [x] Cargo configuration options (§2 Cargo run/debug configuration; Medium): D-616, Channel, Backtrace and all features in tests; required features, terminal emulation and multiple instances not done (see D-616)
+- [x] Profile switcher (dev / release / custom) (§2 Switch Cargo profiles; Medium): D-616, in the status bar
 - [x] **Build Project / Build configuration (Ctrl+F9)** (§2 Build and run; High): D-614, ⌘F9 (`cargo build --workspace --all-targets`)
 - [x] Build Output tab with Apply fix (§2 Build and run; Medium): D-614
 - [ ] Run Anything popup (double Ctrl) (§2 Run Anything; Medium)

@@ -144,10 +144,17 @@ Click a ▶ to open a menu with **Run '…'** and **Debug '…'**. Choosing one 
 | **Command** | `cargo` | The program to run |
 | **Arguments** | `run` | Cargo's arguments, for example `run --bin app` or `test -p core` |
 | **Working directory** | the project root | A folder relative to the project; leave it empty for the project root |
+| **Channel** | Default | The toolchain to run with: Stable, Beta, Nightly or Dev run `cargo +nightly …` and so on; Default uses the project's (`rust-toolchain.toml`, else rustup's default) |
+| **Backtrace** | Short | `RUST_BACKTRACE` for the program: Short (`short`), Full (`full`) or No (`0`). A value in the environment variables wins |
+| **Use all features in tests** | off | Adds `--all-features` to `test` and `bench` commands |
 
 Like every run configuration, a Cargo configuration can also set environment variables and can be stored as a project file. See [Run configurations](doc:run-configurations) and the [run configuration types reference](doc:reference-run-types).
 
 Before a Cargo configuration launches, OxIDE builds what it runs (its **Before launch** list starts with **Build**; see [Run configurations](doc:run-configurations#before-launch)), so compile errors show in the Build window rather than in the Run window.
+
+### The Cargo profile
+
+The status bar shows the Cargo profile, **Profile: dev** at first: RustRover's profile switcher. Click it to choose `dev`, `release` or one of the workspace's own profiles (each `[profile.NAME]` in its `Cargo.toml`). Every Cargo command that builds (`build`, `run`, `test`, `bench`, `check`, `clippy`, `doc`, `rustc`), and Build Project, then uses it: `release` adds `--release`, another profile `--profile NAME`, and `dev` adds nothing. A configuration whose arguments already name a profile (`--release`, `--profile`) keeps its own. The choice is kept with the project (**Profile** in **Settings ▸ Languages & Frameworks ▸ Rust ▸ Cargo**).
 
 ### Building with Cargo
 
