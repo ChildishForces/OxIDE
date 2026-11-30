@@ -137,6 +137,36 @@ pub struct Contributions {
     /// Asked about files only when their ▶s include a test; several paths
     /// are always files.
     pub tests_in: Option<TestsIn>,
+    /// Checks the Commit window runs on the files being committed
+    /// (D-652): Rust's Run rustfmt.
+    pub commit_checks: Vec<CommitCheck>,
+}
+
+/// A profile's commit check (D-652), as a `CheckinHandlerFactory`: its
+/// title in Commit Options, the per-project setting that turns it on, and
+/// what runs it. `prepare` (on the UI thread, with the settings) gives the
+/// work, which runs off it on the files being committed (absolute paths),
+/// may change them on disk, and says what went wrong.
+#[derive(Clone)]
+pub struct CommitCheck {
+    pub title: &'static str,
+    pub setting: &'static str,
+    pub prepare: PrepareCheck,
+}
+
+/// How a commit check makes its work (see [`CommitCheck::prepare`]).
+pub type PrepareCheck = Rc<dyn Fn(&Settings, &Path) -> CheckWork>;
+
+/// A commit check's work: run on the files being committed.
+pub type CheckWork = Box<dyn FnOnce(&[PathBuf]) -> Result<(), CheckFailure> + Send>;
+
+/// Why a commit check failed: the dialog's title, the file it was on,
+/// and what was said (its first line shown, the rest as details).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CheckFailure {
+    pub title: String,
+    pub header: Option<String>,
+    pub message: String,
 }
 
 /// The configuration for the tests in some paths (see

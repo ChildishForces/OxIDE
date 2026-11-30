@@ -36,6 +36,18 @@ pub enum Request {
     History,
     /// Commit Options: the gear's popover (D-651).
     Options,
+    /// One of the checks row's links, by its place (D-652).
+    CheckLink(usize),
+}
+
+/// What the checks row says (D-652): running checks, or what they
+/// found, with links (Commit Anyway, Show details, Cancel…).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChecksRow {
+    /// A warning (problems found), else progress.
+    pub warning: bool,
+    pub lines: Vec<String>,
+    pub links: Vec<String>,
 }
 
 /// What the Git windows show without a repository (D-158): a line saying
@@ -512,6 +524,8 @@ struct Ids {
     list: WidgetId,
     message: WidgetId,
     amend: WidgetId,
+    /// The checks row (D-652), above the buttons.
+    checks: WidgetId,
     /// The window's parts, and what shows instead without a repository.
     parts: [WidgetId; 3],
     empty: WidgetId,
@@ -717,6 +731,20 @@ impl Commit {
                     EditorView::new("", None, Box::new(|_| Vec::new())).plain("Commit Message");
                 editor.set_soft_wrap(true);
                 let message = tree.add_child(message_box, editor);
+                // The checks' progress and problems (D-652), as IntelliJ's
+                // commit panel shows them over its buttons.
+                let checks = tree.add_child(
+                    bottom,
+                    Panel::new(Style {
+                        flex_direction: FlexDirection::Column,
+                        gap: oxide_ui::kit::taffy::Size {
+                            width: LengthPercentage::length(0.0),
+                            height: LengthPercentage::length(2.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                tree.set_hidden(checks, true);
                 let buttons = tree.add_child(
                     bottom,
                     Panel::new(Style {
@@ -741,6 +769,7 @@ impl Commit {
                     list,
                     message,
                     amend,
+                    checks,
                     parts: [bar, list_host, bottom],
                     empty,
                 });
@@ -755,6 +784,67 @@ impl Commit {
         if let Some(ids) = *self.ids.borrow() {
             show_repository(tree, &ids.parts, ids.empty, has);
         }
+    }
+
+    /// Show what the checks are doing or found (D-652); `None` hides the
+    /// row. Its links come back as `Request::CheckLink`.
+    pub fn set_checks(&self, tree: &mut WidgetTree, row: Option<&ChecksRow>) {
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        for c in tree.children(ids.checks).to_vec() {
+            tree.remove(c);
+        }
+        let Some(row) = row else {
+            tree.set_hidden(ids.checks, true);
+            tree.set_needs_layout();
+            return;
+        };
+        let color = if row.warning {
+            theme::WARNING
+        } else {
+            theme::UI_TEXT_DIM
+        };
+        for line in &row.lines {
+            tree.add_child(
+                ids.checks,
+                oxide_ui::kit::widgets::Label::new(line.clone())
+                    .color(color)
+                    .elide(),
+            );
+        }
+        let links = tree.add_child(
+            ids.checks,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                flex_wrap: oxide_ui::kit::taffy::FlexWrap::Wrap,
+                gap: oxide_ui::kit::taffy::Size {
+                    width: LengthPercentage::length(12.0),
+                    height: LengthPercentage::length(2.0),
+                },
+                ..Default::default()
+            }),
+        );
+        for (i, text) in row.links.iter().enumerate() {
+            let r = self.requests.clone();
+            tree.add_child(
+                links,
+                oxide_ui::kit::widgets::Link::new(text.clone())
+                    .on_click(move |_| r.borrow_mut().push(Request::CheckLink(i))),
+            );
+        }
+        tree.set_hidden(ids.checks, false);
+        tree.set_needs_layout();
+        let f = tree.frame(ids.checks);
+        tree.invalidate(f);
+    }
+
+    /// The checks row's `i`th link (tests).
+    #[cfg(test)]
+    pub fn check_link_for_tests(&self, tree: &WidgetTree, i: usize) -> Option<WidgetId> {
+        let ids = (*self.ids.borrow())?;
+        let links = *tree.children(ids.checks).last()?;
+        tree.children(links).get(i).copied()
     }
 
     /// The message box, if built (to focus it on ⌘K).

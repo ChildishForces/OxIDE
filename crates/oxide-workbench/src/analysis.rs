@@ -236,6 +236,9 @@ struct Doc {
     sent_version: u64,
     doc_version: i64,
     pull: Option<RequestId>,
+    /// A pull of its diagnostics has been answered (D-652: Analyze code
+    /// waits for one).
+    answered: bool,
     /// The semantic tokens request in flight, and when it was sent.
     tokens: Option<(RequestId, Instant)>,
     /// Every problem shown, in current positions (context for code
@@ -1092,6 +1095,7 @@ impl Analysis {
                 sent_version: editor.buffer.version(),
                 doc_version: 0,
                 pull: None,
+                answered: false,
                 tokens: None,
                 diagnostics: Vec::new(),
                 pulled: Vec::new(),
@@ -1249,6 +1253,7 @@ impl Analysis {
                 sent_version: editor.buffer.version(),
                 doc_version: 0,
                 pull: None,
+                answered: false,
                 tokens: None,
                 diagnostics: Vec::new(),
                 pulled: Vec::new(),
@@ -2254,6 +2259,70 @@ impl Analysis {
         })
     }
 
+    /// Whether `editor`'s problems are in (D-652, Analyze code before a
+    /// commit): its server is idle and, if it's asked for them, has
+    /// answered for the text as it is. `None`: no server for the file.
+    pub fn diagnostics_ready(&self, editor: WidgetId) -> Option<bool> {
+        let d = self.docs.get(&self.primary(editor))?;
+        let s = &self.servers[d.server];
+        let c = s.client.as_ref()?;
+        let pulls = c.supports("diagnosticProvider");
+        Some(s.quiescent && d.pull.is_none() && (d.answered || !pulls))
+    }
+
+    /// Tell `editor`'s server its file is saved (D-652, Analyze code): a
+    /// server that checks files when they're saved (a build's warnings)
+    /// checks it again. Whether there was a server to tell.
+    pub fn notify_saved(&self, editor: WidgetId) -> bool {
+        let Some(d) = self.docs.get(&self.primary(editor)) else {
+            return false;
+        };
+        let mut told = false;
+        for doc in std::iter::once(d).chain(&d.companions) {
+            if let Some(c) = &self.servers[doc.server].client {
+                c.did_save(&doc.uri);
+                told = true;
+            }
+        }
+        told
+    }
+
+    /// Ask `editor`'s server for its problems again (D-652: after the
+    /// save Analyze code told it of); `diagnostics_ready` waits for the
+    /// answer.
+    pub fn repull_diagnostics(&mut self, editor: WidgetId) {
+        let primary = self.primary(editor);
+        let Some(d) = self.docs.get_mut(&primary) else {
+            return;
+        };
+        let Some(c) = &self.servers[d.server].client else {
+            return;
+        };
+        if !c.supports("diagnosticProvider") {
+            return;
+        }
+        if let Some(p) = d.pull.take() {
+            c.cancel(p);
+        }
+        d.pull = Some(c.pull_diagnostics(&d.uri, d.doc_version));
+        d.answered = false;
+    }
+
+    /// Whether `editor`'s server is starting or doing work it reports
+    /// (a check under way).
+    pub fn server_busy(&self, editor: WidgetId) -> bool {
+        self.docs.get(&self.primary(editor)).is_some_and(|d| {
+            let s = &self.servers[d.server];
+            s.client.is_some() && (!s.work.is_empty() || s.progress.as_deref() == Some("starting"))
+        })
+    }
+
+    /// The problems a check reported for `path` (rust-analyzer's `cargo
+    /// check`, any file, open or not; D-309).
+    pub fn checked_of(&self, path: &Path) -> &[oxide_lsp::Diagnostic] {
+        self.checked.get(path).map_or(&[], Vec::as_slice)
+    }
+
     pub fn cancel_symbols(&mut self) {
         for (s, id) in self.symbol_requests.drain(..) {
             if let Some(c) = &self.servers[s].client {
@@ -2678,6 +2747,7 @@ impl Analysis {
                         return; // for older text
                     }
                     doc.pull = None;
+                    doc.answered = true;
                     doc.pulled = items;
                 } else {
                     // Results of a check, for the text as last saved: placed
@@ -3178,6 +3248,7 @@ impl Analysis {
                 for doc in self.docs.values_mut() {
                     if doc.pull == Some(id) {
                         doc.pull = None;
+                        doc.answered = true;
                     }
                     if doc.hints == Some(id) {
                         doc.hints = None;

@@ -9482,6 +9482,50 @@ Chris's answers to the questions left in D-616, D-618, D-622, D-623, D-625, D-62
 - **Verified:** tests for the checks, fixes and wrapping; the workbench's box test (the history capped and deduplicated, its preview, Escape and choice; ⌃M ignored outside the box; the problems marked; Add blank line from ⌥⏎; ⌥⌘L; a keystroke past the margin wrapped, the caret after it; file-name completion; the author kept for one commit); `oxide-git`'s on a real repository (a refusing pre-commit hook fails the commit, `--no-verify` and another author pass, the known authors, the template). Live (`/tmp/oxide-s1/cm-demo`): the problems marked with the box soft-wrapped; a commit from the window, then ⌃M listing and previewing it; Commit Options with the history's authors.
 - **Not verified live:** wrapping while typing, because snapshot scripts type a whole string at once. It is covered by the test.
 
+### D-652 · Commit checks: Reformat, Optimize imports, Run rustfmt, Analyze code, Check TODO, before or after the commit
+
+- **What:** S7's commit checks, as IntelliJ's non-modal commit runs them (`CommitCheck.ExecutionOrder`, `VcsConfiguration`'s defaults, `VcsBundle`'s words):
+  - **Modification checks**, before the commit:
+    - **Reformat code** and **Optimize imports** (both off to start) run on the files being committed, through S3's format run, saving them.
+    - The profiles' checks follow: `Contributions::commit_checks`. Rust's tooling adds **Run rustfmt** (off to start), intellij-rust's `RustfmtCheckinFactory`: each Rust file is formatted in place with its package's edition and the Rust page's extra arguments.
+    - A failure asks, as intellij-rust's dialog does: "Rustfmt failed to format ⟨file⟩: ⟨first line⟩ / Would you like to commit anyway?", with the rest as details, and **Commit** or **Cancel**.
+  - **Advanced checks:**
+    - **Analyze code** (on): the files' errors and warnings, from their language servers. The files' servers are told they're saved, so a check-on-save server (rust-analyzer's `cargo clippy`) checks them again. Once the servers have been idle a moment, their problems are asked for again, and the answers awaited.
+    - **Check TODO** (on): `TodoCheckinHandlerWorker`'s sorting. IntelliJ's default patterns (`todo`, `fixme`, in comments; a `.txt` file is all comment; multi-line TODOs), against the old text from `git show`. Items the commit added or edited, and items in lines it changed, are found; files that can't be read count as skipped.
+    - **Run advanced checks after a commit is done** (on, `NON_MODAL_COMMIT_POSTPONE_SLOW_CHECKS`): the commit is made, then the checks run on it (the old text from `HEAD~1`). Anything found shows as "Commit contains problems" in the Commit window, with **Review code analysis**, **Review TODO** and **Ignore**. It is noted in the Notifications, and the Push dialog says "Commit contains problems: …", or "Commit checks are still in progress" while they run.
+    - With that setting off, the checks run before the commit. "⟨Commit⟩ checks failed" stops it, with the review links and **⟨Commit⟩ Anyway**.
+  - **Review code analysis** opens a closable **Code Analysis** tab in the Problems window. **Review TODO** opens a "TODO for commit (HH:MM)" tab in the Find window.
+  - **Progress:** while checks run, the Commit window's row says which one ("Running commit checks: Reformatting code…"), with **Stop**.
+  - **Hidden editors:** files no editor has open are opened in hidden editors, so their servers know them, and closed afterwards. They are read again after a profile check changes them on disk. The checks wait up to a minute for a server to load.
+  - **Commit Options:** shows the checks in IntelliJ's groups. **Commit Checks** holds Reformat code, Optimize imports and the profiles' checks. **Advanced Commit Checks** holds Run advanced checks after a commit is done, Analyze code and Check TODO; when they run before the commit they join Commit Checks instead. The same settings are on **Version Control ▸ Commit ▸ Commit Checks**, per project.
+- **Where:**
+  - The workbench's `commit_checks.rs` (the run, the row, the reviews), `todo.rs` (items and their sorting, pure) and `commit.rs` (the checks row).
+  - `problems.rs`: the Code Analysis scope.
+  - `analysis.rs`: `diagnostics_ready`, `repull_diagnostics`, `notify_saved`, `server_busy` and `checked_of`.
+  - `profile::CommitCheck`, and Rust's `tooling/rust/fmt.rs`.
+  - `oxide_git::cli::text_at_rev`, which finds the path from the repository's root even when `/tmp` is `/private/tmp`.
+- **Verified:**
+  - `todo.rs` tests: comments only, multi-line items, added versus in-changed.
+  - The workbench's test on a real repository:
+    - Check TODO before the commit stops it.
+    - Reformat code's hidden editor is opened, then closed.
+    - The row's lines and links; Review TODO clicked opens the Find window's tab.
+    - Commit Anyway commits.
+    - With the checks postponed, the commit is made and then "Commit contains problems" (one new item; the old one is unchanged), the Push dialog's note, and Ignore.
+    - A failing profile check: Cancel stops; Commit commits.
+  - Rust's test of rustfmt's arguments.
+  - Live, a `src/error.rs` nobody had open gained `fn messy( a:u32 )->u32{ let unused = 3; a+1}` and a TODO:
+    - On a copy of `axum-service` with Run rustfmt on and the checks before the commit: rustfmt formatted it on disk. Commit checks failed with "Code Analysis: 2 warnings" and "1 TODO".
+    - On a one-file Cargo project: two runs gave the same result. Review code analysis opened the Code Analysis tab with "function `messy` is never used" and "unused variable: `unused`" at their lines after formatting.
+- **Bugs found on the way:**
+  - The first try read the problems before rust-analyzer had checked again, and gave 0, 1 or 2 warnings. Now the problems are asked for again after an idle second.
+  - `git show` was given an absolute path under `/private/tmp`, so every TODO counted as new.
+- **Not built, and why:**
+  - **Cleanup** and Analyze code's **inspection profile** chooser need S13's Code Cleanup and inspection profiles.
+  - **After Commit ▸ Run tool** needs S12's External Tools.
+  - **Check TODO's filter** needs TODO filters, and OxIDE has no TODO settings or TODO tool window. GAPS.md has no entry for them, as RustRover's help has no TODO page. The check uses IntelliJ's default patterns.
+  - **Actions in the notification:** OxIDE's notifications have no actions yet, so the actions are in the Commit window's row.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

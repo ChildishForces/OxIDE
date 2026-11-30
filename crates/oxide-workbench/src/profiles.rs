@@ -231,6 +231,11 @@ impl Workbench {
             .iter()
             .filter_map(|p| p.contributions.tests_in)
             .collect();
+        // Commit checks (D-652): Rust's Run rustfmt.
+        self.profile_commit_checks = parts
+            .iter()
+            .flat_map(|p| p.contributions.commit_checks.iter().cloned())
+            .collect();
         let live: Vec<live_preview::LivePreviewContribution> = parts
             .iter()
             .flat_map(|p| p.contributions.live_previews.iter().cloned())

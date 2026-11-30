@@ -100,6 +100,10 @@ pub enum Done {
     /// The commit message's template, the history's authors, and whether
     /// there are commit hooks (D-651).
     CommitSetup(crate::commit_box::Setup),
+    /// A profile's commit check, by its place, done (D-652).
+    CommitCheck(usize, Result<(), crate::profile::CheckFailure>),
+    /// What Check TODO found (D-652).
+    TodoChecked(crate::commit_checks::TodoFound),
     /// A push's result (D-650), and what it was.
     Pushed(
         Result<String, oxide_git::push::PushError>,

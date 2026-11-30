@@ -35,6 +35,7 @@ pub mod color_scheme;
 pub mod color_scheme_page;
 mod commit;
 mod commit_box;
+mod commit_checks;
 mod commit_message;
 mod completion;
 pub mod components;
@@ -106,6 +107,7 @@ pub mod table_file;
 mod terminal;
 pub mod test_runner;
 pub mod themes;
+mod todo;
 mod usages;
 pub mod viewers;
 mod watch;
@@ -1396,6 +1398,20 @@ pub struct Workbench {
     /// Commit Options' Author: for the next commit alone.
     commit_author: Option<String>,
     commit_options: Option<commit_box::OptionsDialog>,
+    /// Commit checks (D-652): the run under way, what the Commit window's
+    /// row shows, the hidden editors opened for them (and their host),
+    /// the profiles' checks, their results and Check TODO's as they come
+    /// back, the row's links clicked, and the files of the commit in
+    /// flight (checked after it).
+    check_run: Option<commit_checks::CheckRun>,
+    checks_shown: Option<commit_checks::Shown>,
+    check_docs: Vec<(WidgetId, PathBuf)>,
+    check_docs_host: Option<WidgetId>,
+    profile_commit_checks: Vec<profile::CommitCheck>,
+    check_results: std::collections::HashMap<usize, Result<(), profile::CheckFailure>>,
+    todo_found: Option<commit_checks::TodoFound>,
+    check_links: Vec<usize>,
+    committing: Option<Vec<PathBuf>>,
     /// The branch the Push dialog is for (`None`: the current one).
     push_local: Option<String>,
     /// What pushing remembers per project: the Push tags mode, and the
@@ -2874,6 +2890,15 @@ impl Workbench {
             commit_hooks: false,
             commit_author: None,
             commit_options: None,
+            check_run: None,
+            checks_shown: None,
+            check_docs: Vec::new(),
+            check_docs_host: None,
+            profile_commit_checks: Vec::new(),
+            check_results: Default::default(),
+            todo_found: None,
+            check_links: Vec::new(),
+            committing: None,
             push_local: None,
             rerun_ask_name: None,
             rerun_ask: None,
@@ -3949,6 +3974,8 @@ impl Workbench {
         // Formatting and imports for saving, Reformat File and Optimize
         // Imports (D-593): asked once this frame's edits reached servers.
         self.run_formats(tree);
+        // Commit checks (D-652), after the format run's step.
+        self.run_checks(tree);
         self.apply_semantic(tree);
         self.run_navigation(tree);
         self.run_intentions(tree);
@@ -13332,6 +13359,13 @@ impl Workbench {
             .flat_map(|g| &g.docs)
             .find(|d| d.editor == editor)
             .map(|d| d.path.clone())
+            // A commit check's hidden editor (D-652).
+            .or_else(|| {
+                self.check_docs
+                    .iter()
+                    .find(|(e, _)| *e == editor)
+                    .map(|(_, p)| p.clone())
+            })
     }
 
     /// Make other group `i` the current one.
@@ -13404,7 +13438,9 @@ impl Workbench {
         Vec<(WidgetId, PathBuf)>,
         std::collections::HashMap<WidgetId, WidgetId>,
     ) {
-        let all = self.all_docs();
+        let mut all = self.all_docs();
+        // Commit checks' hidden editors (D-652), for the servers.
+        all.extend(self.check_docs.iter().cloned());
         self.primaries
             .retain(|path, e| all.iter().any(|(v, p)| v == e && p == path));
         for (v, p) in &all {
@@ -15585,6 +15621,10 @@ impl Workbench {
                     }
                 }
                 git::Done::CommitSetup(setup) => self.commit_setup_loaded(tree, setup),
+                git::Done::CommitCheck(i, result) => {
+                    self.check_results.insert(i, result);
+                }
+                git::Done::TodoChecked(found) => self.todo_found = Some(found),
                 git::Done::PushInfo(result, after_commit) => {
                     self.push_loaded(tree, result, after_commit);
                 }
@@ -15592,6 +15632,15 @@ impl Workbench {
                     self.pushed(tree, result, request);
                 }
                 git::Done::Op(title, result) => {
+                    // The commit's advanced checks, after it (D-652).
+                    let committed = if title.starts_with("Commit") {
+                        self.committing.take()
+                    } else {
+                        None
+                    };
+                    if let (Some(files), true) = (committed, result.is_ok()) {
+                        self.start_post_checks(tree, files);
+                    }
                     if title.starts_with("Commit") && result.is_ok() {
                         self.after_commit();
                         let next = if self.settings.bool("commit.clear_initial_message") {
@@ -16000,6 +16049,7 @@ impl Workbench {
                         self.commit.set_message(tree, &last.message);
                     }
                 }
+                commit::Request::CheckLink(i) => self.check_links.push(i),
                 commit::Request::Commit { push } => {
                     let Some((files, message, amend)) = self.commit.commit_input(tree) else {
                         continue;
@@ -16012,21 +16062,18 @@ impl Workbench {
                         self.notice = Some("No files selected to commit".into());
                         continue;
                     }
-                    // What's committed is what's on disk: save first.
+                    // What the checks see is what's on disk: save first.
                     self.save_everything(tree);
-                    // Into the message history (`saveCommitMessage`).
-                    self.remember_message(&message);
-                    let title = if push { "Commit and Push" } else { "Commit" };
-                    let options = self.commit_options_now(amend);
-                    // Commit and Push (D-650): the commit, then the Push
-                    // dialog as the settings say (or the push).
-                    if push {
-                        self.push_after_commit = true;
-                    }
-                    self.git.run(title, move |root| {
-                        let out = oxide_git::cli::commit_with(root, &files, &message, &options)?;
-                        Ok(out.lines().next().unwrap_or("").to_string())
-                    });
+                    // The checks (D-652), then the commit.
+                    self.start_commit(
+                        tree,
+                        commit_checks::CommitRequest {
+                            files,
+                            message,
+                            amend,
+                            push,
+                        },
+                    );
                 }
             }
         }
@@ -16137,6 +16184,7 @@ impl Workbench {
                     .map(|n| n.to_string_lossy().into_owned())
             })
             .unwrap_or_default();
+        let checks = self.push_checks_note();
         let d = push_dialog::PushDialog::show(
             tree,
             &repo,
@@ -16144,6 +16192,7 @@ impl Workbench {
             l.files,
             self.push_memory.tags,
             protected,
+            checks,
         );
         self.push_flow = Some(PushFlow::Open(d));
     }
@@ -20383,6 +20432,204 @@ mod tests {
         let mut text = oxide_render::TextSystem::new();
         tree.layout((1200.0, 800.0), 1.0, &mut text);
         (tree, wb, dir)
+    }
+
+    /// Commit checks (D-652) on a real repository: Check TODO before the
+    /// commit stops it ("Commit checks failed", Review TODO, Commit
+    /// Anyway), with Reformat code opening the file in a hidden editor
+    /// for the time of the checks; Commit Anyway commits; with the
+    /// advanced checks after the commit, the commit is made and then
+    /// "Commit contains problems" is shown, with Ignore.
+    #[test]
+    fn commit_checks_stop_a_commit_or_follow_it() {
+        let dir = std::env::temp_dir().join(format!("oxide-checks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap();
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        let a = dir.join("a.txt");
+        std::fs::write(&a, "alpha\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "one"]);
+        std::fs::write(&a, "alpha\nTODO: tidy this\n").unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let mut text = oxide_render::TextSystem::new();
+        wb.perform_action_without_cx(&mut tree, &GIT_COMMIT);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        assert!(wb.git.repo.is_some());
+        for (k, v) in [
+            ("commit.postpone_slow_checks", false),
+            ("commit.check.analyze", false),
+            ("commit.check.todo", true),
+            ("commit.check.reformat", true),
+        ] {
+            wb.settings.set(
+                k,
+                Some(serde_json::Value::Bool(v)),
+                settings::Scope::Project,
+            );
+        }
+        let pump =
+            |wb: &mut Workbench, tree: &mut WidgetTree, until: &dyn Fn(&Workbench) -> bool| {
+                for _ in 0..400 {
+                    wb.run_git(tree);
+                    wb.run_formats(tree);
+                    wb.run_checks(tree);
+                    if until(wb) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("timed out");
+            };
+        let req = commit_checks::CommitRequest {
+            files: vec![a.clone()],
+            message: "two".into(),
+            amend: false,
+            push: false,
+        };
+        wb.start_commit(&mut tree, req);
+        assert!(wb.check_run.is_some());
+        assert_eq!(wb.check_docs.len(), 1, "a hidden editor for the checks");
+        pump(&mut wb, &mut tree, &|wb| {
+            wb.checks_shown
+                .as_ref()
+                .is_some_and(|s| s.waiting.is_some())
+        });
+        assert!(wb.check_docs.is_empty(), "closed after the checks");
+        let shown = wb.checks_shown.as_ref().unwrap();
+        assert_eq!(shown.found.lines(), ["1 TODO"]);
+        assert_eq!(
+            shown.actions,
+            [
+                commit_checks::RowAction::ReviewTodo,
+                commit_checks::RowAction::CommitAnyway
+            ]
+        );
+        let hit = &shown.found.todo.hits[0];
+        assert_eq!((hit.line, hit.start, hit.end, hit.added), (1, 0, 15, true));
+        assert_eq!(git(&["log", "--format=%s"]), "one", "not committed yet");
+        // Review TODO, clicked: the Find window's TODO tab. (The Commit
+        // window open now, not sliding.)
+        oxide_ui::kit::widgets::set_pane_visible(&mut tree, wb.areas[0].split, true, false);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        let link = wb.commit.check_link_for_tests(&tree, 0).expect("a link");
+        let f = tree.frame(link);
+        tree.mouse_down(
+            (f.x + 4.0, f.y + f.h / 2.0),
+            winit::event::MouseButton::Left,
+            1,
+        );
+        wb.run_commit(&mut tree);
+        wb.run_checks(&mut tree);
+        assert!(wb.usages.has_tabs(), "the TODO tab");
+        // Commit Anyway.
+        wb.check_links.push(1);
+        pump(&mut wb, &mut tree, &|_| {
+            oxide_git::cli::git(&dir, &["log", "--format=%s"]).unwrap() == "two\none"
+        });
+        assert!(wb.checks_shown.is_none());
+        // After the commit: committed, then what it contains.
+        wb.settings.set(
+            "commit.postpone_slow_checks",
+            Some(serde_json::Value::Bool(true)),
+            settings::Scope::Project,
+        );
+        wb.settings.set(
+            "commit.check.reformat",
+            Some(serde_json::Value::Bool(false)),
+            settings::Scope::Project,
+        );
+        pump(&mut wb, &mut tree, &|wb| {
+            wb.check_run.is_none() && wb.git.status.is_empty()
+        });
+        std::fs::write(&a, "alpha\nTODO: tidy this\nFIXME: and this\n").unwrap();
+        wb.start_commit(
+            &mut tree,
+            commit_checks::CommitRequest {
+                files: vec![a.clone()],
+                message: "three".into(),
+                amend: false,
+                push: false,
+            },
+        );
+        pump(&mut wb, &mut tree, &|wb| {
+            wb.checks_shown
+                .as_ref()
+                .is_some_and(|s| s.actions.contains(&commit_checks::RowAction::Ignore))
+        });
+        assert_eq!(git(&["log", "-1", "--format=%s"]), "three");
+        let shown = wb.checks_shown.as_ref().unwrap();
+        // Only the item the commit added: the old one is unchanged.
+        assert_eq!(shown.found.todo.hits.len(), 1);
+        assert_eq!(shown.found.todo.hits[0].line, 2);
+        assert!(
+            wb.notice
+                .as_deref()
+                .is_some_and(|n| n.starts_with("Commit contains problems"))
+        );
+        // The Push dialog says so too.
+        assert_eq!(
+            wb.push_checks_note().as_deref(),
+            Some("Commit contains problems: 1 TODO")
+        );
+        wb.check_links.push(1);
+        wb.run_checks(&mut tree);
+        assert!(wb.checks_shown.is_none(), "ignored");
+        // Review code analysis: the Problems window's Code Analysis tab.
+        wb.review_analysis(&mut tree, vec![(a.clone(), Vec::new())]);
+        // A profile's check that fails asks whether to commit anyway:
+        // Cancel stops, Commit goes on.
+        wb.profile_commit_checks = vec![profile::CommitCheck {
+            title: "Fake check",
+            setting: "commit.wrap_typing",
+            prepare: Rc::new(|_: &settings::Settings, _: &std::path::Path| {
+                Box::new(|_: &[PathBuf]| {
+                    Err(profile::CheckFailure {
+                        title: "Fake".into(),
+                        header: Some("Fake failed to format a.txt".into()),
+                        message: "first line\nmore".into(),
+                    })
+                })
+            }),
+        }];
+        wb.settings.set(
+            "commit.wrap_typing",
+            Some(serde_json::Value::Bool(true)),
+            settings::Scope::Project,
+        );
+        std::fs::write(&a, "beta\n").unwrap();
+        let four = commit_checks::CommitRequest {
+            files: vec![a.clone()],
+            message: "four".into(),
+            amend: false,
+            push: false,
+        };
+        for (answer, committed) in [(1, false), (0, true)] {
+            wb.start_commit(&mut tree, four.clone());
+            pump(&mut wb, &mut tree, &|wb| {
+                wb.check_run.as_ref().is_some_and(|r| r.asking())
+            });
+            wb.check_run.as_ref().unwrap().answer_for_tests(answer);
+            pump(&mut wb, &mut tree, &|wb| wb.check_run.is_none());
+            if committed {
+                pump(&mut wb, &mut tree, &|_| {
+                    oxide_git::cli::git(&dir, &["log", "-1", "--format=%s"]).unwrap() == "four"
+                });
+            } else {
+                assert_eq!(git(&["log", "-1", "--format=%s"]), "three");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The commit message box (D-651): its history (newest first, 25 at

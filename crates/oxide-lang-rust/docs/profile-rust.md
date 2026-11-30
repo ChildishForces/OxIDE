@@ -271,6 +271,7 @@ Reformat Code ({{keys:editor.reformatCode}}), Reformat File and Reformat code on
 - **Additional arguments** in **Settings ▸ Languages & Frameworks ▸ Rust ▸ Rustfmt** are given to rustfmt each time, for example `--config max_width=80`.
 - **Reformat Cargo Project with Rustfmt** ({{action:cargo.fmt}}, in Find Action) runs `cargo fmt --all` in the project, with those arguments, and shows its output in the Build tool window. Open files show the changes as they happen on disk.
 - **Optimize Imports** ({{keys:editor.optimizeImports}}) removes unused imports with rust-analyzer's quick fix; rustfmt sorts the imports when it reformats.
+- **Run rustfmt** before a commit: tick it in the Commit window's **Commit Options** (the gear), or turn on **Settings ▸ Version Control ▸ Commit ▸ Run rustfmt**. Each Rust file being committed is formatted with rustfmt, using its package's edition and the additional arguments. If rustfmt fails, OxIDE shows its message and asks whether to commit anyway. See [Commit checks](doc:git#commit-checks).
 
 ## Typing strings
 

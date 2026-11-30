@@ -162,8 +162,9 @@ pub fn banner(info: &PushInfo, protected: bool) -> Option<String> {
 
 impl PushDialog {
     /// Show it for `info`, with each commit's files, the tags mode last
-    /// chosen, whether the target is protected (Force Push refused), and
-    /// the repository's name for the title.
+    /// chosen, whether the target is protected (Force Push refused), the
+    /// repository's name for the title, and what the last commit's checks
+    /// say (D-652: "Commit contains problems: …").
     pub fn show(
         tree: &mut WidgetTree,
         repo: &str,
@@ -171,6 +172,7 @@ impl PushDialog {
         files: CommitFiles,
         tags: Option<TagMode>,
         protected: bool,
+        checks: Option<String>,
     ) -> Self {
         let form = Rc::new(RefCell::new(Form {
             remote: info
@@ -190,7 +192,16 @@ impl PushDialog {
         let i2 = info.clone();
         let (f2, files2, commits2) = (form.clone(), files.clone(), commits.clone());
         let content: oxide_ui::kit::widgets::DialogContent = Box::new(move |tree, body| {
-            build(tree, body, &i2, &f2, files2, commits2, protected);
+            build(
+                tree,
+                body,
+                &i2,
+                &f2,
+                files2,
+                commits2,
+                protected,
+                checks.as_deref(),
+            );
         });
         let title = format!("Push Commits to {repo}");
         let menu_choice: MenuChoice = Rc::default();
@@ -313,6 +324,7 @@ impl PushDialog {
 }
 
 /// The dialog's body.
+#[allow(clippy::too_many_arguments)]
 fn build(
     tree: &mut WidgetTree,
     body: WidgetId,
@@ -321,6 +333,7 @@ fn build(
     files: Rc<CommitFiles>,
     commits: Rc<Vec<oxide_git::Commit>>,
     protected: bool,
+    checks: Option<&str>,
 ) {
     let col = tree.add_child(
         body,
@@ -383,6 +396,10 @@ fn build(
     // The banner: the push would be rejected.
     if let Some(b) = banner(info, protected) {
         tree.add_child(col, Label::new(b).color(theme::WARNING));
+    }
+    // The last commit's checks (IntelliJ's push dialog notification).
+    if let Some(c) = checks {
+        tree.add_child(col, Label::new(c).color(theme::WARNING));
     }
     // The commits, and the selected one's files.
     let lists = tree.add_child(
@@ -576,6 +593,7 @@ mod tests {
             files,
             Some(TagMode::Follow),
             false,
+            Some("Commit contains problems: 1 TODO".into()),
         );
         tree.layout((1200.0, 900.0), 1.0, &mut oxide_render::TextSystem::new());
         assert_eq!(d.poll(&mut tree), None);

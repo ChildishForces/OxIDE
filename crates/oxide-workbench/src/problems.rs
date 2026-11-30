@@ -36,6 +36,9 @@ type IconFor = Rc<dyn Fn(&str) -> Icon>;
 /// Matched characters: IntelliJ's search highlight's orange.
 const MATCH: oxide_ui::theme::Token = oxide_ui::theme::MATCH_TEXT;
 
+/// Problems by file (the Code Analysis tab's).
+type FileProblems = Vec<(PathBuf, Vec<Diagnostic>)>;
+
 /// Which problems show.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Scope {
@@ -44,6 +47,9 @@ pub enum Scope {
     File,
     /// Every file's errors (RustRover's Project Errors).
     Project,
+    /// What a commit's Analyze code found (D-652), IntelliJ's Code
+    /// Analysis: a tab of its own until closed.
+    Analysis,
 }
 
 /// The toolbar's buttons (D-445).
@@ -82,8 +88,10 @@ struct View {
     targets: RefCell<Vec<Option<(PathBuf, u32, u32)>>>,
     /// Which nodes are problems (not files or groups).
     problem_nodes: RefCell<Vec<bool>>,
-    /// The header's tabs (File, Project Errors).
+    /// The header's tabs (File, Project Errors, Code Analysis), and
+    /// whether they're to be set again (Code Analysis came or went).
     tabs: Cell<Option<WidgetId>>,
+    retab: Cell<bool>,
     /// The toolbar, and the button clicked since the last sync.
     toolbar: Cell<Option<WidgetId>>,
     clicked: Cell<Option<usize>>,
@@ -94,6 +102,8 @@ struct View {
     placeholder: Cell<Option<WidgetId>>,
     /// Files' icons, by name (the workbench's, as the Project tree's).
     icon_for: RefCell<Option<IconFor>>,
+    /// The Code Analysis tab's problems (D-652), while it's there.
+    analysis: RefCell<Option<FileProblems>>,
 }
 
 pub struct Problems {
@@ -161,13 +171,30 @@ impl Problems {
             // File and Project Errors as the header's tabs (D-445).
             title_accessory: Some(Box::new(move |tree: &mut WidgetTree, _| {
                 let v = tab_view.clone();
-                let mut bar = TabBar::new().inline().small().on_select(move |_, i| {
-                    let scope = if i == 0 { Scope::File } else { Scope::Project };
-                    if v.scope.replace(scope) != scope {
-                        v.dirty.set(true);
-                    }
-                });
-                bar.set_tabs(scope_tabs(), Some(0));
+                let closing = tab_view.clone();
+                let mut bar = TabBar::new()
+                    .inline()
+                    .small()
+                    .on_select(move |_, i| {
+                        let scope = match i {
+                            0 => Scope::File,
+                            1 => Scope::Project,
+                            _ => Scope::Analysis,
+                        };
+                        if v.scope.replace(scope) != scope {
+                            v.dirty.set(true);
+                        }
+                    })
+                    // Code Analysis closes; File and Project Errors don't.
+                    .on_close(move |_, i| {
+                        if i == 2 {
+                            closing.analysis.borrow_mut().take();
+                            closing.scope.set(Scope::File);
+                            closing.dirty.set(true);
+                            closing.retab.set(true);
+                        }
+                    });
+                bar.set_tabs(scope_tabs(tab_view.analysis.borrow().is_some()), Some(0));
                 let bar = tree.add(bar);
                 tab_view.tabs.set(Some(bar));
                 bar
@@ -177,6 +204,14 @@ impl Problems {
                 content(tree, view.clone(), wb.clone())
             }),
         }
+    }
+
+    /// Analyze code's problems (D-652) in the Code Analysis tab, shown.
+    pub fn show_analysis(&mut self, problems: Vec<(PathBuf, Vec<Diagnostic>)>) {
+        *self.view.analysis.borrow_mut() = Some(problems);
+        self.view.scope.set(Scope::Analysis);
+        self.view.retab.set(true);
+        self.view.dirty.set(true);
     }
 
     /// Show the problems if they, the file, the scope or the filter
@@ -210,6 +245,19 @@ impl Problems {
             Scope::File => file
                 .map(|f| vec![(f.to_path_buf(), problems(diagnostics))])
                 .unwrap_or_default(),
+            Scope::Analysis => {
+                let mut all: Vec<(PathBuf, Vec<Problem>)> = self
+                    .view
+                    .analysis
+                    .borrow()
+                    .iter()
+                    .flatten()
+                    .map(|(p, d)| (p.clone(), problems(d)))
+                    .filter(|(_, p)| !p.is_empty())
+                    .collect();
+                all.sort_by(|a, b| a.0.cmp(&b.0));
+                all
+            }
             // Errors only, as RustRover's Project Errors.
             Scope::Project => {
                 let mut all: Vec<(PathBuf, Vec<Problem>)> = project()
@@ -246,6 +294,7 @@ impl Problems {
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
             )),
             (Scope::Project, ..) => Some("No errors found in the project".to_string()),
+            (Scope::Analysis, ..) => Some("No problems found".to_string()),
         };
         let (Some(list), Some(label)) = (self.view.tree.get(), self.view.note.get()) else {
             return;
@@ -282,10 +331,19 @@ impl Problems {
             Some(PREVIEW) => self.toggle_preview(tree),
             _ => {}
         }
+        // Code Analysis came or went: the tabs again.
+        if self.view.retab.replace(false)
+            && let Some(bar) = self.view.tabs.get()
+            && let Some(b) = tree.get_mut::<TabBar>(bar)
+        {
+            let r = b.set_tabs(scope_tabs(self.view.analysis.borrow().is_some()), None);
+            tree.invalidate(r);
+        }
         // The tab clicked shows selected (the bar only reports it).
         let tab = match self.view.scope.get() {
             Scope::File => 0,
             Scope::Project => 1,
+            Scope::Analysis => 2,
         };
         if let Some(bar) = self.view.tabs.get()
             && let Some(b) = tree.get_mut_quiet::<TabBar>(bar)
@@ -450,15 +508,22 @@ fn point_at(tree: &mut WidgetTree, e: WidgetId, place: &Place) {
 }
 
 /// The header's tabs: File and Project Errors, neither closable.
-fn scope_tabs() -> Vec<TabItem> {
-    ["File", "Project Errors"]
+fn scope_tabs(analysis: bool) -> Vec<TabItem> {
+    let mut tabs: Vec<TabItem> = ["File", "Project Errors"]
         .into_iter()
         .map(|t| TabItem {
             title: t.into(),
             fixed: true,
             ..Default::default()
         })
-        .collect()
+        .collect();
+    if analysis {
+        tabs.push(TabItem {
+            title: "Code Analysis".into(),
+            ..Default::default()
+        });
+    }
+    tabs
 }
 
 /// The severities `show` lets through: (errors, warnings).

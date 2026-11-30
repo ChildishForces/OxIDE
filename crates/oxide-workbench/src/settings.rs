@@ -1087,6 +1087,54 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .help("Off: commits skip the repository's pre-commit and commit-msg hooks (git commit --no-verify). Commit Options offers it when the repository has hooks.")
         .per_project(),
+        // Commit checks (D-652), IntelliJ's `VcsConfiguration`: Reformat
+        // and Optimize imports off, Analyze code and Check TODO on, those
+        // two run after the commit.
+        SettingDef::bool(
+            "commit.check.reformat",
+            "Reformat code",
+            "Version Control/Commit",
+            false,
+        )
+        .section("Commit Checks")
+        .help("Formats the files being committed before the commit.")
+        .per_project(),
+        SettingDef::bool(
+            "commit.check.imports",
+            "Optimize imports",
+            "Version Control/Commit",
+            false,
+        )
+        .section("Commit Checks")
+        .help("Optimizes the imports of the files being committed before the commit.")
+        .per_project(),
+        SettingDef::bool(
+            "commit.check.analyze",
+            "Analyze code",
+            "Version Control/Commit",
+            true,
+        )
+        .section("Commit Checks")
+        .help("Looks for errors and warnings in the files being committed.")
+        .per_project(),
+        SettingDef::bool(
+            "commit.check.todo",
+            "Check TODO",
+            "Version Control/Commit",
+            true,
+        )
+        .section("Commit Checks")
+        .help("Looks for TODO and FIXME comments added or changed by the commit.")
+        .per_project(),
+        SettingDef::bool(
+            "commit.postpone_slow_checks",
+            "Run advanced checks after a commit is done",
+            "Version Control/Commit",
+            true,
+        )
+        .section("Commit Checks")
+        .help("Analyze code and Check TODO run after the commit: failed checks will not prevent a commit.")
+        .per_project(),
         // The commit message (D-651), IntelliJ's Version Control ▸
         // Commit: its inspections (off to start, as IntelliJ's), its right
         // margin, and what follows a commit.

@@ -210,6 +210,31 @@ pub fn has_hook(root: &Path, name: &str) -> bool {
     dir.join(name).is_file()
 }
 
+/// A file's text at `rev` (`HEAD`, `HEAD~1`; D-652's TODO check), with
+/// `\n` line ends; `None` if it isn't there (a new file) or isn't text.
+pub fn text_at_rev(root: &Path, rev: &str, path: &Path) -> Option<String> {
+    // The path from the repository's root (`/tmp` may be `/private/tmp`).
+    let rel = path.strip_prefix(root).map(Path::to_path_buf).or_else(|_| {
+        let (r, p) = (root.canonicalize(), path.canonicalize());
+        match (r, p) {
+            (Ok(r), Ok(p)) => p.strip_prefix(&r).map(Path::to_path_buf).map_err(|_| ()),
+            _ => Err(()),
+        }
+    });
+    let rel = rel.ok()?;
+    let spec = format!("{rev}:{}", rel.to_string_lossy().replace('\\', "/"));
+    let out = Command::new(git_path())
+        .args(["-c", "color.ui=false", "--no-pager", "show", &spec])
+        .current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    oxide_text::decode(&out.stdout).ok().map(|(t, _)| t)
+}
+
 /// The commit message template (`commit.template`, D-651), as IntelliJ's
 /// `GitCommitTemplateTracker` reads it: the file it names (`~/` is the
 /// home folder; a relative path is from the repository), its text.

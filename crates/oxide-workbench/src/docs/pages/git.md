@@ -59,6 +59,29 @@ The gear beside **Amend** opens **Commit Options**:
 - **Author**: commit as someone else (`Name <email>`). The authors in the history are listed under the field; click one to use it. It applies to the next commit only.
 - **Sign-off commit**: the same as the setting above.
 - **Run Git hooks**: shown when the repository has commit hooks (`pre-commit`, `commit-msg`). Untick it to skip them (`git commit --no-verify`).
+- The commit checks, described next.
+
+### Commit checks
+
+Commit checks run on the files you're committing. Turn them on and off in **Commit Options** (the gear beside **Amend**), or in **Settings ▸ Version Control ▸ Commit ▸ Commit Checks**. The settings are kept per project.
+
+These run before the commit and may change the files:
+
+- **Reformat code** (off to start): formats each file, as {{action:editor.reformatCode}} does.
+- **Optimize imports** (off to start): optimizes each file's imports.
+- Checks a language adds, such as running its formatter. If one fails, OxIDE shows what it said and asks whether to commit anyway.
+
+These look for problems and don't change anything:
+
+- **Analyze code** (on to start): finds errors and warnings in the files, as their language servers report them. A server that checks files when they're saved checks them again first.
+- **Check TODO** (on to start): finds TODO and FIXME comments that the commit adds or edits. It also finds the ones in lines the commit changed.
+
+**Run advanced checks after a commit is done** is on to start, so failed checks never prevent a commit:
+
+- **With it on**, Analyze code and Check TODO run after the commit is made. If they find anything, the Commit window says **Commit contains problems** and lists what was found. **Review code analysis** shows the problems in the Problems tool window's **Code Analysis** tab. **Review TODO** lists the TODO items in the Find tool window. **Ignore** dismisses the message.
+- **With it off**, they run before the commit. If they find anything, the commit stops, and the Commit window says **Commit checks failed** with the same review links, plus **Commit Anyway**.
+
+While checks run, the Commit window shows which one is running; click **Stop** to stop them. Files that aren't open are opened in the background for their language servers, then closed again.
 
 ### Writing the commit message
 

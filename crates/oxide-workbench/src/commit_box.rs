@@ -6,7 +6,7 @@
 //! changed files' names (⌃Space), the `commit.template`, and Commit
 //! Options (the gear: Author, Sign-off commit, Run Git hooks).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use oxide_editor::EditorView;
@@ -26,12 +26,15 @@ pub struct OptionsDialog {
     pub(crate) overlay: WidgetId,
     pub(crate) choice: Rc<Cell<Option<usize>>>,
     pub(crate) author: WidgetId,
-    pub(crate) signoff: WidgetId,
-    pub(crate) hooks: Option<WidgetId>,
+    /// Each checkbox and the setting it sets.
+    pub(crate) toggles: Vec<(String, WidgetId)>,
 }
 
-/// The options dialog's fields: Author, Sign-off, Run Git hooks.
-type OptionIds = (WidgetId, WidgetId, Option<WidgetId>);
+/// The options dialog's fields: Author, and the checkboxes.
+type OptionIds = (WidgetId, Vec<(String, WidgetId)>);
+
+/// A group of the dialog: its title and its checkboxes (setting, title).
+type Group = (String, Vec<(String, String)>);
 
 /// What a commit asks of the repository before its options show: the
 /// template, the history's authors, and whether it has commit hooks.
@@ -485,20 +488,25 @@ impl Workbench {
         }
     }
 
-    /// Commit Options (the gear): Author (the history's authors listed
-    /// under it, a click putting one in), Sign-off commit, and Run Git
-    /// hooks when the repository has hooks.
+    /// Commit Options (the gear), IntelliJ's: **Git** (Author, the
+    /// history's authors listed under it, a click putting one in;
+    /// Sign-off commit; Run Git hooks when the repository has hooks),
+    /// **Commit Checks** (Reformat code, Optimize imports, the profiles'
+    /// checks; Analyze code and Check TODO too unless they run after the
+    /// commit) and **Advanced Commit Checks** (Run advanced checks after a
+    /// commit is done, and those two when it's on).
     pub(crate) fn show_commit_options(&mut self, tree: &mut WidgetTree) {
         if self.commit_options.is_some() {
             return;
         }
         let author_now = self.commit_author.clone().unwrap_or_default();
         let authors = Rc::new(self.commit_authors.clone());
-        let signoff_now = self.settings.bool("git.signoff");
-        let hooks_now = self
-            .hooks_shown()
-            .then(|| self.settings.bool("git.run_hooks"));
-        let ids: Rc<Cell<Option<OptionIds>>> = Rc::default();
+        let groups = self.option_groups();
+        let values: Vec<Vec<bool>> = groups
+            .iter()
+            .map(|(_, t)| t.iter().map(|(k, _)| self.settings.bool(k)).collect())
+            .collect();
+        let ids: Rc<RefCell<Option<OptionIds>>> = Rc::default();
         let out = ids.clone();
         let (overlay, choice) = Dialog::show_with(
             tree,
@@ -573,24 +581,74 @@ impl Workbench {
                         }),
                     );
                 }
-                let signoff = tree.add_child(col, Toggle::new("Sign-off commit", signoff_now));
-                let hooks =
-                    hooks_now.map(|on| tree.add_child(col, Toggle::new("Run Git hooks", on)));
+                let mut toggles = Vec::new();
+                for (g, (title, items)) in groups.iter().enumerate() {
+                    if g > 0 {
+                        tree.add_child(
+                            col,
+                            oxide_ui::kit::widgets::Label::new(title.clone()).bold(),
+                        );
+                    }
+                    for (i, (key, label)) in items.iter().enumerate() {
+                        let on = values[g][i];
+                        let t = tree.add_child(col, Toggle::new(label.clone(), on));
+                        toggles.push((key.clone(), t));
+                    }
+                }
                 tree.set_focus(Some(field));
-                out.set(Some((field, signoff, hooks)));
+                *out.borrow_mut() = Some((field, toggles));
             })),
             &["Cancel", "OK"],
             1,
             0,
         );
-        let (author, signoff, hooks) = ids.get().expect("the options were built");
+        let (author, toggles) = ids.borrow_mut().take().expect("the options were built");
         self.commit_options = Some(OptionsDialog {
             overlay,
             choice,
             author,
-            signoff,
-            hooks,
+            toggles,
         });
+    }
+
+    /// The dialog's groups after Author, as IntelliJ orders them.
+    fn option_groups(&self) -> Vec<Group> {
+        let item = |k: &str, t: &str| (k.to_string(), t.to_string());
+        let mut git = vec![item("git.signoff", "Sign-off commit")];
+        if self.hooks_shown() {
+            git.push(item("git.run_hooks", "Run Git hooks"));
+        }
+        let mut checks = vec![
+            item("commit.check.reformat", "Reformat code"),
+            item("commit.check.imports", "Optimize imports"),
+        ];
+        checks.extend(
+            self.profile_commit_checks
+                .iter()
+                .map(|c| item(c.setting, c.title)),
+        );
+        let advanced = vec![
+            item("commit.check.analyze", "Analyze code"),
+            item("commit.check.todo", "Check TODO"),
+        ];
+        let mut out = vec![("Git".to_string(), git)];
+        if self.settings.bool("commit.postpone_slow_checks") {
+            out.push(("Commit Checks".into(), checks));
+            let mut post = vec![item(
+                "commit.postpone_slow_checks",
+                "Run advanced checks after a commit is done",
+            )];
+            post.extend(advanced);
+            out.push(("Advanced Commit Checks".into(), post));
+        } else {
+            checks.extend(advanced);
+            checks.push(item(
+                "commit.postpone_slow_checks",
+                "Run advanced checks after a commit is done",
+            ));
+            out.push(("Commit Checks".into(), checks));
+        }
+        out
     }
 
     /// Whether Run Git hooks shows: the repository has commit hooks.
@@ -609,8 +667,8 @@ impl Workbench {
     }
 
     /// The options dialog, answered: OK keeps the author for the next
-    /// commit (as IntelliJ's, it's cleared after it) and sets Sign-off
-    /// and Run Git hooks for the project.
+    /// commit (as IntelliJ's, it's cleared after it) and sets the
+    /// checkboxes' settings for the project.
     fn run_commit_options(&mut self, tree: &mut WidgetTree) {
         let Some(d) = &self.commit_options else {
             return;
@@ -629,13 +687,11 @@ impl Workbench {
                 .map(|t| t.text().trim().to_string())
                 .unwrap_or_default();
             self.commit_author = (!author.is_empty()).then_some(author);
-            let signoff = tree
-                .get_mut_quiet::<Toggle>(d.signoff)
-                .is_some_and(|t| t.is_on());
-            self.set_project_bool("git.signoff", signoff);
-            if let Some(h) = d.hooks {
-                let on = tree.get_mut_quiet::<Toggle>(h).is_some_and(|t| t.is_on());
-                self.set_project_bool("git.run_hooks", on);
+            for (key, id) in &d.toggles {
+                let on = tree.get_mut_quiet::<Toggle>(*id).is_some_and(|t| t.is_on());
+                if on != self.settings.bool(key) {
+                    self.set_project_bool(key, on);
+                }
             }
         }
         if tree.is_overlay(d.overlay) {

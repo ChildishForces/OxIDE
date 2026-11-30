@@ -160,8 +160,101 @@ impl BackgroundTask for CargoFmt {
     }
 }
 
+/// Run rustfmt before a commit (D-652), intellij-rust's
+/// `RustfmtCheckinFactory`: each Rust file being committed formatted in
+/// place by `rustfmt`, with its package's edition and the Rust page's
+/// extra arguments; the first failure stops it and asks whether to commit
+/// anyway.
+pub fn commit_check() -> oxide_workbench::profile::CommitCheck {
+    oxide_workbench::profile::CommitCheck {
+        title: "Run rustfmt",
+        setting: "rust.commit.rustfmt",
+        prepare: std::rc::Rc::new(|settings: &Settings, _root: &std::path::Path| {
+            let extra: Vec<String> = settings
+                .text("rust.rustfmt.extra_args")
+                .split_whitespace()
+                .map(str::to_string)
+                .collect();
+            Box::new(move |files: &[PathBuf]| rustfmt_files(files, &extra))
+        }),
+    }
+}
+
+/// rustfmt's arguments for a file of an `edition` package.
+pub fn rustfmt_args(edition: u16, extra: &[String], file: &std::path::Path) -> Vec<String> {
+    let mut a = vec!["--edition".to_string(), edition.to_string()];
+    a.extend(extra.iter().cloned());
+    a.push(file.display().to_string());
+    a
+}
+
+fn rustfmt_files(
+    files: &[PathBuf],
+    extra: &[String],
+) -> Result<(), oxide_workbench::profile::CheckFailure> {
+    let fail = |header: Option<String>, message: String| oxide_workbench::profile::CheckFailure {
+        title: "Rustfmt".into(),
+        header,
+        message,
+    };
+    for f in files
+        .iter()
+        .filter(|f| f.extension().is_some_and(|e| e == "rs"))
+    {
+        let Some(pkg) = crate::refactor::model::package_of(f) else {
+            continue;
+        };
+        let edition = crate::refactor::model::package_edition(&pkg);
+        let out = std::process::Command::new("rustfmt")
+            .args(rustfmt_args(edition, extra, f))
+            .current_dir(&pkg)
+            .output();
+        match out {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(fail(None, "Rustfmt is not installed.".into()));
+            }
+            Err(e) => return Err(fail(None, format!("Failed to run rusfmt.\n{e}"))),
+            Ok(o) if !o.status.success() => {
+                let text = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                let message = if text.is_empty() {
+                    "Failed to run rusfmt.".to_string()
+                } else {
+                    text
+                };
+                return Err(fail(
+                    Some(format!("Rustfmt failed to format {}", f.display())),
+                    message,
+                ));
+            }
+            Ok(_) => {}
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rustfmt_before_a_commit_takes_the_edition_and_extra_arguments() {
+        let a = super::rustfmt_args(
+            2021,
+            &["--config".into(), "max_width=80".into()],
+            std::path::Path::new("/p/src/a.rs"),
+        );
+        assert_eq!(
+            a,
+            [
+                "--edition",
+                "2021",
+                "--config",
+                "max_width=80",
+                "/p/src/a.rs"
+            ]
+        );
+        let c = super::commit_check();
+        assert_eq!((c.title, c.setting), ("Run rustfmt", "rust.commit.rustfmt"));
+    }
+
     #[test]
     fn cargo_fmt_args_take_rustfmts_after_a_separator() {
         assert_eq!(super::args(""), ["fmt", "--all"]);

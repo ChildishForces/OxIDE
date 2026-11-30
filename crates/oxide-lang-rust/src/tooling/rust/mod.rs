@@ -102,6 +102,17 @@ impl LanguageProfile for RustProfile {
             // The Cargo page in Settings (D-160): on-save checks configure
             // rust-analyzer; syncing configures the sync task.
             settings: vec![
+                // Commit Options' Run rustfmt (D-652), intellij-rust's
+                // `RsVcsConfiguration.rustFmt`: off to start.
+                SettingDef::bool(
+                    "rust.commit.rustfmt",
+                    "Run rustfmt",
+                    "Version Control/Commit",
+                    false,
+                )
+                .section("Commit Checks")
+                .help("Formats the Rust files being committed with rustfmt before the commit.")
+                .per_project(),
                 SettingDef::bool("cargo.check_on_save", "Check on save", PAGE, true)
                     .help("Runs the check command after every save, autosaves included.")
                     .per_project(),
@@ -276,6 +287,8 @@ impl LanguageProfile for RustProfile {
             }],
             // The Project tree's Run 'Test …' (D-621).
             tests_in: Some(crate::run::tests_in),
+            // Run rustfmt before a commit (D-652).
+            commit_checks: vec![fmt::commit_check()],
         }
     }
 }
