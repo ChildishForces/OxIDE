@@ -23,6 +23,9 @@ pub struct Selection {
     /// line, `false`: an old one, its removal), and the line's place in
     /// the change.
     pub lines: HashSet<(u64, bool, usize)>,
+    /// Only the change at these lines (now) goes in (D-654: committed
+    /// from its gutter marker); a removal's is the line it was before.
+    pub only: Option<std::ops::Range<usize>>,
 }
 
 /// How much of something is included.
@@ -44,7 +47,18 @@ pub fn key(old: &[&str], new: &[&str], c: &LineChange) -> u64 {
 
 impl Selection {
     pub fn is_empty(&self) -> bool {
-        self.excluded.is_empty() && self.lines.is_empty()
+        self.excluded.is_empty() && self.lines.is_empty() && self.only.is_none()
+    }
+
+    /// Whether `c` is the change `only` names (always, without one).
+    fn chosen(&self, c: &LineChange) -> bool {
+        self.only.as_ref().is_none_or(|r| {
+            if c.new.is_empty() || r.is_empty() {
+                c.new.start == r.start
+            } else {
+                c.new.start < r.end && r.start < c.new.end
+            }
+        })
     }
 
     /// Whether line `i` (of the change's `new` side if `new`, else its old
@@ -145,16 +159,17 @@ pub fn content(old: &str, new: &str, sel: &Selection) -> String {
     let mut at = 0;
     for c in oxide_git::line_changes(old, new) {
         let k = key(&ol, &nl, &c);
+        let chosen = sel.chosen(&c);
         for l in &ol[at.min(ol.len())..c.old.start.min(ol.len())] {
             out.push_str(l);
         }
         for (j, l) in ol[c.old.clone()].iter().enumerate() {
-            if !sel.line_in(k, false, j) {
+            if !chosen || !sel.line_in(k, false, j) {
                 out.push_str(l);
             }
         }
         for (j, l) in nl[c.new.clone()].iter().enumerate() {
-            if sel.line_in(k, true, j) {
+            if chosen && sel.line_in(k, true, j) {
                 out.push_str(l);
             }
         }
@@ -199,6 +214,27 @@ mod tests {
         let mut s = Selection::default();
         s.toggle_line(ch[0].0, &ch[0].1, false, 0);
         assert_eq!(content(OLD, NEW, &s), "a\nb\nB\nc\nd\ne\nf\ng\n");
+    }
+
+    #[test]
+    fn only_the_change_at_some_lines() {
+        // From the gutter: only `f, g` (new lines 5..7).
+        let s = Selection {
+            only: Some(5..7),
+            ..Default::default()
+        };
+        assert_eq!(content(OLD, NEW, &s), "a\nb\nc\nd\ne\nf\ng\n");
+        let s = Selection {
+            only: Some(1..2),
+            ..Default::default()
+        };
+        assert_eq!(content(OLD, NEW, &s), "a\nB\nc\nd\ne\n");
+        // A removal: the line it was before.
+        let s = Selection {
+            only: Some(1..1),
+            ..Default::default()
+        };
+        assert_eq!(content("a\nb\nc\n", "a\nc\n", &s), "a\nc\n");
     }
 
     #[test]

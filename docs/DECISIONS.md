@@ -9552,6 +9552,21 @@ Chris's answers to the questions left in D-616, D-618, D-622, D-623, D-625, D-62
     - The unified viewer's gutter showed the change and line boxes.
   - A bug found on the way: the group's file count counted a partly ticked file twice.
 
+### D-654 · Commit from the gutter
+
+- **What:** S7's commit from the gutter, IntelliJ's `CommitChunkPanel`:
+  - A change marker's popup now has a message field, "Commit this change" as its placeholder, with **Amend** and **Commit** beside it.
+  - **Enter** in the field (or the button) commits that change alone, once there's a message. Enter with no message does nothing.
+  - It goes through the Commit window's way: commit checks, the message into the history, then a partial commit (D-653). The text committed is HEAD's with only the change at the marker's lines (a removal's is the line it was before).
+  - The file's other changes stay uncommitted, and the file's diff checkboxes keep their choices.
+- **A fix it needed:** a new commit used to be refused while the last commit's checks still ran after it. Now only checks that run before a commit hold up another commit. The last one's post-commit checks are set aside.
+- **Not built:** IntelliJ's popup can also move the change to another changelist. OxIDE has no changelists yet; they're in S9.
+- **Where:** `git.rs` (`HunkPopup`'s commit row: a `CommitRow` widget takes Enter; `HunkAction::Commit`), `partial::Selection::only`, the hunk handling in `lib.rs`.
+- **Verified:**
+  - `partial.rs`'s test: only an added change, only a modified one, a removal.
+  - The workbench's test: the popup's field, Enter with no message, then a message: HEAD gets `seven` and the working tree is clean.
+  - Live on a copy: clicking the `lambda`/`mu` marker, typing in the field and pressing Enter made the commit "Add lambda and mu" with those two lines only. The `ALPHA` change stayed uncommitted.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

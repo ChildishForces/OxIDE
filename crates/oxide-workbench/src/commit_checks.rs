@@ -209,9 +209,15 @@ impl Workbench {
     /// Commit pressed (D-652): the checks that run before it, then the
     /// commit; or the commit straight away when none do.
     pub(crate) fn start_commit(&mut self, tree: &mut WidgetTree, req: CommitRequest) {
-        if self.check_run.is_some() {
-            self.notice = Some("Commit checks are running".into());
-            return;
+        // Another commit's checks before it: wait for them. The last
+        // commit's, after it: set aside for this one.
+        match &self.check_run {
+            Some(run) if run.req.is_some() => {
+                self.notice = Some("Commit checks are running".into());
+                return;
+            }
+            Some(_) => self.end_checks(tree),
+            None => {}
         }
         self.clear_checks_row(tree);
         let s = &self.settings;
@@ -818,7 +824,12 @@ impl Workbench {
         }
         self.committing = Some(req.files.clone());
         // A partly ticked file's selection goes with its commit.
-        for (p, _) in &req.parts {
+        for (p, sel) in &req.parts {
+            // A change committed from the gutter leaves the diff's
+            // choices for the rest as they were.
+            if sel.only.is_some() {
+                continue;
+            }
             if let Some(pc) = self.partials.get(p) {
                 *pc.selection.borrow_mut() = Default::default();
                 pc.version.set(pc.version.get() + 1);

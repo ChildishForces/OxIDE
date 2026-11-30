@@ -728,25 +728,110 @@ mod tests {
 }
 
 /// What a change marker's popup was asked to do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HunkAction {
     Rollback,
     ShowDiff,
+    /// Commit this change alone (D-654, IntelliJ's commit from the
+    /// gutter), with this message, amending the last commit or not.
+    Commit {
+        message: String,
+        amend: bool,
+    },
 }
 
-/// A change marker's popup (IntelliJ's): Rollback and Show Diff, then the
-/// lines as they were at `HEAD`.
+/// A change marker's popup (IntelliJ's): Rollback and Show Diff, the
+/// lines as they were at `HEAD`, and a field to commit this change.
 #[derive(Default)]
 pub struct HunkPopup {
     open: Option<OpenHunk>,
+    /// Its commit message field (D-654).
+    field: Option<WidgetId>,
 }
 
 type OpenHunk = (
     WidgetId,
     WidgetId,
     Hunk,
-    std::rc::Rc<std::cell::Cell<Option<HunkAction>>>,
+    std::rc::Rc<std::cell::RefCell<Option<HunkAction>>>,
 );
+
+/// The popup's commit row (D-654): Enter in its field (or ⌘⏎) commits,
+/// once there's a message.
+struct CommitRow {
+    field: std::rc::Rc<std::cell::Cell<Option<WidgetId>>>,
+    amend: std::rc::Rc<std::cell::Cell<Option<WidgetId>>>,
+    chosen: std::rc::Rc<std::cell::RefCell<Option<HunkAction>>>,
+}
+
+/// The commit row's message and Amend, as a commit asks for them.
+fn commit_action(
+    cx: &mut oxide_ui::kit::EventCx,
+    field: Option<WidgetId>,
+    amend: Option<WidgetId>,
+) -> Option<HunkAction> {
+    use oxide_ui::kit::widgets::{TextField, Toggle};
+    let message = cx
+        .widget_mut::<TextField>(field?)?
+        .text()
+        .trim()
+        .to_string();
+    if message.is_empty() {
+        return None;
+    }
+    let amend = amend
+        .and_then(|a| cx.widget_mut::<Toggle>(a).map(|t| t.is_on()))
+        .unwrap_or(false);
+    Some(HunkAction::Commit { message, amend })
+}
+
+impl oxide_ui::kit::Widget for CommitRow {
+    fn style(&self) -> oxide_ui::kit::taffy::Style {
+        use oxide_ui::kit::taffy::{AlignItems, FlexDirection, LengthPercentage, Style};
+        Style {
+            flex_direction: FlexDirection::Row,
+            align_items: AlignItems::CENTER,
+            gap: oxide_ui::kit::taffy::Size {
+                width: LengthPercentage::length(6.0),
+                height: LengthPercentage::length(0.0),
+            },
+            margin: oxide_ui::kit::taffy::Rect {
+                left: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                right: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                top: oxide_ui::kit::taffy::LengthPercentageAuto::length(6.0),
+                bottom: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn perform(&mut self, cx: &mut oxide_ui::kit::EventCx, action: &oxide_ui::kit::Action) -> bool {
+        use oxide_ui::kit::actions::INSERT_NEWLINE;
+        if *action != INSERT_NEWLINE {
+            return false;
+        }
+        let (field, amend) = (self.field.get(), self.amend.get());
+        let picked = commit_action(cx, field, amend);
+        if let Some(a) = picked {
+            *self.chosen.borrow_mut() = Some(a);
+            cx.set_needs_display();
+        }
+        true
+    }
+
+    fn draw(&mut self, _cx: &mut oxide_ui::kit::DrawCx) {}
+
+    fn validate(&self, action: &oxide_ui::kit::Action) -> bool {
+        *action == oxide_ui::kit::actions::INSERT_NEWLINE
+    }
+
+    fn accessibility(&mut self, cx: &mut oxide_ui::kit::AccessCx) {
+        cx.node.set_role(accesskit::Role::Group);
+        cx.node.set_label("Commit this change");
+    }
+
+    oxide_ui::impl_as_any!();
+}
 
 /// Lines of `HEAD` text shown at most.
 const SHOWN_LINES: usize = 15;
@@ -771,7 +856,7 @@ impl HunkPopup {
                 ..Default::default()
             },
         );
-        let chosen: std::rc::Rc<std::cell::Cell<Option<HunkAction>>> = Default::default();
+        let chosen: std::rc::Rc<std::cell::RefCell<Option<HunkAction>>> = Default::default();
         let gap = LengthPercentage::length(6.0);
         let row = tree.add_child(
             popup,
@@ -791,9 +876,40 @@ impl HunkPopup {
             let c = chosen.clone();
             tree.add_child(
                 row,
-                Button::new(title).on_click(move |_| c.set(Some(action))),
+                Button::new(title).on_click(move |_| *c.borrow_mut() = Some(action.clone())),
             );
         }
+        // Commit this change (D-654): its message, Amend, and Commit.
+        let field_id: std::rc::Rc<std::cell::Cell<Option<WidgetId>>> = Default::default();
+        let amend_id: std::rc::Rc<std::cell::Cell<Option<WidgetId>>> = Default::default();
+        let commit_row = tree.add_child(
+            popup,
+            CommitRow {
+                field: field_id.clone(),
+                amend: amend_id.clone(),
+                chosen: chosen.clone(),
+            },
+        );
+        let field = tree.add_child(
+            commit_row,
+            oxide_ui::kit::widgets::TextField::new("Commit this change").width(260.0),
+        );
+        field_id.set(Some(field));
+        self.field = Some(field);
+        let amend = tree.add_child(
+            commit_row,
+            oxide_ui::kit::widgets::Toggle::new("Amend", false),
+        );
+        amend_id.set(Some(amend));
+        let (c, f, a) = (chosen.clone(), field_id.clone(), amend_id.clone());
+        tree.add_child(
+            commit_row,
+            Button::new("Commit").on_click(move |cx| {
+                if let Some(act) = commit_action(cx, f.get(), a.get()) {
+                    *c.borrow_mut() = Some(act);
+                }
+            }),
+        );
         if !hunk.old_text.is_empty() {
             let pad = LengthPercentage::length(6.0);
             let old = tree.add_child(
@@ -840,7 +956,8 @@ impl HunkPopup {
         tree: &mut oxide_ui::kit::WidgetTree,
     ) -> Option<(WidgetId, Hunk, HunkAction)> {
         let (popup, editor, hunk, chosen) = self.open.as_ref()?;
-        if let Some(a) = chosen.get() {
+        let taken = chosen.borrow_mut().take();
+        if let Some(a) = taken {
             let out = (*editor, hunk.clone(), a);
             let popup = *popup;
             self.open = None;
@@ -851,6 +968,12 @@ impl HunkPopup {
             self.open = None;
         }
         None
+    }
+
+    /// The commit message field (tests).
+    #[cfg(test)]
+    pub fn field_for_tests(&self) -> Option<WidgetId> {
+        self.open.as_ref().and(self.field)
     }
 
     pub fn close(&mut self, tree: &mut oxide_ui::kit::WidgetTree) {

@@ -125,10 +125,11 @@ Select a file and click **Rollback** to undo its changes and put it back as it w
 
 Lines you've changed since the last commit are marked at the right edge of the editor's gutter: green for added lines, blue for modified ones, and a small grey mark where lines were deleted. They update as you type.
 
-Click a marker to see the lines as they were, with two actions:
+Click a marker to see the lines as they were, with these actions:
 
-- **Rollback** puts those lines back as they were in the last commit (one undo step);
+- **Rollback** puts those lines back as they were in the last commit (one undo step).
 - **Show Diff** opens the diff viewer for the file.
+- **Commit this change**: click the field, type a message and press Enter (or click **Commit**). Only this change is committed; the file's other changes stay uncommitted. Tick **Amend** to add it to the last commit instead. The commit checks run as they do for the Commit tool window.
 
 {{action:editor.nextChange}} and {{action:editor.previousChange}} move the caret to the next or previous marker in the file, going round past the end.
 

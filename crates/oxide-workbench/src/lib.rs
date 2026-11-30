@@ -15819,6 +15819,27 @@ impl Workbench {
                         self.show_diff(tree, &path);
                     }
                 }
+                // Commit this change alone (D-654), with the commit
+                // checks, as the Commit window commits.
+                git::HunkAction::Commit { message, amend } => {
+                    if let Some(path) = self.path_of(editor) {
+                        self.save_everything(tree);
+                        let only = partial::Selection {
+                            only: Some(hunk.marker.lines.clone()),
+                            ..Default::default()
+                        };
+                        self.start_commit(
+                            tree,
+                            commit_checks::CommitRequest {
+                                files: vec![path.clone()],
+                                message,
+                                amend,
+                                push: false,
+                                parts: vec![(path, only)],
+                            },
+                        );
+                    }
+                }
             }
         }
     }
@@ -20831,6 +20852,47 @@ mod tests {
             wb.partials[&a].selection.borrow().is_empty(),
             "the selection went with the commit"
         );
+        // Commit from the gutter (D-654): the `seven` change alone, from
+        // its marker's popup, a message typed and Enter.
+        wb.open(&mut tree, &a).unwrap();
+        let editor = wb.all_docs().into_iter().find(|(_, p)| *p == a).unwrap().0;
+        let hunk = git::Hunk {
+            marker: oxide_editor::ChangeMarker {
+                lines: 6..7,
+                kind: oxide_editor::ChangeKind::Added,
+            },
+            old_text: String::new(),
+        };
+        wb.hunk_popup.show(
+            &mut tree,
+            editor,
+            hunk,
+            oxide_render::Rect::new(100.0, 100.0, 1.0, 16.0),
+        );
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        let field = wb.hunk_popup.field_for_tests().expect("the field");
+        tree.set_focus(Some(field));
+        // Enter with no message: nothing.
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        wb.run_git(&mut tree);
+        assert!(wb.hunk_popup.field_for_tests().is_some(), "still open");
+        tree.key_event(&oxide_ui::kit::Event::Ime(winit::event::Ime::Commit(
+            "Add seven".into(),
+        )));
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        for _ in 0..400 {
+            wb.run_git(&mut tree);
+            wb.run_checks(&mut tree);
+            if oxide_git::cli::git(&dir, &["log", "-1", "--format=%s"]).unwrap() == "Add seven" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(
+            git(&["show", "HEAD:a.txt"]),
+            "ONE\ntwo\nthree\nfour\nfive\nsix\nseven"
+        );
+        assert_eq!(git(&["status", "--porcelain"]), "");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
