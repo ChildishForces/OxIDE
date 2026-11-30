@@ -198,7 +198,7 @@
 **Done** (D-627, D-628).
 
 - [x] **Live templates** (§3 Live templates; High) (D-627)
-- [x] Create and edit templates (§3 Live templates; Medium) (D-628)
+- [x] Create and edit templates (§3 Live templates; Medium) (D-628, D-643 to D-647)
 
 ### S7. VCS: commit and push
 

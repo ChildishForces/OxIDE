@@ -9424,6 +9424,20 @@ Chris's answers to the questions left in D-616, D-618, D-622, D-623, D-625, D-62
 - **Differs from IntelliJ:** no separator before the templates (the list has none yet, D-185), and no letter mnemonics.
 - **Verified:** a workbench test (the rows and their order, choosing one wraps `x + y`); live (`/tmp/oxide-s1/b2`): ⌥⌘T on `a + b` listed Rust's `if` … `unsafe { }`, then "dbg. dbg!(selection)" and Configure Live Templates….
 
+### D-647 · Settings ▸ Editor ▸ Live Templates, finished as IntelliJ's
+
+- **What:** D-628's gaps, from intellij-community's `TemplateListPanel`, `LiveTemplateTree`, `LiveTemplateSettingsEditor` and `EditVariableDialog`:
+  - **Checkboxes:** each template's (`deactivated`) and each group's (all on, else all off when all are; mixed when some are), drawn in the list's rows (`StyledRow::check`, `ListView::on_check`, read out as toggled; a new kit feature).
+  - **Options:** "Expand with" (IntelliJ's order: Default (the default key), Space, Tab, Enter, None) and "Reformat according to style". "Shorten FQ names" isn't shown, as RustRover doesn't (D-645).
+  - **By default expand with** (Tab, Enter, Space) under the list (D-643's setting).
+  - **Edit Variables…** opens **Edit Template Variables**: a row per variable in Tab order (Name, Expression, Default value, Skip if defined), ↑ and ↓ to reorder (Tab follows), OK keeping the changes, Cancel dropping them. It replaces D-628's variables under the text.
+  - **Copy, Paste and Delete in the list** (`ListView::on_actions`): ⌘C copies the selected template, or a group's all, as `<template>` elements (`template_xml`, as `performCopy`); ⌘V adds `<template>` elements to the selected group, `1` appended to an abbreviation the group has (`parse_pasted`, as `performPaste`); Delete removes.
+  - **Apply and OK refused** for an empty abbreviation, an empty text, or two templates by one abbreviation in a group, with IntelliJ's messages, in the Settings window's footer, its page shown (`SettingsDialog::validator`, a new hook; `live_templates_page::problem`). The page's working copy is checked, since the draft can't hold two templates by one name.
+- **Found and fixed:** D-644 read the system clipboard for every template inserted; from tests on parallel threads that threw AppKit's exception ("Rust cannot catch foreign exceptions") under `OXIDE_VERIFY_LAYOUT=panic`. It's read now only for a template whose variables use `clipboard()`, and `oxide_ui::clipboard::stand_in_for_tests` gives other crates' tests a per-thread stand-in. Before the stand-in, this entry's page test copied a template's XML to the real clipboard during test runs.
+- **Verified:** a workbench test (the boxes, the options, the default key in the draft, the dialog reordering only on OK and Tab following, Copy then Paste giving `aa1`, the duplicate refused with IntelliJ's words), the existing page tests, kit-spike `--verify-partial` (0 differing pixels) and the live template tests under `OXIDE_VERIFY_LAYOUT=panic` (four runs, parallel). Live (`/tmp/oxide-s1/b2`, Save as Live Template): the page with its boxes, Edit Variables…, Options and By default expand with. The dialog wasn't opened live: the snapshot's clicks in the Settings window landed elsewhere.
+- **A group's mixed state:** some of its templates on and some off shows the accent with a dash (`StyledRow::mixed`, read out as mixed), as IntelliJ's checkbox tree.
+- **Differs from IntelliJ:** no Move to group submenu (the form's Group field moves a template); Space on a row doesn't tick it (the list gets no typed keys).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

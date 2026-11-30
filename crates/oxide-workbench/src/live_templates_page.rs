@@ -16,14 +16,14 @@ use oxide_ui::kit::taffy::{
     Size, Style,
 };
 use oxide_ui::kit::widgets::{
-    Button, Label, ListView, Panel, ScrollView, StyledRow, TextField, Toggle,
+    Button, Dialog, Label, ListView, Panel, PopUpButton, ScrollView, StyledRow, TextField, Toggle,
 };
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
 
 use crate::live_templates::{
-    ContextType, EVERYWHERE, LiveTemplate, UserEntry, Variable, diff, effective, enabled_in,
-    from_json, to_json, variable_names,
+    ContextType, EVERYWHERE, EXPAND_WITH_KEY, ExpandWith, LiveTemplate, UserEntry, Variable, diff,
+    effective, enabled_in, from_json, parse_pasted, template_xml, to_json, variable_names,
 };
 use crate::settings::Settings;
 
@@ -35,7 +35,7 @@ const BODY_H: f32 = 480.0;
 pub const USER_GROUP: &str = "User";
 
 #[derive(Clone, Debug, PartialEq)]
-enum Req {
+pub(crate) enum Req {
     Select(usize),
     Filter(String),
     Add,
@@ -46,9 +46,59 @@ enum Req {
     Description(String),
     Group(String),
     Expression(String, String),
-    Default(String, String),
     Skip(String, bool),
     Context(&'static str, bool),
+    /// A row's checkbox (D-647): a template on or off, or a group's all.
+    Check(usize),
+    /// Options (D-647): "Expand with" (IntelliJ's order: the default,
+    /// Space, Tab, Enter, None), "Reformat according to style", and the
+    /// page's "By default expand with" (Tab, Enter, Space).
+    ExpandWith(usize),
+    Reformat(bool),
+    DefaultExpand(usize),
+    /// Edit Variables… and its dialog: a row moved up or down, OK.
+    EditVariables,
+    MoveVar(usize, bool),
+    /// The list's Copy, Paste and Delete (IntelliJ's `LiveTemplateTree`).
+    Copy,
+    Paste,
+}
+
+/// The "Expand with" choices, IntelliJ's order (D-647).
+const EXPAND_CHOICES: [ExpandWith; 5] = [
+    ExpandWith::Default,
+    ExpandWith::Space,
+    ExpandWith::Tab,
+    ExpandWith::Enter,
+    ExpandWith::None,
+];
+
+/// "By default expand with"'s choices.
+const DEFAULT_CHOICES: [(&str, ExpandWith); 3] = [
+    ("Tab", ExpandWith::Tab),
+    ("Enter", ExpandWith::Enter),
+    ("Space", ExpandWith::Space),
+];
+
+fn key_name(k: ExpandWith) -> &'static str {
+    match k {
+        ExpandWith::Tab | ExpandWith::Default => "Tab",
+        ExpandWith::Enter => "Enter",
+        ExpandWith::Space => "Space",
+        ExpandWith::None => "None",
+    }
+}
+
+/// A dialog's choice cell.
+type Choice = Rc<std::cell::Cell<Option<usize>>>;
+
+/// Edit Template Variables while it's open (D-647): its dialog, the
+/// variables as edited (Tab order), and the box its rows are in.
+struct VarsDialog {
+    overlay: WidgetId,
+    choice: Choice,
+    vars: Rc<RefCell<Vec<Variable>>>,
+    rows: Rc<std::cell::Cell<Option<WidgetId>>>,
 }
 
 /// A row of the list: a group's header or a template (its index).
@@ -85,6 +135,14 @@ pub struct LiveTemplatesPage {
     /// The selected row is to be scrolled into view (once the list has
     /// its size).
     reveal: bool,
+    /// Edit Template Variables, while open.
+    vars_dialog: Option<VarsDialog>,
+    /// The list's row last selected (a group's row too, for Copy and
+    /// Paste).
+    group_row: std::cell::Cell<Option<usize>>,
+    /// What stops Apply now (D-647), for the Settings window's check: the
+    /// working copy may hold what the draft can't (two by one name).
+    problem_cell: Rc<RefCell<Option<String>>>,
 }
 
 fn row_style(gap: f32) -> Style {
@@ -136,6 +194,7 @@ impl LiveTemplatesPage {
         built_in: Vec<LiveTemplate>,
         types: Vec<ContextType>,
         new: Option<LiveTemplate>,
+        problem_cell: Rc<RefCell<Option<String>>>,
     ) -> Self {
         let reqs: Rc<RefCell<Vec<Req>>> = Rc::default();
         let shown: Rc<RefCell<Shown>> = Rc::default();
@@ -195,7 +254,32 @@ impl LiveTemplatesPage {
             list_box,
             ListView::styled(0, move |i| row_view(&s.borrow(), i))
                 .labeled("Live templates")
-                .on_select(move |_, i| p(Req::Select(i))),
+                .on_select(move |_, i| p(Req::Select(i)))
+                .on_check({
+                    let p = push(&reqs);
+                    move |_, i| p(Req::Check(i))
+                })
+                .on_actions(
+                    vec![
+                        oxide_ui::kit::actions::COPY,
+                        oxide_ui::kit::actions::PASTE,
+                        oxide_ui::kit::actions::DELETE_BACKWARD,
+                        oxide_ui::kit::actions::DELETE_FORWARD,
+                    ],
+                    {
+                        let p = push(&reqs);
+                        move |_, a, _| {
+                            use oxide_ui::kit::actions::*;
+                            p(if *a == COPY {
+                                Req::Copy
+                            } else if *a == PASTE {
+                                Req::Paste
+                            } else {
+                                Req::Remove
+                            })
+                        }
+                    },
+                ),
         );
         // The form scrolls when it's taller than the window.
         let pane_box = tree.add_child(
@@ -226,6 +310,22 @@ impl LiveTemplatesPage {
                 ..column(8.0)
             }),
         );
+        // "By default expand with" (D-647), under the list as IntelliJ's.
+        let foot = tree.add_child(parent, Panel::new(row_style(8.0)));
+        tree.add_child(foot, Label::new("By default expand with"));
+        let current = ExpandWith::from_setting(&draft.borrow().text(EXPAND_WITH_KEY));
+        let p = push(&reqs);
+        tree.add_child(
+            foot,
+            PopUpButton::new(
+                DEFAULT_CHOICES.iter().map(|(n, _)| n.to_string()).collect(),
+                DEFAULT_CHOICES
+                    .iter()
+                    .position(|(_, k)| *k == current)
+                    .unwrap_or(0),
+            )
+            .on_change(move |_, i| p(Req::DefaultExpand(i))),
+        );
         let templates = effective(&built_in, &from_json(&draft.borrow().live_templates()));
         shown.borrow_mut().templates = templates;
         let mut page = Self {
@@ -245,7 +345,11 @@ impl LiveTemplatesPage {
             contexts: None,
             vars_for: Vec::new(),
             reveal: false,
+            vars_dialog: None,
+            group_row: std::cell::Cell::new(None),
+            problem_cell,
         };
+        page.publish_problem();
         if let Some(t) = new {
             let mut t = t;
             t.name = page.unique_name(&t.group, &t.name);
@@ -300,6 +404,11 @@ impl LiveTemplatesPage {
         self.draft
             .borrow_mut()
             .set_live_templates(to_json(&entries));
+        self.publish_problem();
+    }
+
+    fn publish_problem(&self) {
+        *self.problem_cell.borrow_mut() = problem(&self.shown.borrow().templates);
     }
 
     /// The list's rows again: groups in order, each one's templates by
@@ -430,74 +539,168 @@ impl LiveTemplatesPage {
             Label::new("$NAME$ a variable · $END$ the end · $SELECTION$ · $$ for $")
                 .color(theme::TEXT_MUTED),
         );
-        tree.add_child(self.pane, Label::new("Variables:").bold());
-        self.vars = Some(tree.add_child(self.pane, Panel::new(column(4.0))));
-        self.build_vars(tree);
+        // Edit Variables… (D-647), IntelliJ's: a dialog of them.
+        let p = push(&self.reqs);
+        let row = tree.add_child(self.pane, Panel::new(row_style(0.0)));
+        let edit_vars = tree.add_child(
+            row,
+            Button::new("Edit Variables…").on_click(move |_| p(Req::EditVariables)),
+        );
+        self.vars = Some(edit_vars);
+        self.vars_for = variable_names(&t);
+        if let Some(b) = tree.get_mut::<Button>(edit_vars) {
+            b.set_enabled(!self.vars_for.is_empty());
+        }
+        // Options (D-647): Expand with, Reformat according to style.
+        tree.add_child(self.pane, Label::new("Options").bold());
+        let row = tree.add_child(self.pane, Panel::new(row_style(8.0)));
+        caption(tree, row, "Expand with", 96.0);
+        let default = ExpandWith::from_setting(&self.draft.borrow().text(EXPAND_WITH_KEY));
+        let p = push(&self.reqs);
+        tree.add_child(
+            row,
+            PopUpButton::new(
+                EXPAND_CHOICES
+                    .iter()
+                    .map(|k| match k {
+                        ExpandWith::Default => format!("Default ({})", key_name(default)),
+                        k => key_name(*k).to_string(),
+                    })
+                    .collect(),
+                EXPAND_CHOICES
+                    .iter()
+                    .position(|k| *k == t.expand_with)
+                    .unwrap_or(0),
+            )
+            .on_change(move |_, i| p(Req::ExpandWith(i))),
+        );
+        let p = push(&self.reqs);
+        tree.add_child(
+            self.pane,
+            Toggle::new("Reformat according to style", t.reformat)
+                .on_change(move |_, on| p(Req::Reformat(on))),
+        );
         tree.add_child(self.pane, Label::new("Applicable in:").bold());
         self.contexts = Some(tree.add_child(self.pane, Panel::new(column(2.0))));
         self.build_contexts(tree);
         tree.set_needs_layout();
     }
 
-    /// The variables' rows: name, expression, default value, Skip if
-    /// defined.
-    fn build_vars(&mut self, tree: &mut WidgetTree) {
-        let (Some(boxed), Some(t)) = (self.vars, self.selected()) else {
+    /// Edit Template Variables (D-647), IntelliJ's `EditVariableDialog`:
+    /// a row per variable in Tab order (Name, Expression, Default value,
+    /// Skip if defined) with ↑ and ↓ to reorder; OK keeps the changes.
+    fn open_vars_dialog(&mut self, tree: &mut WidgetTree) {
+        let Some(t) = self.selected() else { return };
+        let vars: Vec<Variable> = variable_names(&t)
+            .into_iter()
+            .map(|n| {
+                t.variables
+                    .iter()
+                    .find(|v| v.name == n)
+                    .cloned()
+                    .unwrap_or(Variable {
+                        name: n,
+                        always_stop: true,
+                        ..Default::default()
+                    })
+            })
+            .collect();
+        if vars.is_empty() {
             return;
-        };
+        }
+        let vars = Rc::new(RefCell::new(vars));
+        let rows: Rc<std::cell::Cell<Option<WidgetId>>> = Rc::default();
+        let r = rows.clone();
+        let content: oxide_ui::kit::widgets::DialogContent = Box::new(move |tree, body| {
+            r.set(Some(tree.add_child(body, Panel::new(column(4.0)))));
+        });
+        let (overlay, choice) = Dialog::show_with(
+            tree,
+            "Edit Template Variables",
+            &[],
+            Some(content),
+            &["OK", "Cancel"],
+            0,
+            1,
+        );
+        self.vars_dialog = Some(VarsDialog {
+            overlay,
+            choice,
+            vars,
+            rows,
+        });
+        self.build_var_rows(tree);
+    }
+
+    /// The dialog's rows again (after a move).
+    fn build_var_rows(&mut self, tree: &mut WidgetTree) {
+        let Some(d) = &self.vars_dialog else { return };
+        let Some(boxed) = d.rows.get() else { return };
         for c in tree.children(boxed).to_vec() {
             tree.remove(c);
         }
-        self.vars_for = variable_names(&t);
-        if self.vars_for.is_empty() {
-            tree.add_child(
-                boxed,
-                Label::new("No variables: write $NAME$ in the text.").color(theme::TEXT_MUTED),
-            );
-            tree.set_needs_layout();
-            return;
+        let head = tree.add_child(boxed, Panel::new(row_style(8.0)));
+        for (title, w) in [
+            ("Name", 90.0),
+            ("Expression", 200.0),
+            ("Default value", 120.0),
+            ("Skip if defined", 110.0),
+        ] {
+            caption(tree, head, title, w);
         }
-        for name in self.vars_for.clone() {
-            let v = t
-                .variables
-                .iter()
-                .find(|v| v.name == name)
-                .cloned()
-                .unwrap_or(Variable {
-                    name: name.clone(),
-                    always_stop: true,
-                    ..Default::default()
-                });
-            // Its name, then its expression, default value and Skip if
-            // defined.
-            tree.add_child(boxed, Label::new(name.clone()).bold());
+        let n = d.vars.borrow().len();
+        for i in 0..n {
+            let v = d.vars.borrow()[i].clone();
             let row = tree.add_child(boxed, Panel::new(row_style(8.0)));
-            let r = self.reqs.clone();
-            let n = name.clone();
+            caption(tree, row, &v.name, 90.0);
+            let vs = d.vars.clone();
             let mut e = TextField::new("Expression")
-                .width(170.0)
-                .on_change(move |_, s| {
-                    r.borrow_mut()
-                        .push(Req::Expression(n.clone(), s.to_string()))
-                });
+                .width(200.0)
+                .on_change(move |_, s| vs.borrow_mut()[i].expression = s.to_string());
             e.set_text(v.expression.clone());
             tree.add_child(row, e);
-            let r = self.reqs.clone();
-            let n = name.clone();
-            let mut d = TextField::new("Default value")
-                .width(110.0)
-                .on_change(move |_, s| r.borrow_mut().push(Req::Default(n.clone(), s.to_string())));
-            d.set_text(v.default.clone());
-            tree.add_child(row, d);
-            let r = self.reqs.clone();
-            let n = name.clone();
+            let vs = d.vars.clone();
+            let mut f = TextField::new("Default value")
+                .width(120.0)
+                .on_change(move |_, s| vs.borrow_mut()[i].default = s.to_string());
+            f.set_text(v.default.clone());
+            tree.add_child(row, f);
+            let vs = d.vars.clone();
             tree.add_child(
                 row,
-                Toggle::new("Skip if defined", !v.always_stop)
-                    .on_change(move |_, on| r.borrow_mut().push(Req::Skip(n.clone(), on))),
+                Toggle::new("", !v.always_stop)
+                    .on_change(move |_, on| vs.borrow_mut()[i].always_stop = !on),
             );
+            for (up, title) in [(true, "↑"), (false, "↓")] {
+                let r = self.reqs.clone();
+                let b = tree.add_child(
+                    row,
+                    Button::new(title).on_click(move |_| r.borrow_mut().push(Req::MoveVar(i, up))),
+                );
+                let can = if up { i > 0 } else { i + 1 < n };
+                if let Some(b) = tree.get_mut::<Button>(b) {
+                    b.set_enabled(can);
+                }
+            }
         }
         tree.set_needs_layout();
+    }
+
+    /// The dialog's OK or Cancel, each frame while it's open.
+    fn poll_vars_dialog(&mut self, tree: &mut WidgetTree) {
+        let Some(d) = &self.vars_dialog else { return };
+        let Some(c) = d.choice.get() else {
+            if !tree.is_overlay(d.overlay) {
+                self.vars_dialog = None;
+            }
+            return;
+        };
+        let d = self.vars_dialog.take().expect("open");
+        tree.close_overlay(d.overlay);
+        if c == 0 {
+            let vars = d.vars.borrow().clone();
+            self.edit(tree, |t| t.variables = vars);
+        }
     }
 
     /// A toggle per context kind, under its parent; on where the
@@ -595,24 +798,57 @@ impl LiveTemplatesPage {
                 vars.sort_by_key(|v| names.iter().position(|n| *n == v.name));
                 t.variables = vars;
             });
-            if self
+            // Edit Variables… while the text has some.
+            let names = self
                 .selected()
                 .map(|t| variable_names(&t))
-                .unwrap_or_default()
-                != self.vars_for
-            {
-                self.build_vars(tree);
+                .unwrap_or_default();
+            if names != self.vars_for {
+                if let Some(b) = self.vars.and_then(|b| tree.get_mut::<Button>(b)) {
+                    b.set_enabled(!names.is_empty());
+                }
+                self.vars_for = names;
             }
         }
         let reqs: Vec<Req> = self.reqs.borrow_mut().drain(..).collect();
         for r in reqs {
             self.handle(tree, r);
         }
+        self.poll_vars_dialog(tree);
+    }
+
+    /// The templates Copy takes: the selected one, or a group's all.
+    fn picked(&self) -> Vec<LiveTemplate> {
+        let s = self.shown.borrow();
+        let row = tree_row(&s, self.list_selected_row());
+        match row {
+            Some(Row::Group(g)) => s
+                .templates
+                .iter()
+                .filter(|t| t.group == g)
+                .cloned()
+                .collect(),
+            _ => self.selected().into_iter().collect(),
+        }
+    }
+
+    /// The group of the selection (Paste's).
+    fn selected_group(&self) -> Option<String> {
+        let s = self.shown.borrow();
+        match tree_row(&s, self.list_selected_row()) {
+            Some(Row::Group(g)) => Some(g),
+            _ => self.selected().map(|t| t.group),
+        }
+    }
+
+    fn list_selected_row(&self) -> Option<usize> {
+        self.group_row.get()
     }
 
     fn handle(&mut self, tree: &mut WidgetTree, r: Req) {
         match r {
             Req::Select(row) => {
+                self.group_row.set(Some(row));
                 let i = match self.shown.borrow().rows.get(row) {
                     Some(Row::Template(i)) => Some(*i),
                     _ => None,
@@ -679,14 +915,132 @@ impl LiveTemplatesPage {
             Req::Description(d) => self.edit(tree, |t| t.description = d),
             Req::Group(g) => self.edit(tree, |t| t.group = g.trim().to_string()),
             Req::Expression(n, e) => self.edit(tree, |t| var(t, &n).expression = e),
-            Req::Default(n, d) => self.edit(tree, |t| var(t, &n).default = d),
             Req::Skip(n, on) => self.edit(tree, |t| var(t, &n).always_stop = !on),
             Req::Context(id, on) => {
                 let types = self.types.clone();
                 self.edit(tree, |t| set_context(t, id, on, &types));
                 self.build_contexts(tree);
             }
+            Req::Check(row) => {
+                let target = self.shown.borrow().rows.get(row).cloned();
+                {
+                    let mut s = self.shown.borrow_mut();
+                    match target {
+                        Some(Row::Template(i)) => {
+                            if let Some(t) = s.templates.get_mut(i) {
+                                t.deactivated = !t.deactivated;
+                            }
+                        }
+                        // A group's box: all on, else all off when all are.
+                        Some(Row::Group(g)) => {
+                            let all_on = s
+                                .templates
+                                .iter()
+                                .filter(|t| t.group == g)
+                                .all(|t| !t.deactivated);
+                            for t in s.templates.iter_mut().filter(|t| t.group == g) {
+                                t.deactivated = all_on;
+                            }
+                        }
+                        None => return,
+                    }
+                }
+                self.save();
+                self.refresh_list(tree);
+            }
+            Req::ExpandWith(i) => {
+                let k = EXPAND_CHOICES.get(i).copied().unwrap_or_default();
+                self.edit(tree, |t| t.expand_with = k);
+            }
+            Req::Reformat(on) => self.edit(tree, |t| t.reformat = on),
+            Req::DefaultExpand(i) => {
+                let k = DEFAULT_CHOICES.get(i).map_or("Tab", |(n, _)| *n);
+                self.draft.borrow_mut().set(
+                    EXPAND_WITH_KEY,
+                    Some(serde_json::Value::String(k.into())),
+                    crate::settings::Scope::Global,
+                );
+                // "Default (…)" in the form follows.
+                self.build_pane(tree);
+            }
+            Req::EditVariables => self.open_vars_dialog(tree),
+            Req::MoveVar(i, up) => {
+                if let Some(d) = &self.vars_dialog {
+                    let mut v = d.vars.borrow_mut();
+                    let j = if up { i.checked_sub(1) } else { Some(i + 1) };
+                    if let Some(j) = j.filter(|&j| j < v.len()) {
+                        v.swap(i, j);
+                    }
+                }
+                self.build_var_rows(tree);
+            }
+            Req::Copy => {
+                let picked: Vec<LiveTemplate> = self.picked();
+                if !picked.is_empty() {
+                    let xml: Vec<String> = picked.iter().map(|t| template_xml(t, "")).collect();
+                    oxide_ui::clipboard::set(xml.join("\n").trim_end());
+                }
+            }
+            Req::Paste => {
+                // Into the group selected, as IntelliJ's.
+                let Some(group) = self.selected_group() else {
+                    return;
+                };
+                let text = oxide_ui::clipboard::get().unwrap_or_default();
+                let mut last = None;
+                for mut t in parse_pasted(&text, &group) {
+                    while self
+                        .shown
+                        .borrow()
+                        .templates
+                        .iter()
+                        .any(|o| o.group == group && o.name == t.name)
+                    {
+                        t.name.push('1');
+                    }
+                    self.shown.borrow_mut().templates.push(t);
+                    last = Some(self.shown.borrow().templates.len() - 1);
+                }
+                if last.is_some() {
+                    self.selected = last;
+                    self.reveal = true;
+                    self.save();
+                    self.refresh_list(tree);
+                    self.build_pane(tree);
+                }
+            }
         }
+    }
+
+    /// What a control would ask (tests), then a frame.
+    #[cfg(test)]
+    pub(crate) fn ask_for_tests(&mut self, tree: &mut WidgetTree, r: Req) {
+        self.reqs.borrow_mut().push(r);
+        self.sync(tree);
+    }
+
+    /// How row `row` shows (tests).
+    #[cfg(test)]
+    pub(crate) fn row_view_for_tests(&self, row: usize) -> StyledRow {
+        row_view(&self.shown.borrow(), row)
+    }
+
+    /// The list's row of a group or a template (tests).
+    #[cfg(test)]
+    pub(crate) fn row_for_tests(&self, group: Option<&str>, name: Option<&str>) -> Option<usize> {
+        let s = self.shown.borrow();
+        s.rows.iter().position(|r| match r {
+            Row::Group(g) => name.is_none() && Some(g.as_str()) == group,
+            Row::Template(i) => name == Some(s.templates[*i].name.as_str()),
+        })
+    }
+
+    /// The Edit Template Variables dialog's choice cell and its
+    /// variables (tests).
+    #[cfg(test)]
+    pub(crate) fn vars_dialog_for_tests(&self) -> Option<(Choice, Vec<Variable>)> {
+        let d = self.vars_dialog.as_ref()?;
+        Some((d.choice.clone(), d.vars.borrow().clone()))
     }
 
     /// What a control would ask (tests): the list's row, a field's text.
@@ -738,6 +1092,44 @@ impl LiveTemplatesPage {
     pub fn context_for_tests(&mut self, tree: &mut WidgetTree, id: &'static str, on: bool) {
         self.handle(tree, Req::Context(id, on));
     }
+}
+
+/// Row `row` of the list, if it's there.
+fn tree_row(s: &Shown, row: Option<usize>) -> Option<Row> {
+    s.rows.get(row?).cloned()
+}
+
+/// What stops Apply and OK on this page (D-647), IntelliJ's
+/// `TemplateListPanel.apply`: in each group, an empty abbreviation, an
+/// empty text, or two templates by one abbreviation.
+pub fn problem(templates: &[LiveTemplate]) -> Option<String> {
+    let mut groups: Vec<&str> = templates.iter().map(|t| t.group.as_str()).collect();
+    groups.sort();
+    groups.dedup();
+    for g in groups {
+        let mut names: Vec<&str> = Vec::new();
+        for t in templates.iter().filter(|t| t.group == g) {
+            if t.name.trim().is_empty() {
+                return Some(format!(
+                    "A live template with an empty abbreviation has been found in \u{2018}{g}\u{2019} group, such live templates are not allowed"
+                ));
+            }
+            if t.text.trim().is_empty() {
+                return Some(format!(
+                    "A live template \u{2018}{}\u{2019} with an empty text has been found in \u{2018}{g}\u{2019} group, such live templates make no sense",
+                    t.name
+                ));
+            }
+            if names.contains(&t.name.as_str()) {
+                return Some(format!(
+                    "Duplicate `{}` live templates in {g} group",
+                    t.name
+                ));
+            }
+            names.push(&t.name);
+        }
+    }
+    None
 }
 
 /// The variable `name` of `t`, made if it's missing.
@@ -811,6 +1203,27 @@ pub fn set_context(t: &mut LiveTemplate, id: &str, on: bool, types: &[ContextTyp
 fn row_view(shown: &Shown, i: usize) -> StyledRow {
     match shown.rows.get(i) {
         Some(Row::Group(g)) => StyledRow {
+            check: Some(
+                shown
+                    .templates
+                    .iter()
+                    .filter(|t| t.group == *g)
+                    .all(|t| !t.deactivated),
+            ),
+            // Some on, some off: IntelliJ's mixed box.
+            mixed: {
+                let on = shown
+                    .templates
+                    .iter()
+                    .filter(|t| t.group == *g)
+                    .map(|t| !t.deactivated);
+                let (mut any_on, mut any_off) = (false, false);
+                for o in on {
+                    any_on |= o;
+                    any_off |= !o;
+                }
+                any_on && any_off
+            },
             spans: vec![(
                 0..g.len(),
                 SpanStyle {
@@ -838,6 +1251,8 @@ fn row_view(shown: &Shown, i: usize) -> StyledRow {
                 )],
                 text,
                 indent: 20.0,
+                check: Some(!t.deactivated),
+                mixed: false,
             }
         }
         None => StyledRow::default(),

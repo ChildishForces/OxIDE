@@ -1478,6 +1478,8 @@ struct Open {
     forward: WidgetId,
     doc: WidgetId,
     apply: WidgetId,
+    /// Why Apply or OK can't (D-647), in the footer.
+    error: WidgetId,
     /// What's shown: a page of settings, a group's page, or the Keymap's
     /// parent.
     page: Option<Hosted<Page>>,
@@ -1533,9 +1535,16 @@ pub enum PageEvent {
     HideLiveTemplates,
 }
 
+/// What can't be applied (D-647, IntelliJ's `ConfigurationException`):
+/// the page it's on and why.
+pub type Validator = Rc<dyn Fn(&Settings) -> Option<(String, String)>>;
+
 #[derive(Default)]
 pub struct SettingsDialog {
     open: Option<Open>,
+    /// Asked before Apply and OK (D-647): a problem keeps the window as
+    /// it is, its message in the footer and its page shown.
+    pub validator: Option<Validator>,
     /// Where the window was (screen, logical px), to open there again.
     pub frame: Option<Rect>,
     /// The sidebar's width, as last dragged.
@@ -1822,6 +1831,8 @@ impl SettingsDialog {
             footer,
             Link::new("Edit settings.toml", Req::Outcome(Outcome::EditFile), &reqs),
         );
+        let error = tree.add_child(footer, Label::new("").color(oxide_ui::theme::ERROR_TEXT));
+        tree.set_hidden(error, true);
         tree.add_child(
             footer,
             panel(Style {
@@ -1879,6 +1890,7 @@ impl SettingsDialog {
             forward,
             doc,
             apply: apply.expect("an Apply button"),
+            error,
             page: None,
             group: None,
             keymap: None,
@@ -2085,6 +2097,27 @@ impl SettingsDialog {
                 }
                 Req::Scope(s) => {
                     o.scopes.insert(o.current.clone(), s);
+                }
+                // A problem stops Apply and OK (D-647), IntelliJ's.
+                Req::Outcome(x @ (Outcome::Apply | Outcome::Ok)) => {
+                    let problem = self.validator.as_ref().and_then(|v| v(&o.draft.0.borrow()));
+                    match problem {
+                        Some((page, msg)) => {
+                            if let Some(l) = tree.get_mut::<Label>(o.error) {
+                                l.set_text(msg);
+                            }
+                            tree.set_hidden(o.error, false);
+                            if o.current != page {
+                                Self::go(o, page, true);
+                            }
+                        }
+                        None => {
+                            if !tree.is_hidden(o.error) {
+                                tree.set_hidden(o.error, true);
+                            }
+                            outcome = Some(x);
+                        }
+                    }
                 }
                 Req::Outcome(x) => outcome = Some(x),
                 _ => {}

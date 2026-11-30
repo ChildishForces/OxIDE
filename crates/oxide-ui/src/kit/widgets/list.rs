@@ -19,6 +19,9 @@ pub const ROW_HEIGHT: f32 = 24.0;
 pub type RowText = Box<dyn Fn(usize) -> String>;
 pub type OnSelect = Box<dyn FnMut(&mut EventCx, usize)>;
 
+/// An action performed on the list, with its selected row.
+pub type OnAction = Box<dyn FnMut(&mut EventCx, &Action, Option<usize>)>;
+
 /// A styled row: its text, styled spans (gaps in default text), and how
 /// far it's indented (logical px).
 #[derive(Clone, Debug, Default)]
@@ -26,7 +29,16 @@ pub struct StyledRow {
     pub text: String,
     pub spans: Vec<(Range<usize>, SpanStyle)>,
     pub indent: f32,
+    /// A checkbox before the text (D-647: Live Templates' groups and
+    /// templates), checked or not; a click on it calls `on_check`.
+    pub check: Option<bool>,
+    /// The box shows a dash: some of what it stands for are checked (a
+    /// group's, IntelliJ's mixed state).
+    pub mixed: bool,
 }
+
+/// Where a row's checkbox is, from its indent.
+const CHECK_GAP: f32 = 6.0;
 
 pub type RowStyled = Box<dyn Fn(usize) -> StyledRow>;
 
@@ -35,6 +47,11 @@ pub struct ListView {
     row_text: RowText,
     row_styled: Option<RowStyled>,
     on_select: Option<OnSelect>,
+    /// A click on a row's checkbox (D-647).
+    on_check: Option<OnSelect>,
+    /// Other actions its owner takes while it's focused (D-647: Copy and
+    /// Paste in Live Templates), and which.
+    on_action: Option<(Vec<Action>, OnAction)>,
     /// Enter or a double-click on a row.
     on_activate: Option<OnSelect>,
     pub selected: Option<usize>,
@@ -55,6 +72,8 @@ impl ListView {
             row_text: Box::new(row_text),
             row_styled: None,
             on_select: None,
+            on_check: None,
+            on_action: None,
             on_activate: None,
             selected: None,
             hover: None,
@@ -86,6 +105,38 @@ impl ListView {
     pub fn labeled(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
+    }
+
+    /// Called with a row whose checkbox was clicked (D-647); the row's
+    /// owner flips it and refreshes.
+    pub fn on_check(mut self, f: impl FnMut(&mut EventCx, usize) + 'static) -> Self {
+        self.on_check = Some(Box::new(f));
+        self
+    }
+
+    /// Its owner takes these actions while it's focused (D-647), with the
+    /// selected row; a row with a checkbox takes Space as a click on it.
+    pub fn on_actions(
+        mut self,
+        actions: Vec<Action>,
+        f: impl FnMut(&mut EventCx, &Action, Option<usize>) + 'static,
+    ) -> Self {
+        self.on_action = Some((actions, Box::new(f)));
+        self
+    }
+
+    /// A row's checkbox, if it has one (window px).
+    fn check_rect(&self, b: Rect, row: usize) -> Option<Rect> {
+        let r = self.row_styled.as_ref().map(|f| f(row))?;
+        r.check?;
+        let rr = self.row_rect(b, row);
+        let bs = super::CHECK_BOX;
+        Some(Rect::new(
+            rr.x + 12.0 + r.indent,
+            rr.y + (ROW_HEIGHT - bs) / 2.0,
+            bs,
+            bs,
+        ))
     }
 
     pub fn on_select(mut self, f: impl FnMut(&mut EventCx, usize) + 'static) -> Self {
@@ -230,10 +281,39 @@ impl Widget for ListView {
             } else if self.hover == Some(row) {
                 cx.scene.quad(Quad::fill(r, theme::LIST_HOVER.get()));
             }
+            let check = self.check_rect(b, row);
             let (row_text, row_styled) = (&self.row_text, &self.row_styled);
             let mut indent = 0.0;
+            let mut checked = false;
+            let mut mixed = false;
             if let Some(f) = row_styled {
-                indent = f(row).indent;
+                let r = f(row);
+                indent = r.indent;
+                checked = r.check == Some(true);
+                mixed = r.mixed;
+            }
+            // The box (D-647), as a checkable tree draws its own; mixed:
+            // the accent with a dash.
+            if let Some(cr) = check {
+                if mixed {
+                    cx.scene
+                        .quad(Quad::fill(cr, theme::CHECKED.get()).rounded(3.0));
+                    let w = (cr.w * 0.5).round();
+                    cx.scene.quad(Quad::fill(
+                        Rect::new(cr.x + (cr.w - w) / 2.0, cr.y + cr.h / 2.0 - 1.0, w, 2.0),
+                        theme::TEXT_ON_ACCENT.get(),
+                    ));
+                } else {
+                    super::draw_check_box(cx, cr, checked);
+                }
+                if !checked && !mixed {
+                    cx.scene.quad(
+                        Quad::fill(cr, oxide_render::Color::TRANSPARENT)
+                            .rounded(3.0)
+                            .border(1.0, theme::CHECKBOX_BORDER.get()),
+                    );
+                }
+                indent += super::CHECK_BOX + CHECK_GAP;
             }
             let line = self.labels.entry(row).or_insert_with(|| match row_styled {
                 Some(f) => {
@@ -264,6 +344,16 @@ impl Widget for ListView {
             } => {
                 if let Some(row) = self.row_at(b, pos.1) {
                     self.select(cx, row);
+                    if let Some(cr) = self.check_rect(b, row)
+                        && pos.0 >= cr.x - 2.0
+                        && pos.0 < cr.x + cr.w + 2.0
+                        && let Some(f) = &mut self.on_check
+                    {
+                        f(cx, row);
+                        self.labels.remove(&row);
+                        cx.set_needs_display_in(self.row_rect(b, row));
+                        return true;
+                    }
                     if *click_count == 2
                         && let Some(f) = &mut self.on_activate
                     {
@@ -314,6 +404,12 @@ impl Widget for ListView {
         let last = self.rows.saturating_sub(1);
         let cur = self.selected.unwrap_or(0);
         let a = action;
+        if let Some((list, f)) = &mut self.on_action
+            && list.contains(a)
+        {
+            f(cx, a, self.selected);
+            return true;
+        }
         if *a == INSERT_NEWLINE {
             if let (Some(row), Some(f)) = (self.selected, &mut self.on_activate) {
                 f(cx, row);
@@ -346,6 +442,13 @@ impl Widget for ListView {
         use crate::kit::actions::*;
         if *action == INSERT_NEWLINE {
             return self.on_activate.is_some() && self.selected.is_some();
+        }
+        if self
+            .on_action
+            .as_ref()
+            .is_some_and(|(l, _)| l.contains(action))
+        {
+            return true;
         }
         [
             MOVE_DOWN,
@@ -393,6 +496,17 @@ impl Widget for ListView {
             let mut n = accesskit::Node::new(accesskit::Role::ListBoxOption);
             n.set_label((self.row_text)(row));
             n.set_selected(self.selected == Some(row));
+            if let Some(r) = self.row_styled.as_ref().map(|f| f(row))
+                && let Some(on) = r.check
+            {
+                n.set_toggled(if r.mixed {
+                    accesskit::Toggled::Mixed
+                } else if on {
+                    accesskit::Toggled::True
+                } else {
+                    accesskit::Toggled::False
+                });
+            }
             n.set_position_in_set(row + 1);
             n.set_size_of_set(self.rows);
             n.add_action(accesskit::Action::Click);

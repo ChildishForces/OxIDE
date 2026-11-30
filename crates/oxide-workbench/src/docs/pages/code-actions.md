@@ -38,7 +38,7 @@ Choose one with the arrow keys and press Enter. Its change is applied as one und
 
 ## Surround With and Unwrap/Remove
 
-{{action:editor.surroundWith}} (**Code ▸ Surround With…**) puts the selected lines, or the caret's line without a selection, inside a statement: an `if`, an `if`/`else`, a loop, a `try`… The choices depend on the file's language. The lines are indented one level inside, and the caret goes where you type next (the condition, say).
+{{action:editor.surroundWith}} (**Code ▸ Surround With…**) puts the selected lines, or the caret's line without a selection, inside a statement: an `if`, an `if`/`else`, a loop, a `try`… The choices depend on the file's language. The lines are indented one level inside, and the caret goes where you type next (the condition, say). After the language's choices come the [live templates](doc:live-templates#surround-with-live-template) that surround code, then **Configure Live Templates…**.
 
 {{action:editor.unwrap}} (**Code ▸ Unwrap/Remove…**) does the reverse: it lists the statements around the caret, innermost first. **Unwrap** removes the statement but keeps what was in its block, one level less indented; **Remove** deletes it, block and all. With the caret in an `else` branch, Unwrap keeps the `else` branch.
 

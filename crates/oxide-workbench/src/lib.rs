@@ -1274,6 +1274,8 @@ pub struct Workbench {
     /// template Save as Live Template made for it.
     pub live_templates_page: Option<live_templates_page::LiveTemplatesPage>,
     live_template_to_add: Option<live_templates::LiveTemplate>,
+    /// What the Live Templates page's working copy can't apply (D-647).
+    live_templates_problem: Rc<RefCell<Option<String>>>,
     component_jobs: components::Jobs,
     restart_asked: bool,
     chosen: Rc<RefCell<Vec<Chosen>>>,
@@ -2696,6 +2698,7 @@ impl Workbench {
             color_scheme_page: None,
             live_templates_page: None,
             live_template_to_add: None,
+            live_templates_problem: Rc::default(),
             format_run: None,
             reformat_dialog: None,
             reformat_choice: Default::default(),
@@ -3108,10 +3111,15 @@ impl Workbench {
                         self.live_templates.built_in.clone(),
                         self.live_templates.types.clone(),
                         new,
+                        self.live_templates_problem.clone(),
                     ));
                 }
             }
-            Some(settings_dialog::PageEvent::HideLiveTemplates) => self.live_templates_page = None,
+            Some(settings_dialog::PageEvent::HideLiveTemplates) => {
+                // Its working copy's problem stays until it's applied or
+                // the window closes (D-647).
+                self.live_templates_page = None;
+            }
             None => {}
         }
         if let (Some(p), Some(w)) = (&mut self.components_page, &self.waker)
@@ -3170,6 +3178,10 @@ impl Workbench {
         }
         let Some(outcome) = outcome else { return };
         use settings_dialog::Outcome;
+        // Closing drops the page's working copy, and its problem (D-647).
+        if outcome != Outcome::Apply {
+            *self.live_templates_problem.borrow_mut() = None;
+        }
         if outcome != Outcome::Cancel
             && let Some(draft) = self.settings_dialog.draft()
         {
@@ -11029,6 +11041,20 @@ impl Workbench {
     ) {
         self.live_templates = live_templates::Engine::new(contributions);
         self.live_templates.root = Some(self.root_dir.clone());
+        // What stops Apply on Live Templates (D-647), IntelliJ's: the
+        // page's working copy's problem, else the draft's.
+        let built_in = self.live_templates.built_in.clone();
+        let page = self.live_templates_problem.clone();
+        self.settings_dialog.validator = Some(Rc::new(move |s: &settings::Settings| {
+            let templates = live_templates::effective(
+                &built_in,
+                &live_templates::from_json(&s.live_templates()),
+            );
+            page.borrow()
+                .clone()
+                .or_else(|| live_templates_page::problem(&templates))
+                .map(|m| (settings_dialog::LIVE_TEMPLATES_PAGE.to_string(), m))
+        }));
         let user = self.settings.live_templates();
         self.live_templates.sync_settings(&user);
         self.sync_space_expansion();
@@ -20589,6 +20615,129 @@ mod tests {
             .buffer
             .text();
         assert!(text.starts_with("<q q>  a $ b"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The page's IntelliJ parts (D-647): a template's and a group's
+    /// checkboxes, Expand with and Reformat, By default expand with, Edit
+    /// Template Variables reordering on OK, Copy and Paste as XML into the
+    /// selected group, and Apply refused for a duplicate abbreviation.
+    #[test]
+    fn live_templates_page_options_variables_copy_and_checks() {
+        use live_templates::{
+            ContextType, EVERYWHERE, ExpandWith, LiveTemplatesContribution, parse_xml,
+        };
+        use live_templates_page::Req;
+        // Copy and Paste: not the user's clipboard.
+        oxide_ui::clipboard::stand_in_for_tests();
+        let (mut tree, mut wb, dir) = bench();
+        let xml = r#"<templateSet group="T">
+            <template name="aa" value="$X$ $Y$"><variable name="X" expression="" defaultValue="" alwaysStopAt="true"/><variable name="Y" expression="" defaultValue="" alwaysStopAt="true"/><context><option name="T_CODE" value="true"/></context></template>
+            <template name="bb" value="b()"><context><option name="T_CODE" value="true"/></context></template>
+        </templateSet>"#;
+        wb.set_live_templates(vec![LiveTemplatesContribution {
+            extensions: vec!["tpl"],
+            contexts: vec![ContextType {
+                id: "T_CODE",
+                title: "Code",
+                parent: EVERYWHERE,
+            }],
+            context_at: Some(std::sync::Arc::new(|_: &str, _: usize| vec!["T_CODE"])),
+            templates: parse_xml(xml).unwrap(),
+            functions: Vec::new(),
+        }]);
+        wb.settings_dialog.show(&mut tree, &wb.settings, true);
+        wb.settings_dialog
+            .select_page(&mut tree, settings_dialog::LIVE_TEMPLATES_PAGE);
+        wb.run_settings_dialog(&mut tree);
+        wb.run_settings_dialog(&mut tree);
+        let draft = wb.settings_dialog.draft().unwrap();
+        let mut p = wb.live_templates_page.take().expect("the page");
+        let win = wb.settings_dialog.tree(&mut tree).unwrap();
+        let get = |p: &live_templates_page::LiveTemplatesPage, n: &str| {
+            p.templates().into_iter().find(|t| t.name == n).unwrap()
+        };
+        // A template's box, then the group's: all off, then all on.
+        let row = p.row_for_tests(None, Some("aa")).unwrap();
+        p.ask_for_tests(win, Req::Check(row));
+        assert!(get(&p, "aa").deactivated);
+        let group = p.row_for_tests(Some("T"), None).unwrap();
+        let g = p.row_view_for_tests(group);
+        assert_eq!((g.check, g.mixed), (Some(false), true), "some on: mixed");
+        p.ask_for_tests(win, Req::Check(group));
+        assert!(
+            !get(&p, "aa").deactivated && !get(&p, "bb").deactivated,
+            "some off: all on"
+        );
+        p.ask_for_tests(win, Req::Check(group));
+        assert!(
+            get(&p, "aa").deactivated && get(&p, "bb").deactivated,
+            "all on: all off"
+        );
+        p.ask_for_tests(win, Req::Check(group));
+        // Options.
+        p.select_for_tests(win, "aa");
+        p.ask_for_tests(win, Req::ExpandWith(3));
+        p.ask_for_tests(win, Req::Reformat(true));
+        let t = get(&p, "aa");
+        assert_eq!((t.expand_with, t.reformat), (ExpandWith::Enter, true));
+        p.ask_for_tests(win, Req::DefaultExpand(2));
+        assert_eq!(
+            draft.borrow().text(live_templates::EXPAND_WITH_KEY),
+            "Space"
+        );
+        // Edit Variables: Y up, then OK.
+        p.ask_for_tests(win, Req::EditVariables);
+        p.ask_for_tests(win, Req::MoveVar(1, true));
+        let (choice, vars) = p.vars_dialog_for_tests().expect("the dialog");
+        assert_eq!(
+            vars.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(),
+            ["Y", "X"]
+        );
+        assert_eq!(
+            get(&p, "aa")
+                .variables
+                .iter()
+                .map(|v| v.name.as_str())
+                .collect::<Vec<_>>(),
+            ["X", "Y"],
+            "not before OK"
+        );
+        choice.set(Some(0));
+        p.sync(win);
+        assert_eq!(
+            get(&p, "aa")
+                .variables
+                .iter()
+                .map(|v| v.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Y", "X"]
+        );
+        assert_eq!(
+            live_templates::variable_names(&get(&p, "aa")),
+            ["Y", "X"],
+            "Tab order"
+        );
+        // Copy and Paste: a second `aa` in the group becomes `aa1`.
+        p.ask_for_tests(win, Req::Copy);
+        let copied = oxide_ui::clipboard::get().unwrap();
+        assert!(copied.starts_with("<template name=\"aa\""), "{copied}");
+        p.ask_for_tests(win, Req::Paste);
+        let names: Vec<String> = p.templates().into_iter().map(|t| t.name).collect();
+        assert_eq!(names, ["aa", "bb", "aa1"]);
+        assert_eq!(get(&p, "aa1").text, "$X$ $Y$");
+        // A duplicate abbreviation: Apply refused, the message shown.
+        p.select_for_tests(win, "aa1");
+        p.name_for_tests(win, "bb");
+        wb.live_templates_page = Some(p);
+        let problem = wb.settings_dialog.validator.as_ref().unwrap()(&draft.borrow());
+        assert_eq!(
+            problem,
+            Some((
+                settings_dialog::LIVE_TEMPLATES_PAGE.to_string(),
+                "Duplicate `bb` live templates in T group".to_string()
+            ))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -204,35 +204,7 @@ pub fn parse_xml(xml: &str) -> Result<Vec<LiveTemplate>, String> {
     let group = root.attribute("group").unwrap_or("User").to_string();
     let mut out = Vec::new();
     for t in root.children().filter(|n| n.has_tag_name("template")) {
-        let mut template = LiveTemplate {
-            group: group.clone(),
-            name: t.attribute("name").unwrap_or("").to_string(),
-            description: t.attribute("description").unwrap_or("").to_string(),
-            text: t.attribute("value").unwrap_or("").to_string(),
-            // IntelliJ's `Boolean.parseBoolean`: absent is false.
-            reformat: t.attribute("toReformat") == Some("true"),
-            shorten: t.attribute("toShortenFQNames") == Some("true"),
-            expand_with: ExpandWith::from_attribute(t.attribute("shortcut")),
-            deactivated: t.attribute("deactivated") == Some("true"),
-            ..Default::default()
-        };
-        for v in t.children().filter(|n| n.has_tag_name("variable")) {
-            template.variables.push(Variable {
-                name: v.attribute("name").unwrap_or("").to_string(),
-                expression: v.attribute("expression").unwrap_or("").to_string(),
-                default: v.attribute("defaultValue").unwrap_or("").to_string(),
-                always_stop: v.attribute("alwaysStopAt") == Some("true"),
-            });
-        }
-        for c in t.children().filter(|n| n.has_tag_name("context")) {
-            for o in c.children().filter(|n| n.has_tag_name("option")) {
-                if let Some(name) = o.attribute("name") {
-                    template
-                        .contexts
-                        .insert(name.to_string(), o.attribute("value") == Some("true"));
-                }
-            }
-        }
+        let template = read_template(t, &group);
         if template.name.is_empty() {
             return Err("a template without a name".into());
         }
@@ -241,65 +213,128 @@ pub fn parse_xml(xml: &str) -> Result<Vec<LiveTemplate>, String> {
     Ok(out)
 }
 
+/// A `<template>` element, in `group` (IntelliJ's `readTemplateFromElement`).
+fn read_template(t: roxmltree::Node, group: &str) -> LiveTemplate {
+    let mut template = LiveTemplate {
+        group: group.to_string(),
+        name: t.attribute("name").unwrap_or("").to_string(),
+        description: t.attribute("description").unwrap_or("").to_string(),
+        text: t.attribute("value").unwrap_or("").to_string(),
+        // IntelliJ's `Boolean.parseBoolean`: absent is false.
+        reformat: t.attribute("toReformat") == Some("true"),
+        shorten: t.attribute("toShortenFQNames") == Some("true"),
+        expand_with: ExpandWith::from_attribute(t.attribute("shortcut")),
+        deactivated: t.attribute("deactivated") == Some("true"),
+        ..Default::default()
+    };
+    for v in t.children().filter(|n| n.has_tag_name("variable")) {
+        template.variables.push(Variable {
+            name: v.attribute("name").unwrap_or("").to_string(),
+            expression: v.attribute("expression").unwrap_or("").to_string(),
+            default: v.attribute("defaultValue").unwrap_or("").to_string(),
+            always_stop: v.attribute("alwaysStopAt") == Some("true"),
+        });
+    }
+    for c in t.children().filter(|n| n.has_tag_name("context")) {
+        for o in c.children().filter(|n| n.has_tag_name("option")) {
+            if let Some(name) = o.attribute("name") {
+                template
+                    .contexts
+                    .insert(name.to_string(), o.attribute("value") == Some("true"));
+            }
+        }
+    }
+    template
+}
+
+/// Templates pasted into `group` (D-647, IntelliJ's `LiveTemplateTree.
+/// performPaste`): `<template>` elements, as Copy writes them.
+pub fn parse_pasted(text: &str, group: &str) -> Vec<LiveTemplate> {
+    if !text.trim_start().starts_with("<template ") {
+        return Vec::new();
+    }
+    let wrapped = format!("<root>{text}</root>");
+    let Ok(doc) = roxmltree::Document::parse(&wrapped) else {
+        return Vec::new();
+    };
+    doc.root_element()
+        .children()
+        .filter(|n| n.has_tag_name("template"))
+        .map(|t| read_template(t, group))
+        .filter(|t| !t.name.is_empty())
+        .collect()
+}
+
 /// Templates as IntelliJ's `<templateSet>` XML (D-643: Copy in the
 /// settings, as IntelliJ's `serializeTemplate`), one set per group they
 /// come from in the first's name, as IntelliJ copies them.
 pub fn to_xml(templates: &[LiveTemplate]) -> String {
-    fn esc(s: &str) -> String {
-        let mut out = String::with_capacity(s.len());
-        for c in s.chars() {
-            match c {
-                '&' => out.push_str("&amp;"),
-                '<' => out.push_str("&lt;"),
-                '>' => out.push_str("&gt;"),
-                '"' => out.push_str("&quot;"),
-                '\n' => out.push_str("&#10;"),
-                '\t' => out.push_str("&#9;"),
-                c => out.push(c),
-            }
-        }
-        out
-    }
+    let esc = xml_escape;
     let group = templates.first().map_or("user", |t| t.group.as_str());
     let mut out = format!("<templateSet group=\"{}\">\n", esc(group));
     for t in templates {
-        out.push_str(&format!(
-            "  <template name=\"{}\" value=\"{}\"",
-            esc(&t.name),
-            esc(&t.text)
-        ));
-        if let Some(k) = t.expand_with.attribute() {
-            out.push_str(&format!(" shortcut=\"{k}\""));
-        }
-        out.push_str(&format!(
-            " description=\"{}\" toReformat=\"{}\" toShortenFQNames=\"{}\"",
-            esc(&t.description),
-            t.reformat,
-            t.shorten
-        ));
-        if t.deactivated {
-            out.push_str(" deactivated=\"true\"");
-        }
-        out.push_str(">\n");
-        for v in &t.variables {
-            out.push_str(&format!(
-                "    <variable name=\"{}\" expression=\"{}\" defaultValue=\"{}\" alwaysStopAt=\"{}\" />\n",
-                esc(&v.name),
-                esc(&v.expression),
-                esc(&v.default),
-                v.always_stop
-            ));
-        }
-        out.push_str("    <context>\n");
-        for (k, on) in &t.contexts {
-            out.push_str(&format!(
-                "      <option name=\"{}\" value=\"{on}\" />\n",
-                esc(k)
-            ));
-        }
-        out.push_str("    </context>\n  </template>\n");
+        out.push_str(&template_xml(t, "  "));
     }
     out.push_str("</templateSet>\n");
+    out
+}
+
+/// One template as IntelliJ's `<template>` element, each line after
+/// `lead` (D-647: Copy in the settings writes these).
+pub fn template_xml(t: &LiveTemplate, lead: &str) -> String {
+    let esc = xml_escape;
+    let mut out = String::new();
+    out.push_str(&format!(
+        "{lead}<template name=\"{}\" value=\"{}\"",
+        esc(&t.name),
+        esc(&t.text)
+    ));
+    if let Some(k) = t.expand_with.attribute() {
+        out.push_str(&format!(" shortcut=\"{k}\""));
+    }
+    out.push_str(&format!(
+        " description=\"{}\" toReformat=\"{}\" toShortenFQNames=\"{}\"",
+        esc(&t.description),
+        t.reformat,
+        t.shorten
+    ));
+    if t.deactivated {
+        out.push_str(" deactivated=\"true\"");
+    }
+    out.push_str(">\n");
+    for v in &t.variables {
+        out.push_str(&format!(
+            "{lead}  <variable name=\"{}\" expression=\"{}\" defaultValue=\"{}\" alwaysStopAt=\"{}\" />\n",
+            esc(&v.name),
+            esc(&v.expression),
+            esc(&v.default),
+            v.always_stop
+        ));
+    }
+    out.push_str(&format!("{lead}  <context>\n"));
+    for (k, on) in &t.contexts {
+        out.push_str(&format!(
+            "{lead}    <option name=\"{}\" value=\"{on}\" />\n",
+            esc(k)
+        ));
+    }
+    out.push_str(&format!("{lead}  </context>\n{lead}</template>\n"));
+    out
+}
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\n' => out.push_str("&#10;"),
+            '\t' => out.push_str("&#9;"),
+            c => out.push(c),
+        }
+    }
     out
 }
 
@@ -1397,6 +1432,7 @@ impl Engine {
         path: &Path,
         selection: &str,
         comments: oxide_editor::CommentTokens,
+        wants_clipboard: bool,
     ) -> EvalCx {
         // The text as the template sees it: without what it replaces.
         let a = char_to_byte(text, range.start);
@@ -1407,9 +1443,14 @@ impl Engine {
             path: path.to_path_buf(),
             selection: selection.to_string(),
             // The system clipboard, as IntelliJ's `clipboard()` (D-644);
-            // OxIDE's own last copy when it holds no text.
-            clipboard: oxide_ui::clipboard::get()
-                .or_else(|| oxide_editor::clipboard_history().into_iter().next()),
+            // OxIDE's own last copy when it holds no text. Read only for
+            // a template that asks (the pasteboard is the system's).
+            clipboard: wants_clipboard
+                .then(|| {
+                    oxide_ui::clipboard::get()
+                        .or_else(|| oxide_editor::clipboard_history().into_iter().next())
+                })
+                .flatten(),
             functions: self.functions.clone(),
             comments,
             root: self.root.clone(),
@@ -1440,12 +1481,17 @@ impl Engine {
                 .collect::<String>()
         };
         let comments = e.comment_tokens().clone();
+        let wants_clipboard = self.templates[i]
+            .variables
+            .iter()
+            .any(|v| v.expression.contains("clipboard") || v.default.contains("clipboard"));
         let cx = self.eval_cx(
             &site.text,
             range.clone(),
             path,
             selection.unwrap_or(""),
             comments,
+            wants_clipboard,
         );
         let t = instantiate(
             &self.templates[i],

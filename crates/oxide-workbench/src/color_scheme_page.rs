@@ -407,6 +407,8 @@ impl ColorSchemePage {
                         text: line.to_string(),
                         spans,
                         indent: 0.0,
+                        check: None,
+                        mixed: false,
                     }
                 })
                 .collect();
@@ -643,5 +645,7 @@ fn row_view(shown: &Shown, i: usize) -> StyledRow {
         text,
         spans,
         indent: 6.0,
+        check: None,
+        mixed: false,
     }
 }
