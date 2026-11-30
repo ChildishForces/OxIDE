@@ -135,6 +135,17 @@ impl Widget for Progress {
     oxide_ui::impl_as_any!();
 }
 
+/// A failed test's line (D-622), for the editor's mark.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FailedLine {
+    pub path: std::path::PathBuf,
+    /// 0-based.
+    pub line: usize,
+    pub column: usize,
+    pub message: String,
+    pub test: String,
+}
+
 /// Tests' latest results by name (the gutter's marks).
 pub type Results = Rc<std::collections::HashMap<String, Status>>;
 
@@ -144,7 +155,13 @@ pub enum TestMenu {
     Run(usize, Vec<String>, String),
     Debug(usize, Vec<String>, String),
     GoTo(String),
+    /// View Difference (D-623): the test's name and its two sides.
+    Diff(Diff),
 }
+
+/// A failed equality's sides to compare (D-623): the test, expected,
+/// actual.
+pub type Diff = (String, String, String);
 
 /// Run or debug some of a configuration's tests (D-185).
 #[derive(Clone, Debug, PartialEq)]
@@ -253,6 +270,8 @@ pub struct Outcome {
     /// test's (or module's) source (D-185).
     pub run_tests: Option<RunTests>,
     pub goto_test: Option<String>,
+    /// View Difference (D-623).
+    pub diff: Option<Diff>,
 }
 
 /// The toolbar's buttons, in order.
@@ -603,6 +622,41 @@ impl Run {
         out
     }
 
+    /// Failed tests' lines (D-622), from each test's latest result: the
+    /// file, 0-based line and column, and the failure's message. A test
+    /// that passed later (in a later tab) has none.
+    pub fn failed_lines(&self) -> Vec<FailedLine> {
+        let mut by_name: std::collections::HashMap<String, Option<FailedLine>> =
+            std::collections::HashMap::new();
+        for t in self.tabs.iter().filter_map(|t| t.tests.as_ref()) {
+            let tree = t.tree.borrow();
+            for n in tree.nodes.iter().filter(|n| n.test) {
+                match n.status {
+                    Status::Passed => {
+                        by_name.insert(n.full.clone(), None);
+                    }
+                    Status::Failed => {
+                        let line = n.location.as_ref().map(|(p, l, c)| FailedLine {
+                            path: p.clone(),
+                            line: *l,
+                            column: *c,
+                            message: n
+                                .failure
+                                .as_ref()
+                                .map_or(String::new(), |f| f.message.clone()),
+                            test: n.full.clone(),
+                        });
+                        by_name.insert(n.full.clone(), line);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut out: Vec<FailedLine> = by_name.into_values().flatten().collect();
+        out.sort_by(|a, b| (&a.path, a.line, &a.test).cmp(&(&b.path, b.line, &b.test)));
+        out
+    }
+
     /// ⌘F2: interrupt the shown tab's process (⌃C), else any running one.
     pub fn stop(&self, tree: &mut WidgetTree) -> bool {
         let order = self.selected.into_iter().chain(0..self.tabs.len());
@@ -792,7 +846,7 @@ impl Run {
                         run.partial.push_str(&String::from_utf8_lossy(&b));
                         while let Some(nl) = run.partial.find('\n') {
                             let line: String = run.partial.drain(..=nl).collect();
-                            test_line(run, &mut doc, &line);
+                            test_line(run, &mut doc, &line, &t.config.cwd);
                         }
                         self.results_version += 1;
                     }
@@ -802,7 +856,7 @@ impl Run {
                         if let Some(run) = t.tests.as_mut() {
                             let rest = std::mem::take(&mut run.partial);
                             if !rest.is_empty() {
-                                test_line(run, &mut doc, &rest);
+                                test_line(run, &mut doc, &rest, &t.config.cwd);
                             }
                             run.tree.borrow_mut().finish();
                             self.results_version += 1;
@@ -846,6 +900,7 @@ impl Run {
                         _ => run.tree.borrow_mut().set_all_expanded(i == 2),
                     },
                     Some(TestAsk::Open(name)) => out.goto_test = Some(name),
+                    Some(TestAsk::Diff(node)) => out.diff = node_diff(&run.tree.borrow(), node),
                     Some(TestAsk::Menu(node, pos)) => {
                         let tree_ = run.tree.borrow();
                         let n = &tree_.nodes[node];
@@ -860,8 +915,9 @@ impl Run {
                             n.label.clone()
                         };
                         let full = n.full.clone();
+                        let diff = node_diff(&tree_, node);
                         drop(tree_);
-                        menus.push((pos, tests, label, full));
+                        menus.push((pos, tests, label, full, diff));
                     }
                     None => {}
                 }
@@ -901,7 +957,7 @@ impl Run {
             }
         }
         // A test's menu: Run, Debug, Go to Source.
-        if let Some((pos, tests, label, full)) = menus.pop()
+        if let Some((pos, tests, label, full, diff)) = menus.pop()
             && let Some(tab) = self.selected
         {
             let item =
@@ -910,7 +966,7 @@ impl Run {
                     icon: Some(icon.clone()),
                     ..Default::default()
                 };
-            let rows = vec![
+            let mut rows = vec![
                 (
                     item(format!("Run '{label}'"), oxide_ui::icons::run_run()),
                     TestMenu::Run(tab, tests.clone(), label.clone()),
@@ -927,6 +983,18 @@ impl Run {
                     TestMenu::GoTo(full),
                 ),
             ];
+            // A failed equality's View Difference (D-623), IntelliJ's.
+            if let Some(d) = diff {
+                rows.push((
+                    oxide_ui::kit::widgets::PopupItem {
+                        label: "View Difference".into(),
+                        detail: "⌘D".into(),
+                        icon: Some(oxide_ui::icons::vcs_diff().clone()),
+                        ..Default::default()
+                    },
+                    TestMenu::Diff(d),
+                ));
+            }
             let anchor = oxide_render::Rect::new(pos.0, pos.1, 1.0, 1.0);
             self.menu
                 .show_items(tree, anchor, rows, Some(0), Placement::Below);
@@ -937,6 +1005,10 @@ impl Run {
                 TestMenu::Debug(tab, tests, label) => (true, tab, tests, label),
                 TestMenu::GoTo(name) => {
                     out.goto_test = Some(name);
+                    (false, usize::MAX, Vec::new(), String::new())
+                }
+                TestMenu::Diff(d) => {
+                    out.diff = Some(d);
                     (false, usize::MAX, Vec::new(), String::new())
                 }
             };
@@ -1365,6 +1437,9 @@ fn test_layout(
     );
     let (_, doc) = scroll_view(tree, left, fill(FlexDirection::Column));
     let test_tree: Rc<RefCell<TestTree>> = Rc::default();
+    // The tree's levels as the test tool names them.
+    let splitter = format();
+    test_tree.borrow_mut().split = Some(Box::new(move |n| splitter.segments(n)));
     let asks: Rc<RefCell<Vec<TreeAsk>>> = Rc::default();
     let tv = tree.add_child(doc, TestTreeView::new(test_tree.clone(), asks.clone()));
     hairline(tree, view, true);
@@ -1461,15 +1536,31 @@ enum TestAsk {
     Open(String),
     /// A node's menu, at this point.
     Menu(usize, (f32, f32)),
+    /// View Difference for a node (D-623).
+    Diff(usize),
+}
+
+/// A node's failed equality to compare (D-623), if it has one.
+fn node_diff(tree: &TestTree, node: usize) -> Option<Diff> {
+    let n = tree.nodes.get(node)?;
+    let (expected, actual) = n.failure.as_ref()?.compare.clone()?;
+    Some((n.full.clone(), expected, actual))
 }
 
 /// A line of a test run's standard output: its events into the tree (and
 /// a finished test's output into the run's output, red when it failed), or
 /// the line itself into the output.
-fn test_line(run: &mut TestRun, doc: &mut ConsoleDoc, line: &str) {
+fn test_line(run: &mut TestRun, doc: &mut ConsoleDoc, line: &str, cwd: &std::path::Path) {
     match run.reader.line(line.trim_end_matches(['\n', '\r'])) {
         Some(events) => {
             for e in events {
+                // A failure's line and values (D-622, D-623).
+                let failure = match &e {
+                    TestEvent::Failed { name, output, .. } => {
+                        run.reader.failure(name, output).map(|f| (name.clone(), f))
+                    }
+                    _ => None,
+                };
                 match &e {
                     TestEvent::Passed { output, .. } if !output.is_empty() => {
                         doc.write_bytes(output.as_bytes(), Kind::Out)
@@ -1481,10 +1572,28 @@ fn test_line(run: &mut TestRun, doc: &mut ConsoleDoc, line: &str) {
                     _ => {}
                 }
                 run.tree.borrow_mut().event(e);
+                if let Some((name, f)) = failure {
+                    let location = f.at.as_ref().and_then(|(file, line, col)| {
+                        let found = failure_file(cwd, file)?;
+                        Some((found, line.saturating_sub(1), col.saturating_sub(1)))
+                    });
+                    run.tree.borrow_mut().set_failure(&name, f, location);
+                }
             }
         }
         None => doc.write_bytes(line.as_bytes(), Kind::Out),
     }
+}
+
+/// A failure's file on disk (D-622): absolute, or under the run's folder
+/// or one above it (Cargo's paths are the workspace's, its tests run in
+/// their package).
+fn failure_file(cwd: &std::path::Path, file: &str) -> Option<std::path::PathBuf> {
+    let p = std::path::Path::new(file);
+    if p.is_absolute() {
+        return p.is_file().then(|| p.to_path_buf());
+    }
+    cwd.ancestors().map(|d| d.join(p)).find(|c| c.is_file())
 }
 
 /// Keep a test run's widgets current: the tree's rows, the toggles, the
@@ -1511,6 +1620,7 @@ fn sync_tests(
                 ask = Some(TestAsk::Open(run.tree.borrow().nodes[i].full.clone()));
             }
             TreeAsk::Menu(i, pos) => ask = Some(TestAsk::Menu(i, pos)),
+            TreeAsk::Diff(i) => ask = Some(TestAsk::Diff(i)),
         }
     }
     let changes = run.tree.borrow().changes;

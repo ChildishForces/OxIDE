@@ -9205,6 +9205,24 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
 - **Live** (a copy in `/tmp/oxide-s1/s5b`, `--snapshot`): right-clicking `tests` showed **Run 'Tests in 'tests''** (⌃⇧R); choosing it ran `cargo test --package s5b --test api` and the test runner showed `api_adds` passed.
 - **Not done:** several selected files at once (intellij-rust's "Test multiple selected files"); Debug for a folder (several test binaries can't be debugged as one).
 
+### D-622 · The failed line in the editor
+
+- **What:** IntelliJ's failed line inspection: after a run, each failed test's failing line (its assertion's, its panic's) is underlined in the editor, from where it failed to the line's end, with "Test NAME failed: MESSAGE" as its tooltip and inline message. It counts as a warning in the file's problems and the error stripe, and goes when the test passes in a later run (the latest result per test across the Run window's tabs, as the gutter's marks, D-185).
+- **Platform:** `TestOutput::failure(name, output) -> Option<Failure>` (a default of none; place as printed, message, and an equality's two sides for D-623). The Run window asks it for each failed test, finds the file (absolute, or under the run's folder or one above it, since Cargo prints workspace-relative paths while running in the package), and keeps both on the node. `Run::failed_lines`, applied to open editors when the results or the open editors change. The editor gained `set_extra_diagnostics`: problems from elsewhere than the language server, merged with its (each kept when the other is replaced; both move with edits as squiggles do).
+- **Rust:** the panic's `panicked at FILE:LINE:COL:` (and the format before Rust 1.73, `panicked at 'MESSAGE', FILE:LINE:COL`), its message the lines up to `note:`, `stack backtrace:` or a blank. A doctest's place is in the generated program, so it has none.
+- **Live** (`/tmp/oxide-s1/s5b`, `--snapshot`): `cargo test s5b` with a failing `assert_eq!(v, vec![3, 5])` underlined line 39 from `assert_eq!` on, "Test tests::adds_wrong failed: assertion `left == right` failed" at the line's end, and the problems widget's warning count went to 1.
+- **Differs from IntelliJ:** a warning's yellow wave rather than IntelliJ's own "failed line" colour, and no Run/Debug quick fix on it (the test's ▶ is a line above). The panic's place is taken as is: a panic inside a dependency (no `#[track_caller]`) marks nothing, where IntelliJ walks the stack to the test's own frame.
+- **Also fixed:** D-621's entry had replaced this log's "Open Phase 0 items" heading (as D-441's once did); it's back.
+
+### D-623 · View Difference for `assert_eq!` failures
+
+- **What:** IntelliJ's **View Difference** (⌘D in the test tree, and in a failed test's right-click menu): a failed equality's expected and actual values in a diff tab titled "Comparison Failure (TEST)", **Expected** left, **Actual** right.
+- **How:** `Failure::compare`, read by the language; the tree's `TreeAsk::Diff`, the menu's `TestMenu::Diff`, the Run window's `Outcome::diff`, opened with the diff of two texts (`open_diff_texts`). ⌘D is the keymap's Duplicate Line; the test tree takes it, as IntelliJ's ⌘D is Duplicate in the editor and Compare in trees.
+- **Rust:** `assertion `left == right` failed` with `  left: V` and ` right: V` (and the older `assertion failed: `(left == right)`` with backticked values); `left` is Expected and `right` Actual, as intellij-rust has them (Rust names neither side). Values are laid out as `{:#?}` would print them (`run::pretty_debug`: a field or element a line, strings and chars kept whole), so a struct's diff shows the field that differs.
+- **Live:** View Difference on `adds_wrong` opened `[3, 4,]` against `[3, 5,]`, one per line, the `4`/`5` line highlighted, "1 of 1 difference".
+- **Not done:** IntelliJ's `<Click to see difference>` link in the output (the menu and ⌘D do it), and `assert_ne!` (nothing to compare).
+
+## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
 

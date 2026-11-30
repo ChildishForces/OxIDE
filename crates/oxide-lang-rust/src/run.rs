@@ -19,7 +19,7 @@ use oxide_workbench::profile::{DebugPlan, RunConfig};
 use oxide_workbench::run_configs::{
     CWD, ConfigField, ConfigType, FieldKind, Values, folder, join_args, split_args,
 };
-use oxide_workbench::test_runner::{TestEvent, TestFormat, TestOutput};
+use oxide_workbench::test_runner::{Failure, TestEvent, TestFormat, TestOutput};
 
 /// What `cargo` calls the target a file belongs to.
 #[derive(Clone, Debug, PartialEq)]
@@ -224,6 +224,19 @@ fn libtest() -> Box<dyn TestOutput> {
 }
 
 impl TestOutput for Libtest {
+    fn failure(&self, name: &str, output: &str) -> Option<Failure> {
+        libtest_failure(name, output)
+    }
+
+    /// A doctest (`src/lib.rs - Point::origin (line 18)`) under its file;
+    /// others by their module path.
+    fn segments(&self, name: &str) -> Vec<String> {
+        match doctest_parts(name) {
+            Some((file, rest)) => vec![file.to_string(), rest.to_string()],
+            None => name.split("::").map(str::to_string).collect(),
+        }
+    }
+
     fn line(&mut self, line: &str) -> Option<Vec<TestEvent>> {
         let l = line.trim_end();
         if l.starts_with('{') {
@@ -263,6 +276,172 @@ impl TestOutput for Libtest {
             _ => return None,
         }])
     }
+}
+
+/// A doctest's name, libtest's `FILE - ITEM (line N)`: the file and the
+/// rest.
+fn doctest_parts(name: &str) -> Option<(&str, &str)> {
+    let (file, rest) = name.split_once(" - ")?;
+    (file.ends_with(".rs") && rest.ends_with(')') && rest.contains("(line "))
+        .then_some((file, rest))
+}
+
+/// What a failed test's output says (D-622, D-623): the panic's place
+/// (`panicked at src/lib.rs:39:9:`, or before Rust 1.73 `panicked at
+/// 'message', src/lib.rs:39:9`), its message, and an `assert_eq!`'s two
+/// sides (`left` as expected, `right` as actual, as intellij-rust has
+/// them). A doctest's place is in the generated program, so it has none.
+fn libtest_failure(name: &str, output: &str) -> Option<Failure> {
+    let lines: Vec<&str> = output.lines().collect();
+    let at = lines.iter().position(|l| l.contains(" panicked at "))?;
+    let after = &lines[at][lines[at].find(" panicked at ")? + " panicked at ".len()..];
+    // The place: `FILE:LINE:COL` (a trailing `:` in the new format).
+    let place = |s: &str| -> Option<(String, usize, usize)> {
+        let s = s.trim().trim_end_matches(':');
+        let mut parts = s.rsplitn(3, ':');
+        let col = parts.next()?.parse().ok()?;
+        let line = parts.next()?.parse().ok()?;
+        Some((parts.next()?.to_string(), line, col))
+    };
+    let mut rest: Vec<&str> = Vec::new();
+    for l in &lines[at + 1..] {
+        if l.starts_with("note:") || l.starts_with("stack backtrace:") || l.is_empty() {
+            break;
+        }
+        rest.push(l);
+    }
+    let (place, message) = if let Some(old) = after.strip_prefix('\'') {
+        // The old format: `'message', file:line:col`, the message over
+        // lines.
+        let text = std::iter::once(old)
+            .chain(rest.iter().copied())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (msg, loc) = text.rsplit_once("', ")?;
+        (place(loc), msg.to_string())
+    } else {
+        (place(after), rest.join("\n"))
+    };
+    // `assert_eq!`'s sides: `  left: V` and ` right: V` (old: `left: `V`,`).
+    let side = |key: &str| {
+        message.lines().find_map(|l| {
+            let v = l.trim_start().strip_prefix(key)?.trim();
+            let v = v.strip_suffix(',').unwrap_or(v);
+            let v = v
+                .strip_prefix('`')
+                .and_then(|v| v.strip_suffix('`'))
+                .unwrap_or(v);
+            Some(v.to_string())
+        })
+    };
+    let equal = message.contains("left == right");
+    let compare = match (equal, side("left:"), side("right:")) {
+        (true, Some(l), Some(r)) => Some((pretty_debug(&l), pretty_debug(&r))),
+        _ => None,
+    };
+    let at = if doctest_parts(name).is_some() {
+        None
+    } else {
+        place
+    };
+    Some(Failure {
+        at,
+        message,
+        compare,
+    })
+}
+
+/// A value's `Debug` text laid out as `{:#?}` would (D-623), so a diff
+/// of two shows the fields that differ: a line per element or field,
+/// indented by four spaces a level. Strings and chars are left whole.
+pub fn pretty_debug(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if !chars.iter().any(|c| matches!(c, '{' | '[' | '(')) {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut depth = 0usize;
+    let newline = |out: &mut String, depth: usize| {
+        let trimmed = out.trim_end_matches(' ').len();
+        out.truncate(trimmed);
+        out.push('\n');
+        out.push_str(&"    ".repeat(depth));
+    };
+    let closing = |c: char| match c {
+        '{' => '}',
+        '[' => ']',
+        _ => ')',
+    };
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '"' => {
+                // A string, escapes and all.
+                out.push(c);
+                i += 1;
+                while i < chars.len() {
+                    out.push(chars[i]);
+                    if chars[i] == '\\' && i + 1 < chars.len() {
+                        out.push(chars[i + 1]);
+                        i += 1;
+                    } else if chars[i] == '"' {
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            '\'' if i + 2 < chars.len() && (chars[i + 2] == '\'' || chars[i + 1] == '\\') => {
+                // A char: `'a'`, `'\n'`, `','`.
+                let end = (i + 1..chars.len())
+                    .skip(1)
+                    .find(|&j| chars[j] == '\'')
+                    .unwrap_or(chars.len() - 1);
+                out.extend(&chars[i..=end]);
+                i = end;
+            }
+            '{' | '[' | '(' => {
+                // Empty stays as it is: `[]`, `()`, `{}`.
+                let next = chars[i + 1..].iter().find(|c| **c != ' ');
+                if next == Some(&closing(c)) {
+                    out.push(c);
+                } else {
+                    out.push(c);
+                    depth += 1;
+                    newline(&mut out, depth);
+                }
+                // `{ x` has a space after the brace.
+                while chars.get(i + 1) == Some(&' ') && next != Some(&closing(c)) {
+                    i += 1;
+                }
+            }
+            '}' | ']' | ')' => {
+                let empty = out.trim_end_matches(' ').ends_with(['{', '[', '(']);
+                if empty {
+                    let t = out.trim_end_matches(' ').len();
+                    out.truncate(t);
+                } else {
+                    out.truncate(out.trim_end_matches(' ').len());
+                    if !out.ends_with(',') && !out.ends_with('\n') {
+                        out.push(',');
+                    }
+                    depth = depth.saturating_sub(1);
+                    newline(&mut out, depth);
+                }
+                out.push(c);
+            }
+            ',' => {
+                out.push(',');
+                while chars.get(i + 1) == Some(&' ') {
+                    i += 1;
+                }
+                newline(&mut out, depth);
+            }
+            _ => out.push(c),
+        }
+        i += 1;
+    }
+    out
 }
 
 /// The Cargo command for `runnable` in `file`, if Cargo can run it.
@@ -1548,6 +1727,48 @@ mod tests {
         // A plain fn isn't a marker; neither is `main` inside a module.
         assert!(markers(&dir.join("src/routes/mod.rs"), "fn main() {}\n").is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A failure's place, message and `assert_eq!` sides (D-622, D-623),
+    /// in today's format and before Rust 1.73's; a doctest's has no place.
+    #[test]
+    fn failures_read_their_place_and_sides() {
+        let out = "\nthread 'tests::adds_wrong' (33134262) panicked at src/lib.rs:39:9:\nassertion `left == right` failed\n  left: [3, 4]\n right: [3, 5]\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n";
+        let f = libtest_failure("tests::adds_wrong", out).unwrap();
+        assert_eq!(f.at, Some(("src/lib.rs".into(), 39, 9)));
+        assert_eq!(
+            f.message,
+            "assertion `left == right` failed\n  left: [3, 4]\n right: [3, 5]"
+        );
+        assert_eq!(
+            f.compare,
+            Some(("[\n    3,\n    4,\n]".into(), "[\n    3,\n    5,\n]".into()))
+        );
+        let old = "thread 'a' panicked at 'assertion failed: `(left == right)`\n  left: `1`,\n right: `2`', src/main.rs:4:5\n";
+        let f = libtest_failure("a", old).unwrap();
+        assert_eq!(f.at, Some(("src/main.rs".into(), 4, 5)));
+        assert_eq!(f.compare, Some(("1".into(), "2".into())));
+        let plain = "thread 'b' panicked at crates/x/src/lib.rs:3:1:\nboom\n";
+        let f = libtest_failure("b", plain).unwrap();
+        assert_eq!((f.message.as_str(), f.compare), ("boom", None));
+        let doc = "thread 'main' (1) panicked at src/lib.rs:6:1:\nassertion `left == right` failed\n  left: 0\n right: 1\n";
+        let f = libtest_failure("src/lib.rs - Point::origin (line 18)", doc).unwrap();
+        assert_eq!(f.at, None);
+        assert_eq!(f.compare, Some(("0".into(), "1".into())));
+        assert!(libtest_failure("c", "no panic here").is_none());
+    }
+
+    /// `Debug` text laid out as `{:#?}` (D-623).
+    #[test]
+    fn debug_text_is_laid_out_as_pretty_debug() {
+        assert_eq!(pretty_debug("42"), "42");
+        assert_eq!(pretty_debug("\"a, b\""), "\"a, b\"");
+        assert_eq!(pretty_debug("[]"), "[]");
+        assert_eq!(
+            pretty_debug("Point { x: 1, y: [2, 3], s: \"{,}\", c: ',' }"),
+            "Point {\n    x: 1,\n    y: [\n        2,\n        3,\n    ],\n    s: \"{,}\",\n    c: ',',\n}"
+        );
+        assert_eq!(pretty_debug("Some(1)"), "Some(\n    1,\n)");
     }
 
     /// The Project tree's tests (D-621): a module file, a target's root,

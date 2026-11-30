@@ -209,6 +209,8 @@ When a Cargo configuration's arguments start with `test` (or `t`), its results g
 
 When you run or debug some of a configuration's tests from the test runner, OxIDE runs exactly those tests, by their full module paths.
 
+When a test panics, OxIDE reads where (`panicked at src/lib.rs:39:9`) and underlines that line in the editor with the panic's message ([the failed line](doc:tests#the-failed-line-in-the-editor)). For an `assert_eq!` that fails, **View Difference** compares its two values: `left` as **Expected** and `right` as **Actual**, as RustRover has them. Values with brackets are laid out as `{:#?}` would print them, a field or element a line, so the diff points at the one that differs.
+
 ## Debugging Rust with lldb-dap
 
 Rust programs are debugged with LLVM's **lldb-dap**. Choose **Debug** from a ▶, or debug a Cargo configuration with {{action:debug.debug}}. OxIDE first builds what the configuration's command would run:

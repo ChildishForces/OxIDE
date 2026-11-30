@@ -452,6 +452,10 @@ pub struct EditorView {
     /// Every problem, of which `diagnostics` are those the level shows
     /// (D-590).
     all_diagnostics: Vec<EditorDiagnostic>,
+    /// Of those, the language server's and the others' (D-622: a failed
+    /// test's line), each set on its own.
+    server_diagnostics: Vec<EditorDiagnostic>,
+    extra_diagnostics: Vec<EditorDiagnostic>,
     problem_level: ProblemLevel,
     /// The problem whose stripe mark the mouse is on, and where its
     /// message was drawn (D-590).
@@ -2083,6 +2087,8 @@ impl EditorView {
             path,
             diagnostics: Vec::new(),
             all_diagnostics: Vec::new(),
+            server_diagnostics: Vec::new(),
+            extra_diagnostics: Vec::new(),
             problem_level: ProblemLevel::All,
             stripe_hover: None,
             stripe_tip: None,
@@ -2257,6 +2263,8 @@ impl EditorView {
         view.strip_on_save = self.strip_on_save;
         view.owner_saves = self.owner_saves;
         view.all_diagnostics = self.all_diagnostics.clone();
+        view.server_diagnostics = self.server_diagnostics.clone();
+        view.extra_diagnostics = self.extra_diagnostics.clone();
         view.problem_level = self.problem_level;
         view.visuals = self.visuals.clone();
         // The hints as they stand (fresh ones reach every view).
@@ -2446,6 +2454,30 @@ impl EditorView {
     /// rows whose problems changed, plus the error stripe. Use with
     /// `WidgetTree::get_mut_quiet` and `invalidate`.
     pub fn set_diagnostics(&mut self, diagnostics: Vec<EditorDiagnostic>) -> Vec<Rect> {
+        self.server_diagnostics = diagnostics;
+        let all = self.merged_diagnostics();
+        self.show_diagnostics(all)
+    }
+
+    /// Replace the problems from elsewhere than the language server
+    /// (D-622: a failed test's line), shown with its. Returns the rects
+    /// to repaint, as [`Self::set_diagnostics`].
+    pub fn set_extra_diagnostics(&mut self, diagnostics: Vec<EditorDiagnostic>) -> Vec<Rect> {
+        if diagnostics == self.extra_diagnostics {
+            return Vec::new();
+        }
+        self.extra_diagnostics = diagnostics;
+        let all = self.merged_diagnostics();
+        self.show_diagnostics(all)
+    }
+
+    fn merged_diagnostics(&self) -> Vec<EditorDiagnostic> {
+        let mut all = self.server_diagnostics.clone();
+        all.extend(self.extra_diagnostics.iter().cloned());
+        all
+    }
+
+    fn show_diagnostics(&mut self, diagnostics: Vec<EditorDiagnostic>) -> Vec<Rect> {
         fn by_line(ds: &[EditorDiagnostic]) -> HashMap<usize, Vec<(usize, usize, &str)>> {
             let mut m: HashMap<usize, Vec<(usize, usize, &str)>> = HashMap::new();
             for d in ds {
@@ -2510,7 +2542,7 @@ impl EditorView {
         self.problem_level = level;
         let all = std::mem::take(&mut self.all_diagnostics);
         self.diagnostics.clear();
-        self.set_diagnostics(all);
+        self.show_diagnostics(all);
         true
     }
 
@@ -4260,7 +4292,13 @@ impl EditorView {
             let first_shift = changed + 1;
             // Squiggles below the edit move with their text, like
             // IntelliJ's range markers, until fresh analysis arrives.
-            for d in self.diagnostics.iter_mut().chain(&mut self.all_diagnostics) {
+            for d in self
+                .diagnostics
+                .iter_mut()
+                .chain(&mut self.all_diagnostics)
+                .chain(&mut self.server_diagnostics)
+                .chain(&mut self.extra_diagnostics)
+            {
                 if d.line >= first_shift {
                     d.line = (d.line as isize + delta).max(0) as usize;
                 }
@@ -9124,5 +9162,28 @@ mod tests {
             "row 3 and its stripe mark, and the widget's counts"
         );
         assert_eq!(rects[0], e.row_rect(3));
+    }
+
+    /// Other problems (D-622: a failed test's line) show with the
+    /// server's, each kept when the other is replaced.
+    #[test]
+    fn extra_diagnostics_join_the_servers() {
+        let mut e = editor("a\nb\nc\n");
+        let d = |line, error| EditorDiagnostic {
+            line,
+            start: 0,
+            end: 1,
+            message: "x".into(),
+            error,
+        };
+        e.set_diagnostics(vec![d(0, true)]);
+        let rects = e.set_extra_diagnostics(vec![d(2, false)]);
+        assert!(rects.contains(&e.row_rect(2)));
+        assert_eq!(e.diagnostics().len(), 2);
+        e.set_diagnostics(Vec::new());
+        assert_eq!(e.diagnostics(), [d(2, false)]);
+        assert!(e.set_extra_diagnostics(vec![d(2, false)]).is_empty());
+        e.set_extra_diagnostics(Vec::new());
+        assert!(e.diagnostics().is_empty());
     }
 }

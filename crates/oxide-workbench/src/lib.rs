@@ -1607,6 +1607,11 @@ pub struct Workbench {
         ),
     >,
     runnable_scans: std::collections::HashSet<WidgetId>,
+    /// The test results and editors failed lines were last marked for
+    /// (D-622).
+    failed_lines_for: (u64, Vec<WidgetId>),
+    /// The next diff of texts is titled by its path alone (D-623).
+    diff_tab_as_path: bool,
     /// Collapsed folds per file, remembered (D-214), and each open
     /// editor's fold generation as last seen.
     fold_memory: std::collections::HashMap<PathBuf, Vec<(usize, usize)>>,
@@ -2796,6 +2801,8 @@ impl Workbench {
             preview_panel,
             runnables: std::collections::HashMap::new(),
             runnable_scans: std::collections::HashSet::new(),
+            failed_lines_for: (u64::MAX, Vec::new()),
+            diff_tab_as_path: false,
             preview_parse: None,
             find_rerun: None,
             fold_memory: std::collections::HashMap::new(),
@@ -9087,10 +9094,62 @@ impl Workbench {
         }
     }
 
+    /// Failed tests' lines in open editors (D-622), IntelliJ's failed
+    /// line inspection: a wavy underline from where it failed to the
+    /// line's end, the failure's message as its tooltip. Again when the
+    /// results or the open editors change.
+    fn mark_failed_lines(&mut self, tree: &mut WidgetTree) {
+        let docs = self.all_docs();
+        let editors: Vec<WidgetId> = docs.iter().map(|(e, _)| *e).collect();
+        let key = (self.run.results_version, editors);
+        if key == self.failed_lines_for {
+            return;
+        }
+        self.failed_lines_for = key;
+        let failed = self.run.failed_lines();
+        for (editor, path) in &docs {
+            let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) else {
+                continue;
+            };
+            let lines = e.buffer.line_count();
+            let marks: Vec<oxide_editor::EditorDiagnostic> = failed
+                .iter()
+                .filter(|f| f.path == *path && f.line < lines)
+                .map(|f| {
+                    let text = e.buffer.line(f.line).to_string();
+                    let text = text.trim_end();
+                    let indent = text.len() - text.trim_start().len();
+                    let start = text
+                        .char_indices()
+                        .nth(f.column)
+                        .map_or(indent, |(b, _)| b)
+                        .max(indent)
+                        .min(text.len());
+                    let message = if f.message.is_empty() {
+                        format!("Test {} failed", f.test)
+                    } else {
+                        format!("Test {} failed: {}", f.test, f.message)
+                    };
+                    oxide_editor::EditorDiagnostic {
+                        line: f.line,
+                        start,
+                        end: text.len().max(start + 1),
+                        message,
+                        error: false,
+                    }
+                })
+                .collect();
+            for r in e.set_extra_diagnostics(marks) {
+                tree.invalidate(r);
+            }
+        }
+    }
+
     /// Run markers in open editors (recomputed when their text changes),
     /// clicks on them, and the Run window's runs (D-142).
     fn run_runs(&mut self, tree: &mut WidgetTree) {
         let results = self.run.test_results();
+        self.mark_failed_lines(tree);
         if !self.run_markers.is_empty() {
             let docs = self.all_docs();
             self.markers.retain(|e, _| docs.iter().any(|(d, _)| d == e));
@@ -9314,6 +9373,14 @@ impl Workbench {
         }
         if let Some(name) = out.goto_test {
             self.goto_test(tree, &name);
+        }
+        // View Difference (D-623): a failed equality's sides, as
+        // IntelliJ's Comparison Failure.
+        if let Some((test, expected, actual)) = out.diff {
+            let path = self.root_dir.join(format!("Comparison Failure ({test})"));
+            self.diff_tab_as_path = true;
+            self.open_diff_texts(tree, &path, expected, actual, "Expected", "Actual");
+            self.diff_tab_as_path = false;
         }
         // Its gear: Edit Configurations at that configuration.
         if let Some(name) = out.edit {
@@ -14761,8 +14828,13 @@ impl Workbench {
         let name = path
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        // The file's name last, so the tab finds its icon.
-        let title = path.with_file_name(format!("{new_title}: {name}"));
+        // The file's name last, so the tab finds its icon; a comparison
+        // of values (D-623) by its own name.
+        let title = if self.diff_tab_as_path {
+            path.to_path_buf()
+        } else {
+            path.with_file_name(format!("{new_title}: {name}"))
+        };
         let container = tab.container;
         self.editors.add_widget(tree, &title, container);
         self.diffs.push(tab);

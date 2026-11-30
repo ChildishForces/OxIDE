@@ -44,6 +44,14 @@ To run the whole set again, use **Rerun** in the toolbar or in the title bar.
 - Right-click a test or group for a menu with **Run '…'**, **Debug '…'** and **Go to Source**. Run and Debug make a configuration for just those tests.
 - Click a `file:line` link in a failure's output to go to the line that failed.
 
+## The failed line in the editor
+
+When a test fails and its tool says where (the line of the failed assertion), that line is underlined in the editor with a wavy warning line, as IntelliJ's failed line inspection does. Hover over it, or look at the end of the line, to read the failure's message. The mark is counted with the file's other problems and has a mark in the error stripe. It goes away when that test passes in a later run.
+
+## View Difference
+
+When a test fails an equality assertion, its expected and actual values can be compared side by side: right-click the test in the results tree and choose **View Difference**, or select it and press {{keys:editor.duplicateLine}}. The values open in a diff tab, **Expected** on the left and **Actual** on the right, with the differences highlighted, as in IntelliJ's Comparison Failure window. Which assertions count depends on the language.
+
 ## Results in the gutter
 
 After a run, each test's ▶ in the gutter shows its latest result: a green mark if it passed, a red one if it failed. A group's ▶ is red if any of its tests failed, and green if they all passed. The marks stay until that test runs again.

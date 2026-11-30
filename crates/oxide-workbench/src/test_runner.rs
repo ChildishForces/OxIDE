@@ -44,6 +44,31 @@ pub enum TestEvent {
 /// line, or `None` for a line that isn't the tool's (it shows as output).
 pub trait TestOutput {
     fn line(&mut self, line: &str) -> Option<Vec<TestEvent>>;
+
+    /// What a failed test's output says of its failure (D-622): where it
+    /// failed and why, and an equality assertion's two sides.
+    fn failure(&self, _name: &str, _output: &str) -> Option<Failure> {
+        None
+    }
+
+    /// The tree's levels for a test's name (its groups, then the test);
+    /// by default its `::`-separated segments.
+    fn segments(&self, name: &str) -> Vec<String> {
+        name.split("::").map(str::to_string).collect()
+    }
+}
+
+/// Why and where a test failed (D-622), from its output.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Failure {
+    /// The failing line as the output names it: a path (relative to the
+    /// run's folder or one above it, or absolute), 1-based line and column.
+    pub at: Option<(String, usize, usize)>,
+    /// The message (the assertion's), for the line's mark.
+    pub message: String,
+    /// An equality assertion's expected and actual values (View
+    /// Difference, D-623).
+    pub compare: Option<(String, String)>,
 }
 
 /// Makes a reader for a run (a configuration type's, for its values).
@@ -90,7 +115,14 @@ pub struct Node {
     pub secs: Option<f64>,
     pub output: String,
     pub expanded: bool,
+    /// A failed test's failure (D-622), and its line's file found on disk:
+    /// the path, 0-based line and column.
+    pub failure: Option<Failure>,
+    pub location: Option<(std::path::PathBuf, usize, usize)>,
 }
+
+/// Splits a test's name into the tree's levels.
+pub type Split = Box<dyn Fn(&str) -> Vec<String>>;
 
 /// A run's tests.
 pub struct TestTree {
@@ -105,6 +137,9 @@ pub struct TestTree {
     pub elapsed: Option<f64>,
     /// Counts changes (events, opening and closing), for views.
     pub changes: u64,
+    /// The levels of a test's name (`TestOutput::segments`); `None`: its
+    /// `::`-separated segments.
+    pub split: Option<Split>,
 }
 
 impl Default for TestTree {
@@ -120,6 +155,8 @@ impl Default for TestTree {
                 secs: None,
                 output: String::new(),
                 expanded: true,
+                failure: None,
+                location: None,
             }],
             by_name: HashMap::new(),
             expected: 0,
@@ -127,6 +164,7 @@ impl Default for TestTree {
             started: Instant::now(),
             elapsed: None,
             changes: 0,
+            split: None,
         }
     }
 }
@@ -147,7 +185,10 @@ impl TestTree {
         if let Some(&i) = self.by_name.get(name) {
             return i;
         }
-        let segs: Vec<&str> = name.split("::").collect();
+        let segs: Vec<String> = match &self.split {
+            Some(f) => f(name),
+            None => name.split("::").map(str::to_string).collect(),
+        };
         let mut parent = 0;
         let mut path = String::new();
         for (k, seg) in segs.iter().enumerate() {
@@ -156,6 +197,10 @@ impl TestTree {
             }
             path.push_str(seg);
             let last = k == segs.len() - 1;
+            // A test's full name is its own, whatever its levels.
+            if last {
+                path = name.to_string();
+            }
             let found = self.nodes[parent]
                 .children
                 .iter()
@@ -175,6 +220,8 @@ impl TestTree {
                         secs: None,
                         output: String::new(),
                         expanded: true,
+                        failure: None,
+                        location: None,
                     });
                     self.nodes[parent].children.push(i);
                     i
@@ -198,6 +245,7 @@ impl TestTree {
                 let i = self.test(&name);
                 let n = &mut self.nodes[i];
                 (n.status, n.secs, n.output) = (Status::Passed, secs, output);
+                (n.failure, n.location) = (None, None);
             }
             TestEvent::Failed { name, secs, output } => {
                 let i = self.test(&name);
@@ -229,6 +277,20 @@ impl TestTree {
             }
         }
         self.roll_up();
+    }
+
+    /// Test `name`'s failure (D-622) and where its line is on disk.
+    pub fn set_failure(
+        &mut self,
+        name: &str,
+        failure: Failure,
+        location: Option<(std::path::PathBuf, usize, usize)>,
+    ) {
+        if let Some(&i) = self.by_name.get(name) {
+            self.nodes[i].failure = Some(failure);
+            self.nodes[i].location = location;
+            self.changes += 1;
+        }
     }
 
     /// Open or close a group.
@@ -417,6 +479,8 @@ pub enum TreeAsk {
     Open(usize),
     /// A right-click: the node and where (window px).
     Menu(usize, (f32, f32)),
+    /// View Difference (⌘D, D-623): a failed equality's two sides.
+    Diff(usize),
 }
 
 pub struct TestTreeView {
@@ -637,6 +701,9 @@ impl Widget for TestTreeView {
             TreeAsk::Toggle(i)
         } else if *action == actions::INSERT_NEWLINE {
             TreeAsk::Open(i)
+        } else if *action == actions::DUPLICATE_LINE {
+            // ⌘D, IntelliJ's View Difference in a test tree (D-623).
+            TreeAsk::Diff(i)
         } else {
             return false;
         };
@@ -654,6 +721,13 @@ impl Widget for TestTreeView {
             actions::INSERT_NEWLINE,
         ]
         .contains(action)
+            || (*action == actions::DUPLICATE_LINE
+                && self.rows.get(self.selected).is_some_and(|r| {
+                    self.tree.borrow().nodes[r.0]
+                        .failure
+                        .as_ref()
+                        .is_some_and(|f| f.compare.is_some())
+                }))
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
@@ -738,5 +812,38 @@ mod tests {
         t.finish();
         assert_eq!(t.summary(), "Tests passed: 1 of 1 test – 1 s 250 ms");
         assert_eq!(duration(0.0004), "0 ms");
+    }
+
+    /// A tool's own levels keep the test's full name (D-624); a failure
+    /// stays on its test until it passes (D-622).
+    #[test]
+    fn levels_and_failures() {
+        let mut t = TestTree {
+            split: Some(Box::new(|n: &str| {
+                n.split(" - ").map(str::to_string).collect()
+            })),
+            ..Default::default()
+        };
+        let name = "src/lib.rs - a::b (line 3)";
+        t.event(TestEvent::Failed {
+            name: name.into(),
+            secs: None,
+            output: String::new(),
+        });
+        let labels: Vec<&str> = t.nodes.iter().map(|n| n.label.as_str()).collect();
+        assert_eq!(labels, ["Test Results", "src/lib.rs", "a::b (line 3)"]);
+        assert_eq!(t.failed(), [name]);
+        let f = Failure {
+            at: Some(("src/lib.rs".into(), 4, 5)),
+            message: "boom".into(),
+            compare: Some(("1".into(), "2".into())),
+        };
+        t.set_failure(name, f.clone(), Some(("/p/src/lib.rs".into(), 3, 4)));
+        assert_eq!(t.nodes[2].failure, Some(f));
+        t.event(passed(name, 0.1));
+        assert_eq!(
+            (t.nodes[2].failure.clone(), t.nodes[2].location.clone()),
+            (None, None)
+        );
     }
 }
