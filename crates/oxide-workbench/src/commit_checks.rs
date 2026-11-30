@@ -47,6 +47,8 @@ pub struct CommitRequest {
     pub message: String,
     pub amend: bool,
     pub push: bool,
+    /// Files only partly ticked (D-653), and what's left out of each.
+    pub parts: Vec<(PathBuf, crate::partial::Selection)>,
 }
 
 impl CommitRequest {
@@ -815,12 +817,52 @@ impl Workbench {
             self.push_after_commit = true;
         }
         self.committing = Some(req.files.clone());
-        let (files, message) = (req.files, req.message);
+        // A partly ticked file's selection goes with its commit.
+        for (p, _) in &req.parts {
+            if let Some(pc) = self.partials.get(p) {
+                *pc.selection.borrow_mut() = Default::default();
+                pc.version.set(pc.version.get() + 1);
+            }
+        }
+        let (files, message, parts) = (req.files, req.message, req.parts);
         self.git.run(title, move |root| {
-            let out = oxide_git::cli::commit_with(root, &files, &message, &options)?;
+            let out = if parts.is_empty() {
+                oxide_git::cli::commit_with(root, &files, &message, &options)?
+            } else {
+                commit_partly(root, &files, &parts, &message, &options)?
+            };
             Ok(out.lines().next().unwrap_or("").to_string())
         });
     }
+}
+
+/// A commit with files only partly ticked (D-653), off the UI thread:
+/// each one's text to commit is `HEAD`'s with what's ticked of its
+/// changes, in the file's own line ends; the rest go whole.
+fn commit_partly(
+    root: &Path,
+    files: &[PathBuf],
+    parts: &[(PathBuf, crate::partial::Selection)],
+    message: &str,
+    options: &oxide_git::cli::CommitOptions,
+) -> Result<String, String> {
+    let mut whole = Vec::new();
+    let mut contents = Vec::new();
+    for f in files {
+        let Some((_, sel)) = parts.iter().find(|(p, _)| p == f) else {
+            whole.push(f.clone());
+            continue;
+        };
+        let head = oxide_git::cli::text_at_rev(root, "HEAD", f).unwrap_or_default();
+        let (now, format) =
+            oxide_text::read_text(f).map_err(|e| format!("can't read {}: {e}", f.display()))?;
+        let text = crate::partial::content(&head, &now, sel);
+        if text == head {
+            continue;
+        }
+        contents.push((f.clone(), oxide_text::encode(&text, &format)));
+    }
+    oxide_git::cli::commit_parts(root, &whole, &contents, message, options)
 }
 
 /// A profile check failed (`RustfmtCheckinFactory.showErrorMessage`):

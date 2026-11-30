@@ -177,6 +177,138 @@ pub fn commit_with(
     git(root, &args)
 }
 
+/// `git` with an index of its own (`GIT_INDEX_FILE`), `input` on stdin.
+fn git_with_index(
+    root: &Path,
+    index: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+) -> Result<String, String> {
+    use std::io::Write;
+    let mut cmd = Command::new(git_path());
+    cmd.args(["-c", "color.ui=false", "--no-pager"])
+        .args(args)
+        .current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_INDEX_FILE", index)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("can't run git: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input.unwrap_or_default());
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("can't run git: {e}"))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    crate::console::record(root, args, text.trim(), out.status.success());
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        Err(text.trim().to_string())
+    }
+}
+
+/// A partial commit (D-653): `whole` files as they are on disk and
+/// `parts` with the contents given (what was ticked of their changes),
+/// committed from an index of its own built from `HEAD`, so nothing else
+/// that's staged goes in and the working tree is left as it is. The real
+/// index's entries for those paths are then set to what was committed.
+pub fn commit_parts(
+    root: &Path,
+    whole: &[PathBuf],
+    parts: &[(PathBuf, Vec<u8>)],
+    message: &str,
+    o: &CommitOptions,
+) -> Result<String, String> {
+    if whole.is_empty() && parts.is_empty() && !o.amend {
+        return Err("No files selected to commit".into());
+    }
+    let git_dir = git(root, &["rev-parse", "--git-dir"])?;
+    let git_dir = {
+        let d = PathBuf::from(git_dir.trim());
+        if d.is_absolute() { d } else { root.join(d) }
+    };
+    let index = git_dir.join("oxide-commit-index");
+    let _ = std::fs::remove_file(&index);
+    let result = (|| {
+        let head = git(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok();
+        if head {
+            git_with_index(root, &index, &["read-tree", "HEAD"], None)?;
+        } else {
+            git_with_index(root, &index, &["read-tree", "--empty"], None)?;
+        }
+        let whole_rels: Vec<String> = whole.iter().map(|p| rel(root, p)).collect();
+        if !whole_rels.is_empty() {
+            let mut a = vec!["update-index", "--add", "--remove", "--"];
+            a.extend(whole_rels.iter().map(String::as_str));
+            git_with_index(root, &index, &a, None)?;
+        }
+        for (path, text) in parts {
+            let r = rel(root, path);
+            let blob = git_with_index(
+                root,
+                &index,
+                &["hash-object", "-w", "--stdin"],
+                Some(text.as_slice()),
+            )?;
+            let mode = if executable(path) { "100755" } else { "100644" };
+            let info = format!("{mode},{blob},{r}");
+            git_with_index(
+                root,
+                &index,
+                &["update-index", "--add", "--cacheinfo", &info],
+                None,
+            )?;
+        }
+        let mut args = vec!["commit", "-m", message];
+        if o.amend {
+            args.push("--amend");
+        }
+        if o.signoff {
+            args.push("--signoff");
+        }
+        let author = o.author.as_ref().map(|a| format!("--author={a}"));
+        if let Some(a) = &author {
+            args.push(a);
+        }
+        if o.no_verify {
+            args.push("--no-verify");
+        }
+        let out = git_with_index(root, &index, &args, None)?;
+        // The real index: what was committed, for these paths.
+        let mut all: Vec<String> = whole_rels;
+        all.extend(parts.iter().map(|(p, _)| rel(root, p)));
+        if !all.is_empty() {
+            let mut reset = vec!["reset", "-q", "--"];
+            reset.extend(all.iter().map(String::as_str));
+            git(root, &reset)?;
+        }
+        Ok(out)
+    })();
+    let _ = std::fs::remove_file(&index);
+    result
+}
+
+/// Whether `path` is executable (its index mode).
+fn executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// The authors the history has (`Name <email>`, most recent first, each
 /// once): the Author field's completion (`getKnownCommitAuthors`).
 pub fn known_authors(root: &Path, limit: usize) -> Vec<String> {
@@ -874,6 +1006,35 @@ mod commit_option_tests {
         std::fs::write(tmp.join("tpl.txt"), "Subject\n\nWhy:\n").unwrap();
         git(&tmp, &["config", "commit.template", "tpl.txt"]).unwrap();
         assert_eq!(commit_template(&tmp).as_deref(), Some("Subject\n\nWhy:\n"));
+        // A partial commit (D-653): part of a file's change, from an index
+        // of its own; the rest stays in the working tree, and something
+        // else staged stays staged and out of it.
+        std::fs::write(&a, "b\nmore\n").unwrap();
+        let other = tmp.join("other.txt");
+        std::fs::write(&other, "x").unwrap();
+        git(&tmp, &["add", "other.txt"]).unwrap();
+        let o = CommitOptions {
+            no_verify: true,
+            ..Default::default()
+        };
+        commit_parts(&tmp, &[], &[(a.clone(), b"b\n".to_vec())], "part", &o).unwrap();
+        assert_eq!(git(&tmp, &["show", "HEAD:a.txt"]).unwrap(), "b");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "b\nmore\n");
+        assert_eq!(
+            git(&tmp, &["status", "--porcelain"]).unwrap(),
+            "M a.txt\nA  other.txt\n?? tpl.txt",
+            "a.txt's rest unstaged, other.txt still staged"
+        );
+        assert!(
+            git(&tmp, &["show", "--stat", "HEAD"])
+                .unwrap()
+                .contains("a.txt")
+        );
+        assert!(
+            !git(&tmp, &["show", "--stat", "HEAD"])
+                .unwrap()
+                .contains("other.txt")
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

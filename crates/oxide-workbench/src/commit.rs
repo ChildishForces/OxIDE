@@ -38,6 +38,8 @@ pub enum Request {
     Options,
     /// One of the checks row's links, by its place (D-652).
     CheckLink(usize),
+    /// A partly ticked file ticked whole (D-653): its selection cleared.
+    Included(PathBuf),
 }
 
 /// What the checks row says (D-652): running checks, or what they
@@ -96,6 +98,8 @@ const CHECKED: oxide_ui::theme::Token = oxide_ui::theme::CHECKED;
 struct Entry {
     status: FileStatus,
     checked: bool,
+    /// Only some of its changes are ticked, in its commit diff (D-653).
+    partial: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -149,6 +153,11 @@ impl ChangesList {
                     .iter()
                     .find(|e| e.status.path == f.path)
                     .map_or(!is_unversioned(f), |e| e.checked),
+                partial: self
+                    .entries
+                    .iter()
+                    .find(|e| e.status.path == f.path)
+                    .is_some_and(|e| e.partial),
                 status: f.clone(),
             })
             .collect();
@@ -217,34 +226,89 @@ impl ChangesList {
             .collect()
     }
 
+    /// A group's files, how many are ticked whole, and whether any is
+    /// partly ticked (D-653: the group is then partly ticked).
     fn group_state(&self, g: usize) -> (usize, usize) {
+        let (n, on, _) = self.group_ticks(g);
+        (n, on)
+    }
+
+    fn group_ticks(&self, g: usize) -> (usize, usize, bool) {
         let members = self
             .entries
             .iter()
             .filter(|e| is_unversioned(&e.status) == (g == 1));
-        let (mut n, mut on) = (0, 0);
+        let (mut n, mut on, mut partly) = (0, 0, false);
         for e in members {
             n += 1;
-            on += usize::from(e.checked);
+            on += usize::from(e.checked && !e.partial);
+            partly |= e.checked && e.partial;
         }
-        (n, on)
+        (n, on, partly)
     }
 
+    /// Tick or untick a row; a partly ticked file is ticked whole (its
+    /// selection cleared, `Request::Included`), as IntelliJ's.
     fn toggle(&mut self, row: usize) {
+        let mut included = Vec::new();
         match self.rows.get(row).copied() {
-            Some(Row::File(i)) => self.entries[i].checked = !self.entries[i].checked,
+            Some(Row::File(i)) => {
+                let e = &mut self.entries[i];
+                if e.checked && e.partial {
+                    e.partial = false;
+                    included.push(e.status.path.clone());
+                } else {
+                    e.checked = !e.checked;
+                }
+            }
             Some(Row::Group(g)) => {
                 let (n, on) = self.group_state(g);
                 let to = on < n;
                 for e in &mut self.entries {
                     if is_unversioned(&e.status) == (g == 1) {
                         e.checked = to;
+                        if std::mem::take(&mut e.partial) {
+                            included.push(e.status.path.clone());
+                        }
                     }
                 }
             }
             None => {}
         }
+        for p in included {
+            self.requests.borrow_mut().push(Request::Included(p));
+        }
         self.shaped.iter_mut().for_each(|s| *s = None);
+    }
+
+    /// How much of each file is ticked in its commit diff (D-653): partly
+    /// (–), or nothing (unticked). Whether anything changed.
+    pub fn set_partial(
+        &mut self,
+        ticks: &std::collections::HashMap<PathBuf, crate::partial::Tick>,
+    ) -> bool {
+        use crate::partial::Tick;
+        let mut changed = false;
+        for e in &mut self.entries {
+            let tick = ticks.get(&e.status.path).copied();
+            let partial = tick == Some(Tick::Some);
+            if e.partial != partial {
+                e.partial = partial;
+                changed = true;
+            }
+            if tick == Some(Tick::Some) && !e.checked {
+                e.checked = true;
+                changed = true;
+            }
+            if tick == Some(Tick::None) && e.checked {
+                e.checked = false;
+                changed = true;
+            }
+        }
+        if changed {
+            self.shaped.iter_mut().for_each(|s| *s = None);
+        }
+        changed
     }
 
     fn label(&self, row: usize) -> (String, String, Color) {
@@ -359,10 +423,13 @@ impl Widget for ChangesList {
             // The checkbox: ticked, partly (a group), or not.
             let r = Rect::new(x, y + (ROW - BOX) / 2.0, BOX, BOX);
             let (on, partial) = match self.rows[row] {
-                Row::File(i) => (self.entries[i].checked, false),
+                Row::File(i) => {
+                    let e = &self.entries[i];
+                    (e.checked && !e.partial, e.checked && e.partial)
+                }
                 Row::Group(g) => {
-                    let (n, on) = self.group_state(g);
-                    (n > 0 && on == n, on > 0 && on < n)
+                    let (n, on, partly) = self.group_ticks(g);
+                    (n > 0 && on == n, partly || (on > 0 && on < n))
                 }
             };
             if on || partial {
@@ -845,6 +912,47 @@ impl Commit {
         let ids = (*self.ids.borrow())?;
         let links = *tree.children(ids.checks).last()?;
         tree.children(links).get(i).copied()
+    }
+
+    /// The partly ticked files (tests).
+    #[cfg(test)]
+    pub fn partial_for_tests(&self, tree: &mut WidgetTree) -> Vec<PathBuf> {
+        let Some(ids) = *self.ids.borrow() else {
+            return Vec::new();
+        };
+        tree.get_mut_quiet::<ChangesList>(ids.list)
+            .map(|l| {
+                l.entries
+                    .iter()
+                    .filter(|e| e.checked && e.partial)
+                    .map(|e| e.status.path.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// A request, as the window's controls make them (tests).
+    #[cfg(test)]
+    pub fn push_request_for_tests(&self, r: Request) {
+        self.requests.borrow_mut().push(r);
+    }
+
+    /// Mark the partly ticked files (D-653).
+    pub fn set_partial(
+        &self,
+        tree: &mut WidgetTree,
+        partial: &std::collections::HashMap<PathBuf, crate::partial::Tick>,
+    ) {
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        if tree
+            .get_mut_quiet::<ChangesList>(ids.list)
+            .is_some_and(|l| l.set_partial(partial))
+        {
+            let f = tree.frame(ids.list);
+            tree.invalidate(f);
+        }
     }
 
     /// The message box, if built (to focus it on ⌘K).

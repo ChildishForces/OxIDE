@@ -52,6 +52,20 @@ OxIDE saves every open editor first, then commits exactly the ticked files, what
 
 To sign off every commit (a `Signed-off-by` line), turn on **Settings ▸ Version Control ▸ Commit ▸ Sign off commits** (a per-project setting).
 
+### Committing part of a file
+
+Open a file's diff from the Commit tool window (double-click it, or select it and press Enter) to choose which of its changes go into the commit:
+
+- Each change has a checkbox between the two sides. Untick it to leave that change out.
+- Hover over a change to see a checkbox for each of its lines, and untick single lines. In the unified viewer the checkboxes are in the gutter.
+- **Include Lines into Commit** and **Exclude Lines from Commit** (in {{action:ide.findAction}}) do the same for the lines selected on the right.
+
+A file with some changes left out shows a partly ticked box (–) in the Changes list. Tick it to put all its changes back in. Untick every change and the file is unticked.
+
+**Commit** then commits only what's ticked. What you left out stays in the file as an uncommitted change, and anything else you'd staged in Git stays staged.
+
+The checkboxes show only when whitespace is compared exactly (**Do not ignore**), since the changes then match what Git commits.
+
 ### Commit options
 
 The gear beside **Amend** opens **Commit Options**:

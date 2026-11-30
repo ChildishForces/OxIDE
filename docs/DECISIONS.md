@@ -9526,6 +9526,32 @@ Chris's answers to the questions left in D-616, D-618, D-622, D-623, D-625, D-62
   - **Check TODO's filter** needs TODO filters, and OxIDE has no TODO settings or TODO tool window. GAPS.md has no entry for them, as RustRover's help has no TODO page. The check uses IntelliJ's default patterns.
   - **Actions in the notification:** OxIDE's notifications have no actions yet, so the actions are in the Commit window's row.
 
+### D-653 · Partial commits: a checkbox for each change and line in the commit diff
+
+- **What:** S7's partial commits, as IntelliJ's (`PartialLocalLineStatusTracker`, the diff's inclusion checkboxes, `Include Lines into Commit` / `Exclude Lines from Commit`):
+  - **Where the checkboxes are:**
+    - A file's diff against HEAD (the Commit window's diff, Git ▸ Show Diff) is a commit diff.
+    - In the side-by-side viewer, each change has a checkbox in the divider. With the mouse over a change, or when it's partly ticked, each of its lines has one too: old lines by the left side, new lines by the right. They have tooltips and accessibility (check boxes, with Mixed for a partly ticked change).
+    - The unified viewer has the same checkboxes in its gutter: the change's on its first row, a line's on each row. A new partly ticked icon was added beside D-602's two.
+  - **Include Lines into Commit** and **Exclude Lines from Commit** act on the changed lines the right side's selection covers, or on the caret's line.
+  - **The Changes list:** a file with some of its changes left out shows a partly ticked box (–), and its group does too. With every change left out, the file is unticked. Ticking a partly ticked file puts all its changes back, as IntelliJ's does.
+  - **What a file keeps:** each file's selection is kept by its changes' content (old and new lines), so it holds while the file is edited elsewhere. A change whose lines change is a new change, and it's included.
+  - **The text committed:** HEAD's text with what's ticked of each change applied. A change's untick removals stay, followed by its ticked new lines. It is encoded in the file's own line ends.
+  - **How it's committed:** from an index of its own (`GIT_INDEX_FILE`, built from `HEAD` with `read-tree`; whole files with `update-index --add --remove`; partial ones with `hash-object -w` and `update-index --cacheinfo`). Nothing else that's staged goes in, and the working tree isn't touched. The real index's entries for those paths are then reset to what was committed. Commits without partial files still go through `commit_with`.
+  - The checkboxes show only when whitespace is compared exactly, since only then are the diff's changes the ones Git commits.
+- **Where:** the workbench's `partial.rs` (selection, ticks, the text to commit; pure), `diff.rs` (the divider's and the unified gutter's checkboxes, `PartialChecks`, `include_lines`), `commit.rs` (partly ticked entries, `Request::Included`), `commit_checks.rs` (`commit_partly`); `oxide_git::cli::commit_parts`.
+- **Verified:**
+  - `partial.rs` tests: changes and lines left out, a modification split, setting lines, a selection kept across an edit elsewhere.
+  - `oxide-git`: a partial commit takes only the part given. The rest stays in the working tree, and another staged file stays staged and out of the commit.
+  - The workbench's test on a real repository:
+    - A commit diff's two checkboxes; one unticked; the file partly ticked in the list.
+    - A line ticked back in, then Exclude Lines from Commit on the caret's line.
+    - The commit has `ONE` but not `seven`, which stays in the file as a change; the selection goes with the commit.
+  - Live on a copy (`notes.txt`, a line changed and two added):
+    - The divider's checkboxes. Unticking the second change left the file partly ticked (–) in the list, and its lines' boxes showed on hover.
+    - The unified viewer's gutter showed the change and line boxes.
+  - A bug found on the way: the group's file count counted a partly ticked file twice.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

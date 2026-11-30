@@ -208,7 +208,7 @@
 
 **Needs:** S3, for the commit checks.
 
-- [ ] **Partial commits: chunks and lines** (§4 Commit; High)
+- [x] **Partial commits: chunks and lines** (§4 Commit; High) (D-653)
 - [ ] **Git staging area mode** (§4 Commit; High)
 - [ ] Commit from the gutter (§4 Commit; Medium)
 - [x] **Commit checks** (§4 Commit; High) (D-652)

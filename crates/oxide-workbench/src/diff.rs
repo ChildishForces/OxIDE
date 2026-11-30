@@ -150,7 +150,31 @@ pub(crate) struct Divider {
     numbers: Vec<(f32, String, Option<Color>)>,
     numbers_w: f32,
     number_style: Option<oxide_render::TextStyle>,
+    /// A commit diff's checkboxes (D-653): each change's, and its lines'
+    /// when it's partly in or the mouse is over it.
+    pub checks: Option<Checks>,
+    check_rects: Vec<(usize, CheckLine, Rect)>,
+    hover_band: Option<usize>,
 }
+
+/// A commit diff's checkboxes (D-653): each change's tick, its old and
+/// new lines' (whether each is in), and what a click does (the change,
+/// and the line: whether it's a new one, and which).
+pub(crate) struct Checks {
+    pub ticks: Vec<(crate::partial::Tick, Vec<bool>, Vec<bool>)>,
+    pub on_click: OnCheck,
+}
+
+/// Which checkbox of a change: its own (`None`), or a line's (whether
+/// it's a new line, and which).
+pub(crate) type CheckLine = Option<(bool, usize)>;
+/// What clicking a checkbox does: the change, and which of its boxes.
+pub(crate) type OnCheck = Rc<dyn Fn(usize, CheckLine)>;
+
+/// The checkboxes' room in the divider.
+const CHECKS_W: f32 = 36.0;
+const CHECK: f32 = 14.0;
+const LINE_CHECK: f32 = 12.0;
 
 impl Divider {
     /// A divider with `arrows` (or none), no numbers.
@@ -166,7 +190,37 @@ impl Divider {
             numbers: Vec::new(),
             numbers_w: 0.0,
             number_style: None,
+            checks: None,
+            check_rects: Vec::new(),
+            hover_band: None,
         }
+    }
+
+    fn check_at(&self, pos: (f32, f32)) -> Option<(usize, CheckLine)> {
+        self.check_rects
+            .iter()
+            .find(|(_, _, r)| {
+                pos.0 >= r.x - 2.0
+                    && pos.0 < r.x + r.w + 2.0
+                    && pos.1 >= r.y - 2.0
+                    && pos.1 < r.y + r.h + 2.0
+            })
+            .map(|c| (c.0, c.1))
+    }
+
+    /// The change whose rows `y` (window px) is level with, on either side.
+    fn band_at(&self, y: f32) -> Option<usize> {
+        let at = |(scroll, top): (f32, f32), v: f32| top + v - scroll;
+        self.bands.iter().position(|&(lt, lb, rt, rb, ..)| {
+            let (a, b) = (at(self.left, lt), at(self.left, lb.max(lt + self.line)));
+            let (c, d) = (at(self.right, rt), at(self.right, rb.max(rt + self.line)));
+            (y >= a && y < b) || (y >= c && y < d)
+        })
+    }
+
+    /// The divider's width: the numbers, the bands, the checkboxes.
+    fn width(&self) -> f32 {
+        self.numbers_w + DIVIDER + if self.checks.is_some() { CHECKS_W } else { 0.0 }
     }
 
     fn arrow_at(&self, pos: (f32, f32)) -> Option<(usize, bool)> {
@@ -254,7 +308,7 @@ impl Widget for Divider {
         Style {
             flex_shrink: 0.0,
             size: oxide_ui::kit::taffy::Size {
-                width: Dimension::length(self.numbers_w + DIVIDER),
+                width: Dimension::length(self.width()),
                 height: Dimension::percent(1.0),
             },
             ..Default::default()
@@ -306,8 +360,15 @@ impl Widget for Divider {
                 }
             }
         }
-        let b = Rect::new(whole.x + self.numbers_w, whole.y, DIVIDER, whole.h);
+        let checks_w = if self.checks.is_some() { CHECKS_W } else { 0.0 };
+        let b = Rect::new(
+            whole.x + self.numbers_w,
+            whole.y,
+            DIVIDER + checks_w,
+            whole.h,
+        );
         self.arrows.clear();
+        self.check_rects.clear();
         for (k, &(lt, lb, rt, rb, color, buttons)) in self.bands.iter().enumerate() {
             let (l0, l1) = (y(self.left, lt), y(self.left, lb));
             let (r0, r1) = (y(self.right, rt), y(self.right, rb));
@@ -319,6 +380,49 @@ impl Widget for Divider {
             // A band from the left's lines to the right's, eased across,
             // anti-aliased (D-299): quads are all the renderer draws.
             band(cx, b, (l0, l1), (r0, r1), color);
+            // A commit diff's checkboxes (D-653): the change's at its top
+            // on the right; its lines' beside each line, old ones by the
+            // left, new ones by the right, when it's partly in or under
+            // the mouse.
+            if let Some(ch) = &self.checks
+                && let Some((tick, olds, news)) = ch.ticks.get(k)
+            {
+                let line = self.line;
+                let top = if r1 > r0 { r0 } else { l0 };
+                let r = Rect::new(
+                    b.x + b.w - CHECK - 3.0,
+                    top + (line - CHECK) / 2.0,
+                    CHECK,
+                    CHECK,
+                );
+                draw_check(cx, r, *tick);
+                self.check_rects.push((k, None, r));
+                let lines_shown = *tick == crate::partial::Tick::Some || self.hover_band == Some(k);
+                if lines_shown {
+                    for (i, on) in olds.iter().enumerate() {
+                        let y = l0 + i as f32 * line;
+                        let r = Rect::new(
+                            b.x + 24.0,
+                            y + (line - LINE_CHECK) / 2.0,
+                            LINE_CHECK,
+                            LINE_CHECK,
+                        );
+                        draw_check(cx, r, tick_of(*on));
+                        self.check_rects.push((k, Some((false, i)), r));
+                    }
+                    for (i, on) in news.iter().enumerate() {
+                        let y = r0 + i as f32 * line;
+                        let r = Rect::new(
+                            b.x + b.w - CHECK - LINE_CHECK - 7.0,
+                            y + (line - LINE_CHECK) / 2.0,
+                            LINE_CHECK,
+                            LINE_CHECK,
+                        );
+                        draw_check(cx, r, tick_of(*on));
+                        self.check_rects.push((k, Some((true, i)), r));
+                    }
+                }
+            }
             let Some(a) = self.arrows_on.as_ref().filter(|_| buttons) else {
                 continue;
             };
@@ -362,32 +466,60 @@ impl Widget for Divider {
                     self.hover = hover;
                     cx.set_needs_display();
                 }
-                if hover.is_some()
+                // The change under the mouse shows its lines' checkboxes.
+                if self.checks.is_some() {
+                    let band = self.band_at(pos.1);
+                    if band != self.hover_band {
+                        self.hover_band = band;
+                        cx.set_needs_display();
+                    }
+                }
+                let on_check = self.check_at(*pos).is_some();
+                if (hover.is_some() || on_check)
                     && let Some(w) = cx.window()
                 {
                     w.set_cursor(winit::window::CursorIcon::Pointer);
                 }
-                hover.is_some()
+                hover.is_some() || on_check
             }
             Event::MouseExited => {
-                if self.hover.take().is_some() {
+                let lit = self.hover.take().is_some();
+                let band = self.hover_band.take().is_some();
+                if lit || band {
                     cx.set_needs_display();
                 }
                 false
             }
-            Event::MouseDown { pos, .. } => match (self.arrow_at(*pos), &self.arrows_on) {
-                (Some((k, ignore)), Some(a)) => {
-                    (a.on_click)(k, ignore);
-                    true
+            Event::MouseDown { pos, .. } => {
+                if let (Some((k, line)), Some(ch)) = (self.check_at(*pos), &self.checks) {
+                    (ch.on_click)(k, line);
+                    cx.set_needs_display();
+                    return true;
                 }
-                _ => false,
-            },
+                match (self.arrow_at(*pos), &self.arrows_on) {
+                    (Some((k, ignore)), Some(a)) => {
+                        (a.on_click)(k, ignore);
+                        true
+                    }
+                    _ => false,
+                }
+            }
             Event::MouseUp { .. } => self.arrow_at((0.0, 0.0)).is_some(),
             _ => false,
         }
     }
 
     fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
+        if let Some((_, line)) = self.check_at(pos) {
+            return Some(
+                if line.is_some() {
+                    "Include this line into commit"
+                } else {
+                    "Include into commit"
+                }
+                .to_string(),
+            );
+        }
         let (_, ignore) = self.arrow_at(pos)?;
         let a = self.arrows_on.as_ref()?;
         Some(if ignore { "Ignore" } else { a.tip }.to_string())
@@ -396,6 +528,36 @@ impl Widget for Divider {
     fn accessibility(&mut self, cx: &mut AccessCx) {
         cx.node.set_role(accesskit::Role::Splitter);
         let tip = self.arrows_on.as_ref().map_or("", |a| a.tip);
+        if let Some(ch) = &self.checks {
+            for (i, &(k, line, r)) in self.check_rects.iter().enumerate() {
+                let mut n = accesskit::Node::new(accesskit::Role::CheckBox);
+                let tick = ch
+                    .ticks
+                    .get(k)
+                    .map_or(crate::partial::Tick::All, |t| match line {
+                        None => t.0,
+                        Some((false, j)) => tick_of(t.1.get(j).copied().unwrap_or(true)),
+                        Some((true, j)) => tick_of(t.2.get(j).copied().unwrap_or(true)),
+                    });
+                n.set_label(match line {
+                    None => format!("Include change {} into commit", k + 1),
+                    Some((new, j)) => format!(
+                        "Include {} line {} of change {} into commit",
+                        if new { "new" } else { "old" },
+                        j + 1,
+                        k + 1
+                    ),
+                });
+                n.set_toggled(match tick {
+                    crate::partial::Tick::All => accesskit::Toggled::True,
+                    crate::partial::Tick::Some => accesskit::Toggled::Mixed,
+                    crate::partial::Tick::None => accesskit::Toggled::False,
+                });
+                n.set_bounds(cx.rect(r));
+                n.add_action(accesskit::Action::Click);
+                cx.add_virtual_child(1_000_000 + i as u32, n);
+            }
+        }
         for &(k, ignore, r) in &self.arrows {
             let mut n = accesskit::Node::new(accesskit::Role::Button);
             let what = if ignore { "Ignore" } else { tip };
@@ -409,11 +571,60 @@ impl Widget for Divider {
     oxide_ui::impl_as_any!();
 }
 
+/// A line's tick.
+fn tick_of(on: bool) -> crate::partial::Tick {
+    if on {
+        crate::partial::Tick::All
+    } else {
+        crate::partial::Tick::None
+    }
+}
+
+/// A checkbox, as the Commit window's: ticked, partly (–) or not.
+fn draw_check(cx: &mut DrawCx, r: Rect, tick: crate::partial::Tick) {
+    use crate::partial::Tick;
+    if tick == Tick::None {
+        cx.scene.quad(
+            Quad::fill(r, theme::CHECKBOX.get())
+                .rounded(3.0)
+                .border(1.0, theme::CHECKBOX_BORDER.get()),
+        );
+        return;
+    }
+    cx.scene
+        .quad(Quad::fill(r, theme::CHECKED.get()).rounded(3.0));
+    let s = cx.scale;
+    let mark = if tick == Tick::All { "✓" } else { "–" };
+    let m = cx.text.shape_line(
+        mark,
+        &[],
+        theme::TEXT_ON_ACCENT.get(),
+        &oxide_ui::kit::widgets::ui_style(r.h - 3.0),
+        s,
+    );
+    cx.text.paint_line(
+        cx.scene,
+        &m,
+        (
+            r.x + (r.w - m.width / s) / 2.0,
+            r.y + (r.h - m.height / s) / 2.0,
+        ),
+    );
+}
+
 /// Parses a text on a worker (the workbench's syntax layer): what comes
 /// back colours a pane, rows styled as they're drawn (D-299). `None` when
 /// there's no grammar for it.
 pub type Parser =
     Box<dyn Fn(ropey::Rope) -> Option<std::sync::mpsc::Receiver<oxide_syntax::SyntaxDoc>>>;
+
+/// A commit diff's selection (D-653): what's left out of the file's
+/// commit, shared with the workbench, and a count bumped on each change.
+#[derive(Clone, Default)]
+pub struct PartialChecks {
+    pub selection: Rc<RefCell<crate::partial::Selection>>,
+    pub version: Rc<std::cell::Cell<u64>>,
+}
 
 /// An open diff: its widgets, its options, and the texts' state.
 pub struct DiffTab {
@@ -463,6 +674,13 @@ pub struct DiffTab {
     v: f32,
     segs: Vec<Seg>,
     segs_for: Option<(u64, u64, u64)>,
+    /// A commit diff's checkboxes (D-653): the selection, the changes by
+    /// key as last diffed, and the selection's count when last shown.
+    partial: Option<PartialChecks>,
+    keyed: Rc<RefCell<Vec<(u64, LineChange)>>>,
+    partial_seen: Option<u64>,
+    /// The selection's count when the unified view's boxes were set.
+    unified_checks_seen: Option<u64>,
 }
 
 /// A stretch of the aligned layout (D-300): rows from `l` on the left and
@@ -841,7 +1059,177 @@ impl DiffTab {
             v: f32::NAN,
             segs: Vec::new(),
             segs_for: None,
+            partial: None,
+            keyed: Rc::default(),
+            partial_seen: None,
+            unified_checks_seen: None,
         }
+    }
+
+    /// Make it a commit diff (D-653): a checkbox for each change and its
+    /// lines, ticking what's committed (`None`: an ordinary diff).
+    pub fn set_partial(&mut self, partial: Option<PartialChecks>) {
+        self.partial = partial;
+        self.partial_seen = None;
+        self.version = None;
+    }
+
+    /// The diff's commit selection, if it's a commit diff.
+    pub fn partial(&self) -> Option<&PartialChecks> {
+        self.partial.as_ref()
+    }
+
+    /// Each change's checkbox as drawn (tests).
+    #[cfg(test)]
+    pub fn checks_for_tests(&self, tree: &mut WidgetTree) -> Vec<crate::partial::Tick> {
+        tree.get_mut_quiet::<Divider>(self.divider)
+            .and_then(|d| d.checks.as_ref())
+            .map(|c| c.ticks.iter().map(|t| t.0).collect())
+            .unwrap_or_default()
+    }
+
+    /// A checkbox clicked (tests): change `k`, or one of its lines.
+    #[cfg(test)]
+    pub fn click_check_for_tests(
+        &self,
+        tree: &mut WidgetTree,
+        k: usize,
+        line: Option<(bool, usize)>,
+    ) {
+        let f = tree
+            .get_mut_quiet::<Divider>(self.divider)
+            .and_then(|d| d.checks.as_ref())
+            .map(|c| c.on_click.clone());
+        if let Some(f) = f {
+            f(k, line);
+        }
+    }
+
+    /// Include or Exclude Lines into Commit (D-653): the changed lines the
+    /// right side's selection covers (or the caret's line), and the
+    /// removals at those places, put in or out. Whether there were any.
+    pub fn include_lines(&mut self, tree: &mut WidgetTree, on: bool) -> bool {
+        let Some(p) = self.partial.clone() else {
+            return false;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(self.right) else {
+            return false;
+        };
+        let sel = e.buffer.sel.range();
+        let first = e.buffer.char_to_line_col(sel.start).0;
+        let last = e.buffer.char_to_line_col(sel.end).0.max(first);
+        let mut any = false;
+        {
+            let mut s = p.selection.borrow_mut();
+            for (k, c) in self.keyed.borrow().iter() {
+                // The change's rows on the right: its new lines, or the
+                // line it was removed before.
+                let rows = c.new.start..c.new.end.max(c.new.start + 1);
+                if rows.end <= first || rows.start > last {
+                    continue;
+                }
+                for i in 0..c.new.len() {
+                    let line = c.new.start + i;
+                    if line >= first && line <= last {
+                        s.set_line(*k, c, true, i, on);
+                        any = true;
+                    }
+                }
+                for i in 0..c.old.len() {
+                    s.set_line(*k, c, false, i, on);
+                    any = true;
+                }
+            }
+        }
+        if any {
+            p.version.set(p.version.get() + 1);
+        }
+        any
+    }
+
+    /// Whether this is a commit diff with its right side focused.
+    pub fn commit_diff_focused(&self, tree: &WidgetTree) -> bool {
+        self.partial.is_some() && tree.focused() == Some(self.right)
+    }
+
+    /// How much of the file its checkboxes tick (as last diffed).
+    pub fn partial_tick(&self) -> Option<crate::partial::Tick> {
+        let p = self.partial.as_ref()?;
+        let keyed = self.keyed.borrow();
+        if keyed.is_empty() {
+            return None;
+        }
+        Some(crate::partial::file_tick(&keyed, &p.selection.borrow()))
+    }
+
+    /// The checkboxes as the selection has them, and what a click does.
+    fn sync_checks(&mut self, tree: &mut WidgetTree, new: Option<&str>) {
+        let exact = self.whitespace == Whitespace::Exact;
+        let Some(p) = self.partial.clone().filter(|_| exact) else {
+            // Compared loosely, the changes aren't the commit's: none.
+            if tree
+                .get_mut_quiet::<Divider>(self.divider)
+                .is_some_and(|d| d.checks.is_some())
+            {
+                if let Some(d) = tree.get_mut::<Divider>(self.divider) {
+                    d.checks = None;
+                }
+                tree.set_needs_layout();
+            }
+            return;
+        };
+        if let Some(new) = new {
+            let keyed = crate::partial::keyed(&self.old, new);
+            let keys: std::collections::HashSet<u64> = keyed.iter().map(|(k, _)| *k).collect();
+            let before = p.selection.borrow().clone();
+            p.selection.borrow_mut().retain_keys(&keys);
+            if *p.selection.borrow() != before {
+                p.version.set(p.version.get() + 1);
+            }
+            *self.keyed.borrow_mut() = keyed;
+        } else if self.partial_seen == Some(p.version.get()) {
+            return;
+        }
+        self.partial_seen = Some(p.version.get());
+        let sel = p.selection.borrow();
+        let ticks = self
+            .keyed
+            .borrow()
+            .iter()
+            .map(|(k, c)| {
+                (
+                    sel.tick(*k, c),
+                    (0..c.old.len())
+                        .map(|j| sel.line_in(*k, false, j))
+                        .collect(),
+                    (0..c.new.len()).map(|j| sel.line_in(*k, true, j)).collect(),
+                )
+            })
+            .collect();
+        drop(sel);
+        let (keyed, p2) = (self.keyed.clone(), p.clone());
+        let on_click: OnCheck = Rc::new(move |i, line| {
+            let Some((k, c)) = keyed.borrow().get(i).cloned() else {
+                return;
+            };
+            let mut sel = p2.selection.borrow_mut();
+            match line {
+                None => sel.toggle_change(k, &c),
+                Some((new, j)) => sel.toggle_line(k, &c, new, j),
+            }
+            p2.version.set(p2.version.get() + 1);
+        });
+        let relayout = tree
+            .get_mut_quiet::<Divider>(self.divider)
+            .is_some_and(|d| d.checks.is_none());
+        if let Some(d) = tree.get_mut::<Divider>(self.divider) {
+            d.checks = Some(Checks { ticks, on_click });
+        }
+        if relayout {
+            tree.set_needs_layout();
+        }
+        let f = tree.frame(self.divider);
+        tree.invalidate(f);
     }
 
     pub fn left(&self) -> WidgetId {
@@ -1014,6 +1402,11 @@ impl DiffTab {
                 }
             }
         }
+        // A commit diff's checkboxes (D-653).
+        if self.partial.is_some() || changed {
+            let text = if changed { new.as_deref() } else { None };
+            self.sync_checks(tree, text);
+        }
         if self.fold_pending && self.version.is_some() {
             self.fold_pending = false;
             self.refold(tree);
@@ -1023,12 +1416,15 @@ impl DiffTab {
         self.mirror_folds(tree);
         if self.mode == ViewMode::Unified {
             let key = (version, self.whitespace, self.granularity);
-            if self.unified_for != Some(key) {
+            let rebuilt = self.unified_for != Some(key);
+            if rebuilt {
                 self.unified_for = Some(key);
                 let new = new.unwrap_or_default();
                 self.build_unified(tree, &new);
                 rects.push(tree.frame(self.unified));
             }
+            // A commit diff's checkboxes in its gutter (D-653).
+            rects.extend(self.sync_unified_checks(tree, rebuilt));
         }
         for rect in rects {
             tree.invalidate(rect);
@@ -1047,6 +1443,105 @@ impl DiffTab {
         if self.mode == ViewMode::SideBySide {
             self.sync_scrolls(tree, changed);
         }
+    }
+
+    /// The unified view's checkboxes (D-653): on each changed row a box for
+    /// the line, and on a change's first row one for the change before it
+    /// (room kept on the others); clicks on them toggle as the divider's
+    /// do. Returns the rows to repaint.
+    fn sync_unified_checks(&mut self, tree: &mut WidgetTree, rebuilt: bool) -> Vec<Rect> {
+        use crate::partial::Tick;
+        let clicks = tree
+            .get_mut_quiet::<EditorView>(self.unified)
+            .map(|e| e.take_marker_clicks())
+            .unwrap_or_default();
+        let on = self.partial.is_some() && self.whitespace == Whitespace::Exact;
+        if on {
+            for (row, i) in clicks {
+                let Some(l) = self.unified_lines.get(row) else {
+                    continue;
+                };
+                let Some(k) = l.change else {
+                    continue;
+                };
+                let first =
+                    self.unified_lines.iter().position(|x| x.change == Some(k)) == Some(row);
+                let Some(c) = self.keyed.borrow().get(k).map(|(_, c)| c.clone()) else {
+                    continue;
+                };
+                let line = match (l.old, l.new) {
+                    (_, Some(n)) if c.new.contains(&n) => (true, n - c.new.start),
+                    (Some(o), _) => (false, o - c.old.start),
+                    _ => continue,
+                };
+                let what = if i == 0 && first { None } else { Some(line) };
+                if i == 0 && !first {
+                    continue; // the room kept, not a box
+                }
+                self.click_check(k, what);
+            }
+        }
+        let p = self.partial.clone().filter(|_| on);
+        let seen = p.as_ref().map(|p| p.version.get());
+        if !rebuilt && seen == self.unified_checks_seen {
+            return Vec::new();
+        }
+        self.unified_checks_seen = seen;
+        let mut markers = Vec::new();
+        if let Some(p) = &p {
+            let sel = p.selection.borrow();
+            let keyed = self.keyed.borrow();
+            let icon = |t: Tick| {
+                match t {
+                    Tick::All => oxide_ui::icons::gutter_checkbox_on(),
+                    Tick::Some => oxide_ui::icons::gutter_checkbox_partial(),
+                    Tick::None => oxide_ui::icons::gutter_checkbox_off(),
+                }
+                .clone()
+            };
+            for (row, l) in self.unified_lines.iter().enumerate() {
+                let Some(k) = l.change else {
+                    continue;
+                };
+                let Some((key, c)) = keyed.get(k) else {
+                    continue;
+                };
+                let first = row == 0 || self.unified_lines[row - 1].change != Some(k);
+                markers.push((
+                    row,
+                    if first {
+                        icon(sel.tick(*key, c))
+                    } else {
+                        oxide_ui::icons::gutter_blank().clone()
+                    },
+                ));
+                let inn = match (l.old, l.new) {
+                    (_, Some(n)) if c.new.contains(&n) => sel.line_in(*key, true, n - c.new.start),
+                    (Some(o), _) if c.old.contains(&o) => sel.line_in(*key, false, o - c.old.start),
+                    _ => true,
+                };
+                markers.push((row, icon(if inn { Tick::All } else { Tick::None })));
+            }
+        }
+        tree.get_mut_quiet::<EditorView>(self.unified)
+            .map(|e| e.set_gutter_markers(markers))
+            .unwrap_or_default()
+    }
+
+    /// A checkbox clicked (the divider's or the unified gutter's).
+    fn click_check(&self, k: usize, line: CheckLine) {
+        let Some(p) = &self.partial else {
+            return;
+        };
+        let Some((key, c)) = self.keyed.borrow().get(k).cloned() else {
+            return;
+        };
+        let mut sel = p.selection.borrow_mut();
+        match line {
+            None => sel.toggle_change(key, &c),
+            Some((new, j)) => sel.toggle_line(key, &c, new, j),
+        }
+        p.version.set(p.version.get() + 1);
     }
 
     /// The change the caret is in (or at, for a removal), and the caret's

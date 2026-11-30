@@ -77,6 +77,7 @@ mod move_dialog;
 mod navigation;
 mod notifications;
 mod params;
+mod partial;
 pub mod plugins_page;
 mod preview_panel;
 mod problems;
@@ -196,6 +197,10 @@ pub mod workbench_actions {
     pub const GIT_COMMIT: Action = Action::new("git.commit");
     /// Commit Message History (⌃M in the message box, D-651).
     pub const SHOW_MESSAGE_HISTORY: Action = Action::new("vcs.showMessageHistory");
+    /// In a commit diff, the selected lines into the commit or out of it
+    /// (D-653).
+    pub const INCLUDE_LINES: Action = Action::new("vcs.includeLinesIntoCommit");
+    pub const EXCLUDE_LINES: Action = Action::new("vcs.excludeLinesFromCommit");
     /// File ▸ Local History ▸ Show History, Revert… (D-219).
     pub const LOCAL_HISTORY: Action = Action::new("localHistory.show");
     pub const LOCAL_HISTORY_REVERT: Action = Action::new("localHistory.revert");
@@ -1412,6 +1417,10 @@ pub struct Workbench {
     todo_found: Option<commit_checks::TodoFound>,
     check_links: Vec<usize>,
     committing: Option<Vec<PathBuf>>,
+    /// Partial commits (D-653): each file's selection in its commit diff,
+    /// and what the Changes list last showed of them.
+    partials: std::collections::HashMap<PathBuf, diff::PartialChecks>,
+    partials_shown: Option<u64>,
     /// The branch the Push dialog is for (`None`: the current one).
     push_local: Option<String>,
     /// What pushing remembers per project: the Push tags mode, and the
@@ -2094,6 +2103,14 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
     keymap.bind_first("ctrl+m", SHOW_MESSAGE_HISTORY);
     if registry.title(&SHOW_MESSAGE_HISTORY).is_none() {
         registry.register_owned(SHOW_MESSAGE_HISTORY, "Commit Message History…".to_string());
+    }
+    for (action, title) in [
+        (INCLUDE_LINES, "Include Lines into Commit"),
+        (EXCLUDE_LINES, "Exclude Lines from Commit"),
+    ] {
+        if registry.title(&action).is_none() {
+            registry.register_owned(action, title.to_string());
+        }
     }
     for (action, title) in [
         (TOGGLE_MINIMAP, "Minimap"),
@@ -2899,6 +2916,8 @@ impl Workbench {
             todo_found: None,
             check_links: Vec::new(),
             committing: None,
+            partials: Default::default(),
+            partials_shown: None,
             push_local: None,
             rerun_ask_name: None,
             rerun_ask: None,
@@ -15993,6 +16012,12 @@ impl Workbench {
             .to_string();
         let mut tab =
             diff::DiffTab::new(tree, old, old_title, view, "Your version", &rel, highlight);
+        // Against HEAD, a commit diff: a checkbox for each change and line
+        // (D-653), shared with the Changes list.
+        if old_title == "HEAD (Read-only)" {
+            let p = self.partials.entry(path.to_path_buf()).or_default().clone();
+            tab.set_partial(Some(p));
+        }
         // The old side's colours from a parse on a worker, rows styled as
         // they're drawn (D-299): parsing it here took 118 ms for 4,800
         // lines, on the UI thread.
@@ -16006,6 +16031,7 @@ impl Workbench {
 
     /// The Commit window's requests (D-154).
     fn run_commit(&mut self, tree: &mut WidgetTree) {
+        self.sync_partials(tree);
         for r in self.commit.take(tree) {
             match r {
                 commit::Request::Refresh => self.git.refresh(),
@@ -16050,6 +16076,12 @@ impl Workbench {
                     }
                 }
                 commit::Request::CheckLink(i) => self.check_links.push(i),
+                commit::Request::Included(p) => {
+                    if let Some(pc) = self.partials.get(&p) {
+                        *pc.selection.borrow_mut() = Default::default();
+                        pc.version.set(pc.version.get() + 1);
+                    }
+                }
                 commit::Request::Commit { push } => {
                     let Some((files, message, amend)) = self.commit.commit_input(tree) else {
                         continue;
@@ -16064,6 +16096,14 @@ impl Workbench {
                     }
                     // What the checks see is what's on disk: save first.
                     self.save_everything(tree);
+                    // What's ticked of partly ticked files (D-653).
+                    let parts = files
+                        .iter()
+                        .filter_map(|f| {
+                            let sel = self.partials.get(f)?.selection.borrow().clone();
+                            (!sel.is_empty()).then(|| (f.clone(), sel))
+                        })
+                        .collect();
                     // The checks (D-652), then the commit.
                     self.start_commit(
                         tree,
@@ -16072,11 +16112,43 @@ impl Workbench {
                             message,
                             amend,
                             push,
+                            parts,
                         },
                     );
                 }
             }
         }
+    }
+
+    /// The Changes list follows the commit diffs' checkboxes (D-653): a
+    /// file with some of its changes left out is partly ticked; with all
+    /// of them left out, unticked.
+    fn sync_partials(&mut self, tree: &mut WidgetTree) {
+        let key: u64 = self.partials.values().map(|p| p.version.get()).sum::<u64>()
+            + self.partials.len() as u64;
+        if self.partials_shown == Some(key) {
+            return;
+        }
+        self.partials_shown = Some(key);
+        let mut ticks = std::collections::HashMap::new();
+        for (path, pc) in &self.partials {
+            let sel = pc.selection.borrow();
+            if sel.is_empty() {
+                continue;
+            }
+            // The open diff knows the changes; without one, partly.
+            let tick = self
+                .diffs
+                .iter()
+                .find(|d| {
+                    d.partial()
+                        .is_some_and(|q| Rc::ptr_eq(&q.selection, &pc.selection))
+                })
+                .and_then(|d| d.partial_tick())
+                .unwrap_or(partial::Tick::Some);
+            ticks.insert(path.clone(), tick);
+        }
+        self.commit.set_partial(tree, &ticks);
     }
 
     /// The protected branch patterns (D-650): the setting's, and
@@ -17999,6 +18071,17 @@ impl Workbench {
         if self.message_box_action(tree, action) {
             return true;
         }
+        // A commit diff's lines in or out (D-653).
+        if *action == INCLUDE_LINES || *action == EXCLUDE_LINES {
+            let on = *action == INCLUDE_LINES;
+            let Some(d) = self.diffs.iter_mut().find(|d| d.commit_diff_focused(tree)) else {
+                return false;
+            };
+            if !d.include_lines(tree, on) {
+                self.notice = Some("No changed lines selected".into());
+            }
+            return true;
+        }
         if let Some(w) = &self.waker
             && self.tasks.iter_mut().any(|(t, _)| t.perform(action, w))
         {
@@ -19030,6 +19113,13 @@ impl WindowDelegate for Workbench {
         // Brace, which `perform` falls through to elsewhere.
         if *action == SHOW_MESSAGE_HISTORY {
             return self.commit.message().is_some();
+        }
+        if *action == INCLUDE_LINES || *action == EXCLUDE_LINES {
+            return self.editors.active().is_some_and(|a| {
+                self.diffs
+                    .iter()
+                    .any(|d| d.container == a.editor && d.partial().is_some())
+            });
         }
         // A plugin's action, for the active file (D-380).
         if let Some(a) = self.extensions.actions.iter().find(|a| a.action == *action) {
@@ -20496,6 +20586,7 @@ mod tests {
             message: "two".into(),
             amend: false,
             push: false,
+            parts: Vec::new(),
         };
         wb.start_commit(&mut tree, req);
         assert!(wb.check_run.is_some());
@@ -20560,6 +20651,7 @@ mod tests {
                 message: "three".into(),
                 amend: false,
                 push: false,
+                parts: Vec::new(),
             },
         );
         pump(&mut wb, &mut tree, &|wb| {
@@ -20613,6 +20705,7 @@ mod tests {
             message: "four".into(),
             amend: false,
             push: false,
+            parts: Vec::new(),
         };
         for (answer, committed) in [(1, false), (0, true)] {
             wb.start_commit(&mut tree, four.clone());
@@ -20629,6 +20722,115 @@ mod tests {
                 assert_eq!(git(&["log", "-1", "--format=%s"]), "three");
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Partial commits (D-653): in a file's commit diff, a change ticked
+    /// out (its checkbox in the divider) leaves it uncommitted; the Changes
+    /// list shows the file partly ticked; the commit takes the rest, and
+    /// the change stays in the working tree. Ticking the file whole again
+    /// clears its selection.
+    #[test]
+    fn partial_commits_leave_out_whats_unticked() {
+        let dir = std::env::temp_dir().join(format!("oxide-partial-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap();
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        let a = dir.join("a.txt");
+        std::fs::write(&a, "one\ntwo\nthree\nfour\nfive\nsix\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        std::fs::write(&a, "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\n").unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let mut text = oxide_render::TextSystem::new();
+        wb.perform_action_without_cx(&mut tree, &GIT_COMMIT);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        // The Changes list: the file as Git names it.
+        let a = a.canonicalize().unwrap();
+        wb.commit.set_status(
+            &mut tree,
+            &[oxide_git::FileStatus {
+                path: a.clone(),
+                kind: oxide_git::StatusKind::Modified,
+            }],
+        );
+        // The commit diff, against HEAD: two changes, each with a checkbox.
+        wb.open_diff(
+            &mut tree,
+            &a,
+            "one\ntwo\nthree\nfour\nfive\nsix\n".into(),
+            "HEAD (Read-only)",
+        );
+        let d = wb.diffs.len() - 1;
+        wb.diffs[d].sync(&mut tree);
+        assert_eq!(wb.diffs[d].checks_for_tests(&mut tree).len(), 2);
+        // The second (`seven`) ticked out.
+        wb.diffs[d].click_check_for_tests(&mut tree, 1, None);
+        wb.diffs[d].sync(&mut tree);
+        assert_eq!(
+            wb.diffs[d].checks_for_tests(&mut tree),
+            [partial::Tick::All, partial::Tick::None]
+        );
+        assert_eq!(wb.diffs[d].partial_tick(), Some(partial::Tick::Some));
+        // The list shows a.txt partly ticked.
+        wb.run_commit(&mut tree);
+        assert_eq!(
+            wb.commit.partial_for_tests(&mut tree),
+            std::slice::from_ref(&a)
+        );
+        // A line of it in after all: `seven` in, the change is in whole.
+        wb.diffs[d].click_check_for_tests(&mut tree, 1, Some((true, 0)));
+        wb.diffs[d].sync(&mut tree);
+        assert_eq!(wb.diffs[d].partial_tick(), Some(partial::Tick::All));
+        // Exclude Lines from Commit, the caret on `seven`: out again.
+        let right = wb.diffs[d].panes()[1];
+        tree.set_focus(Some(right));
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(right) {
+            let at = e.buffer.line_col_to_char(6, 0);
+            e.buffer.set_caret(at, false);
+        }
+        assert!(wb.perform_action_without_cx(&mut tree, &EXCLUDE_LINES));
+        wb.diffs[d].sync(&mut tree);
+        assert_eq!(
+            wb.diffs[d].checks_for_tests(&mut tree),
+            [partial::Tick::All, partial::Tick::None]
+        );
+        // Commit: ONE goes in, seven stays out.
+        wb.commit.set_message(&mut tree, "partly");
+        wb.commit
+            .push_request_for_tests(commit::Request::Commit { push: false });
+        wb.run_commit(&mut tree);
+        for _ in 0..400 {
+            wb.run_git(&mut tree);
+            wb.run_checks(&mut tree);
+            if oxide_git::cli::git(&dir, &["log", "-1", "--format=%s"]).unwrap() == "partly" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(
+            git(&["show", "HEAD:a.txt"]),
+            "ONE\ntwo\nthree\nfour\nfive\nsix"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&a).unwrap(),
+            "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\n"
+        );
+        assert_eq!(git(&["status", "--porcelain"]), "M a.txt");
+        assert!(
+            wb.partials[&a].selection.borrow().is_empty(),
+            "the selection went with the commit"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
