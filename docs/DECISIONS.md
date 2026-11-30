@@ -9376,6 +9376,14 @@ Chris's answers to the questions left in D-616, D-618, D-622, D-623, D-625, D-62
 - **Live** (`/tmp/oxide-s1/b2`): the library's menu showed Run 'Build s5b', Debug greyed, Modify Run Configuration… and Jump to Source; Debug on the `api` test target started a debug session of "Test api".
 - **Found while checking:** scripted snapshot steps past `OXIDE_SNAPSHOT_WAIT`'s budget are dropped silently, as CLAUDE.md says; with a sync and a language server starting, 14 s wasn't enough for a dozen steps. Not a bug in the app.
 
+### D-641 · Several configurations from the run widget's list: inline Run and Debug, ⌘-click keeps it open
+
+- **What:** the rest of D-617's "run several at once", as RustRover's help has it ("Run multiple tasks": open the run widget's menu and pick configurations holding the Ctrl key). From IntelliJ's source: each row of the run widget's list (`RunToolbarPopup.kt`, `createRunConfigurationWithInlines`) has inline Run and Debug buttons (Rerun and Stop while that configuration is active and doesn't run in parallel), `RunSpecifiedConfigExecutorAction`s that also select the configuration; their `keepPopupOnPerform = IfRequested` keeps the popup open when `UIUtil.isControlKeyDown` (⌘ on macOS, Ctrl elsewhere). D-637's note that IntelliJ's list has no way to run several was wrong: it's this.
+- **Kit:** `PopupItem::inline` (icons with their names, read out as the row's description), drawn on the selected row and the one under the mouse (`PopupList` now tracks the hovered row whatever `hover_selects` says); `PopupList::on_inline(item, button, keep)`; a click elsewhere on the row accepts it as before. `status::Choices::take_inline`, asked before `chosen` (a click without ⌘ closes the popup).
+- **Workbench:** the run widget's list gives each configuration its buttons (`config_inline`); a click runs, debugs, reruns or stops it (`Run::stop_named` for a run, the debug session's Stop otherwise) and selects it.
+- **Verified:** a kit test (the hovered row's buttons, ⌘-click calls back and keeps the popup, a plain click closes it, the row's label still accepts), kit-spike `--verify-partial` (0 differing pixels) and the popup tests under `OXIDE_VERIFY_LAYOUT=panic`. Live (`/tmp/oxide-s1/b2`): the list's selected row showed ▶ and the bug; clicking ▶ ran `cargo test s5b` in the Run window. The ⌘-click wasn't driven live: snapshot scripts can't hold a modifier.
+- **Left out:** debugging several at once (a compound, or ⌘-clicking two bugs) needs several debug sessions, stage S14; a second Debug click while one session runs replaces it as before.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

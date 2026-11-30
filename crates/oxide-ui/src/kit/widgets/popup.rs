@@ -107,6 +107,10 @@ pub struct PopupItem {
     pub badge: Option<(char, Color)>,
     /// An icon before the label (a file, a symbol), 16 px.
     pub icon: Option<oxide_render::Icon>,
+    /// Buttons at the row's right end, shown on the selected or hovered
+    /// row (IntelliJ's inline actions, D-641: a run configuration's Run
+    /// and Debug), each an icon and what it does (its accessible name).
+    pub inline: Vec<(oxide_render::Icon, String)>,
 }
 
 const ICON: f32 = 16.0;
@@ -163,6 +167,18 @@ pub fn elide(
 
 pub type OnAccept = Box<dyn FnMut(&mut EventCx, usize)>;
 
+/// An inline button clicked (D-641): the item (its index among all), the
+/// button, and whether the popup stays open (⌘-click on macOS, Ctrl-click
+/// elsewhere, IntelliJ's `KeepPopupOnPerform.IfRequested`).
+pub type OnInline = Box<dyn FnMut(&mut EventCx, usize, usize, bool)>;
+
+/// An inline button's slot: its icon, centred.
+const INLINE: f32 = 22.0;
+
+fn inside(r: &Rect, (x, y): (f32, f32)) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
 /// A keyboard-driven list for popups. Handles the actions `moveUp`/`moveDown`
 /// (wrapping), `pageUp`/`pageDown`, `insertNewline`/`insertTab` (accept) and
 /// `cancelOperation` (close). Raw keys aren't handled, so typing continues
@@ -177,6 +193,9 @@ pub struct PopupList {
     max_rows: usize,
     width: f32,
     on_accept: Option<OnAccept>,
+    on_inline: Option<OnInline>,
+    /// The row under the mouse, whose inline buttons show (D-641).
+    hover_row: Option<usize>,
     /// The overlay to close on Escape/accept (the enclosing popup).
     pub overlay: Option<crate::kit::WidgetId>,
     /// (label, detail, label detail, badge letter) per item.
@@ -220,6 +239,8 @@ impl PopupList {
             max_rows: 10,
             width: 0.0,
             on_accept: None,
+            on_inline: None,
+            hover_row: None,
             overlay: None,
             shaped: Vec::new(),
             shaped_scale: 0.0,
@@ -453,6 +474,53 @@ impl PopupList {
     pub fn on_accept(mut self, f: impl FnMut(&mut EventCx, usize) + 'static) -> Self {
         self.on_accept = Some(Box::new(f));
         self
+    }
+
+    /// Called when a row's inline button is clicked (D-641). The popup
+    /// closes after, unless ⌘ (Ctrl) was held.
+    pub fn on_inline(mut self, f: impl FnMut(&mut EventCx, usize, usize, bool) + 'static) -> Self {
+        self.on_inline = Some(Box::new(f));
+        self
+    }
+
+    /// A row's inline buttons' rects, right to left from its end (clear of
+    /// the scrollbar's thumb), when it shows them: the selected row and
+    /// the one under the mouse.
+    fn inline_rects(&self, b: Rect, row: usize) -> Vec<Rect> {
+        let shown = row == self.selected || self.hover_row == Some(row);
+        let Some(item) = self.items.get(row).filter(|_| shown) else {
+            return Vec::new();
+        };
+        let r = self.row_rect(b, row);
+        let end = r.x + r.w - 4.0 - self.thumb_room();
+        let n = item.inline.len();
+        (0..n)
+            .map(|k| Rect::new(end - (n - k) as f32 * INLINE, r.y, INLINE, r.h))
+            .collect()
+    }
+
+    /// The row under the mouse changed (D-641): its inline buttons show,
+    /// the last one's go.
+    fn set_hover_row(&mut self, cx: &mut EventCx, row: Option<usize>) {
+        if row == self.hover_row {
+            return;
+        }
+        let b = cx.bounds();
+        for r in [self.hover_row, row].into_iter().flatten() {
+            if self.items.get(r).is_some_and(|i| !i.inline.is_empty()) {
+                cx.set_needs_display_in(self.row_rect(b, r));
+            }
+        }
+        self.hover_row = row;
+    }
+
+    /// The room a row's inline buttons take at its end.
+    fn inline_room(&self, row: usize) -> f32 {
+        let shown = row == self.selected || self.hover_row == Some(row);
+        match self.items.get(row) {
+            Some(i) if shown && !i.inline.is_empty() => i.inline.len() as f32 * INLINE + 4.0,
+            _ => 0.0,
+        }
     }
 
     pub fn items(&self) -> &[PopupItem] {
@@ -726,14 +794,14 @@ impl Widget for PopupList {
             {
                 x += 22.0;
             }
-            // Clear of the scrollbar's thumb.
-            let dx = r.x + r.w - 8.0 - self.thumb_room() - detail.width / s;
+            // Clear of the scrollbar's thumb, and of the inline buttons.
+            let dx = r.x + r.w - 8.0 - self.thumb_room() - self.inline_room(row) - detail.width / s;
             // The label and its detail stop short of the right-aligned
             // detail (a long line of code, a long import path).
             let room = if detail.width > 0.0 {
                 dx - 12.0
             } else {
-                r.x + r.w - 8.0
+                r.x + r.w - 8.0 - self.inline_room(row)
             };
             cx.scene
                 .push_clip(Rect::new(x, r.y, (room - x).max(0.0), r.h));
@@ -791,6 +859,17 @@ impl Widget for PopupList {
             }
             cx.scene.pop_clip();
             cx.text.paint_line(cx.scene, detail, (dx, y));
+            for (k, br) in self.inline_rects(b, row).into_iter().enumerate() {
+                let icon = &self.items[row].inline[k].0;
+                let (ix, iy) = (br.x + (INLINE - ICON) / 2.0, br.y + (br.h - ICON) / 2.0);
+                cx.text.paint_icon(
+                    cx.scene,
+                    icon,
+                    ((ix * s).round() / s, (iy * s).round() / s),
+                    ICON,
+                    1.0,
+                );
+            }
         }
     }
 
@@ -798,16 +877,49 @@ impl Widget for PopupList {
         match event {
             Event::MouseDown { pos, .. } => {
                 if let Some(row) = self.row_at(cx.bounds(), pos.1) {
+                    // An inline button (D-641): its action, the popup
+                    // kept open with ⌘ (Ctrl) held.
+                    let hit = self
+                        .inline_rects(cx.bounds(), row)
+                        .iter()
+                        .position(|r| inside(r, *pos));
+                    if let (Some(k), true) = (hit, self.on_inline.is_some()) {
+                        let m = cx.modifiers();
+                        let keep = if cfg!(target_os = "macos") {
+                            m.super_key()
+                        } else {
+                            m.control_key()
+                        };
+                        self.select(cx, row);
+                        let i = self.original(row);
+                        if let Some(f) = &mut self.on_inline {
+                            f(cx, i, k, keep);
+                        }
+                        if !keep && let Some(o) = self.overlay {
+                            cx.close_overlay(o);
+                        }
+                        return true;
+                    }
                     self.select(cx, row);
                     self.accept(cx);
                 }
                 true
             }
-            Event::MouseMoved { pos } if self.hover_selects => {
-                if let Some(row) = self.row_at(cx.bounds(), pos.1) {
+            Event::MouseMoved { pos } => {
+                let row = self
+                    .row_at(cx.bounds(), pos.1)
+                    .filter(|_| inside(&cx.bounds(), *pos));
+                self.set_hover_row(cx, row);
+                if self.hover_selects
+                    && let Some(row) = row
+                {
                     self.select(cx, row);
                 }
                 true
+            }
+            Event::MouseExited => {
+                self.set_hover_row(cx, None);
+                false
             }
             Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
             // The wheel and the trackpad scroll the rows (D-448): a
@@ -880,6 +992,14 @@ impl Widget for PopupList {
                 self.items[row].label, self.items[row].detail
             ));
             n.set_selected(row == self.selected);
+            if !self.items[row].inline.is_empty() {
+                let names: Vec<&str> = self.items[row]
+                    .inline
+                    .iter()
+                    .map(|(_, t)| t.as_str())
+                    .collect();
+                n.set_description(names.join(", "));
+            }
             n.set_position_in_set(row + 1);
             n.set_bounds(cx.rect(self.row_rect(b, row)));
             cx.add_virtual_child(row as u32, n);
@@ -892,6 +1012,91 @@ impl Widget for PopupList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Inline buttons (D-641): shown on the selected and hovered rows; a
+    /// click on one calls back with its item and button and closes the
+    /// popup, a ⌘-click (Ctrl elsewhere) keeps it open; a click elsewhere
+    /// on the row still accepts it.
+    #[test]
+    fn inline_buttons_act_and_keep_the_popup_open_with_the_command_key() {
+        use crate::kit::widgets::Panel;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let mut tree = crate::kit::WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let items: Vec<PopupItem> = (0..3)
+            .map(|i| PopupItem {
+                label: format!("config {i}"),
+                inline: vec![
+                    (crate::icons::run_run().clone(), "Run".into()),
+                    (crate::icons::run_debug().clone(), "Debug".into()),
+                ],
+                ..Default::default()
+            })
+            .collect();
+        let clicks: Rc<RefCell<Vec<(usize, usize, bool)>>> = Rc::default();
+        let accepted: Rc<RefCell<Vec<usize>>> = Rc::default();
+        let open = |tree: &mut crate::kit::WidgetTree| {
+            let overlay = tree.show_overlay(
+                Panel::new(Style::default()),
+                Rect::new(0.0, 0.0, 1.0, 1.0),
+                Default::default(),
+            );
+            let (c, a) = (clicks.clone(), accepted.clone());
+            let mut list = PopupList::new(items.clone(), 0)
+                .ui_font()
+                .on_accept(move |_, i| a.borrow_mut().push(i))
+                .on_inline(move |_, i, k, keep| c.borrow_mut().push((i, k, keep)));
+            list.overlay = Some(overlay);
+            let id = tree.add_child(overlay, list);
+            tree.layout((400.0, 300.0), 2.0, &mut oxide_render::TextSystem::new());
+            (overlay, id)
+        };
+        let (overlay, id) = open(&mut tree);
+        let b = tree.frame(id);
+        let list = tree.get_mut_quiet::<PopupList>(id).unwrap();
+        // The selected row shows them; another only while hovered.
+        assert_eq!(list.inline_rects(b, 0).len(), 2);
+        assert!(list.inline_rects(b, 1).is_empty());
+        let row1 = list.row_rect(b, 1);
+        tree.mouse_moved((row1.x + 20.0, row1.y + 5.0));
+        let list = tree.get_mut_quiet::<PopupList>(id).unwrap();
+        let debug = list.inline_rects(b, 1)[1];
+        // ⌘-click Debug on row 1: called back, still open.
+        tree.set_modifiers(if cfg!(target_os = "macos") {
+            winit::keyboard::ModifiersState::SUPER
+        } else {
+            winit::keyboard::ModifiersState::CONTROL
+        });
+        tree.mouse_down(
+            (debug.x + 5.0, debug.y + 5.0),
+            crate::kit::MouseButton::Left,
+            1,
+        );
+        assert_eq!(clicks.borrow().as_slice(), [(1, 1, true)]);
+        assert!(tree.is_overlay(overlay), "kept open");
+        // A plain click on Run: called back, closed; nothing accepted.
+        tree.set_modifiers(winit::keyboard::ModifiersState::empty());
+        let run = tree
+            .get_mut_quiet::<PopupList>(id)
+            .unwrap()
+            .inline_rects(b, 1)[0];
+        tree.mouse_down((run.x + 5.0, run.y + 5.0), crate::kit::MouseButton::Left, 1);
+        assert_eq!(clicks.borrow().last(), Some(&(1, 0, false)));
+        assert!(!tree.is_overlay(overlay), "closed");
+        assert!(accepted.borrow().is_empty());
+        // The row's label: accepted as before.
+        let (_, id) = open(&mut tree);
+        let b = tree.frame(id);
+        let row2 = tree.get_mut_quiet::<PopupList>(id).unwrap().row_rect(b, 2);
+        tree.mouse_down(
+            (row2.x + 20.0, row2.y + 5.0),
+            crate::kit::MouseButton::Left,
+            1,
+        );
+        assert_eq!(accepted.borrow().as_slice(), [2]);
+    }
 
     /// A filterable list (D-448, D-449): a query keeps the rows whose
     /// label has it, lit; a choice is still the row's index among every

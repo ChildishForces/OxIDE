@@ -243,6 +243,9 @@ pub struct Choices<T> {
     /// The choice was made with Shift held (Shift+Enter; D-639: Run
     /// Anything debugs then, as IntelliJ's).
     alt: Rc<Cell<bool>>,
+    /// Rows' inline buttons clicked (D-641): the row, the button, and
+    /// whether the popup stayed open.
+    inline: Rc<RefCell<Vec<(usize, usize, bool)>>>,
 }
 
 /// A searchable popup's field, scroll view and lists.
@@ -259,6 +262,7 @@ impl<T> Default for Choices<T> {
             typed: Rc::default(),
             search: None,
             alt: Rc::default(),
+            inline: Rc::default(),
         }
     }
 }
@@ -584,11 +588,14 @@ impl<T: Clone> Choices<T> {
         }
         scroll_cell.set(Some(scroll));
         let c = chosen.clone();
+        self.inline = Rc::default();
+        let inl = self.inline.clone();
         let mut list = PopupList::new(main.to_vec(), 0)
             .ui_font()
             .filterable()
             .max_rows(usize::MAX / 2)
-            .on_accept(move |_, i| c.set(Some(i)));
+            .on_accept(move |_, i| c.set(Some(i)))
+            .on_inline(move |_, i, k, keep| inl.borrow_mut().push((i, k, keep)));
         match selected {
             Some(i) if i < choices => list.set_selected(i),
             Some(_) => list.select_none(),
@@ -647,6 +654,25 @@ impl<T: Clone> Choices<T> {
         }
         self.search = Some((field, scroll, ids));
         self.open = Some((popup, rows.into_iter().map(|(_, t)| t).collect(), chosen));
+    }
+
+    /// Inline buttons clicked since the last call (D-641): each row's
+    /// value and the button. A click without ⌘ (Ctrl) closed the popup,
+    /// so this is asked before [`Self::chosen`].
+    pub fn take_inline(&mut self, tree: &mut WidgetTree) -> Vec<(T, usize)> {
+        let clicks: Vec<(usize, usize, bool)> = self.inline.borrow_mut().drain(..).collect();
+        let Some((popup, values, _)) = self.open.as_ref() else {
+            return Vec::new();
+        };
+        let out = clicks
+            .iter()
+            .filter_map(|(i, k, _)| values.get(*i).cloned().map(|v| (v, *k)))
+            .collect();
+        if !tree.is_overlay(*popup) {
+            self.open = None;
+            self.give_focus_back(tree);
+        }
+        out
     }
 
     /// Whether the last choice was made with Shift+Enter (D-639).

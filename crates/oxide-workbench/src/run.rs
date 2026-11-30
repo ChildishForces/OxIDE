@@ -853,6 +853,22 @@ impl Run {
         false
     }
 
+    /// Stop this configuration's run (D-641: the run widget list's inline
+    /// Stop), interrupting it as ⌘F2 does.
+    pub fn stop_named(&self, tree: &mut WidgetTree, name: &str) -> bool {
+        match self
+            .tabs
+            .iter()
+            .find(|t| t.config.name == name && !t.exited)
+        {
+            Some(t) => {
+                interrupt(tree, t);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// End every run (the IDE is quitting).
     pub fn terminate_all(&self, tree: &mut WidgetTree) {
         for t in &self.tabs {

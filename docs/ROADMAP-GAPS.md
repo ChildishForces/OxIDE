@@ -173,7 +173,7 @@
 - [x] Run a target by double-click (§2 Cargo tool window; Medium): D-619, its right-click menu D-640
 - [x] Execute Cargo Command button (§2 Cargo tool window; Medium): D-619, Run Anything with `cargo ` typed
 - [x] Before launch tasks (§2 Run/debug configurations; Medium): D-615, Build, another configuration, a command; chains with cycle protection, exit codes, commands in Run tabs, Build Project, Launch Web Browser, IntelliJ's launch options and Allow multiple instances (D-637)
-- [x] Run several configurations at once / compound configurations (§2 Run/debug configurations; Medium): D-617, the Compound type (running; IntelliJ's run widget has no multi-select, D-637; debugging a compound is S14's)
+- [x] Run several configurations at once / compound configurations (§2 Run/debug configurations; Medium): D-617, the Compound type; ⌘-click in the run widget's list, D-641 (debugging a compound is S14's)
 - [x] Cargo configuration options (§2 Cargo run/debug configuration; Medium): D-616, Channel, Backtrace and all features in tests; required features, terminal emulation, root privileges and input from a file (D-638; Windows elevation not yet)
 - [x] Profile switcher (dev / release / custom) (§2 Switch Cargo profiles; Medium): D-616, in the status bar
 - [x] **Build Project / Build configuration (Ctrl+F9)** (§2 Build and run; High): D-614, ⌘F9 (`cargo build --workspace --all-targets`)

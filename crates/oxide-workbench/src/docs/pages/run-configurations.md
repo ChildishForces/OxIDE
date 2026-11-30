@@ -35,6 +35,7 @@ All of these are also in the **Run** menu, next to **Edit Configurations…** an
 The right of the title bar holds the run widget:
 
 - **The configuration chooser** shows the selected configuration's icon and name. Click it for a list of every configuration; choosing one selects it. When the selected configuration is temporary, the list also offers **Save '…' Configuration**. The last row is **Edit Configurations…**. The list shows ten configurations at a time; scroll it with the mouse wheel or trackpad, or type in the search field at the top to keep only the configurations whose name contains what you type (↑↓ and Enter still pick one). **Edit Configurations…** stays at the bottom, below the scrolling list. The **Run…** and **Debug…** lists work the same way.
+- **Run, Debug and Stop from the list:** the selected row, and the row under the mouse, show **Run** and **Debug** buttons at their end (**Rerun** and **Stop** while that configuration is running or being debugged). Clicking one runs, debugs or stops that configuration and selects it. Hold ⌘ while clicking to keep the list open, so you can start several configurations one after another, as in JetBrains IDEs.
 - **Where it runs:** some configuration types run in more than one place, for example on this computer or on a simulator. For those, a second chooser beside the name picks the destination.
 - **Run** and **Debug** run or debug the selected configuration. Hover over a button to see what it does.
 - **Stop** appears while something runs.

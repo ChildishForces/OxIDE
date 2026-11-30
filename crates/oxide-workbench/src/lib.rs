@@ -8428,6 +8428,73 @@ impl Workbench {
         }
     }
 
+    /// Is this configuration running, or being debugged (D-641)?
+    fn config_active(&self, tree: &mut WidgetTree, name: &str) -> bool {
+        self.run.is_running(tree, name)
+            || self
+                .debug
+                .session
+                .as_ref()
+                .is_some_and(|s| s.name == name && s.phase != debug::Phase::Ended)
+    }
+
+    /// A configuration's inline buttons in the run widget's list (D-641),
+    /// IntelliJ's `createRunConfigurationWithInlines`: Run and Debug (for
+    /// a type that debugs), or Rerun and Stop while it's active.
+    fn config_inline(
+        &self,
+        tree: &mut WidgetTree,
+        name: &str,
+        kind: &str,
+    ) -> Vec<(oxide_render::Icon, String)> {
+        if self.config_active(tree, name) {
+            return vec![
+                (
+                    oxide_ui::icons::run_rerun().clone(),
+                    format!("Rerun '{name}'"),
+                ),
+                (
+                    oxide_ui::icons::run_stop().clone(),
+                    format!("Stop '{name}'"),
+                ),
+            ];
+        }
+        let mut out = vec![(oxide_ui::icons::run_run().clone(), format!("Run '{name}'"))];
+        if self
+            .run_configs
+            .kind(kind)
+            .is_some_and(|t| t.debug.is_some())
+        {
+            out.push((
+                oxide_ui::icons::run_debug().clone(),
+                format!("Debug '{name}'"),
+            ));
+        }
+        out
+    }
+
+    /// An inline button clicked (D-641): its action, and the
+    /// configuration selected after, as IntelliJ's
+    /// `RunSpecifiedConfigExecutorAction`.
+    fn config_inline_clicked(&mut self, tree: &mut WidgetTree, name: &str, button: usize) {
+        if self.config_active(tree, name) {
+            if button == 1 {
+                if self.run.is_running(tree, name) {
+                    self.run.stop_named(tree, name);
+                } else {
+                    self.debug.push_request(debug::Request::Stop);
+                }
+                return;
+            }
+            self.run_configuration(name);
+        } else if button == 1 {
+            self.debug_configuration(tree, name);
+        } else {
+            self.run_configuration(name);
+        }
+        self.run_configs.selected = Some(name.to_string());
+    }
+
     /// The popups' last row.
     fn edit_item() -> (oxide_ui::kit::widgets::PopupItem, run_widget::Choice) {
         (
@@ -8762,10 +8829,9 @@ impl Workbench {
                         .list
                         .iter()
                         .map(|c| {
-                            (
-                                self.config_item(c, c.name.clone()),
-                                run_widget::Choice::Select(c.name.clone()),
-                            )
+                            let mut item = self.config_item(c, c.name.clone());
+                            item.inline = self.config_inline(tree, &c.name, &c.kind);
+                            (item, run_widget::Choice::Select(c.name.clone()))
                         })
                         .collect();
                     if let Some(c) = self.run_configs.current().filter(|c| c.temporary) {
@@ -8808,6 +8874,13 @@ impl Workbench {
                 run_widget::Click::Stop => {
                     self.perform_action_without_cx(tree, &run::STOP);
                 }
+            }
+        }
+        // A row's inline Run, Debug, Rerun or Stop (D-641), the list kept
+        // open with ⌘ held, IntelliJ's way to start several at once.
+        for (choice, k) in self.run_menu.take_inline(tree) {
+            if let run_widget::Choice::Select(n) = choice {
+                self.config_inline_clicked(tree, &n, k);
             }
         }
         if let Some(choice) = self.run_menu.chosen(tree) {

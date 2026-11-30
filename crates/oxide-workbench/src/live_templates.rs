@@ -1194,6 +1194,7 @@ impl Engine {
                     hint: String::new(),
                     badge: None,
                     icon: None,
+                    inline: Vec::new(),
                 }
             })
             .collect();
