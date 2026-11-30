@@ -12,7 +12,7 @@ use super::*;
 
 /// Lines without their common indentation, the first and last blank ones
 /// dropped (Kotlin's `trimIndent`).
-fn dedent(s: &str) -> String {
+pub(in crate::refactor) fn dedent(s: &str) -> String {
     let lines: Vec<&str> = s.lines().collect();
     let start = lines
         .iter()
@@ -38,7 +38,7 @@ fn dedent(s: &str) -> String {
 
 /// The fixture's files: path (under `src/`) and text, each ending in a
 /// line break unless empty.
-fn files(fixture: &str) -> Vec<(String, String)> {
+pub(in crate::refactor) fn files(fixture: &str) -> Vec<(String, String)> {
     let text = dedent(fixture);
     let mut out: Vec<(String, Vec<&str>)> = Vec::new();
     for line in text.lines() {
@@ -138,7 +138,7 @@ fn target_at(text: &str, path: &Path, at: usize) -> Target {
 
 /// What the language server would say: the paths in the crates' files
 /// naming the item whose name is at `at` of `file`.
-fn references(
+pub(in crate::refactor) fn references(
     texts: &BTreeMap<PathBuf, String>,
     file: &Path,
     at: usize,
@@ -195,6 +195,8 @@ fn run(p: &Project, target: Option<Target>) -> Result<Outcome, String> {
         target: target.or_else(|| p.target.clone()).expect("a /*target*/"),
         read: &read,
         refs: &refs,
+        files: None,
+        remove_unused: true,
     })
 }
 

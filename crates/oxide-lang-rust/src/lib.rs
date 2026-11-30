@@ -72,6 +72,10 @@ impl Language for Rust {
                 name_at: refactor::move_items::name_at,
                 new_target: refactor::move_items::new_target,
                 plan: refactor::move_items::plan_request,
+                // Files and folders in the Project tool window (D-612).
+                files_title: "Move (Rust)",
+                files_start: refactor::move_files::start,
+                plan_files: refactor::move_files::plan,
             }],
             // rust-analyzer has no organize imports; its quick fix over
             // the whole file removes the unused ones (D-593).

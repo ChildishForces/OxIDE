@@ -75,8 +75,11 @@ A new file can include folders on the way: typing `src/handlers/new_file.txt` cr
 ## Renaming, moving and copying
 
 - **Rename:** select a file or folder and press {{keys:refactoring.rename}}, or choose **Rename…** from its menu. The prompt has the name selected without its extension.
+- **Move:** select files or folders and press {{keys:refactoring.move}}, or choose **Move…** from the menu: the **Move** dialog asks for the folder (see [Moving files and folders](doc:code-actions#moving-files-and-folders)).
 - **Move by dragging:** drag files or folders onto a folder in the tree (dropping on a file puts them in that file's folder).
 - **Cut and paste:** select, press {{keys:cut}}, select the destination folder and press {{keys:paste}}.
+
+Where a language moves its files as modules, dragging and cutting and pasting them into another folder open the **Move** dialog with that folder filled in, and the code that names them follows.
 - **Copy and paste:** select, press {{keys:copy}}, select the destination and press {{keys:paste}}. Folders are copied whole. Where a name is taken, OxIDE asks for a new one and suggests a free one (such as `main_copy.txt`).
 
 When you rename or move files:
@@ -96,7 +99,7 @@ Select files or folders and press ⌫ (Delete), or choose **Delete…** from the
 - ⌘-click adds a row to the selection or removes it.
 - Shift-click, or Shift with the Up and Down arrows, selects a range.
 
-Cut, Copy, Paste, Delete and dragging then act on every selected item. Rename works on one item at a time.
+Cut, Copy, Paste, Move, Delete and dragging then act on every selected item. Rename works on one item at a time.
 
 ## The context menu
 
@@ -108,12 +111,13 @@ Right-click a file or folder to select it and open its menu:
 | Cut, Copy, Paste | Moves or copies files (see above) |
 | Copy Path/Reference… ▸ | Copies the Absolute Path, the Path From Project Root, or the File Name |
 | Rename… | Renames the file or folder |
+| Move… | Moves them to another folder, asking which |
 | Delete… | Moves it to the Trash, after asking |
 | Open In ▸ Finder | Shows it in the Finder (the file manager on other systems) |
 | Open In ▸ Terminal | Opens a new [terminal](doc:terminal) session in that folder |
 | Mark Directory as ▸ | Sets a folder's kind (folders only) |
 
-The project's own folder has no Cut, Copy, Rename, Delete or Mark Directory as.
+The project's own folder has no Cut, Copy, Rename, Move, Delete or Mark Directory as.
 
 ## Finding the file you're editing
 

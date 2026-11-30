@@ -140,6 +140,26 @@ Before anything changes, OxIDE looks for problems and lists them in **Problems D
 
 The status bar says where they went. It's available where the file's language supports it.
 
+### Moving files and folders
+
+In the **Project** tool window, select files or folders and press {{keys:refactoring.move}}, or choose **Move…** from their menu. Cutting and pasting them into another folder, or dragging them onto one, asks the same way, with that folder filled in. The **Move** dialog opens (titled with the language's name where the language moves them itself, such as **Move (…)**):
+
+- what moves: **Move file …**, **Move directory …**, or **Move specified files**;
+- **To directory:** the folder to move them to, as a path from the project's folder (or an absolute one). It's made if it doesn't exist;
+- **Search for references:** on, the code follows the move; off, only the files move;
+- **Open moved files in editor:** opens each moved file afterwards.
+
+Where the language supports it, a file that's one of its modules moves as a module: its folder of submodules goes with it, and moving a module's folder moves its file too. Then:
+
+- the module's declaration (with its comments and attributes) leaves its old parent module for the module whose folder the target is, placed after that module's other module declarations, else after its imports, else before its first item;
+- it's made public there where code outside its new parent uses it, and restricted visibility is widened to the module holding both places;
+- the moved files' paths to their old surroundings are fixed (relative ones replaced, imports added where needed), and so are the paths to the moved module everywhere else, in the same style as the item move above;
+- the files and folders move, and open tabs follow them.
+
+Before anything changes, **Problems Detected** lists what wouldn't be visible after the move (an item, a field or a module private to the old place), with **Continue** and **Cancel**. Some moves are refused with a message: into the same folder ("Please choose target directory different from current"), over a file of the same name, or where the new parent module already has a module of that name. If no module owns the target folder, OxIDE asks "File will not be included in module tree after move. Continue?": **OK** moves the files without changing any code.
+
+Files the language doesn't move as modules (other kinds of file, or a module declared with an explicit path) move as any file does, with what the language server offers for renamed files.
+
 ## Reformatting code
 
 {{action:editor.reformatCode}} (**Code ▸ Reformat Code**) asks the language server to lay out the file in its formatter's style.

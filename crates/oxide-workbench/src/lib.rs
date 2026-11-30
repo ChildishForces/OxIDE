@@ -511,6 +511,8 @@ enum CtxAct {
     /// extension.
     NewTyped(PathBuf, &'static str, &'static str),
     Rename(PathBuf),
+    /// Move… (F6, D-612): the project tree's selected files and folders.
+    MoveFiles(Vec<PathBuf>),
     /// Delete, Cut and Copy take the project tree's selected files (D-251).
     Delete(Vec<PathBuf>),
     /// Cut, Copy, Paste of files in the project tree (D-248): the files,
@@ -1359,6 +1361,8 @@ pub struct Workbench {
     /// The dialog open (D-609), for its file; the preview being worked
     /// out.
     move_flow: Option<MoveFlow>,
+    /// Moving files and folders from the Project tool window (D-612).
+    files_flow: Option<FilesFlow>,
     /// Local History (D-219): revisions kept, each editor's saved text as
     /// last kept, and the revisions popup (a revision, and whether to
     /// revert to it rather than compare).
@@ -2626,6 +2630,7 @@ impl Workbench {
             next_refactor_tag: 0,
             moves: Vec::new(),
             move_flow: None,
+            files_flow: None,
             history: history::History::default(),
             history_seen: std::collections::HashMap::new(),
             history_choices: status::Choices::default(),
@@ -4549,14 +4554,7 @@ impl Workbench {
         let drops: Vec<(Vec<PathBuf>, PathBuf)> =
             self.handle.drop_queue.borrow_mut().drain(..).collect();
         for (paths, dir) in drops {
-            let moves = paths
-                .into_iter()
-                .filter_map(|p| {
-                    let to = dir.join(p.file_name()?);
-                    Some((p, to))
-                })
-                .collect();
-            self.start_move(tree, moves);
+            self.move_into(tree, paths, dir);
         }
         let tables: Vec<_> = self.editors.table_menus.borrow_mut().drain(..).collect();
         if let Some((view, at, spot)) = tables.into_iter().last() {
@@ -4812,6 +4810,8 @@ impl Workbench {
                     .enabled(one)
                     .into(),
             );
+            acts.push(CtxAct::MoveFiles(files.clone()));
+            entries.push(MenuRow::new("Move…", acts.len() - 1).keys("F6").into());
             acts.push(CtxAct::Delete(files.clone()));
             entries.push(MenuRow::new("Delete…", acts.len() - 1).keys("⌫").into());
         }
@@ -5126,6 +5126,7 @@ impl Workbench {
                     .show_titled(tree, at, "New Directory", "Name (a/b for nested)");
                 self.file_prompt_for = Some(FilePrompt::NewDir(dir));
             }
+            CtxAct::MoveFiles(paths) => self.start_move_files(tree, paths),
             CtxAct::Rename(path) => {
                 let at = anchor();
                 let name = path
@@ -5398,12 +5399,7 @@ impl Workbench {
         }
         if cut {
             self.file_clipboard = None;
-            let moves = from
-                .into_iter()
-                .filter_map(|p| Some((dir.join(name(&p)?), p)))
-                .map(|(to, p)| (p, to))
-                .collect();
-            self.start_move(tree, moves);
+            self.move_into(tree, from, dir.to_path_buf());
             return;
         }
         if let [one] = from.as_slice()
@@ -7042,6 +7038,7 @@ impl Workbench {
         self.run_auto_import(tree);
         self.run_change_signature(tree);
         self.run_move(tree);
+        self.run_move_files(tree);
     }
 
     /// Auto-import (D-601): ask about the names the server couldn't
@@ -9691,6 +9688,350 @@ impl Workbench {
         }
     }
 
+    /// Files dropped or pasted after Cut into folder `dir` (D-248): a
+    /// language's move asks first, as RustRover's does (its dialog, the
+    /// folder filled in); others move at once.
+    fn move_into(&mut self, tree: &mut WidgetTree, paths: Vec<PathBuf>, dir: PathBuf) {
+        // Into another folder of the project.
+        let ours = paths.iter().all(|p| p.parent() != Some(dir.as_path()))
+            && dir.starts_with(&self.root_dir)
+            && self.files_mover(tree, &paths).is_some();
+        if ours {
+            self.start_move_files_into(tree, paths, Some(dir));
+            return;
+        }
+        let moves = paths
+            .into_iter()
+            .filter_map(|p| Some((p.clone(), dir.join(p.file_name()?))))
+            .collect();
+        self.start_move(tree, moves);
+    }
+
+    /// The language that moves these files and folders itself, if one
+    /// does (its mover's index), and what moves.
+    fn files_mover(
+        &self,
+        tree: &mut WidgetTree,
+        paths: &[PathBuf],
+    ) -> Option<(usize, language::MoveFilesStart)> {
+        let open = self.open_texts(tree);
+        let read = |p: &Path| {
+            open.get(p)
+                .cloned()
+                .or_else(|| oxide_text::read_text(p).ok().map(|(t, _)| t))
+        };
+        self.moves
+            .iter()
+            .enumerate()
+            .find_map(|(i, m)| (m.files_start)(paths, &read).map(|s| (i, s)))
+    }
+
+    /// Move… for files and folders (F6 in the Project tool window, D-612):
+    /// the dialog, the language's if it moves them (RustRover's "Move
+    /// (Rust)"), else IntelliJ's plain one.
+    fn start_move_files(&mut self, tree: &mut WidgetTree, paths: Vec<PathBuf>) {
+        self.start_move_files_into(tree, paths, None);
+    }
+
+    /// The dialog, starting in `into` (a drop's or paste's folder) or the
+    /// files' own.
+    fn start_move_files_into(
+        &mut self,
+        tree: &mut WidgetTree,
+        paths: Vec<PathBuf>,
+        into: Option<PathBuf>,
+    ) {
+        let paths: Vec<PathBuf> = paths.into_iter().filter(|p| *p != self.root_dir).collect();
+        if paths.is_empty() || self.files_flow.is_some() {
+            return;
+        }
+        let mover = self.files_mover(tree, &paths);
+        let elements = mover
+            .as_ref()
+            .map_or_else(|| paths.clone(), |(_, s)| s.elements.clone());
+        let title = mover
+            .as_ref()
+            .map_or("Move", |(i, _)| self.moves[*i].files_title);
+        let shown = |p: &Path| {
+            p.strip_prefix(&self.root_dir)
+                .unwrap_or(p)
+                .display()
+                .to_string()
+        };
+        let what = match elements.as_slice() {
+            [one] if one.is_dir() => format!("Move directory {}", shown(one)),
+            [one] => format!("Move file {}", shown(one)),
+            all if all.iter().all(|p| p.is_dir()) => "Move specified directories".to_string(),
+            all if all.iter().all(|p| !p.is_dir()) => "Move specified files".to_string(),
+            _ => "Move specified files and directories".to_string(),
+        };
+        let dir = into
+            .as_deref()
+            .or_else(|| elements.first().and_then(|p| p.parent()))
+            .map_or_else(String::new, shown);
+        let dialog = move_dialog::MoveFilesDialog::show(tree, title, &what, &dir);
+        self.files_flow = Some(FilesFlow::Open {
+            dialog,
+            paths,
+            mover,
+        });
+    }
+
+    /// Moving files and folders (D-612), each frame: the dialog answered,
+    /// the references found, then the language's plan, its question or
+    /// problems, and the change.
+    fn run_move_files(&mut self, tree: &mut WidgetTree) {
+        let Some(flow) = self.files_flow.take() else {
+            return;
+        };
+        match flow {
+            FilesFlow::Open {
+                mut dialog,
+                paths,
+                mover,
+            } => match dialog.sync(tree) {
+                None => {
+                    self.files_flow = Some(FilesFlow::Open {
+                        dialog,
+                        paths,
+                        mover,
+                    })
+                }
+                Some(None) => {}
+                Some(Some(a)) => {
+                    let target = {
+                        let t = PathBuf::from(a.target.trim());
+                        if t.is_absolute() {
+                            t
+                        } else {
+                            self.root_dir.join(t)
+                        }
+                    };
+                    let Some((i, start)) = mover else {
+                        // No language moves these: as any file moves.
+                        if let Err(e) = std::fs::create_dir_all(&target) {
+                            self.notice = Some(format!("Can't make {}: {e}", target.display()));
+                            return;
+                        }
+                        let moves = paths
+                            .iter()
+                            .filter_map(|p| Some((p.clone(), target.join(p.file_name()?))))
+                            .collect();
+                        self.start_move(tree, moves);
+                        return;
+                    };
+                    let mut asks = Vec::new();
+                    if a.search_references {
+                        for (file, at) in &start.decls {
+                            if let Some((s, id)) = self.sig_ask(
+                                tree,
+                                file,
+                                *at,
+                                "textDocument/references",
+                                Some(false),
+                            ) {
+                                asks.push((file.clone(), *at, s, id));
+                            }
+                        }
+                    }
+                    let f = FilesFind {
+                        paths,
+                        mover: i,
+                        target,
+                        search: a.search_references,
+                        open: a.open_in_editor,
+                        asks,
+                        refs: Vec::new(),
+                    };
+                    if f.asks.is_empty() {
+                        self.files_plan(tree, f);
+                    } else {
+                        self.files_flow = Some(FilesFlow::Finding(f));
+                    }
+                }
+            },
+            FilesFlow::Finding(mut f) => {
+                let mine: Vec<(usize, oxide_lsp::RequestId, Option<serde_json::Value>)> = self
+                    .analysis
+                    .answers
+                    .extract_if(.., |(s, id, _)| {
+                        f.asks.iter().any(|a| (a.2, a.3) == (*s, *id))
+                    })
+                    .collect();
+                for (s, id, v) in mine {
+                    let Some(i) = f.asks.iter().position(|a| (a.2, a.3) == (s, id)) else {
+                        continue;
+                    };
+                    let (file, at, _, _) = f.asks.remove(i);
+                    for (p, start, end) in locations(v.as_ref()) {
+                        let Some(text) = self.text_now(tree, &p) else {
+                            continue;
+                        };
+                        f.refs.push((
+                            file.clone(),
+                            at,
+                            p,
+                            byte_at(&text, start)..byte_at(&text, end),
+                        ));
+                    }
+                }
+                if f.asks.is_empty() {
+                    self.files_plan(tree, f);
+                } else {
+                    self.files_flow = Some(FilesFlow::Finding(f));
+                }
+            }
+            FilesFlow::Confirm {
+                overlay,
+                choice,
+                find,
+                outcome,
+                question,
+            } => match choice.take() {
+                None => {
+                    self.files_flow = Some(FilesFlow::Confirm {
+                        overlay,
+                        choice,
+                        find,
+                        outcome,
+                        question,
+                    })
+                }
+                Some(c) => {
+                    tree.close_overlay(overlay);
+                    if c == 0 {
+                        let mut outcome = outcome;
+                        if question {
+                            // Not in the module tree: the moves alone.
+                            outcome.files.clear();
+                            outcome.conflicts.clear();
+                        }
+                        self.files_apply(tree, &find, outcome);
+                    }
+                }
+            },
+        }
+    }
+
+    /// The language's plan for moving files, with the references found;
+    /// its question or problems shown first, if any.
+    fn files_plan(&mut self, tree: &mut WidgetTree, f: FilesFind) {
+        let Some(mover) = self.moves.get(f.mover).cloned() else {
+            return;
+        };
+        let open = self.open_texts(tree);
+        let read = |p: &Path| {
+            open.get(p)
+                .cloned()
+                .or_else(|| oxide_text::read_text(p).ok().map(|(t, _)| t))
+        };
+        let found = f.refs.clone();
+        let refs = |file: &Path, at: usize| -> Vec<(PathBuf, std::ops::Range<usize>)> {
+            found
+                .iter()
+                .filter(|(d, n, _, _)| d == file && *n == at)
+                .map(|(_, _, p, r)| (p.clone(), r.clone()))
+                .collect()
+        };
+        let request = language::MoveFilesRequest {
+            paths: f.paths.clone(),
+            target: f.target.clone(),
+            search: f.search,
+            read: &read,
+            refs: &refs,
+        };
+        let outcome = match (mover.plan_files)(&request) {
+            Ok(o) => o,
+            Err(e) => {
+                let _ = oxide_ui::kit::widgets::Dialog::show(tree, "Error", &[&e], &["OK"], 0, 0);
+                return;
+            }
+        };
+        let (title, lines, buttons, question) = if let Some(q) = &outcome.question {
+            ("Move", vec![q.clone()], ["OK", "Cancel"], true)
+        } else if !outcome.conflicts.is_empty() {
+            (
+                "Problems Detected",
+                outcome.conflicts.clone(),
+                ["Continue", "Cancel"],
+                false,
+            )
+        } else {
+            self.files_apply(tree, &f, outcome);
+            return;
+        };
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let (overlay, choice) =
+            oxide_ui::kit::widgets::Dialog::show(tree, title, &lines, &buttons, 0, 1);
+        self.files_flow = Some(FilesFlow::Confirm {
+            overlay,
+            choice,
+            find: f,
+            outcome,
+            question,
+        });
+    }
+
+    /// Make the change: the files' edits, then the moves (as any move,
+    /// D-248: open files follow), the moved files opened if asked.
+    fn files_apply(
+        &mut self,
+        tree: &mut WidgetTree,
+        f: &FilesFind,
+        outcome: language::MoveFilesOutcome,
+    ) {
+        if let Err(e) = std::fs::create_dir_all(&f.target) {
+            self.notice = Some(format!("Can't make {}: {e}", f.target.display()));
+            return;
+        }
+        for (from, to) in &outcome.moves {
+            if to.exists() {
+                let name = to
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                self.notice = Some(format!("{name} already exists"));
+                return;
+            }
+            // Saved first: the move takes what's on screen with it.
+            self.editors.save_under(tree, from);
+            for g in &mut self.other_groups {
+                g.save_under(tree, from);
+            }
+        }
+        let mut edit = oxide_lsp::WorkspaceEdit::default();
+        for (path, new) in &outcome.files {
+            let Some(old) = self.text_now(tree, path) else {
+                continue;
+            };
+            let (r, t) = change_signature::minimal_edit(&old, new);
+            edit.changes.push(oxide_lsp::FileChange::Edit {
+                uri: oxide_lsp::path_to_uri(path),
+                version: None,
+                edits: vec![(
+                    oxide_lsp::Range {
+                        start: lsp_position(&old, r.start),
+                        end: lsp_position(&old, r.end),
+                    },
+                    t,
+                )],
+            });
+        }
+        let edits = if edit.changes.is_empty() {
+            Vec::new()
+        } else {
+            vec![edit]
+        };
+        let moves = outcome.moves.clone();
+        self.finish_move(tree, moves.clone(), edits);
+        if f.open {
+            for (from, to) in &moves {
+                if to.is_file() && !from.is_dir() {
+                    let _ = self.open(tree, to);
+                }
+            }
+        }
+    }
+
     /// The open documents' texts, by path.
     fn open_texts(&self, tree: &mut WidgetTree) -> std::collections::HashMap<PathBuf, String> {
         self.all_docs()
@@ -10150,7 +10491,8 @@ impl Workbench {
             .all_docs()
             .into_iter()
             .find(|(_, p)| language::file_ext(p) == ext)
-            .and_then(|(e, _)| self.analysis.server_of(e))?;
+            .and_then(|(e, _)| self.analysis.server_of(e))
+            .or_else(|| self.analysis.running_for(path))?;
         let text = self.text_now(tree, path)?;
         let pos = lsp_position(&text, at);
         let mut params = serde_json::json!({
@@ -15861,13 +16203,15 @@ impl Workbench {
             actions::CUT,
             actions::COPY,
             actions::PASTE,
+            actions::MOVE,
         ]
         .contains(action)
             && let Some((path, all)) = self.project_tree_selection(tree)
         {
             // In the project tree: the selected file's Rename… or Delete…
-            // (⇧F6, ⌫; D-244), Cut, Copy, Paste (D-248), not the editor's;
-            // Delete, Cut and Copy take every selected file (D-251).
+            // (⇧F6, ⌫; D-244), Cut, Copy, Paste (D-248), Move… (F6,
+            // D-612), not the editor's; Delete, Cut, Copy and Move take
+            // every selected file (D-251).
             let root = path == self.root_dir;
             let all: Vec<PathBuf> = all.into_iter().filter(|p| *p != self.root_dir).collect();
             let act = if *action == actions::PASTE {
@@ -15882,6 +16226,8 @@ impl Workbench {
                 None
             } else if *action == actions::RENAME {
                 Some(CtxAct::Rename(path))
+            } else if *action == actions::MOVE {
+                Some(CtxAct::MoveFiles(all))
             } else if *action == actions::DELETE_BACKWARD {
                 Some(CtxAct::Delete(all))
             } else if *action == actions::CUT {
@@ -16894,6 +17240,42 @@ enum MoveFlow {
         outcome: language::MoveOutcome,
         tag: u64,
     },
+}
+
+/// Moving files and folders (D-612), RustRover's flow.
+enum FilesFlow {
+    /// The dialog: what was chosen, and the language moving it (its
+    /// mover's index and what it moves), if one does.
+    Open {
+        dialog: move_dialog::MoveFilesDialog,
+        paths: Vec<PathBuf>,
+        mover: Option<(usize, language::MoveFilesStart)>,
+    },
+    /// The declarations' references being found.
+    Finding(FilesFind),
+    /// A question (OK: only the moves), or problems to confirm (Continue);
+    /// then the change.
+    Confirm {
+        overlay: WidgetId,
+        choice: Rc<std::cell::Cell<Option<usize>>>,
+        find: FilesFind,
+        outcome: language::MoveFilesOutcome,
+        question: bool,
+    },
+}
+
+/// A move of files under way: what was chosen, the mover, the folder,
+/// the dialog's choices, the references asked for (declaration's file
+/// and name's byte, server, id) and those found (declaration's file and
+/// name's byte, file, bytes).
+struct FilesFind {
+    paths: Vec<PathBuf>,
+    mover: usize,
+    target: PathBuf,
+    search: bool,
+    open: bool,
+    asks: Vec<(PathBuf, usize, usize, oxide_lsp::RequestId)>,
+    refs: Vec<(PathBuf, usize, PathBuf, std::ops::Range<usize>)>,
 }
 
 /// A move under way: the items (first bytes in `source`), the file to
@@ -18256,6 +18638,190 @@ mod tests {
         assert!(!wb.auto_import.approved(editor, "VecDeque"));
     }
 
+    /// A language moving `.mv` files (D-612): its module file `lib.mv`
+    /// beside them declares them; the plan counts the references to the
+    /// declaration, finds a problem, and moves them.
+    fn files_mover() -> language::MoveContribution {
+        language::MoveContribution {
+            extensions: vec!["mv"],
+            items_at: |_, _| Vec::new(),
+            items_in: |_, _| Vec::new(),
+            name_at: |_, _| None,
+            new_target: |_, _| Err("no".into()),
+            plan: |_| Err("no".into()),
+            files_title: "Move (Mv)",
+            files_start: |paths, _| {
+                paths
+                    .iter()
+                    .all(|p| p.extension().is_some_and(|e| e == "mv"))
+                    .then(|| language::MoveFilesStart {
+                        elements: paths.to_vec(),
+                        decls: vec![(paths[0].with_file_name("lib.mv"), 4)],
+                    })
+            },
+            plan_files: |r| {
+                let lib = r.paths[0].with_file_name("lib.mv");
+                let n = (r.refs)(&lib, 4).len();
+                let moves = r
+                    .paths
+                    .iter()
+                    .map(|p| (p.clone(), r.target.join(p.file_name().unwrap())))
+                    .collect();
+                if r.target.ends_with("outside") {
+                    return Ok(language::MoveFilesOutcome {
+                        question: Some("Not in the tree. Continue?".into()),
+                        moves,
+                        ..Default::default()
+                    });
+                }
+                Ok(language::MoveFilesOutcome {
+                    question: None,
+                    conflicts: vec!["A problem".into()],
+                    files: vec![(lib, format!("mod x; // {n} refs\n"))],
+                    moves,
+                })
+            },
+        }
+    }
+
+    /// Move for files (D-612): F6's dialog (the language's title, the
+    /// file's folder); the declaration's references found; Problems
+    /// Detected, Continue; the edit made and the file moved, its tab
+    /// following it.
+    #[test]
+    fn move_files_asks_references_confirms_and_moves() {
+        let (mut tree, mut wb, dir) = bench();
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let x = src.join("x.mv");
+        let lib = src.join("lib.mv");
+        std::fs::write(&x, "fn x\n").unwrap();
+        std::fs::write(&lib, "mod x;\n").unwrap();
+        wb.open(&mut tree, &x).unwrap();
+        wb.moves = vec![files_mover()];
+        wb.start_move_files(&mut tree, vec![x.clone()]);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        oxide_ui::kit::view::flush(&mut tree);
+        let Some(FilesFlow::Open { dialog, mover, .. }) = &wb.files_flow else {
+            panic!("the dialog")
+        };
+        assert!(mover.is_some(), "the language moves it");
+        assert_eq!(dialog.answer().target, "src", "its folder");
+        assert!(dialog.answer().search_references);
+        dialog.target_for_tests("src/sub");
+        dialog.choose_for_tests(0);
+        // No server here: the references are given as if asked.
+        wb.run_move_files(&mut tree);
+        let Some(FilesFlow::Confirm { question, .. }) = &wb.files_flow else {
+            panic!("problems")
+        };
+        assert!(!question);
+        wb.files_flow = None;
+        wb.files_flow = Some(FilesFlow::Finding(FilesFind {
+            paths: vec![x.clone()],
+            mover: 0,
+            target: src.join("sub"),
+            search: true,
+            open: false,
+            asks: vec![(lib.clone(), 4, 0, 77)],
+            refs: Vec::new(),
+        }));
+        let loc = serde_json::json!([{ "uri": oxide_lsp::path_to_uri(&lib), "range": {
+            "start": { "line": 0, "character": 4 }, "end": { "line": 0, "character": 5 } } }]);
+        wb.analysis.answers.push((0, 77, Some(loc)));
+        wb.run_move_files(&mut tree);
+        let Some(FilesFlow::Confirm {
+            choice,
+            outcome,
+            question,
+            ..
+        }) = &wb.files_flow
+        else {
+            panic!("problems")
+        };
+        assert!(!question);
+        assert_eq!(outcome.conflicts, vec!["A problem".to_string()]);
+        assert_eq!(outcome.files[0].1, "mod x; // 1 refs\n");
+        choice.set(Some(0));
+        wb.run_move_files(&mut tree);
+        assert!(wb.files_flow.is_none());
+        let moved = src.join("sub/x.mv");
+        assert!(moved.is_file() && !x.exists(), "moved");
+        assert_eq!(std::fs::read_to_string(&lib).unwrap(), "mod x; // 1 refs\n");
+        assert_eq!(
+            wb.editors.active().map(|d| d.path.clone()),
+            Some(moved),
+            "its tab followed it"
+        );
+    }
+
+    /// The language's question (not in the module tree): OK moves the
+    /// files and changes nothing else. Files no language moves, and
+    /// Search for references off, move as any file does.
+    #[test]
+    fn move_files_question_and_plain_moves() {
+        let (mut tree, mut wb, dir) = bench();
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let x = src.join("x.mv");
+        let lib = src.join("lib.mv");
+        std::fs::write(&x, "fn x\n").unwrap();
+        std::fs::write(&lib, "mod x;\n").unwrap();
+        wb.moves = vec![files_mover()];
+        let mut text = oxide_render::TextSystem::new();
+        let mut answer = |wb: &mut Workbench, tree: &mut WidgetTree, path: &Path, to: &str| {
+            wb.start_move_files(tree, vec![path.to_path_buf()]);
+            tree.layout((1200.0, 800.0), 1.0, &mut text);
+            oxide_ui::kit::view::flush(tree);
+            let Some(FilesFlow::Open { dialog, .. }) = &wb.files_flow else {
+                panic!("the dialog")
+            };
+            dialog.target_for_tests(to);
+            dialog.choose_for_tests(0);
+            wb.run_move_files(tree);
+        };
+        answer(&mut wb, &mut tree, &x, "outside");
+        let Some(FilesFlow::Confirm {
+            choice, question, ..
+        }) = &wb.files_flow
+        else {
+            panic!("the question")
+        };
+        assert!(question);
+        choice.set(Some(0));
+        wb.run_move_files(&mut tree);
+        assert!(dir.join("outside/x.mv").is_file(), "moved");
+        assert_eq!(
+            std::fs::read_to_string(&lib).unwrap(),
+            "mod x;\n",
+            "unchanged"
+        );
+        // Dropped on a folder: the dialog, that folder filled in.
+        let y = src.join("y.mv");
+        std::fs::write(&y, "fn y\n").unwrap();
+        wb.move_into(&mut tree, vec![y.clone()], dir.join("lib"));
+        tree.layout((1200.0, 800.0), 1.0, &mut oxide_render::TextSystem::new());
+        oxide_ui::kit::view::flush(&mut tree);
+        let Some(FilesFlow::Open { dialog, .. }) = &wb.files_flow else {
+            panic!("the dialog")
+        };
+        assert_eq!(dialog.answer().target, "lib");
+        dialog.choose_for_tests(1);
+        wb.run_move_files(&mut tree);
+        assert!(wb.files_flow.is_none() && y.exists(), "cancelled");
+        // Not the language's: IntelliJ's plain move.
+        let t = src.join("notes.txt");
+        std::fs::write(&t, "hi\n").unwrap();
+        answer(&mut wb, &mut tree, &t, "docs");
+        assert!(wb.files_flow.is_none());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("docs/notes.txt")).unwrap(),
+            "hi\n"
+        );
+        assert!(!t.exists());
+    }
+
     /// Move (D-611): F6 to the dialog with the caret's item ticked; the
     /// references found; Preview's Find tab; Do Refactor writing each file
     /// and making the new one.
@@ -18302,6 +18868,9 @@ mod tests {
                     files: vec![(r.source.clone(), source), (r.target.clone(), target)],
                 })
             },
+            files_title: "Move",
+            files_start: |_, _| None,
+            plan_files: |_| Err("no".into()),
         }];
         let editor = wb.editors.active().unwrap().editor;
         tree.get_mut_quiet::<EditorView>(editor)

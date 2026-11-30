@@ -1258,15 +1258,26 @@ impl<'a> Model<'a> {
     }
 
     /// `crate::a::b::X` as `b::X` from module `crate::a`.
+    /// A path starting with the name of a crate this one can name gets
+    /// `self::` (`convertPathToRelativeIfPossible`).
     pub fn relative_if_possible(&self, context: &ModId, path: &str) -> String {
-        if context.path.is_empty() {
-            return path
-                .strip_prefix("crate::")
-                .map_or(path.to_string(), str::to_string);
+        let prefix = if context.path.is_empty() {
+            "crate::".to_string()
+        } else {
+            format!("crate::{}::", context.path.join("::"))
+        };
+        let Some(rel) = path.strip_prefix(&prefix) else {
+            return path.to_string();
+        };
+        let first = rel.split("::").next().unwrap_or("");
+        let c = &self.crates[context.krate];
+        let is_crate = c.externs.iter().any(|(n, _)| n.replace('-', "_") == first)
+            || c.deps.iter().any(|n| n.replace('-', "_") == first);
+        if is_crate {
+            format!("self::{rel}")
+        } else {
+            rel.to_string()
         }
-        let prefix = format!("crate::{}::", context.path.join("::"));
-        path.strip_prefix(&prefix)
-            .map_or(path.to_string(), str::to_string)
     }
 
     /// The shortest path naming `d` from module `from` whose every step
@@ -1436,7 +1447,7 @@ pub fn opaque(segs: &[String]) -> Def {
 }
 
 /// The directory a file's `mod x;` children are in.
-fn root_dir(file: &Path) -> PathBuf {
+pub fn root_dir(file: &Path) -> PathBuf {
     let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
     let stem = file
         .file_stem()
@@ -1449,7 +1460,7 @@ fn root_dir(file: &Path) -> PathBuf {
     }
 }
 
-fn path_attribute(item: Node, text: &str) -> Option<String> {
+pub fn path_attribute(item: Node, text: &str) -> Option<String> {
     let mut prev = item.prev_named_sibling();
     while let Some(p) = prev {
         if p.kind() != "attribute_item" {

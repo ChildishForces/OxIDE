@@ -4,4 +4,5 @@
 
 pub mod change_signature;
 pub mod model;
+pub mod move_files;
 pub mod move_items;

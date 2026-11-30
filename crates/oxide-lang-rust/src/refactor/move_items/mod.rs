@@ -35,7 +35,7 @@ use super::model::{
 };
 
 #[cfg(test)]
-mod harness;
+pub(super) mod harness;
 #[cfg(test)]
 mod own;
 #[cfg(test)]
@@ -58,6 +58,16 @@ pub struct Request<'a> {
     pub target: Target,
     pub read: &'a dyn Fn(&Path) -> Option<String>,
     pub refs: &'a MoveRefs<'a>,
+    /// Moving files (`ModToMove` of files, D-612): the items are their
+    /// modules written inline, placed as `mod x;` declarations are
+    /// (`insertModDecl`), whatever they hold. These are the paths, from
+    /// the source module, of each file written inline (`["foo"]`,
+    /// `["foo", "inner"]`): their imports are tidied only where the move
+    /// changed them, as the plugin tidies only the files it touched.
+    pub files: Option<Vec<Vec<String>>>,
+    /// Whether imports nothing uses are removed (`RsUnusedImportInspection`
+    /// enabled, as it is by default; the plugin's file tests run without).
+    pub remove_unused: bool,
 }
 
 /// The problems found (to confirm), and each changed file's new text.
@@ -427,6 +437,8 @@ pub fn plan_request(r: &MoveRequest) -> Result<MoveOutcome, String> {
         target: Target::File(r.target.clone()),
         read: r.read,
         refs: r.refs,
+        files: None,
+        remove_unused: true,
     })?;
     Ok(MoveOutcome {
         conflicts: out.conflicts,
@@ -1064,11 +1076,18 @@ fn members(node: Node, text: &str, skip: &dyn Fn(Node) -> bool) -> Vec<Member> {
                 if let Some(m) = n.child_by_field_name("field")
                     && m.kind() == "field_identifier"
                 {
+                    // `a.field` with `a: T` a parameter or a typed `let`:
+                    // `T`'s field (the plugin knows every type; this,
+                    // only these).
+                    let owner = n
+                        .child_by_field_name("value")
+                        .filter(|v| v.kind() == "identifier")
+                        .and_then(|v| binding_type(v, txt(text, v), text));
                     out.push(Member {
                         name: txt(text, m).to_string(),
                         at: m.start_byte(),
                         kind: MemberKind::Field,
-                        owner: None,
+                        owner,
                     });
                 }
             }
@@ -1127,6 +1146,47 @@ fn members(node: Node, text: &str, skip: &dyn Fn(Node) -> bool) -> Vec<Member> {
         }
     }
     out
+}
+
+/// The type path written for binding `name` used at `at`: a parameter
+/// of the function around it, or a `let name: T` before it there.
+fn binding_type(at: Node, name: &str, text: &str) -> Option<Vec<String>> {
+    let mut n = at.parent();
+    while let Some(x) = n {
+        if matches!(x.kind(), "function_item" | "closure_expression") {
+            let params = x.child_by_field_name("parameters")?;
+            let mut c = params.walk();
+            for p in params.named_children(&mut c) {
+                if p.kind() == "parameter"
+                    && p.child_by_field_name("pattern")
+                        .is_some_and(|pt| pt.kind() == "identifier" && txt(text, pt) == name)
+                    && let Some(t) = p.child_by_field_name("type")
+                {
+                    return Some(super::model::type_path(t, text));
+                }
+            }
+            if x.kind() == "function_item" {
+                return None;
+            }
+        }
+        if x.kind() == "block" {
+            let mut c = x.walk();
+            for s in x.named_children(&mut c) {
+                if s.start_byte() >= at.start_byte() {
+                    break;
+                }
+                if s.kind() == "let_declaration"
+                    && s.child_by_field_name("pattern")
+                        .is_some_and(|pt| pt.kind() == "identifier" && txt(text, pt) == name)
+                    && let Some(t) = s.child_by_field_name("type")
+                {
+                    return Some(super::model::type_path(t, text));
+                }
+            }
+        }
+        n = x.parent();
+    }
+    None
 }
 
 // ── Texts being changed ────────────────────────────────────────────────────
@@ -1225,6 +1285,9 @@ struct Mover<'a> {
     items: Vec<(usize, Option<Def>)>,
     conflicts: Vec<String>,
     make_public: Vec<usize>,
+    /// Files moving: see `Request::files`.
+    files: Option<Vec<Vec<String>>>,
+    remove_unused: bool,
 }
 
 pub fn plan(req: &Request) -> Result<Outcome, String> {
@@ -1256,7 +1319,7 @@ pub fn plan(req: &Request) -> Result<Outcome, String> {
         let n = node_at(&src0.tree, at, "")
             .or_else(|| node_at(&src0.tree, at, "impl_item"))
             .ok_or("No item there")?;
-        if !movable(n) {
+        if req.files.is_none() && !movable(n) {
             return Err("Can't move this item".into());
         }
         if m0.module_at(&req.source, at).as_ref() != Some(&source) {
@@ -1274,6 +1337,8 @@ pub fn plan(req: &Request) -> Result<Outcome, String> {
         items,
         conflicts: Vec::new(),
         make_public: Vec::new(),
+        files: req.files.clone(),
+        remove_unused: req.remove_unused,
     };
     mv.run(req)
 }
@@ -1634,6 +1699,7 @@ impl<'a> Mover<'a> {
             synced,
             doc,
             optimize: &mut files_to_optimize,
+            optimize_at: Vec::new(),
         };
         for direct in [true, false] {
             for info in outside
@@ -1661,12 +1727,43 @@ impl<'a> Mover<'a> {
                 r.retarget(info);
             }
         }
+        // Files moving: the files (written inline) where imports changed.
+        let mut touched: BTreeSet<Vec<String>> = BTreeSet::new();
+        if let Some(inlined) = &self.files {
+            for &m in &r.optimize_at {
+                let (f, at) = r.doc.at(m);
+                if let Some(md) = r.module_now(&f, at.start)
+                    && let Some(l) = inlined_file(inlined, &self.target, &md)
+                {
+                    touched.insert(l);
+                }
+            }
+        }
         let mut doc = r.doc;
+        // In a moved file nothing is tidied unless the move touched it;
+        // nor are its empty modules closed.
+        let target = self.target.clone();
+        let inlined = self.files.clone();
+        let skip_imports = |m: &ModId| {
+            inlined
+                .as_ref()
+                .is_some_and(|l| inlined_file(l, &target, m).is_some_and(|f| !touched.contains(&f)))
+        };
+        let skip_close = |m: &ModId| {
+            inlined
+                .as_ref()
+                .is_some_and(|l| inlined_file(l, &target, m).is_some())
+        };
         // ── 6. Imports tidied, emptied modules closed up.
         for f in files_to_optimize.iter() {
             if let Some(t) = doc.texts.get(f).cloned() {
-                let t2 = optimize_use_items(&t, f, read, &doc.texts);
-                let t3 = close_empty_modules(&t2);
+                let t2 =
+                    optimize_use_items(&t, f, read, &doc.texts, &skip_imports, self.remove_unused);
+                let t3 = if self.files.is_some() {
+                    close_empty_modules_except(&t2, f, read, &doc.texts, &skip_close)
+                } else {
+                    close_empty_modules(&t2)
+                };
                 if t3 != t {
                     doc.texts.insert(f.clone(), t3);
                     doc.touched.insert(f.clone());
@@ -2369,7 +2466,7 @@ impl<'a> Mover<'a> {
                 }
             }
             for m in members(n, text, &|_| false) {
-                if m.kind != MemberKind::Field || m.owner.is_none() {
+                if m.kind == MemberKind::Method || m.owner.is_none() {
                     continue;
                 }
                 let Some(md) = self.m0.module_at(&self.source_file, m.at) else {
@@ -2379,6 +2476,8 @@ impl<'a> Mover<'a> {
                 let Some(st) = self.m0.resolve(&md, owner, TYPES) else {
                     continue;
                 };
+                // Through a type alias: its struct.
+                let st = self.alias_target(&st).unwrap_or(st);
                 if self.def_inside_moved(&st) || st.kind != "struct" {
                     continue;
                 }
@@ -2389,7 +2488,12 @@ impl<'a> Mover<'a> {
                     continue;
                 };
                 for (fname, fvis) in struct_fields(sn, &src.text) {
-                    if fname == m.name {
+                    let hit = if m.kind == MemberKind::TupleFields {
+                        fname.parse::<usize>().is_ok()
+                    } else {
+                        fname == m.name
+                    };
+                    if hit {
                         let v = self.m0.vis_of(fvis.as_deref(), &st.module);
                         if !self.m0.vis_allows(&v, &self.target) {
                             found.push(self.visibility_conflict(&md, &st));
@@ -2634,54 +2738,68 @@ impl<'a> Mover<'a> {
                 kind: n.kind().to_string(),
             });
         }
-        // The block to insert, and where.
-        let (insert_at, insert_end, has_content, last_kind, close) = match &target_info.body {
-            Some(b) => {
-                let inner = &target_text[b.start + 1..b.end - 1];
-                let content_end = b.start + 1 + inner.trim_end().len();
-                let has = !inner.trim().is_empty();
-                let close_indent = target_indent[..target_indent.len() - 4].to_string();
-                let last = last_item_kind(&target_src.tree, b.clone());
-                (
-                    content_end,
-                    b.end - 1,
-                    has,
-                    last,
-                    format!("\n{close_indent}"),
-                )
+        // Files moving: placed as a `mod x;` declaration is.
+        let (insert_at, insert_end, block, offsets) = if self.files.is_some() {
+            let texts: Vec<&str> = pieces.iter().map(|p| p.text.as_str()).collect();
+            mod_decl_place(
+                &target_src.tree,
+                &target_text,
+                target_info.body.clone(),
+                &target_indent,
+                &texts,
+            )
+            .ok_or("No target")?
+        } else {
+            // The block to insert, and where.
+            let (insert_at, insert_end, has_content, last_kind, close) = match &target_info.body {
+                Some(b) => {
+                    let inner = &target_text[b.start + 1..b.end - 1];
+                    let content_end = b.start + 1 + inner.trim_end().len();
+                    let has = !inner.trim().is_empty();
+                    let close_indent = target_indent[..target_indent.len() - 4].to_string();
+                    let last = last_item_kind(&target_src.tree, b.clone());
+                    (
+                        content_end,
+                        b.end - 1,
+                        has,
+                        last,
+                        format!("\n{close_indent}"),
+                    )
+                }
+                None => {
+                    let content_end = target_text.trim_end().len();
+                    let has = !target_text.trim().is_empty();
+                    let last = last_item_kind(&target_src.tree, 0..target_text.len());
+                    (content_end, target_text.len(), has, last, "\n".to_string())
+                }
+            };
+            let mut block = String::new();
+            let mut offsets = Vec::new();
+            let mut prev_kind = last_kind;
+            for (i, p) in pieces.iter().enumerate() {
+                let carried = text[p.space.clone()].matches('\n').count().max(1);
+                let blank = match &prev_kind {
+                    Some(k) => !(k == &p.kind && one_line(k)),
+                    None => false,
+                };
+                let lines = if i == 0 && !has_content {
+                    if target_info.body.is_some() { 1 } else { 0 }
+                } else {
+                    carried.max(if blank { 2 } else { 1 })
+                };
+                for _ in 0..lines {
+                    block.push('\n');
+                }
+                if lines > 0 {
+                    block.push_str(&target_indent);
+                }
+                offsets.push(block.len());
+                block.push_str(&p.text);
+                prev_kind = Some(p.kind.clone());
             }
-            None => {
-                let content_end = target_text.trim_end().len();
-                let has = !target_text.trim().is_empty();
-                let last = last_item_kind(&target_src.tree, 0..target_text.len());
-                (content_end, target_text.len(), has, last, "\n".to_string())
-            }
+            block.push_str(&close);
+            (insert_at, insert_end, block, offsets)
         };
-        let mut block = String::new();
-        let mut offsets = Vec::new();
-        let mut prev_kind = last_kind;
-        for (i, p) in pieces.iter().enumerate() {
-            let carried = text[p.space.clone()].matches('\n').count().max(1);
-            let blank = match &prev_kind {
-                Some(k) => !(k == &p.kind && one_line(k)),
-                None => false,
-            };
-            let lines = if i == 0 && !has_content {
-                if target_info.body.is_some() { 1 } else { 0 }
-            } else {
-                carried.max(if blank { 2 } else { 1 })
-            };
-            for _ in 0..lines {
-                block.push('\n');
-            }
-            if lines > 0 {
-                block.push_str(&target_indent);
-            }
-            offsets.push(block.len());
-            block.push_str(&p.text);
-            prev_kind = Some(p.kind.clone());
-        }
-        block.push_str(&close);
         // Marks inside the moved items: their places in the block.
         let mut moved_marks: Vec<(usize, usize, usize)> = Vec::new(); // (mark, piece, offset in piece)
         for (mi, (f, r)) in doc.marks.iter().enumerate() {
@@ -2859,8 +2977,167 @@ fn first_keyword(n: Node) -> usize {
     n.start_byte()
 }
 
+/// Where `mod x;` declarations go in a module (`insertModDecl`), and how
+/// the formatter leaves them: after the last `mod x;` (one per line), else
+/// after the last import (a blank line between), else before the first
+/// item (a blank line after), else at the end; `{}` becomes `{ mod x; }`.
+/// The bytes to replace, the text, and where each piece starts in it.
+fn mod_decl_place(
+    tree: &Tree,
+    text: &str,
+    body: Option<Range<usize>>,
+    indent: &str,
+    pieces: &[&str],
+) -> Option<(usize, usize, String, Vec<usize>)> {
+    let container = container_node(tree, body.clone())?;
+    let mut w = container.walk();
+    let kids: Vec<Node> = container
+        .named_children(&mut w)
+        .filter(|n| {
+            !matches!(
+                n.kind(),
+                "line_comment" | "block_comment" | "attribute_item" | "inner_attribute_item"
+            )
+        })
+        .collect();
+    let join = |sep: &str, block: &mut String, offsets: &mut Vec<usize>| {
+        for (i, p) in pieces.iter().enumerate() {
+            if i > 0 {
+                block.push_str(sep);
+            }
+            offsets.push(block.len());
+            block.push_str(p);
+        }
+    };
+    let mut block = String::new();
+    let mut offsets = Vec::new();
+    let line = format!("\n{indent}");
+    let anchor = kids
+        .iter()
+        .rfind(|n| item_kind_name(**n) == "mod_decl")
+        .or_else(|| kids.iter().rfind(|n| n.kind() == "use_declaration"));
+    if let Some(a) = anchor {
+        block.push_str(if item_kind_name(*a) == "mod_decl" {
+            "\n"
+        } else {
+            "\n\n"
+        });
+        block.push_str(indent);
+        let mut ps = String::new();
+        join(&line, &mut ps, &mut offsets);
+        for o in &mut offsets {
+            *o += block.len();
+        }
+        block.push_str(&ps);
+        // What follows, if it's another kind and right on the next line,
+        // a blank line from it.
+        if let Some(i) = kids.iter().position(|k| k.id() == a.id())
+            && let Some(next) = kids.get(i + 1)
+        {
+            let start = item_span(*next, text).start;
+            let gap = &text[a.end_byte()..start];
+            if gap.matches('\n').count() == 1 && item_kind_name(*next) != "mod_decl" {
+                block.push('\n');
+            }
+        }
+        return Some((a.end_byte(), a.end_byte(), block, offsets));
+    }
+    if let Some(first) = kids.first() {
+        let at = decl_span_start(*first, text);
+        join(&line, &mut block, &mut offsets);
+        block.push_str("\n\n");
+        block.push_str(indent);
+        return Some((at, at, block, offsets));
+    }
+    match body {
+        Some(b) => {
+            let inner = &text[b.start + 1..b.end - 1];
+            if !inner.contains('\n') {
+                block.push(' ');
+                let mut ps = String::new();
+                join(" ", &mut ps, &mut offsets);
+                for o in &mut offsets {
+                    *o += 1;
+                }
+                block.push_str(&ps);
+                block.push(' ');
+                return Some((b.start + 1, b.end - 1, block, offsets));
+            }
+            let end = b.start + 1 + inner.trim_end().len();
+            block.push_str(&line);
+            let mut ps = String::new();
+            join(&line, &mut ps, &mut offsets);
+            for o in &mut offsets {
+                *o += line.len();
+            }
+            block.push_str(&ps);
+            Some((end, end, block, offsets))
+        }
+        None if text.trim().is_empty() => {
+            join("\n", &mut block, &mut offsets);
+            block.push('\n');
+            Some((0, text.len(), block, offsets))
+        }
+        None => {
+            block.push('\n');
+            let mut ps = String::new();
+            join("\n", &mut ps, &mut offsets);
+            for o in &mut offsets {
+                *o += 1;
+            }
+            block.push_str(&ps);
+            block.push('\n');
+            Some((text.trim_end().len(), text.len(), block, offsets))
+        }
+    }
+}
+
+/// An item's first byte with the attributes and comments above it, but
+/// not a module's own doc comments (`//!`).
+fn decl_span_start(item: Node, text: &str) -> usize {
+    let mut start = item.start_byte();
+    let mut prev = item.prev_sibling();
+    while let Some(p) = prev {
+        if !matches!(
+            p.kind(),
+            "attribute_item" | "line_comment" | "block_comment"
+        ) {
+            break;
+        }
+        let t = txt(text, p);
+        if t.starts_with("//!") || t.starts_with("/*!") {
+            break;
+        }
+        if text[p.end_byte()..start].matches('\n').count() > 1 {
+            break;
+        }
+        let ls = text[..p.start_byte()].rfind('\n').map_or(0, |i| i + 1);
+        if !text[ls..p.start_byte()].trim().is_empty() {
+            break;
+        }
+        start = p.start_byte();
+        prev = p.prev_sibling();
+    }
+    start
+}
+
+/// Files moving: of the files written inline (paths from the source
+/// module, as `Request::files`), the one module `m` is in after the
+/// move, if any: the longest whose module holds it.
+fn inlined_file(inlined: &[Vec<String>], target: &ModId, m: &ModId) -> Option<Vec<String>> {
+    if !m.within(target) {
+        return None;
+    }
+    let rel = &m.path[target.path.len()..];
+    inlined
+        .iter()
+        .filter(|l| rel.starts_with(l))
+        .max_by_key(|l| l.len())
+        .cloned()
+}
+
 /// An item with the comments and attributes right above it.
-fn item_span(item: Node, text: &str) -> Range<usize> {
+pub(super) fn item_span(item: Node, text: &str) -> Range<usize> {
     let mut start = item.start_byte();
     let mut prev = item.prev_sibling();
     while let Some(p) = prev {
@@ -2983,6 +3260,8 @@ struct Retarget<'m, 'a> {
     synced: BTreeMap<PathBuf, String>,
     doc: Doc,
     optimize: &'m mut BTreeSet<PathBuf>,
+    /// Where imports were added or changed (marks), for files moving.
+    optimize_at: Vec<usize>,
 }
 
 impl<'m, 'a> Retarget<'m, 'a> {
@@ -3309,8 +3588,10 @@ impl<'m, 'a> Retarget<'m, 'a> {
         let attrs = attributes_above(&decl, &t);
         // Remove the speck with a comma beside it.
         let del = with_comma(&t, speck);
-        self.doc.edit(f, del, "");
+        self.doc.edit(f, del.clone(), "");
         self.optimize.insert(f.to_path_buf());
+        let m = self.doc.mark(f, del.start..del.start);
+        self.optimize_at.push(m);
         if speck_text.contains("::")
             && let Some(nd) = new_decl
         {
@@ -3424,6 +3705,7 @@ impl<'m, 'a> Retarget<'m, 'a> {
             return;
         };
         self.optimize.insert(f.clone());
+        self.optimize_at.push(mark);
         let indent = scope_indent(&t, scope);
         let uses: Vec<Node> = {
             let mut w = scope.walk();
@@ -3786,6 +4068,8 @@ fn optimize_use_items(
     file: &Path,
     read: &dyn Fn(&Path) -> Option<String>,
     texts: &BTreeMap<PathBuf, String>,
+    skip: &dyn Fn(&ModId) -> bool,
+    remove_unused: bool,
 ) -> String {
     let mut text = text.to_string();
     // Repeated until nothing changes: each pass handles one declaration.
@@ -3796,7 +4080,7 @@ fn optimize_use_items(
         let Some(tree) = parse(&text) else {
             return text;
         };
-        let Some((r, new)) = next_use_fix(&tree, &text, file, &model) else {
+        let Some((r, new)) = next_use_fix(&tree, &text, file, &model, skip, remove_unused) else {
             break;
         };
         text.replace_range(r, &new);
@@ -3810,6 +4094,8 @@ fn next_use_fix(
     text: &str,
     file: &Path,
     model: &Model,
+    skip: &dyn Fn(&ModId) -> bool,
+    remove_unused: bool,
 ) -> Option<(Range<usize>, String)> {
     let mut scopes = vec![tree.root_node()];
     let mut stack = vec![tree.root_node()];
@@ -3835,7 +4121,18 @@ fn next_use_fix(
                 continue;
             };
             let md = model.module_at(file, u.start_byte());
-            match fix_tree(arg, text, scope, u, md.as_ref(), model, &[]) {
+            if md.as_ref().is_some_and(skip) {
+                continue;
+            }
+            match fix_tree(
+                arg,
+                text,
+                (scope, u),
+                md.as_ref(),
+                model,
+                &[],
+                remove_unused,
+            ) {
                 Fix::Keep => {}
                 Fix::Remove => {
                     // The last of several imports, before other items:
@@ -3893,15 +4190,15 @@ enum Fix {
     Replace(Range<usize>, String),
 }
 
-/// `optimizeUseSpeck`, for one tree.
+/// `optimizeUseSpeck`, for one tree (`at`: its scope and declaration).
 fn fix_tree(
     n: Node,
     text: &str,
-    scope: Node,
-    decl: Node,
+    at: (Node, Node),
     md: Option<&ModId>,
     model: &Model,
     prefix: &[String],
+    remove_unused: bool,
 ) -> Fix {
     match n.kind() {
         "scoped_use_list" => {
@@ -3915,7 +4212,7 @@ fn fix_tree(
             let mut w = list.walk();
             let kids: Vec<Node> = list.named_children(&mut w).collect();
             for k in &kids {
-                match fix_tree(*k, text, scope, decl, md, model, &p) {
+                match fix_tree(*k, text, at, md, model, &p, remove_unused) {
                     Fix::Keep => {}
                     Fix::Remove => return Fix::Replace(with_comma(text, *k), String::new()),
                     r => return r,
@@ -3950,7 +4247,7 @@ fn fix_tree(
             let mut w = n.walk();
             let kids: Vec<Node> = n.named_children(&mut w).collect();
             for k in &kids {
-                match fix_tree(*k, text, scope, decl, md, model, prefix) {
+                match fix_tree(*k, text, at, md, model, prefix, remove_unused) {
                     Fix::Keep => {}
                     Fix::Remove => return Fix::Replace(with_comma(text, *k), String::new()),
                     r => return r,
@@ -3962,7 +4259,7 @@ fn fix_tree(
             Fix::Keep
         }
         _ => {
-            if used(n, text, scope, decl, md, model, prefix) {
+            if !remove_unused || used(n, text, at.0, at.1, md, model, prefix) {
                 Fix::Keep
             } else {
                 Fix::Remove
@@ -4108,6 +4405,63 @@ fn scope_names(scope: Node, text: &str) -> HashSet<String> {
         }
     }
     out
+}
+
+/// `close_empty_modules`, but not in the modules `skip` names.
+fn close_empty_modules_except(
+    text: &str,
+    file: &Path,
+    read: &dyn Fn(&Path) -> Option<String>,
+    texts: &BTreeMap<PathBuf, String>,
+    skip: &dyn Fn(&ModId) -> bool,
+) -> String {
+    let mut text = text.to_string();
+    let mut kept: HashSet<usize> = HashSet::new();
+    for _ in 0..256 {
+        let Some(tree) = parse(&text) else {
+            return text;
+        };
+        let fs = Fs::with(read, texts);
+        fs.set(file, text.clone());
+        let model = Model::new(&fs, &[file]);
+        let mut found = None;
+        let mut stack = vec![tree.root_node()];
+        while let Some(n) = stack.pop() {
+            if n.kind() == "declaration_list"
+                && n.parent().is_some_and(|p| p.kind() == "mod_item")
+                && n.byte_range().len() > 2
+                && text[n.start_byte() + 1..n.end_byte() - 1].trim().is_empty()
+                && !kept.contains(&n.start_byte())
+            {
+                let m = model.module_at(file, n.start_byte() + 1);
+                if m.as_ref().is_some_and(skip) {
+                    kept.insert(n.start_byte());
+                } else {
+                    found = Some(n.start_byte() + 1..n.end_byte() - 1);
+                    break;
+                }
+            }
+            let mut w = n.walk();
+            for ch in n.named_children(&mut w) {
+                stack.push(ch);
+            }
+        }
+        match found {
+            Some(r) => {
+                let len = r.len();
+                kept = kept
+                    .into_iter()
+                    .map(|k| if k > r.start { k - len } else { k })
+                    .collect();
+                text.replace_range(r, "");
+            }
+            None => break,
+        }
+    }
+    if text.trim().is_empty() {
+        return String::new();
+    }
+    text
 }
 
 /// `mod m {\n}` (only whitespace inside) as `mod m {}`.

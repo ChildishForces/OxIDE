@@ -837,6 +837,52 @@ pub struct MoveContribution {
     pub new_target: NewTarget,
     /// The move: problems to confirm, and each changed file's new text.
     pub plan: fn(&MoveRequest) -> Result<MoveOutcome, String>,
+    /// Moving files and folders in the Project tool window (D-612): the
+    /// dialog's title.
+    pub files_title: &'static str,
+    /// Whether the language moves these files and folders itself: what
+    /// moves with them, and the declarations to find references to. None
+    /// if it doesn't (they move as any file does).
+    pub files_start: FilesStart,
+    /// The move of files and folders: a question to ask first, problems to
+    /// confirm, the files' new texts and the moves.
+    pub plan_files: fn(&MoveFilesRequest) -> Result<MoveFilesOutcome, String>,
+}
+
+/// Whether a language moves files and folders itself (D-612): given
+/// them and the files' texts, what moves.
+pub type FilesStart = fn(&[PathBuf], &dyn Fn(&Path) -> Option<String>) -> Option<MoveFilesStart>;
+
+/// Files and folders a language moves (D-612): all that moves (a file
+/// takes its folder of submodules along), and the declarations (file, the
+/// byte of the name) whose references the move needs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MoveFilesStart {
+    pub elements: Vec<PathBuf>,
+    pub decls: Vec<(PathBuf, usize)>,
+}
+
+/// A move of files and folders (D-612): what was chosen, the folder to
+/// move it to, whether to search for references, the files' texts, and
+/// the references the server found to a declaration (by its file and
+/// name's byte).
+pub struct MoveFilesRequest<'a> {
+    pub paths: Vec<PathBuf>,
+    pub target: PathBuf,
+    pub search: bool,
+    pub read: &'a dyn Fn(&Path) -> Option<String>,
+    pub refs: &'a MoveRefs<'a>,
+}
+
+/// What a move of files and folders would do (D-612): a question to ask
+/// first (yes: only the moves), the problems found, each changed file's
+/// text (by its path before the move), and the moves (from, to).
+#[derive(Clone, Debug, Default)]
+pub struct MoveFilesOutcome {
+    pub question: Option<String>,
+    pub conflicts: Vec<String>,
+    pub files: Vec<(PathBuf, String)>,
+    pub moves: Vec<(PathBuf, PathBuf)>,
 }
 
 /// Makes Move's new target file (D-611).

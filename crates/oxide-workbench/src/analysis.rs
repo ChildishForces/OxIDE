@@ -1899,6 +1899,19 @@ impl Analysis {
         true
     }
 
+    /// A running server for `path`'s language whose project holds it
+    /// (D-612): one to ask about a file no editor has open.
+    pub fn running_for(&self, path: &Path) -> Option<usize> {
+        let ext = crate::language::file_ext(path)?;
+        self.servers.iter().position(|s| {
+            s.client.is_some()
+                && path.starts_with(&s.root)
+                && self.specs.get(s.spec).is_some_and(|sp| {
+                    sp.companion.is_none() && sp.extensions.contains(&ext.as_str())
+                })
+        })
+    }
+
     /// The server `editor`'s document is open with, if any.
     pub fn server_of(&self, editor: WidgetId) -> Option<usize> {
         self.docs.get(&self.primary(editor)).map(|d| d.server)
