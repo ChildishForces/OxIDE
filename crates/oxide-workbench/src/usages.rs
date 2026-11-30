@@ -76,6 +76,8 @@ struct Tab {
     title: String,
     /// How to run it again, if it can be.
     rerun: Option<Rerun>,
+    /// A refactoring's preview (D-610): its tag, for Do Refactor.
+    refactor: Option<u64>,
     tree: FileTree,
     usages: Vec<Option<Usage>>,
     icons: Vec<Option<Icon>>,
@@ -137,6 +139,10 @@ pub struct Usages {
     preview_off: Cell<bool>,
     /// Rerun was clicked: the current tab's search, for the workbench.
     rerun: RefCell<Option<Rerun>>,
+    /// A refactoring preview's Do Refactor and Cancel (D-610), and their
+    /// clicks (true: Do Refactor).
+    footer: Rc<Cell<Option<WidgetId>>>,
+    refactor_clicks: Rc<RefCell<Vec<bool>>>,
 }
 
 fn fill_column() -> Style {
@@ -186,6 +192,7 @@ impl Usages {
             self.placeholder.clone(),
         );
         let handle_cell = self.handle.clone();
+        let (footer_cell, clicks) = (self.footer.clone(), self.refactor_clicks.clone());
         ToolWindow {
             controls: crate::Controls::default(),
             id: ID.into(),
@@ -273,7 +280,9 @@ impl Usages {
                             bottom: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
                         },
                         ..Default::default()
-                    }),
+                    })
+                    // Short of room (a refactoring's buttons below): cut off.
+                    .clipping(),
                 );
                 let t = tools.clone();
                 let mut bar = IconBar::new(vec![
@@ -349,6 +358,38 @@ impl Usages {
                     },
                 );
                 split_cell.set(Some(split));
+                // A refactoring preview's buttons (D-610), IntelliJ's.
+                let footer = tree.add_child(
+                    column,
+                    Panel::new(Style {
+                        flex_direction: FlexDirection::Row,
+                        flex_shrink: 0.0,
+                        gap: oxide_ui::kit::taffy::Size {
+                            width: oxide_ui::kit::taffy::LengthPercentage::length(8.0),
+                            height: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
+                        },
+                        padding: oxide_ui::kit::taffy::Rect {
+                            left: oxide_ui::kit::taffy::LengthPercentage::length(8.0),
+                            right: oxide_ui::kit::taffy::LengthPercentage::length(8.0),
+                            top: oxide_ui::kit::taffy::LengthPercentage::length(6.0),
+                            bottom: oxide_ui::kit::taffy::LengthPercentage::length(6.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                let (go, stop) = (clicks.clone(), clicks.clone());
+                tree.add_child(
+                    footer,
+                    oxide_ui::kit::widgets::Button::new("Do Refactor")
+                        .on_click(move |_| go.borrow_mut().push(true)),
+                );
+                tree.add_child(
+                    footer,
+                    oxide_ui::kit::widgets::Button::new("Cancel")
+                        .on_click(move |_| stop.borrow_mut().push(false)),
+                );
+                tree.set_hidden(footer, true);
+                footer_cell.set(Some(footer));
                 column
             }),
         }
@@ -440,6 +481,54 @@ impl Usages {
         self.refresh(tree);
     }
 
+    /// A refactoring's preview (D-610), IntelliJ's: `usages` in a tab of
+    /// their own titled `name`, with Do Refactor and Cancel under them;
+    /// `tag` comes back from `take_refactor`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_refactoring(
+        &self,
+        tree: &mut WidgetTree,
+        name: &str,
+        usages: Vec<Usage>,
+        root: &Path,
+        text_of: &dyn Fn(&Path) -> Option<String>,
+        tag: u64,
+    ) {
+        self.show_titled(tree, Kind::Usages, name, usages, root, text_of, true);
+        {
+            let mut t = self.tabs.borrow_mut();
+            let i = t.current;
+            if let Some(tab) = t.tabs.get_mut(i) {
+                tab.refactor = Some(tag);
+                tab.title = format!("Refactoring Preview: {name}");
+            }
+        }
+        self.refresh(tree);
+    }
+
+    /// Do Refactor (true) or Cancel pressed under a refactoring preview:
+    /// its tag; the tab closes either way.
+    pub fn take_refactor(&self, tree: &mut WidgetTree) -> Option<(u64, bool)> {
+        let go = self.refactor_clicks.borrow_mut().pop()?;
+        self.refactor_clicks.borrow_mut().clear();
+        let tag = {
+            let mut t = self.tabs.borrow_mut();
+            let i = t.current;
+            let tag = t.tabs.get(i).and_then(|tab| tab.refactor)?;
+            t.tabs.remove(i);
+            t.current = t.current.min(t.tabs.len().saturating_sub(1));
+            tag
+        };
+        self.refresh(tree);
+        Some((tag, go))
+    }
+
+    /// Press Do Refactor or Cancel (tests).
+    #[cfg(test)]
+    pub fn press_refactor_for_tests(&self, go: bool) {
+        self.refactor_clicks.borrow_mut().push(go);
+    }
+
     /// Show the current tab's tree (all open, the first usage selected)
     /// and the tabs.
     fn refresh(&self, tree: &mut WidgetTree) {
@@ -455,12 +544,14 @@ impl Usages {
                 .collect();
             (t.tab().cloned(), items, t.current)
         };
+        let refactoring = tab.as_ref().is_some_and(|t| t.refactor.is_some());
         if let Some(id) = self.view.get()
             && let Some(view) = tree.get_mut_quiet::<TreeView>(id)
         {
             let tab = tab.unwrap_or_else(|| Tab {
                 title: String::new(),
                 rerun: None,
+                refactor: None,
                 tree: empty_tree(),
                 usages: vec![None],
                 icons: vec![None],
@@ -484,6 +575,13 @@ impl Usages {
             let selected = (!items.is_empty()).then_some(current);
             let r = b.set_tabs(items, selected);
             tree.invalidate(r);
+        }
+        // A refactoring preview's buttons, while it shows.
+        if let Some(f) = self.footer.get()
+            && tree.is_hidden(f) == refactoring
+        {
+            tree.set_hidden(f, !refactoring);
+            tree.set_needs_layout();
         }
         self.refresh_rerun(tree);
     }
@@ -670,6 +768,15 @@ impl Usages {
         }
     }
 
+    /// The current tab's title and refactoring tag, if it's a preview's
+    /// (tests).
+    #[cfg(test)]
+    pub fn refactor_tab_for_tests(&self) -> Option<(String, u64)> {
+        let t = self.tabs.borrow();
+        let tab = t.tabs.get(t.current)?;
+        Some((tab.title.clone(), tab.refactor?))
+    }
+
     /// How many tabs of results there are.
     #[cfg(test)]
     fn tab_count(&self) -> usize {
@@ -699,6 +806,7 @@ fn build(
     file_icon: Option<&FileIconFor>,
 ) -> Tab {
     let mut tab = Tab {
+        refactor: None,
         rerun: None,
         title: match kind {
             Kind::Usages => format!("Usages of '{name}'"),

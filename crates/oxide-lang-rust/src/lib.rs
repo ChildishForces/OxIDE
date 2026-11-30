@@ -18,10 +18,10 @@ pub mod tooling;
 pub mod hierarchy;
 pub mod highlight;
 pub mod moving;
+pub mod refactor;
 pub mod requests;
 pub mod run;
 pub mod runnables;
-pub mod signature;
 pub mod templates;
 pub mod typing;
 
@@ -58,11 +58,12 @@ impl Language for Rust {
             // Change Signature's reading of functions and calls (D-603).
             signatures: vec![oxide_workbench::language::SignatureContribution {
                 extensions: vec!["rs"],
-                declaration: signature::declaration,
-                call: signature::call,
-                split: signature::split,
-                join: signature::join,
-                rename_in_body: signature::rename_in_body,
+                target: refactor::change_signature::target,
+                read: refactor::change_signature::read,
+                validate: refactor::change_signature::validate,
+                signature: refactor::change_signature::signature,
+                conflicts: refactor::change_signature::conflicts,
+                change: refactor::change_signature::change,
             }],
             // Move (F6, D-604).
             moves: vec![oxide_workbench::language::MoveContribution {

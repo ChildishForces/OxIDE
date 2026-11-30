@@ -720,54 +720,103 @@ pub fn position_params(uri: &str, at: (u32, u32)) -> serde_json::Value {
     })
 }
 
-/// Change Signature (D-603): how a language's functions and calls read,
-/// for the platform's refactoring over the server's references.
+/// Change Signature (D-603, D-610): a language's whole refactoring, as
+/// RustRover's: where the function is, what it is, the dialog's checks and
+/// signature text, the conflicts, and the new texts of the files changed.
+/// The platform finds the usages (the language server's references) and
+/// runs the dialog.
 #[derive(Clone, Debug)]
 pub struct SignatureContribution {
     pub extensions: Vec<&'static str>,
-    /// The function declared where byte `at` of the text is (on its name).
-    pub declaration: fn(&str, usize) -> Option<Declaration>,
-    /// The call whose callee's name starts at byte `at`.
-    pub call: fn(&str, usize) -> Option<CallSite>,
-    /// A parameter as written split into its name and type, and the two
-    /// joined again (D-609: the dialog's table).
-    pub split: fn(&str) -> (String, String),
-    pub join: fn(&str, &str) -> String,
-    /// A parameter renamed in the body of the function whose name is at
-    /// a byte of the text: the edits (D-609).
-    pub rename_in_body: RenameInBody,
+    /// What the caret at a byte is on: a function, a call of one, or
+    /// neither.
+    pub target: fn(&str, usize) -> Option<SigTarget>,
+    /// The function whose name is at a byte, as the dialog starts.
+    pub read: fn(&str, usize) -> Option<SignatureInfo>,
+    /// The dialog's check: the first problem, verbatim, or none.
+    pub validate: fn(&SignatureConfig) -> Option<String>,
+    /// The signature as it would read (the dialog's preview).
+    pub signature: fn(&SignatureInfo, &SignatureConfig) -> String,
+    /// Problems to confirm before changing (names, visibility).
+    pub conflicts: fn(&SignatureChange) -> Vec<String>,
+    /// The files changed: each one's new text.
+    pub change: fn(&SignatureChange) -> Vec<(PathBuf, String)>,
 }
 
-/// Change Signature's renaming of a parameter's uses (D-609).
-pub type RenameInBody = fn(&str, usize, &str, &str) -> Vec<(std::ops::Range<usize>, String)>;
+/// What the caret is on, for Change Signature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SigTarget {
+    /// A function: its name's byte.
+    Function(usize),
+    /// A call: the callee's name's byte (resolved by the server).
+    Call(usize),
+}
 
-/// A function's declaration (D-603), in bytes of its file.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Declaration {
-    pub name: std::ops::Range<usize>,
-    /// Between its parentheses.
-    pub params: std::ops::Range<usize>,
-    /// A receiver that stays first (`&self`), as written.
+/// A function as Change Signature reads it (D-610).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SignatureInfo {
+    pub config: SignatureConfig,
+    /// The receiver as written (`&self`), kept first and not a row.
     pub receiver: Option<String>,
-    /// The other parameters, as written (`count: usize`).
-    pub list: Vec<String>,
-    /// From the parameters' closing parenthesis to the end of the return
-    /// type (empty, after the parenthesis, if it has none), and the type
-    /// as written.
-    pub ret_span: std::ops::Range<usize>,
-    pub ret: Option<String>,
-    /// How a return type is written there (`" -> {}"`).
-    pub ret_format: &'static str,
+    /// Visibility can change (not in a trait or a trait's impl).
+    pub allows_visibility: bool,
+    /// In a trait's impl: (trait's name), for asking about the trait's
+    /// method.
+    pub implements: Option<String>,
+    /// In a trait (its impls change too).
+    pub in_trait: bool,
+    /// Parameters with conditional-compilation attributes: their bytes,
+    /// to refuse when one is disabled.
+    pub cfg_params: Vec<std::ops::Range<usize>>,
+    /// For the preview: its type parameters (`<T, U>`) and their where
+    /// clause (` where T: Clone`), as written; empty if none.
+    pub generics: String,
+    pub where_clause: String,
 }
 
-/// A call (D-603), in bytes of its file.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CallSite {
-    /// Between its parentheses.
-    pub args: std::ops::Range<usize>,
-    pub list: Vec<std::ops::Range<usize>>,
-    /// Called by its path (`Type::f(x, …)`): a receiver is passed first.
-    pub by_path: bool,
+/// A signature as the dialog edits it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SignatureConfig {
+    pub name: String,
+    /// As written (`pub(crate)`); empty: none.
+    pub visibility: String,
+    /// As written; empty: none (unit).
+    pub ret: String,
+    pub is_async: bool,
+    pub is_unsafe: bool,
+    pub params: Vec<SigParam>,
+}
+
+/// A parameter row.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SigParam {
+    /// Which original parameter it was; `None`: added.
+    pub origin: Option<usize>,
+    pub pattern: String,
+    pub ty: String,
+    /// What calls pass for an added one (empty: an empty slot).
+    pub default: String,
+}
+
+/// One change to make (D-610): the function (file, text, name's byte),
+/// its implementations if it's a trait's, the usages (file, text, the
+/// name's bytes), the signature before and after, and the inactive code
+/// (file, bytes) the conflicts skip.
+#[derive(Clone, Debug)]
+pub struct SignatureChange {
+    pub function: (PathBuf, String, usize),
+    pub impls: Vec<(PathBuf, String, usize)>,
+    pub usages: Vec<(PathBuf, String, std::ops::Range<usize>)>,
+    pub before: SignatureConfig,
+    pub after: SignatureConfig,
+    pub inactive: Vec<(PathBuf, std::ops::Range<usize>)>,
+}
+
+/// The language's Change Signature for `path`, if it has one.
+pub fn signature_for(sigs: &[SignatureContribution], path: &Path) -> Option<SignatureContribution> {
+    let ext = file_ext(path);
+    let ext = ext.as_deref().unwrap_or("");
+    sigs.iter().find(|c| c.extensions.contains(&ext)).cloned()
 }
 
 /// One file's edits: (bytes, new text).
@@ -814,13 +863,6 @@ pub fn move_for(moves: &[MoveContribution], path: &Path) -> Option<MoveContribut
     let ext = file_ext(path);
     let ext = ext.as_deref().unwrap_or("");
     moves.iter().find(|c| c.extensions.contains(&ext)).cloned()
-}
-
-/// The language's Change Signature for `path`, if it has one.
-pub fn signature_for(sigs: &[SignatureContribution], path: &Path) -> Option<SignatureContribution> {
-    let ext = file_ext(path);
-    let ext = ext.as_deref().unwrap_or("");
-    sigs.iter().find(|c| c.extensions.contains(&ext)).cloned()
 }
 
 /// Optimize Imports in a language's files (D-593): the title of the code

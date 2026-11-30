@@ -950,32 +950,6 @@ fn slide_up(lines: &[&str], idx: Vec<usize>) -> Vec<usize> {
     out
 }
 
-/// Change Signature (D-609): the edits renaming, in the function's body,
-/// each kept parameter whose name changed (simple names only).
-fn body_renames(
-    sig: &language::SignatureContribution,
-    decl: &language::Declaration,
-    text: &str,
-    params: &[change_signature::NewParam],
-) -> Vec<(std::ops::Range<usize>, String)> {
-    let name_of = |p: &str| {
-        let n = (sig.split)(p).0;
-        n.trim().trim_start_matches("mut ").trim().to_string()
-    };
-    let ident = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_');
-    let mut out = Vec::new();
-    for p in params {
-        let Some(old) = p.origin.and_then(|i| decl.list.get(i)).map(|o| name_of(o)) else {
-            continue;
-        };
-        let new = name_of(&p.text);
-        if old != new && ident(&old) && ident(&new) {
-            out.extend((sig.rename_in_body)(text, decl.name.start, &old, &new));
-        }
-    }
-    out
-}
-
 /// The byte of an LSP position (UTF-16) in `text`.
 fn byte_at(text: &str, p: oxide_lsp::Position) -> usize {
     let mut line_start = 0;
@@ -1514,11 +1488,12 @@ pub struct Workbench {
         import_dialog::ImportDialog,
         Vec<auto_import::Offer>,
     )>,
-    /// Change Signature (D-603): languages' readers, the references asked
-    /// for (server, id, the file and caret byte), and the dialog open.
+    /// Change Signature (D-603, D-610): languages' engines, and its
+    /// progress.
     signatures: Vec<language::SignatureContribution>,
-    change_sig_ask: Option<(usize, oxide_lsp::RequestId, PathBuf, usize)>,
-    change_sig: Option<ChangeSig>,
+    sig_flow: Option<SigFlow>,
+    /// Refactoring previews' tags, for the Find window's Do Refactor.
+    next_refactor_tag: u64,
     /// Move (D-604, D-608): languages' movers; the target list (and the
     /// new file's name) open for a file's items; the moves under way.
     moves: Vec<language::MoveContribution>,
@@ -2790,8 +2765,8 @@ impl Workbench {
             auto_import: auto_import::AutoImport::default(),
             import_dialog: None,
             signatures: Vec::new(),
-            change_sig_ask: None,
-            change_sig: None,
+            sig_flow: None,
+            next_refactor_tag: 0,
             moves: Vec::new(),
             move_dialog: None,
             move_preview: None,
@@ -10231,171 +10206,509 @@ impl Workbench {
         }
     }
 
-    /// Change Signature (D-603): the references asked for come back, the
-    /// dialog opens on the declaration among them; its answer rewrites
-    /// the declaration and the calls.
+    /// Change Signature (D-610), RustRover's flow: the function found
+    /// (a call's resolved), refused where RustRover refuses, a trait's
+    /// method offered for an implementation's; its usages (and a trait
+    /// method's implementations and theirs) found; the dialog; conflicts to
+    /// confirm; the usages previewed or the change made.
     fn run_change_signature(&mut self, tree: &mut WidgetTree) {
-        if let Some((server, id, path, at)) = self.change_sig_ask.clone()
-            && let Some(i) = self
+        let Some(flow) = self.sig_flow.take() else {
+            return;
+        };
+        let answer = |wb: &mut Self, server: usize, id: oxide_lsp::RequestId| {
+            let i = wb
                 .analysis
                 .answers
                 .iter()
-                .position(|(s, a, _)| (*s, *a) == (server, id))
+                .position(|(s, a, _)| (*s, *a) == (server, id))?;
+            Some(wb.analysis.answers.remove(i).2)
+        };
+        match flow {
+            SigFlow::Locating { server, id } => match answer(self, server, id) {
+                None => self.sig_flow = Some(SigFlow::Locating { server, id }),
+                Some(v) => match v.as_ref().and_then(first_location) {
+                    Some((path, start)) => self.start_signature(tree, path, start, true),
+                    None => self.sig_hint(tree, SIG_CARET),
+                },
+            },
+            SigFlow::Base {
+                server,
+                id,
+                path,
+                at,
+            } => match answer(self, server, id) {
+                None => {
+                    self.sig_flow = Some(SigFlow::Base {
+                        server,
+                        id,
+                        path,
+                        at,
+                    })
+                }
+                Some(v) => match v.as_ref().and_then(first_location) {
+                    Some((p, start)) => self.start_signature(tree, p, start, false),
+                    // No base found: the implementation itself.
+                    None => self.start_signature(tree, path, at, false),
+                },
+            },
+            SigFlow::Prompt {
+                overlay,
+                choice,
+                path,
+                at,
+                info,
+            } => match choice.take() {
+                None => {
+                    self.sig_flow = Some(SigFlow::Prompt {
+                        overlay,
+                        choice,
+                        path,
+                        at,
+                        info,
+                    })
+                }
+                Some(c) => {
+                    tree.close_overlay(overlay);
+                    if c == 0 {
+                        // Yes: the trait's method (the server's declaration).
+                        match self.sig_ask(tree, &path, at, "textDocument/declaration", None) {
+                            Some((server, id)) => {
+                                self.sig_flow = Some(SigFlow::Base {
+                                    server,
+                                    id,
+                                    path,
+                                    at,
+                                })
+                            }
+                            None => self.find_signature_usages(tree, path, at, info),
+                        }
+                    } else {
+                        // No, and Cancel too (RustRover's): the implementation.
+                        self.find_signature_usages(tree, path, at, info);
+                    }
+                }
+            },
+            SigFlow::Finding(mut f) => {
+                let mine: Vec<(usize, oxide_lsp::RequestId, Option<serde_json::Value>)> = self
+                    .analysis
+                    .answers
+                    .extract_if(.., |(s, id, _)| {
+                        f.asks.iter().any(|a| (a.0, a.1) == (*s, *id))
+                    })
+                    .collect();
+                for (s, id, v) in mine {
+                    let Some(i) = f.asks.iter().position(|a| (a.0, a.1) == (s, id)) else {
+                        continue;
+                    };
+                    let (_, _, implementations) = f.asks.remove(i);
+                    for (p, start, end) in locations(v.as_ref()) {
+                        let Some(text) = self.text_now(tree, &p) else {
+                            continue;
+                        };
+                        if implementations {
+                            let at = byte_at(&text, start);
+                            if f.impls.iter().any(|(q, a)| *q == p && *a == at) {
+                                continue;
+                            }
+                            f.impls.push((p.clone(), at));
+                            // Each implementation's usages too.
+                            if let Some(ask) =
+                                self.sig_ask(tree, &p, at, "textDocument/references", Some(true))
+                            {
+                                f.asks.push((ask.0, ask.1, false));
+                            }
+                        } else {
+                            let r = byte_at(&text, start)..byte_at(&text, end);
+                            if !f.usages.iter().any(|(q, x)| *q == p && *x == r) {
+                                f.usages.push((p, r));
+                            }
+                        }
+                    }
+                }
+                if !f.asks.is_empty() {
+                    self.sig_flow = Some(SigFlow::Finding(f));
+                    return;
+                }
+                let Some(sig) = language::signature_for(&self.signatures, &f.path) else {
+                    return;
+                };
+                let dialog = change_signature::ChangeSignatureDialog::show(
+                    tree,
+                    f.info.clone(),
+                    sig.validate,
+                    sig.signature,
+                );
+                self.sig_flow = Some(SigFlow::Open { dialog, found: f });
+            }
+            SigFlow::Open { mut dialog, found } => match dialog.sync(tree) {
+                None => self.sig_flow = Some(SigFlow::Open { dialog, found }),
+                Some(change_signature::Choice::Cancel) => {}
+                Some(change_signature::Choice::Refactor(after)) => {
+                    let ch = self.signature_change(tree, &found, after);
+                    self.confirm_signature(tree, ch, false);
+                }
+                Some(change_signature::Choice::Preview(after)) => {
+                    let ch = self.signature_change(tree, &found, after);
+                    self.confirm_signature(tree, ch, true);
+                }
+            },
+            SigFlow::Conflicts {
+                overlay,
+                choice,
+                change,
+                preview,
+            } => match choice.take() {
+                None => {
+                    self.sig_flow = Some(SigFlow::Conflicts {
+                        overlay,
+                        choice,
+                        change,
+                        preview,
+                    })
+                }
+                Some(c) => {
+                    tree.close_overlay(overlay);
+                    if c == 0 {
+                        self.signature_go(tree, change, preview);
+                    }
+                }
+            },
+            SigFlow::Previewing { change, tag } => match self.usages.take_refactor(tree) {
+                Some((t, go)) if t == tag => {
+                    if go {
+                        self.apply_signature(tree, change);
+                    }
+                }
+                Some(_) | None => self.sig_flow = Some(SigFlow::Previewing { change, tag }),
+            },
+        }
+    }
+
+    /// Ask `method` at byte `at` of `path` (with `include_declaration` for
+    /// references) of the server for files like it.
+    fn sig_ask(
+        &mut self,
+        tree: &mut WidgetTree,
+        path: &Path,
+        at: usize,
+        method: &str,
+        include_declaration: Option<bool>,
+    ) -> Option<(usize, oxide_lsp::RequestId)> {
+        let ext = language::file_ext(path);
+        let server = self
+            .all_docs()
+            .into_iter()
+            .find(|(_, p)| language::file_ext(p) == ext)
+            .and_then(|(e, _)| self.analysis.server_of(e))?;
+        let text = self.text_now(tree, path)?;
+        let pos = lsp_position(&text, at);
+        let mut params = serde_json::json!({
+            "textDocument": { "uri": oxide_lsp::path_to_uri(path) },
+            "position": { "line": pos.line, "character": pos.character },
+        });
+        if let Some(d) = include_declaration {
+            params["context"] = serde_json::json!({ "includeDeclaration": d });
+        }
+        let id = self.analysis.ask(server, method, params)?;
+        Some((server, id))
+    }
+
+    /// RustRover's error hint at the caret ("Cannot perform refactoring."
+    /// and why, or the caret message alone).
+    fn sig_hint(&mut self, tree: &mut WidgetTree, msg: &str) {
+        let Some(editor) = self.editors.active().map(|d| d.editor) else {
+            self.notice = Some(msg.replace('\n', " "));
+            return;
+        };
+        let md = msg.replace('\n', "  \n");
+        self.caret_popup(tree, editor, &md);
+    }
+
+    /// The function whose name is at `at` of `path`: refused, offered as
+    /// its trait's (if `ask_base`), or its usages found.
+    fn start_signature(&mut self, tree: &mut WidgetTree, path: PathBuf, at: usize, ask_base: bool) {
+        let Some(sig) = language::signature_for(&self.signatures, &path) else {
+            self.sig_hint(tree, SIG_CARET);
+            return;
+        };
+        let Some(text) = self.text_now(tree, &path) else {
+            return;
+        };
+        let Some(info) = (sig.read)(&text, at) else {
+            self.sig_hint(tree, SIG_CARET);
+            return;
+        };
+        if !path.starts_with(&self.root_dir) {
+            self.sig_hint(
+                tree,
+                "Cannot perform refactoring.\nCannot change signature of function in a foreign crate",
+            );
+            return;
+        }
+        let inactive = self.inactive_ranges(tree, &path);
+        if info.cfg_params.iter().any(|a| {
+            inactive
+                .iter()
+                .any(|r| r.start < a.end.max(a.start + 1) && a.start < r.end)
+        }) {
+            self.sig_hint(
+                tree,
+                "Cannot perform refactoring.\nCannot change signature of function with cfg-disabled parameters",
+            );
+            return;
+        }
+        if ask_base && let Some(t) = &info.implements {
+            let message = format!(
+                "Method {} implements base method of trait {t}.\nDo you want to refactor the base method?",
+                info.config.name
+            );
+            let lines: Vec<&str> = message.lines().collect();
+            let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show(
+                tree,
+                "Change Signature",
+                &lines,
+                &["Yes", "No", "Cancel"],
+                0,
+                2,
+            );
+            self.sig_flow = Some(SigFlow::Prompt {
+                overlay,
+                choice,
+                path,
+                at,
+                info,
+            });
+            return;
+        }
+        self.find_signature_usages(tree, path, at, info);
+    }
+
+    /// Ask for the function's usages, and a trait method's
+    /// implementations.
+    fn find_signature_usages(
+        &mut self,
+        tree: &mut WidgetTree,
+        path: PathBuf,
+        at: usize,
+        info: language::SignatureInfo,
+    ) {
+        let mut asks = Vec::new();
+        if let Some(a) = self.sig_ask(tree, &path, at, "textDocument/references", Some(true)) {
+            asks.push((a.0, a.1, false));
+        }
+        if info.in_trait
+            && let Some(a) = self.sig_ask(tree, &path, at, "textDocument/implementation", None)
         {
-            let (_, _, answer) = self.analysis.answers.remove(i);
-            self.change_sig_ask = None;
-            self.open_change_signature(tree, answer, &path, at);
+            asks.push((a.0, a.1, true));
         }
-        let Some(cs) = &mut self.change_sig else {
+        if asks.is_empty() {
+            self.sig_hint(tree, "No language server for this file");
             return;
-        };
-        let Some(choice) = cs.dialog.sync(tree) else {
-            return;
-        };
-        let (answer, preview) = match choice {
-            change_signature::Choice::Cancel => {
-                self.change_sig = None;
-                return;
-            }
-            change_signature::Choice::Preview(a) => (a, true),
-            change_signature::Choice::Refactor(a) => (a, false),
-        };
-        let cs = if preview {
-            self.change_sig.as_ref().expect("open")
-        } else {
-            &self.change_sig.take().expect("open")
-        };
-        // The files' texts now, read once.
-        let mut texts: std::collections::HashMap<PathBuf, String> = Default::default();
-        for p in std::iter::once(&cs.path).chain(cs.refs.iter().map(|r| &r.path)) {
-            if !texts.contains_key(p)
-                && let Some(t) = self.text_now(tree, p)
-            {
-                texts.insert(p.clone(), t);
-            }
         }
-        let text_of = |p: &Path| texts.get(p).cloned();
-        let (mut edits, skipped) = change_signature::plan(
-            &cs.path,
-            &cs.decl,
-            &answer.name,
-            &answer.params,
-            &answer.ret,
-            &cs.refs,
-            &text_of,
+        self.sig_flow = Some(SigFlow::Finding(SigFound {
+            path,
+            at,
+            info,
+            asks,
+            usages: Vec::new(),
+            impls: Vec::new(),
+        }));
+    }
+
+    /// The change to make, with the files as they are now.
+    fn signature_change(
+        &mut self,
+        tree: &mut WidgetTree,
+        f: &SigFound,
+        after: language::SignatureConfig,
+    ) -> language::SignatureChange {
+        let function = (
+            f.path.clone(),
+            self.text_now(tree, &f.path).unwrap_or_default(),
+            f.at,
         );
-        // A kept parameter renamed (D-609): its uses in the body follow.
-        let decl_text = text_of(&cs.path).unwrap_or_default();
-        let body = body_renames(&cs.sig, &cs.decl, &decl_text, &answer.params);
-        if !body.is_empty() {
-            match edits.iter_mut().find(|(f, _)| *f == cs.path) {
-                Some((_, list)) => list.extend(body),
-                None => edits.push((cs.path.clone(), body)),
+        let impls = f
+            .impls
+            .iter()
+            .map(|(p, a)| (p.clone(), self.text_now(tree, p).unwrap_or_default(), *a))
+            .collect();
+        let usages = f
+            .usages
+            .iter()
+            .map(|(p, r)| {
+                (
+                    p.clone(),
+                    self.text_now(tree, p).unwrap_or_default(),
+                    r.clone(),
+                )
+            })
+            .collect();
+        let mut files: Vec<PathBuf> = vec![f.path.clone()];
+        for (p, _) in &f.usages {
+            if !files.contains(p) {
+                files.push(p.clone());
             }
         }
-        // Preview (D-607): the lines as they'll read, in the dialog.
-        if preview {
-            let mut lines = change_signature::preview(&edits, &text_of, 40);
-            if skipped > 0 {
-                lines.push(format!(
-                    "{skipped} call{} with too few arguments will be left",
-                    if skipped == 1 { "" } else { "s" }
-                ));
+        let mut inactive = Vec::new();
+        for p in files {
+            for r in self.inactive_ranges(tree, &p) {
+                inactive.push((p.clone(), r));
             }
-            cs.dialog.set_preview(lines);
+        }
+        language::SignatureChange {
+            function,
+            impls,
+            usages,
+            before: f.info.config.clone(),
+            after,
+            inactive,
+        }
+    }
+
+    /// Conflicts first (Continue or Cancel), then the preview or the
+    /// change.
+    fn confirm_signature(
+        &mut self,
+        tree: &mut WidgetTree,
+        change: language::SignatureChange,
+        preview: bool,
+    ) {
+        let Some(sig) = language::signature_for(&self.signatures, &change.function.0) else {
+            return;
+        };
+        let problems = (sig.conflicts)(&change);
+        if problems.is_empty() {
+            self.signature_go(tree, change, preview);
             return;
         }
-        let edit = self.bytes_edit(tree, edits);
-        let files = edit.changes.len();
-        self.apply_edit(tree, &edit);
-        self.notice = Some(match skipped {
-            0 => format!(
-                "Signature changed in {files} file{}",
-                if files == 1 { "" } else { "s" }
-            ),
-            n => format!(
-                "Signature changed; {n} call{} with too few arguments left as {}",
-                if n == 1 { "" } else { "s" },
-                if n == 1 { "it was" } else { "they were" }
-            ),
+        let lines: Vec<&str> = problems.iter().map(String::as_str).collect();
+        let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show(
+            tree,
+            "Problems Detected",
+            &lines,
+            &["Continue", "Cancel"],
+            0,
+            1,
+        );
+        self.sig_flow = Some(SigFlow::Conflicts {
+            overlay,
+            choice,
+            change,
+            preview,
         });
     }
 
-    /// The references came (`answer`): the declaration among them (or at
-    /// the caret, byte `at` of `path`), and the dialog for it.
-    fn open_change_signature(
+    /// The preview (the usages in the Find window, Do Refactor there), or
+    /// the change.
+    fn signature_go(
         &mut self,
         tree: &mut WidgetTree,
-        answer: Option<serde_json::Value>,
-        path: &Path,
-        at: usize,
+        change: language::SignatureChange,
+        preview: bool,
     ) {
-        let Some(sig) = language::signature_for(&self.signatures, path) else {
+        if !preview {
+            self.apply_signature(tree, change);
             return;
-        };
-        let mut places: Vec<(PathBuf, usize, usize)> = Vec::new();
-        for loc in answer
-            .as_ref()
-            .and_then(|a| a.as_array())
-            .into_iter()
-            .flatten()
-        {
-            let Some(p) = loc["uri"].as_str().and_then(oxide_lsp::uri_to_path) else {
-                continue;
-            };
-            let Some(text) = self.text_now(tree, &p) else {
-                continue;
-            };
-            let r = oxide_lsp::range_json(&loc["range"]);
-            let (a, b) = (byte_at(&text, r.start), byte_at(&text, r.end));
-            places.push((p, a, b));
         }
-        let decl = places
-            .iter()
-            .chain(std::iter::once(&(path.to_path_buf(), at, at)))
-            .find_map(|(p, a, _)| {
-                let text = self.text_now(tree, p)?;
-                Some((p.clone(), (sig.declaration)(&text, *a)?))
-            });
-        let Some((decl_path, decl)) = decl else {
-            self.notice = Some("Put the caret on a function or a call of one".into());
+        let place = |p: &Path, t: &str, r: std::ops::Range<usize>| {
+            let a = lsp_position(t, r.start);
+            let b = lsp_position(t, r.end);
+            usages::Usage {
+                path: p.to_path_buf(),
+                line: a.line,
+                start: a.character,
+                end: if b.line == a.line {
+                    b.character
+                } else {
+                    a.character
+                },
+            }
+        };
+        let len = change.before.name.len();
+        let (fp, ft, fa) = &change.function;
+        let mut list = vec![place(fp, ft, *fa..fa + len)];
+        for (p, t, a) in &change.impls {
+            list.push(place(p, t, *a..a + len));
+        }
+        for (p, t, r) in &change.usages {
+            let u = place(p, t, r.clone());
+            if !list.contains(&u) {
+                list.push(u);
+            }
+        }
+        let tag = self.next_refactor_tag;
+        self.next_refactor_tag += 1;
+        let root = self.root_dir.clone();
+        let mut texts: Vec<(PathBuf, String)> = vec![(fp.clone(), ft.clone())];
+        texts.extend(change.impls.iter().map(|(p, t, _)| (p.clone(), t.clone())));
+        texts.extend(change.usages.iter().map(|(p, t, _)| (p.clone(), t.clone())));
+        let text_of = |p: &Path| texts.iter().find(|(q, _)| q == p).map(|(_, t)| t.clone());
+        self.usages
+            .show_refactoring(tree, &change.before.name, list, &root, &text_of, tag);
+        let action = usages::Usages::action();
+        self.sync_available(tree, &action);
+        self.show_tool_window(tree, &action, false);
+        self.sig_flow = Some(SigFlow::Previewing { change, tag });
+    }
+
+    /// Make the change: each file's new text, as the least edit.
+    fn apply_signature(&mut self, tree: &mut WidgetTree, change: language::SignatureChange) {
+        let Some(sig) = language::signature_for(&self.signatures, &change.function.0) else {
             return;
         };
-        let refs: Vec<change_signature::Reference> = places
+        let mut edit = oxide_lsp::WorkspaceEdit::default();
+        for (path, new) in (sig.change)(&change) {
+            let Some(old) = self.text_now(tree, &path) else {
+                continue;
+            };
+            let (r, t) = change_signature::minimal_edit(&old, &new);
+            edit.changes.push(oxide_lsp::FileChange::Edit {
+                uri: oxide_lsp::path_to_uri(&path),
+                version: None,
+                edits: vec![(
+                    oxide_lsp::Range {
+                        start: lsp_position(&old, r.start),
+                        end: lsp_position(&old, r.end),
+                    },
+                    t,
+                )],
+            });
+        }
+        if !edit.changes.is_empty() {
+            self.apply_edit(tree, &edit);
+        }
+    }
+
+    /// Code switched off in `path` (the server's unnecessary marks), in
+    /// bytes; none for a file that isn't open.
+    fn inactive_ranges(&self, tree: &mut WidgetTree, path: &Path) -> Vec<std::ops::Range<usize>> {
+        let Some(editor) = self
+            .all_docs()
             .into_iter()
-            .map(|(p, a, b)| {
-                let call = self.text_now(tree, &p).and_then(|t| (sig.call)(&t, a));
-                change_signature::Reference {
-                    path: p,
-                    name: a..b,
-                    call,
-                }
-            })
-            .collect();
-        let text = self.text_now(tree, &decl_path).unwrap_or_default();
-        let name = text.get(decl.name.clone()).unwrap_or("").to_string();
-        let dialog = change_signature::ChangeSignatureDialog::show(
-            tree,
-            &name,
-            decl.list.clone(),
-            decl.ret.as_deref().unwrap_or(""),
-            sig.split,
-            sig.join,
-        );
-        self.change_sig = Some(ChangeSig {
-            dialog,
-            decl,
-            path: decl_path,
-            refs,
-            sig,
-        });
+            .find(|(_, p)| p == path)
+            .map(|(e, _)| e)
+        else {
+            return Vec::new();
+        };
+        let Some(text) = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .map(|e| e.buffer.text())
+        else {
+            return Vec::new();
+        };
+        self.analysis
+            .diagnostics_of(editor)
+            .iter()
+            .filter(|d| d.unnecessary)
+            .map(|d| byte_at(&text, d.range.start)..byte_at(&text, d.range.end))
+            .collect()
     }
 
     /// Byte edits by file as a server's edit (positions in UTF-16).
     fn bytes_edit(
         &self,
         tree: &mut WidgetTree,
-        edits: Vec<change_signature::FileEdits>,
+        edits: Vec<language::FileEdits>,
     ) -> oxide_lsp::WorkspaceEdit {
         let mut out = oxide_lsp::WorkspaceEdit::default();
         for (path, list) in edits {
@@ -15929,36 +16242,36 @@ impl Workbench {
             let d = move_dialog::MoveDialog::show(tree, &file, items, checked, targets);
             self.move_dialog = Some((d, path));
         } else if *action == actions::CHANGE_SIGNATURE {
-            // Change Signature (D-603): the references first.
+            // Change Signature (D-610): what the caret's on first.
             let Some(d) = self.editors.active() else {
                 return false;
             };
             let (editor, path) = (d.editor, d.path.clone());
-            if language::signature_for(&self.signatures, &path).is_none() {
+            let Some(sig) = language::signature_for(&self.signatures, &path) else {
                 self.notice = Some("Change Signature isn't available for this file".into());
-                return true;
-            }
-            let (Some(server), Some(uri)) = (
-                self.analysis.server_of(editor),
-                self.analysis.uri_of(editor),
-            ) else {
-                self.notice = Some("No language server for this file".into());
                 return true;
             };
             let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
                 return false;
             };
-            let (line, character) = e.buffer.utf16_position(e.buffer.caret());
-            let rope = e.buffer.rope();
-            let byte = rope.char_to_byte(e.buffer.caret().min(rope.len_chars()));
-            drop(rope);
-            let params = serde_json::json!({
-                "textDocument": { "uri": uri },
-                "position": { "line": line, "character": character },
-                "context": { "includeDeclaration": true },
-            });
-            if let Some(id) = self.analysis.ask(server, "textDocument/references", params) {
-                self.change_sig_ask = Some((server, id, path, byte));
+            let text = e.buffer.text();
+            let byte = {
+                let rope = e.buffer.rope();
+                rope.char_to_byte(e.buffer.caret().min(rope.len_chars()))
+            };
+            match (sig.target)(&text, byte) {
+                None => self.sig_hint(tree, SIG_CARET),
+                Some(language::SigTarget::Function(at)) => {
+                    self.start_signature(tree, path, at, true)
+                }
+                Some(language::SigTarget::Call(at)) => {
+                    match self.sig_ask(tree, &path, at, "textDocument/definition", None) {
+                        Some((server, id)) => {
+                            self.sig_flow = Some(SigFlow::Locating { server, id })
+                        }
+                        None => self.notice = Some("No language server for this file".into()),
+                    }
+                }
             }
         } else if *action == actions::ERROR_DESCRIPTION {
             let Some(editor) = self.editors.active().map(|d| d.editor) else {
@@ -16885,15 +17198,96 @@ struct MoveJob {
     not_before: Option<std::time::Instant>,
 }
 
-/// An open Change Signature (D-603): the dialog, the declaration and its
-/// file, and the references found.
-struct ChangeSig {
-    dialog: change_signature::ChangeSignatureDialog,
-    decl: language::Declaration,
+/// RustRover's message when the caret isn't on a function or a call.
+const SIG_CARET: &str = "The caret should be positioned at a function or method";
+
+/// Change Signature's progress (D-610).
+enum SigFlow {
+    /// The call's definition asked for.
+    Locating {
+        server: usize,
+        id: oxide_lsp::RequestId,
+    },
+    /// "Implements base method of trait…": Yes, No or Cancel.
+    Prompt {
+        overlay: WidgetId,
+        choice: Rc<std::cell::Cell<Option<usize>>>,
+        path: PathBuf,
+        at: usize,
+        info: language::SignatureInfo,
+    },
+    /// The trait's method asked for (Yes), from the implementation at.
+    Base {
+        server: usize,
+        id: oxide_lsp::RequestId,
+        path: PathBuf,
+        at: usize,
+    },
+    /// Its usages and implementations being found.
+    Finding(SigFound),
+    Open {
+        dialog: change_signature::ChangeSignatureDialog,
+        found: SigFound,
+    },
+    /// Problems to confirm, then the change or its preview.
+    Conflicts {
+        overlay: WidgetId,
+        choice: Rc<std::cell::Cell<Option<usize>>>,
+        change: language::SignatureChange,
+        preview: bool,
+    },
+    /// Its usages in the Find window, for Do Refactor.
+    Previewing {
+        change: language::SignatureChange,
+        tag: u64,
+    },
+}
+
+/// The function and what was found of it: its file and name's byte, as
+/// read; the requests still out (server, id, whether for
+/// implementations); its usages (file, bytes) and implementations (file,
+/// name's byte).
+struct SigFound {
     path: PathBuf,
-    refs: Vec<change_signature::Reference>,
-    /// The language's reading of it (D-609: renames in the body).
-    sig: language::SignatureContribution,
+    at: usize,
+    info: language::SignatureInfo,
+    asks: Vec<(usize, oxide_lsp::RequestId, bool)>,
+    usages: Vec<(PathBuf, std::ops::Range<usize>)>,
+    impls: Vec<(PathBuf, usize)>,
+}
+
+/// The first place in a definition's or declaration's answer: its file
+/// and the byte its name starts at.
+fn first_location(v: &serde_json::Value) -> Option<(PathBuf, usize)> {
+    let (p, start, _) = locations(Some(v)).into_iter().next()?;
+    let text = oxide_text::read_text(&p).ok()?.0;
+    let at = byte_at(&text, start);
+    Some((p, at))
+}
+
+/// The places (locations or links) in an answer: file, start and end.
+fn locations(
+    v: Option<&serde_json::Value>,
+) -> Vec<(PathBuf, oxide_lsp::Position, oxide_lsp::Position)> {
+    let Some(v) = v else { return Vec::new() };
+    let list: Vec<&serde_json::Value> = match v {
+        serde_json::Value::Array(a) => a.iter().collect(),
+        serde_json::Value::Null => Vec::new(),
+        one => vec![one],
+    };
+    list.into_iter()
+        .filter_map(|l| {
+            let uri = l["uri"].as_str().or_else(|| l["targetUri"].as_str())?;
+            let p = oxide_lsp::uri_to_path(uri)?;
+            let range = if l.get("targetSelectionRange").is_some() {
+                &l["targetSelectionRange"]
+            } else {
+                &l["range"]
+            };
+            let r = oxide_lsp::range_json(range);
+            Some((p, r.start, r.end))
+        })
+        .collect()
 }
 
 /// An editor's checkboxes (D-602): what they were worked out for (text
@@ -18113,158 +18507,6 @@ mod tests {
         assert_eq!(language::imports_title(&langs, Path::new("a.ts")), None);
     }
 
-    /// Type Info and Quick Definition (D-595): the hover's code block
-    /// alone; a link's whole target range, or a location's next lines,
-    /// fenced by the file's extension, with where it is.
-    /// Change Signature (D-603): the references answered open the dialog
-    /// on the declaration among them; its answer rewrites the declaration
-    /// and the calls, in open editors and on disk.
-    #[test]
-    fn change_signature_rewrites_declaration_and_calls() {
-        let (mut tree, mut wb, dir) = bench();
-        let (a, b) = (dir.join("a.sig"), dir.join("b.sig"));
-        std::fs::write(&a, "def add(a, b)\n").unwrap();
-        std::fs::write(&b, "x\ncall add(1, 2)\n").unwrap();
-        wb.open(&mut tree, &a).unwrap();
-        // A toy language: `def name(params)` and `call name(args)`.
-        fn split(text: &str, r: std::ops::Range<usize>) -> Vec<std::ops::Range<usize>> {
-            let mut out = Vec::new();
-            let mut start = r.start;
-            for (i, c) in text[r.clone()].char_indices() {
-                if c == ',' {
-                    out.push(start..r.start + i);
-                    start = r.start + i + 2;
-                }
-            }
-            if start < r.end {
-                out.push(start..r.end);
-            }
-            out
-        }
-        wb.signatures = vec![language::SignatureContribution {
-            extensions: vec!["sig"],
-            declaration: |text, at| {
-                let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
-                if !text[line..].starts_with("def ") {
-                    return None;
-                }
-                let open = at + text[at..].find('(')?;
-                let close = at + text[at..].find(')')?;
-                Some(language::Declaration {
-                    name: at..open,
-                    params: open + 1..close,
-                    receiver: None,
-                    list: text[open + 1..close]
-                        .split(", ")
-                        .map(str::to_string)
-                        .collect(),
-                    ret_span: close + 1..close + 1,
-                    ret: None,
-                    ret_format: " -> {}",
-                })
-            },
-            call: |text, at| {
-                let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
-                if !text[line..].starts_with("call ") {
-                    return None;
-                }
-                let open = at + text[at..].find('(')? + 1;
-                let close = at + text[at..].find(')')?;
-                Some(language::CallSite {
-                    args: open..close,
-                    list: split(text, open..close),
-                    by_path: false,
-                })
-            },
-            // Untyped: the whole parameter is its name.
-            split: |p| (p.to_string(), String::new()),
-            join: |n, _| n.to_string(),
-            rename_in_body: |_, _, _, _| Vec::new(),
-        }];
-        let loc = |p: &Path, line: u32, c0: u32, c1: u32| {
-            serde_json::json!({ "uri": oxide_lsp::path_to_uri(p), "range": {
-                "start": { "line": line, "character": c0 }, "end": { "line": line, "character": c1 } } })
-        };
-        let answer = serde_json::json!([loc(&a, 0, 4, 7), loc(&b, 1, 5, 8)]);
-        wb.open_change_signature(&mut tree, Some(answer), &a, 5);
-        let cs = wb.change_sig.as_ref().expect("the dialog");
-        assert_eq!(cs.refs.len(), 2);
-        assert!(cs.refs[1].call.is_some());
-        // `b` first, `a` dropped, `c` added with 0 in calls.
-        cs.dialog.edit_for_tests(0, "b", "");
-        cs.dialog.edit_for_tests(1, "", "");
-        cs.dialog.edit_for_tests(2, "c", "0");
-        cs.dialog.set_ret_for_tests("int");
-        assert_eq!(cs.dialog.answer().params.len(), 2);
-        // Preview first: the lines in the dialog, nothing changed yet.
-        cs.dialog.choose_for_tests(1);
-        wb.run_change_signature(&mut tree);
-        let cs = wb.change_sig.as_ref().expect("still open");
-        assert_eq!(
-            cs.dialog.preview_for_tests(),
-            ["a.sig:1  def add(b, c) -> int", "b.sig:2  call add(1, 0)"]
-        );
-        assert_eq!(std::fs::read_to_string(&b).unwrap(), "x\ncall add(1, 2)\n");
-        cs.dialog.choose_for_tests(0);
-        wb.run_change_signature(&mut tree);
-        let editor = wb.editors.active().unwrap().editor;
-        let text = tree
-            .get_mut_quiet::<EditorView>(editor)
-            .unwrap()
-            .buffer
-            .text();
-        // Row 0 kept its origin (a) but now reads `b`: the dialog's text
-        // is what's written; calls follow the origins.
-        assert_eq!(text, "def add(b, c) -> int\n");
-        assert_eq!(std::fs::read_to_string(&b).unwrap(), "x\ncall add(1, 0)\n");
-        assert_eq!(wb.notice.as_deref(), Some("Signature changed in 2 files"));
-    }
-
-    /// Change Signature (D-609): a kept parameter renamed (past `mut`) is
-    /// renamed in the body; an added one, or one kept as it was, isn't.
-    #[test]
-    fn renamed_parameters_are_renamed_in_the_body() {
-        let sig = language::SignatureContribution {
-            extensions: vec![],
-            declaration: |_, _| None,
-            call: |_, _| None,
-            split: |p| match p.split_once(':') {
-                Some((n, t)) => (n.trim().into(), t.trim().into()),
-                None => (p.into(), String::new()),
-            },
-            join: |n, t| format!("{n}: {t}"),
-            // Each `old` in the text, as the language would find them.
-            rename_in_body: |text, _, old, new| {
-                text.match_indices(old)
-                    .map(|(i, _)| (i..i + old.len(), new.to_string()))
-                    .collect()
-            },
-        };
-        let decl = language::Declaration {
-            name: 0..1,
-            params: 0..1,
-            receiver: None,
-            list: vec!["mut a: u8".into(), "b: u8".into()],
-            ret_span: 0..0,
-            ret: None,
-            ret_format: "",
-        };
-        let p = |origin, text: &str| change_signature::NewParam {
-            origin,
-            text: text.into(),
-            default: String::new(),
-        };
-        let params = [
-            p(Some(0), "mut z: u8"),
-            p(Some(1), "b: u64"),
-            p(None, "c: bool"),
-        ];
-        assert_eq!(
-            body_renames(&sig, &decl, "a + b", &params),
-            [(0..1, "z".to_string())]
-        );
-    }
-
     /// Identical lines: the removed block is the one listed whole.
     #[test]
     fn removed_blocks_stay_whole() {
@@ -18471,6 +18713,121 @@ mod tests {
         );
         assert_eq!(wb.notice.as_deref(), Some("Moved `one`, `two` to b.mv"));
         assert!(wb.move_job.is_none());
+    }
+
+    /// Change Signature (D-610): the usages found, the dialog, a conflict
+    /// confirmed, the preview in the Find window, Do Refactor.
+    #[test]
+    fn change_signature_finds_asks_previews_and_applies() {
+        let (mut tree, mut wb, dir) = bench();
+        let a = dir.join("a.sg");
+        std::fs::write(&a, "fn foo\ncall foo\n").unwrap();
+        wb.open(&mut tree, &a).unwrap();
+        wb.signatures = vec![language::SignatureContribution {
+            extensions: vec!["sg"],
+            target: |_, at| Some(language::SigTarget::Function(at)),
+            read: |text, at| {
+                Some(language::SignatureInfo {
+                    config: language::SignatureConfig {
+                        name: text[at..].split_whitespace().next()?.to_string(),
+                        ..Default::default()
+                    },
+                    allows_visibility: true,
+                    ..Default::default()
+                })
+            },
+            validate: |c| {
+                c.name
+                    .is_empty()
+                    .then(|| "Function name must be a valid Rust identifier".into())
+            },
+            signature: |_, c| format!("fn {}", c.name),
+            conflicts: |ch| {
+                (ch.after.name == "call")
+                    .then(|| format!("The name {} conflicts", ch.after.name))
+                    .into_iter()
+                    .collect()
+            },
+            // Each usage and the declaration renamed, from the end.
+            change: |ch| {
+                let (path, text, at) = &ch.function;
+                let mut ranges: Vec<std::ops::Range<usize>> =
+                    ch.usages.iter().map(|(_, _, r)| r.clone()).collect();
+                ranges.push(*at..at + ch.before.name.len());
+                ranges.sort_by_key(|r| std::cmp::Reverse(r.start));
+                ranges.dedup();
+                let mut t = text.clone();
+                for r in ranges {
+                    t.replace_range(r, &ch.after.name);
+                }
+                vec![(path.clone(), t)]
+            },
+        }];
+        let info = (wb.signatures[0].read)("fn foo\n", 3).unwrap();
+        wb.sig_flow = Some(SigFlow::Finding(SigFound {
+            path: a.clone(),
+            at: 3,
+            info,
+            asks: vec![(0, 41, false)],
+            usages: Vec::new(),
+            impls: Vec::new(),
+        }));
+        let mut text = oxide_render::TextSystem::new();
+        // Nothing yet: still finding.
+        wb.run_change_signature(&mut tree);
+        assert!(matches!(wb.sig_flow, Some(SigFlow::Finding(_))));
+        let loc = serde_json::json!([
+            { "uri": oxide_lsp::path_to_uri(&a), "range": {
+                "start": { "line": 0, "character": 3 }, "end": { "line": 0, "character": 6 } } },
+            { "uri": oxide_lsp::path_to_uri(&a), "range": {
+                "start": { "line": 1, "character": 5 }, "end": { "line": 1, "character": 8 } } },
+        ]);
+        wb.analysis.answers.push((0, 41, Some(loc)));
+        wb.run_change_signature(&mut tree);
+        let Some(SigFlow::Open { dialog, found }) = &wb.sig_flow else {
+            panic!("the dialog")
+        };
+        assert_eq!(found.usages.len(), 2, "the declaration and the call");
+        tree.layout((1400.0, 900.0), 1.0, &mut text);
+        oxide_ui::kit::view::flush(&mut tree);
+        assert_eq!(dialog.answer().name, "foo");
+        // A conflicting name: Problems Detected, then Continue.
+        dialog.edit_for_tests(|c| c.name = "call".into());
+        oxide_ui::kit::view::flush(&mut tree);
+        dialog.choose_for_tests(1);
+        wb.run_change_signature(&mut tree);
+        let Some(SigFlow::Conflicts {
+            choice, preview, ..
+        }) = &wb.sig_flow
+        else {
+            panic!("the problems")
+        };
+        assert!(*preview);
+        choice.set(Some(0));
+        wb.run_change_signature(&mut tree);
+        // The preview: a refactoring tab, nothing changed until Do Refactor.
+        let Some(SigFlow::Previewing { tag, .. }) = &wb.sig_flow else {
+            panic!("the preview")
+        };
+        let tag = *tag;
+        assert_eq!(
+            wb.usages.refactor_tab_for_tests(),
+            Some(("Refactoring Preview: foo".to_string(), tag))
+        );
+        wb.run_change_signature(&mut tree);
+        let editor = wb.editors.active().unwrap().editor;
+        let now = |tree: &mut WidgetTree| {
+            tree.get_mut_quiet::<EditorView>(editor)
+                .unwrap()
+                .buffer
+                .text()
+        };
+        assert_eq!(now(&mut tree), "fn foo\ncall foo\n");
+        wb.usages.press_refactor_for_tests(true);
+        wb.run_change_signature(&mut tree);
+        assert!(wb.sig_flow.is_none());
+        assert_eq!(wb.usages.refactor_tab_for_tests(), None, "the tab closed");
+        assert_eq!(now(&mut tree), "fn call\ncall call\n");
     }
 
     /// A profile's gutter checkboxes (D-602): found in matching files,

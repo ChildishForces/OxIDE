@@ -81,15 +81,35 @@ Extract and Inline run at once when the server offers a single way to do it, and
 
 ## Change Signature
 
-{{action:refactoring.changeSignature}} (**Refactor** menu) on a function's name, where it's declared or called, opens a dialog with its name and parameters:
+{{action:refactoring.changeSignature}} (**Refactor** menu) on a function: on its name, anywhere in its declaration (its attributes and comments too), or on a call to it. Elsewhere in a body it says the caret should be on a function or method. It's available where the file's language says how to read its functions.
 
-- **Edit** a parameter's **Name** or **Type** in the table, or the function's name. A parameter renamed is renamed where the function's body uses it too.
-- **↑** and **↓** reorder parameters; **Remove** takes one out.
-- **Add Parameter** adds one, with a **Value in calls**: what existing calls pass for it (`todo!()` if you leave it empty).
-- **Return type** changes it; empty takes it away.
-- **Preview** lists every line that will change, as it will read, in the dialog, without changing anything yet.
+On a method that implements a trait's, OxIDE first asks whether to refactor the trait's method instead: **Yes** changes the trait's method, its every implementation and all their calls; **No** (or **Cancel**) changes the one you're on.
 
-**Refactor** rewrites the declaration and every call the language server finds, across the project. Arguments follow their parameters, removed ones are dropped, and added ones get their value. A receiver such as `&self` stays first. A use that isn't a call (the function passed as a value) takes a new name only. A call with fewer arguments than the function had is left as it was, and the status bar says how many. It's available where the file's language says how to read its functions.
+The **Change Signature** dialog shows:
+
+- **Visibility**, typed or picked from the list (not for a trait's method or its implementation, which have none of their own), the **Name** and the **Return type** (empty, or `()`, for none).
+- **Parameters**, one row each: **Pattern**, **Type** and **Default value**. **↑** and **↓** reorder a row, **−** removes it and **+** adds one. A new parameter's default value is what existing calls pass for it; leave it empty and calls get an empty place to fill in.
+- **Async** and **Unsafe**.
+- The **Signature Preview**, as the declaration will read.
+
+What you type is checked as you go: a name that isn't an identifier, a type, pattern, visibility or default value that doesn't parse, or a parameter without a type disables **Refactor** and **Preview** and says which.
+
+**Refactor** rewrites the declaration and every use the language server finds, across the project and inside macros' arguments (`println!`, `assert_eq!`):
+
+- **Arguments follow their parameters,** with their comments; removed ones are dropped and new ones get their default value. A receiver (`&self`, or the first argument of `Type::method(&x, …)`) stays first. A call with the wrong number of arguments is left as it is.
+- **Lists keep their layout:** one on several lines stays that way, a new item on a line of its own, its trailing comma kept; one left with a single item closes up.
+- **A parameter renamed** is renamed where the body uses it, except where a binding of the same name hides it (a `let`, a closure's or a `match` arm's); a struct shorthand `S { a }` becomes `S { a: b }`. A parameter whose pattern was or becomes more than a name (`(a, b)`) renames nothing.
+- **A default value's names** that the call's file can't see are imported there.
+- **A use that isn't a call** (the function passed as a value, or imported) takes the new name only.
+
+Before changing anything, OxIDE looks for problems and lists them in **Problems Detected**, where **Continue** goes ahead and **Cancel** stops:
+
+- the new name is already taken where the function is (another function in the same `impl`, trait or module);
+- with the new visibility, the function can't be seen any more from a module that calls it.
+
+It refuses a function in another crate (a dependency's), and one with a parameter switched off by `#[cfg(…)]`.
+
+**Preview** lists the declaration, its implementations and every use in the **Find** tool window, in a **Refactoring Preview** tab: look through them, then press **Do Refactor** there to make the change, or **Cancel**.
 
 ## Move
 
