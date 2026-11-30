@@ -36,6 +36,8 @@ The window lists the project's sessions, newest first, each with its agent's ico
 
 An open session also shows what it's doing: **Starting** while the agent starts or loads it, **Working** while the agent works, and **Needs input**, in orange, while it waits for you to answer a question, review a plan or allow something. Its tab says the same: a spinner while the agent works, and an orange dot in its place while it needs you.
 
+While a session is open, its subagents (helper agents it launched) are listed under it, each with its kind and what it was asked, and **Working** beside it while it runs or **Failed** in red if it failed. A subagent that launched its own has them under it. Double-click a subagent, or select it and press Enter, to open it in a tab of its own: what it was asked, its messages and steps, then its report once it's done. The tab follows the subagent while it works. It's for reading: you can't send a subagent a message. Subagents aren't listed for sessions that aren't open.
+
 Sessions are remembered for the project in OxIDE's own state, never in the project folder.
 
 ## Chatting with an agent

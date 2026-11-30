@@ -46,7 +46,7 @@ mod panes;
 mod plan;
 mod question;
 pub use log::MessageAct;
-use log::{Entry, Log};
+use log::{Entry, Log, SubRow};
 use oxide_ui::kit::widgets::split;
 
 /// An agent a crate contributes (Claude Code from `oxide-agent-claude`).
@@ -862,6 +862,38 @@ struct Chat {
     shown: (Vec<String>, usize, Vec<String>, usize),
     /// The tab's title as last given.
     tab_title: String,
+    /// Its subagents as Agent Sessions lists them, and the log's version
+    /// they were found at.
+    subs: (u64, Vec<SubRow>),
+}
+
+/// A subagent's own tab, opened from Agent Sessions: its work as a
+/// transcript to read, following its session's while that's open.
+struct SubagentTab {
+    /// Its session's chat (by its tab) and its launch's tool call id.
+    chat: WidgetId,
+    launch: String,
+    container: WidgetId,
+    doc: WidgetId,
+    log: Log,
+    clicks: Rc<RefCell<Vec<ChatClick>>>,
+    /// Its session's log version last copied, and whether it's running.
+    seen: u64,
+    running: bool,
+    title: String,
+}
+
+/// A row of Agent Sessions' tree, by node.
+#[derive(Clone, Debug, PartialEq)]
+enum PanelRow {
+    Project,
+    /// A session (its id).
+    Session(String),
+    /// A subagent of the open session in tab `chat` (its launch's id).
+    Subagent {
+        chat: WidgetId,
+        launch: String,
+    },
 }
 
 /// The log's line for permission request `id`: answered as `record`.
@@ -938,6 +970,12 @@ pub struct Agents {
     panel_dirty: bool,
     /// Each open chat's session and state, as Agent Sessions shows them.
     shown_states: Vec<(String, ChatState)>,
+    /// Each open chat's session, tab and subagents, as it shows them.
+    shown_subs: Vec<(String, WidgetId, Vec<SubRow>)>,
+    /// What each node of its tree is.
+    panel_rows: Vec<PanelRow>,
+    /// Subagents' own tabs.
+    subtabs: Vec<SubagentTab>,
     /// Which agents are on (Settings ▸ Tools ▸ AI Agents, D-261).
     enabled: Vec<bool>,
     /// Agents are asked to put decisions to you as questions (D-322).
@@ -1508,9 +1546,11 @@ impl Agents {
                 })
                 .on_open_node(move |_, n| {
                     if n > 0 {
-                        c.borrow_mut().push(PanelClick::Open(n as usize - 1));
+                        c.borrow_mut().push(PanelClick::Open(n as usize));
                     }
-                });
+                })
+                // A session with subagents opens on a double-click too.
+                .double_click_opens();
                 let m = clicks.clone();
                 list = list.on_menu(move |_, _, at| m.borrow_mut().push(PanelClick::Menu(at)));
                 list.set_inset_top(3.0);
@@ -1681,6 +1721,7 @@ impl Agents {
             clicks,
             shown: Default::default(),
             tab_title: String::new(),
+            subs: (u64::MAX, Vec::new()),
         };
         if let Err(e) = &self.agents[agent].command {
             let e = format!("{} can't start: {e}", self.agents[agent].name);
@@ -1729,7 +1770,17 @@ impl Agents {
                     let a = Some(a).filter(|&a| a < self.agents.len());
                     out.extend(self.new_session(tree, a));
                 }
-                PanelClick::Open(r) => out.extend(self.open_record(tree, r)),
+                PanelClick::Open(n) => match self.panel_rows.get(n).cloned() {
+                    Some(PanelRow::Session(id)) => {
+                        if let Some(r) = self.sorted_records().iter().position(|r| r.id == id) {
+                            out.extend(self.open_record(tree, r));
+                        }
+                    }
+                    Some(PanelRow::Subagent { chat, launch }) => {
+                        out.extend(self.open_subagent(tree, chat, &launch));
+                    }
+                    _ => {}
+                },
                 PanelClick::Configure => out.push(Effect::OpenSettings),
                 PanelClick::AgentMenu => {
                     let button = *self.new_button.borrow();
@@ -1752,8 +1803,9 @@ impl Agents {
                     let node = list
                         .and_then(|l| tree.get_mut_quiet::<TreeView>(l))
                         .map(|v| v.selected_node());
-                    if let Some(n) = node.filter(|&n| n > 0)
-                        && let Some(r) = self.sorted_records().get(n as usize - 1)
+                    if let Some(n) = node
+                        && let Some(PanelRow::Session(id)) = self.panel_rows.get(n as usize)
+                        && let Some(r) = self.records.iter().find(|r| r.id == *id)
                     {
                         out.push(Effect::SessionMenu {
                             id: r.id.clone(),
@@ -1871,6 +1923,28 @@ impl Agents {
             self.shown_states = states;
             self.panel_dirty = true;
         }
+        // And each open session's subagents, found again when its log
+        // changes.
+        for c in &mut self.chats {
+            if c.subs.0 != c.log.version {
+                c.subs = (c.log.version, c.log.subagent_rows());
+            }
+        }
+        let subs_changed = self.shown_subs.len() != self.chats.len()
+            || self
+                .chats
+                .iter()
+                .zip(&self.shown_subs)
+                .any(|(c, s)| s.0 != c.record.id || s.1 != c.container || s.2 != c.subs.1);
+        if subs_changed {
+            self.shown_subs = self
+                .chats
+                .iter()
+                .map(|c| (c.record.id.clone(), c.container, c.subs.1.clone()))
+                .collect();
+            self.panel_dirty = true;
+        }
+        out.extend(self.sync_subtabs(tree));
         self.sync_panel(tree);
         out
     }
@@ -1890,6 +1964,108 @@ impl Agents {
         };
         let i = self.open_chat(tree, agent, record, true);
         vec![self.show_effect(i)]
+    }
+
+    /// Subagent `launch` of the session in tab `chat`, in a tab of its
+    /// own (D-650): what it was asked, its work and its report, following
+    /// it while it runs.
+    fn open_subagent(
+        &mut self,
+        tree: &mut WidgetTree,
+        chat: WidgetId,
+        launch: &str,
+    ) -> Vec<Effect> {
+        let icon = Some(oxide_ui::icons::tool_window_agents().clone());
+        if let Some(t) = self
+            .subtabs
+            .iter()
+            .find(|t| t.chat == chat && t.launch == launch)
+        {
+            return vec![Effect::ShowTab {
+                container: t.container,
+                title: t.title.clone(),
+                icon,
+            }];
+        }
+        let Some(c) = self.chats.iter().find(|c| c.container == chat) else {
+            return Vec::new();
+        };
+        let mut log = Log::default();
+        let Some((kind, asked, running)) = c.log.subagent_log(launch, &mut log) else {
+            return Vec::new();
+        };
+        log.agent_name = kind.clone();
+        log.asker = Some(self.agents[c.agent].name.clone());
+        log.read_only = true;
+        let seen = c.log.version;
+        let container = tree.add(Panel::new(fill(FlexDirection::Column)).background(theme::BG));
+        let scroll = tree.add_child(container, ScrollView::new().follows_end());
+        let doc = tree.add_child(scroll, Panel::new(log_doc_style()));
+        let title = one_line(&format!("{kind}: {asked}"), 40);
+        self.subtabs.push(SubagentTab {
+            chat,
+            launch: launch.to_string(),
+            container,
+            doc,
+            log,
+            clicks: Rc::default(),
+            seen,
+            running,
+            title: title.clone(),
+        });
+        vec![Effect::ShowTab {
+            container,
+            title,
+            icon,
+        }]
+    }
+
+    /// Subagents' tabs: those closed dropped, the rest following their
+    /// session's log (a tab whose session closed keeps what it showed),
+    /// their folds and copies done.
+    fn sync_subtabs(&mut self, tree: &mut WidgetTree) -> Vec<Effect> {
+        let mut out = Vec::new();
+        self.subtabs.retain(|t| tree.contains(t.container));
+        for t in &mut self.subtabs {
+            let chat = self.chats.iter().find(|c| c.container == t.chat);
+            let busy = chat.is_some_and(|c| c.turn.is_some());
+            if let Some(c) = chat
+                && c.log.version != t.seen
+            {
+                t.seen = c.log.version;
+                if let Some((_, _, running)) = c.log.subagent_log(&t.launch, &mut t.log) {
+                    t.running = running;
+                }
+            }
+            let clicks: Vec<ChatClick> = t.clicks.borrow_mut().drain(..).collect();
+            for click in clicks {
+                match click {
+                    ChatClick::Fold(key) => {
+                        if !t.log.open.remove(&key) {
+                            t.log.open.insert(key);
+                        }
+                        t.log.dirty = true;
+                    }
+                    ChatClick::Review(path, step) => out.push(Effect::Review {
+                        path,
+                        steps: vec![step],
+                    }),
+                    ChatClick::Message(i, MessageAct::Copy) => {
+                        if let Some(Entry::User { text, .. } | Entry::Agent { text }) =
+                            t.log.entries.get(i)
+                        {
+                            out.push(Effect::CopyText(text.clone()));
+                        }
+                    }
+                    // Nothing to send, undo or fork from here: that's the
+                    // session's.
+                    _ => {}
+                }
+            }
+            t.log
+                .sync(tree, t.doc, &t.clicks, t.running && busy, &self.root);
+        }
+        out
     }
 
     /// The project's sessions, newest first.
@@ -3998,16 +4174,20 @@ impl Agents {
         let mut nodes = vec![Node {
             name: project.into(),
             parent: 0,
-            children: (1..1 + records.len() as u32).collect(),
+            children: Vec::new(),
             is_dir: true,
             depth: 0,
             kind: None,
             unloaded: false,
         }];
+        let mut rows = vec![PanelRow::Project];
         let mut details = vec![None];
         let mut colors = vec![None];
         let mut icons = vec![None];
+        let sparkle = oxide_ui::icons::tool_window_agents().clone();
         for r in &records {
+            let n = nodes.len() as u32;
+            nodes[0].children.push(n);
             nodes.push(Node {
                 name: r.title.clone().into(),
                 parent: 0,
@@ -4017,6 +4197,7 @@ impl Agents {
                 kind: None,
                 unloaded: false,
             });
+            rows.push(PanelRow::Session(r.id.clone()));
             // Its state while it's open (D-474): the attention colour
             // when it waits for you.
             let state = self
@@ -4035,7 +4216,56 @@ impl Agents {
                     .find(|a| a.id == r.agent)
                     .and_then(|a| a.icon.clone()),
             );
+            // Its subagents while it's open, each under the session or
+            // the subagent that launched it.
+            let Some((_, chat, subs)) = self
+                .shown_subs
+                .iter()
+                .find(|(id, _, _)| !id.is_empty() && *id == r.id)
+            else {
+                continue;
+            };
+            let busy = state != ChatState::Idle;
+            // The node at each depth so far: the session's, then the
+            // latest subagent's at each.
+            let mut path = vec![n];
+            for sub in subs {
+                let d = sub.depth as usize;
+                path.truncate(d);
+                let Some(&parent) = path.last() else { continue };
+                let k = nodes.len() as u32;
+                nodes[parent as usize].children.push(k);
+                nodes[parent as usize].is_dir = true;
+                nodes.push(Node {
+                    name: sub.title.clone().into(),
+                    parent,
+                    children: Vec::new(),
+                    is_dir: false,
+                    depth: 1 + sub.depth,
+                    kind: None,
+                    unloaded: false,
+                });
+                path.push(k);
+                rows.push(PanelRow::Subagent {
+                    chat: *chat,
+                    launch: sub.launch.clone(),
+                });
+                let label = if sub.failed {
+                    "Failed"
+                } else if sub.running && busy {
+                    "Working"
+                } else {
+                    ""
+                };
+                details.push(Some(vec![label.to_string(), String::new()]));
+                colors.push(
+                    sub.failed
+                        .then(|| vec![Some(oxide_ui::theme::ERROR_TEXT.into()), None]),
+                );
+                icons.push(Some(sparkle.clone()));
+            }
         }
+        self.panel_rows = rows;
         if let Some(v) = tree.get_mut::<TreeView>(list) {
             v.set_tree(FileTree {
                 root: self.root.clone(),
@@ -4457,6 +4687,49 @@ struct ChatWidgets {
     field: WidgetId,
 }
 
+/// A transcript's column (a chat's, a subagent's tab's).
+fn log_doc_style() -> Style {
+    let pad = |v: f32| LengthPercentage::length(v);
+    let doc_style = Style {
+        flex_direction: FlexDirection::Column,
+        padding: oxide_ui::kit::taffy::Rect {
+            left: pad(30.0),
+            right: pad(30.0),
+            top: pad(8.0),
+            // Its end clear of the fade (D-468), and a gap more above the
+            // pills (D-537).
+            bottom: pad(LOG_FADE + LOG_END_GAP),
+        },
+        gap: oxide_ui::kit::taffy::Size {
+            width: pad(0.0),
+            height: pad(12.0),
+        },
+        size: oxide_ui::kit::taffy::Size {
+            width: Dimension::percent(1.0),
+            height: Dimension::auto(),
+        },
+        ..Default::default()
+    };
+    // A column at most 900 px wide, centred (OpenIDEA's).
+    Style {
+        max_size: oxide_ui::kit::taffy::Size {
+            width: LengthPercentageAuto::length(LOG_WIDTH),
+            height: LengthPercentageAuto::auto(),
+        },
+        margin: oxide_ui::kit::taffy::Rect {
+            left: LengthPercentageAuto::auto(),
+            right: LengthPercentageAuto::auto(),
+            top: LengthPercentageAuto::length(0.0),
+            bottom: LengthPercentageAuto::length(0.0),
+        },
+        gap: oxide_ui::kit::taffy::Size {
+            width: pad(0.0),
+            height: pad(16.0),
+        },
+        ..doc_style
+    }
+}
+
 /// A chat tab, as JetBrains Air's (D-262). Empty, the composer is centred
 /// with the project above it and the agent, model and mode under it.
 /// Then: a header (the project, its branch; Review Code with the changes'
@@ -4549,44 +4822,7 @@ fn chat_widgets(
             .follows_end()
             .fade_bottom(LOG_FADE, theme::BG, LOG_FADE_PEAK),
     );
-    let doc_style = Style {
-        flex_direction: FlexDirection::Column,
-        padding: oxide_ui::kit::taffy::Rect {
-            left: pad(30.0),
-            right: pad(30.0),
-            top: pad(8.0),
-            // Its end clear of the fade (D-468), and a gap more above the
-            // pills (D-537).
-            bottom: pad(LOG_FADE + LOG_END_GAP),
-        },
-        gap: oxide_ui::kit::taffy::Size {
-            width: pad(0.0),
-            height: pad(12.0),
-        },
-        size: oxide_ui::kit::taffy::Size {
-            width: Dimension::percent(1.0),
-            height: Dimension::auto(),
-        },
-        ..Default::default()
-    };
-    // A column at most 900 px wide, centred (OpenIDEA's).
-    let doc_style = Style {
-        max_size: oxide_ui::kit::taffy::Size {
-            width: LengthPercentageAuto::length(LOG_WIDTH),
-            height: LengthPercentageAuto::auto(),
-        },
-        margin: oxide_ui::kit::taffy::Rect {
-            left: LengthPercentageAuto::auto(),
-            right: LengthPercentageAuto::auto(),
-            top: LengthPercentageAuto::length(0.0),
-            bottom: LengthPercentageAuto::length(0.0),
-        },
-        gap: oxide_ui::kit::taffy::Size {
-            width: pad(0.0),
-            height: pad(16.0),
-        },
-        ..doc_style
-    };
+    let doc_style = log_doc_style();
     let doc = tree.add_child(scroll, Panel::new(doc_style));
     let _ = scroll_view;
     // While the session loads, a skeleton in the transcript's place.
@@ -5744,6 +5980,174 @@ mod tests {
             labels.iter().any(|l| l.contains("Read lib.rs")),
             "open: {labels:?}"
         );
+    }
+
+    /// Agent Sessions lists an open session's subagents under it, a
+    /// nested one under its launcher (D-650); opening one gives it a tab
+    /// of its own: what it was asked, its work, then its report, kept
+    /// current as the session's log changes.
+    #[test]
+    fn subagents_are_listed_and_open_in_their_own_tab() {
+        // Its lines and its messages' text.
+        fn texts(tree: &mut WidgetTree, w: WidgetId) -> Vec<String> {
+            let mut out = log::tests::all_labels(tree, w);
+            let mut todo = vec![w];
+            while let Some(w) = todo.pop() {
+                if let Some(d) = tree.get_mut_quiet::<DocPopup>(w) {
+                    out.push(d.plain_text());
+                }
+                todo.extend(tree.children(w).iter().copied());
+            }
+            out
+        }
+        fn read(meta: &Value) -> Subagent {
+            Subagent {
+                parent: meta["parent"].as_str().map(str::to_string),
+                launches: meta["launch"].as_bool().unwrap_or(false),
+            }
+        }
+        let agent = AgentContribution {
+            id: "fake",
+            name: "Fake".into(),
+            icon: None,
+            command: Err("not run".into()),
+            default_enabled: true,
+            limits: None,
+            subagents: Some(read),
+        };
+        let mut tree = WidgetTree::new();
+        let mut agents = Agents::new(std::env::temp_dir(), vec![agent], None);
+        // The panel's list, as its tool window makes it.
+        let list = tree.add(TreeView::new(FileTree {
+            root: Default::default(),
+            nodes: vec![root_node(Vec::new())],
+        }));
+        let top = tree.add(Panel::new(Style::default()));
+        *agents.panel.borrow_mut() = Some((top, list));
+        agents.new_session(&mut tree, Some(0));
+        agents.chats[0].session = Some("s".into());
+        agents.chats[0].record.id = "s".into();
+        agents.records.push(agents.chats[0].record.clone());
+        let call = |id: &str, kind: &str, what: &str, status: &str| ToolCall {
+            id: id.into(),
+            title: what.into(),
+            kind: "think".into(),
+            status: status.into(),
+            content: Vec::new(),
+            locations: Vec::new(),
+            raw_input: Some(json!({
+                "subagent_type": kind,
+                "description": what,
+                "prompt": format!("Please {what}"),
+            })),
+            output: None,
+            exit_code: None,
+        };
+        let send = |agents: &mut Agents, update: SessionUpdate, meta: Value| {
+            agents.event(
+                0,
+                AcpEvent::Update {
+                    session_id: "s".into(),
+                    update,
+                    meta,
+                },
+            );
+        };
+        send(
+            &mut agents,
+            SessionUpdate::ToolCall(call("a", "explore", "find the parser", "in_progress")),
+            json!({ "launch": true }),
+        );
+        send(
+            &mut agents,
+            SessionUpdate::AgentChunk("Looking around.".into()),
+            json!({ "parent": "a" }),
+        );
+        send(
+            &mut agents,
+            SessionUpdate::ToolCall(call("b", "plan", "sketch a fix", "in_progress")),
+            json!({ "parent": "a", "launch": true }),
+        );
+        agents.poll(&mut tree, None);
+        // The project, the session, its subagent, and the one it launched.
+        assert_eq!(
+            agents.panel_rows,
+            [
+                PanelRow::Project,
+                PanelRow::Session("s".into()),
+                PanelRow::Subagent {
+                    chat: agents.chats[0].container,
+                    launch: "a".into(),
+                },
+                PanelRow::Subagent {
+                    chat: agents.chats[0].container,
+                    launch: "b".into(),
+                },
+            ]
+        );
+        assert_eq!(tree.get_mut_quiet::<TreeView>(list).unwrap().row_count(), 4);
+        // Opened: a tab of its own.
+        agents.panel_clicks.borrow_mut().push(PanelClick::Open(2));
+        let out = agents.poll(&mut tree, None);
+        let Some(Effect::ShowTab {
+            container, title, ..
+        }) = out.iter().find(|e| matches!(e, Effect::ShowTab { .. }))
+        else {
+            panic!("no tab: {out:?}");
+        };
+        assert_eq!(title, "Explore: find the parser");
+        let doc = agents.subtabs[0].doc;
+        let labels = texts(&mut tree, doc);
+        assert!(
+            labels.iter().any(|l| l.contains("Please find the parser")),
+            "{labels:?}"
+        );
+        assert!(
+            labels.iter().any(|l| l == "Fake") && !labels.iter().any(|l| l == "You"),
+            "asked by the session's agent: {labels:?}"
+        );
+        assert!(
+            labels.iter().any(|l| l.contains("Looking around.")),
+            "{labels:?}"
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|l| l.contains("Plan") && l.contains("sketch a fix")),
+            "its own subagent: {labels:?}"
+        );
+        // Opened again: the same tab.
+        let container = *container;
+        agents.panel_clicks.borrow_mut().push(PanelClick::Open(2));
+        let out = agents.poll(&mut tree, None);
+        assert!(
+            out.iter()
+                .any(|e| matches!(e, Effect::ShowTab { container: c, .. } if *c == container))
+        );
+        assert_eq!(agents.subtabs.len(), 1);
+        // Done: its report follows its work.
+        send(
+            &mut agents,
+            SessionUpdate::ToolCallUpdate(oxide_acp::ToolCallPatch {
+                id: "a".into(),
+                status: Some("completed".into()),
+                content: Some(vec![ToolContent::Text("The parser is in parse.rs.".into())]),
+                ..Default::default()
+            }),
+            Value::Null,
+        );
+        agents.poll(&mut tree, None);
+        let labels = texts(&mut tree, doc);
+        assert!(
+            labels
+                .iter()
+                .any(|l| l.contains("The parser is in parse.rs.")),
+            "{labels:?}"
+        );
+        // Its tab closed: forgotten.
+        tree.remove(container);
+        agents.poll(&mut tree, None);
+        assert!(agents.subtabs.is_empty());
     }
 
     #[test]

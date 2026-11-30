@@ -1253,6 +1253,11 @@ pub(super) struct Log {
     pub can_fork: bool,
     /// The agent's name, over its part of each turn (D-277).
     pub agent_name: String,
+    /// Who the messages sent to the agent are from, if not you (a
+    /// subagent's tab: the agent that launched it; D-650).
+    pub asker: Option<String>,
+    /// Shown to read only (a subagent's tab): no Quote Reply.
+    pub read_only: bool,
     /// Rows left out above, as of the last sync.
     hidden: usize,
     shown: Vec<Shown>,
@@ -1263,6 +1268,20 @@ pub(super) struct Log {
     /// id, shown folded under the launch rather than in the log's flow.
     pub subagents: HashSet<String>,
     pub children: std::collections::HashMap<String, Vec<Entry>>,
+}
+
+/// A subagent as Agent Sessions lists it: under its session, or under
+/// the subagent that launched it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SubRow {
+    /// Its launch's tool call id.
+    pub launch: String,
+    /// 1: launched by the session's agent; 2: by one of its subagents…
+    pub depth: u16,
+    /// "Explore: Find the parser".
+    pub title: String,
+    pub running: bool,
+    pub failed: bool,
 }
 
 /// Rows shown at first, and added each time earlier ones are asked for
@@ -1362,6 +1381,117 @@ impl Log {
         }
         self.dirty = true;
         changed
+    }
+
+    /// The subagents in this log, each followed by any it launched
+    /// (Agent Sessions lists them under their session).
+    pub fn subagent_rows(&self) -> Vec<SubRow> {
+        let mut out = Vec::new();
+        self.collect_subagents(&self.entries, 1, &mut out);
+        out
+    }
+
+    fn collect_subagents(&self, list: &[Entry], depth: u16, out: &mut Vec<SubRow>) {
+        for e in list {
+            let Entry::Tool { call, .. } = e else {
+                continue;
+            };
+            if !self.subagents.contains(&call.id) {
+                continue;
+            }
+            let (kind, asked) = subagent_of(call);
+            out.push(SubRow {
+                launch: call.id.clone(),
+                depth,
+                title: format!("{kind}: {asked}"),
+                running: call.status != "completed" && call.status != "failed",
+                failed: call.status == "failed",
+            });
+            if let Some(work) = self.children.get(&call.id) {
+                self.collect_subagents(work, depth + 1, out);
+            }
+        }
+    }
+
+    /// The launch of subagent `launch`, wherever it is (a nested one's is
+    /// in its parent's work): the call and when it started and ended.
+    fn find_launch(&self, launch: &str) -> Option<(&ToolCall, u64, Option<u64>)> {
+        std::iter::once(&self.entries)
+            .chain(self.children.values())
+            .flatten()
+            .find_map(|e| match e {
+                Entry::Tool { call, at, done } if call.id == launch => Some((call, *at, *done)),
+                _ => None,
+            })
+    }
+
+    /// Subagent `launch`'s own transcript, into `into` (its tab's log):
+    /// what it was asked, its work, then its report once it's done; the
+    /// subagents it launched with their work. `None` if there's no such
+    /// subagent; else its kind and what it was asked, and whether it's
+    /// still running.
+    pub fn subagent_log(&self, launch: &str, into: &mut Log) -> Option<(String, String, bool)> {
+        if !self.subagents.contains(launch) {
+            return None;
+        }
+        let (call, at, done) = self.find_launch(launch)?;
+        let (kind, asked) = subagent_of(call);
+        let running = call.status != "completed" && call.status != "failed";
+        let prompt = call
+            .raw_input
+            .as_ref()
+            .and_then(|v| v["prompt"].as_str())
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map_or_else(|| asked.clone(), str::to_string);
+        let mut entries = vec![Entry::User {
+            text: prompt,
+            at,
+            done: if running { None } else { done.or(Some(at)) },
+        }];
+        entries.extend(self.children.get(launch).into_iter().flatten().cloned());
+        if !running {
+            let mut report: Vec<&str> = call
+                .content
+                .iter()
+                .filter_map(|c| match c {
+                    ToolContent::Text(t) if !t.trim().is_empty() => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if report.is_empty()
+                && let Some(o) = call.output.as_deref().filter(|o| !o.trim().is_empty())
+            {
+                report.push(o);
+            }
+            if !report.is_empty() {
+                entries.push(Entry::Agent {
+                    text: report.join("\n\n"),
+                });
+            }
+        }
+        // Its own subagents, with their work.
+        let mut nested = HashSet::new();
+        let mut children = std::collections::HashMap::new();
+        let mut todo: Vec<&str> = vec![launch];
+        while let Some(id) = todo.pop() {
+            for e in self.children.get(id).into_iter().flatten() {
+                if let Entry::Tool { call, .. } = e
+                    && self.subagents.contains(&call.id)
+                    && nested.insert(call.id.clone())
+                {
+                    if let Some(w) = self.children.get(&call.id) {
+                        children.insert(call.id.clone(), w.clone());
+                    }
+                    todo.push(&call.id);
+                }
+            }
+        }
+        into.entries = entries;
+        into.subagents = nested;
+        into.children = children;
+        into.dirty = true;
+        Some((kind, asked, running))
     }
 
     /// A tool call's change, wherever it is: in the log, or in a
@@ -1817,7 +1947,7 @@ impl Log {
         let toggle = move || c.borrow_mut().push(ChatClick::Fold(k.clone()));
         match &self.entries[i] {
             Entry::User { text, .. } => {
-                let row = user_bubble(tree, parent, text);
+                let row = user_bubble(tree, parent, text, self.asker.as_deref());
                 with_menu(tree, row, clicks, i)
             }
             Entry::Agent { text, .. } => {
@@ -1843,10 +1973,10 @@ impl Log {
                         );
                     }
                     if self.latest_reply() == Some(i) {
-                        let mut acts = vec![
-                            ("Copy", MessageAct::Copy),
-                            ("Quote Reply", MessageAct::Quote),
-                        ];
+                        let mut acts = vec![("Copy", MessageAct::Copy)];
+                        if !self.read_only {
+                            acts.push(("Quote Reply", MessageAct::Quote));
+                        }
                         if self.can_fork {
                             acts.push(("Fork", MessageAct::Fork));
                         }
@@ -2323,7 +2453,7 @@ fn thought_row(
 
 /// A subagent's kind ("Explore", else "Agent") and what it was asked
 /// (its description, else the call's title), from the launch's input.
-fn subagent_of(call: &ToolCall) -> (String, String) {
+pub(super) fn subagent_of(call: &ToolCall) -> (String, String) {
     let input = call.raw_input.as_ref();
     let field = |k: &str| {
         input
@@ -2454,11 +2584,16 @@ fn actor_label(tree: &mut WidgetTree, parent: WidgetId, name: &str, right: bool)
     row
 }
 
-/// Your message: "You" over a bubble at the right, as wide as its text
-/// up to 80 % of the log's (D-277).
-fn user_bubble(tree: &mut WidgetTree, parent: WidgetId, text: &str) -> WidgetId {
+/// Your message: "You" (or who it's `from`) over a bubble at the right,
+/// as wide as its text up to 80 % of the log's (D-277).
+fn user_bubble(
+    tree: &mut WidgetTree,
+    parent: WidgetId,
+    text: &str,
+    from: Option<&str>,
+) -> WidgetId {
     let column = tree.add_child(parent, Panel::new(column_style(4.0)));
-    actor_label(tree, column, "You", true);
+    actor_label(tree, column, from.unwrap_or("You"), true);
     let row = tree.add_child(
         column,
         Panel::new(Style {
