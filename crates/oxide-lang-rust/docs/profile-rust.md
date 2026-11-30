@@ -226,9 +226,23 @@ Coding agents you start in a Cargo project get `CARGO_TARGET_DIR` set to the pro
 |---|---|---|
 | Languages & Frameworks ▸ Rust | **rust-analyzer executable** | `rust-analyzer` |
 | Languages & Frameworks ▸ Rust | **Type hints**, **Parameter name hints**, **Method chain hints** | on |
+| Languages & Frameworks ▸ Rust | **Complete names from other modules, adding their imports** | on |
+| Languages & Frameworks ▸ Rust | **Never import** | `core::borrow::Borrow, core::borrow::BorrowMut` |
+| Languages & Frameworks ▸ Rust | **Postfix completion (.if, .match, .let, .ok …)** | on |
 | Languages & Frameworks ▸ Rust | **Debugger (lldb-dap)** | `lldb-dap` |
 | Languages & Frameworks ▸ Rust ▸ Cargo | **Check on save** (per project) | on |
 | Languages & Frameworks ▸ Rust ▸ Cargo | **Check command** (per project) | cargo clippy |
 | Languages & Frameworks ▸ Rust ▸ Cargo | **Sync when Cargo.toml changes** | on |
+| Languages & Frameworks ▸ Rust ▸ Cargo | **Features** (per project) | none: the default features |
+| Languages & Frameworks ▸ Rust ▸ Cargo | **Without default features** (per project) | off |
+| Languages & Frameworks ▸ Rust ▸ Cargo | **Target** (per project) | this machine's |
+
+### Completion
+
+Completion offers names from modules you haven't imported, and adds the `use` when you pick one; **Never import** lists paths it never offers to import. **Postfix completion** turns an expression followed by a dot and a keyword into the construct around it: type `ready.if` and pick `if` for `if ready { … }`, or use `.match`, `.let`, `.ok`, `.dbg`, `.ref`, `.not` and more. Multi-line results are indented to match the line they're on.
+
+### Features and target
+
+rust-analyzer analyses your code with the crate's default features for this machine, so code under `#[cfg(feature = "…")]` for other features, or `#[cfg(target_os = "…")]` for another platform, is shown faded as inactive. To analyse it as built differently, set **Features** (names separated by commas, or `all`), **Without default features** and **Target** (a target triple such as `aarch64-apple-ios` or `wasm32-unknown-unknown`) on the Cargo page. rust-analyzer restarts with them, and the faded code follows.
 
 The Cargo page appears only while the Rust profile is active. For every setting, see the [settings reference](doc:reference-settings) and [Settings](doc:settings).

@@ -190,6 +190,30 @@ impl Language for Rust {
                     .section("Inlay Hints"),
                 SettingDef::bool("rust.inlay.chaining", "Method chain hints", PAGE, true)
                     .section("Inlay Hints"),
+                // Completion (D-599), RustRover's Auto Import and postfix
+                // settings.
+                SettingDef::bool(
+                    "rust.completion.autoimport",
+                    "Complete names from other modules, adding their imports",
+                    PAGE,
+                    true,
+                )
+                .section("Completion"),
+                SettingDef::text(
+                    "rust.completion.autoimport.exclude",
+                    "Never import",
+                    PAGE,
+                    "core::borrow::Borrow, core::borrow::BorrowMut",
+                )
+                .help("Paths completion never offers to import, separated by commas.")
+                .section("Completion"),
+                SettingDef::bool(
+                    "rust.completion.postfix",
+                    "Postfix completion (.if, .match, .let, .ok …)",
+                    PAGE,
+                    true,
+                )
+                .section("Completion"),
                 SettingDef::text(
                     "rust.rustfmt.extra_args",
                     "Additional arguments",
@@ -249,6 +273,20 @@ fn configure(s: &Settings, server: &mut LanguageServer) {
             "chainingHints": { "enable": s.bool("rust.inlay.chaining") },
         } }),
     );
+    // Completion (D-599).
+    let exclude: Vec<serde_json::Value> = list(&s.text("rust.completion.autoimport.exclude"))
+        .into_iter()
+        .map(|p| json!({ "path": p, "type": "always" }))
+        .collect();
+    oxide_workbench::language::merge(
+        &mut server.settings,
+        &json!({
+            "completion": {
+                "autoimport": { "enable": s.bool("rust.completion.autoimport"), "exclude": exclude },
+                "postfix": { "enable": s.bool("rust.completion.postfix") },
+            },
+        }),
+    );
     // rustfmt's extra arguments (D-593).
     let extra: Vec<String> = s
         .text("rust.rustfmt.extra_args")
@@ -259,6 +297,15 @@ fn configure(s: &Settings, server: &mut LanguageServer) {
         &mut server.settings,
         &json!({ "rustfmt": { "extraArgs": extra } }),
     );
+}
+
+/// A setting's list: its items separated by commas, semicolons or spaces.
+pub fn list(text: &str) -> Vec<String> {
+    text.split([',', ';', ' '])
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// The workspace rust-analyzer loads for `file`: the outermost directory
@@ -441,6 +488,44 @@ pub fn rust_highlighter() -> Highlighter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Completion's settings reach rust-analyzer (D-599): imports
+    /// excluded, postfix.
+    #[test]
+    fn completion_settings_reach_the_server() {
+        use oxide_workbench::settings::{Scope, Settings};
+        let lang = Rust.contributions();
+        let mut settings = Settings::default();
+        settings.declare(lang.settings.clone());
+        let spec = |settings: &Settings| {
+            oxide_workbench::language::configured(
+                &lang.language_servers,
+                &lang.server_config,
+                settings,
+            )
+            .remove(0)
+            .settings
+        };
+        let v = spec(&settings);
+        assert_eq!(v["completion"]["autoimport"]["enable"], true);
+        assert_eq!(
+            v["completion"]["autoimport"]["exclude"],
+            json!([
+                { "path": "core::borrow::Borrow", "type": "always" },
+                { "path": "core::borrow::BorrowMut", "type": "always" },
+            ])
+        );
+        assert_eq!(v["completion"]["postfix"]["enable"], true);
+        settings.set("rust.completion.postfix", Some(json!(false)), Scope::Global);
+        settings.set(
+            "rust.completion.autoimport.exclude",
+            Some(json!("a::B;c::D")),
+            Scope::Global,
+        );
+        let v = spec(&settings);
+        assert_eq!(v["completion"]["postfix"]["enable"], false);
+        assert_eq!(v["completion"]["autoimport"]["exclude"][1]["path"], "c::D");
+    }
 
     #[test]
     fn contributes_the_grammar_server_and_runnables() {

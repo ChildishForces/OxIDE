@@ -163,9 +163,54 @@ pub fn expand(snippet: &str) -> Expanded {
     }
 }
 
+/// `e` with `indent` after each line break, its stops moved with the
+/// text (a multi-line item indented as the line it goes on, D-599).
+pub fn indent_lines(e: Expanded, indent: &str) -> Expanded {
+    if indent.is_empty() || !e.text.contains('\n') {
+        return e;
+    }
+    let step = indent.chars().count();
+    // Each char's new offset: shifted by the breaks before it.
+    let mut breaks_before = Vec::with_capacity(e.text.len() + 1);
+    let mut n = 0;
+    let mut text = String::with_capacity(e.text.len());
+    for c in e.text.chars() {
+        breaks_before.push(n);
+        text.push(c);
+        if c == '\n' {
+            n += 1;
+            text.push_str(indent);
+        }
+    }
+    breaks_before.push(n);
+    let at = |i: usize| i + step * breaks_before[i.min(breaks_before.len() - 1)];
+    Expanded {
+        text,
+        stops: e
+            .stops
+            .into_iter()
+            .map(|r| at(r.start)..at(r.end))
+            .collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Later lines take the line's indent; stops move with them (D-599).
+    #[test]
+    fn indent_lines_moves_stops() {
+        let e = indent_lines(expand("if true {\n    $0\n}"), "    ");
+        assert_eq!(e.text, "if true {\n        \n    }");
+        assert_eq!(e.stops, vec![18..18]);
+        let e = indent_lines(expand("match ${1:x} {}"), "  ");
+        assert_eq!(
+            (e.text.as_str(), e.stops.clone()),
+            ("match x {}", vec![6..7, 10..10])
+        );
+        assert_eq!(indent_lines(expand("a\nb"), "").text, "a\nb");
+    }
 
     fn stops(e: &Expanded) -> Vec<&str> {
         e.stops

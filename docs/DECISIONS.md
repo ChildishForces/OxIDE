@@ -8876,6 +8876,20 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
   - ⌘F1 showed "**Error:** expected u8, found &'static str / rust-analyzer E0308" with E0308 linked.
   - `let unused = 5` wasn't faded: rust-analyzer's unused-variable diagnostic comes with `cargo check`'s, on save.
 
+### D-599 · Rust's completion settings, Cargo features and target, and multi-line completions indented (S4)
+
+- **Completion** (Languages & Frameworks ▸ Rust):
+  - **Complete names from other modules, adding their imports** maps to `completion.autoimport.enable`.
+  - **Never import** maps to `completion.autoimport.exclude`. Each path is excluded `always`; the default is `core::borrow::Borrow` and `BorrowMut`, as RustRover's.
+  - **Postfix completion** maps to `completion.postfix.enable`.
+  - Not done: RustRover's "add unambiguous imports on the fly" and "on paste" have no rust-analyzer counterpart.
+- **Features and target** (Rust ▸ Cargo, per project) map to `cargo.features` (a list or `all`), `cargo.noDefaultFeatures` and `cargo.target` (none: the host). They're the profile's, not the language's: Cargo is a tool, and the boundary test caught them first put in the language's settings (ADR 0021). A change restarts rust-analyzer, and the inactive code faded by D-598 follows. RustRover's gutter checkboxes in Cargo.toml and `cfg` attributes, and its status bar target switcher, aren't built; they belong with S5's profile switcher.
+- **Multi-line completions indented:** a postfix `.if` live put its closing `}` at column 0.
+  - Servers send multi-line items with their later lines unindented and expect the client to add the line's indent (LSP's `adjustIndentation`, VS Code's default).
+  - `apply_completion` now does that (`snippet::indent_lines`), with the tab stops moved along. An item marked `asIs` isn't told apart yet; none has been seen.
+- **Postfix checked live** (copy of `axum-service`): `true.if` offered `if` ("if expr {}"); Enter wrote `if true {` / the caret indented / `}` at the line's indent.
+- **Tests:** completion settings and Cargo's (the Rust profile's test) reach rust-analyzer's settings; `indent_lines` indents and moves stops.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -3894,6 +3894,18 @@ impl EditorView {
                 stops: std::iter::once(n..n).collect(),
             }
         };
+        // Its later lines indented as the line it goes on (LSP's
+        // adjustIndentation, which servers' multi-line items expect;
+        // D-599).
+        let indent: String = {
+            let line = self.buffer.char_to_line_col(range.start).0;
+            self.buffer
+                .line(line)
+                .chars()
+                .take_while(|c| *c == ' ' || *c == '\t')
+                .collect()
+        };
+        let expanded = snippet::indent_lines(expanded, &indent);
         self.end_snippet();
         // Every other caret gets it too (D-213): where the same prefix was
         // typed before it, in place of that prefix; the snippet's tab stops

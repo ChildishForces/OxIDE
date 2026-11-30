@@ -135,6 +135,8 @@
 
 **Needs:** Nothing. The Cargo feature toggles pair well with S5's profile switcher.
 
+**Done** (D-594 to D-599). The Cargo feature toggles and the target switcher are settings for now; gutter checkboxes in Cargo.toml and `cfg` attributes, and a status bar switcher, are left for S5's profile switcher.
+
 - [x] **Expand macro** (§1 Quick start guide; High)
 - [x] Type Info and Quick Definition (§1 Quick start guide; Medium)
 - [x] Refactor This popup (⌃T) (§1 Keyboard shortcuts; Medium)
@@ -144,12 +146,12 @@
 - [x] External documentation (§3 Code reference information; Medium)
 - [x] Type Info (§3 Code reference information; Medium) (D-595)
 - [x] Inline error messages and explanations (§3 Code reference information; Medium)
-- [ ] Auto-import settings (§3 Code completion; Medium)
-- [ ] Postfix completion (§3 Code completion; Medium)
+- [x] Auto-import settings (§3 Code completion; Medium) (D-599: no on-the-fly or on-paste imports)
+- [x] Postfix completion (§3 Code completion; Medium)
 - [x] **Refactor This** (§3 Refactoring and code generation; High)
 - [x] Generate popup (§3 Refactoring and code generation; Medium)
-- [ ] Cargo feature toggles (§3 Conditional compilation; Medium)
-- [ ] Target triple switcher (§3 Conditional compilation; Medium)
+- [x] Cargo feature toggles (§3 Conditional compilation; Medium) (D-599: as settings; gutter toggles not done)
+- [x] Target triple switcher (§3 Conditional compilation; Medium) (D-599: as a setting; no status bar switcher)
 - [x] Greyed-out inactive code (§3 Conditional compilation; Medium)
 - [x] **SQL injected into other languages' strings (Rust included)** (§8 SQL editing; High) (D-594; the syntax half — schema-aware SQL is P5a)
 

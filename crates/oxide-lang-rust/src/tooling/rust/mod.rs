@@ -108,6 +108,24 @@ impl LanguageProfile for RustProfile {
                     PAGE,
                     true,
                 ),
+                // What rust-analyzer analyses (D-599): RustRover's feature
+                // toggles and target switcher, as settings.
+                SettingDef::text("cargo.features", "Features", PAGE, "")
+                    .help("The workspace's features to analyse with, separated by commas, or `all`.")
+                    .section("Features and Target")
+                    .per_project(),
+                SettingDef::bool(
+                    "cargo.no_default_features",
+                    "Without default features",
+                    PAGE,
+                    false,
+                )
+                .section("Features and Target")
+                .per_project(),
+                SettingDef::text("cargo.target", "Target", PAGE, "")
+                    .help("The target triple to analyse for (`aarch64-apple-ios`, `wasm32-unknown-unknown`); empty: this machine's.")
+                    .section("Features and Target")
+                    .per_project(),
             ],
             server_config: vec![ServerConfig {
                 language: "rust",
@@ -357,11 +375,26 @@ const PAGE: &str = "Languages & Frameworks/Rust/Cargo";
 /// The Cargo page's settings on rust-analyzer: checking on save (D-125,
 /// D-160).
 fn configure(s: &Settings, server: &mut oxide_workbench::language::LanguageServer) {
+    // Features (a list or `all`) and the target (none: this machine's),
+    // D-599.
+    let features = crate::list(&s.text("cargo.features"));
+    let features = if features.iter().any(|f| f == "all") {
+        json!("all")
+    } else {
+        json!(features)
+    };
+    let target = s.text("cargo.target");
+    let target = target.trim();
     oxide_workbench::language::merge(
         &mut server.settings,
         &json!({
             "checkOnSave": s.bool("cargo.check_on_save"),
             "check": { "command": s.text("cargo.check_command") },
+            "cargo": {
+                "features": features,
+                "noDefaultFeatures": s.bool("cargo.no_default_features"),
+                "target": (!target.is_empty()).then_some(target),
+            },
         }),
     );
 }
@@ -636,6 +669,33 @@ mod tests {
         assert_eq!(servers[0].settings["checkOnSave"], true);
         assert_eq!(servers[0].settings["check"]["command"], "clippy");
         assert_eq!(servers[0].settings["cachePriming"]["enable"], true);
+        // Features and the target (D-599): none, then a list, `all`, a
+        // target.
+        assert_eq!(servers[0].settings["cargo"]["features"], json!([]));
+        assert_eq!(servers[0].settings["cargo"]["noDefaultFeatures"], false);
+        assert!(servers[0].settings["cargo"]["target"].is_null());
+        use oxide_workbench::settings::Scope;
+        settings.set(
+            "cargo.features",
+            Some(json!("serde, tokio")),
+            Scope::Project,
+        );
+        settings.set(
+            "cargo.target",
+            Some(json!(" wasm32-unknown-unknown ")),
+            Scope::Project,
+        );
+        let configured = |s: &oxide_workbench::settings::Settings| {
+            oxide_workbench::language::configured(&lang.language_servers, &configs, s)
+        };
+        let v = configured(&settings).remove(0).settings;
+        assert_eq!(v["cargo"]["features"], json!(["serde", "tokio"]));
+        assert_eq!(v["cargo"]["target"], "wasm32-unknown-unknown");
+        settings.set("cargo.features", Some(json!("all")), Scope::Project);
+        assert_eq!(
+            configured(&settings)[0].settings["cargo"]["features"],
+            "all"
+        );
     }
 
     #[test]
