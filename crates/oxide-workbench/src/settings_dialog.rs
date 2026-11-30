@@ -109,7 +109,7 @@ pub enum Outcome {
 /// Every page's path, in OpenIDEA's order of the top groups (the Keymap
 /// among them), each group before what's under it.
 fn page_paths(defs: &[SettingDef]) -> Vec<String> {
-    const ORDER: [&str; 9] = [
+    const ORDER: [&str; 10] = [
         "Appearance & Behavior",
         "Keymap",
         "Editor",
@@ -119,6 +119,8 @@ fn page_paths(defs: &[SettingDef]) -> Vec<String> {
         "Build, Execution, Deployment",
         "Languages & Frameworks",
         "Tools",
+        // Last, as IntelliJ's (D-642).
+        "Advanced Settings",
     ];
     let mut paths: Vec<String> = vec![
         KEYMAP_PAGE.to_string(),
@@ -2411,7 +2413,8 @@ mod tests {
                 "> Version Control",
                 "> Build, Execution, Deployment",
                 "> Languages & Frameworks",
-                "> Tools"
+                "> Tools",
+                "Advanced Settings"
             ]
         );
         let open: HashSet<String> = ["Languages & Frameworks", "Languages & Frameworks/Lang"]
@@ -2424,7 +2427,8 @@ mod tests {
                 "v Languages & Frameworks",
                 "  v Lang",
                 "    Tool",
-                "> Tools"
+                "> Tools",
+                "Advanced Settings"
             ]
         );
         let t = terms("minimap");

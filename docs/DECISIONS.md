@@ -9384,6 +9384,14 @@ Chris's answers to the questions left in D-616, D-618, D-622, D-623, D-625, D-62
 - **Verified:** a kit test (the hovered row's buttons, ⌘-click calls back and keeps the popup, a plain click closes it, the row's label still accepts), kit-spike `--verify-partial` (0 differing pixels) and the popup tests under `OXIDE_VERIFY_LAYOUT=panic`. Live (`/tmp/oxide-s1/b2`): the list's selected row showed ▶ and the bug; clicking ▶ ran `cargo test s5b` in the Run window. The ⌘-click wasn't driven live: snapshot scripts can't hold a modifier.
 - **Left out:** debugging several at once (a compound, or ⌘-clicking two bugs) needs several debug sessions, stage S14; a second Debug click while one session runs replaces it as before.
 
+### D-642 · "Process 'X' Is Running": Stop and Rerun, and Advanced Settings
+
+- **What:** D-637's last IntelliJ gap: starting a configuration anew while it runs (a ▶, Run…, Run Anything, Run Context, the Project tree, the Cargo window, a test's quick fix) asks first, as IntelliJ's `ExecutionManagerImpl.restartRunProfile` with `userApprovesStopForSameTypeConfigurations`: when it doesn't allow multiple instances and a run of it is under way or queued. IntelliJ's words: title "Process 'X' Is Running", "'X' is not allowed to run in parallel. Would you like to stop the running one?", **Stop and Rerun** (default) and **Cancel**, and "Do not show this dialog in the future", saved only on Stop and Rerun (`shouldSaveOptionsOnCancel = false`). Debug of a running configuration asks too; Stop and Rerun then stops the run and debugs.
+- **No question for a Rerun:** the title bar's Run (its Rerun while running), the Run window's Rerun and the run widget list's inline Rerun reuse the tab, as IntelliJ's `contentToReuse` does.
+- **The option:** IntelliJ's Advanced Settings ▸ Run/Debug ▸ "Confirm rerun with process termination" (`run.confirm_rerun`, on by default). OxIDE had no Advanced Settings page; it's added, last in the tree as IntelliJ's.
+- **Verified:** a workbench test (no question when not running; Cancel; Stop and Rerun with "do not show" turning the option off; none for a configuration allowing several instances, nor for the title bar's Rerun). Live (`/tmp/oxide-s1/b2`): `sleep 20` run twice from Run Anything showed the dialog over the running tab.
+- **Left out:** IntelliJ's second question, for *incompatible* configurations (`userApprovesStopForIncompatibleConfigurations`), applies to configuration types that declare themselves incompatible with others (application servers); no OxIDE type does.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

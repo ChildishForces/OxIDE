@@ -1362,6 +1362,13 @@ pub struct Workbench {
     /// progress.
     signatures: Vec<language::SignatureContribution>,
     sig_flow: Option<SigFlow>,
+    /// A run (or debug: true) asked about, to show the question for on
+    /// the next frame.
+    rerun_ask_name: Option<(String, bool)>,
+    /// IntelliJ's "Process 'X' Is Running" question (D-642): its dialog,
+    /// the choice, the configuration, and "Do not show this dialog in the
+    /// future".
+    rerun_ask: Option<RerunAsk>,
     /// Refactoring previews' tags, for the Find window's Do Refactor.
     next_refactor_tag: u64,
     /// Move (D-604, D-608): languages' movers; the target list (and the
@@ -1857,6 +1864,15 @@ enum Anything {
     /// A recent project, to open (D-639: IntelliJ's
     /// `RunAnythingRecentProjectProvider`).
     Project(std::path::PathBuf),
+}
+
+/// The "Process 'X' Is Running" question while it's open (D-642).
+struct RerunAsk {
+    overlay: WidgetId,
+    choice: Rc<std::cell::Cell<Option<usize>>>,
+    name: String,
+    debug: bool,
+    dont_ask: Rc<std::cell::Cell<bool>>,
 }
 
 /// A configuration launching after its steps (D-615).
@@ -2723,6 +2739,8 @@ impl Workbench {
             import_dialog: None,
             signatures: Vec::new(),
             sig_flow: None,
+            rerun_ask_name: None,
+            rerun_ask: None,
             next_refactor_tag: 0,
             moves: Vec::new(),
             live_templates: live_templates::Engine::default(),
@@ -7610,11 +7628,130 @@ impl Workbench {
     /// before it launches (D-615); its settings page first if it says so
     /// (D-637).
     fn run_configuration(&mut self, name: &str) {
+        if self.rerun_needs_asking(name) {
+            self.rerun_ask_name = Some((name.to_string(), false));
+            if let Some(w) = &self.waker {
+                w.wake();
+            }
+            return;
+        }
         self.launch_top(name, false, true);
+    }
+
+    /// Run it again in its own tab, as a Rerun does (the title bar's, the
+    /// Run window's, the run widget list's): no question (D-642).
+    fn rerun_configuration(&mut self, name: &str) {
+        self.launch_top(name, false, true);
+    }
+
+    /// Would running it ask first (D-642)? IntelliJ's
+    /// `restartRunProfile`: it doesn't allow multiple instances, a run of
+    /// it is going, and Advanced Settings ▸ Run/Debug ▸ "Confirm rerun
+    /// with process termination" is on.
+    fn rerun_needs_asking(&mut self, name: &str) -> bool {
+        self.settings.bool("run.confirm_rerun")
+            && self
+                .run_configs
+                .get(name)
+                .is_some_and(|c| !c.options.parallel && c.kind != run_configs::COMPOUND)
+            && self.run.busy(name)
+    }
+
+    /// The question (D-642), IntelliJ's words: Stop and Rerun runs it
+    /// (the running one stops as its tab is reused), Cancel leaves it.
+    fn poll_rerun_ask(&mut self, tree: &mut WidgetTree) {
+        if let Some((name, debug)) = self.rerun_ask_name.take() {
+            if let Some(a) = self.rerun_ask.take() {
+                tree.close_overlay(a.overlay);
+            }
+            let dont_ask: Rc<std::cell::Cell<bool>> = Rc::default();
+            let d = dont_ask.clone();
+            let content: oxide_ui::kit::widgets::DialogContent = Box::new(move |tree, body| {
+                // A gap under the message, as IntelliJ's option row.
+                let row = tree.add_child(
+                    body,
+                    oxide_ui::kit::widgets::Panel::new(oxide_ui::kit::taffy::Style {
+                        padding: oxide_ui::kit::taffy::Rect {
+                            left: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
+                            right: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
+                            top: oxide_ui::kit::taffy::LengthPercentage::length(10.0),
+                            bottom: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                tree.add_child(
+                    row,
+                    oxide_ui::kit::widgets::Toggle::new(
+                        "Do not show this dialog in the future",
+                        false,
+                    )
+                    .on_change(move |_, on| d.set(on)),
+                );
+            });
+            let message = format!("\u{2018}{name}\u{2019} is not allowed to run in parallel.");
+            let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show_with(
+                tree,
+                &format!("Process \u{2018}{name}\u{2019} Is Running"),
+                &[&message, "Would you like to stop the running one?"],
+                Some(content),
+                &["Stop and Rerun", "Cancel"],
+                0,
+                1,
+            );
+            self.rerun_ask = Some(RerunAsk {
+                overlay,
+                choice,
+                name,
+                debug,
+                dont_ask,
+            });
+            return;
+        }
+        let Some(a) = &self.rerun_ask else {
+            return;
+        };
+        let Some(c) = a.choice.get() else {
+            return;
+        };
+        let a = self.rerun_ask.take().expect("asked");
+        tree.close_overlay(a.overlay);
+        if c == 0 {
+            // Only on Stop and Rerun, as IntelliJ's
+            // `shouldSaveOptionsOnCancel() = false`.
+            if a.dont_ask.get() {
+                self.settings.set(
+                    "run.confirm_rerun",
+                    Some(serde_json::Value::Bool(false)),
+                    settings::Scope::Global,
+                );
+                self.save_settings();
+            }
+            if a.debug {
+                // The run gives way to the debug session.
+                self.run.stop_named(tree, &a.name);
+                self.debug_now_after_steps(tree, &a.name);
+            } else {
+                self.rerun_configuration(&a.name);
+            }
+        }
     }
 
     /// Debug a configuration, after the steps before it launches (D-615).
     fn debug_configuration(&mut self, tree: &mut WidgetTree, name: &str) {
+        // Running already: asked first, as a run is (D-642).
+        if self.rerun_needs_asking(name) {
+            self.rerun_ask_name = Some((name.to_string(), true));
+            if let Some(w) = &self.waker {
+                w.wake();
+            }
+            return;
+        }
+        self.debug_now_after_steps(tree, name);
+    }
+
+    /// Debug it, after its steps before launch, without asking.
+    fn debug_now_after_steps(&mut self, tree: &mut WidgetTree, name: &str) {
         if self.launch_top(name, true, true) {
             self.debug_now(tree, name);
         }
@@ -8386,6 +8523,8 @@ impl Workbench {
         });
         match name {
             Some(n) if debug => self.debug_configuration(tree, &n),
+            // The title bar's Run is its Rerun while it runs (D-642).
+            Some(n) if !context => self.rerun_configuration(&n),
             Some(n) => self.run_configuration(&n),
             None => {
                 self.notice = Some(
@@ -8486,7 +8625,7 @@ impl Workbench {
                 }
                 return;
             }
-            self.run_configuration(name);
+            self.rerun_configuration(name);
         } else if button == 1 {
             self.debug_configuration(tree, name);
         } else {
@@ -13767,6 +13906,7 @@ impl Workbench {
             self.advance_launch(tree);
             self.run_anything_typing(tree);
             self.run_anything_choice(tree);
+            self.poll_rerun_ask(tree);
             // Debugs and edits a profile asked for (D-640), on the
             // configuration a ▶ would make.
             for (r, ask) in asks_run {
@@ -19297,6 +19437,67 @@ mod tests {
     /// own steps (a chain), a step that would launch one of the chain
     /// again is skipped, each must end with exit code 0, and a failure
     /// ends every launch above it. Commands run in a Run tab of their own.
+    /// Running a configuration that's running and doesn't allow multiple
+    /// instances asks first (D-642): Cancel leaves it, Stop and Rerun runs
+    /// it, "Do not show this dialog in the future" turns the question
+    /// off; the title bar's Rerun never asks; one allowing several
+    /// instances doesn't either.
+    #[test]
+    fn running_a_running_configuration_asks_first() {
+        let (mut tree, mut wb, dir) = bench();
+        let program = |name: &str, parallel: bool| run_configs::RunConfiguration {
+            name: name.into(),
+            kind: "program".into(),
+            values: run_configs::Values::from([("program".to_string(), "true".to_string())]),
+            options: run_configs::LaunchOptions {
+                parallel,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        wb.run_configs.types = Rc::new(vec![run_configs::program_type()]);
+        wb.run_configs.list = vec![program("A", false), program("P", true)];
+        let pending = |wb: &Workbench| wb.run.pending_for_tests().len();
+        wb.run_configuration("A");
+        assert_eq!(pending(&wb), 1, "not running yet: no question");
+        // Again while it runs: the question, nothing run yet.
+        wb.run_configuration("A");
+        wb.poll_rerun_ask(&mut tree);
+        assert!(wb.rerun_ask.is_some());
+        assert_eq!(pending(&wb), 1);
+        // Cancel.
+        wb.rerun_ask.as_ref().unwrap().choice.set(Some(1));
+        wb.poll_rerun_ask(&mut tree);
+        assert!(wb.rerun_ask.is_none());
+        assert_eq!(pending(&wb), 1);
+        assert!(wb.settings.bool("run.confirm_rerun"));
+        // Stop and Rerun, not to be asked again.
+        wb.run_configuration("A");
+        wb.poll_rerun_ask(&mut tree);
+        let a = wb.rerun_ask.as_ref().unwrap();
+        a.dont_ask.set(true);
+        a.choice.set(Some(0));
+        wb.poll_rerun_ask(&mut tree);
+        assert_eq!(pending(&wb), 2, "run again");
+        assert!(!wb.settings.bool("run.confirm_rerun"));
+        // Several instances allowed: never asked.
+        wb.settings.set(
+            "run.confirm_rerun",
+            Some(serde_json::Value::Bool(true)),
+            settings::Scope::Global,
+        );
+        wb.run_configuration("P");
+        wb.run_configuration("P");
+        wb.poll_rerun_ask(&mut tree);
+        assert!(wb.rerun_ask.is_none());
+        // The title bar's Rerun: never asked.
+        wb.run_configs.selected = Some("A".into());
+        wb.run_or_debug(&mut tree, false, false);
+        wb.poll_rerun_ask(&mut tree);
+        assert!(wb.rerun_ask.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn steps_before_launch_chain_and_fail_together() {
         use run_configs::{BeforeLaunch, RunConfiguration};

@@ -1031,6 +1031,15 @@ pub fn platform() -> Vec<SettingDef> {
         .section("Testing")
         .help("How long after a file changes a test run with Rerun Automatically on runs again. The test runner's Test Runner Settings ▸ Set Auto-Test Delay sets it for the project.")
         .per_project(),
+        // IntelliJ's Advanced Settings ▸ Run/Debug (D-642).
+        SettingDef::bool(
+            "run.confirm_rerun",
+            "Confirm rerun with process termination",
+            "Advanced Settings",
+            true,
+        )
+        .section("Run/Debug")
+        .help("Running a configuration that doesn't allow multiple instances while it runs asks before stopping the running one."),
         // Version Control.
         SettingDef::text(
             "git.path",
