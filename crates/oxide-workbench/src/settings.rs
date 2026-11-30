@@ -1209,6 +1209,25 @@ pub fn platform() -> Vec<SettingDef> {
         .section("Commit message inspections")
         .help("Typing past the body's right margin moves the word to a new line.")
         .per_project(),
+        // The staging area (D-655), IntelliJ's Enable staging area (off
+        // to start) and its View Options' Commit All when Nothing Is
+        // Staged (on to start).
+        SettingDef::bool(
+            "git.staging_area",
+            "Enable staging area",
+            "Version Control/Git",
+            false,
+        )
+        .help("The Commit tool window shows what's staged and what isn't instead of checkboxes, and Commit commits what's staged. The gutter marks staged lines hollow.")
+        .per_project(),
+        SettingDef::bool(
+            "git.commit_all_when_nothing_staged",
+            "Commit All when Nothing Is Staged",
+            "Version Control/Git",
+            true,
+        )
+        .help("With the staging area on and nothing staged, Commit (then \"Commit All\") commits every change to tracked files.")
+        .per_project(),
         SettingDef::bool(
             "git.change_markers",
             "Mark changed lines in the gutter",

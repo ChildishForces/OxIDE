@@ -117,6 +117,25 @@ Press {{keys:editor.showIntentionActions}} on a marked line for its fixes: **Add
 
 Tick **Amend** to change the last commit instead of making a new one. If the message is empty when you tick it, the last commit's message is filled in for you to edit.
 
+### The staging area
+
+Turn on **Settings ▸ Version Control ▸ Git ▸ Enable staging area** to work with Git's index directly. The Commit tool window then lists your changes in groups instead of with checkboxes:
+
+- **Staged**: what the next commit takes.
+- **Unstaged**: changes not staged yet.
+- **Untracked**: new files Git doesn't track.
+- **Unmerged**: files with conflicts.
+
+A file with both staged and unstaged changes is in both groups.
+
+- **Stage or unstage a file:** hover over it and click **+** (Stage) or **−** (Unstage). A group's own button stages or unstages all of it. **Stage All** and **Stage All Tracked** are in {{action:ide.findAction}}.
+- **See its changes:** double-click a file, or press Enter.
+  - An unstaged file's diff compares the staged version with yours. Click a change's **«** to stage that change alone.
+  - A staged file's diff compares HEAD with the staged version. Click **«** to unstage a change.
+- **Stage from the gutter:** staged lines' markers are hollow and unstaged ones solid. Click an unstaged marker for **Stage** (and **Rollback**, **Show Diff**), or a staged one for **Unstage**.
+
+**Commit** commits what's staged. With nothing staged it reads **Commit All** and commits every change to tracked files. Turn that off with **Commit All when Nothing Is Staged**, also under Git; then it says "Stage files to commit".
+
 ### Rolling back changes
 
 Select a file and click **Rollback** to undo its changes and put it back as it was in the last commit. With no file selected, Rollback undoes the ticked files.

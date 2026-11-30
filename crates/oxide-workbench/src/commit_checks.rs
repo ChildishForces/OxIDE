@@ -49,6 +49,9 @@ pub struct CommitRequest {
     pub push: bool,
     /// Files only partly ticked (D-653), and what's left out of each.
     pub parts: Vec<(PathBuf, crate::partial::Selection)>,
+    /// The staging area's commit (D-655): what's staged (`Some(false)`),
+    /// or every tracked change (`Some(true)`, Commit All).
+    pub stage: Option<bool>,
 }
 
 impl CommitRequest {
@@ -835,9 +838,11 @@ impl Workbench {
                 pc.version.set(pc.version.get() + 1);
             }
         }
-        let (files, message, parts) = (req.files, req.message, req.parts);
+        let (files, message, parts, stage) = (req.files, req.message, req.parts, req.stage);
         self.git.run(title, move |root| {
-            let out = if parts.is_empty() {
+            let out = if let Some(all) = stage {
+                oxide_git::stage::commit_staged(root, &message, &options, all)?
+            } else if parts.is_empty() {
                 oxide_git::cli::commit_with(root, &files, &message, &options)?
             } else {
                 commit_partly(root, &files, &parts, &message, &options)?

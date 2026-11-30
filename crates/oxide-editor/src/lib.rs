@@ -91,6 +91,8 @@ pub struct ChangeMarker {
     /// The lines now (empty for a deletion: before `lines.start`).
     pub lines: Range<usize>,
     pub kind: ChangeKind,
+    /// Staged (D-655, the staging area): drawn hollow, as IntelliJ's.
+    pub staged: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -6066,15 +6068,47 @@ impl Widget for EditorView {
                     ChangeKind::Added => CHANGE_ADDED,
                     _ => CHANGE_MODIFIED,
                 };
-                cx.scene
-                    .quad(Quad::fill(Rect::new(r.x, y, r.w, self.line_h), color.get()));
+                let bar = Rect::new(r.x, y, r.w, self.line_h);
+                if c.staged {
+                    // Hollow: its outline, open between its own rows.
+                    let px = 1.0 / s;
+                    let first = line == c.lines.start;
+                    let last = line + 1 == c.lines.end;
+                    let col = color.get();
+                    cx.scene
+                        .quad(Quad::fill(Rect::new(bar.x, bar.y, px, bar.h), col));
+                    cx.scene.quad(Quad::fill(
+                        Rect::new(bar.x + bar.w - px, bar.y, px, bar.h),
+                        col,
+                    ));
+                    if first {
+                        cx.scene
+                            .quad(Quad::fill(Rect::new(bar.x, bar.y, bar.w, px), col));
+                    }
+                    if last {
+                        cx.scene.quad(Quad::fill(
+                            Rect::new(bar.x, bar.y + bar.h - px, bar.w, px),
+                            col,
+                        ));
+                    }
+                } else {
+                    cx.scene.quad(Quad::fill(bar, color.get()));
+                }
             }
             for c in self.changes.iter().filter(|c| {
                 c.lines.is_empty() && (c.lines.start == line || c.lines.start == line + 1)
             }) {
                 let r = self.change_rect(c);
-                cx.scene
-                    .quad(Quad::fill(r, CHANGE_DELETED.get()).rounded(1.0));
+                if c.staged {
+                    cx.scene.quad(
+                        Quad::fill(r, Color::TRANSPARENT)
+                            .rounded(1.0)
+                            .border(1.0 / s, CHANGE_DELETED.get()),
+                    );
+                } else {
+                    cx.scene
+                        .quad(Quad::fill(r, CHANGE_DELETED.get()).rounded(1.0));
+                }
             }
             // A fold marker: a collapsed fold's always, a block's while the
             // mouse is over the gutter (D-212).
@@ -8392,10 +8426,12 @@ mod tests {
             ChangeMarker {
                 lines: 1..2,
                 kind: ChangeKind::Added,
+                staged: false,
             },
             ChangeMarker {
                 lines: 4..4,
                 kind: ChangeKind::Deleted,
+                staged: false,
             },
         ]);
         e(&mut tree, id).buffer.set_caret(0, false);

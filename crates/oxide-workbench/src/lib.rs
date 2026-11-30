@@ -98,6 +98,7 @@ pub mod settings;
 mod settings_dialog;
 pub mod shader_pane;
 pub mod sounds;
+mod staging;
 pub mod state;
 mod status;
 mod stripe;
@@ -201,6 +202,9 @@ pub mod workbench_actions {
     /// (D-653).
     pub const INCLUDE_LINES: Action = Action::new("vcs.includeLinesIntoCommit");
     pub const EXCLUDE_LINES: Action = Action::new("vcs.excludeLinesFromCommit");
+    /// The staging area's Stage All and Stage All Tracked (D-655).
+    pub const STAGE_ALL: Action = Action::new("git.stageAll");
+    pub const STAGE_ALL_TRACKED: Action = Action::new("git.stageAllTracked");
     /// File ▸ Local History ▸ Show History, Revert… (D-219).
     pub const LOCAL_HISTORY: Action = Action::new("localHistory.show");
     pub const LOCAL_HISTORY_REVERT: Action = Action::new("localHistory.revert");
@@ -1421,6 +1425,10 @@ pub struct Workbench {
     /// and what the Changes list last showed of them.
     partials: std::collections::HashMap<PathBuf, diff::PartialChecks>,
     partials_shown: Option<u64>,
+    /// The staging area (D-655): whether the windows were last set up for
+    /// it, and each file's staged and unstaged state.
+    staging_shown: Option<bool>,
+    stage_entries: Vec<oxide_git::stage::StageEntry>,
     /// The branch the Push dialog is for (`None`: the current one).
     push_local: Option<String>,
     /// What pushing remembers per project: the Push tags mode, and the
@@ -2107,6 +2115,8 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
     for (action, title) in [
         (INCLUDE_LINES, "Include Lines into Commit"),
         (EXCLUDE_LINES, "Exclude Lines from Commit"),
+        (STAGE_ALL, "Stage All"),
+        (STAGE_ALL_TRACKED, "Stage All Tracked"),
     ] {
         if registry.title(&action).is_none() {
             registry.register_owned(action, title.to_string());
@@ -2918,6 +2928,8 @@ impl Workbench {
             committing: None,
             partials: Default::default(),
             partials_shown: None,
+            staging_shown: None,
+            stage_entries: Vec::new(),
             push_local: None,
             rerun_ask_name: None,
             rerun_ask: None,
@@ -15526,7 +15538,10 @@ impl Workbench {
                         }
                     }
                     self.apply_git_colors(tree);
-                    self.commit.set_status(tree, &files);
+                    // The staging area's view has its own (D-655).
+                    if !self.staging_on() {
+                        self.commit.set_status(tree, &files);
+                    }
                     // The Git window's branches (D-428).
                     self.git_log
                         .set_branches(tree, &self.git.branches, &self.branch_memory);
@@ -15640,6 +15655,47 @@ impl Workbench {
                     }
                 }
                 git::Done::CommitSetup(setup) => self.commit_setup_loaded(tree, setup),
+                git::Done::StageStatus(Ok(entries)) => {
+                    self.stage_status_loaded(tree, entries);
+                    // Staging diffs open: their texts again.
+                    let open: Vec<(PathBuf, bool)> = self
+                        .diffs
+                        .iter()
+                        .filter_map(|d| Some((d.file.clone()?, d.stage()?)))
+                        .collect();
+                    for (p, staged) in open {
+                        self.stage_diff(p, staged, true);
+                    }
+                }
+                git::Done::StageStatus(Err(e)) => {
+                    self.notice = Some(format!("Can't read the staging area: {e}"));
+                }
+                git::Done::StageTexts {
+                    path,
+                    staged,
+                    head,
+                    index,
+                    refresh,
+                } => {
+                    match self.diffs.iter_mut().find(|d| {
+                        d.file.as_deref() == Some(path.as_path()) && d.stage() == Some(staged)
+                    }) {
+                        Some(d) => {
+                            let (old, new) = if staged {
+                                (head.unwrap_or_default(), index)
+                            } else {
+                                (index.unwrap_or_default(), None)
+                            };
+                            d.set_texts(tree, old, new);
+                            let c = d.container;
+                            if !refresh {
+                                self.select_tab(tree, c);
+                            }
+                        }
+                        None if !refresh => self.open_stage_diff(tree, &path, staged, head, index),
+                        None => {}
+                    }
+                }
                 git::Done::CommitCheck(i, result) => {
                     self.check_results.insert(i, result);
                 }
@@ -15798,7 +15854,8 @@ impl Workbench {
             {
                 let r = e.change_rect(&hunk.marker);
                 let anchor = oxide_render::Rect::new(r.x + 8.0, r.y, 0.0, r.h.max(1.0));
-                self.hunk_popup.show(tree, editor, hunk, anchor);
+                let staging = self.staging_on();
+                self.hunk_popup.show(tree, editor, hunk, anchor, staging);
             }
         }
         if let Some((editor, hunk, action)) = self.hunk_popup.take(tree) {
@@ -15819,6 +15876,9 @@ impl Workbench {
                         self.show_diff(tree, &path);
                     }
                 }
+                // The staging area's (D-655).
+                git::HunkAction::Stage => self.hunk_stage(tree, editor, hunk, true),
+                git::HunkAction::Unstage => self.hunk_stage(tree, editor, hunk, false),
                 // Commit this change alone (D-654), with the commit
                 // checks, as the Commit window commits.
                 git::HunkAction::Commit { message, amend } => {
@@ -15836,6 +15896,7 @@ impl Workbench {
                                 amend,
                                 push: false,
                                 parts: vec![(path, only)],
+                                stage: None,
                             },
                         );
                     }
@@ -16033,6 +16094,7 @@ impl Workbench {
             .to_string();
         let mut tab =
             diff::DiffTab::new(tree, old, old_title, view, "Your version", &rel, highlight);
+        tab.file = Some(path.to_path_buf());
         // Against HEAD, a commit diff: a checkbox for each change and line
         // (D-653), shared with the Changes list.
         if old_title == "HEAD (Read-only)" {
@@ -16053,6 +16115,8 @@ impl Workbench {
     /// The Commit window's requests (D-154).
     fn run_commit(&mut self, tree: &mut WidgetTree) {
         self.sync_partials(tree);
+        self.sync_staging(tree);
+        self.run_stage_arrows(tree);
         for r in self.commit.take(tree) {
             match r {
                 commit::Request::Refresh => self.git.refresh(),
@@ -16097,6 +16161,13 @@ impl Workbench {
                     }
                 }
                 commit::Request::CheckLink(i) => self.check_links.push(i),
+                // The staging area (D-655).
+                commit::Request::Stage(paths) => {
+                    self.save_everything(tree);
+                    self.stage_files(paths, true);
+                }
+                commit::Request::Unstage(paths) => self.stage_files(paths, false),
+                commit::Request::StageDiff(p, staged) => self.stage_diff(p, staged, false),
                 commit::Request::Included(p) => {
                     if let Some(pc) = self.partials.get(&p) {
                         *pc.selection.borrow_mut() = Default::default();
@@ -16107,6 +16178,32 @@ impl Workbench {
                     let Some((files, message, amend)) = self.commit.commit_input(tree) else {
                         continue;
                     };
+                    // The staging area's (D-655): what's staged.
+                    if self.staging_on() {
+                        let staged = self.staged_files();
+                        if message.trim().is_empty() {
+                            self.notice = Some("Commit message is empty".into());
+                            continue;
+                        }
+                        if staged.is_empty() && !amend {
+                            self.notice = Some("Stage files to commit".into());
+                            continue;
+                        }
+                        self.save_everything(tree);
+                        let all = self.commit_all();
+                        self.start_commit(
+                            tree,
+                            commit_checks::CommitRequest {
+                                files: staged,
+                                message,
+                                amend,
+                                push,
+                                parts: Vec::new(),
+                                stage: Some(all),
+                            },
+                        );
+                        continue;
+                    }
                     if message.trim().is_empty() {
                         self.notice = Some("Commit message is empty".into());
                         continue;
@@ -16134,6 +16231,7 @@ impl Workbench {
                             amend,
                             push,
                             parts,
+                            stage: None,
                         },
                     );
                 }
@@ -16677,6 +16775,7 @@ impl Workbench {
             &rel,
             (self.highlighter_for)(path),
         );
+        tab.file = Some(path.to_path_buf());
         // Both sides' colours from parses on workers (D-299).
         tab.set_parser(self.diff_parser(&ext));
         for pane in tab.panes() {
@@ -18092,6 +18191,15 @@ impl Workbench {
         if self.message_box_action(tree, action) {
             return true;
         }
+        // The staging area's Stage All (D-655).
+        if (*action == STAGE_ALL || *action == STAGE_ALL_TRACKED) && self.staging_on() {
+            let tracked = *action == STAGE_ALL_TRACKED;
+            self.save_everything(tree);
+            self.git.run("Stage All", move |root| {
+                oxide_git::stage::stage_all(root, tracked)
+            });
+            return true;
+        }
         // A commit diff's lines in or out (D-653).
         if *action == INCLUDE_LINES || *action == EXCLUDE_LINES {
             let on = *action == INCLUDE_LINES;
@@ -19134,6 +19242,9 @@ impl WindowDelegate for Workbench {
         // Brace, which `perform` falls through to elsewhere.
         if *action == SHOW_MESSAGE_HISTORY {
             return self.commit.message().is_some();
+        }
+        if *action == STAGE_ALL || *action == STAGE_ALL_TRACKED {
+            return self.git.repo.is_some() && self.settings.bool("git.staging_area");
         }
         if *action == INCLUDE_LINES || *action == EXCLUDE_LINES {
             return self.editors.active().is_some_and(|a| {
@@ -20608,6 +20719,7 @@ mod tests {
             amend: false,
             push: false,
             parts: Vec::new(),
+            stage: None,
         };
         wb.start_commit(&mut tree, req);
         assert!(wb.check_run.is_some());
@@ -20673,6 +20785,7 @@ mod tests {
                 amend: false,
                 push: false,
                 parts: Vec::new(),
+                stage: None,
             },
         );
         pump(&mut wb, &mut tree, &|wb| {
@@ -20727,6 +20840,7 @@ mod tests {
             amend: false,
             push: false,
             parts: Vec::new(),
+            stage: None,
         };
         for (answer, committed) in [(1, false), (0, true)] {
             wb.start_commit(&mut tree, four.clone());
@@ -20860,14 +20974,17 @@ mod tests {
             marker: oxide_editor::ChangeMarker {
                 lines: 6..7,
                 kind: oxide_editor::ChangeKind::Added,
+                staged: false,
             },
             old_text: String::new(),
+            index_lines: None,
         };
         wb.hunk_popup.show(
             &mut tree,
             editor,
             hunk,
             oxide_render::Rect::new(100.0, 100.0, 1.0, 16.0),
+            false,
         );
         tree.layout((1200.0, 800.0), 1.0, &mut text);
         let field = wb.hunk_popup.field_for_tests().expect("the field");
@@ -20893,6 +21010,142 @@ mod tests {
             "ONE\ntwo\nthree\nfour\nfive\nsix\nseven"
         );
         assert_eq!(git(&["status", "--porcelain"]), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The staging area (D-655) on a real repository: the Commit window's
+    /// groups; Stage from a row's +; a change staged from its marker, one
+    /// unstaged; a staged file's diff and its « (unstage); Commit commits
+    /// what's staged, the rest stays; with nothing staged, Commit All.
+    #[test]
+    fn the_staging_area_stages_and_commits_whats_staged() {
+        let dir = std::env::temp_dir().join(format!("oxide-staging-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap();
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        let dir = dir.canonicalize().unwrap();
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        std::fs::write(&a, "ONE\ntwo\nthree\nfour\n").unwrap();
+        std::fs::write(&b, "B\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "n\n").unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let mut text = oxide_render::TextSystem::new();
+        wb.perform_action_without_cx(&mut tree, &GIT_COMMIT);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        wb.settings.set(
+            "git.staging_area",
+            Some(serde_json::Value::Bool(true)),
+            settings::Scope::Project,
+        );
+        wb.run_commit(&mut tree);
+        assert!(wb.git.staging.load(std::sync::atomic::Ordering::Relaxed));
+        let reread = |wb: &mut Workbench, tree: &mut WidgetTree| {
+            let st = oxide_git::stage::status(&dir).unwrap();
+            wb.stage_status_loaded(tree, st);
+        };
+        let pump = |wb: &mut Workbench, tree: &mut WidgetTree, until: &dyn Fn() -> bool| {
+            for _ in 0..400 {
+                wb.run_git(tree);
+                wb.run_checks(tree);
+                if until() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("timed out");
+        };
+        reread(&mut wb, &mut tree);
+        assert_eq!(
+            wb.commit.groups_for_tests(&mut tree),
+            [("Unstaged".to_string(), 2), ("Untracked".to_string(), 1)]
+        );
+        assert!(wb.commit_all(), "nothing staged: Commit All");
+        // b.txt staged from its row's +.
+        wb.commit
+            .push_request_for_tests(commit::Request::Stage(vec![b.clone()]));
+        wb.run_commit(&mut tree);
+        let status =
+            |p: &str| oxide_git::cli::git(&dir, &["status", "--porcelain", "--", p]).unwrap();
+        pump(&mut wb, &mut tree, &|| status("b.txt") == "M  b.txt");
+        reread(&mut wb, &mut tree);
+        assert_eq!(
+            wb.commit.groups_for_tests(&mut tree),
+            [
+                ("Staged".to_string(), 1),
+                ("Unstaged".to_string(), 1),
+                ("Untracked".to_string(), 1)
+            ]
+        );
+        assert!(!wb.commit_all());
+        // a.txt's `four` staged from its marker; `ONE` not.
+        wb.stage_change(&mut tree, a.clone(), None, 3..4);
+        pump(&mut wb, &mut tree, &|| {
+            oxide_git::stage::index_text(&dir, &dir.join("a.txt")).as_deref()
+                == Some("one\ntwo\nthree\nfour\n")
+        });
+        // And unstaged again: its lines in the index were 3..4.
+        wb.unstage_change(a.clone(), 3..4);
+        pump(&mut wb, &mut tree, &|| {
+            oxide_git::stage::index_text(&dir, &dir.join("a.txt")).as_deref()
+                == Some("one\ntwo\nthree\n")
+        });
+        // Staged again, then the staged diff's « unstages it.
+        wb.stage_change(&mut tree, a.clone(), None, 3..4);
+        pump(&mut wb, &mut tree, &|| {
+            oxide_git::stage::index_text(&dir, &dir.join("a.txt")).as_deref()
+                == Some("one\ntwo\nthree\nfour\n")
+        });
+        wb.open_stage_diff(
+            &mut tree,
+            &a,
+            true,
+            Some("one\ntwo\nthree\n".into()),
+            Some("one\ntwo\nthree\nfour\n".into()),
+        );
+        let d = wb.diffs.len() - 1;
+        wb.diffs[d].sync(&mut tree);
+        wb.diffs[d].click_arrow_for_tests(&mut tree, 0);
+        wb.run_stage_arrows(&mut tree);
+        pump(&mut wb, &mut tree, &|| {
+            oxide_git::stage::index_text(&dir, &dir.join("a.txt")).as_deref()
+                == Some("one\ntwo\nthree\n")
+        });
+        // Commit: b.txt only.
+        reread(&mut wb, &mut tree);
+        wb.commit.set_message(&mut tree, "staged");
+        wb.commit
+            .push_request_for_tests(commit::Request::Commit { push: false });
+        wb.run_commit(&mut tree);
+        pump(&mut wb, &mut tree, &|| {
+            oxide_git::cli::git(&dir, &["log", "-1", "--format=%s"]).unwrap() == "staged"
+        });
+        assert_eq!(git(&["show", "--name-only", "--format=", "HEAD"]), "b.txt");
+        // Nothing staged: Commit All takes a.txt, not the new file.
+        reread(&mut wb, &mut tree);
+        assert!(wb.commit_all());
+        wb.commit.set_message(&mut tree, "all");
+        wb.commit
+            .push_request_for_tests(commit::Request::Commit { push: false });
+        wb.run_commit(&mut tree);
+        pump(&mut wb, &mut tree, &|| {
+            oxide_git::cli::git(&dir, &["log", "-1", "--format=%s"]).unwrap() == "all"
+        });
+        assert_eq!(git(&["show", "--name-only", "--format=", "HEAD"]), "a.txt");
+        assert_eq!(git(&["status", "--porcelain"]), "?? new.txt");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

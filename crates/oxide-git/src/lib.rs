@@ -20,6 +20,7 @@ pub mod graph;
 pub mod merge;
 pub mod push;
 pub mod refs;
+pub mod stage;
 pub mod worktree;
 
 use std::path::{Path, PathBuf};

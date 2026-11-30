@@ -681,6 +681,14 @@ pub struct DiffTab {
     partial_seen: Option<u64>,
     /// The selection's count when the unified view's boxes were set.
     unified_checks_seen: Option<u64>,
+    /// The file it shows (absolute), when it's a file's.
+    pub file: Option<std::path::PathBuf>,
+    /// A staging-area diff (D-655): `Some(true)` HEAD against the index
+    /// (« unstages a change), `Some(false)` the index against the file («
+    /// stages one); and the change asked for, by its lines on the right.
+    stage: Option<bool>,
+    stage_ask: Rc<RefCell<Option<usize>>>,
+    stage_arrows: bool,
 }
 
 /// A stretch of the aligned layout (D-300): rows from `l` on the left and
@@ -1063,6 +1071,62 @@ impl DiffTab {
             keyed: Rc::default(),
             partial_seen: None,
             unified_checks_seen: None,
+            file: None,
+            stage: None,
+            stage_ask: Rc::default(),
+            stage_arrows: false,
+        }
+    }
+
+    /// Make it a staging-area diff (D-655): each change's « stages it
+    /// (`staged` false: the index against the file) or unstages it (true:
+    /// HEAD against the index).
+    pub fn set_stage(&mut self, staged: bool) {
+        self.stage = Some(staged);
+    }
+
+    /// Whether it's a staging-area diff, and which.
+    pub fn stage(&self) -> Option<bool> {
+        self.stage
+    }
+
+    /// The change a « asked for: whether it's staged (unstage it) and its
+    /// lines on the right.
+    pub fn take_stage_ask(&mut self) -> Option<(bool, Range<usize>)> {
+        let k = self.stage_ask.borrow_mut().take()?;
+        let c = self.changes.get(k)?;
+        Some((self.stage?, c.new.clone()))
+    }
+
+    /// New texts (D-655: the index changed): the left, and a read-only
+    /// right's.
+    pub fn set_texts(&mut self, tree: &mut WidgetTree, old: String, new: Option<String>) {
+        if let Some(new) = new
+            && let Some(e) = tree.get_mut::<EditorView>(self.right)
+            && e.buffer.read_only()
+            && e.buffer.text() != new
+        {
+            e.buffer.set_read_only(false);
+            let all = 0..e.buffer.len_chars();
+            e.buffer.apply_edits(vec![(all, new)], 0);
+            e.buffer.set_read_only(true);
+        }
+        if old != self.old {
+            if let Some(e) = tree.get_mut::<EditorView>(self.left) {
+                e.buffer.set_read_only(false);
+                let all = 0..e.buffer.len_chars();
+                e.buffer.apply_edits(vec![(all, old.clone())], 0);
+                e.buffer.set_read_only(true);
+            }
+            self.old = old;
+        }
+        self.version = None;
+        self.unified_for = None;
+        // The unchanged stretches folded again, both sides repainted.
+        self.fold_pending = true;
+        for pane in [self.left, self.right] {
+            let f = tree.frame(pane);
+            tree.invalidate(f);
         }
     }
 
@@ -1086,6 +1150,18 @@ impl DiffTab {
             .and_then(|d| d.checks.as_ref())
             .map(|c| c.ticks.iter().map(|t| t.0).collect())
             .unwrap_or_default()
+    }
+
+    /// A change's arrow clicked (tests).
+    #[cfg(test)]
+    pub fn click_arrow_for_tests(&self, tree: &mut WidgetTree, k: usize) {
+        let f = tree
+            .get_mut_quiet::<Divider>(self.divider)
+            .and_then(|d| d.arrows_on.as_ref())
+            .map(|a| a.on_click.clone());
+        if let Some(f) = f {
+            f(k, false);
+        }
     }
 
     /// A checkbox clicked (tests): change `k`, or one of its lines.
@@ -1300,6 +1376,21 @@ impl DiffTab {
             self.adopt_parses(tree);
         }
         let asked = std::mem::take(&mut *self.requests.borrow_mut());
+        // A staging-area diff's « on each change (D-655).
+        if let Some(staged) = self.stage
+            && !self.stage_arrows
+        {
+            self.stage_arrows = true;
+            let ask = self.stage_ask.clone();
+            if let Some(d) = tree.get_mut::<Divider>(self.divider) {
+                d.arrows_on = Some(Arrows {
+                    side: ArrowSide::Right,
+                    tip: if staged { "Unstage" } else { "Stage" },
+                    ignore: false,
+                    on_click: Rc::new(move |k, _| *ask.borrow_mut() = Some(k)),
+                });
+            }
+        }
         let mut rediff = false;
         if let Some(ws) = asked.whitespace
             && ws != self.whitespace

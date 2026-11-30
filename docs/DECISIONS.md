@@ -9567,6 +9567,38 @@ Chris's answers to the questions left in D-616, D-618, D-622, D-623, D-625, D-62
   - The workbench's test: the popup's field, Enter with no message, then a message: HEAD gets `seven` and the working tree is clean.
   - Live on a copy: clicking the `lambda`/`mu` marker, typing in the field and pressing Enter made the commit "Add lambda and mu" with those two lines only. The `ALPHA` change stayed uncommitted.
 
+### D-655 · The Git staging area
+
+- **What:** S7's staging area, as IntelliJ's git4idea (`GitStageTracker`, `GitStageTree`, `StagingAreaOperation`, `GitStageCommitWorkflow`, `GitStageLineStatusTracker`, `GitBundle`'s words):
+  - **The setting:** **Settings ▸ Version Control ▸ Git ▸ Enable staging area** (off to start) and **Commit All when Nothing Is Staged** (on, IntelliJ's View Options), per project.
+  - **The Commit window:** the groups **Staged**, **Unstaged**, **Untracked** and **Unmerged** instead of checkboxes. A file staged in part is in both of the first two.
+    - The row under the mouse, or the selected one, has **+** (Stage) or **−** (Unstage), and so does a group.
+    - Double-click or Enter opens the file's staged or unstaged diff.
+    - **Stage All** and **Stage All Tracked** are actions.
+  - **Commit:** commits what's staged (`git commit` without paths). With nothing staged and Commit All on, the button reads **Commit All** and commits every tracked change (`-a`); with it off, "Stage files to commit". The commit checks (D-652) run on the staged files.
+  - **The gutter:** markers against the index are solid (unstaged), and what's staged (HEAD against the index, where the file still has it) is hollow. An unstaged marker's popup has Rollback, Show Diff and Stage. A staged one's has Unstage and Show Diff. Neither commits from the gutter, as in IntelliJ.
+  - **Diffs:**
+    - An unstaged file's is the index against the file: its right side is the live document, and each change's **«** stages it.
+    - A staged file's is HEAD against the index, read-only, and **«** unstages a change.
+    - Both read their texts again when the index changes.
+  - **One change, staged or unstaged:** staging writes the file's new staged text (the index's with that change applied, from the open editor's text when there is one) as a blob, into the index (`hash-object -w`, `update-index --cacheinfo`). Unstaging writes the index's text with that change put back as HEAD has it.
+- **Where:** `oxide_git::stage` (status from `status --porcelain=v1 -z`, `stage`, `unstage`, `stage_all`, `index_text`, `set_index`, `commit_staged`). The workbench's `staging.rs`. `commit.rs`'s staging view of the Changes list. `git.rs`: the worker reads the index when staging is on, `stage_hunks`, the popup's Stage and Unstage, `Done::StageStatus` and `Done::StageTexts`. `diff.rs`: `set_stage`, the « arrows, `set_texts`. `oxide-editor`: `ChangeMarker::staged`, drawn hollow.
+- **Not built:**
+  - IntelliJ's three-way "Compare HEAD, Staged and Local Versions" diff. The two two-way diffs cover the same staging and unstaging, by change.
+  - Staging single lines rather than whole changes.
+  - Editing the staged version directly.
+- **Verified:**
+  - `oxide-git`: the status columns, including renames, untracked, unmerged and deleted files. Staging part of a file, committing what's staged, staging and unstaging, and Commit All, on a real repository.
+  - `git.rs`: staged and unstaged markers, and a staged line changed again.
+  - The workbench's test on a real repository:
+    - The groups; Stage from a row; a change staged, unstaged, then unstaged again from the staged diff's «.
+    - Commit took only the staged file; Commit All then took the tracked change and left the new file.
+  - Live on a copy, `notes.txt` partly staged:
+    - The Staged and Unstaged groups with the row's −/+.
+    - The gutter showed `ALPHA` hollow (staged) and `nu` solid.
+    - The unstaged diff's « staged `nu`: `git status` became `M  notes.txt`, and the list and the diff followed.
+  - **A bug found:** after its texts changed, a diff's left side kept old folds. It now folds again.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

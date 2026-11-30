@@ -209,7 +209,7 @@
 **Needs:** S3, for the commit checks.
 
 - [x] **Partial commits: chunks and lines** (§4 Commit; High) (D-653)
-- [ ] **Git staging area mode** (§4 Commit; High)
+- [x] **Git staging area mode** (§4 Commit; High) (D-655)
 - [x] Commit from the gutter (§4 Commit; Medium) (D-654; moving a change to a changelist waits for S9's changelists)
 - [x] **Commit checks** (§4 Commit; High) (D-652)
 - [x] Commit message history, completion and inspections (§4 Commit; Medium) (D-651)

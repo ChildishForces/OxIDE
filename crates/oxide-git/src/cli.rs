@@ -81,7 +81,7 @@ pub fn set_git_path(path: &str) {
     }
 }
 
-fn git_path() -> String {
+pub(crate) fn git_path() -> String {
     GIT.read()
         .ok()
         .map(|g| g.clone())

@@ -40,6 +40,11 @@ pub enum Request {
     CheckLink(usize),
     /// A partly ticked file ticked whole (D-653): its selection cleared.
     Included(PathBuf),
+    /// The staging area (D-655): stage or unstage these files, or open
+    /// a file's diff (its staged changes, or its unstaged ones).
+    Stage(Vec<PathBuf>),
+    Unstage(Vec<PathBuf>),
+    StageDiff(PathBuf, bool),
 }
 
 /// What the checks row says (D-652): running checks, or what they
@@ -100,7 +105,17 @@ struct Entry {
     checked: bool,
     /// Only some of its changes are ticked, in its commit diff (D-653).
     partial: bool,
+    /// Its group: Changes or Unversioned Files; with the staging area
+    /// (D-655), Staged, Unstaged, Untracked or Unmerged.
+    group: usize,
 }
+
+/// The staging area's groups (D-655), IntelliJ's `stage.tree.node.*`.
+const STAGE_GROUPS: [&str; 4] = ["Staged", "Unstaged", "Untracked", "Unmerged"];
+const STAGED: usize = 0;
+const UNSTAGED: usize = 1;
+const UNTRACKED: usize = 2;
+const UNMERGED: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Row {
@@ -114,7 +129,11 @@ enum Row {
 pub struct ChangesList {
     root: PathBuf,
     entries: Vec<Entry>,
-    expanded: [bool; 2],
+    expanded: [bool; 4],
+    /// The staging area's view (D-655): its groups, no checkboxes, and a
+    /// Stage (+) or Unstage (−) button on the row under the mouse.
+    staging: bool,
+    hover: Option<usize>,
     rows: Vec<Row>,
     selected: Option<usize>,
     requests: Requests,
@@ -131,7 +150,9 @@ impl ChangesList {
         let mut l = Self {
             root,
             entries: Vec::new(),
-            expanded: [true, true],
+            expanded: [true; 4],
+            staging: false,
+            hover: None,
             rows: Vec::new(),
             selected: None,
             requests,
@@ -158,6 +179,7 @@ impl ChangesList {
                     .iter()
                     .find(|e| e.status.path == f.path)
                     .is_some_and(|e| e.partial),
+                group: usize::from(is_unversioned(f)),
                 status: f.clone(),
             })
             .collect();
@@ -175,13 +197,66 @@ impl ChangesList {
         true
     }
 
+    /// The staging area's files (D-655): a file with staged and unstaged
+    /// changes is in both groups. Whether anything changed.
+    fn set_stage(&mut self, files: &[oxide_git::stage::StageEntry]) -> bool {
+        let mut entries = Vec::new();
+        for f in files {
+            let mut add = |group: usize, kind: StatusKind| {
+                entries.push(Entry {
+                    status: FileStatus {
+                        path: f.path.clone(),
+                        kind,
+                    },
+                    checked: false,
+                    partial: false,
+                    group,
+                });
+            };
+            if f.unmerged {
+                add(UNMERGED, StatusKind::Conflicted);
+            } else if f.untracked {
+                add(UNTRACKED, StatusKind::Untracked);
+            } else {
+                if let Some(k) = f.staged {
+                    add(STAGED, k);
+                }
+                if let Some(k) = f.unstaged {
+                    add(UNSTAGED, k);
+                }
+            }
+        }
+        if entries == self.entries {
+            return false;
+        }
+        self.entries = entries;
+        self.rebuild_rows();
+        if self.selected.is_some_and(|s| s >= self.rows.len()) {
+            self.selected = None;
+        }
+        true
+    }
+
+    /// The staging area's view, or the checkboxes'.
+    fn set_staging(&mut self, on: bool) -> bool {
+        if self.staging == on {
+            return false;
+        }
+        self.staging = on;
+        self.entries.clear();
+        self.selected = None;
+        self.rebuild_rows();
+        true
+    }
+
     fn rebuild_rows(&mut self) {
         let mut rows = Vec::new();
-        for g in 0..2 {
+        let groups = if self.staging { 4 } else { 2 };
+        for g in 0..groups {
             let members: Vec<usize> = (0..self.entries.len())
-                .filter(|&i| is_unversioned(&self.entries[i].status) == (g == 1))
+                .filter(|&i| self.entries[i].group == g)
                 .collect();
-            if members.is_empty() && g == 1 {
+            if members.is_empty() && (g > 0 || self.staging) {
                 continue;
             }
             rows.push(Row::Group(g));
@@ -198,6 +273,53 @@ impl ChangesList {
             Row::File(i) => Some(self.entries[*i].status.path.clone()),
             Row::Group(_) => None,
         }
+    }
+
+    /// A row's files, and whether they're staged (the staging area).
+    fn row_files(&self, row: usize) -> (Vec<PathBuf>, bool) {
+        match self.rows.get(row) {
+            Some(Row::File(i)) => (
+                vec![self.entries[*i].status.path.clone()],
+                self.entries[*i].group == STAGED,
+            ),
+            Some(Row::Group(g)) => (
+                self.entries
+                    .iter()
+                    .filter(|e| e.group == *g)
+                    .map(|e| e.status.path.clone())
+                    .collect(),
+                *g == STAGED,
+            ),
+            None => (Vec::new(), false),
+        }
+    }
+
+    /// A row's Stage or Unstage button (the staging area), at its right.
+    fn stage_button(&self, row: usize, b: Rect) -> Rect {
+        Rect::new(
+            b.x + b.w - 26.0,
+            b.y + row as f32 * ROW + (ROW - 18.0) / 2.0,
+            18.0,
+            18.0,
+        )
+    }
+
+    /// Stage or Unstage a row's files.
+    fn stage_row(&mut self, row: usize) {
+        let (files, staged) = self.row_files(row);
+        if files.is_empty() {
+            return;
+        }
+        let unmerged = matches!(self.rows.get(row), Some(Row::Group(UNMERGED)))
+            || matches!(self.rows.get(row), Some(Row::File(i)) if self.entries[*i].group == UNMERGED);
+        if unmerged {
+            return;
+        }
+        self.requests.borrow_mut().push(if staged {
+            Request::Unstage(files)
+        } else {
+            Request::Stage(files)
+        });
     }
 
     /// The ticked files.
@@ -234,10 +356,7 @@ impl ChangesList {
     }
 
     fn group_ticks(&self, g: usize) -> (usize, usize, bool) {
-        let members = self
-            .entries
-            .iter()
-            .filter(|e| is_unversioned(&e.status) == (g == 1));
+        let members = self.entries.iter().filter(|e| e.group == g);
         let (mut n, mut on, mut partly) = (0, 0, false);
         for e in members {
             n += 1;
@@ -265,7 +384,7 @@ impl ChangesList {
                 let (n, on) = self.group_state(g);
                 let to = on < n;
                 for e in &mut self.entries {
-                    if is_unversioned(&e.status) == (g == 1) {
+                    if e.group == g {
                         e.checked = to;
                         if std::mem::take(&mut e.partial) {
                             included.push(e.status.path.clone());
@@ -315,7 +434,9 @@ impl ChangesList {
         match self.rows[row] {
             Row::Group(g) => {
                 let (n, _) = self.group_state(g);
-                let title = if g == 0 {
+                let title = if self.staging {
+                    STAGE_GROUPS[g]
+                } else if g == 0 {
                     "Changes"
                 } else {
                     "Unversioned Files"
@@ -420,9 +541,11 @@ impl Widget for ChangesList {
                 );
                 x += 16.0;
             }
-            // The checkbox: ticked, partly (a group), or not.
+            // The checkbox: ticked, partly (a group), or not. (None with
+            // the staging area: its button is at the row's right, D-655.)
             let r = Rect::new(x, y + (ROW - BOX) / 2.0, BOX, BOX);
             let (on, partial) = match self.rows[row] {
+                _ if self.staging => (false, false),
                 Row::File(i) => {
                     let e = &self.entries[i];
                     (e.checked && !e.partial, e.checked && e.partial)
@@ -432,7 +555,24 @@ impl Widget for ChangesList {
                     (n > 0 && on == n, partly || (on > 0 && on < n))
                 }
             };
-            if on || partial {
+            if self.staging {
+                // No checkbox: the row's Stage (+) or Unstage (−).
+                let unmerged = match self.rows[row] {
+                    Row::Group(g) => g == UNMERGED,
+                    Row::File(i) => self.entries[i].group == UNMERGED,
+                };
+                if (self.hover == Some(row) || Some(row) == self.selected) && !unmerged {
+                    let (_, staged) = self.row_files(row);
+                    let btn = self.stage_button(row, b);
+                    let icon = if staged {
+                        oxide_ui::icons::general_remove()
+                    } else {
+                        oxide_ui::icons::general_add()
+                    };
+                    cx.text
+                        .paint_icon(cx.scene, icon, (btn.x + 1.0, btn.y + 1.0), 16.0, 1.0);
+                }
+            } else if on || partial {
                 cx.scene.quad(Quad::fill(r, CHECKED.get()).rounded(3.0));
                 let mark = if on { "✓" } else { "–" };
                 let m = cx.text.shape_line(
@@ -457,7 +597,9 @@ impl Widget for ChangesList {
                         .border(1.0, oxide_ui::theme::CHECKBOX_BORDER.get()),
                 );
             }
-            x += BOX + 6.0;
+            if !self.staging {
+                x += BOX + 6.0;
+            }
             if let Row::File(i) = self.rows[row] {
                 let name = self.entries[i]
                     .status
@@ -514,6 +656,17 @@ impl Widget for ChangesList {
                 let me = cx.id();
                 cx.focus(me);
                 self.selected = Some(row);
+                // The staging area's Stage or Unstage button (D-655).
+                let btn = self.stage_button(row, b);
+                let on_button = pos.0 >= btn.x
+                    && pos.0 < btn.x + btn.w
+                    && pos.1 >= btn.y
+                    && pos.1 < btn.y + btn.h;
+                if self.staging && on_button {
+                    self.stage_row(row);
+                    cx.set_needs_display();
+                    return true;
+                }
                 let x = b.x
                     + self.indent(row)
                     + if matches!(self.rows[row], Row::Group(_)) {
@@ -527,16 +680,35 @@ impl Widget for ChangesList {
                     self.expanded[g] = !self.expanded[g];
                     self.rebuild_rows();
                     cx.set_needs_layout();
-                } else if pos.0 >= x - 2.0 && pos.0 < x + BOX + 2.0 {
+                } else if !self.staging && pos.0 >= x - 2.0 && pos.0 < x + BOX + 2.0 {
                     self.toggle(row);
                 } else if *click_count == 2
                     && let Row::File(i) = self.rows[row]
                 {
-                    let p = self.entries[i].status.path.clone();
-                    self.requests.borrow_mut().push(Request::Diff(p));
+                    let e = &self.entries[i];
+                    let p = e.status.path.clone();
+                    self.requests.borrow_mut().push(if self.staging {
+                        Request::StageDiff(p, e.group == STAGED)
+                    } else {
+                        Request::Diff(p)
+                    });
                 }
                 cx.set_needs_display();
                 true
+            }
+            Event::MouseMoved { pos } if self.staging => {
+                let hover = self.row_at(pos.1, b);
+                if hover != self.hover {
+                    self.hover = hover;
+                    cx.set_needs_display();
+                }
+                false
+            }
+            Event::MouseExited if self.staging => {
+                if self.hover.take().is_some() {
+                    cx.set_needs_display();
+                }
+                false
             }
             Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
             _ => false,
@@ -559,8 +731,16 @@ impl Widget for ChangesList {
             return true;
         }
         if *action == actions::INSERT_NEWLINE {
-            if let Some(p) = self.selected_path() {
-                self.requests.borrow_mut().push(Request::Diff(p));
+            if let Some(row) = self.selected
+                && let Some(Row::File(i)) = self.rows.get(row)
+            {
+                let e = &self.entries[*i];
+                let p = e.status.path.clone();
+                self.requests.borrow_mut().push(if self.staging {
+                    Request::StageDiff(p, e.group == STAGED)
+                } else {
+                    Request::Diff(p)
+                });
             }
             return true;
         }
@@ -593,6 +773,8 @@ struct Ids {
     amend: WidgetId,
     /// The checks row (D-652), above the buttons.
     checks: WidgetId,
+    /// The Commit button ("Commit All" with nothing staged, D-655).
+    commit_button: WidgetId,
     /// The window's parts, and what shows instead without a repository.
     parts: [WidgetId; 3],
     empty: WidgetId,
@@ -823,6 +1005,7 @@ impl Commit {
                         ..Default::default()
                     }),
                 );
+                let mut commit_button = None;
                 for (title, push) in [("Commit", false), ("Commit and Push…", true)] {
                     let r = requests.clone();
                     let mut b = Button::new(title)
@@ -830,13 +1013,18 @@ impl Commit {
                     if !push {
                         b = b.default_button();
                     }
-                    tree.add_child(buttons, b);
+                    let id = tree.add_child(buttons, b);
+                    if !push {
+                        commit_button = Some(id);
+                    }
                 }
+                let commit_button = commit_button.expect("the Commit button");
                 *ids.borrow_mut() = Some(Ids {
                     list,
                     message,
                     amend,
                     checks,
+                    commit_button,
                     parts: [bar, list_host, bottom],
                     empty,
                 });
@@ -931,10 +1119,73 @@ impl Commit {
             .unwrap_or_default()
     }
 
+    /// The groups shown and their files (tests).
+    #[cfg(test)]
+    pub fn groups_for_tests(&self, tree: &mut WidgetTree) -> Vec<(String, usize)> {
+        let Some(ids) = *self.ids.borrow() else {
+            return Vec::new();
+        };
+        let Some(l) = tree.get_mut_quiet::<ChangesList>(ids.list) else {
+            return Vec::new();
+        };
+        l.rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Group(g) => Some((
+                    l.label(l.rows.iter().position(|x| x == r)?).0,
+                    l.group_state(*g).0,
+                )),
+                Row::File(_) => None,
+            })
+            .collect()
+    }
+
     /// A request, as the window's controls make them (tests).
     #[cfg(test)]
     pub fn push_request_for_tests(&self, r: Request) {
         self.requests.borrow_mut().push(r);
+    }
+
+    /// The Commit button's title ("Commit All", D-655).
+    pub fn set_commit_label(&self, tree: &mut WidgetTree, title: &str) {
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        if let Some(b) = tree.get_mut::<Button>(ids.commit_button) {
+            b.set_title(title);
+        }
+        let f = tree.frame(ids.commit_button);
+        tree.invalidate(f);
+    }
+
+    /// The staging area's view or the checkboxes' (D-655).
+    pub fn set_staging(&self, tree: &mut WidgetTree, on: bool) {
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        if tree
+            .get_mut::<ChangesList>(ids.list)
+            .is_some_and(|l| l.set_staging(on))
+        {
+            let f = tree.frame(ids.list);
+            tree.invalidate(f);
+            tree.set_needs_layout();
+        }
+    }
+
+    /// The staging area's files (D-655).
+    pub fn set_stage(&self, tree: &mut WidgetTree, files: &[oxide_git::stage::StageEntry]) {
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        if tree
+            .get_mut::<ChangesList>(ids.list)
+            .is_some_and(|l| l.set_stage(files))
+        {
+            let f = tree.frame(ids.list);
+            tree.invalidate(f);
+            tree.set_needs_layout();
+        }
     }
 
     /// Mark the partly ticked files (D-653).

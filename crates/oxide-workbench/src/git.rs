@@ -36,8 +36,11 @@ const LOG_LIMIT: usize = 2_000;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hunk {
     pub marker: ChangeMarker,
-    /// The lines at `HEAD` (with their `\n`s), empty for an addition.
+    /// The lines at `HEAD` (with their `\n`s), empty for an addition; with
+    /// the staging area, an unstaged change's lines in the index.
     pub old_text: String,
+    /// A staged change's lines in the index (D-655), to unstage it.
+    pub index_lines: Option<std::ops::Range<usize>>,
 }
 
 /// Work for the reader thread.
@@ -94,6 +97,18 @@ pub enum Done {
         Result<Vec<oxide_git::Commit>, String>,
     ),
     CommitFiles(String, Vec<(char, PathBuf)>),
+    /// The staging area's state (D-655).
+    StageStatus(Result<Vec<oxide_git::stage::StageEntry>, String>),
+    /// A file's texts for a staging diff (D-655): `HEAD`'s and the index's.
+    StageTexts {
+        path: PathBuf,
+        staged: bool,
+        head: Option<String>,
+        index: Option<String>,
+        /// Read again for an open diff (the index changed): not brought
+        /// forward.
+        refresh: bool,
+    },
     /// What a push would send, and its commits' files (D-650); `true`:
     /// asked for by Commit and Push.
     PushInfo(Result<crate::push_dialog::Loaded, String>, bool),
@@ -188,11 +203,67 @@ pub fn status_color(kind: StatusKind) -> oxide_ui::theme::Token {
 }
 
 /// The hunks of `text` against `head`.
+/// With the staging area (D-655), as IntelliJ's `GitStageLineStatusTracker`:
+/// what isn't staged (the text against the index), and what is (the
+/// index against `HEAD`, where the text still has it as staged), the
+/// staged ones marked so and drawn hollow.
+fn stage_hunks(head: &str, index: &str, text: &str) -> Vec<Hunk> {
+    let mut out = hunks(index, text);
+    let unstaged = oxide_git::line_changes(index, text);
+    // An index line's place in the text, if the text hasn't changed it.
+    let place = |il: usize| -> Option<usize> {
+        let mut delta: isize = 0;
+        for c in &unstaged {
+            if il < c.old.start {
+                break;
+            }
+            if il < c.old.end {
+                return None;
+            }
+            delta += c.new.len() as isize - c.old.len() as isize;
+        }
+        Some((il as isize + delta).max(0) as usize)
+    };
+    let head_lines: Vec<&str> = head.split_inclusive('\n').collect();
+    for c in oxide_git::line_changes(head, index) {
+        let lines = if c.new.is_empty() {
+            match place(c.new.start) {
+                Some(at) => at..at,
+                None => continue,
+            }
+        } else {
+            match (place(c.new.start), place(c.new.end - 1)) {
+                (Some(a), Some(b)) => a..b + 1,
+                _ => continue,
+            }
+        };
+        out.push(Hunk {
+            old_text: head_lines
+                .get(c.old.clone())
+                .map(|l| l.concat())
+                .unwrap_or_default(),
+            marker: ChangeMarker {
+                lines,
+                kind: match c.kind {
+                    LineChangeKind::Added => ChangeKind::Added,
+                    LineChangeKind::Modified => ChangeKind::Modified,
+                    LineChangeKind::Deleted => ChangeKind::Deleted,
+                },
+                staged: true,
+            },
+            index_lines: Some(c.new),
+        });
+    }
+    out.sort_by_key(|h| (h.marker.lines.start, h.marker.lines.end));
+    out
+}
+
 fn hunks(head: &str, text: &str) -> Vec<Hunk> {
     let old_lines: Vec<&str> = head.split_inclusive('\n').collect();
     oxide_git::line_changes(head, text)
         .into_iter()
         .map(|c| Hunk {
+            index_lines: None,
             old_text: old_lines
                 .get(c.old.clone())
                 .map(|l| l.concat())
@@ -204,6 +275,7 @@ fn hunks(head: &str, text: &str) -> Vec<Hunk> {
                     LineChangeKind::Modified => ChangeKind::Modified,
                     LineChangeKind::Deleted => ChangeKind::Deleted,
                 },
+                staged: false,
             },
         })
         .collect()
@@ -227,6 +299,9 @@ pub struct Git {
     /// The project folder: where to look for a repository again (one may
     /// be created later, D-158), and where `git init` runs.
     project: PathBuf,
+    /// The staging area is on (D-655): markers show what's staged, and
+    /// each status read brings the staged and unstaged state too.
+    pub staging: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Git {
@@ -245,7 +320,14 @@ impl Git {
             hunks: HashMap::new(),
             running: Vec::new(),
             project: root.to_path_buf(),
+            staging: Default::default(),
         }
+    }
+
+    /// Markers asked for again for every editor (D-655: what's staged
+    /// changed).
+    pub fn forget_markers(&mut self) {
+        self.asked.clear();
     }
 
     /// Create a repository in the project folder (`git init`; D-158). It's
@@ -269,10 +351,12 @@ impl Git {
         let (tx, rx) = channel::<Job>();
         let done = self.done_tx.clone();
         let w = waker.clone();
+        let staging = self.staging.clone();
         std::thread::Builder::new()
             .name("git-reader".into())
             .spawn(move || {
                 let mut heads: HashMap<PathBuf, Option<String>> = HashMap::new();
+                let mut indexes: HashMap<PathBuf, Option<String>> = HashMap::new();
                 let mut head_id = repo.head_id();
                 while let Ok(first) = rx.recv() {
                     // Take everything queued: status once, the latest
@@ -317,6 +401,16 @@ impl Git {
                         let st = repo.status();
                         let br = repo.branches().unwrap_or_default();
                         if done.send(Done::Status(st, br)).is_err() {
+                            return;
+                        }
+                        // The staging area's state (D-655); the index may
+                        // have changed: its texts read again.
+                        indexes.clear();
+                        if staging.load(std::sync::atomic::Ordering::Relaxed)
+                            && done
+                                .send(Done::StageStatus(oxide_git::stage::status(repo.root())))
+                                .is_err()
+                        {
                             return;
                         }
                     }
@@ -421,10 +515,22 @@ impl Git {
                         };
                         let head = heads
                             .entry(path.clone())
-                            .or_insert_with(|| repo.head_text(&path));
-                        let hunks = match head {
-                            Some(h) => hunks(h, &text.to_string()),
-                            None => Vec::new(),
+                            .or_insert_with(|| repo.head_text(&path))
+                            .clone();
+                        let staged = staging.load(std::sync::atomic::Ordering::Relaxed);
+                        let index = if staged {
+                            indexes
+                                .entry(path.clone())
+                                .or_insert_with(|| oxide_git::stage::index_text(repo.root(), &path))
+                                .clone()
+                        } else {
+                            None
+                        };
+                        let hunks = match (&head, &index) {
+                            (Some(h), Some(i)) => stage_hunks(h, i, &text.to_string()),
+                            (Some(h), None) => hunks(h, &text.to_string()),
+                            (None, Some(i)) => hunks(i, &text.to_string()),
+                            (None, None) => Vec::new(),
                         };
                         if done
                             .send(Done::Diff {
@@ -712,6 +818,31 @@ mod tests {
         assert_eq!(head_lines(&h, 3), [Some(0), Some(2), Some(3)]);
     }
 
+    /// With the staging area (D-655): what's staged is marked so (drawn
+    /// hollow), at its lines now; what isn't, against the index.
+    #[test]
+    fn staged_and_unstaged_markers() {
+        // HEAD a b c; index A b c (a staged); now A b c d (d unstaged).
+        let h = stage_hunks("a\nb\nc\n", "A\nb\nc\n", "A\nb\nc\nd\n");
+        let summary: Vec<(std::ops::Range<usize>, bool, Option<std::ops::Range<usize>>)> = h
+            .iter()
+            .map(|h| {
+                (
+                    h.marker.lines.clone(),
+                    h.marker.staged,
+                    h.index_lines.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(summary, [(0..1, true, Some(0..1)), (3..4, false, None)]);
+        assert_eq!(h[0].old_text, "a\n");
+        // A staged line changed again: only the unstaged change shows.
+        let h = stage_hunks("a\nb\n", "A\nb\n", "AA\nb\n");
+        assert_eq!(h.len(), 1);
+        assert!(!h[0].marker.staged);
+        assert_eq!(h[0].old_text, "A\n");
+    }
+
     #[test]
     fn hunks_carry_the_text_they_replaced() {
         let h = hunks("a\nb\nc\n", "a\nB\nc\nd\n");
@@ -738,6 +869,9 @@ pub enum HunkAction {
         message: String,
         amend: bool,
     },
+    /// The staging area (D-655): this change into the index, or out.
+    Stage,
+    Unstage,
 }
 
 /// A change marker's popup (IntelliJ's): Rollback and Show Diff, the
@@ -837,12 +971,16 @@ impl oxide_ui::kit::Widget for CommitRow {
 const SHOWN_LINES: usize = 15;
 
 impl HunkPopup {
+    /// Show it for `hunk`; with the staging area (D-655), a staged
+    /// change offers Unstage and Show Diff, an unstaged one Rollback, Show
+    /// Diff and Stage, and neither commits from here (IntelliJ's).
     pub fn show(
         &mut self,
         tree: &mut oxide_ui::kit::WidgetTree,
         editor: WidgetId,
         hunk: Hunk,
         anchor: oxide_render::Rect,
+        staging: bool,
     ) {
         use oxide_ui::kit::taffy::{FlexDirection, LengthPercentage, Style};
         use oxide_ui::kit::widgets::{Button, Label, Panel, Popup};
@@ -869,47 +1007,64 @@ impl HunkPopup {
                 ..Default::default()
             }),
         );
-        for (title, action) in [
-            ("Rollback", HunkAction::Rollback),
-            ("Show Diff", HunkAction::ShowDiff),
-        ] {
+        let buttons: Vec<(&str, HunkAction)> = match (staging, hunk.marker.staged) {
+            (true, true) => vec![
+                ("Unstage", HunkAction::Unstage),
+                ("Show Diff", HunkAction::ShowDiff),
+            ],
+            (true, false) => vec![
+                ("Rollback", HunkAction::Rollback),
+                ("Show Diff", HunkAction::ShowDiff),
+                ("Stage", HunkAction::Stage),
+            ],
+            _ => vec![
+                ("Rollback", HunkAction::Rollback),
+                ("Show Diff", HunkAction::ShowDiff),
+            ],
+        };
+        for (title, action) in buttons {
             let c = chosen.clone();
             tree.add_child(
                 row,
                 Button::new(title).on_click(move |_| *c.borrow_mut() = Some(action.clone())),
             );
         }
-        // Commit this change (D-654): its message, Amend, and Commit.
-        let field_id: std::rc::Rc<std::cell::Cell<Option<WidgetId>>> = Default::default();
-        let amend_id: std::rc::Rc<std::cell::Cell<Option<WidgetId>>> = Default::default();
-        let commit_row = tree.add_child(
-            popup,
-            CommitRow {
-                field: field_id.clone(),
-                amend: amend_id.clone(),
-                chosen: chosen.clone(),
-            },
-        );
-        let field = tree.add_child(
-            commit_row,
-            oxide_ui::kit::widgets::TextField::new("Commit this change").width(260.0),
-        );
-        field_id.set(Some(field));
-        self.field = Some(field);
-        let amend = tree.add_child(
-            commit_row,
-            oxide_ui::kit::widgets::Toggle::new("Amend", false),
-        );
-        amend_id.set(Some(amend));
-        let (c, f, a) = (chosen.clone(), field_id.clone(), amend_id.clone());
-        tree.add_child(
-            commit_row,
-            Button::new("Commit").on_click(move |cx| {
-                if let Some(act) = commit_action(cx, f.get(), a.get()) {
-                    *c.borrow_mut() = Some(act);
-                }
-            }),
-        );
+        // Commit this change (D-654), not with the staging area (as
+        // IntelliJ's).
+        self.field = None;
+        if !staging {
+            // Commit this change (D-654): its message, Amend, and Commit.
+            let field_id: std::rc::Rc<std::cell::Cell<Option<WidgetId>>> = Default::default();
+            let amend_id: std::rc::Rc<std::cell::Cell<Option<WidgetId>>> = Default::default();
+            let commit_row = tree.add_child(
+                popup,
+                CommitRow {
+                    field: field_id.clone(),
+                    amend: amend_id.clone(),
+                    chosen: chosen.clone(),
+                },
+            );
+            let field = tree.add_child(
+                commit_row,
+                oxide_ui::kit::widgets::TextField::new("Commit this change").width(260.0),
+            );
+            field_id.set(Some(field));
+            self.field = Some(field);
+            let amend = tree.add_child(
+                commit_row,
+                oxide_ui::kit::widgets::Toggle::new("Amend", false),
+            );
+            amend_id.set(Some(amend));
+            let (c, f, a) = (chosen.clone(), field_id.clone(), amend_id.clone());
+            tree.add_child(
+                commit_row,
+                Button::new("Commit").on_click(move |cx| {
+                    if let Some(act) = commit_action(cx, f.get(), a.get()) {
+                        *c.borrow_mut() = Some(act);
+                    }
+                }),
+            );
+        }
         if !hunk.old_text.is_empty() {
             let pad = LengthPercentage::length(6.0);
             let old = tree.add_child(

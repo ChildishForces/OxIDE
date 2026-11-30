@@ -1985,14 +1985,17 @@ mod verify {
                     oxide_editor::ChangeMarker {
                         lines: first + 3..first + 5,
                         kind: oxide_editor::ChangeKind::Modified,
+                        staged: false,
                     },
                     oxide_editor::ChangeMarker {
                         lines: first + 8..first + 9,
                         kind: oxide_editor::ChangeKind::Added,
+                        staged: false,
                     },
                     oxide_editor::ChangeMarker {
                         lines: first + 12..first + 12,
                         kind: oxide_editor::ChangeKind::Deleted,
+                        staged: false,
                     },
                 ]);
                 for r in rects {
