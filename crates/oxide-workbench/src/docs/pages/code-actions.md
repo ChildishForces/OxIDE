@@ -3,7 +3,7 @@ id: code-actions
 title: Code actions and refactoring
 group: Editing
 order: 22
-summary: Context actions and quick fixes, Refactor This, Generate, extracting and inlining, renaming in place, reformatting code, and how problems show in the editor.
+summary: Context actions and quick fixes, Refactor This, Generate, extracting and inlining, Change Signature, renaming in place, reformatting code, and how problems show in the editor.
 ---
 The language server knows what can be fixed, rewritten or generated at any place in your code. OxIDE offers it through IntelliJ's commands: context actions for what applies at the caret, Rename for names, and Reformat Code for layout. They work wherever the file's language server is running.
 
@@ -78,6 +78,16 @@ These list or run the language server's own refactorings at the caret or for the
 - **Inline:** {{action:refactoring.inline}} (**Refactor** menu) puts a variable's or function's body where it's used.
 
 Extract and Inline run at once when the server offers a single way to do it, and list the choices when it offers several (a variable or a function to inline, for instance). After an extraction, the new name is ready to rename in place, as with {{action:refactoring.rename}}: type the name you want and press Enter, or Escape to keep the server's. If there's nothing to do, the status bar says so.
+
+## Change Signature
+
+{{action:refactoring.changeSignature}} (**Refactor** menu) on a function's name, where it's declared or called, opens a dialog with its name and parameters:
+
+- **Edit** a parameter's text (`count: usize`), or the name.
+- **↑** and **↓** reorder parameters; **Remove** takes one out.
+- **Add Parameter** adds one, with a **Value in calls**: what existing calls pass for it (`todo!()` if you leave it empty).
+
+**Refactor** rewrites the declaration and every call the language server finds, across the project. Arguments follow their parameters, removed ones are dropped, and added ones get their value. A receiver such as `&self` stays first. A use that isn't a call (the function passed as a value) takes a new name only. A call with fewer arguments than the function had is left as it was, and the status bar says how many. It's available where the file's language says how to read its functions.
 
 ## Reformatting code
 

@@ -20,6 +20,7 @@ pub mod highlight;
 pub mod requests;
 pub mod run;
 pub mod runnables;
+pub mod signature;
 pub mod templates;
 pub mod typing;
 
@@ -53,6 +54,12 @@ impl Language for Rust {
         LanguageContributions {
             // rust-analyzer's own requests (D-595).
             server_requests: requests::requests(),
+            // Change Signature's reading of functions and calls (D-603).
+            signatures: vec![oxide_workbench::language::SignatureContribution {
+                extensions: vec!["rs"],
+                declaration: signature::declaration,
+                call: signature::call,
+            }],
             // rust-analyzer has no organize imports; its quick fix over
             // the whole file removes the unused ones (D-593).
             imports: vec![oxide_workbench::language::ImportsContribution {

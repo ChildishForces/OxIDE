@@ -666,6 +666,7 @@ fn project_window(
     wb.set_scheme_demos(std::mem::take(&mut languages.scheme_demos));
     wb.set_imports(std::mem::take(&mut languages.imports));
     wb.set_server_requests(std::mem::take(&mut languages.server_requests));
+    wb.set_signatures(std::mem::take(&mut languages.signatures));
     wb.set_previews(std::mem::take(&mut languages.previews));
     wb.set_shader_previews(std::mem::take(&mut languages.shader_previews));
     wb.set_tables(std::mem::take(&mut languages.tables));

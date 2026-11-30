@@ -985,6 +985,11 @@ fn position(v: &Value) -> Position {
     }
 }
 
+/// Decode an LSP `Range`.
+pub fn range_json(v: &Value) -> Range {
+    range(v)
+}
+
 fn range(v: &Value) -> Range {
     Range {
         start: position(&v["start"]),

@@ -279,6 +279,7 @@ impl MenuBar {
                         A(REFACTOR_THIS),
                         Sep,
                         A(RENAME),
+                        A(CHANGE_SIGNATURE),
                         Sep,
                         MenuItem::Submenu(Menu::new(
                             "Extract/Introduce",

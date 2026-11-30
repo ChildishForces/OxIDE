@@ -113,6 +113,8 @@ pub struct LanguageContributions {
     pub imports: Vec<ImportsContribution>,
     /// Requests of its server's own, as actions (D-595).
     pub server_requests: Vec<ServerRequest>,
+    /// Change Signature's readers (D-603).
+    pub signatures: Vec<SignatureContribution>,
     /// A preview of its files beside their editor (D-316).
     pub previews: Vec<PreviewContribution>,
     /// Shaders drawn live beside their editors (D-555).
@@ -714,6 +716,46 @@ pub fn position_params(uri: &str, at: (u32, u32)) -> serde_json::Value {
         "textDocument": { "uri": uri },
         "position": { "line": at.0, "character": at.1 },
     })
+}
+
+/// Change Signature (D-603): how a language's functions and calls read,
+/// for the platform's refactoring over the server's references.
+#[derive(Clone, Debug)]
+pub struct SignatureContribution {
+    pub extensions: Vec<&'static str>,
+    /// The function declared where byte `at` of the text is (on its name).
+    pub declaration: fn(&str, usize) -> Option<Declaration>,
+    /// The call whose callee's name starts at byte `at`.
+    pub call: fn(&str, usize) -> Option<CallSite>,
+}
+
+/// A function's declaration (D-603), in bytes of its file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Declaration {
+    pub name: std::ops::Range<usize>,
+    /// Between its parentheses.
+    pub params: std::ops::Range<usize>,
+    /// A receiver that stays first (`&self`), as written.
+    pub receiver: Option<String>,
+    /// The other parameters, as written (`count: usize`).
+    pub list: Vec<String>,
+}
+
+/// A call (D-603), in bytes of its file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CallSite {
+    /// Between its parentheses.
+    pub args: std::ops::Range<usize>,
+    pub list: Vec<std::ops::Range<usize>>,
+    /// Called by its path (`Type::f(x, …)`): a receiver is passed first.
+    pub by_path: bool,
+}
+
+/// The language's Change Signature for `path`, if it has one.
+pub fn signature_for(sigs: &[SignatureContribution], path: &Path) -> Option<SignatureContribution> {
+    let ext = file_ext(path);
+    let ext = ext.as_deref().unwrap_or("");
+    sigs.iter().find(|c| c.extensions.contains(&ext)).cloned()
 }
 
 /// Optimize Imports in a language's files (D-593): the title of the code
@@ -1372,6 +1414,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.scheme_demos.extend(c.scheme_demos);
         all.imports.extend(c.imports);
         all.server_requests.extend(c.server_requests);
+        all.signatures.extend(c.signatures);
         all.previews.extend(c.previews);
         all.shader_previews.extend(c.shader_previews);
         all.docs.extend(c.docs);

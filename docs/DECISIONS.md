@@ -8944,6 +8944,22 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
   - The status bar showed `aarch64-apple-darwin`; its list matched `rustup target list --installed`.
   - Choosing `x86_64-pc-windows-msvc` un-faded a `#[cfg(target_os = "windows")]` function.
 
+### D-603 · Change Signature (S4 follow-up)
+
+- **What:** ⌘F6 (IntelliJ's ChangeSignature, Refactor menu), replacing D-597's "rust-analyzer has no change-signature assist": OxIDE's own, over the server's references.
+  - On a function's name (declared or called), `textDocument/references` with the declaration. The declaration is found among the places by the language's reader.
+  - A dialog: name, then a row per parameter (its text as written, ↑ ↓, Remove), Add Parameter (with a value for calls).
+  - Refactor rewrites the declaration's parameters (a receiver kept first), and each call's arguments: reordered by origin, removed, the added value or `todo!()`; a path call's receiver first. A non-call reference is only renamed. A call with fewer arguments than the declaration had is left, and counted in the status bar.
+  - Edits go through `apply_edit`: open editors as an undoable edit, other files on disk.
+- **Language part:** `SignatureContribution` (declaration and call readers, in bytes). Rust's is tree-sitter: `function_item` and `function_signature_item` with their `self_parameter`; `call_expression` over an identifier, `x.f`, `Type::f` and `f::<T>`.
+- **The dialog:** `kit::view` with a fixed pool of 16 rows' states, as `cx.state` must be called the same way each run. The first live look had the added row overflowing the dialog (Remove cut off); it's wider now.
+- **Not yet:** IntelliJ's return-type field and its preview of changes. Parameters are edited as text, not a name and type table.
+- **Tests:**
+  - Rust's reader (receivers, generics in types, method, path and turbofish calls, a non-call).
+  - The plan (reorder, drop, add, path receiver, rename-only reference, too-few-arguments counted).
+  - In a workbench, a toy language end to end: references to dialog to an open editor and a file on disk rewritten.
+- **Live check** (copy of `axum-service`): `get` in state.rs, Add Parameter `strict: bool` with `true`, Refactor gave `pub fn get(&self, id: Uuid, strict: bool)` and `state.get(id, true)` in routes/todos.rs (not open).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
