@@ -519,6 +519,10 @@ pub struct TreeView {
     /// Open any node by its id instead (a symbol tree, D-218): Enter or a
     /// double-click opens nodes with children too.
     on_open_node: Option<OpenNodeCallback>,
+    /// Unloaded nodes are filled by the owner, not read from disk (a call
+    /// hierarchy, D-596): those expanded, for `take_loads`.
+    owner_loads: bool,
+    loads: Vec<u32>,
     /// A right-click on a row: its menu (D-244).
     on_menu: Option<MenuCallback>,
     /// The selected node changed by input (D-433): a click, keys, or
@@ -697,6 +701,8 @@ impl TreeView {
             on_preview: None,
             pending_preview: None,
             on_open_node: None,
+            owner_loads: false,
+            loads: Vec::new(),
             on_menu: None,
             on_select: None,
             on_drop: None,
@@ -774,6 +780,19 @@ impl TreeView {
         } else {
             ICON_X
         }
+    }
+
+    /// Unloaded nodes are the owner's to fill (D-596): expanding one
+    /// shows it open and empty, and reports it in `take_loads`; the owner
+    /// then gives the tree with its children (`set_tree`).
+    pub fn owner_loads(mut self) -> Self {
+        self.owner_loads = true;
+        self
+    }
+
+    /// The unloaded nodes expanded since last asked (`owner_loads`).
+    pub fn take_loads(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.loads)
     }
 
     /// Show rows clipped by the view's right edge in full while the mouse
@@ -1215,8 +1234,12 @@ impl TreeView {
             return;
         }
         if expand {
+            if self.owner_loads {
+                if node.unloaded && !self.loads.contains(&id) {
+                    self.loads.push(id);
+                }
             // An excluded folder's contents, read now (D-382).
-            if self.tree.load(id, &self.scan_rules) {
+            } else if self.tree.load(id, &self.scan_rules) {
                 self.expanded.resize(self.tree.nodes.len(), false);
                 self.labels.clear();
             }
@@ -1243,6 +1266,22 @@ impl TreeView {
     /// folders are expanded, the selected path (else the row index) and
     /// the scroll. Repaint the whole view afterwards.
     pub fn set_tree(&mut self, tree: FileTree) {
+        // The owner's nodes keep their ids (D-596): by id, as names repeat.
+        if self.owner_loads {
+            let selected = self.selected_node();
+            self.clear_extra();
+            self.content_w = 0.0;
+            let was = std::mem::take(&mut self.expanded);
+            self.expanded = (0..tree.nodes.len())
+                .map(|i| i == 0 || (tree.nodes[i].is_dir && was.get(i).copied().unwrap_or(false)))
+                .collect();
+            self.tree = tree;
+            self.labels.clear();
+            self.reset_rows();
+            self.selected = self.rows.iter().position(|&r| r == selected).unwrap_or(0);
+            self.scroll = self.snap(self.scroll.clamp(0.0, self.max_scroll()));
+            return;
+        }
         let old = &self.tree;
         let expanded: std::collections::HashSet<String> = (1..old.nodes.len())
             .filter(|&i| self.expanded[i])
@@ -3601,5 +3640,49 @@ mod tests {
         assert_eq!(v.find_match(v.selected, true, false), Some(3)); // y.rs
         assert_eq!(v.find_match(6, true, false), Some(2)); // wraps to x.rs
         assert_eq!(v.find_match(2, false, false), Some(6)); // backwards wraps to f.rs
+    }
+
+    /// Owner-filled nodes (D-596): expanding an unloaded one reports it
+    /// rather than reading the disk, and the owner's tree keeps what's
+    /// open and selected by id, though names repeat.
+    #[test]
+    fn owner_loads_reports_expansions_and_keeps_ids() {
+        let n = |name: &str, parent: u32, children: Vec<u32>, depth: u16, unloaded: bool| Node {
+            name: name.into(),
+            parent,
+            children,
+            is_dir: true,
+            depth,
+            kind: None,
+            unloaded,
+        };
+        let first = FileTree {
+            root: PathBuf::new(),
+            nodes: vec![
+                n("f", 0, vec![1, 2], 0, false),
+                n("new", 0, vec![], 1, true),
+                n("new", 0, vec![], 1, true),
+            ],
+        };
+        let mut v = TreeView::new(first.clone()).owner_loads();
+        assert_eq!(v.row_count(), 3);
+        v.set_expanded(2, true);
+        v.set_expanded(2, false);
+        v.set_expanded(2, true);
+        assert_eq!(v.take_loads(), [2], "once, and nothing read");
+        assert!(v.take_loads().is_empty());
+        assert_eq!(v.row_count(), 3, "open and empty");
+        v.select(2);
+        let mut second = first;
+        second.nodes[2].unloaded = false;
+        second.nodes[2].children = vec![3];
+        second.nodes.push(Node {
+            is_dir: false,
+            ..n("main", 2, vec![], 2, false)
+        });
+        v.set_tree(second);
+        assert_eq!(v.row_count(), 4, "the second `new` open, the first not");
+        assert_eq!(v.node_at(3), 3);
+        assert_eq!(v.selected_node(), 2);
     }
 }

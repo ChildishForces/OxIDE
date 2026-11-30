@@ -203,6 +203,8 @@ pub enum Asked {
     TypeInfo,
     /// Quick Definition (⌥Space): the definition's code.
     QuickDefinition,
+    /// Call Hierarchy (⌃⌥H, D-596): the items at the caret.
+    CallHierarchy,
 }
 
 /// A server's text edits (LSP ranges and their new text).
@@ -572,6 +574,11 @@ pub struct Analysis {
     /// Its answer: the editor, what for, and the result (`None`: failed,
     /// or the text changed).
     pub request_result: Option<(WidgetId, Asked, Option<serde_json::Value>)>,
+    /// Requests asked by id, several at once (Call Hierarchy's levels,
+    /// D-596): (server, id) until answered.
+    asked: Vec<(usize, RequestId)>,
+    /// Their answers (`None`: failed, or the server went away).
+    pub answers: Vec<(usize, RequestId, Option<serde_json::Value>)>,
     /// Its edits, if the text hasn't changed: (editor, edits).
     pub format_result: Option<(WidgetId, Vec<(oxide_lsp::Range, String)>)>,
     /// Why it couldn't reformat (the server's words).
@@ -672,6 +679,8 @@ impl Analysis {
             imports_result: None,
             request_pending: None,
             request_result: None,
+            asked: Vec::new(),
+            answers: Vec::new(),
             highlight_pending: None,
             highlight_result: None,
             hover_result: None,
@@ -1881,6 +1890,34 @@ impl Analysis {
         true
     }
 
+    /// The server `editor`'s document is open with, if any.
+    pub fn server_of(&self, editor: WidgetId) -> Option<usize> {
+        self.docs.get(&self.primary(editor)).map(|d| d.server)
+    }
+
+    /// Ask server `server` anything by id (D-596); the answer lands in
+    /// `answers`. `None` if the server isn't running.
+    pub fn ask(
+        &mut self,
+        server: usize,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Option<RequestId> {
+        let c = self.servers.get(server)?.client.as_ref()?;
+        let id = c.request(method, params);
+        self.asked.push((server, id));
+        Some(id)
+    }
+
+    /// Stop waiting for `ids` (the hierarchy shown was replaced).
+    pub fn forget(&mut self, ids: &[(usize, RequestId)]) {
+        for (s, id) in self.asked.extract_if(.., |a| ids.contains(a)) {
+            if let Some(c) = self.servers.get(s).and_then(|x| x.client.as_ref()) {
+                c.cancel(id);
+            }
+        }
+    }
+
     /// Whether a chosen action's edit is still being asked for.
     pub fn resolving_busy(&self) -> bool {
         self.resolving.is_some()
@@ -2664,7 +2701,12 @@ impl Analysis {
                     .is_some_and(|e| e.buffer.version() == version);
                 self.request_result = Some((editor, asked, current.then_some(result)));
             }
-            LspEvent::Answered { .. } => {}
+            LspEvent::Answered { id, result } => {
+                if let Some(i) = self.asked.iter().position(|a| *a == (s, id)) {
+                    self.asked.remove(i);
+                    self.answers.push((s, id, Some(result)));
+                }
+            }
             LspEvent::Hover {
                 id,
                 markdown,
@@ -2925,6 +2967,10 @@ impl Analysis {
             {
                 let (_, _, editor, _, asked) = self.request_pending.take().expect("there");
                 self.request_result = Some((editor, asked, None));
+            }
+            LspEvent::RequestFailed { id, .. } if self.asked.contains(&(s, id)) => {
+                self.asked.retain(|a| *a != (s, id));
+                self.answers.push((s, id, None));
             }
             LspEvent::RequestFailed { id, .. }
                 if self.save_formatting.is_some_and(|f| (f.0, f.1) == (s, id))
@@ -3214,6 +3260,9 @@ impl Analysis {
         }
         if let Some((_, _, editor, _, asked)) = self.request_pending.take_if(|p| p.0 == i) {
             self.request_result = Some((editor, asked, None));
+        }
+        for (_, id) in self.asked.extract_if(.., |a| a.0 == i) {
+            self.answers.push((i, id, None));
         }
         // Saving's and Optimize Imports' asks (D-593): answered with nothing.
         if let Some((_, _, editor, _)) = self.save_formatting.take_if(|f| f.0 == i) {

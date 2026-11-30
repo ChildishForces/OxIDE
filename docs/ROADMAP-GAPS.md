@@ -139,7 +139,7 @@
 - [x] Type Info and Quick Definition (§1 Quick start guide; Medium)
 - [ ] Refactor This popup (⌃T) (§1 Keyboard shortcuts; Medium)
 - [ ] Generate popup (⌘N / Alt+Insert in the editor) (§1 User interface; Medium)
-- [ ] **Call Hierarchy** (§3 Call hierarchy; High)
+- [x] **Call Hierarchy** (§3 Call hierarchy; High) (D-596)
 - [x] **Macro expansion** (§3 Code reference information; High)
 - [x] External documentation (§3 Code reference information; Medium)
 - [x] Type Info (§3 Code reference information; Medium) (D-595)

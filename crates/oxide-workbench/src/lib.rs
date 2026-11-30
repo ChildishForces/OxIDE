@@ -26,6 +26,7 @@ mod branches;
 mod breadcrumbs;
 mod build;
 mod bulb;
+mod call_hierarchy;
 mod code_vision;
 pub mod color_scheme;
 pub mod color_scheme_page;
@@ -1254,6 +1255,8 @@ pub struct Workbench {
     problems: problems::Problems,
     /// The Structure tool window and File Structure popup (D-218).
     structure: structure::Structure,
+    /// Call Hierarchy (⌃⌥H, D-596).
+    call_hierarchy: call_hierarchy::CallHierarchy,
     /// Local History (D-219): revisions kept, each editor's saved text as
     /// last kept, and the revisions popup (a revision, and whether to
     /// revert to it rather than compare).
@@ -2033,6 +2036,8 @@ impl Workbench {
         tool_windows.push(problems.tool_window(icon_for.clone()));
         let structure = structure::Structure::default();
         tool_windows.push(structure.tool_window());
+        let call_hierarchy = call_hierarchy::CallHierarchy::default();
+        tool_windows.push(call_hierarchy.tool_window());
         tool_windows.push(usages.tool_window());
         let terminal = terminal::Terminal::default();
         tool_windows.push(terminal.tool_window());
@@ -2499,6 +2504,7 @@ impl Workbench {
             usages_shown: None,
             problems,
             structure,
+            call_hierarchy,
             history: history::History::default(),
             history_seen: std::collections::HashMap::new(),
             history_choices: status::Choices::default(),
@@ -6267,6 +6273,9 @@ impl Workbench {
         // choose to show), with "Nothing to show" without runs.
         if *action == usages::Usages::action() {
             self.usages.has_tabs()
+        } else if *action == call_hierarchy::CallHierarchy::action() {
+            // Call Hierarchy (D-596): once it has a function.
+            self.call_hierarchy.has_root()
         } else if *action == agents::action() {
             // Agents (ADR 0014): only with an agent installed.
             self.agents.has_agents()
@@ -9397,6 +9406,26 @@ impl Workbench {
             return;
         };
         let answer = match (asked, result) {
+            // Call Hierarchy (D-596): the first function at the caret.
+            (analysis::Asked::CallHierarchy, result) => {
+                let item = result
+                    .as_ref()
+                    .and_then(|v| v.as_array())
+                    .and_then(|a| a.first())
+                    .cloned();
+                let server = self.analysis.server_of(editor);
+                match (item, server) {
+                    (Some(item), Some(server)) => {
+                        self.call_hierarchy.show(&mut self.analysis, server, item);
+                        let action = call_hierarchy::CallHierarchy::action();
+                        self.sync_available(tree, &action);
+                        self.show_tool_window(tree, &action, false);
+                        self.call_hierarchy.sync(tree, &mut self.analysis);
+                    }
+                    _ => self.notice = Some("No function at the caret".into()),
+                }
+                return;
+            }
             (_, None) => {
                 language::ServerAnswer::Nothing("The language server couldn't answer".into())
             }
@@ -9539,6 +9568,7 @@ impl Workbench {
     /// this frame's edits have just been sent to the servers.
     fn run_hover(&mut self, tree: &mut WidgetTree, synced: bool) {
         self.run_requests(tree);
+        self.call_hierarchy.sync(tree, &mut self.analysis);
         let active = self.editors.active().map(|d| d.editor);
         self.run_usage_highlights(tree, active, synced);
         // While stopped, resting on an expression shows its value instead
@@ -14391,14 +14421,26 @@ impl Workbench {
             } else {
                 self.save_all(tree);
             }
-        } else if *action == actions::TYPE_INFO || *action == actions::QUICK_DEFINITION {
+        } else if [
+            actions::TYPE_INFO,
+            actions::QUICK_DEFINITION,
+            actions::CALL_HIERARCHY,
+        ]
+        .contains(action)
+        {
             // Type Info and Quick Definition (D-595): hover's and
-            // definition's whole answers, shown in a popup.
+            // definition's whole answers, shown in a popup; Call Hierarchy
+            // (D-596): the function at the caret, in its tool window.
             let Some(editor) = self.editors.active().map(|d| d.editor) else {
                 return false;
             };
             let (method, asked) = if *action == actions::TYPE_INFO {
                 ("textDocument/hover", analysis::Asked::TypeInfo)
+            } else if *action == actions::CALL_HIERARCHY {
+                (
+                    "textDocument/prepareCallHierarchy",
+                    analysis::Asked::CallHierarchy,
+                )
             } else {
                 ("textDocument/definition", analysis::Asked::QuickDefinition)
             };
@@ -14669,7 +14711,12 @@ impl WindowDelegate for Workbench {
             .contains(action)
                 && self.editors.active().is_some())
             || (*action == actions::RECENT_FILES && !self.recent_files.is_empty())
-            || ((*action == actions::TYPE_INFO || *action == actions::QUICK_DEFINITION)
+            || ([
+                actions::TYPE_INFO,
+                actions::QUICK_DEFINITION,
+                actions::CALL_HIERARCHY,
+            ]
+            .contains(action)
                 && self.editors.active().is_some())
             || self
                 .editors
@@ -16573,6 +16620,51 @@ mod tests {
     /// Type Info and Quick Definition (D-595): the hover's code block
     /// alone; a link's whole target range, or a location's next lines,
     /// fenced by the file's extension, with where it is.
+    /// Call Hierarchy (D-596): unavailable until it has a function; its
+    /// levels show as they come, an expanded one with nothing below
+    /// becomes a leaf, a row goes to its call, and Callees asks again.
+    #[test]
+    fn call_hierarchy_shows_levels_as_they_come() {
+        use call_hierarchy::{CallHierarchy, Direction, call_item};
+        use serde_json::json;
+        let (mut tree, mut wb, dir) = bench();
+        let action = CallHierarchy::action();
+        assert!(!wb.tool_window_available(&action));
+        let item = |name: &str, line: u32| {
+            let r = json!({ "start": { "line": line, "character": 3 }, "end": { "line": line, "character": 4 } });
+            let uri = oxide_lsp::path_to_uri(&dir.join("a.rs"));
+            call_item(&json!({ "name": name, "uri": uri, "range": r, "selectionRange": r }))
+                .unwrap()
+        };
+        wb.call_hierarchy.set_for_tests(item("f", 0));
+        assert!(wb.tool_window_available(&action));
+        wb.sync_available(&mut tree, &action);
+        wb.show_tool_window(&mut tree, &action, false);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        wb.call_hierarchy.sync(&mut tree, &mut wb.analysis);
+        assert_eq!(wb.call_hierarchy.rows(&mut tree), ["f"]);
+        let mut g = item("g", 5);
+        g.at = (6, 8);
+        wb.call_hierarchy.answer_for_tests(0, vec![g, item("f", 0)]);
+        wb.call_hierarchy.sync(&mut tree, &mut wb.analysis);
+        assert_eq!(wb.call_hierarchy.rows(&mut tree), ["f", "  g", "  f"]);
+        assert_eq!(
+            wb.call_hierarchy.target(1),
+            Some((dir.join("a.rs").as_path(), (6, 8)))
+        );
+        // Expanded: asked for (no server here, so nothing below).
+        wb.call_hierarchy.expand_row(&mut tree, 1);
+        wb.call_hierarchy.sync(&mut tree, &mut wb.analysis);
+        wb.call_hierarchy.sync(&mut tree, &mut wb.analysis);
+        assert_eq!(wb.call_hierarchy.rows(&mut tree), ["f", "  g", "  f"]);
+        assert!(!wb.call_hierarchy.file_tree().nodes[1].is_dir, "a leaf");
+        wb.call_hierarchy.click_for_tests(call_hierarchy::CALLEES);
+        wb.call_hierarchy.sync(&mut tree, &mut wb.analysis);
+        assert_eq!(wb.call_hierarchy.direction(), Direction::Callees);
+        assert_eq!(wb.call_hierarchy.rows(&mut tree), ["f"]);
+    }
+
     /// A language's server requests (D-595) are actions in View after
     /// Type Info, with their keys, and never among the tool windows.
     #[test]

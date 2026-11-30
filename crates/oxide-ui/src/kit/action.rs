@@ -245,6 +245,8 @@ pub mod actions {
     /// QuickImplementations (Quick Definition).
     pub const TYPE_INFO: Action = Action::new("editor.expressionTypeInfo");
     pub const QUICK_DEFINITION: Action = Action::new("editor.quickDefinition");
+    /// ⌃⌥H (D-596): IntelliJ's CallHierarchy.
+    pub const CALL_HIERARCHY: Action = Action::new("editor.callHierarchy");
     pub const REFORMAT_FILE: Action = Action::new("editor.reformatFile");
     pub const INCREASE_FONT_SIZE: Action = Action::new("editor.increaseFontSize");
     pub const DECREASE_FONT_SIZE: Action = Action::new("editor.decreaseFontSize");
@@ -529,6 +531,7 @@ impl Keymap {
             ("ctrl+alt+o", OPTIMIZE_IMPORTS),
             ("ctrl+shift+p", TYPE_INFO),
             ("alt+space", QUICK_DEFINITION),
+            ("ctrl+alt+h", CALL_HIERARCHY),
             ("cmd+alt+shift+l", REFORMAT_FILE),
             ("cmd+.", COLLAPSE_SELECTION),
             ("cmd+alt+.", GOTO_CUSTOM_REGION),
@@ -795,6 +798,7 @@ impl ActionRegistry {
             (OPTIMIZE_IMPORTS, "Optimize Imports"),
             (TYPE_INFO, "Type Info"),
             (QUICK_DEFINITION, "Quick Definition"),
+            (CALL_HIERARCHY, "Call Hierarchy"),
             (REFORMAT_FILE, "Reformat File…"),
             (ZOOM_IDE_IN, "Zoom In IDE"),
             (ZOOM_IDE_OUT, "Zoom Out IDE"),

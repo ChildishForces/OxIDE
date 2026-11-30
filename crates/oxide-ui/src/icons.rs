@@ -70,6 +70,7 @@ icon!(status_info, "statusInfo.svg");
 icon!(tool_window_notifications, "toolWindowNotifications.svg");
 icon!(status_error, "statusError.svg");
 icon!(tool_window_structure, "toolWindowStructure.svg");
+icon!(tool_window_hierarchy, "toolWindowHierarchy.svg");
 icon!(text, "text.svg");
 icon!(unknown, "unknown.svg");
 icon!(json, "json.svg");
@@ -173,6 +174,9 @@ icon!(test_terminated, "testTerminated.svg");
 icon!(run_restart_failed, "runRestartFailedTests.svg");
 icon!(general_expand_all, "generalExpandAll.svg");
 icon!(general_collapse_all, "generalCollapseAll.svg");
+// Call Hierarchy's Callers and Callees (D-596).
+icon!(hierarchy_supertypes, "hierarchySupertypes.svg");
+icon!(hierarchy_subtypes, "hierarchySubtypes.svg");
 icon!(gutter_run_success, "gutterRunSuccess.svg");
 icon!(gutter_run_error, "gutterRunError.svg");
 // What implements what (D-482): IntelliJ's `gutter/implementingMethod`,

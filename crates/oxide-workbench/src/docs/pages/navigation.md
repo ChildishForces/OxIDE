@@ -3,7 +3,7 @@ id: navigation
 title: Navigating code
 group: Navigation
 order: 31
-summary: Going to declarations, implementations and usages, usages highlighted at the caret, moving between methods, brackets and changes, Recent Locations, the Find tool window, the next problem, Back and Forward, File Structure and the Structure tool window, breadcrumbs, bookmarks, and moving between tabs.
+summary: Going to declarations, implementations and usages, usages highlighted at the caret, moving between methods, brackets and changes, Recent Locations, the Find tool window, the next problem, Back and Forward, File Structure and the Structure tool window, Call Hierarchy, breadcrumbs, bookmarks, and moving between tabs.
 ---
 OxIDE's code navigation follows IntelliJ's: the same commands, keys and popups. Most of it is in the **Navigate** menu. Going to declarations and usages asks the file's language server, so it works in any language whose server is running; File Structure, the Structure tool window and breadcrumbs come from the file's syntax and work as soon as the file opens.
 
@@ -145,6 +145,16 @@ Each symbol has its kind's icon and, where the language has visibility, a padloc
 The Structure tool window ({{action:toolwindow.structure}}) shows the same tree as the File Structure popup, docked in the lower half of the left side. It follows the active editor: it rebuilds as you type and selects the symbol around the caret as you move. Press Enter or double-click a symbol to go to it.
 
 A tab without structure (a diff, an agent chat, or no tab at all) shows "Nothing to show".
+
+## Call Hierarchy
+
+{{action:editor.callHierarchy}} (**Navigate** menu) shows the function at the caret in the Hierarchy tool window on the right, with the functions that call it. Each level is asked of the language server when you expand it. A function that calls itself further up isn't expanded again.
+
+- **Each row** shows the function's name, then its file and line, and how many calls it makes if more than one.
+- **Enter or a double-click** goes to the row: for a caller, to its first call; for a callee, to the function itself.
+- **The toolbar** down the left switches between **Caller Hierarchy** (who calls it) and **Callee Hierarchy** (what it calls), asks again (**Refresh**), and collapses the tree.
+
+The Hierarchy tool window's button appears once it has something to show. If the caret isn't on a function, or the file's language server doesn't support call hierarchies, the status bar says "No function at the caret".
 
 ## Breadcrumbs
 

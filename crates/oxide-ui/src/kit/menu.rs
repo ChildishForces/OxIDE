@@ -205,6 +205,7 @@ impl MenuBar {
                         A(GOTO_FILE),
                         A(GOTO_SYMBOL),
                         A(FILE_STRUCTURE),
+                        A(CALL_HIERARCHY),
                         Sep,
                         A(GOTO_DECLARATION),
                         A(GOTO_IMPLEMENTATION),

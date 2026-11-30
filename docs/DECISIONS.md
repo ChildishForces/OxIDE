@@ -8832,6 +8832,15 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
 - **Tests:** `oxide-lang-rust`: expansion, external docs and their empty answers. `oxide-workbench`: Type Info and Quick Definition answers; the requests' place in the menu, keymap and registry.
 - **Live check** (copy of `axum-service`): Expand Macro on `tracing::info!` shows the 141-line expansion; Type Info on `info` shows `tracing::macros`; Quick Definition on `with_graceful_shutdown` shows axum's source and path. Expand Macro on `derive` in `#[derive(Clone)]` says there's no macro call: rust-analyzer expands a derive only from the derive's own name. External Documentation's browser opening wasn't checked live (a snapshot can't open a browser); its answer mapping is tested.
 
+### D-596 · Call Hierarchy (S4)
+
+- **What:** ⌃⌥H (IntelliJ's CallHierarchy, Navigate menu) shows the function at the caret in a new **Hierarchy** tool window on the right, IntelliJ's: callers by default, callees by the toolbar, a level at a time, from the language server's standard `callHierarchy` requests, so any language whose server has them gets it. Rows go to a caller's first call (to the callee itself for callees). A function already further up isn't expanded again. The window is unavailable (no stripe button) until it has a function.
+- **How:** `Analysis::ask` sends any request by id and keeps several in flight (answers keyed by server and id, as ids are per client); `TreeView::owner_loads` lets an owner fill unloaded nodes when expanded rather than the tree reading the disk, and keeps expansion by node id.
+- **Labels inline, not detail columns:** the first cut used the tree's right-aligned detail columns for file:line and the call count; in a narrow window (callees of `list`: `unwrap result.rs:1225` …) they squeezed the names to one letter. Now the place follows the name, muted, as IntelliJ's.
+- **Icons:** IntelliJ's `toolwindows/hierarchy` (20×20) and `hierarchy/supertypes` and `subtypes`, which IntelliJ's call hierarchy uses for Callers and Callees (Apache-2.0, credited in the icons' README). Rows have no kind icons: the server gives an LSP symbol kind, and OxIDE's symbol icons are keyed by the grammar's kinds; a mapping can come later.
+- **Tests:** `oxide-ui`: owner loads report expansions once without reading anything, and keep ids. `oxide-workbench`: answers decoded (callers to their call, counts), recursion stopped, labels; in a workbench, the window unavailable then shown, levels as they come, an empty level a leaf, a row's target, Callees asking again.
+- **Live check** (copy of `axum-service`, rust-analyzer): callers of `AppState::list` → the `list` handler (todos.rs:18) → `router` (todos.rs:13), expanded by a click; callees: `unwrap`, `read`, `collect`, `cloned`, `filter (2 calls)` and so on.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
