@@ -18,7 +18,7 @@ Most commands are in the **Git** menu:
 | {{action:git.branches}} | Opens the Branches popup |
 | {{action:git.fetch}} | Fetches from every remote |
 | {{action:git.pull}} | Updates the current branch from its upstream |
-| {{action:git.push}} | Pushes the current branch |
+| {{action:git.push}} | Opens the Push dialog for the current branch |
 | {{action:git.init}} | Makes the project folder a Git repository |
 
 ## Without a repository
@@ -79,13 +79,28 @@ File names in the Project view and on editor tabs take their Git status colour: 
 
 ## Pushing, pulling and fetching
 
-- {{action:git.push}} pushes the current branch. The first time a branch is pushed, OxIDE sets its upstream on `origin`.
+- {{action:git.push}} opens **Push Commits**, to review what goes before it goes (see [Pushing](#pushing)).
 - {{action:git.pull}} updates the current branch from its upstream, merging or rebasing as your Git configuration says.
 - {{action:git.fetch}} fetches from every remote and prunes branches deleted there.
 
 While an operation runs, it shows among the background tasks at the right of the status bar; its result (or git's error) shows in the status bar when it ends. To fetch every time the project opens, turn on **Settings ▸ Version Control ▸ Git ▸ Fetch when the project opens**.
 
 If `git` isn't on your path, set **Settings ▸ Version Control ▸ Git ▸ Path to Git executable**.
+
+## Pushing
+
+{{action:git.push}}, **Push…** in a branch's menu, and **Commit and Push…** open the **Push Commits** dialog:
+
+- **The target** at the top: the branch, the remote (a list when there are several) and the branch it goes to there, which you can change. **New** means it doesn't exist there yet; pushing it sets it as the branch's upstream. Without a remote, **Define remote** adds one (a name and a URL).
+- **The commits** that would be pushed, and the files the selected one changes; double-click a file to see its diff.
+- A warning when the push would be rejected because the remote has commits your branch doesn't (as last fetched).
+- **Push tags:** with **All** (every tag) or **Current Branch** (the tags on the commits pushed). **Run Git hooks** appears when the repository has a pre-push hook; turn it off to skip it.
+
+**Push** pushes. Its ▾ has **Force Push**, which replaces the remote branch with yours (with `--force-with-lease`, so it refuses if the remote moved on since you fetched; **Settings ▸ Advanced Settings ▸ Version Control. Git** can make it a plain `--force`). OxIDE asks first, unless you ticked **Don't warn about this target** for that branch before. Force pushing to a protected branch isn't allowed: **Settings ▸ Version Control ▸ Git ▸ Protected branches** lists them (`master, main` to start with; each a regular expression for the whole name), and **Load branch protection rules from GitHub** adds a GitHub repository's protected branches when the GitHub CLI (`gh`) is installed and signed in.
+
+If the remote has moved on, **Push Rejected** offers **Merge** or **Rebase** (your branch onto the remote's), then pushes again; **Force Push** too, unless the branch is protected. Tick **Remember the update method and update silently in the future** to have it do that without asking (**Settings ▸ Version Control ▸ Git ▸ Auto-update if push of the current branch was rejected**, with the **Update method**).
+
+**Commit and Push…** commits, then opens the Push dialog. **Show Push dialog for Commit and Push** turned off pushes straight away; **Show Push dialog only when committing to protected branches** shows it for those only.
 
 ## The branch widget
 

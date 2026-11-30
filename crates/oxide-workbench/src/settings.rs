@@ -1085,6 +1085,66 @@ pub fn platform() -> Vec<SettingDef> {
             "Version Control/Git",
             true,
         ),
+        // Push (D-650), IntelliJ's Version Control ▸ Git.
+        SettingDef::choice(
+            "git.update_method",
+            "Update method",
+            "Version Control/Git",
+            &[("merge", "Merge"), ("rebase", "Rebase")],
+            "merge",
+        )
+        .section("Update")
+        .help("How a rejected push updates the branch before pushing again, when it does so without asking.")
+        .per_project(),
+        SettingDef::bool(
+            "git.auto_update_on_push_rejected",
+            "Auto-update if push of the current branch was rejected",
+            "Version Control/Git",
+            false,
+        )
+        .section("Push")
+        .per_project(),
+        SettingDef::bool(
+            "git.push_dialog",
+            "Show Push dialog for Commit and Push",
+            "Version Control/Git",
+            true,
+        )
+        .section("Push")
+        .per_project(),
+        SettingDef::bool(
+            "git.push_dialog_protected_only",
+            "Show Push dialog only when committing to protected branches",
+            "Version Control/Git",
+            false,
+        )
+        .section("Push")
+        .per_project(),
+        SettingDef::text(
+            "git.protected_branches",
+            "Protected branches:",
+            "Version Control/Git",
+            "master, main",
+        )
+        .section("Push")
+        .help("Branches that can't be force-pushed and whose pushed commits can't be rewritten. Comma-separated; each a regular expression for the whole name.")
+        .per_project(),
+        SettingDef::bool(
+            "git.github_protection_rules",
+            "Load branch protection rules from GitHub",
+            "Version Control/Git",
+            true,
+        )
+        .section("Push")
+        .help("Adds the GitHub repository's protected branches (read with the GitHub CLI, `gh`, when it's installed and signed in).")
+        .per_project(),
+        SettingDef::bool(
+            "git.force_with_lease",
+            "Use '--force-with-lease' when calling force push from IDE instead of just '--force'",
+            "Advanced Settings",
+            true,
+        )
+        .section("Version Control. Git"),
     ];
     // Each page's sections (D-324), as OpenIDEA's titled separators.
     const SECTIONS: &[(&str, &str)] = &[

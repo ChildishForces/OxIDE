@@ -12,3 +12,4 @@ license.workspace = true
 gix = { version = "0.90", default-features = false, features = ["status", "blame", "revision", "blob-diff", "dirwalk", "index", "excludes", "attributes", "sha1", "parallel"] }
 imara-diff = "0.2"
 oxide-text.workspace = true
+regex = "1"

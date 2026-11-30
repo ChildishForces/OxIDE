@@ -4841,6 +4841,7 @@ dependencies = [
  "gix",
  "imara-diff",
  "oxide-text",
+ "regex",
 ]
 
 [[package]]

@@ -66,6 +66,8 @@ pub struct PopUpButton {
     on_open: Option<OnOpen>,
     /// 24 px tall instead of 28, as a small field (a toolbar's, D-557).
     small: bool,
+    /// Off (D-650): muted, its list doesn't open.
+    disabled: bool,
 }
 
 impl PopUpButton {
@@ -86,6 +88,7 @@ impl PopUpButton {
             text_hover: false,
             on_open: None,
             small: false,
+            disabled: false,
         }
     }
 
@@ -124,6 +127,17 @@ impl PopUpButton {
     /// A heading with nothing to choose from: just its title.
     fn inert(&self) -> bool {
         self.heading.is_some() && self.options.len() < 2
+    }
+
+    /// On or off (D-650: Push tags' mode while Push tags is off). Returns
+    /// whether that changed.
+    pub fn set_enabled(&mut self, on: bool) -> bool {
+        if self.disabled == !on {
+            return false;
+        }
+        self.disabled = !on;
+        self.shaped = None;
+        true
     }
 
     /// Its titles' style: the UI font, or a heading's bold.
@@ -215,7 +229,11 @@ impl PopUpButton {
     }
 
     fn open_list(&mut self, cx: &mut EventCx) {
-        if self.open.is_some_and(|o| cx.is_overlay(o)) || self.options.is_empty() || self.inert() {
+        if self.open.is_some_and(|o| cx.is_overlay(o))
+            || self.options.is_empty()
+            || self.inert()
+            || self.disabled
+        {
             return;
         }
         let b = cx.bounds();
@@ -419,13 +437,14 @@ impl Widget for PopUpButton {
             .as_ref()
             .is_none_or(|(sc, t, _)| *sc != s || *t != title)
         {
-            let l = cx.text.shape_line(
-                &title,
-                &[],
-                theme::UI_TEXT.get(),
-                &ui_style(theme::UI_FONT_SIZE),
-                s,
-            );
+            let color = if self.disabled {
+                theme::TEXT_MUTED.get()
+            } else {
+                theme::UI_TEXT.get()
+            };
+            let l = cx
+                .text
+                .shape_line(&title, &[], color, &ui_style(theme::UI_FONT_SIZE), s);
             self.shaped = Some((s, title, l));
         }
         let line = &self.shaped.as_ref().unwrap().2;
@@ -500,6 +519,9 @@ impl Widget for PopUpButton {
         }
         cx.node.set_role(accesskit::Role::ComboBox);
         cx.node.set_value(self.title());
+        if self.disabled {
+            cx.node.set_disabled();
+        }
         cx.node.add_action(accesskit::Action::Click);
     }
 

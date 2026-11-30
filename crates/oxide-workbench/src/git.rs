@@ -94,6 +94,14 @@ pub enum Done {
         Result<Vec<oxide_git::Commit>, String>,
     ),
     CommitFiles(String, Vec<(char, PathBuf)>),
+    /// What a push would send, and its commits' files (D-650); `true`:
+    /// asked for by Commit and Push.
+    PushInfo(Result<crate::push_dialog::Loaded, String>, bool),
+    /// A push's result (D-650), and what it was.
+    Pushed(
+        Result<String, oxide_git::push::PushError>,
+        oxide_git::push::PushRequest,
+    ),
     /// The repository's worktrees (D-428).
     Worktrees(Result<Vec<oxide_git::worktree::Listed>, String>),
     /// `HEAD` moved (a commit, a checkout, a pull): what was worked out
@@ -623,7 +631,10 @@ impl Git {
                 _ => {}
             }
         }
-        if done.iter().any(|d| matches!(d, Done::Op(..))) {
+        if done
+            .iter()
+            .any(|d| matches!(d, Done::Op(..) | Done::Pushed(..)))
+        {
             self.refresh();
         }
         done

@@ -80,6 +80,7 @@ mod problems;
 pub mod profile;
 pub mod profiles;
 mod project_widget;
+mod push_dialog;
 pub mod reformat_dialog;
 mod rename;
 mod run;
@@ -1364,6 +1365,15 @@ pub struct Workbench {
     /// progress.
     signatures: Vec<language::SignatureContribution>,
     sig_flow: Option<SigFlow>,
+    /// Git ▸ Push (D-650): the dialog and what follows it.
+    push_flow: Option<PushFlow>,
+    /// Commit and Push's commit is under way (D-650).
+    push_after_commit: bool,
+    /// The branch the Push dialog is for (`None`: the current one).
+    push_local: Option<String>,
+    /// What pushing remembers per project: the Push tags mode, and the
+    /// targets force-pushed without the warning.
+    push_memory: PushMemory,
     /// A run (or debug: true) asked about, to show the question for on
     /// the next frame.
     rerun_ask_name: Option<(String, bool)>,
@@ -1868,6 +1878,77 @@ enum Anything {
     /// A recent project, to open (D-639: IntelliJ's
     /// `RunAnythingRecentProjectProvider`).
     Project(std::path::PathBuf),
+}
+
+/// Git ▸ Push's steps (D-650).
+enum PushFlow {
+    /// The commits being read; `true`: after Commit and Push.
+    Loading,
+    Open(push_dialog::PushDialog),
+    /// "You're going to force push to …" (Force Push, Cancel; Don't warn
+    /// about this target).
+    ForceConfirm {
+        overlay: WidgetId,
+        choice: Rc<std::cell::Cell<Option<usize>>>,
+        dont_warn: Rc<std::cell::Cell<bool>>,
+        request: oxide_git::push::PushRequest,
+    },
+    /// Define Remote: Name and URL.
+    DefineRemote {
+        overlay: WidgetId,
+        choice: Rc<std::cell::Cell<Option<usize>>>,
+        name: Rc<RefCell<String>>,
+        url: Rc<RefCell<String>>,
+    },
+    Pushing,
+    /// Push Rejected: Merge, Rebase (Force Push when allowed), Cancel;
+    /// remember the method.
+    Rejected {
+        overlay: WidgetId,
+        choice: Rc<std::cell::Cell<Option<usize>>>,
+        remember: Rc<std::cell::Cell<bool>>,
+        request: oxide_git::push::PushRequest,
+        force_allowed: bool,
+    },
+}
+
+/// What pushing remembers per project (D-650).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct PushMemory {
+    tags: Option<oxide_git::push::TagMode>,
+    force_targets: Vec<String>,
+}
+
+impl PushMemory {
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "tags": match self.tags {
+                Some(oxide_git::push::TagMode::All) => "all",
+                Some(oxide_git::push::TagMode::Follow) => "follow",
+                None => "",
+            },
+            "force_targets": self.force_targets,
+        })
+    }
+
+    fn from_json(v: &serde_json::Value) -> Self {
+        PushMemory {
+            tags: match v.get("tags").and_then(serde_json::Value::as_str) {
+                Some("all") => Some(oxide_git::push::TagMode::All),
+                Some("follow") => Some(oxide_git::push::TagMode::Follow),
+                _ => None,
+            },
+            force_targets: v
+                .get("force_targets")
+                .and_then(serde_json::Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }
+    }
 }
 
 /// The "Process 'X' Is Running" question while it's open (D-642).
@@ -2744,6 +2825,10 @@ impl Workbench {
             import_dialog: None,
             signatures: Vec::new(),
             sig_flow: None,
+            push_flow: None,
+            push_memory: PushMemory::default(),
+            push_after_commit: false,
+            push_local: None,
             rerun_ask_name: None,
             rerun_ask: None,
             next_refactor_tag: 0,
@@ -7339,6 +7424,7 @@ impl Workbench {
         self.run_change_signature(tree);
         self.run_move(tree);
         self.run_move_files(tree);
+        self.run_push_flow(tree);
     }
 
     /// Auto-import (D-601): ask about the names the server couldn't
@@ -13724,6 +13810,7 @@ impl Workbench {
             .cloned()
             .collect();
         ws.branches = self.branch_memory.to_json();
+        ws.branches["push"] = self.push_memory.to_json();
         ws.folders = self.folders.marks_json();
         ws.stripes = self.stripe_order(tree);
         // Where Find in Files' and Settings' windows were (ADR 0013,
@@ -13789,6 +13876,7 @@ impl Workbench {
         self.recent_files = ws.recent.clone();
         self.bookmarks = ws.bookmarks.clone();
         self.branch_memory = branches::model::Memory::from_json(&ws.branches);
+        self.push_memory = PushMemory::from_json(&ws.branches["push"]);
         // Folders marked (D-382): read again with them.
         self.folders.set_marks_json(&ws.folders);
         if !self.folders.marks.is_empty() {
@@ -15441,9 +15529,22 @@ impl Workbench {
                         self.open_diff(tree, &path, text.unwrap_or_default(), &title);
                     }
                 }
+                git::Done::PushInfo(result, after_commit) => {
+                    self.push_loaded(tree, result, after_commit);
+                }
+                git::Done::Pushed(result, request) => {
+                    self.pushed(tree, result, request);
+                }
                 git::Done::Op(title, result) => {
                     if title.starts_with("Commit") && result.is_ok() {
                         self.commit.committed(tree);
+                    }
+                    // Commit and Push (D-650): on to the push.
+                    if title == "Commit and Push"
+                        && std::mem::take(&mut self.push_after_commit)
+                        && result.is_ok()
+                    {
+                        self.start_push(None, None, true);
                     }
                     // The Worktrees page's list after its own operations.
                     if title.ends_with("Worktree") {
@@ -15850,14 +15951,468 @@ impl Workbench {
                     self.save_everything(tree);
                     let title = if push { "Commit and Push" } else { "Commit" };
                     let signoff = self.settings.bool("git.signoff");
+                    // Commit and Push (D-650): the commit, then the Push
+                    // dialog as the settings say (or the push).
+                    if push {
+                        self.push_after_commit = true;
+                    }
                     self.git.run(title, move |root| {
                         let out = oxide_git::cli::commit(root, &files, &message, amend, signoff)?;
-                        if push {
-                            oxide_git::cli::push(root)
-                        } else {
-                            Ok(out.lines().next().unwrap_or("").to_string())
-                        }
+                        Ok(out.lines().next().unwrap_or("").to_string())
                     });
+                }
+            }
+        }
+    }
+
+    /// The protected branch patterns (D-650): the setting's, and
+    /// GitHub's when loaded.
+    fn protected_patterns(&self, github: &[String]) -> Vec<String> {
+        let mut p = oxide_git::push::patterns(&self.settings.text("git.protected_branches"));
+        p.extend(github.iter().cloned());
+        p
+    }
+
+    /// Git ▸ Push… (D-650): what it would send, read off the UI thread,
+    /// then the dialog (or, after Commit and Push without it, the push).
+    fn start_push(&mut self, remote: Option<String>, target: Option<String>, after_commit: bool) {
+        self.start_push_of(None, remote, target, after_commit);
+    }
+
+    /// Push `local` (`None`: the current branch): the branches popup's
+    /// Push for another branch opens the dialog for it too, as IntelliJ's.
+    fn start_push_of(
+        &mut self,
+        local: Option<String>,
+        remote: Option<String>,
+        target: Option<String>,
+        after_commit: bool,
+    ) {
+        self.push_local = local.clone();
+        if self.git.repo.is_none() {
+            self.notice = Some("No Git repository".into());
+            return;
+        }
+        if matches!(self.push_flow, Some(PushFlow::Pushing)) {
+            self.notice = Some("A push is under way".into());
+            return;
+        }
+        let github = self.settings.bool("git.github_protection_rules");
+        if !matches!(self.push_flow, Some(PushFlow::Open(_))) {
+            self.push_flow = Some(PushFlow::Loading);
+        }
+        self.git.spawn(move |root| {
+            git::Done::PushInfo(
+                push_dialog::load(
+                    root,
+                    local.as_deref(),
+                    remote.as_deref(),
+                    target.as_deref(),
+                    github,
+                ),
+                after_commit,
+            )
+        });
+    }
+
+    /// What a push would send came back: the dialog (shown again for a
+    /// new target), or after Commit and Push without the dialog, the push.
+    fn push_loaded(
+        &mut self,
+        tree: &mut WidgetTree,
+        result: Result<push_dialog::Loaded, String>,
+        after_commit: bool,
+    ) {
+        let l = match result {
+            Ok(l) => l,
+            Err(e) => {
+                self.push_flow = None;
+                self.notice = Some(format!("Push failed: {}", e.lines().next().unwrap_or("")));
+                return;
+            }
+        };
+        let protected =
+            oxide_git::push::is_protected(&l.info.target, &self.protected_patterns(&l.github));
+        // Commit and Push: the dialog as the settings say.
+        if after_commit {
+            let show = self.settings.bool("git.push_dialog")
+                && (!self.settings.bool("git.push_dialog_protected_only") || protected);
+            if !show {
+                if let (Some(remote), Some(branch)) = (l.info.remote.clone(), l.info.branch.clone())
+                {
+                    let request = oxide_git::push::PushRequest {
+                        remote,
+                        branch,
+                        target: l.info.target.clone(),
+                        set_upstream: !l.info.has_upstream,
+                        force: None,
+                        tags: self.push_memory.tags,
+                        no_verify: false,
+                    };
+                    self.do_push(request);
+                } else {
+                    self.push_flow = None;
+                    self.notice = Some("Nothing to push to: no remote".into());
+                }
+                return;
+            }
+        }
+        if let Some(PushFlow::Open(d)) = self.push_flow.take() {
+            d.close(tree);
+        }
+        let repo = self
+            .git
+            .repo
+            .as_ref()
+            .and_then(|r| {
+                r.root()
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+            })
+            .unwrap_or_default();
+        let d = push_dialog::PushDialog::show(
+            tree,
+            &repo,
+            l.info,
+            l.files,
+            self.push_memory.tags,
+            protected,
+        );
+        self.push_flow = Some(PushFlow::Open(d));
+    }
+
+    /// Push in the background; the result comes back as `pushed`.
+    fn do_push(&mut self, request: oxide_git::push::PushRequest) {
+        self.push_flow = Some(PushFlow::Pushing);
+        self.git.spawn(move |root| {
+            let r = oxide_git::push::push(root, &request);
+            git::Done::Pushed(r, request)
+        });
+    }
+
+    /// A push's result (D-650): a notice; a rejection asks (or updates
+    /// without asking, as the settings say) and pushes again.
+    fn pushed(
+        &mut self,
+        tree: &mut WidgetTree,
+        result: Result<String, oxide_git::push::PushError>,
+        request: oxide_git::push::PushRequest,
+    ) {
+        use oxide_git::push::PushError;
+        self.push_flow = None;
+        match result {
+            Ok(msg) => self.notice = Some(msg),
+            Err(PushError::Other(e)) => {
+                self.notice = Some(format!(
+                    "Push failed: {}",
+                    e.lines()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("")
+                        .trim()
+                ));
+            }
+            Err(PushError::Rejected(_)) if request.force.is_some() => {
+                self.notice = Some(format!(
+                    "Force push to {}/{} was rejected: the remote changed since it was fetched",
+                    request.remote, request.target
+                ));
+            }
+            Err(PushError::Rejected(_)) => {
+                if self.settings.bool("git.auto_update_on_push_rejected") {
+                    let rebase = self.settings.text("git.update_method") == "rebase";
+                    self.update_and_push(request, rebase);
+                    return;
+                }
+                let protected =
+                    oxide_git::push::is_protected(&request.target, &self.protected_patterns(&[]));
+                let msg1 = format!(
+                    "Push of the current branch \u{201c}{}\u{201d} was rejected.",
+                    request.branch
+                );
+                let msg2 = "Remote changes need to be merged before pushing.".to_string();
+                let remember = Rc::new(std::cell::Cell::new(false));
+                let r2 = remember.clone();
+                let content: oxide_ui::kit::widgets::DialogContent = Box::new(move |tree, body| {
+                    tree.add_child(
+                        body,
+                        oxide_ui::kit::widgets::Toggle::new(
+                            "Remember the update method and update silently in the future. Change this later in Settings | Version Control.",
+                            false,
+                        )
+                        .on_change(move |_, on| r2.set(on)),
+                    );
+                });
+                let buttons: &[&str] = if protected {
+                    &["Merge", "Rebase", "Cancel"]
+                } else {
+                    &["Merge", "Rebase", "Cancel", "Force Push"]
+                };
+                let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show_with(
+                    tree,
+                    "Push Rejected",
+                    &[&msg1, &msg2],
+                    Some(content),
+                    buttons,
+                    0,
+                    2,
+                );
+                self.push_flow = Some(PushFlow::Rejected {
+                    overlay,
+                    choice,
+                    remember,
+                    request,
+                    force_allowed: !protected,
+                });
+            }
+        }
+    }
+
+    /// Merge or rebase onto the remote's branch, then push again (Push
+    /// Rejected's Merge or Rebase).
+    fn update_and_push(&mut self, request: oxide_git::push::PushRequest, rebase: bool) {
+        self.push_flow = Some(PushFlow::Pushing);
+        self.git.spawn(move |root| {
+            let r = oxide_git::push::update_and_push(root, &request, rebase);
+            git::Done::Pushed(r, request)
+        });
+    }
+
+    /// Each frame: the push dialog and its questions.
+    fn run_push_flow(&mut self, tree: &mut WidgetTree) {
+        let Some(flow) = self.push_flow.take() else {
+            return;
+        };
+        match flow {
+            PushFlow::Loading | PushFlow::Pushing => self.push_flow = Some(flow),
+            PushFlow::Open(mut d) => match d.poll(tree) {
+                None => self.push_flow = Some(PushFlow::Open(d)),
+                Some(push_dialog::Outcome::Cancel) => d.close(tree),
+                Some(push_dialog::Outcome::Diff {
+                    commit,
+                    parent,
+                    path,
+                }) => {
+                    if let Some(root) = self.git.repo.as_ref().map(|r| r.root().to_path_buf()) {
+                        self.git.pair(&root.join(&path), parent, &commit);
+                    }
+                    self.push_flow = Some(PushFlow::Open(d));
+                }
+                Some(push_dialog::Outcome::Reload { remote, target }) => {
+                    self.push_flow = Some(PushFlow::Open(d));
+                    let local = self.push_local.clone();
+                    self.start_push_of(local, Some(remote), Some(target), false);
+                }
+                Some(push_dialog::Outcome::DefineRemote) => {
+                    d.close(tree);
+                    let (name, url) = (
+                        Rc::new(RefCell::new("origin".to_string())),
+                        Rc::new(RefCell::new(String::new())),
+                    );
+                    let (n2, u2) = (name.clone(), url.clone());
+                    let content: oxide_ui::kit::widgets::DialogContent =
+                        Box::new(move |tree, body| {
+                            use oxide_ui::kit::widgets::{Label, TextField};
+                            tree.add_child(body, Label::new("Name:"));
+                            let mut f = TextField::new("origin")
+                                .width(360.0)
+                                .on_change(move |_, t| *n2.borrow_mut() = t.to_string());
+                            f.set_text("origin");
+                            tree.add_child(body, f);
+                            tree.add_child(body, Label::new("URL:"));
+                            let f = tree.add_child(
+                                body,
+                                TextField::new("")
+                                    .width(360.0)
+                                    .on_change(move |_, t| *u2.borrow_mut() = t.to_string()),
+                            );
+                            tree.set_focus(Some(f));
+                        });
+                    let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show_with(
+                        tree,
+                        "Define Remote",
+                        &[],
+                        Some(content),
+                        &["OK", "Cancel"],
+                        0,
+                        1,
+                    );
+                    self.push_flow = Some(PushFlow::DefineRemote {
+                        overlay,
+                        choice,
+                        name,
+                        url,
+                    });
+                }
+                Some(push_dialog::Outcome::Push { mut request, force }) => {
+                    // The tags mode is remembered, as IntelliJ's.
+                    self.push_memory.tags = request.tags;
+                    if !force {
+                        d.close(tree);
+                        self.do_push(request);
+                        return;
+                    }
+                    if oxide_git::push::is_protected(&request.target, &self.protected_patterns(&[]))
+                    {
+                        self.notice =
+                            Some(format!("Force push to {} is prohibited", request.target));
+                        self.push_flow = Some(PushFlow::Open(d));
+                        return;
+                    }
+                    d.close(tree);
+                    request.force = Some(self.settings.bool("git.force_with_lease"));
+                    let target = format!("{}/{}", request.remote, request.target);
+                    if self.push_memory.force_targets.contains(&target) {
+                        self.do_push(request);
+                        return;
+                    }
+                    let dont_warn = Rc::new(std::cell::Cell::new(false));
+                    let d2 = dont_warn.clone();
+                    let content: oxide_ui::kit::widgets::DialogContent =
+                        Box::new(move |tree, body| {
+                            tree.add_child(
+                                body,
+                                oxide_ui::kit::widgets::Toggle::new(
+                                    "Don't warn about this target",
+                                    false,
+                                )
+                                .on_change(move |_, on| d2.set(on)),
+                            );
+                        });
+                    let msg = format!(
+                        "You're going to force push to {target}. It may overwrite commits at the remote. Are you sure you want to proceed?"
+                    );
+                    let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show_with(
+                        tree,
+                        "Force Push",
+                        &[&msg],
+                        Some(content),
+                        &["Force Push", "Cancel"],
+                        1,
+                        1,
+                    );
+                    self.push_flow = Some(PushFlow::ForceConfirm {
+                        overlay,
+                        choice,
+                        dont_warn,
+                        request,
+                    });
+                }
+            },
+            PushFlow::ForceConfirm {
+                overlay,
+                choice,
+                dont_warn,
+                request,
+            } => {
+                let Some(c) = choice.get() else {
+                    if tree.is_overlay(overlay) {
+                        self.push_flow = Some(PushFlow::ForceConfirm {
+                            overlay,
+                            choice,
+                            dont_warn,
+                            request,
+                        });
+                    }
+                    return;
+                };
+                tree.close_overlay(overlay);
+                if c == 0 {
+                    if dont_warn.get() {
+                        let target = format!("{}/{}", request.remote, request.target);
+                        if !self.push_memory.force_targets.contains(&target) {
+                            self.push_memory.force_targets.push(target);
+                        }
+                    }
+                    self.do_push(request);
+                }
+            }
+            PushFlow::DefineRemote {
+                overlay,
+                choice,
+                name,
+                url,
+            } => {
+                let Some(c) = choice.get() else {
+                    if tree.is_overlay(overlay) {
+                        self.push_flow = Some(PushFlow::DefineRemote {
+                            overlay,
+                            choice,
+                            name,
+                            url,
+                        });
+                    }
+                    return;
+                };
+                tree.close_overlay(overlay);
+                if c == 0 {
+                    let (n, u) = (
+                        name.borrow().trim().to_string(),
+                        url.borrow().trim().to_string(),
+                    );
+                    if n.is_empty() || u.is_empty() {
+                        self.notice = Some("Enter the remote's name and URL".into());
+                        return;
+                    }
+                    if let Some(root) = self.git.repo.as_ref().map(|r| r.root().to_path_buf()) {
+                        match oxide_git::push::add_remote(&root, &n, &u) {
+                            Ok(_) => self.start_push(Some(n), None, false),
+                            Err(e) => {
+                                self.notice = Some(format!(
+                                    "Could not add remote: {}",
+                                    e.lines().next().unwrap_or("")
+                                ))
+                            }
+                        }
+                    }
+                }
+            }
+            PushFlow::Rejected {
+                overlay,
+                choice,
+                remember,
+                request,
+                force_allowed,
+            } => {
+                let Some(c) = choice.get() else {
+                    if tree.is_overlay(overlay) {
+                        self.push_flow = Some(PushFlow::Rejected {
+                            overlay,
+                            choice,
+                            remember,
+                            request,
+                            force_allowed,
+                        });
+                    }
+                    return;
+                };
+                tree.close_overlay(overlay);
+                match c {
+                    0 | 1 => {
+                        let rebase = c == 1;
+                        if remember.get() {
+                            let scope = settings::Scope::Project;
+                            self.settings.set(
+                                "git.update_method",
+                                Some(serde_json::Value::String(
+                                    if rebase { "rebase" } else { "merge" }.into(),
+                                )),
+                                scope,
+                            );
+                            self.settings.set(
+                                "git.auto_update_on_push_rejected",
+                                Some(serde_json::Value::Bool(true)),
+                                scope,
+                            );
+                            self.save_settings();
+                        }
+                        self.update_and_push(request, rebase);
+                    }
+                    3 if force_allowed => {
+                        let mut r = request;
+                        r.force = Some(self.settings.bool("git.force_with_lease"));
+                        self.do_push(r);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -16340,15 +16895,8 @@ impl Workbench {
                 Op::Push(name) if cur.as_deref() == Some(name.as_str()) => {
                     self.perform_action_without_cx(tree, &GIT_PUSH);
                 }
-                Op::Push(name) => {
-                    let remote = branches::model::remotes(&b)
-                        .into_iter()
-                        .next()
-                        .unwrap_or_else(|| "origin".into());
-                    self.git.run(&format!("Push {name}"), move |root| {
-                        ops::push_branch(root, &name, &remote)
-                    });
-                }
+                // Another branch: the Push dialog for it (D-650).
+                Op::Push(name) => self.start_push_of(Some(name), None, None, false),
                 Op::Rename(from) => {
                     let upstream = b
                         .refs
@@ -17815,7 +18363,7 @@ impl Workbench {
         } else if *action == GIT_PULL {
             self.git.run("Pull", oxide_git::cli::pull);
         } else if *action == GIT_PUSH {
-            self.git.run("Push", oxide_git::cli::push);
+            self.start_push(None, None, false);
         } else if *action == GOTO_LINE {
             self.show_goto_line(tree);
         } else if *action == debug::DEBUG || *action == debug::DEBUG_CONTEXT {

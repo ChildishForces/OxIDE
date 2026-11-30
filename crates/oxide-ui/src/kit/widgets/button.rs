@@ -220,6 +220,12 @@ impl Button {
         self
     }
 
+    /// Make it split (or change its ▾'s menu) after it's built (D-650: a
+    /// dialog's Push ▾ Force Push).
+    pub fn set_menu(&mut self, f: impl FnMut(&mut EventCx) + 'static) {
+        self.menu = Some(Box::new(f));
+    }
+
     /// The ▾'s name to accessibility, e.g. "Choose the agent".
     pub fn menu_titled(mut self, title: impl Into<String>) -> Self {
         self.menu_title = title.into();
