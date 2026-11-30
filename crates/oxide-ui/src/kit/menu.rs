@@ -243,6 +243,7 @@ impl MenuBar {
                         Sep,
                         A(INSERT_LIVE_TEMPLATE),
                         A(SURROUND_WITH_LIVE_TEMPLATE),
+                        A(SAVE_AS_LIVE_TEMPLATE),
                         Sep,
                         A(CODE_COMPLETION),
                         A(COMPLETE_STATEMENT),

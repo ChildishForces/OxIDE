@@ -92,7 +92,7 @@ size = 14
 - OxIDE watches the file: save it and the change applies straight away, as if you had changed it in the window.
 - If the file can't be read (a TOML syntax error, say), OxIDE keeps the values it had and says what's wrong in the status bar.
 - Keys OxIDE doesn't recognise are kept, so a setting from a plugin or language that isn't installed right now isn't lost.
-- Keyboard shortcuts you've changed are kept here too, under `[keymap]` (see [Keymap](doc:keymap)).
+- Keyboard shortcuts you've changed are kept here too, under `[keymap]` (see [Keymap](doc:keymap)), and your live templates under `live_templates` (see [Live templates](doc:live-templates)).
 
 The keys and defaults of every setting are in the [settings reference](doc:reference-settings).
 
@@ -112,6 +112,7 @@ A few settings have a menu command or action as well, which changes the same set
 - **Appearance & Behavior ▸ System Settings ▸ Reopen projects on startup** (on by default): opened with no folder, OxIDE reopens the projects that were open when it last quit, else the last project. Turn it off to see the welcome screen with your recent projects instead.
 - **Appearance & Behavior ▸ System Settings ▸ Open project in** (Ask by default): where a project you open from a project's window goes. **New window** keeps both open; **This window** closes the open project (saved) and opens the new one in its place. See [Opening projects](doc:getting-started).
 - **Keymap**: your keyboard shortcuts. See [Keymap](doc:keymap).
+- **Editor ▸ Live Templates**: the abbreviations that expand with Tab, and your own. See [Live templates](doc:live-templates#making-and-changing-templates).
 - **Plugins**: the installed plugins. See [Plugins](doc:plugins).
 - **Components**: each language's bundle of tools (language servers, debuggers, and the runtimes they need), which OxIDE can install for you. See [Installing servers and tools](doc:languages-and-profiles#installing-servers-and-tools).
 - **Appearance & Behavior ▸ Appearance** and **Sounds**: see [Appearance](doc:appearance).

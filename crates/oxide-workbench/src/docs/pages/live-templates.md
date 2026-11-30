@@ -3,9 +3,9 @@ id: live-templates
 title: Live templates
 group: Editing
 order: 22
-summary: Abbreviations that expand into code with Tab, Insert Live Template, Surround with Live Template, template variables and their functions.
+summary: Abbreviations that expand into code with Tab, Insert Live Template, Surround with Live Template, template variables and their functions, and making your own in Settings.
 ---
-A live template is a piece of code you insert by typing its abbreviation and pressing Tab. Its placeholders are then filled in one after another. Each language brings its own templates. A template only expands where it fits: a statement's template where a statement can go, an item's at the top level of a file, and none in comments or strings.
+A live template is a piece of code you insert by typing its abbreviation and pressing Tab. Its placeholders are then filled in one after another. Each language brings its own templates, and you can change them or add your own in **Settings ▸ Editor ▸ Live Templates**. A template only expands where it fits: a statement's template where a statement can go, an item's at the top level of a file, and none in comments or strings.
 
 ## Expanding a template
 
@@ -33,6 +33,19 @@ After a template goes in, its placeholders are outlined and the first one is sel
 
 Select some code and press {{action:editor.surroundWithLiveTemplate}} (**Code** menu). It lists the templates containing `$SELECTION$`. The one you choose puts the selection where `$SELECTION$` is. A selection over several lines takes them whole, and keeps their indentation inside the template. Without a selection, it surrounds the caret's line.
 
+## Making and changing templates
+
+**Settings ▸ Editor ▸ Live Templates** lists every template by group, with a search above. Select one to change it:
+
+- **Abbreviation**, **Description** and **Group:** what you type, what the lists say about it, and the group it's listed in.
+- **Template text:** the code. `$NAME$` is a placeholder, `$END$` is where the caret ends, `$SELECTION$` is where the surrounded code goes, and `$$` is a `$`.
+- **Variables:** one per placeholder in the text, found as you write it. Each has an **Expression** (where its value comes from), a **Default value** (an expression too, used when the expression gives nothing, such as `"0"`), and **Skip if defined** (don't stop there when it has a value). Tab visits the placeholders in this list's order.
+- **Applicable in:** the kinds of place the template applies in, by language. Ticking a kind ticks the kinds under it; unticking one of those leaves the rest. **Everywhere** applies it in every file.
+
+**Add** makes a new template in the selected template's group, **Duplicate** copies the selected one, and **Remove** deletes it. A change to a built-in template replaces it with your version. **Restore Defaults** puts back the built-in templates as they ship, keeping your own. Changes take effect with **Apply** or **OK**. Your templates and changes are kept in `settings.toml`, under `live_templates`.
+
+To make a template from code you've written, select it and choose {{action:editor.saveAsLiveTemplate}} (**Code** menu). The Settings window opens on this page with a new template holding the selection, applicable in the file's language.
+
 ## Expressions
 
 An expression is a string in quotes (`"foo"`), another variable's name (`NAME`), or a function call, which may nest (`capitalize(NAME)`). These functions work in any language:
@@ -47,4 +60,4 @@ An expression is a string in quotes (`"foo"`), another variable's name (`NAME`),
 | `fileName()`, `fileNameWithoutExtension()`, `filePath()`, `lineNumber()` | about the file and the line |
 | `date()`, `time()`, `user()`, `clipboard()`, `selection()` | today (`YYYY-MM-DD`, UTC), the time, your user name, the last text copied in OxIDE, the selection |
 
-Languages add their own functions, such as Rust's `rustSuggestIndexName()`.
+Languages add their own functions; their pages list them.

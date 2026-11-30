@@ -66,6 +66,7 @@ pub mod language;
 mod list_popup;
 pub mod live_preview;
 pub mod live_templates;
+pub mod live_templates_page;
 mod log;
 mod log_filters;
 mod merge;
@@ -1269,6 +1270,10 @@ pub struct Workbench {
     request_popup: Option<(WidgetId, WidgetId, u64, usize)>,
     /// Settings ▸ Editor ▸ Color Scheme while it shows (D-592).
     color_scheme_page: Option<color_scheme_page::ColorSchemePage>,
+    /// Settings ▸ Editor ▸ Live Templates while it shows (D-628), and a
+    /// template Save as Live Template made for it.
+    pub live_templates_page: Option<live_templates_page::LiveTemplatesPage>,
+    live_template_to_add: Option<live_templates::LiveTemplate>,
     component_jobs: components::Jobs,
     restart_asked: bool,
     chosen: Rc<RefCell<Vec<Chosen>>>,
@@ -2644,6 +2649,8 @@ impl Workbench {
             plugins_page: None,
             components_page: None,
             color_scheme_page: None,
+            live_templates_page: None,
+            live_template_to_add: None,
             format_run: None,
             reformat_dialog: None,
             reformat_choice: Default::default(),
@@ -3035,6 +3042,23 @@ impl Workbench {
                 }
             }
             Some(settings_dialog::PageEvent::HideColorScheme) => self.color_scheme_page = None,
+            Some(settings_dialog::PageEvent::ShowLiveTemplates(parent)) => {
+                let new = self.live_template_to_add.take();
+                if let (Some(draft), Some(t)) = (
+                    self.settings_dialog.draft(),
+                    self.settings_dialog.tree(tree),
+                ) {
+                    self.live_templates_page = Some(live_templates_page::LiveTemplatesPage::build(
+                        t,
+                        parent,
+                        draft,
+                        self.live_templates.built_in.clone(),
+                        self.live_templates.types.clone(),
+                        new,
+                    ));
+                }
+            }
+            Some(settings_dialog::PageEvent::HideLiveTemplates) => self.live_templates_page = None,
             None => {}
         }
         if let (Some(p), Some(w)) = (&mut self.components_page, &self.waker)
@@ -3047,6 +3071,11 @@ impl Workbench {
             }
         }
         if let Some(p) = &mut self.keymap_page
+            && let Some(t) = self.settings_dialog.tree(tree)
+        {
+            p.sync(t);
+        }
+        if let Some(p) = &mut self.live_templates_page
             && let Some(t) = self.settings_dialog.tree(tree)
         {
             p.sync(t);
@@ -3106,6 +3135,7 @@ impl Workbench {
         self.plugins_page = None;
         self.components_page = None;
         self.color_scheme_page = None;
+        self.live_templates_page = None;
         self.settings_dialog.close(tree);
         if self.persist {
             self.save_state(tree);
@@ -17126,6 +17156,30 @@ impl Workbench {
             };
             self.analysis.cancel_completion(tree);
             self.after_live_template(tree, editor, complete);
+        } else if *action == actions::SAVE_AS_LIVE_TEMPLATE {
+            // The selection as a new template in Settings (D-628).
+            let Some(d) = self.editors.active() else {
+                return false;
+            };
+            let path = d.path.clone();
+            let Some(e) = tree.get_mut_quiet::<EditorView>(d.editor) else {
+                return false;
+            };
+            let selected = e.buffer.selected_text();
+            if selected.trim().is_empty() {
+                self.notice = Some("Select the code to save as a live template".into());
+                return true;
+            }
+            let at = e.buffer.selected_range().start;
+            let text = e.buffer.text();
+            let byte = text.char_indices().nth(at).map_or(text.len(), |(b, _)| b);
+            self.live_template_to_add = Some(
+                self.live_templates
+                    .template_from(&path, &text, byte, &selected),
+            );
+            self.settings_dialog.show(tree, &self.settings, true);
+            self.settings_dialog
+                .select_page(tree, settings_dialog::LIVE_TEMPLATES_PAGE);
         } else if *action == actions::INSERT_LIVE_TEMPLATE
             || *action == actions::SURROUND_WITH_LIVE_TEMPLATE
         {
@@ -17422,6 +17476,7 @@ impl WindowDelegate for Workbench {
                 || *action == actions::SHOW_INTENTION_ACTIONS
                 || *action == actions::INSERT_LIVE_TEMPLATE
                 || *action == actions::SURROUND_WITH_LIVE_TEMPLATE
+                || *action == actions::SAVE_AS_LIVE_TEMPLATE
                 || refactoring_for(action).is_some()
                 || *action == actions::ERROR_DESCRIPTION
                 || *action == actions::CHANGE_SIGNATURE
@@ -19052,6 +19107,114 @@ mod tests {
         typed(&mut tree, "hi");
         press(&mut wb, &mut tree, "tab");
         assert!(text(&mut tree).starts_with("hello    dbg"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Settings ▸ Editor ▸ Live Templates (D-628): Save as Live Template
+    /// opens it with the selection as a new template; its abbreviation,
+    /// text (its variables follow), Skip if defined and contexts change it
+    /// in the draft; Duplicate, Remove and Restore Defaults; once applied,
+    /// it expands.
+    #[test]
+    fn live_templates_page_edits_the_users_templates() {
+        use live_templates::{ContextType, EVERYWHERE, LiveTemplatesContribution, parse_xml};
+        let (mut tree, mut wb, dir) = bench();
+        let xml = r#"<templateSet group="T">
+            <template name="pr" description="print" value="print($END$);">
+                <context><option name="T_CODE" value="true"/></context>
+            </template>
+        </templateSet>"#;
+        wb.set_live_templates(vec![LiveTemplatesContribution {
+            extensions: vec!["tpl"],
+            contexts: vec![ContextType {
+                id: "T_CODE",
+                title: "Code",
+                parent: EVERYWHERE,
+            }],
+            context_at: Some(std::sync::Arc::new(|_: &str, _: usize| vec!["T_CODE"])),
+            templates: parse_xml(xml).unwrap(),
+            functions: Vec::new(),
+        }]);
+        std::fs::write(dir.join("b.tpl"), "  a $ b\n").unwrap();
+        wb.open(&mut tree, &dir.join("b.tpl")).unwrap();
+        let editor = wb.editors.active().unwrap().editor;
+        {
+            let e = tree.get_mut::<EditorView>(editor).unwrap();
+            e.buffer.set_caret(2, false);
+            e.buffer.set_caret(7, true);
+        }
+        perform(&mut wb, &mut tree, &actions::SAVE_AS_LIVE_TEMPLATE);
+        wb.run_settings_dialog(&mut tree);
+        wb.run_settings_dialog(&mut tree);
+        assert_eq!(
+            wb.settings_dialog.page().as_deref(),
+            Some(settings_dialog::LIVE_TEMPLATES_PAGE)
+        );
+        let draft = wb.settings_dialog.draft().unwrap();
+        let mut p = wb.live_templates_page.take().expect("the page");
+        let t = p.selected().unwrap();
+        assert_eq!(
+            (t.group.as_str(), t.text.as_str()),
+            ("User", "a $$ b"),
+            "the selection, its `$` kept"
+        );
+        assert_eq!(t.contexts, [("T_CODE".to_string(), true)].into());
+        let win = wb.settings_dialog.tree(&mut tree).unwrap();
+        p.name_for_tests(win, "ab");
+        // The text: its variables follow.
+        let text_box = p.text_box().unwrap();
+        {
+            let e = win.get_mut::<EditorView>(text_box).unwrap();
+            e.buffer.select_all();
+            e.buffer.insert("<$X$ $Y$>$END$");
+        }
+        p.sync(win);
+        p.skip_for_tests(win, "Y", true);
+        p.expression_for_tests(win, "Y", "X");
+        p.context_for_tests(win, EVERYWHERE, true);
+        let t = p.selected().unwrap();
+        assert_eq!(
+            t.variables
+                .iter()
+                .map(|v| (v.name.as_str(), v.expression.as_str(), v.always_stop))
+                .collect::<Vec<_>>(),
+            [("X", "", true), ("Y", "X", false)]
+        );
+        assert_eq!(t.contexts, [(EVERYWHERE.to_string(), true)].into());
+        // In the draft.
+        let entries = live_templates::from_json(&draft.borrow().live_templates());
+        assert!(entries.contains(&live_templates::UserEntry::Template(t.clone())));
+        // Duplicate, then Remove it; Remove the built-in one, then
+        // Restore Defaults puts it back and keeps the user's own.
+        p.duplicate_for_tests(win);
+        assert_eq!(p.selected().unwrap().name, "ab2");
+        p.remove_for_tests(win);
+        p.select_for_tests(win, "pr");
+        p.remove_for_tests(win);
+        assert!(!p.templates().iter().any(|t| t.name == "pr"));
+        p.restore_for_tests(win);
+        let names: Vec<String> = p.templates().into_iter().map(|t| t.name).collect();
+        assert_eq!(names, ["pr", "ab"]);
+        // Applied: `ab` expands, Y following X.
+        wb.settings.adopt(&draft.borrow());
+        let user = wb.settings.live_templates();
+        wb.live_templates.sync_settings(&user);
+        tree.set_focus(Some(editor));
+        {
+            let e = tree.get_mut::<EditorView>(editor).unwrap();
+            e.buffer.set_caret(0, false);
+            e.buffer.insert("ab");
+        }
+        perform(&mut wb, &mut tree, &actions::EXPAND_LIVE_TEMPLATE);
+        tree.key_event(&oxide_ui::kit::Event::Ime(winit::event::Ime::Commit(
+            "q".into(),
+        )));
+        let text = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .text();
+        assert!(text.starts_with("<q q>  a $ b"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

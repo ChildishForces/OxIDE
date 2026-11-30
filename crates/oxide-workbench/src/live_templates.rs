@@ -6,14 +6,14 @@
 //! the caret; Surround with Live Template (⌥⌘J) those with `$SELECTION$`.
 //!
 //! A template applies in its **contexts**: a language names the kinds of
-//! place its files have (Rust ▸ Statement, Rust ▸ Expression…) and says
+//! place its files have (a statement, an expression…) and says
 //! which ones a position is in; a template turns each kind on or off, and
 //! a kind it doesn't mention follows its parent's setting (IntelliJ's
 //! `TemplateContext`). `EVERYWHERE` is every kind's root.
 //!
 //! A variable's **expression** gives its value: a string (`"foo"`),
 //! another variable (`NAME`), or a function (`camelCase(NAME)`,
-//! `complete()`, a language's `rustSuggestIndexName()`), and its default
+//! `complete()`, a language's own), and its default
 //! value when the expression gives nothing. A variable that is defined and
 //! may be skipped (`alwaysStopAt="false"`) isn't stopped at.
 //!
@@ -49,7 +49,7 @@ pub struct Variable {
 /// A live template.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct LiveTemplate {
-    /// Its group (`Rust`), as the settings list them.
+    /// Its group (a language's name), as the settings list them.
     pub group: String,
     /// The abbreviation typed to expand it.
     pub name: String,
@@ -62,8 +62,8 @@ pub struct LiveTemplate {
     pub contexts: BTreeMap<String, bool>,
 }
 
-/// A kind of place a template may apply in (`RUST_STATEMENT`), under its
-/// parent (`RUST`; a language's own top kind is under `EVERYWHERE`).
+/// A kind of place a template may apply in (`LANG_STATEMENT`), under its
+/// parent (`LANG`; a language's own top kind is under `EVERYWHERE`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContextType {
     pub id: &'static str,
@@ -1231,6 +1231,41 @@ impl Engine {
             && tree.is_overlay(p.overlay)
         {
             tree.close_overlay(p.overlay);
+        }
+    }
+
+    /// A new template from code (Save as Live Template, D-628): its text
+    /// dedented, `$` written `$$`, in the language's top kind at byte
+    /// `offset` (else everywhere), in the user's group.
+    pub fn template_from(
+        &self,
+        path: &Path,
+        text: &str,
+        offset: usize,
+        code: &str,
+    ) -> LiveTemplate {
+        let kinds = self.contexts_at(path, text, offset);
+        // The top of the first kind's line: the language itself.
+        let top = kinds
+            .first()
+            .map(|k| {
+                let mut k = *k;
+                for _ in 0..16 {
+                    match self.types.iter().find(|t| t.id == k) {
+                        Some(t) if t.parent != EVERYWHERE && t.id != EVERYWHERE => k = t.parent,
+                        _ => break,
+                    }
+                }
+                k
+            })
+            .unwrap_or(EVERYWHERE);
+        LiveTemplate {
+            group: crate::live_templates_page::USER_GROUP.to_string(),
+            name: String::new(),
+            description: String::new(),
+            text: dedent(code.trim_end_matches('\n')).replace('$', "$$"),
+            variables: Vec::new(),
+            contexts: [(top.to_string(), true)].into(),
         }
     }
 
