@@ -109,6 +109,82 @@ pub fn call(text: &str, at: usize) -> Option<CallSite> {
     }
 }
 
+/// A parameter renamed `old` → `new` in the body of the function whose
+/// name is at byte `at` (D-609): each use of it, a struct's shorthand
+/// `{ old }` written `{ old: new }`. Fields and paths aren't touched.
+pub fn rename_in_body(
+    text: &str,
+    at: usize,
+    old: &str,
+    new: &str,
+) -> Vec<(std::ops::Range<usize>, String)> {
+    let Some(tree) = parse(text) else {
+        return Vec::new();
+    };
+    let Some(mut n) = node_at(&tree, at) else {
+        return Vec::new();
+    };
+    while !matches!(n.kind(), "function_item") {
+        let Some(p) = n.parent() else {
+            return Vec::new();
+        };
+        n = p;
+    }
+    let Some(body) = n.child_by_field_name("body") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut stack = vec![body];
+    while let Some(node) = stack.pop() {
+        if node.kind() == "identifier" && &text[node.byte_range()] == old {
+            let parent = node.parent();
+            let in_path = parent.is_some_and(|p| {
+                p.kind() == "scoped_identifier" && p.child_by_field_name("name") == Some(node)
+            });
+            if parent.is_some_and(|p| p.kind() == "shorthand_field_initializer") {
+                out.push((node.byte_range(), format!("{old}: {new}")));
+            } else if !in_path {
+                out.push((node.byte_range(), new.to_string()));
+            }
+        }
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            stack.push(ch);
+        }
+    }
+    out.sort_by_key(|(r, _)| r.start);
+    out
+}
+
+/// A parameter split at its first `:` outside brackets (D-609):
+/// `(a, b): (u8, u8)` is `(a, b)` and `(u8, u8)`; none, all name.
+pub fn split(param: &str) -> (String, String) {
+    let mut depth = 0i32;
+    for (i, c) in param.char_indices() {
+        match c {
+            '(' | '[' | '<' | '{' => depth += 1,
+            ')' | ']' | '>' | '}' => depth -= 1,
+            ':' if depth == 0 && !param[i + 1..].starts_with(':') && !param[..i].ends_with(':') => {
+                return (
+                    param[..i].trim().to_string(),
+                    param[i + 1..].trim().to_string(),
+                );
+            }
+            _ => {}
+        }
+    }
+    (param.trim().to_string(), String::new())
+}
+
+/// `name: Type`; a name alone if it has no type.
+pub fn join(name: &str, ty: &str) -> String {
+    if ty.trim().is_empty() {
+        name.to_string()
+    } else {
+        format!("{name}: {ty}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,6 +209,41 @@ mod tests {
             declaration(src, src.find("0 }").unwrap()).is_none(),
             "in its body"
         );
+    }
+
+    #[test]
+    fn renamed_parameters_follow_in_the_body() {
+        let src = "fn get(id: u8) -> S {\n    let x = id + 1;\n    S { id, other: id }.id;\n    m::id(id)\n}\n";
+        let mut out = src.to_string();
+        let mut e = rename_in_body(src, src.find("get").unwrap(), "id", "key");
+        e.reverse();
+        for (r, t) in e {
+            out.replace_range(r, &t);
+        }
+        assert_eq!(
+            out,
+            "fn get(id: u8) -> S {\n    let x = key + 1;\n    S { id: key, other: key }.id;\n    m::id(key)\n}\n"
+        );
+    }
+
+    #[test]
+    fn parameters_split_and_join() {
+        assert_eq!(split("count: usize"), ("count".into(), "usize".into()));
+        assert_eq!(
+            split("mut m: HashMap<K, V>"),
+            ("mut m".into(), "HashMap<K, V>".into())
+        );
+        assert_eq!(
+            split("(a, b): (u8, u8)"),
+            ("(a, b)".into(), "(u8, u8)".into())
+        );
+        assert_eq!(
+            split("p: std::path::PathBuf"),
+            ("p".into(), "std::path::PathBuf".into())
+        );
+        assert_eq!(split("x"), ("x".into(), String::new()));
+        assert_eq!(join("a", "u8"), "a: u8");
+        assert_eq!(join("a", " "), "a");
     }
 
     #[test]

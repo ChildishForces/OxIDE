@@ -83,7 +83,7 @@ Extract and Inline run at once when the server offers a single way to do it, and
 
 {{action:refactoring.changeSignature}} (**Refactor** menu) on a function's name, where it's declared or called, opens a dialog with its name and parameters:
 
-- **Edit** a parameter's text (`count: usize`), or the name.
+- **Edit** a parameter's **Name** or **Type** in the table, or the function's name. A parameter renamed is renamed where the function's body uses it too.
 - **↑** and **↓** reorder parameters; **Remove** takes one out.
 - **Add Parameter** adds one, with a **Value in calls**: what existing calls pass for it (`todo!()` if you leave it empty).
 - **Return type** changes it; empty takes it away.
@@ -93,7 +93,12 @@ Extract and Inline run at once when the server offers a single way to do it, and
 
 ## Move
 
-{{action:refactoring.move}} (**Refactor** menu) on the name of an item at the top of its file (a function, type, trait, constant) lists the files it can move to: its own package's, then the workspace's other packages'. Type to filter, and pick one. To move several items, select them (any part of each) first. To move into a new file, choose **New file…** under the list and type the module's name: the file is made beside the item's own module and declared in its parent. The item goes, with its attributes and doc comments, to the end of that file, and the code that uses it follows:
+{{action:refactoring.move}} (**Refactor** menu) on the name of an item at the top of its file (a function, type, trait, constant) opens the **Move** dialog:
+
+- **Items:** each item in the file, with a checkbox. The one at the caret is ticked, or every one the selection touches; tick others to move them too.
+- **To:** the file to move them to: its own package's files, then the workspace's other packages'. Or choose **New file…** and type the **Module name**: the file is made beside the item's own module and declared in its parent.
+- **Preview** lists every line the move would add (`+`) or remove (`−`), file by file, in the dialog, without changing anything.
+- **Refactor** moves them, one after another, and the code that uses them follows:
 
 - imports of it, and paths to it, point at its new place;
 - the file it left imports it if it still uses it;

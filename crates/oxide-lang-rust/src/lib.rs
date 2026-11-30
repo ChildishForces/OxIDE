@@ -60,6 +60,9 @@ impl Language for Rust {
                 extensions: vec!["rs"],
                 declaration: signature::declaration,
                 call: signature::call,
+                split: signature::split,
+                join: signature::join,
+                rename_in_body: signature::rename_in_body,
             }],
             // Move (F6, D-604).
             moves: vec![oxide_workbench::language::MoveContribution {

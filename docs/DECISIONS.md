@@ -9035,6 +9035,29 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
   - `CreateTodo` and `UpdateTodo` selected, New file… `inputs`: `inputs.rs` with `use serde::Deserialize;` and both structs, `mod inputs;` in main.rs, `use crate::inputs::{CreateTodo, UpdateTodo};` in state.rs and routes/todos.rs. `cargo check` clean, three times.
   - In a two-package workspace (`app` depending on `shared`), `ListQuery` to `shared/src/api.rs`: `pub mod api;`, the struct with its import, `use shared::api::ListQuery;` in app's two files, `cargo check` clean.
 
+### D-609 · Move's dialog and preview; Change Signature's table (user)
+
+- **What:** Chris asked for Move and Change Signature to be finished (user).
+- **Move's dialog** (`move_dialog.rs`), replacing D-608's target popup and name prompt:
+  - **Items:** a checkbox per item of the file (those at the caret or in the selection ticked).
+  - **To:** a dropdown of targets with New file… (and a Module name field).
+  - **Buttons:** Refactor, Preview, Cancel.
+- **Move's preview:**
+  - Each ticked item's references are asked for, then the moves are simulated in memory in file order, as Refactor makes them. Each item's references are shifted through the earlier moves' edits (`shift`; a position an edit took is dropped).
+  - The result is listed per file as `+`/`−` lines, by an LCS line diff (prefix and suffix trimmed; over 4M cells, every middle line both ways). Runs are slid up so a removed item reads from its first line.
+  - Live, the first cut planned each item on the original text, which listed both versions of shared imports. The simulation fixed it.
+- **Found by the preview and fixed:** a group import's path counted as a name it brings in (`serde` in `use serde::{…}`), so a second struct moved after one needing `#[serde(...)]` imported `Deserialize` again. This affected real moves, not only the preview.
+- **Change Signature's table:**
+  - Name and Type columns, plus Value in calls for added ones. The language splits and joins a parameter (`SignatureContribution::split`/`join`; Rust splits at the first `:` outside brackets, `(a, b): (u8, u8)` included).
+  - A kept parameter renamed is renamed in the body (`rename_in_body`; Rust: the body's identifiers of that name, a struct shorthand `{ id }` written `{ id: id_x }`, fields and paths left).
+  - Live, the rename first left the body's uses (no build); now it follows. The dialog is wider so its Remove buttons fit.
+- **Tests:**
+  - Rust: parameters split and joined; a rename in a body (shorthand, field and path untouched); a second item imports nothing twice.
+  - Workbench: the table's answers; body renames (past `mut`, added and unchanged ones not); the Move dialog's ticks and new file; the preview's shifts, line diff and whole removed blocks; F6 to the dialog, Preview's lines with nothing changed, then Refactor moving both.
+- **Live checks** (copies of `axum-service`):
+  - Move: `CreateTodo` and `UpdateTodo` ticked, New file… `inputs`. Preview listed `+ inputs.rs` lines (one `use serde::Deserialize;`), `−` models.rs lines from `pub struct CreateTodo`, and the new imports in state.rs and todos.rs. Refactor gave exactly that, and `cargo check` passed.
+  - Change Signature: the table showed `id` / `Uuid`. Renaming it `id_x` gave `get(&self, id_x: Uuid)` with `get(&id_x)` and `NotFound(id_x)` in the body, and `cargo check` passed.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

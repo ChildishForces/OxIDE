@@ -198,7 +198,9 @@ pub enum Choice {
 struct Handles {
     name: Option<State<String>>,
     origins: Option<State<Vec<Option<usize>>>>,
+    /// Each row's name and type (D-609), and value in calls.
     texts: Vec<State<String>>,
+    types: Vec<State<String>>,
     defaults: Vec<State<String>>,
     ret: Option<State<String>>,
     preview: Option<State<Vec<String>>>,
@@ -210,6 +212,9 @@ struct Form {
     name: String,
     params: Vec<String>,
     ret: String,
+    /// How the language splits a parameter into name and type, and joins
+    /// them (D-609).
+    split: fn(&str) -> (String, String),
     handles: Rc<RefCell<Handles>>,
 }
 
@@ -224,8 +229,12 @@ impl Component for Form {
         let name = cx.state(|| self.name.clone());
         let origins = cx.state(|| (0..self.params.len()).map(Some).collect::<Vec<_>>());
         // A fixed pool of fields, called in the same order every time.
+        let split = self.split;
         let texts: Vec<State<String>> = (0..MAX_PARAMS)
-            .map(|i| cx.state(|| self.params.get(i).cloned().unwrap_or_default()))
+            .map(|i| cx.state(|| self.params.get(i).map(|p| split(p).0).unwrap_or_default()))
+            .collect();
+        let types: Vec<State<String>> = (0..MAX_PARAMS)
+            .map(|i| cx.state(|| self.params.get(i).map(|p| split(p).1).unwrap_or_default()))
             .collect();
         let defaults: Vec<State<String>> = (0..MAX_PARAMS).map(|_| cx.state(String::new)).collect();
         let ret = cx.state(|| self.ret.clone());
@@ -237,32 +246,35 @@ impl Component for Form {
             h.name = Some(name);
             h.origins = Some(origins);
             h.texts = texts.clone();
+            h.types = types.clone();
             h.defaults = defaults.clone();
         }
         let rows_now = origins.get();
         let n = rows_now.len();
         // Swap rows `a` and `b`: their origins, texts and values.
-        let (ts, ds) = (texts.clone(), defaults.clone());
+        let pools = [texts.clone(), types.clone(), defaults.clone()];
         let swap = move |a: usize, b: usize| {
             origins.update(|o| o.swap(a, b));
-            let (ta, tb) = (ts[a].get(), ts[b].get());
-            ts[a].set(tb);
-            ts[b].set(ta);
-            let (da, db) = (ds[a].get(), ds[b].get());
-            ds[a].set(db);
-            ds[b].set(da);
+            for p in &pools {
+                let (x, y) = (p[a].get(), p[b].get());
+                p[a].set(y);
+                p[b].set(x);
+            }
         };
         let rows: Vec<_> = (0..n)
             .map(|i| {
                 let added = rows_now[i].is_none();
-                let (texts2, defaults2) = (texts.clone(), defaults.clone());
+                let pools2 = [texts.clone(), types.clone(), defaults.clone()];
                 let swap_up = swap.clone();
                 let swap_down = swap.clone();
                 hstack![
-                    text_field("name: Type", texts[i]).frame(Some(240.0), None),
+                    text_field("name", texts[i]).frame(Some(150.0), None),
+                    text_field("Type", types[i]).frame(Some(170.0), None),
                     added.then(|| {
                         text_field("Value in calls", defaults[i]).frame(Some(130.0), None)
                     }),
+                    // The column kept for others.
+                    (!added).then(|| label("").frame(Some(130.0), None)),
                     button("↑").on_click(move || {
                         if i > 0 {
                             swap_up(i - 1, i);
@@ -275,12 +287,12 @@ impl Component for Form {
                     }),
                     button("Remove").on_click(move || {
                         // Close the gap: later rows move up one.
-                        for j in i..n.saturating_sub(1) {
-                            texts2[j].set(texts2[j + 1].get());
-                            defaults2[j].set(defaults2[j + 1].get());
+                        for p in &pools2 {
+                            for j in i..n.saturating_sub(1) {
+                                p[j].set(p[j + 1].get());
+                            }
+                            p[n - 1].set(String::new());
                         }
-                        texts2[n - 1].set(String::new());
-                        defaults2[n - 1].set(String::new());
                         origins.update(|o| {
                             o.remove(i);
                         });
@@ -289,7 +301,7 @@ impl Component for Form {
                 .spacing(6.0)
             })
             .collect();
-        let (texts3, defaults3) = (texts.clone(), defaults.clone());
+        let pools3 = [texts.clone(), types.clone(), defaults.clone()];
         vstack![
             label(self.title.clone()).size(12.0).secondary(),
             hstack![
@@ -298,11 +310,28 @@ impl Component for Form {
             ]
             .spacing(8.0),
             label("Parameters").size(12.0).secondary(),
+            // The table's header (D-609).
+            hstack![
+                label("Name")
+                    .size(12.0)
+                    .secondary()
+                    .frame(Some(150.0), None),
+                label("Type")
+                    .size(12.0)
+                    .secondary()
+                    .frame(Some(170.0), None),
+                label("Value in calls")
+                    .size(12.0)
+                    .secondary()
+                    .frame(Some(130.0), None),
+            ]
+            .spacing(6.0),
             oxide_ui::kit::view::vstack(rows).spacing(6.0),
             button("Add Parameter").on_click(move || {
                 if n < MAX_PARAMS {
-                    texts3[n].set(String::new());
-                    defaults3[n].set(String::new());
+                    for p in &pools3 {
+                        p[n].set(String::new());
+                    }
                     origins.update(|o| o.push(None));
                 }
             }),
@@ -329,7 +358,7 @@ impl Component for Form {
         ]
         .spacing(8.0)
         .padding(4.0)
-        .frame(Some(680.0), None)
+        .frame(Some(760.0), None)
     }
 }
 
@@ -338,17 +367,28 @@ pub struct ChangeSignatureDialog {
     pub overlay: WidgetId,
     choice: Rc<Cell<Option<usize>>>,
     handles: Rc<RefCell<Handles>>,
+    join: fn(&str, &str) -> String,
+    #[cfg(test)]
+    split: fn(&str) -> (String, String),
 }
 
 impl ChangeSignatureDialog {
     /// Show it for a function named `name` with `params` (as written).
-    pub fn show(tree: &mut WidgetTree, name: &str, params: Vec<String>, ret: &str) -> Self {
+    pub fn show(
+        tree: &mut WidgetTree,
+        name: &str,
+        params: Vec<String>,
+        ret: &str,
+        split: fn(&str) -> (String, String),
+        join: fn(&str, &str) -> String,
+    ) -> Self {
         let handles: Rc<RefCell<Handles>> = Rc::default();
         let form = Form {
             title: format!("Change the signature of {name}"),
             name: name.to_string(),
             params,
             ret: ret.to_string(),
+            split,
             handles: handles.clone(),
         };
         let (overlay, choice) = Dialog::show_with(
@@ -366,6 +406,9 @@ impl ChangeSignatureDialog {
             overlay,
             choice,
             handles,
+            join,
+            #[cfg(test)]
+            split,
         }
     }
 
@@ -400,12 +443,16 @@ impl ChangeSignatureDialog {
         let params = origins
             .iter()
             .enumerate()
-            .map(|(i, o)| NewParam {
-                origin: *o,
-                text: h.texts.get(i).map(|s| s.get()).unwrap_or_default(),
-                default: h.defaults.get(i).map(|s| s.get()).unwrap_or_default(),
+            .filter_map(|(i, o)| {
+                let name = h.texts.get(i).map(|s| s.get()).unwrap_or_default();
+                let ty = h.types.get(i).map(|s| s.get()).unwrap_or_default();
+                // A row without a name is left out.
+                (!name.trim().is_empty()).then(|| NewParam {
+                    origin: *o,
+                    text: (self.join)(name.trim(), ty.trim()),
+                    default: h.defaults.get(i).map(|s| s.get()).unwrap_or_default(),
+                })
             })
-            .filter(|p| !p.text.trim().is_empty())
             .collect();
         let ret = h.ret.map(|s| s.get()).unwrap_or_default();
         Answer { name, params, ret }
@@ -419,6 +466,19 @@ impl ChangeSignatureDialog {
             .preview
             .map(|p| p.get())
             .unwrap_or_default()
+    }
+
+    /// A row's name and type as shown (tests).
+    #[cfg(test)]
+    pub fn row_for_tests(&self, row: usize) -> (String, String) {
+        let h = self.handles.borrow();
+        (h.texts[row].get(), h.types[row].get())
+    }
+
+    /// Set a row's type as typing would (tests).
+    #[cfg(test)]
+    pub fn set_type_for_tests(&self, row: usize, ty: &str) {
+        self.handles.borrow().types[row].set(ty.into());
     }
 
     /// Set the return type as typing would (tests).
@@ -438,7 +498,9 @@ impl ChangeSignatureDialog {
         {
             o.update(|v| v.push(None));
         }
-        h.texts[row].set(text.into());
+        let (name, ty) = (self.split)(text);
+        h.texts[row].set(name);
+        h.types[row].set(ty);
         h.defaults[row].set(default.into());
     }
 
@@ -453,6 +515,35 @@ impl ChangeSignatureDialog {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    /// The table (D-609): each parameter split into name and type; the
+    /// answer joins them again, a row without a name left out.
+    #[test]
+    fn the_table_splits_and_joins() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(oxide_ui::kit::widgets::Panel::new(Default::default()));
+        tree.set_root(root);
+        let split = |p: &str| match p.split_once(':') {
+            Some((n, t)) => (n.trim().to_string(), t.trim().to_string()),
+            None => (p.to_string(), String::new()),
+        };
+        let join = |n: &str, t: &str| format!("{n}: {t}");
+        let d = ChangeSignatureDialog::show(
+            &mut tree,
+            "f",
+            vec!["a: u8".into(), "b: Vec<String>".into()],
+            "",
+            split,
+            join,
+        );
+        tree.layout((1200.0, 800.0), 1.0, &mut oxide_render::TextSystem::new());
+        oxide_ui::kit::view::flush(&mut tree);
+        assert_eq!(d.row_for_tests(1), ("b".into(), "Vec<String>".into()));
+        d.set_type_for_tests(0, "u64");
+        d.edit_for_tests(2, "", "");
+        let texts: Vec<String> = d.answer().params.into_iter().map(|p| p.text).collect();
+        assert_eq!(texts, ["a: u64", "b: Vec<String>"]);
+    }
 
     /// A return type taken away, or changed; the same one leaves it.
     #[test]

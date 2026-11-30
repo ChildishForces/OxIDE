@@ -397,6 +397,12 @@ fn use_names(n: Node, text: &str, out: &mut Vec<String>) {
             }
         }
         "identifier" => out.push(text[n.byte_range()].to_string()),
+        // A group's path isn't a name it brings in (D-609).
+        "scoped_use_list" => {
+            if let Some(list) = n.child_by_field_name("list") {
+                use_names(list, text, out);
+            }
+        }
         _ => {
             let mut c = n.walk();
             for ch in n.named_children(&mut c) {
@@ -1110,6 +1116,27 @@ mod tests {
             apply("", &edits, &inputs),
             "use serde::Deserialize;\n\n#[derive(Deserialize)]\npub struct A;\n"
         );
+    }
+
+    /// A second item into a file the first went to: no second import.
+    #[test]
+    fn a_second_item_imports_nothing_twice() {
+        let dir = pkg().join("t");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"t\"\n").unwrap();
+        let (models, inputs) = (dir.join("src/models.rs"), dir.join("src/inputs.rs"));
+        let src = "use serde::{Deserialize, Serialize};\n\n#[derive(Debug, Deserialize)]\npub struct C {\n    #[serde(default)]\n    pub t: Vec<String>,\n}\n";
+        let dst = "use serde::Deserialize;\n\n#[derive(Debug, Deserialize)]\npub struct U {\n    pub d: Option<bool>,\n}\n";
+        let at = src.find("C {").unwrap();
+        let edits = plan(&MoveInput {
+            source: (models.clone(), src.into()),
+            at,
+            target: (inputs.clone(), dst.into()),
+            refs: vec![(models.clone(), src.into(), at..at + 1)],
+        })
+        .unwrap();
+        let out = apply(dst, &edits, &inputs);
+        assert_eq!(out.matches("use serde").count(), 1, "{out}");
     }
 
     #[test]

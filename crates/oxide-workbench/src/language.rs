@@ -729,7 +729,17 @@ pub struct SignatureContribution {
     pub declaration: fn(&str, usize) -> Option<Declaration>,
     /// The call whose callee's name starts at byte `at`.
     pub call: fn(&str, usize) -> Option<CallSite>,
+    /// A parameter as written split into its name and type, and the two
+    /// joined again (D-609: the dialog's table).
+    pub split: fn(&str) -> (String, String),
+    pub join: fn(&str, &str) -> String,
+    /// A parameter renamed in the body of the function whose name is at
+    /// a byte of the text: the edits (D-609).
+    pub rename_in_body: RenameInBody,
 }
+
+/// Change Signature's renaming of a parameter's uses (D-609).
+pub type RenameInBody = fn(&str, usize, &str, &str) -> Vec<(std::ops::Range<usize>, String)>;
 
 /// A function's declaration (D-603), in bytes of its file.
 #[derive(Clone, Debug, PartialEq)]

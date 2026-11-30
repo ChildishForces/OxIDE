@@ -67,6 +67,7 @@ pub mod live_preview;
 mod log;
 mod log_filters;
 mod merge;
+mod move_dialog;
 mod navigation;
 mod notifications;
 mod params;
@@ -808,6 +809,173 @@ impl EditorLook {
     }
 }
 
+/// Each file's edits applied in Move's preview, a plan's at a time.
+type Applied = std::collections::HashMap<PathBuf, Vec<Vec<(std::ops::Range<usize>, String)>>>;
+
+/// Apply `edits` (bytes, not overlapping) to `path`'s text in `now`,
+/// keeping them in `applied` for shifting later positions (D-609).
+fn apply_bytes(
+    now: &mut std::collections::HashMap<PathBuf, String>,
+    applied: &mut Applied,
+    path: &Path,
+    edits: &[(std::ops::Range<usize>, String)],
+) {
+    let text = now.entry(path.to_path_buf()).or_default();
+    let mut sorted = edits.to_vec();
+    sorted.sort_by_key(|(r, _)| (r.start, r.end));
+    // Overlapping ones are left out, as an editor would refuse them.
+    let mut kept: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for e in sorted {
+        if kept.last().is_none_or(|l| l.0.end <= e.0.start) && e.0.end <= text.len() {
+            kept.push(e);
+        }
+    }
+    for (r, t) in kept.iter().rev() {
+        text.replace_range(r.clone(), t);
+    }
+    applied.entry(path.to_path_buf()).or_default().push(kept);
+}
+
+/// Where byte `pos` of a text is after `plans` (each a set of edits on the
+/// text as the ones before left it); `None` if an edit took it.
+fn shift(mut pos: usize, plans: &[Vec<(std::ops::Range<usize>, String)>]) -> Option<usize> {
+    for edits in plans {
+        let mut delta: isize = 0;
+        for (r, t) in edits {
+            if r.end <= pos && !(r.is_empty() && r.start == pos) {
+                delta += t.len() as isize - r.len() as isize;
+            } else if r.start < pos && pos < r.end {
+                return None;
+            }
+        }
+        pos = (pos as isize + delta) as usize;
+    }
+    Some(pos)
+}
+
+/// The lines that differ between `old` and `new` (D-609): `+` those new or
+/// changed (with their line in `new`), `−` those gone (their line in
+/// `old`), by a longest-common-subsequence line diff. A run of lines is
+/// slid up while the line above it equals its last, so a removed item is
+/// listed from its first line (its `#[derive]`, not the next one's).
+fn changed_lines(path: &Path, old: &str, new: &str) -> Vec<String> {
+    let file = path
+        .file_name()
+        .map_or_else(String::new, |f| f.to_string_lossy().into_owned());
+    let a: Vec<&str> = old.lines().map(str::trim_end).collect();
+    let b: Vec<&str> = new.lines().map(str::trim_end).collect();
+    let (gone, added) = diff_lines(&a, &b);
+    let mut out = Vec::new();
+    for i in slide_up(&b, added) {
+        if !b[i].trim().is_empty() {
+            out.push(format!("+ {file}:{}  {}", i + 1, b[i].trim()));
+        }
+    }
+    for i in slide_up(&a, gone) {
+        if !a[i].trim().is_empty() {
+            out.push(format!("− {file}:{}  {}", i + 1, a[i].trim()));
+        }
+    }
+    out
+}
+
+/// The lines of `a` not in `b` and of `b` not in `a` (indices), by LCS
+/// over the lines between their common start and end.
+fn diff_lines(a: &[&str], b: &[&str]) -> (Vec<usize>, Vec<usize>) {
+    let pre = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let suf = a[pre..]
+        .iter()
+        .rev()
+        .zip(b[pre..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    let (am, bm) = (&a[pre..a.len() - suf], &b[pre..b.len() - suf]);
+    let (n, m) = (am.len(), bm.len());
+    if n * m > 4_000_000 {
+        // Too big to compare line by line: every middle line, both ways.
+        return ((pre..pre + n).collect(), (pre..pre + m).collect());
+    }
+    let mut lcs = vec![vec![0u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            lcs[i][j] = if am[i] == bm[j] {
+                lcs[i + 1][j + 1] + 1
+            } else {
+                lcs[i + 1][j].max(lcs[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    let (mut gone, mut added) = (Vec::new(), Vec::new());
+    while i < n || j < m {
+        if i < n && j < m && am[i] == bm[j] {
+            i += 1;
+            j += 1;
+        } else if j < m && (i == n || lcs[i][j + 1] >= lcs[i + 1][j]) {
+            added.push(pre + j);
+            j += 1;
+        } else {
+            gone.push(pre + i);
+            i += 1;
+        }
+    }
+    (gone, added)
+}
+
+/// Runs of `lines` indices slid up while the line above a run equals its
+/// last (the same diff, read from the top).
+fn slide_up(lines: &[&str], idx: Vec<usize>) -> Vec<usize> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for i in idx {
+        match runs.last_mut() {
+            Some((_, e)) if *e == i => *e += 1,
+            _ => runs.push((i, i + 1)),
+        }
+    }
+    let mut taken: Vec<bool> = vec![false; lines.len()];
+    for &(s, e) in &runs {
+        taken[s..e].iter_mut().for_each(|t| *t = true);
+    }
+    let mut out = Vec::new();
+    for (mut s, mut e) in runs {
+        while s > 0 && !taken[s - 1] && lines[s - 1] == lines[e - 1] {
+            taken[e - 1] = false;
+            taken[s - 1] = true;
+            s -= 1;
+            e -= 1;
+        }
+        out.extend(s..e);
+    }
+    out.sort_unstable();
+    out
+}
+
+/// Change Signature (D-609): the edits renaming, in the function's body,
+/// each kept parameter whose name changed (simple names only).
+fn body_renames(
+    sig: &language::SignatureContribution,
+    decl: &language::Declaration,
+    text: &str,
+    params: &[change_signature::NewParam],
+) -> Vec<(std::ops::Range<usize>, String)> {
+    let name_of = |p: &str| {
+        let n = (sig.split)(p).0;
+        n.trim().trim_start_matches("mut ").trim().to_string()
+    };
+    let ident = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let mut out = Vec::new();
+    for p in params {
+        let Some(old) = p.origin.and_then(|i| decl.list.get(i)).map(|o| name_of(o)) else {
+            continue;
+        };
+        let new = name_of(&p.text);
+        if old != new && ident(&old) && ident(&new) {
+            out.extend((sig.rename_in_body)(text, decl.name.start, &old, &new));
+        }
+    }
+    out
+}
+
 /// The byte of an LSP position (UTF-16) in `text`.
 fn byte_at(text: &str, p: oxide_lsp::Position) -> usize {
     let mut line_start = 0;
@@ -1354,9 +1522,10 @@ pub struct Workbench {
     /// Move (D-604, D-608): languages' movers; the target list (and the
     /// new file's name) open for a file's items; the moves under way.
     moves: Vec<language::MoveContribution>,
-    move_targets: status::Choices<PathBuf>,
-    move_prompt: status::GoToLine,
-    move_from: Option<MoveFrom>,
+    /// The dialog open (D-609), for its file; the preview being worked
+    /// out.
+    move_dialog: Option<(move_dialog::MoveDialog, PathBuf)>,
+    move_preview: Option<MovePreview>,
     move_job: Option<MoveJob>,
     /// Local History (D-219): revisions kept, each editor's saved text as
     /// last kept, and the revisions popup (a revision, and whether to
@@ -2624,9 +2793,8 @@ impl Workbench {
             change_sig_ask: None,
             change_sig: None,
             moves: Vec::new(),
-            move_targets: status::Choices::default(),
-            move_prompt: status::GoToLine::default(),
-            move_from: None,
+            move_dialog: None,
+            move_preview: None,
             move_job: None,
             history: history::History::default(),
             history_seen: std::collections::HashMap::new(),
@@ -9622,58 +9790,292 @@ impl Workbench {
     /// the language's edits applied, the next asked for once those have
     /// reached the server.
     fn run_move(&mut self, tree: &mut WidgetTree) {
-        if let Some(target) = self.move_targets.chosen(tree)
-            && let Some(from) = self.move_from.take()
+        if let Some((d, source)) = &mut self.move_dialog
+            && let Some(choice) = d.sync(tree)
         {
-            if target.as_os_str().is_empty() {
-                // New file…: its name first.
-                self.move_prompt.show_titled_with(
-                    tree,
-                    from.anchor,
-                    "New File",
-                    "Module name",
-                    "",
-                    0..0,
-                );
-                self.move_from = Some(from);
-            } else {
-                self.start_item_move(from, target);
-            }
-        }
-        if let Some(name) = self.move_prompt.take_text(tree)
-            && let Some(from) = self.move_from.take()
-            && let Some(mover) = language::move_for(&self.moves, &from.path)
-        {
-            let open: std::collections::HashMap<PathBuf, String> = self
-                .all_docs()
-                .into_iter()
-                .filter_map(|(e, p)| Some((p, tree.get_mut_quiet::<EditorView>(e)?.buffer.text())))
-                .collect();
-            let text_of = |p: &Path| {
-                open.get(p)
-                    .cloned()
-                    .or_else(|| oxide_text::read_text(p).ok().map(|(t, _)| t))
-            };
-            match (mover.new_target)(&from.path, name.trim(), &text_of) {
-                Ok((target, decl)) => {
-                    if let Err(e) = std::fs::write(&target, "") {
-                        self.notice = Some(format!("Can't make {}: {e}", target.display()));
-                        return;
-                    }
-                    let edit = self.bytes_edit(tree, decl);
-                    self.apply_edit(tree, &edit);
-                    self.start_item_move(from, target);
-                    // A new module: the server reloads; a moment first.
-                    let when = std::time::Instant::now() + std::time::Duration::from_secs(1);
-                    if let Some(job) = &mut self.move_job {
-                        job.not_before = Some(when);
-                    }
-                    tree.invalidate_at(oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0), when);
+            let source = source.clone();
+            match choice {
+                move_dialog::Choice::Cancel => {
+                    self.move_dialog = None;
+                    self.move_preview = None;
                 }
-                Err(msg) => self.notice = Some(msg),
+                move_dialog::Choice::Preview(a) => self.start_move_preview(tree, source, a),
+                move_dialog::Choice::Refactor(a) => {
+                    self.move_dialog = None;
+                    self.move_preview = None;
+                    self.begin_move(tree, source, a);
+                }
             }
         }
+        self.step_move_preview(tree);
         self.step_move(tree);
+    }
+
+    /// Where the dialog's target is: a file, or a new one's path and the
+    /// edits declaring it (not made yet).
+    fn move_target(
+        &self,
+        tree: &mut WidgetTree,
+        source: &Path,
+        target: &move_dialog::Target,
+    ) -> Result<(PathBuf, Vec<language::FileEdits>), String> {
+        match target {
+            move_dialog::Target::File(p) => Ok((p.clone(), Vec::new())),
+            move_dialog::Target::New(name) => {
+                let mover =
+                    language::move_for(&self.moves, source).ok_or("Can't move from here")?;
+                let open: std::collections::HashMap<PathBuf, String> = self
+                    .all_docs()
+                    .into_iter()
+                    .filter_map(|(e, p)| {
+                        Some((p, tree.get_mut_quiet::<EditorView>(e)?.buffer.text()))
+                    })
+                    .collect();
+                let text_of = |p: &Path| {
+                    open.get(p)
+                        .cloned()
+                        .or_else(|| oxide_text::read_text(p).ok().map(|(t, _)| t))
+                };
+                (mover.new_target)(source, name, &text_of)
+            }
+        }
+    }
+
+    /// Refactor (D-609): the target made if new, then the items moved.
+    fn begin_move(&mut self, tree: &mut WidgetTree, source: PathBuf, a: move_dialog::Answer) {
+        if a.names.is_empty() {
+            self.notice = Some("Tick the items to move".into());
+            return;
+        }
+        let new = matches!(a.target, move_dialog::Target::New(_));
+        let (target, decl) = match self.move_target(tree, &source, &a.target) {
+            Ok(t) => t,
+            Err(msg) => {
+                self.notice = Some(msg);
+                return;
+            }
+        };
+        if new {
+            if let Err(e) = std::fs::write(&target, "") {
+                self.notice = Some(format!("Can't make {}: {e}", target.display()));
+                return;
+            }
+            let edit = self.bytes_edit(tree, decl);
+            self.apply_edit(tree, &edit);
+        }
+        self.start_item_move(
+            MoveFrom {
+                path: source,
+                names: a.names,
+            },
+            target,
+        );
+        if new {
+            // A new module: the server reloads; a moment first.
+            let when = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            if let Some(job) = &mut self.move_job {
+                job.not_before = Some(when);
+            }
+            tree.invalidate_at(oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0), when);
+        }
+    }
+
+    /// Preview (D-609): each ticked item's references asked for.
+    fn start_move_preview(
+        &mut self,
+        tree: &mut WidgetTree,
+        source: PathBuf,
+        a: move_dialog::Answer,
+    ) {
+        let say = |wb: &Self, lines: Vec<String>| {
+            if let Some((d, _)) = &wb.move_dialog {
+                d.set_preview(lines);
+            }
+        };
+        if a.names.is_empty() {
+            say(self, vec!["Tick the items to move".into()]);
+            return;
+        }
+        let (target, decl) = match self.move_target(tree, &source, &a.target) {
+            Ok(t) => t,
+            Err(msg) => {
+                say(self, vec![msg]);
+                return;
+            }
+        };
+        let Some(mover) = language::move_for(&self.moves, &source) else {
+            return;
+        };
+        let Some(text) = self.text_now(tree, &source) else {
+            return;
+        };
+        let editor = self
+            .all_docs()
+            .into_iter()
+            .find(|(_, p)| *p == source)
+            .map(|(e, _)| e);
+        let ids =
+            editor.and_then(|e| Some((self.analysis.server_of(e)?, self.analysis.uri_of(e)?)));
+        let Some((server, uri)) = ids else {
+            say(self, vec!["No language server for this file".into()]);
+            return;
+        };
+        let items = (mover.items_in)(&text, 0..text.len());
+        let mut asks = Vec::new();
+        for name in &a.names {
+            let Some(&(_, byte)) = items.iter().find(|(n, _)| n == name) else {
+                continue;
+            };
+            let pos = lsp_position(&text, byte);
+            let params = serde_json::json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": pos.line, "character": pos.character },
+                "context": { "includeDeclaration": true },
+            });
+            if let Some(id) = self.analysis.ask(server, "textDocument/references", params) {
+                asks.push((server, id, byte));
+            }
+        }
+        if let Some(old) = self.move_preview.take() {
+            let ids: Vec<_> = old.asks.iter().map(|(s, id, _)| (*s, *id)).collect();
+            self.analysis.forget(&ids);
+        }
+        say(self, vec!["Finding usages…".into()]);
+        self.move_preview = Some(MovePreview {
+            source,
+            target,
+            decl,
+            asks,
+            got: Vec::new(),
+        });
+    }
+
+    /// The preview's answers, and once all are here, its lines.
+    fn step_move_preview(&mut self, tree: &mut WidgetTree) {
+        let Some(pv) = &mut self.move_preview else {
+            return;
+        };
+        let mine: Vec<(usize, oxide_lsp::RequestId, Option<serde_json::Value>)> = self
+            .analysis
+            .answers
+            .extract_if(.., |(s, id, _)| {
+                pv.asks.iter().any(|a| (a.0, a.1) == (*s, *id))
+            })
+            .collect();
+        for (s, id, answer) in mine {
+            if let Some(i) = pv.asks.iter().position(|a| (a.0, a.1) == (s, id)) {
+                let (_, _, byte) = pv.asks.remove(i);
+                pv.got.push((byte, answer));
+            }
+        }
+        if !pv.asks.is_empty() {
+            return;
+        }
+        let pv = self.move_preview.take().expect("there");
+        let Some(mover) = language::move_for(&self.moves, &pv.source) else {
+            return;
+        };
+        // The moves simulated in order, in memory, as Refactor makes them:
+        // each item's references shifted through the edits before it.
+        let mut texts: std::collections::HashMap<PathBuf, String> = Default::default();
+        let mut read = |wb: &Self, tree: &mut WidgetTree, p: &Path| {
+            texts
+                .entry(p.to_path_buf())
+                .or_insert_with(|| wb.text_now(tree, p).unwrap_or_default())
+                .clone()
+        };
+        let src0 = read(self, tree, &pv.source);
+        let _ = read(self, tree, &pv.target);
+        // Each item: its name and its references (file, original bytes).
+        let mut items = Vec::new();
+        // In the file's order, as Refactor moves them.
+        let mut got = pv.got.clone();
+        got.sort_by_key(|(b, _)| *b);
+        for (byte, answer) in &got {
+            let name = (mover.item_at)(&src0, *byte).unwrap_or_default();
+            let mut refs = Vec::new();
+            for loc in answer
+                .as_ref()
+                .and_then(|a| a.as_array())
+                .into_iter()
+                .flatten()
+            {
+                let Some(p) = loc["uri"].as_str().and_then(oxide_lsp::uri_to_path) else {
+                    continue;
+                };
+                let text = read(self, tree, &p);
+                let r = oxide_lsp::range_json(&loc["range"]);
+                refs.push((p, byte_at(&text, r.start)..byte_at(&text, r.end)));
+            }
+            items.push((name, refs));
+        }
+        let originals = texts.clone();
+        let mut now = texts;
+        // Each file's edits so far, a plan's at a time (original order).
+        let mut applied: Applied = Default::default();
+        let mut problems = Vec::new();
+        for (p, edits) in &pv.decl {
+            apply_bytes(&mut now, &mut applied, p, edits);
+        }
+        for (name, refs) in items {
+            let src = now.get(&pv.source).cloned().unwrap_or_default();
+            let Some(at) = (mover.items_in)(&src, 0..src.len())
+                .into_iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, b)| b)
+            else {
+                continue;
+            };
+            let refs: Vec<(PathBuf, String, std::ops::Range<usize>)> = refs
+                .into_iter()
+                .filter_map(|(p, r)| {
+                    let plans = applied.get(&p).map(Vec::as_slice).unwrap_or(&[]);
+                    let a = shift(r.start, plans)?;
+                    let b = shift(r.end, plans)?;
+                    Some((p.clone(), now.get(&p).cloned().unwrap_or_default(), a..b))
+                })
+                .collect();
+            let input = language::MoveInput {
+                source: (pv.source.clone(), src),
+                at,
+                target: (
+                    pv.target.clone(),
+                    now.get(&pv.target).cloned().unwrap_or_default(),
+                ),
+                refs,
+            };
+            match (mover.plan)(&input) {
+                Ok(edits) => {
+                    for (p, e) in &edits {
+                        if !now.contains_key(p) {
+                            let t = self.text_now(tree, p).unwrap_or_default();
+                            now.insert(p.clone(), t);
+                        }
+                        apply_bytes(&mut now, &mut applied, p, e);
+                    }
+                }
+                Err(msg) => problems.push(format!("Can't move `{name}`: {msg}")),
+            }
+        }
+        let mut shown = Vec::new();
+        let mut files: Vec<&PathBuf> = now.keys().collect();
+        files.sort();
+        for p in files {
+            let old = originals.get(p).map_or("", String::as_str);
+            shown.extend(changed_lines(p, old, &now[p]));
+        }
+        if shown.len() > 40 {
+            let more = shown.len() - 40;
+            shown.truncate(40);
+            shown.push(format!("… and {more} more"));
+        }
+        shown.append(&mut problems);
+        if shown.is_empty() {
+            shown.push("Nothing would change".into());
+        }
+        if let Some((d, _)) = &self.move_dialog {
+            d.set_preview(shown);
+        }
     }
 
     /// Start moving `from`'s items to `target`.
@@ -9873,7 +10275,7 @@ impl Workbench {
             }
         }
         let text_of = |p: &Path| texts.get(p).cloned();
-        let (edits, skipped) = change_signature::plan(
+        let (mut edits, skipped) = change_signature::plan(
             &cs.path,
             &cs.decl,
             &answer.name,
@@ -9882,6 +10284,15 @@ impl Workbench {
             &cs.refs,
             &text_of,
         );
+        // A kept parameter renamed (D-609): its uses in the body follow.
+        let decl_text = text_of(&cs.path).unwrap_or_default();
+        let body = body_renames(&cs.sig, &cs.decl, &decl_text, &answer.params);
+        if !body.is_empty() {
+            match edits.iter_mut().find(|(f, _)| *f == cs.path) {
+                Some((_, list)) => list.extend(body),
+                None => edits.push((cs.path.clone(), body)),
+            }
+        }
         // Preview (D-607): the lines as they'll read, in the dialog.
         if preview {
             let mut lines = change_signature::preview(&edits, &text_of, 40);
@@ -9968,12 +10379,15 @@ impl Workbench {
             &name,
             decl.list.clone(),
             decl.ret.as_deref().unwrap_or(""),
+            sig.split,
+            sig.join,
         );
         self.change_sig = Some(ChangeSig {
             dialog,
             decl,
             path: decl_path,
             refs,
+            sig,
         });
     }
 
@@ -15465,8 +15879,8 @@ impl Workbench {
             }
             self.pending_format = Some(d.editor);
         } else if *action == actions::MOVE {
-            // Move (D-604, D-608): the items at the caret or in the
-            // selection, and where to.
+            // Move (D-604, D-609): the dialog, the items at the caret or in
+            // the selection ticked.
             let Some(d) = self.editors.active() else {
                 return false;
             };
@@ -15482,8 +15896,7 @@ impl Workbench {
             let rope = e.buffer.rope().clone();
             let byte = |c: usize| rope.char_to_byte(c.min(rope.len_chars()));
             let sel = e.buffer.sel.range();
-            let anchor = e.char_rect(e.buffer.caret());
-            let names: Vec<String> = if sel.is_empty() {
+            let checked: Vec<String> = if sel.is_empty() {
                 (mover.item_at)(&text, byte(sel.start))
                     .into_iter()
                     .collect()
@@ -15493,49 +15906,28 @@ impl Workbench {
                     .map(|(n, _)| n)
                     .collect()
             };
-            if names.is_empty() {
+            if checked.is_empty() {
                 self.notice =
                     Some("Put the caret on the name of an item at the top of its file".into());
                 return true;
             }
+            let items: Vec<String> = (mover.items_in)(&text, 0..text.len())
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect();
             let root = self.root_dir.clone();
-            let mut rows: Vec<(oxide_ui::kit::widgets::PopupItem, PathBuf)> =
-                (mover.targets)(&path)
-                    .into_iter()
-                    .map(|p| {
-                        let label = p.strip_prefix(&root).unwrap_or(&p).display().to_string();
-                        (
-                            oxide_ui::kit::widgets::PopupItem {
-                                label,
-                                ..Default::default()
-                            },
-                            p,
-                        )
-                    })
-                    .collect();
-            // A new file, pinned under the list.
-            rows.push((
-                oxide_ui::kit::widgets::PopupItem {
-                    label: "New file…".into(),
-                    ..Default::default()
-                },
-                PathBuf::new(),
-            ));
-            let what: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
-            self.move_from = Some(MoveFrom {
-                path,
-                names,
-                anchor,
-            });
-            self.move_targets.show_searchable(
-                tree,
-                anchor,
-                rows,
-                Some(0),
-                oxide_ui::kit::Placement::Below,
-                &format!("Move {} to…", what.join(", ")),
-                1,
-            );
+            let targets: Vec<(PathBuf, String)> = (mover.targets)(&path)
+                .into_iter()
+                .map(|p| {
+                    let label = p.strip_prefix(&root).unwrap_or(&p).display().to_string();
+                    (p, label)
+                })
+                .collect();
+            let file = path
+                .file_name()
+                .map_or_else(String::new, |f| f.to_string_lossy().into_owned());
+            let d = move_dialog::MoveDialog::show(tree, &file, items, checked, targets);
+            self.move_dialog = Some((d, path));
         } else if *action == actions::CHANGE_SIGNATURE {
             // Change Signature (D-603): the references first.
             let Some(d) = self.editors.active() else {
@@ -16463,12 +16855,21 @@ struct CtxActions {
 /// the hierarchy's generation, the bulb's line and whether it's red.
 type GutterKey = (Option<u64>, u64, Option<(usize, bool)>, u64);
 
-/// Items to move (D-608): their file, their names, and where the list
-/// opened.
+/// Items to move (D-608): their file and their names.
 struct MoveFrom {
     path: PathBuf,
     names: Vec<String>,
-    anchor: oxide_render::Rect,
+}
+
+/// Move's preview being worked out (D-609): the items' references asked
+/// for (server, id, name's byte) and those answered, for a target (with
+/// the edits declaring it, if new).
+struct MovePreview {
+    source: PathBuf,
+    target: PathBuf,
+    decl: Vec<language::FileEdits>,
+    asks: Vec<(usize, oxide_lsp::RequestId, usize)>,
+    got: Vec<(usize, Option<serde_json::Value>)>,
 }
 
 /// Moves under way (D-608), one item at a time: each asks for its
@@ -16491,6 +16892,8 @@ struct ChangeSig {
     decl: language::Declaration,
     path: PathBuf,
     refs: Vec<change_signature::Reference>,
+    /// The language's reading of it (D-609: renames in the body).
+    sig: language::SignatureContribution,
 }
 
 /// An editor's checkboxes (D-602): what they were worked out for (text
@@ -17773,6 +18176,10 @@ mod tests {
                     by_path: false,
                 })
             },
+            // Untyped: the whole parameter is its name.
+            split: |p| (p.to_string(), String::new()),
+            join: |n, _| n.to_string(),
+            rename_in_body: |_, _, _, _| Vec::new(),
         }];
         let loc = |p: &Path, line: u32, c0: u32, c1: u32| {
             serde_json::json!({ "uri": oxide_lsp::path_to_uri(p), "range": {
@@ -17811,6 +18218,84 @@ mod tests {
         assert_eq!(text, "def add(b, c) -> int\n");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "x\ncall add(1, 0)\n");
         assert_eq!(wb.notice.as_deref(), Some("Signature changed in 2 files"));
+    }
+
+    /// Change Signature (D-609): a kept parameter renamed (past `mut`) is
+    /// renamed in the body; an added one, or one kept as it was, isn't.
+    #[test]
+    fn renamed_parameters_are_renamed_in_the_body() {
+        let sig = language::SignatureContribution {
+            extensions: vec![],
+            declaration: |_, _| None,
+            call: |_, _| None,
+            split: |p| match p.split_once(':') {
+                Some((n, t)) => (n.trim().into(), t.trim().into()),
+                None => (p.into(), String::new()),
+            },
+            join: |n, t| format!("{n}: {t}"),
+            // Each `old` in the text, as the language would find them.
+            rename_in_body: |text, _, old, new| {
+                text.match_indices(old)
+                    .map(|(i, _)| (i..i + old.len(), new.to_string()))
+                    .collect()
+            },
+        };
+        let decl = language::Declaration {
+            name: 0..1,
+            params: 0..1,
+            receiver: None,
+            list: vec!["mut a: u8".into(), "b: u8".into()],
+            ret_span: 0..0,
+            ret: None,
+            ret_format: "",
+        };
+        let p = |origin, text: &str| change_signature::NewParam {
+            origin,
+            text: text.into(),
+            default: String::new(),
+        };
+        let params = [
+            p(Some(0), "mut z: u8"),
+            p(Some(1), "b: u64"),
+            p(None, "c: bool"),
+        ];
+        assert_eq!(
+            body_renames(&sig, &decl, "a + b", &params),
+            [(0..1, "z".to_string())]
+        );
+    }
+
+    /// Identical lines: the removed block is the one listed whole.
+    #[test]
+    fn removed_blocks_stay_whole() {
+        let old = "#[d]\nstruct A;\n#[d]\nstruct B;\n";
+        let new = "#[d]\nstruct B;\n";
+        assert_eq!(
+            changed_lines(Path::new("m.rs"), old, new),
+            ["− m.rs:1  #[d]", "− m.rs:2  struct A;"]
+        );
+    }
+
+    /// Move's preview (D-609): positions shifted through earlier edits
+    /// (gone if one took them); the lines added and removed.
+    #[test]
+    fn move_preview_shifts_and_lists_changes() {
+        let plans = vec![vec![(2..4, "xyz".to_string()), (8..8, "!".to_string())]];
+        assert_eq!(shift(1, &plans), Some(1));
+        assert_eq!(shift(3, &plans), None, "inside an edit");
+        assert_eq!(shift(5, &plans), Some(6));
+        assert_eq!(shift(9, &plans), Some(11));
+        assert_eq!(shift(8, &plans), Some(9), "after an insertion there");
+        let old = "use a::{X, Y};\n\nfn f() {}\n";
+        let new = "use a::X;\nuse b::Y;\n\nfn f() {}\n";
+        assert_eq!(
+            changed_lines(Path::new("/p/m.rs"), old, new),
+            [
+                "+ m.rs:1  use a::X;",
+                "+ m.rs:2  use b::Y;",
+                "− m.rs:1  use a::{X, Y};"
+            ]
+        );
     }
 
     /// Select Imports to Add (D-606): offers for pasted code open the
@@ -17917,15 +18402,47 @@ mod tests {
         let mut text = oxide_render::TextSystem::new();
         tree.layout((1200.0, 800.0), 1.0, &mut text);
         perform(&mut wb, &mut tree, &actions::MOVE);
-        assert!(wb.move_targets.is_open_for_tests(), "the targets listed");
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        oxide_ui::kit::view::flush(&mut tree);
+        let (d, source) = wb.move_dialog.as_ref().expect("the dialog");
+        assert_eq!(*source, a);
         assert_eq!(
-            wb.move_from.as_ref().map(|m| m.names.clone()),
-            Some(vec!["one".to_string(), "two".to_string()])
+            d.answer(),
+            move_dialog::Answer {
+                names: vec!["one".into(), "two".into()],
+                target: move_dialog::Target::File(b.clone()),
+            },
+            "both ticked, the first target chosen"
         );
-        // As if chosen: the moves, one by one, each with its answer.
-        wb.move_targets.close(&mut tree);
-        let from = wb.move_from.take().unwrap();
-        wb.start_item_move(from, b.clone());
+        // Preview (D-609): the answers in, the lines listed, nothing
+        // changed.
+        let loc = serde_json::json!([{ "uri": oxide_lsp::path_to_uri(&a), "range": {
+            "start": { "line": 0, "character": 5 }, "end": { "line": 0, "character": 8 } } }]);
+        wb.move_preview = Some(MovePreview {
+            source: a.clone(),
+            target: b.clone(),
+            decl: Vec::new(),
+            asks: vec![(0, 5, 5)],
+            got: Vec::new(),
+        });
+        wb.analysis.answers.push((0, 5, Some(loc.clone())));
+        wb.step_move_preview(&mut tree);
+        let (d, _) = wb.move_dialog.as_ref().unwrap();
+        assert_eq!(
+            d.preview_for_tests(),
+            ["− a.mv:1  item one", "+ b.mv:1  item one // 1 refs"]
+        );
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "");
+        // Refactor: the dialog closes with its answer; the moves, one by
+        // one, each with its answer.
+        d.choose_for_tests(0);
+        let (mut d, _) = wb.move_dialog.take().unwrap();
+        let Some(move_dialog::Choice::Refactor(ans)) = d.sync(&mut tree) else {
+            panic!("Refactor")
+        };
+        assert!(!tree.is_overlay(d.overlay));
+        wb.begin_move(&mut tree, a.clone(), ans);
+        assert!(wb.move_job.is_some());
         for id in [7, 8] {
             let at = items_in(&wb.text_now(&mut tree, &a).unwrap(), 0..99)[0].1;
             if let Some(job) = &mut wb.move_job {
