@@ -565,6 +565,12 @@ pub struct Analysis {
     formatting: Option<(usize, RequestId, WidgetId, u64, bool)>,
     /// Formatting asked for by saving (D-593): server, id, editor, version.
     save_formatting: Option<(usize, RequestId, WidgetId, u64)>,
+    /// A live template's range reformatted (D-645): server, id, editor,
+    /// version.
+    template_formatting: Option<(usize, RequestId, WidgetId, u64)>,
+    /// Its edits, if the text hasn't changed (none when the server
+    /// failed: the template stays as it went in).
+    pub template_format_result: Option<(WidgetId, TextEdits)>,
     /// Its answer: the editor and its edits (`None`: no edits to make,
     /// the server failed or the text changed).
     pub save_format_result: Option<(WidgetId, Option<TextEdits>)>,
@@ -683,6 +689,8 @@ impl Analysis {
             hover_pending: None,
             save_formatting: None,
             save_format_result: None,
+            template_formatting: None,
+            template_format_result: None,
             imports_pending: None,
             imports_result: None,
             request_pending: None,
@@ -1809,6 +1817,43 @@ impl Analysis {
         });
         let id = c.formatting(&doc.uri, range);
         self.formatting = Some((doc.server, id, editor, e.buffer.version(), range.is_some()));
+        true
+    }
+
+    /// Reformat chars `range` of `editor` (a live template that went in,
+    /// D-645), quietly: only by range formatting, never the whole file,
+    /// and only from a server that offers it. False if none does.
+    pub fn format_template(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        range: std::ops::Range<usize>,
+    ) -> bool {
+        let Some(doc) = self.docs.get(&self.primary(editor)) else {
+            return false;
+        };
+        let servers = &self.servers;
+        let formats = |d: &&Doc| {
+            servers[d.server]
+                .client
+                .as_ref()
+                .is_some_and(|c| c.supports("documentRangeFormattingProvider"))
+        };
+        let Some(doc) = std::iter::once(doc).chain(&doc.companions).find(formats) else {
+            return false;
+        };
+        let Some(c) = &self.servers[doc.server].client else {
+            return false;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return false;
+        };
+        let range = (
+            e.buffer.utf16_position(range.start),
+            e.buffer.utf16_position(range.end),
+        );
+        let id = c.formatting(&doc.uri, Some(range));
+        self.template_formatting = Some((doc.server, id, editor, e.buffer.version()));
         true
     }
 
@@ -2946,6 +2991,19 @@ impl Analysis {
                 });
             }
             LspEvent::Formatted { id, edits }
+                if self
+                    .template_formatting
+                    .is_some_and(|f| (f.0, f.1) == (s, id)) =>
+            {
+                let (_, _, editor, version) = self.template_formatting.take().expect("there");
+                if tree
+                    .get_mut_quiet::<EditorView>(editor)
+                    .is_some_and(|e| e.buffer.version() == version)
+                {
+                    self.template_format_result = Some((editor, edits));
+                }
+            }
+            LspEvent::Formatted { id, edits }
                 if self.save_formatting.is_some_and(|f| (f.0, f.1) == (s, id)) =>
             {
                 let (_, _, editor, version) = self.save_formatting.take().expect("there");
@@ -3032,6 +3090,13 @@ impl Analysis {
             LspEvent::RequestFailed { id, .. } if self.asked.contains(&(s, id)) => {
                 self.asked.retain(|a| *a != (s, id));
                 self.answers.push((s, id, None));
+            }
+            LspEvent::RequestFailed { id, .. }
+                if self
+                    .template_formatting
+                    .is_some_and(|f| (f.0, f.1) == (s, id)) =>
+            {
+                self.template_formatting = None;
             }
             LspEvent::RequestFailed { id, .. }
                 if self.save_formatting.is_some_and(|f| (f.0, f.1) == (s, id))
@@ -3325,6 +3390,7 @@ impl Analysis {
         for (_, id) in self.asked.extract_if(.., |a| a.0 == i) {
             self.answers.push((i, id, None));
         }
+        self.template_formatting.take_if(|f| f.0 == i);
         // Saving's and Optimize Imports' asks (D-593): answered with nothing.
         if let Some((_, _, editor, _)) = self.save_formatting.take_if(|f| f.0 == i) {
             self.save_format_result = Some((editor, None));

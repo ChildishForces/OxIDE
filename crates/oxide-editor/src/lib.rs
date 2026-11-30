@@ -4288,6 +4288,31 @@ impl EditorView {
         vec![self.bounds]
     }
 
+    /// A live template's reformatting (D-645): `edits` applied with the
+    /// selection (the field being filled in) and the session kept, their
+    /// change not taken for typing. Returns the rects to repaint.
+    pub fn apply_template_format(&mut self, edits: Vec<(Range<usize>, String)>) -> Vec<Rect> {
+        let sel = self.buffer.sel.range();
+        let head_first = self.buffer.caret() == sel.start;
+        let m = self.buffer.add_marker(sel);
+        self.buffer.apply_edits_joined(edits);
+        if let Some(r) = self.buffer.marker(m) {
+            if head_first {
+                self.buffer.set_caret(r.end, false);
+                self.buffer.set_caret(r.start, true);
+            } else {
+                self.buffer.set_caret(r.start, false);
+                self.buffer.set_caret(r.end, true);
+            }
+        }
+        self.buffer.remove_marker(m);
+        let version = self.buffer.version();
+        if let Some(s) = &mut self.snippet {
+            s.synced = version;
+        }
+        vec![self.bounds]
+    }
+
     /// Select stop `i` of the snippet session (`stops.len()`: its end,
     /// which ends it).
     fn select_stop(&mut self, i: usize) {

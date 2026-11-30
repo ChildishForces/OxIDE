@@ -12702,6 +12702,19 @@ impl Workbench {
         self.run_live_templates(tree);
         let active = self.editors.active().map(|d| d.editor);
         self.live_templates.run_choices(tree, active);
+        // Reformatting templates (D-645): by range only, quietly.
+        for (editor, range) in self.live_templates.take_reformats(tree) {
+            self.analysis.format_template(tree, editor, range);
+        }
+        if let Some((editor, edits)) = self.analysis.template_format_result.take()
+            && let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
+            && !edits.is_empty()
+        {
+            let edits = workspace_edit::char_edits(&e.buffer, &edits);
+            for r in e.apply_template_format(edits) {
+                tree.invalidate(r);
+            }
+        }
         let styler = self.syntax.code_styler();
         self.analysis.completion.sync_docs(tree, &styler);
         if let Some(editor) = self.analysis.completion.take_accepted_call() {
@@ -19991,6 +20004,81 @@ mod tests {
     /// An `enum(…)` field (D-644): reaching it shows its choices, the
     /// field's value selected; the one chosen goes in, its other
     /// occurrence following.
+    /// "Reformat according to style" (D-645): a template that reformats
+    /// is asked about as it goes in and again when its filling in ends
+    /// (its range, moved with the text); one that doesn't, never. The
+    /// reformatting's edits keep the field selected.
+    #[test]
+    fn reformatting_templates_are_asked_about_twice() {
+        use live_templates::{ContextType, EVERYWHERE, LiveTemplatesContribution, parse_xml};
+        let (mut tree, mut wb, dir) = bench();
+        let xml = r#"<templateSet group="T">
+            <template name="rf" value="f($A$);" toReformat="true">
+                <variable name="A" expression="" defaultValue="" alwaysStopAt="true"/>
+                <context><option name="T_CODE" value="true"/></context>
+            </template>
+            <template name="nf" value="g($A$);" toReformat="false">
+                <variable name="A" expression="" defaultValue="" alwaysStopAt="true"/>
+                <context><option name="T_CODE" value="true"/></context>
+            </template>
+        </templateSet>"#;
+        wb.set_live_templates(vec![LiveTemplatesContribution {
+            extensions: vec!["tpl"],
+            contexts: vec![ContextType {
+                id: "T_CODE",
+                title: "Code",
+                parent: EVERYWHERE,
+            }],
+            context_at: Some(std::sync::Arc::new(|_: &str, _: usize| vec!["T_CODE"])),
+            templates: parse_xml(xml).unwrap(),
+            functions: Vec::new(),
+        }]);
+        std::fs::write(dir.join("a.tpl"), "").unwrap();
+        wb.open(&mut tree, &dir.join("a.tpl")).unwrap();
+        let editor = wb.editors.active().unwrap().editor;
+        tree.set_focus(Some(editor));
+        let typed = |tree: &mut WidgetTree, t: &str| {
+            tree.key_event(&oxide_ui::kit::Event::Ime(winit::event::Ime::Commit(
+                t.into(),
+            )));
+        };
+        typed(&mut tree, "rf");
+        perform(&mut wb, &mut tree, &actions::EXPAND_LIVE_TEMPLATE);
+        assert_eq!(
+            wb.live_templates.take_reformats(&mut tree),
+            [(editor, 0..4)]
+        );
+        typed(&mut tree, "xy");
+        assert!(
+            wb.live_templates.take_reformats(&mut tree).is_empty(),
+            "still filling in"
+        );
+        // A reformatting's edits: the field stays selected.
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        e.buffer.set_caret(2, false);
+        e.buffer.set_caret(4, true);
+        e.apply_template_format(vec![(0..0, "  ".into())]);
+        assert_eq!(e.buffer.text(), "  f(xy);");
+        assert_eq!(e.buffer.selected_range(), 4..6);
+        assert!(e.in_template());
+        tree.perform_action(&actions::INSERT_TAB);
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert!(!e.in_template());
+        assert_eq!(
+            wb.live_templates.take_reformats(&mut tree),
+            [(editor, 0..8)],
+            "when it ends, with the space before it"
+        );
+        // Not reformatting: never.
+        let e = tree.get_mut::<EditorView>(editor).unwrap();
+        let n = e.buffer.len_chars();
+        e.buffer.set_caret(n, false);
+        typed(&mut tree, " nf");
+        perform(&mut wb, &mut tree, &actions::EXPAND_LIVE_TEMPLATE);
+        assert!(wb.live_templates.take_reformats(&mut tree).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn live_template_choices_list_and_fill_the_field() {
         use live_templates::{ContextType, EVERYWHERE, LiveTemplatesContribution, parse_xml};

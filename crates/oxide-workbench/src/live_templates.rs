@@ -1259,6 +1259,11 @@ pub struct Engine {
     choices: Option<ChoicesShown>,
     /// The project's folder, for `fileRelativePath()`.
     pub root: Option<PathBuf>,
+    /// Templates that reformat (D-645): to reformat now (an editor and
+    /// chars), and those to reformat again when they end (an editor and
+    /// a marker over the template).
+    reformat_now: Vec<(oxide_ui::kit::WidgetId, Range<usize>)>,
+    reformat_at_end: Vec<(oxide_ui::kit::WidgetId, usize)>,
 }
 
 /// An `enum(…)` field's list while it shows (D-644).
@@ -1333,6 +1338,8 @@ impl Engine {
             popup: None,
             choices: None,
             root: None,
+            reformat_now: Vec::new(),
+            reformat_at_end: Vec::new(),
         }
     }
 
@@ -1412,7 +1419,7 @@ impl Engine {
     /// Insert template `i` over `range` (chars) of `editor`; returns
     /// whether completion should open (its first field is `complete()`).
     fn insert(
-        &self,
+        &mut self,
         tree: &mut oxide_ui::kit::WidgetTree,
         editor: oxide_ui::kit::WidgetId,
         path: &Path,
@@ -1448,8 +1455,21 @@ impl Engine {
             },
             &cx,
         );
-        let rects = e.insert_template(range, t);
+        let len = t.text.chars().count();
+        let reformat = self.templates[i].reformat;
+        let ends = t.fields.iter().any(|f| f.stop && !f.ranges.is_empty());
+        let rects = e.insert_template(range.clone(), t);
         let complete = e.take_wants_completion();
+        // "Reformat according to style" (D-645), as IntelliJ's
+        // `TemplateState`: once it's in, and again when it ends.
+        if reformat {
+            let r = range.start..range.start + len;
+            self.reformat_now.push((editor, r.clone()));
+            if ends && e.in_template() {
+                let m = e.buffer.add_marker(r);
+                self.reformat_at_end.push((editor, m));
+            }
+        }
         for r in rects {
             tree.invalidate(r);
         }
@@ -1685,6 +1705,29 @@ impl Engine {
             items,
             chosen,
         });
+    }
+
+    /// The ranges to reformat now (D-645): templates that just went in,
+    /// and those whose filling in just ended.
+    pub fn take_reformats(
+        &mut self,
+        tree: &mut oxide_ui::kit::WidgetTree,
+    ) -> Vec<(oxide_ui::kit::WidgetId, Range<usize>)> {
+        let mut out = std::mem::take(&mut self.reformat_now);
+        self.reformat_at_end.retain(|&(editor, m)| {
+            let Some(e) = tree.get_mut_quiet::<oxide_editor::EditorView>(editor) else {
+                return false;
+            };
+            if e.in_template() {
+                return true;
+            }
+            if let Some(r) = e.buffer.marker(m) {
+                out.push((editor, r));
+            }
+            e.buffer.remove_marker(m);
+            false
+        });
+        out
     }
 
     /// Each frame: a field with choices just reached in `editor` (the

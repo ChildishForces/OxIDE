@@ -9410,6 +9410,13 @@ Chris's answers to the questions left in D-616, D-618, D-622, D-623, D-625, D-62
 - **Not added, as RustRover hasn't them:** `suggestVariableName()`, `className()`, `methodName()` and the like are Java's and Kotlin's macros (`java-impl`, the Kotlin plugin), not the platform's; intellij-rust gives Rust only `rustSuggestIndexName()` and `rustCollectionElementName()`, which D-627 has. D-627's "not done" for them is withdrawn.
 - **Verified:** the engine's tests (each macro, date patterns, an `enum` field's choices) and a workbench test (the list on reaching the field, choosing the second, both occurrences following).
 
+### D-645 · Live templates reformat by range; "Shorten FQ names" isn't RustRover's
+
+- **Reformat according to style** (`toReformat`), as IntelliJ's `TemplateState`: the template's text is reformatted as it goes in and again when its filling in ends (after its last field), over its range (a marker, so it follows edits and takes in whitespace inserted at its edges, as IntelliJ widens the range to adjacent white space). Through the language server's **range** formatting only (`Analysis::format_template`), never the whole file, and only from a server that offers it (`documentRangeFormattingProvider`); quietly, its answer dropped if the text changed. The edits keep the field being filled in selected and aren't taken for typing (`EditorView::apply_template_format`).
+- **Rust: no reformatting on stable.** rust-analyzer offers range formatting only with nightly rustfmt (`rustfmt.rangeFormatting.enable`), so Rust's templates go in as D-627 fits them (each line's indent in the file's unit); RustRover reformats with its own Rust formatter, which OxIDE doesn't have (rustfmt formats whole files; D-124's whole-file fallback is no answer for a template). Revisit with a nightly toolchain, or a rustfmt run over the enclosing item.
+- **Shorten FQ names isn't RustRover's:** the option comes from a `TemplateOptionalProcessor` that only Java (`ShortenFQNamesProcessor`), Groovy and Kotlin register; the platform has none, and intellij-rust none, so RustRover's template editor doesn't show it and does nothing with it. OxIDE keeps the flag through XML and settings (D-643) and, like RustRover, has no option or behaviour for it. D-627's "not done" for it is withdrawn.
+- **Verified:** a workbench test (a reformatting template asked about as it goes in and when it ends, over its moved range; one that doesn't, never; the edits keeping the field selected). Not verified live: no shipped template is in a language whose server offers range formatting.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
