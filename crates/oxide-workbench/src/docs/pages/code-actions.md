@@ -113,21 +113,32 @@ It refuses a function in another crate (a dependency's), and one with a paramete
 
 ## Move
 
-{{action:refactoring.move}} (**Refactor** menu) on the name of an item at the top of its file (a function, type, trait, constant) opens the **Move** dialog:
+{{action:refactoring.move}} (**Refactor** menu) moves items of a module (functions, types, traits, impls, constants, inline modules) to another file. Put the caret on an item (anywhere in it, or just after it), put a caret on each of several, or select them; then the **Move Module Items** dialog opens:
 
-- **Items:** each item in the file, with a checkbox. The one at the caret is ticked, or every one the selection touches; tick others to move them too.
-- **To:** the file to move them to: its own package's files, then the workspace's other packages'. Or choose **New file…** and type the **Module name**: the file is made beside the item's own module and declared in its parent.
-- **Preview** lists every line the move would add (`+`) or remove (`−`), file by file, in the dialog, without changing anything.
-- **Refactor** moves them, one after another, and the code that uses them follows:
+- **From:** the file they're in.
+- **To:** the file to move them to, as a path. A file that doesn't exist yet is made, and declared with a `mod` in its parent module's file.
+- **Items to move:** the module's items, each with a checkbox, those at the carets or in the selection ticked. A struct, enum, type alias or trait is grouped with its impls (**struct Foo and impls**): tick the group to move them all.
+- **Search for references:** on, the code that uses the items follows them; off, only the items move.
 
-- imports of it, and paths to it, point at its new place;
-- the file it left imports it if it still uses it;
-- the file it joins gets the imports it needs, and loses any import of the item itself;
-- it becomes visible across the package if it's now used from another file, as do the items it uses from its old file.
+**Refactor** and **Preview** need another file and an item ticked.
 
-To another package, paths name that package's crate, and the item and the modules on its way become public. The packages that use it must already depend on the one it goes to, and that one must have what the item uses; if not, the status bar says what's missing and nothing changes.
+Before anything changes, OxIDE looks for problems and lists them in **Problems Detected**, where **Continue** goes ahead and **Cancel** stops:
 
-The status bar says where it went. It's available where the file's language supports it.
+- the file already has an item of the same name;
+- code that won't see what it uses once it's moved: a moved item using something private to its old module, or other code using a moved item's private fields or methods, or reaching it through a module the target isn't visible from;
+- moving to another crate: an inherent impl without its type (or a type without its inherent impls), or a trait impl that breaks the orphan rules.
+
+**Refactor** then moves the items, with their comments and attributes, to the end of the file, and:
+
+- **makes them `pub`** where code outside the target uses them, and widens a `pub(in …)` to the module holding both places (`pub` in another crate);
+- **fixes the moved code's paths:** `super::` paths become `crate::` ones, and what its old module had in scope, or imported, is imported where it's gone (a function by its module, `mod1::bar()`, a type by itself);
+- **fixes the paths to them** in the same style: `foo()` keeps its name and gets an import, `mod1::foo()` becomes `mod2::foo()` importing `mod2`, a group `use a::{foo, bar}` loses `foo` to an import of its own, and a re-export through a glob (`pub use inner::*`) is used where it's the only way in;
+- **imports traits** whose methods the moved code calls, and the moved traits where the rest calls theirs;
+- **tidies the imports** of the files it changed: unused ones removed, groups of one unwrapped, an emptied module closed up.
+
+**Preview** lists the items and every reference to them in the **Find** tool window, in a **Refactoring Preview** tab: look through them, then press **Do Refactor** there to make the move, or **Cancel**.
+
+The status bar says where they went. It's available where the file's language supports it.
 
 ## Reformatting code
 

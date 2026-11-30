@@ -9071,6 +9071,48 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
 - **Live checks** (`/tmp/oxide-s1/cs20` copies, rust-analyzer): `describe(name, sides)` swapped by ↓ and Refactor rewrote the multi-line declaration and both calls in `println!`, and `cargo check` passed. From `impl Shape for Square`'s `area`: the trait prompt, Yes, renamed `surface`, Preview listed the trait method, the impl and `s.area(1.0)`, Do Refactor changed all three, and `cargo check` passed. The Find window's toolbar now clips, so a short window doesn't draw it over the buttons.
 - **Revisit:** when type fields complete and resolve (the five type-import tests).
 
+### D-611 · Move as RustRover's: intellij-rust's move ported on a crate model (user)
+
+- **What:** the second half of Chris's request that Move and Change Signature work identically to RustRover (user). It supersedes D-604's, D-608's and D-609's Move: their engine (`moving.rs`), their target dropdown and their one-item-at-a-time job queue, which waited for the server between items.
+- **Why a model:** the plugin resolves every path in the moved code, and paths as they would read after the move. rust-analyzer can answer the first kind but not the second, so `oxide-lang-rust/src/refactor/model.rs` reads a crate with tree-sitter:
+  - modules from `src/lib.rs` and `src/main.rs`, inline or in files (`#[path]` too);
+  - each module's items, imports (renamed and grouped), glob imports, block-level imports and items;
+  - path dependencies' crates, and a binary's own library;
+  - visibility, including `pub(in …)`;
+  - associated items through impls and traits;
+  - `find_path`, the plugin's import helper: the shortest visible path, through re-exports.
+  - The standard library and crates.io dependencies aren't read. Their paths resolve by name only (an opaque definition), enough to carry their imports along.
+- **The port** (`refactor/move_items/`; MIT, marked modified): `RsMoveTopLevelItemsProcessor`, `RsMoveCommonProcessor`, `RsMoveConflictsDetector`, `RsMoveRetargetReferencesProcessor`, `RsMoveTraitMethodsProcessor`, `RsMovePathHelper`, `importUtils.insertUseItem` and `RsImportOptimizer.optimizeUseItems`.
+  - It plans on the original texts, moves the items, then retargets references against the moved texts. The model is refreshed after each edit, and positions are kept as marks across edits.
+  - The references to the moved items come from rust-analyzer (`textDocument/references`, one request per item).
+- **The workbench:**
+  - **F6:** the items at every caret, or those the selection touches. Each caret counts on its item or just after it, as the plugin's handler does.
+  - **The "Move Module Items" dialog:** From, To (a path; a missing file is made and declared in its parent), "Items to move" (types and traits grouped with their impls), and Search for references. Refactor and Preview are enabled only for another file with an item ticked.
+  - **Problems Detected:** Continue or Cancel.
+  - **Preview:** a Find tab with Do Refactor.
+  - **The change:** each file's least edit; a new file is created, then filled.
+- **Platform types:** `MoveContribution` became `items_at`, `items_in`, `name_at`, `new_target` and `plan`, with `MoveRequest`, `MoveOutcome`, `MoveNode` and `MoveRefs`. `FileEdits` and `bytes_edit` are gone.
+- **Tests:**
+  - All 150 of the plugin's item tests: `RsMoveTopLevelItemsTest` (133) and `RsMoveTopLevelItemsSelectionTest` (17), translated verbatim (`ported.rs`) and all passing. Their harness plays rust-analyzer: references are the paths in the crates that the model resolves to the item.
+  - One test of OxIDE's own: a dependency's derive macro is imported.
+  - The model's own test.
+  - Workbench: the dialog's groups, validity and answers; and F6 → dialog → references → Preview → Do Refactor, with the new file made.
+- **Where it differs from the plugin, and why:**
+  - **Whitespace.** IntelliJ's formatter runs where PSI changes, and its results are emulated by rules:
+    - blank lines between moved items, and where items were removed, unless both are one-line items of a kind (consts, uses, type aliases);
+    - a blank line after a newly inserted last import in module scope;
+    - none right after `{`;
+    - an emptied module closed to `{}`.
+    - All 150 tests' expected texts match exactly.
+  - **Method calls.** The model has no types, so a method call's trait is found by name among the traits the source module has in scope. A field's struct is found by name among the moved structs, or by the literal's or pattern's path.
+  - **Macros.** Identifiers in macros' arguments count as paths when they resolve to an item, and derive arguments are paths.
+- **Found live** (copies of `axum-service`, rust-analyzer):
+  - Moving `CreateTodo` and `UpdateTodo` to a new `src/inputs.rs` first lost `use serde::Deserialize`. Two causes: crates.io dependencies weren't known, and outer attributes are the item's siblings in tree-sitter. Both fixed and tested. After the fix, `mod inputs;` was declared, `todos.rs` imported `crate::inputs::{CreateTodo, UpdateTodo}`, and `cargo check` passed.
+  - `Todo` to `state.rs` through Preview (14 results) and Do Refactor: the imports were regrouped, `serde::Serialize` was imported, `models.rs` dropped `uuid::Uuid`, and `cargo check` passed. Removing the last import before code took the blank line after the imports; that's fixed.
+  - A function calling a private helper gave "Problems Detected: Module mv3::a uses function mv3::a::helper which will be inaccessible after move".
+- **Not done yet:** moving files and directories (the plugin's `RsMoveFilesOrDirectories*`: F6 in the Project tool window, `mod` declarations and paths updated). It's next.
+- **Revisit:** if rust-analyzer's own moves (`move_module_to_file` and the like) grow to cover items across files, compare them against this.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

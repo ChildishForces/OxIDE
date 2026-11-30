@@ -819,43 +819,60 @@ pub fn signature_for(sigs: &[SignatureContribution], path: &Path) -> Option<Sign
     sigs.iter().find(|c| c.extensions.contains(&ext)).cloned()
 }
 
-/// One file's edits: (bytes, new text).
-pub type FileEdits = (PathBuf, Vec<(std::ops::Range<usize>, String)>);
-
-/// Move (F6, D-604): moving an item to another file, by the language.
+/// Move (F6, D-611): moving a module's items to another file, by the
+/// language (RustRover's Move Module Items).
 #[derive(Clone, Debug)]
 pub struct MoveContribution {
     pub extensions: Vec<&'static str>,
-    /// The name of the item that can move, where byte `at` is (on its
-    /// name).
-    pub item_at: fn(&str, usize) -> Option<String>,
-    /// The items that can move within a range of the text (a
-    /// selection): each name and its byte (D-608).
-    pub items_in: ItemsIn,
-    /// The files it can move to from `path`.
-    pub targets: fn(&Path) -> Vec<PathBuf>,
-    /// A new file named so beside `path`'s, to move to (D-608): its path
-    /// and the edits declaring it; texts read through the function given.
+    /// The items a Move starts with: those the selections touch, or the
+    /// one at each caret (or just before it), as first bytes.
+    pub items_at: fn(&str, &[std::ops::Range<usize>]) -> Vec<usize>,
+    /// For the dialog: the items of the module holding byte `at`, a type
+    /// or trait grouped with its impls.
+    pub items_in: fn(&str, usize) -> Vec<MoveNode>,
+    /// The byte of an item's name (for its references), if it has one.
+    pub name_at: fn(&str, usize) -> Option<usize>,
+    /// A file to move to that doesn't exist yet: the files' texts that
+    /// make it and declare it (its own among them).
     pub new_target: NewTarget,
-    /// The edits that move it.
-    pub plan: fn(&MoveInput) -> Result<Vec<FileEdits>, String>,
+    /// The move: problems to confirm, and each changed file's new text.
+    pub plan: fn(&MoveRequest) -> Result<MoveOutcome, String>,
 }
 
-/// Move's items in a range of a text: each name and its byte (D-608).
-pub type ItemsIn = fn(&str, std::ops::Range<usize>) -> Vec<(String, usize)>;
-
-/// Makes Move's new target (D-608).
+/// Makes Move's new target file (D-611).
 pub type NewTarget =
-    fn(&Path, &str, &dyn Fn(&Path) -> Option<String>) -> Result<(PathBuf, Vec<FileEdits>), String>;
+    fn(&Path, &dyn Fn(&Path) -> Option<String>) -> Result<Vec<(PathBuf, String)>, String>;
 
-/// What Move knows (D-604): the item's file, text and name's byte, the
-/// target's file and text, and each reference the server found (its
-/// file, that file's text, the name's bytes).
-pub struct MoveInput {
-    pub source: (PathBuf, String),
-    pub at: usize,
-    pub target: (PathBuf, String),
-    pub refs: Vec<(PathBuf, String, std::ops::Range<usize>)>,
+/// A row of Move's dialog: an item (its label and first byte), or a group
+/// ("struct Foo and impls") of items.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MoveNode {
+    pub label: String,
+    pub at: Option<usize>,
+    pub children: Vec<(String, usize)>,
+}
+
+/// What Move knows (D-611): the items' file and their first bytes, the
+/// file to move them to, the files' texts, and the references to an item
+/// (by its file and name's byte) the server found: each one's file and
+/// bytes.
+pub struct MoveRequest<'a> {
+    pub source: PathBuf,
+    pub items: Vec<usize>,
+    pub target: PathBuf,
+    pub read: &'a dyn Fn(&Path) -> Option<String>,
+    pub refs: &'a MoveRefs<'a>,
+}
+
+/// The references to an item, by its file and name's byte: each one's
+/// file and bytes.
+pub type MoveRefs<'a> = dyn Fn(&Path, usize) -> Vec<(PathBuf, std::ops::Range<usize>)> + 'a;
+
+/// What a move would do: the problems found, each changed file's text.
+#[derive(Clone, Debug, Default)]
+pub struct MoveOutcome {
+    pub conflicts: Vec<String>,
+    pub files: Vec<(PathBuf, String)>,
 }
 
 /// The language's Move for `path`, if it has one.

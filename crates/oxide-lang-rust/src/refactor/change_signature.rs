@@ -266,6 +266,11 @@ const KEYWORDS: &[&str] = &[
     "override", "priv", "typeof", "unsized", "virtual", "yield", "try", "gen",
 ];
 
+/// Whether `s` is a Rust identifier (not a keyword).
+pub fn is_identifier_pub(s: &str) -> bool {
+    is_identifier(s)
+}
+
 fn is_identifier(s: &str) -> bool {
     let s = s.strip_prefix("r#").unwrap_or(s);
     let mut chars = s.chars();

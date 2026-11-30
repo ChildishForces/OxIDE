@@ -17,7 +17,6 @@ pub mod tooling;
 
 pub mod hierarchy;
 pub mod highlight;
-pub mod moving;
 pub mod refactor;
 pub mod requests;
 pub mod run;
@@ -68,11 +67,11 @@ impl Language for Rust {
             // Move (F6, D-604).
             moves: vec![oxide_workbench::language::MoveContribution {
                 extensions: vec!["rs"],
-                item_at: moving::item_at,
-                items_in: moving::items_in,
-                targets: moving::targets,
-                new_target: moving::new_target,
-                plan: moving::plan,
+                items_at: refactor::move_items::items_at,
+                items_in: refactor::move_items::nodes,
+                name_at: refactor::move_items::name_at,
+                new_target: refactor::move_items::new_target,
+                plan: refactor::move_items::plan_request,
             }],
             // rust-analyzer has no organize imports; its quick fix over
             // the whole file removes the unused ones (D-593).

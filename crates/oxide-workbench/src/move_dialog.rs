@@ -1,64 +1,65 @@
-//! Move's dialog (F6, D-609), IntelliJ's: the file's items, each with a
-//! checkbox (those at the caret or in the selection ticked), where to (a
-//! file of the workspace, or a new one named here), and Refactor, Preview
-//! (the lines that would change, listed here) or Cancel.
+//! Move's dialog (F6, D-611), RustRover's "Move Module Items": the file
+//! it's from, the file to move to (one that doesn't exist yet is
+//! created), the module's items under "Items to move" (a type or trait
+//! grouped with its impls, "struct Foo and impls"; those at the carets or
+//! in the selection ticked), "Search for references", and Refactor,
+//! Preview or Cancel. Refactor and Preview need another file and an item.
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
 use std::rc::Rc;
 
-use oxide_ui::kit::view::{
-    Component, State, View, ViewCx, ViewExt, label, picker, text_field, toggle,
-};
-use oxide_ui::kit::widgets::Dialog;
+use oxide_ui::kit::view::{Component, State, View, ViewCx, ViewExt, label, text_field, toggle};
+use oxide_ui::kit::widgets::{Button, Dialog};
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::{hstack, vstack};
 
-/// At most this many items listed.
-pub const MAX_ITEMS: usize = 40;
+use crate::language::MoveNode;
 
-/// The picker's value for a new file.
-const NEW: &str = "\u{1}new";
+/// At most this many rows listed.
+pub const MAX_ROWS: usize = 60;
 
-/// Where to.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Target {
-    File(PathBuf),
-    /// A new module, by name.
-    New(String),
-}
-
-/// What the dialog was left with.
+/// What the dialog was left with: the items ticked (first bytes), the
+/// file to move to as typed, and whether to search for references.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Answer {
-    pub names: Vec<String>,
-    pub target: Target,
+    pub items: Vec<usize>,
+    pub target: String,
+    pub search_references: bool,
 }
 
 /// A button pressed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Choice {
     Refactor(Answer),
-    /// The lines that would change, the dialog staying open.
     Preview(Answer),
     Cancel,
+}
+
+/// One row: its label, the item's byte (a group's: none), whether it's a
+/// group's child.
+#[derive(Clone, Debug)]
+struct Row {
+    label: String,
+    at: Option<usize>,
+    child: bool,
+    /// A group's rows: its children's indices.
+    children: Vec<usize>,
 }
 
 #[derive(Default)]
 struct Handles {
     ticks: Vec<State<bool>>,
     target: Option<State<String>>,
-    new_name: Option<State<String>>,
-    preview: Option<State<Vec<String>>>,
+    search: Option<State<bool>>,
+    /// Each group's tick as last seen, to follow a click on it.
+    groups_seen: Vec<Cell<bool>>,
 }
 
 #[derive(Clone)]
 struct Form {
-    title: String,
-    items: Vec<String>,
-    checked: Vec<String>,
-    /// (path, label).
-    targets: Vec<(String, String)>,
+    from: String,
+    rows: Vec<Row>,
+    checked: Vec<usize>,
     handles: Rc<RefCell<Handles>>,
 }
 
@@ -70,63 +71,82 @@ impl PartialEq for Form {
 
 impl Component for Form {
     fn body(&self, cx: &mut ViewCx) -> impl View {
+        let initial = |r: &Row| match r.at {
+            Some(a) => self.checked.contains(&a),
+            None => r
+                .children
+                .iter()
+                .all(|c| self.rows[*c].at.is_some_and(|a| self.checked.contains(&a))),
+        };
         // A fixed pool, called in the same order each time.
-        let ticks: Vec<State<bool>> = (0..MAX_ITEMS)
-            .map(|i| cx.state(|| self.items.get(i).is_some_and(|n| self.checked.contains(n))))
+        let ticks: Vec<State<bool>> = (0..MAX_ROWS)
+            .map(|i| cx.state(|| self.rows.get(i).is_some_and(initial)))
             .collect();
-        let first = self
-            .targets
-            .first()
-            .map_or_else(String::new, |t| t.0.clone());
-        let target = cx.state(|| first);
-        let new_name = cx.state(String::new);
-        let preview = cx.state(Vec::<String>::new);
+        let from = self.from.clone();
+        let target = cx.state(|| from);
+        let search = cx.state(|| true);
         {
             let mut h = self.handles.borrow_mut();
+            if h.groups_seen.is_empty() {
+                h.groups_seen = (0..MAX_ROWS)
+                    .map(|i| Cell::new(self.rows.get(i).is_some_and(initial)))
+                    .collect();
+            }
+            // A group ticked or unticked: its children follow; a child
+            // changed: the group shows whether all are.
+            for (i, r) in self.rows.iter().enumerate() {
+                if r.children.is_empty() {
+                    continue;
+                }
+                let now = ticks[i].get();
+                if now != h.groups_seen[i].get() {
+                    for c in &r.children {
+                        ticks[*c].set(now);
+                    }
+                    h.groups_seen[i].set(now);
+                } else {
+                    let all = r.children.iter().all(|c| ticks[*c].get());
+                    if all != now {
+                        ticks[i].set(all);
+                        h.groups_seen[i].set(all);
+                    }
+                }
+            }
             h.ticks = ticks.clone();
             h.target = Some(target);
-            h.new_name = Some(new_name);
-            h.preview = Some(preview);
+            h.search = Some(search);
         }
-        let mut options = self.targets.clone();
-        options.push((NEW.to_string(), "New file…".to_string()));
         let rows: Vec<_> = self
-            .items
+            .rows
             .iter()
             .zip(&ticks)
-            .map(|(n, t)| toggle(n.clone(), *t))
-            .collect();
-        let new = target.get() == NEW;
-        vstack![
-            label(self.title.clone()).size(12.0).secondary(),
-            label("Items").size(12.0).secondary(),
-            oxide_ui::kit::view::vstack(rows).spacing(4.0),
-            hstack![label("To"), picker(options, target).width(420.0)].spacing(8.0),
-            new.then(|| {
+            .map(|(r, t)| {
+                let indent = if r.child { 22.0 } else { 0.0 };
                 hstack![
-                    label("Module name"),
-                    text_field("name", new_name).frame(Some(240.0), None)
+                    label("").frame(Some(indent), None),
+                    toggle(r.label.clone(), *t)
                 ]
-                .spacing(8.0)
-            }),
-            (!preview.get().is_empty()).then(|| {
-                vstack![
-                    label("Preview").size(12.0).secondary(),
-                    oxide_ui::kit::view::vstack(
-                        preview
-                            .get()
-                            .into_iter()
-                            .map(|l| label(l).size(12.0))
-                            .collect::<Vec<_>>()
-                    )
-                    .spacing(2.0),
-                ]
-                .spacing(4.0)
-            }),
+                .spacing(0.0)
+            })
+            .collect();
+        vstack![
+            hstack![
+                label("From:").frame(Some(44.0), None),
+                label(self.from.clone()).secondary()
+            ]
+            .spacing(8.0),
+            hstack![
+                label("To:").frame(Some(44.0), None),
+                text_field("File", target).width(540.0)
+            ]
+            .spacing(8.0),
+            label("Items to move").size(12.0).secondary(),
+            oxide_ui::kit::view::vstack(rows).spacing(4.0),
+            toggle("Search for references", search),
         ]
-        .spacing(8.0)
+        .spacing(10.0)
         .padding(4.0)
-        .frame(Some(620.0), None)
+        .frame(Some(600.0), None)
     }
 }
 
@@ -135,34 +155,59 @@ pub struct MoveDialog {
     pub overlay: WidgetId,
     choice: Rc<Cell<Option<usize>>>,
     handles: Rc<RefCell<Handles>>,
-    items: Vec<String>,
+    rows: Vec<Row>,
+    from: String,
 }
 
 impl MoveDialog {
-    /// Show it for `file`'s `items` (those `checked` ticked), the
-    /// `targets` (path, label) to choose from.
+    /// Show it for the module's items of the file at `from` (`nodes`,
+    /// those whose bytes are in `checked` ticked).
     pub fn show(
         tree: &mut WidgetTree,
-        file: &str,
-        items: Vec<String>,
-        checked: Vec<String>,
-        targets: Vec<(PathBuf, String)>,
+        from: &str,
+        nodes: &[MoveNode],
+        checked: Vec<usize>,
     ) -> Self {
+        let mut rows: Vec<Row> = Vec::new();
+        for n in nodes {
+            if n.children.is_empty() {
+                rows.push(Row {
+                    label: n.label.clone(),
+                    at: n.at,
+                    child: false,
+                    children: Vec::new(),
+                });
+            } else {
+                let g = rows.len();
+                rows.push(Row {
+                    label: n.label.clone(),
+                    at: None,
+                    child: false,
+                    children: Vec::new(),
+                });
+                for (label, at) in &n.children {
+                    let i = rows.len();
+                    rows.push(Row {
+                        label: label.clone(),
+                        at: Some(*at),
+                        child: true,
+                        children: Vec::new(),
+                    });
+                    rows[g].children.push(i);
+                }
+            }
+        }
+        rows.truncate(MAX_ROWS);
         let handles: Rc<RefCell<Handles>> = Rc::default();
-        let items: Vec<String> = items.into_iter().take(MAX_ITEMS).collect();
         let form = Form {
-            title: format!("Move items of {file}"),
-            items: items.clone(),
+            from: from.to_string(),
+            rows: rows.clone(),
             checked,
-            targets: targets
-                .into_iter()
-                .map(|(p, l)| (p.display().to_string(), l))
-                .collect(),
             handles: handles.clone(),
         };
         let (overlay, choice) = Dialog::show_with(
             tree,
-            "Move",
+            "Move Module Items",
             &[],
             Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
                 oxide_ui::kit::view::hosting(tree, body, form);
@@ -175,80 +220,72 @@ impl MoveDialog {
             overlay,
             choice,
             handles,
-            items,
+            rows,
+            from: from.to_string(),
         }
     }
 
-    /// Each frame: a button pressed, if one was. Refactor and Cancel close
-    /// it; Preview leaves it open.
+    /// Whether Refactor and Preview can go: another file, an item ticked.
+    fn valid(&self, a: &Answer) -> bool {
+        let t = a.target.trim();
+        !a.items.is_empty() && !t.is_empty() && t != self.from
+    }
+
+    /// Each frame: the buttons enabled as it stands, and a button pressed,
+    /// if one was (closing the dialog).
     pub fn sync(&mut self, tree: &mut WidgetTree) -> Option<Choice> {
+        let a = self.answer();
+        let valid = self.valid(&a);
+        for i in [0, 1] {
+            if let Some(b) = Dialog::button(tree, self.overlay, i)
+                && tree
+                    .get_mut::<Button>(b)
+                    .is_some_and(|b| b.set_enabled(valid))
+            {
+                let f = tree.frame(b);
+                tree.invalidate(f);
+            }
+        }
         let c = self.choice.take()?;
-        if c == 1 {
-            return Some(Choice::Preview(self.answer()));
+        if c != 2 && !valid {
+            return None;
         }
         tree.close_overlay(self.overlay);
-        Some(if c == 0 {
-            Choice::Refactor(self.answer())
-        } else {
-            Choice::Cancel
+        Some(match c {
+            0 => Choice::Refactor(a),
+            1 => Choice::Preview(a),
+            _ => Choice::Cancel,
         })
     }
 
-    /// The items ticked and the target as they stand.
+    /// The items ticked, the target and the search as they stand.
     pub fn answer(&self) -> Answer {
         let h = self.handles.borrow();
-        let names = self
-            .items
+        let items = self
+            .rows
             .iter()
             .zip(&h.ticks)
-            .filter(|(_, t)| t.get())
-            .map(|(n, _)| n.clone())
+            .filter(|(r, t)| r.at.is_some() && t.get())
+            .filter_map(|(r, _)| r.at)
             .collect();
-        let value = h.target.map(|t| t.get()).unwrap_or_default();
-        let target = if value == NEW {
-            Target::New(
-                h.new_name
-                    .map(|n| n.get())
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string(),
-            )
-        } else {
-            Target::File(PathBuf::from(value))
-        };
-        Answer { names, target }
-    }
-
-    /// Show the preview's lines.
-    pub fn set_preview(&self, lines: Vec<String>) {
-        if let Some(p) = self.handles.borrow().preview {
-            p.set(lines);
+        Answer {
+            items,
+            target: h.target.map(|t| t.get()).unwrap_or_default(),
+            search_references: h.search.is_none_or(|s| s.get()),
         }
     }
 
-    /// The preview shown (tests).
-    #[cfg(test)]
-    pub fn preview_for_tests(&self) -> Vec<String> {
-        self.handles
-            .borrow()
-            .preview
-            .map(|p| p.get())
-            .unwrap_or_default()
-    }
-
-    /// Tick or untick item `i` (tests).
+    /// Tick or untick row `i` (tests).
     #[cfg(test)]
     pub fn tick_for_tests(&self, i: usize, on: bool) {
         self.handles.borrow().ticks[i].set(on);
     }
 
-    /// Choose a new file named `name` (tests).
+    /// Type the target (tests).
     #[cfg(test)]
-    pub fn new_file_for_tests(&self, name: &str) {
-        let h = self.handles.borrow();
-        if let (Some(t), Some(n)) = (h.target, h.new_name) {
-            t.set(NEW.into());
-            n.set(name.into());
+    pub fn target_for_tests(&self, path: &str) {
+        if let Some(t) = self.handles.borrow().target {
+            t.set(path.into());
         }
     }
 
@@ -263,36 +300,44 @@ impl MoveDialog {
 mod tests {
     use super::*;
 
-    /// The answer: the items ticked, and a file or a new module named.
+    /// Groups tick their children; Refactor needs another file and an
+    /// item.
     #[test]
-    fn answers_follow_ticks_and_target() {
+    fn rows_groups_and_answers() {
         let mut tree = WidgetTree::new();
         let root = tree.add(oxide_ui::kit::widgets::Panel::new(Default::default()));
         tree.set_root(root);
-        let d = MoveDialog::show(
-            &mut tree,
-            "a.rs",
-            vec!["A".into(), "B".into(), "C".into()],
-            vec!["B".into()],
-            vec![(PathBuf::from("/p/b.rs"), "b.rs".into())],
-        );
+        let nodes = vec![
+            MoveNode {
+                label: "struct Foo and impls".into(),
+                at: None,
+                children: vec![("struct Foo".into(), 10), ("impl Foo".into(), 30)],
+            },
+            MoveNode {
+                label: "fn bar()".into(),
+                at: Some(50),
+                children: Vec::new(),
+            },
+        ];
+        let mut d = MoveDialog::show(&mut tree, "/p/src/a.rs", &nodes, vec![50]);
         tree.layout((1200.0, 800.0), 1.0, &mut oxide_render::TextSystem::new());
         oxide_ui::kit::view::flush(&mut tree);
-        assert_eq!(
-            d.answer(),
-            Answer {
-                names: vec!["B".into()],
-                target: Target::File("/p/b.rs".into()),
-            }
-        );
-        d.tick_for_tests(2, true);
-        d.new_file_for_tests("inputs");
-        assert_eq!(
-            d.answer(),
-            Answer {
-                names: vec!["B".into(), "C".into()],
-                target: Target::New("inputs".into()),
-            }
-        );
+        let a = d.answer();
+        assert_eq!(a.items, vec![50]);
+        assert_eq!(a.target, "/p/src/a.rs");
+        assert!(a.search_references);
+        // The same file: nothing.
+        d.choose_for_tests(0);
+        assert_eq!(d.sync(&mut tree), None);
+        // The group: both its children.
+        d.tick_for_tests(0, true);
+        oxide_ui::kit::view::flush(&mut tree);
+        assert_eq!(d.answer().items, vec![10, 30, 50]);
+        d.target_for_tests("/p/src/b.rs");
+        d.choose_for_tests(1);
+        let Some(Choice::Preview(a)) = d.sync(&mut tree) else {
+            panic!("preview")
+        };
+        assert_eq!(a.target, "/p/src/b.rs");
     }
 }
