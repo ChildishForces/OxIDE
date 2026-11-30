@@ -177,7 +177,7 @@ The **Build** menu builds without running anything:
 - {{action:build.buildConfiguration}} builds what the configuration selected in the title bar runs.
 - {{action:build.stop}} stops a build under way.
 
-A build opens the **Build** tool window at its **Build Output** tab. On the left, the build's headline (running, finished, or failed and why, with when and how long it took), then the compiler's errors and warnings, grouped under their files, each with its line. Double-click a message, or select it and press Enter, to open its place in the editor. When a message comes with a suggested fix, select it and click **Apply Fix** (the bulb in the strip on the left) to make the change. On the right is the build tool's whole output.
+A build opens the **Build** tool window at its **Build Output** tab. On the left, the build's headline (running, finished, or failed and why, with when and how long it took), then the compiler's errors and warnings, grouped under their files, each with its line. Double-click a message, or select it and press Enter, to open its place in the editor. When a message comes with a suggested fix, select it and click **Apply Fix** (the bulb in the strip on the left) to make the change; when it comes with several, Apply Fix lists them and makes the one you choose. On the right is the build tool's whole output, or, while a message is selected, that message's own text; select the headline to see the whole output again.
 
 When a build fails, OxIDE opens its first error in the editor. Turn this off with **Automatically show first error in editor** in **Settings ▸ Build, Execution, Deployment ▸ Build**. The same message twice (a file built once for a program and again for its tests) is listed once.
 

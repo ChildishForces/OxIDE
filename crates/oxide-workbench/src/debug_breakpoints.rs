@@ -382,14 +382,21 @@ fn rows(bps: &Breakpoints, root: &Path) -> Vec<(u64, bool, String, String)> {
     let mut v: Vec<&Breakpoint> = bps.list.iter().filter(|b| !b.temporary).collect();
     v.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
     let mut out: Vec<_> = v.into_iter().map(|b| row_of(b, root)).collect();
-    out.extend(bps.exceptions.iter().enumerate().map(|(i, e)| {
-        (
-            EXCEPTION_ROW + i as u64,
-            e.enabled,
-            e.label.to_string(),
-            String::new(),
-        )
-    }));
+    // Those a setting turns on and off are on its page instead (D-635).
+    out.extend(
+        bps.exceptions
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.setting.is_none())
+            .map(|(i, e)| {
+                (
+                    EXCEPTION_ROW + i as u64,
+                    e.enabled,
+                    e.label.to_string(),
+                    String::new(),
+                )
+            }),
+    );
     out
 }
 
@@ -945,12 +952,14 @@ mod tests {
                     label: "Uncaught",
                     default: true,
                     function: None,
+                    setting: None,
                 },
                 crate::language::ExceptionFilter {
                     id: "caught",
                     label: "Caught",
                     default: false,
                     function: None,
+                    setting: None,
                 },
             ],
             launch: |_| serde_json::Value::Null,
@@ -997,6 +1006,7 @@ mod tests {
                 label: "Break on panic",
                 default: true,
                 function: Some("rust_panic"),
+                setting: None,
             }],
             launch: |_| serde_json::Value::Null,
         }]);
@@ -1008,5 +1018,45 @@ mod tests {
         );
         bps.set_exception(0, false);
         assert!(bps.function_breakpoints("lldb").is_empty());
+    }
+
+    /// An exception breakpoint a setting turns on and off (D-635: Break
+    /// on panic) has no row in View Breakpoints and follows the setting.
+    #[test]
+    fn a_setting_turns_an_exception_breakpoint_on_and_off() {
+        let mut bps = Breakpoints::default();
+        bps.set_exception_filters(&[crate::language::DebugAdapter {
+            language: "native",
+            extensions: vec!["rs"],
+            adapter_id: "lldb",
+            command: |_| String::new(),
+            args: Vec::new(),
+            transport: crate::language::DebugTransport::Stdio,
+            exception_filters: vec![crate::language::ExceptionFilter {
+                id: "panic",
+                label: "Break on panic",
+                default: true,
+                function: Some("rust_panic"),
+                setting: Some("x.break_on_panic"),
+            }],
+            launch: |_| serde_json::Value::Null,
+        }]);
+        assert!(rows(&bps, Path::new("/p")).is_empty(), "no row");
+        let mut s = crate::settings::Settings::new(vec![crate::settings::SettingDef::bool(
+            "x.break_on_panic",
+            "Break on panic",
+            "Build, Execution, Deployment/Debugger/X",
+            true,
+        )]);
+        assert!(!bps.apply_settings(&s), "on already");
+        assert_eq!(bps.function_breakpoints("lldb"), ["rust_panic"]);
+        s.set(
+            "x.break_on_panic",
+            Some(serde_json::json!(false)),
+            crate::settings::Scope::Global,
+        );
+        assert!(bps.apply_settings(&s), "changed: sent again");
+        assert!(bps.function_breakpoints("lldb").is_empty());
+        assert_eq!(bps.exceptions_json(), serde_json::json!({}), "not saved");
     }
 }

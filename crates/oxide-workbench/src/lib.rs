@@ -3549,6 +3549,11 @@ impl Workbench {
         // The Terminal settings (D-444, D-453).
         self.terminal
             .set_settings(terminal::from_settings(&self.settings));
+        // Exception breakpoints settings turn on and off (D-635: Break on
+        // panic), sent again to a session under way.
+        if self.debug.breakpoints.apply_settings(&self.settings) {
+            self.debug.exceptions_changed();
+        }
         self.apply_theme(tree, false);
         // Compact mode (D-188).
         let compact = self.settings.bool("appearance.compact");
@@ -7550,6 +7555,7 @@ impl Workbench {
     /// Languages' debug adapters (D-167).
     pub fn set_debugging(&mut self, adapters: Vec<language::DebugAdapter>) {
         self.debug.breakpoints.set_exception_filters(&adapters);
+        self.debug.breakpoints.apply_settings(&self.settings);
         self.debug_adapters = adapters;
     }
 

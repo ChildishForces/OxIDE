@@ -257,14 +257,23 @@ impl Language for Rust {
                 )
                 .help("Given to rustfmt when it formats (⌥⌘L, Reformat File, saving) and to Reformat Cargo Project, e.g. `--config max_width=80`.")
                 .section("Rustfmt"),
+                // RustRover's Settings ▸ Build, Execution, Deployment ▸
+                // Debugger ▸ Rust (D-635): the debugger, and Break on
+                // panic (intellij-rust's `RsDebuggerSettings`).
                 SettingDef::text(
                     "rust.debugger.path",
                     "Debugger (lldb-dap)",
-                    PAGE,
+                    DEBUGGER_PAGE,
                     "lldb-dap",
                 )
-                .help("A name or a full path; on macOS, Xcode's is found first.")
-                .section("Debugger"),
+                .help("A name or a full path; on macOS, Xcode's is found first."),
+                SettingDef::bool(
+                    "rust.debugger.break_on_panic",
+                    "Break on panic",
+                    DEBUGGER_PAGE,
+                    true,
+                )
+                .help("The debugger stops where a program panics (in std's `rust_panic`), before the panic unwinds."),
             ],
             server_config: vec![ServerConfig {
                 language: "rust",
@@ -287,6 +296,8 @@ impl Language for Rust {
                     label: "Rust: break on panic",
                     default: true,
                     function: Some("rust_panic"),
+                    // Turned on and off on Debugger ▸ Rust (D-635).
+                    setting: Some("rust.debugger.break_on_panic"),
                 }],
                 launch: |_| json!({ "sourceLanguages": ["rust"] }),
             }],
@@ -302,6 +313,8 @@ impl Language for Rust {
 
 /// The Rust page in Settings (Languages & Frameworks).
 const PAGE: &str = "Languages & Frameworks/Rust";
+/// RustRover's Debugger ▸ Rust page (D-635).
+const DEBUGGER_PAGE: &str = "Build, Execution, Deployment/Debugger/Rust";
 
 /// The Rust page's settings on rust-analyzer (D-160).
 fn configure(s: &Settings, server: &mut LanguageServer) {

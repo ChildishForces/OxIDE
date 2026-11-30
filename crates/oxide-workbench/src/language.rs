@@ -318,6 +318,10 @@ pub struct ExceptionFilter {
     /// exception filter for, such as Rust's panics under lldb-dap
     /// (`rust_panic`), sent with `setFunctionBreakpoints`.
     pub function: Option<&'static str>,
+    /// A boolean setting that turns it on and off instead of its row in
+    /// View Breakpoints (D-635: RustRover's Settings ▸ Debugger ▸ Rust ▸
+    /// Break on panic); `default` is then the setting's.
+    pub setting: Option<&'static str>,
 }
 
 /// How settings configure a language server (its command, its settings):

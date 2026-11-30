@@ -241,9 +241,9 @@ So that values display as Rust (`vec![1, 2]` rather than raw pointers), OxIDE lo
 
 ### Break on panic
 
-The debugger stops when the program panics, as RustRover's **Break on panic** does: in the standard library's `rust_panic`, after the panic's message has been printed, so the Frames list shows where the panic came from (a frame or two below the standard library's). It's on unless you turn it off: it's **Rust: break on panic** among the exception breakpoints in View Breakpoints ({{action:debug.viewBreakpoints}}), and turning it off or on applies at once to a session that's running.
+The debugger stops when the program panics, as RustRover's **Break on panic** does: in the standard library's `rust_panic`, after the panic's message has been printed, so the Frames list shows where the panic came from (a frame or two below the standard library's). It's on unless you turn it off, with **Break on panic** in **Settings ▸ Build, Execution, Deployment ▸ Debugger ▸ Rust**, as in RustRover; turning it off or on applies at once to a session that's running.
 
-To use a different lldb-dap, set **Debugger (lldb-dap)** in **Settings ▸ Languages & Frameworks ▸ Rust**, under **Debugger**. It accepts a program name or a full path. On macOS, Xcode's lldb-dap is found first. For breakpoints, stepping and the Debug window, see [The debugger](doc:debugger).
+To use a different lldb-dap, set **Debugger (lldb-dap)** in **Settings ▸ Build, Execution, Deployment ▸ Debugger ▸ Rust**. It accepts a program name or a full path. On macOS, Xcode's lldb-dap is found first. For breakpoints, stepping and the Debug window, see [The debugger](doc:debugger).
 
 ## New Rust projects
 
@@ -299,7 +299,8 @@ Coding agents you start in a Cargo project get `CARGO_TARGET_DIR` set to the pro
 | Languages & Frameworks ▸ Rust | **Complete names from other modules, adding their imports** | on |
 | Languages & Frameworks ▸ Rust | **Never import** | `core::borrow::Borrow, core::borrow::BorrowMut` |
 | Languages & Frameworks ▸ Rust | **Postfix completion (.if, .match, .let, .ok …)** | on |
-| Languages & Frameworks ▸ Rust | **Debugger (lldb-dap)** | `lldb-dap` |
+| Build, Execution, Deployment ▸ Debugger ▸ Rust | **Debugger (lldb-dap)** | `lldb-dap` |
+| Build, Execution, Deployment ▸ Debugger ▸ Rust | **Break on panic** | on |
 | Languages & Frameworks ▸ Rust ▸ Cargo | **Check on save** (per project) | on |
 | Languages & Frameworks ▸ Rust ▸ Cargo | **Check command** (per project) | cargo clippy |
 | Languages & Frameworks ▸ Rust ▸ Cargo | **Sync when Cargo.toml changes** | on |

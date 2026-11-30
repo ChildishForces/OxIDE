@@ -9320,6 +9320,18 @@ Chris's answers to the questions left in D-616, D-618, D-622, D-623, D-625, D-62
 - **Live:** the toolbar showed the new icon; the gear opened Set Auto-Test Delay ▸ 1s–10s with 3s checked; choosing 5s wrote `"test.autotest_delay": 5` to the project's state and the menu then checked 5s.
 - **Left out of that menu:** its other items (Track Running Test, Show Inline Statistics, Scroll to Stacktrace, Open Source at Exception, Select First Failed Test) are other features OxIDE's test runner doesn't have yet, and Show Auto-Test Status in the Editor is the indicator Chris decided against (D-629).
 
+### D-635 · Break on panic on RustRover's Debugger ▸ Rust page
+
+- **What:** Break on panic (D-613) is now where RustRover has it: a **Break on panic** checkbox, on by default, on **Settings ▸ Build, Execution, Deployment ▸ Debugger ▸ Rust** (intellij-rust's `RsDebuggerSettings.breakOnPanic`, shown by `RsBreakOnPanicConfigurableUi` in the Debugger's GENERAL category, whose page is titled "Rust"). Its row in View Breakpoints goes, as RustRover has none. The same page takes **Debugger (lldb-dap)**, from the Rust page's Debugger section, as RustRover's toolchain choice (`RsDebuggerToolchainConfigurableUi`) shares that page; the setting's key is unchanged.
+- **How:** `ExceptionFilter::setting` names a boolean setting that turns an exception breakpoint on and off. `Breakpoints::apply_settings` follows it (when the adapters are set and whenever settings apply), and a change sends the exception and function breakpoints again to a session under way. Such a breakpoint has no row in View Breakpoints and isn't saved with the others.
+- **Verified:** a unit test (no row; the setting off sends no `rust_panic`; nothing saved); the page in a `--snapshot` of Settings.
+
+### D-636 · Build Output: a message's own text, and choosing among its fixes
+
+- **What:** IntelliJ's build view shows a selected node's details on the right: selecting a message in the Build Output tab now shows that message's own text (rustc's rendered message, in colour) in place of the whole output; selecting the headline, a step or a file shows the whole output again. **Apply Fix** on a message with several fixes (rustc's several suggestions, e.g. "a local variable with a similar name exists" and "consider importing") opens a menu of them under the button; the one chosen applies. One fix still applies at once.
+- **How:** each view has a second console (`detail_editor`, its own `ConsoleDoc`) beside the output's in the same box; one is hidden. Soft-Wrap applies to both; Scroll to End to the one shown. The menu is the kit's `ContextMenu`.
+- **Verified:** unit tests (the message's text shown and hidden again; two fixes offered, the second chosen applies).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

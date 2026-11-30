@@ -125,6 +125,9 @@ pub struct ExceptionBreakpoint {
     pub enabled: bool,
     /// A function breakpoint standing for it (D-613: `rust_panic`).
     pub function: Option<&'static str>,
+    /// The setting that turns it on (D-635): not a row in View
+    /// Breakpoints, and not saved with them.
+    pub setting: Option<&'static str>,
 }
 
 impl ExceptionBreakpoint {
@@ -157,6 +160,7 @@ impl Breakpoints {
                     label: f.label,
                     enabled: f.default,
                     function: f.function,
+                    setting: f.setting,
                 })
             })
             .collect();
@@ -165,7 +169,9 @@ impl Breakpoints {
 
     fn apply_saved_exceptions(&mut self) {
         for e in &mut self.exceptions {
-            if let Some(on) = self.saved_exceptions.get(&e.key()) {
+            if e.setting.is_none()
+                && let Some(on) = self.saved_exceptions.get(&e.key())
+            {
                 e.enabled = *on;
             }
         }
@@ -177,6 +183,20 @@ impl Breakpoints {
             e.enabled = on;
             self.saved_exceptions.insert(e.key(), on);
         }
+    }
+
+    /// Those of them a setting turns on and off (D-635), as `settings`
+    /// say. Returns whether any changed (to send them again).
+    pub fn apply_settings(&mut self, settings: &crate::settings::Settings) -> bool {
+        let mut changed = false;
+        for e in &mut self.exceptions {
+            if let Some(key) = e.setting {
+                let on = settings.bool(key);
+                changed |= e.enabled != on;
+                e.enabled = on;
+            }
+        }
+        changed
     }
 
     /// The filters on for `adapter`, for `setExceptionBreakpoints`.
@@ -207,7 +227,7 @@ impl Breakpoints {
     /// For the workspace state.
     pub fn exceptions_json(&self) -> Value {
         let mut all = self.saved_exceptions.clone();
-        for e in &self.exceptions {
+        for e in self.exceptions.iter().filter(|e| e.setting.is_none()) {
             all.insert(e.key(), e.enabled);
         }
         json!(all)

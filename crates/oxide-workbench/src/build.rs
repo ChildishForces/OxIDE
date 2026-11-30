@@ -10,7 +10,10 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Style};
-use oxide_ui::kit::widgets::{Axis, IconBar, Label, Panel, Side, SplitOptions, TabBar, TabItem};
+use oxide_ui::kit::widgets::{
+    Axis, ContextMenu, IconBar, Label, MenuEntry, MenuRow, Panel, Side, SplitOptions, TabBar,
+    TabItem,
+};
 use oxide_ui::kit::{Action, WidgetId, WidgetTree};
 use oxide_ui::theme;
 use oxide_ui::tree::{FileTree, Node, TreeView};
@@ -56,7 +59,14 @@ struct ViewWidgets {
     /// The tree's node selected, and nodes opened (double-click, Enter).
     selected_node: Rc<Cell<Option<u32>>>,
     opened: Rc<RefCell<Vec<u32>>>,
+    /// The selected message's own text (D-635), in place of the whole
+    /// output while a message is selected, as IntelliJ's build view.
+    detail_editor: WidgetId,
+    detail_doc: Rc<RefCell<ConsoleDoc>>,
 }
+
+/// Apply Fix's open menu: its overlay, the row chosen, the fixes.
+type FixMenu = (WidgetId, Rc<Cell<Option<usize>>>, Vec<BuildFix>);
 
 /// The run's controls, on the left (D-254), IntelliJ's build view's.
 const RERUN: usize = 0;
@@ -92,6 +102,9 @@ struct ViewRun {
     /// row that is one.
     messages: Vec<BuildMessage>,
     node_messages: Vec<Option<usize>>,
+    /// The message whose text the output shows (D-635), if one is
+    /// selected.
+    detail: Option<usize>,
 }
 
 /// The tool window's own widgets: its tab bar, where views go, and the
@@ -123,6 +136,9 @@ pub struct Build {
     /// chosen, for the workbench (D-614).
     opens: Vec<(PathBuf, usize, usize)>,
     fixes: Vec<BuildFix>,
+    /// Apply Fix's menu of a message's fixes, while open (D-635): the
+    /// overlay, the row chosen, and the fixes.
+    fix_menu: Option<FixMenu>,
     /// Files' icons, by name (the workbench's, as the Project tree's).
     pub icon_for: Option<IconFor>,
 }
@@ -258,6 +274,7 @@ impl Build {
                         stop,
                         messages: Vec::new(),
                         node_messages: Vec::new(),
+                        detail: None,
                     };
                     let i = match self.runs.iter().position(|r| r.view == view) {
                         Some(i) => {
@@ -329,6 +346,7 @@ impl Build {
     /// Bring the window up to the runs: tabs, the selected view's tree and
     /// output, the empty state. Each frame (a tab chosen in the title).
     pub fn sync(&mut self, tree: &mut WidgetTree) {
+        self.poll_fix_menu(tree);
         let ids = self.ids.get();
         let (Some(deck), Some(empty)) = (ids.deck, ids.empty) else {
             return;
@@ -400,6 +418,7 @@ impl Build {
             if let Some(nodes) = show_tree(tree, w.list, &self.runs[i], self.icon_for.as_deref()) {
                 self.runs[i].node_messages = nodes;
             }
+            self.show_detail(tree, i, &w);
             // A message opened: its place in the editor (D-614).
             let opened: Vec<u32> = w.opened.borrow_mut().drain(..).collect();
             for n in opened {
@@ -444,6 +463,61 @@ impl Build {
         }
     }
 
+    /// The output side (D-635): a selected message's own text, else the
+    /// whole output, as IntelliJ's build view shows a node's details.
+    fn show_detail(&mut self, tree: &mut WidgetTree, i: usize, w: &ViewWidgets) {
+        let detail = w.selected_node.get().and_then(|n| {
+            let run = &self.runs[i];
+            (*run.node_messages.get(n as usize)?).filter(|m| *m < run.messages.len())
+        });
+        if detail == self.runs[i].detail {
+            return;
+        }
+        self.runs[i].detail = detail;
+        if let Some(m) = detail {
+            let mut doc = w.detail_doc.borrow_mut();
+            doc.clear();
+            let text = &self.runs[i].messages[m].rendered;
+            doc.write_bytes(text.trim_end().as_bytes(), Kind::Out);
+            doc.write("\n", Kind::Out);
+        }
+        crate::run::show_changes(tree, w.detail_editor, &w.detail_doc);
+        let (show, hide) = match detail {
+            Some(_) => (w.detail_editor, w.editor),
+            None => (w.editor, w.detail_editor),
+        };
+        tree.set_hidden(show, false);
+        tree.set_hidden(hide, true);
+        tree.set_needs_layout();
+        let f = tree.frame(show);
+        tree.invalidate(f);
+    }
+
+    /// The editor the output side shows now (a message's, or the whole
+    /// output's).
+    fn shown_editor(&self, i: usize, w: &ViewWidgets) -> WidgetId {
+        if self.runs[i].detail.is_some() {
+            w.detail_editor
+        } else {
+            w.editor
+        }
+    }
+
+    /// Apply Fix's menu (D-635): the row chosen applies that fix.
+    fn poll_fix_menu(&mut self, tree: &mut WidgetTree) {
+        let Some((menu, chosen, fixes)) = self.fix_menu.take() else {
+            return;
+        };
+        match chosen.get() {
+            Some(k) => {
+                tree.close_overlay(menu);
+                self.fixes.extend(fixes.get(k).cloned());
+            }
+            None if tree.is_overlay(menu) => self.fix_menu = Some((menu, chosen, fixes)),
+            None => {}
+        }
+    }
+
     /// Rerun or Stop clicked (D-254): their actions, for the workbench.
     pub fn take_actions(&mut self) -> Vec<Action> {
         std::mem::take(&mut self.actions)
@@ -472,12 +546,41 @@ impl Build {
         let run = &self.runs[i];
         match c {
             APPLY_FIX => {
-                let fix = w
+                let fixes = w
                     .selected_node
                     .get()
                     .and_then(|n| self.message_at(i, n))
-                    .and_then(|m| m.fixes.first().cloned());
-                self.fixes.extend(fix);
+                    .map(|m| m.fixes.clone())
+                    .unwrap_or_default();
+                match fixes.len() {
+                    0 => {}
+                    1 => self.fixes.extend(fixes),
+                    // Several: choose one, under the button (D-635).
+                    _ => {
+                        if let Some((m, ..)) = self.fix_menu.take() {
+                            tree.close_overlay(m);
+                        }
+                        let at = tree
+                            .get_mut_quiet::<IconBar>(w.run_bar)
+                            .map(|b| b.button_rect(APPLY_FIX))
+                            .unwrap_or_default();
+                        let entries = fixes
+                            .iter()
+                            .enumerate()
+                            .map(|(k, f)| {
+                                MenuEntry::Item(MenuRow {
+                                    icon: (k == 0)
+                                        .then(|| oxide_ui::icons::quickfix_bulb().clone()),
+                                    ..MenuRow::new(f.title.clone(), k)
+                                })
+                            })
+                            .collect();
+                        let chosen: Rc<Cell<Option<usize>>> = Rc::default();
+                        let menu =
+                            ContextMenu::show(tree, entries, (at.x + at.w, at.y), chosen.clone());
+                        self.fix_menu = Some((menu, chosen, fixes));
+                    }
+                }
             }
             RERUN => self.actions.extend(run.rerun.clone()),
             STOP => self.actions.extend(run.stop.clone()),
@@ -499,17 +602,27 @@ impl Build {
     /// The output's controls (D-253): Soft-Wrap (a toggle), Scroll to
     /// End, Clear All.
     fn control(&mut self, tree: &mut WidgetTree, i: usize, w: &ViewWidgets, c: usize) {
+        let editor = self.shown_editor(i, w);
         match c {
             SOFT_WRAP => {
                 let on = tree
-                    .get_mut_quiet::<oxide_editor::EditorView>(w.editor)
+                    .get_mut_quiet::<oxide_editor::EditorView>(editor)
                     .map(|e| {
                         let on = !e.soft_wrap();
                         e.set_soft_wrap(on);
                         on
                     })
                     .unwrap_or(false);
-                let f = tree.frame(w.editor);
+                // Both consoles wrap alike.
+                let other = if editor == w.editor {
+                    w.detail_editor
+                } else {
+                    w.editor
+                };
+                if let Some(e) = tree.get_mut_quiet::<oxide_editor::EditorView>(other) {
+                    e.set_soft_wrap(on);
+                }
+                let f = tree.frame(editor);
                 tree.invalidate(f);
                 tree.set_needs_layout();
                 if let Some(r) = tree
@@ -519,7 +632,7 @@ impl Build {
                     tree.invalidate(r);
                 }
             }
-            SCROLL_TO_END => crate::run::scroll_to_end(tree, w.editor),
+            SCROLL_TO_END => crate::run::scroll_to_end(tree, editor),
             CLEAR_ALL => self.runs[i].doc.borrow_mut().clear(),
             _ => {}
         }
@@ -642,6 +755,11 @@ fn view_widgets(
     let styles = Rc::new(ConsoleStyles::new(doc.clone(), Default::default()));
     let output = tree.add_child(right, Panel::new(fill(FlexDirection::Column)));
     let editor = crate::run::console_editor(tree, output, styles);
+    // A selected message's own text (D-635), shown in its place.
+    let detail_doc: Rc<RefCell<ConsoleDoc>> = Rc::default();
+    let detail_styles = Rc::new(ConsoleStyles::new(detail_doc.clone(), Default::default()));
+    let detail_editor = crate::run::console_editor(tree, output, detail_styles);
+    tree.set_hidden(detail_editor, true);
     hairline(tree, right, true);
     let side = tree.add_child(right, Panel::new(side_style()));
     let clicks: Rc<RefCell<Vec<usize>>> = Rc::default();
@@ -686,6 +804,8 @@ fn view_widgets(
         run_bar,
         selected_node,
         opened,
+        detail_editor,
+        detail_doc,
     }
 }
 
@@ -1004,13 +1124,22 @@ mod tests {
                 line,
                 col: 4,
                 rendered: format!("error: {title}"),
-                fixes: if fix {
-                    vec![BuildFix {
+                fixes: match (fix, line) {
+                    (false, _) => Vec::new(),
+                    (true, 9) => vec![
+                        BuildFix {
+                            title: "use a".into(),
+                            edits: Vec::new(),
+                        },
+                        BuildFix {
+                            title: "use b".into(),
+                            edits: Vec::new(),
+                        },
+                    ],
+                    (true, _) => vec![BuildFix {
                         title: "use s".into(),
                         edits: Vec::new(),
-                    }]
-                } else {
-                    Vec::new()
+                    }],
                 },
             })
         };
@@ -1025,7 +1154,7 @@ mod tests {
                 },
                 message("/p/src/main.rs", 3, "error: one", true),
                 message("/p/src/lib.rs", 0, "error: two", false),
-                message("/p/src/main.rs", 9, "error: three", false),
+                message("/p/src/main.rs", 9, "error: three", true),
                 BuildEvent::Finished {
                     ok: false,
                     message: Some("3 errors".into()),
@@ -1061,5 +1190,33 @@ mod tests {
         w.run_clicks.borrow_mut().push(APPLY_FIX);
         b.sync(&mut tree);
         assert_eq!(b.take_fixes()[0].title, "use s");
+        // A selected message's own text in place of the whole output
+        // (D-635).
+        let shown = |tree: &mut WidgetTree, id| {
+            tree.get_mut_quiet::<oxide_editor::EditorView>(id)
+                .unwrap()
+                .buffer
+                .text()
+        };
+        assert!(!tree.is_hidden(w.detail_editor) && tree.is_hidden(w.editor));
+        assert_eq!(shown(&mut tree, w.detail_editor), "error: error: one\n");
+        w.selected_node.set(Some(node(
+            tree.get_mut_quiet::<TreeView>(w.list).unwrap(),
+            0,
+        )));
+        b.sync(&mut tree);
+        assert!(tree.is_hidden(w.detail_editor) && !tree.is_hidden(w.editor));
+        // Several fixes: Apply Fix offers them, the one chosen applies.
+        let three = node(tree.get_mut_quiet::<TreeView>(w.list).unwrap(), 3);
+        w.selected_node.set(Some(three));
+        w.run_clicks.borrow_mut().push(APPLY_FIX);
+        b.sync(&mut tree);
+        assert!(b.take_fixes().is_empty(), "a menu first");
+        let (menu, chosen, _) = b.fix_menu.as_ref().cloned().unwrap();
+        assert!(tree.is_overlay(menu));
+        chosen.set(Some(1));
+        b.sync(&mut tree);
+        assert_eq!(b.take_fixes()[0].title, "use b");
+        assert!(!tree.is_overlay(menu));
     }
 }
