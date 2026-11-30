@@ -322,11 +322,13 @@ impl Language for TypeScript {
                         id: "uncaught",
                         label: "JavaScript: uncaught exceptions",
                         default: false,
+                        function: None,
                     },
                     oxide_workbench::language::ExceptionFilter {
                         id: "all",
                         label: "JavaScript: caught exceptions",
                         default: false,
+                        function: None,
                     },
                 ],
                 launch: |_| serde_json::json!({}),

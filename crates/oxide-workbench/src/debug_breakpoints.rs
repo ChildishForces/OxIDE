@@ -944,11 +944,13 @@ mod tests {
                     id: "uncaught",
                     label: "Uncaught",
                     default: true,
+                    function: None,
                 },
                 crate::language::ExceptionFilter {
                     id: "caught",
                     label: "Caught",
                     default: false,
+                    function: None,
                 },
             ],
             launch: |_| serde_json::Value::Null,
@@ -975,5 +977,36 @@ mod tests {
         again.set_exception_filters(&[]);
         assert!(again.exceptions.is_empty());
         assert_eq!(again.exceptions_json(), saved, "not forgotten");
+    }
+
+    /// An exception breakpoint standing for a function (D-613: Rust's
+    /// panics) is a function breakpoint, not a filter, and turns off as
+    /// the others do.
+    #[test]
+    fn a_function_exception_breakpoint_is_sent_as_a_function() {
+        let mut bps = Breakpoints::default();
+        bps.set_exception_filters(&[crate::language::DebugAdapter {
+            language: "native",
+            extensions: vec!["rs"],
+            adapter_id: "lldb",
+            command: |_| String::new(),
+            args: Vec::new(),
+            transport: crate::language::DebugTransport::Stdio,
+            exception_filters: vec![crate::language::ExceptionFilter {
+                id: "panic",
+                label: "Break on panic",
+                default: true,
+                function: Some("rust_panic"),
+            }],
+            launch: |_| serde_json::Value::Null,
+        }]);
+        assert!(bps.exception_filters("lldb").is_empty());
+        assert_eq!(bps.function_breakpoints("lldb"), ["rust_panic"]);
+        assert_eq!(
+            Breakpoints::function_breakpoints_args(&bps.function_breakpoints("lldb")),
+            serde_json::json!({ "breakpoints": [{ "name": "rust_panic" }] })
+        );
+        bps.set_exception(0, false);
+        assert!(bps.function_breakpoints("lldb").is_empty());
     }
 }

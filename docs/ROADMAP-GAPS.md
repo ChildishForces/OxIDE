@@ -177,7 +177,7 @@
 - [ ] **Build Project / Build configuration (Ctrl+F9)** (§2 Build and run; High)
 - [ ] Build Output tab with Apply fix (§2 Build and run; Medium)
 - [ ] Run Anything popup (double Ctrl) (§2 Run Anything; Medium)
-- [ ] **Break on panic** (§2 Breakpoints; High)
+- [x] **Break on panic** (§2 Breakpoints; High): D-613, a function breakpoint on `rust_panic`, on by default, in View Breakpoints
 - [ ] Run tests in a folder / file from the Project view (§2 Run tests; Medium)
 - [ ] Rerun Automatically (auto-test) (§2 Run tests; Medium)
 - [ ] Failed line in test inspection (§2 Explore test results; Medium)

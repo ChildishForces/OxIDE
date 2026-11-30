@@ -165,8 +165,8 @@ impl Language for Java {
                 transport: DebugTransport::Stdio,
                 // IntelliJ's "Any exception" breakpoint, uncaught and caught.
                 exception_filters: vec![
-                    ExceptionFilter { id: "uncaught", label: "Java: uncaught exceptions", default: false },
-                    ExceptionFilter { id: "caught", label: "Java: caught exceptions", default: false },
+                    ExceptionFilter { id: "uncaught", label: "Java: uncaught exceptions", default: false, function: None },
+                    ExceptionFilter { id: "caught", label: "Java: caught exceptions", default: false, function: None },
                 ],
                 launch: |_| serde_json::json!({}),
             }],

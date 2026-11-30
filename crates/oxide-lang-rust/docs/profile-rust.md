@@ -173,6 +173,10 @@ OxIDE then launches the built executable under the debugger. Any arguments after
 
 So that values display as Rust (`vec![1, 2]` rather than raw pointers), OxIDE loads the Rust pretty-printers from the toolchain that `rustc` resolves to in the working directory. A `rust-toolchain.toml` is respected, the same way `rust-lldb` does it.
 
+### Break on panic
+
+The debugger stops when the program panics, as RustRover's **Break on panic** does: in the standard library's `rust_panic`, after the panic's message has been printed, so the Frames list shows where the panic came from (a frame or two below the standard library's). It's on unless you turn it off: it's **Rust: break on panic** among the exception breakpoints in View Breakpoints ({{action:debug.viewBreakpoints}}), and turning it off or on applies at once to a session that's running.
+
 To use a different lldb-dap, set **Debugger (lldb-dap)** in **Settings ▸ Languages & Frameworks ▸ Rust**, under **Debugger**. It accepts a program name or a full path. On macOS, Xcode's lldb-dap is found first. For breakpoints, stepping and the Debug window, see [The debugger](doc:debugger).
 
 ## New Rust projects

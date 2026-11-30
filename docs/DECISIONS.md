@@ -9136,6 +9136,13 @@ Changes D-124: formatting is still ⌥⌘L's, and now also, when you turn it on,
 - **Where it differs from RustRover:** a file of the same name in the target is refused, where IntelliJ offers to overwrite; the 2015 edition isn't refused (the plugin doesn't support it); without a running language server there are no references, so only the moved files' own paths and declarations change; a submodule declared with `#[path]` inside a moved file isn't followed.
 - **Revisit:** if rust-analyzer's `willRenameFiles` comes to move `mod` declarations across folders, compare it with this.
 
+### D-613 · Break on panic: a function breakpoint on `rust_panic`
+
+- **What:** RustRover's **Break on panic** (Settings ▸ Debugger ▸ Rust, on by default). The Rust adapter's exception breakpoints gain **Rust: break on panic**, on by default, in View Breakpoints with the others (D-476).
+- **How:** lldb-dap declares no exception filter for Rust's panics, so `ExceptionFilter` gained `function`: an exception breakpoint that stands for a function. Those are left out of `setExceptionBreakpoints` and sent as `setFunctionBreakpoints` (`{ name: "rust_panic" }`) after `initialized` and whenever one is turned on or off. intellij-rust does the same thing with a breakpoint on `rust_panic`. Since Rust's internal symbols are mangled (`__rustc::rust_panic`, `_RNvCs…_7___rustc10rust_panic` with 1.98), lldb's name lookup still finds it by its base name. Checked with `lldb -o "breakpoint set -n rust_panic"`: it resolves to `panicking.rs:887`.
+- **Live:** a copy in `/tmp/oxide-s1/panicky` (`v[3]` on an empty `Vec`), with Debug on the detected `cargo run panicky` in a `--snapshot` run, stopped in `rust_panic [opt]:887`, with `panic_with_hook`, `panic_handler::{closure#0}` and the rest of the stack below it in Frames.
+- **Differs from RustRover:** it's a row in View Breakpoints rather than a checkbox on a Debugger ▸ Rust settings page, as Java's and Python's exception breakpoints are.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

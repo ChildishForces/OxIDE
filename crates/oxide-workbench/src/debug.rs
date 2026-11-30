@@ -123,6 +123,8 @@ pub struct ExceptionBreakpoint {
     pub filter: &'static str,
     pub label: &'static str,
     pub enabled: bool,
+    /// A function breakpoint standing for it (D-613: `rust_panic`).
+    pub function: Option<&'static str>,
 }
 
 impl ExceptionBreakpoint {
@@ -154,6 +156,7 @@ impl Breakpoints {
                     filter: f.id,
                     label: f.label,
                     enabled: f.default,
+                    function: f.function,
                 })
             })
             .collect();
@@ -180,9 +183,25 @@ impl Breakpoints {
     pub fn exception_filters(&self, adapter: &str) -> Vec<String> {
         self.exceptions
             .iter()
-            .filter(|e| e.adapter == adapter && e.enabled)
+            .filter(|e| e.adapter == adapter && e.enabled && e.function.is_none())
             .map(|e| e.filter.to_string())
             .collect()
+    }
+
+    /// The functions to stop in for `adapter` (D-613), for
+    /// `setFunctionBreakpoints`: those of its exception breakpoints that
+    /// are on and stand for a function.
+    pub fn function_breakpoints(&self, adapter: &str) -> Vec<String> {
+        self.exceptions
+            .iter()
+            .filter(|e| e.adapter == adapter && e.enabled)
+            .filter_map(|e| e.function.map(str::to_string))
+            .collect()
+    }
+
+    /// `setFunctionBreakpoints`' arguments for these functions.
+    pub fn function_breakpoints_args(names: &[String]) -> Value {
+        json!({ "breakpoints": names.iter().map(|n| json!({ "name": n })).collect::<Vec<_>>() })
     }
 
     /// For the workspace state.
@@ -2095,6 +2114,12 @@ impl Debug {
                 json!({ "filters": filters }),
                 Pending::Other,
             );
+            let functions = self.breakpoints.function_breakpoints(s.adapter.adapter_id);
+            s.send(
+                "setFunctionBreakpoints",
+                Breakpoints::function_breakpoints_args(&functions),
+                Pending::Other,
+            );
         }
     }
 
@@ -2278,7 +2303,12 @@ impl Debug {
             .session
             .as_ref()
             .filter(|s| s.adapter.offers_exceptions)
-            .map(|s| self.breakpoints.exception_filters(s.adapter.adapter_id));
+            .map(|s| {
+                (
+                    self.breakpoints.exception_filters(s.adapter.adapter_id),
+                    self.breakpoints.function_breakpoints(s.adapter.adapter_id),
+                )
+            });
         let Some(s) = &mut self.session else {
             return out;
         };
@@ -2523,12 +2553,20 @@ impl Debug {
                                 Pending::SetBreakpoints(ids.clone()),
                             );
                         }
-                        if let Some(f) = &exception_filters {
+                        if let Some((f, functions)) = &exception_filters {
                             s.send(
                                 "setExceptionBreakpoints",
                                 json!({ "filters": f }),
                                 Pending::Other,
                             );
+                            // Panics and the like (D-613): functions.
+                            if !functions.is_empty() {
+                                s.send(
+                                    "setFunctionBreakpoints",
+                                    Breakpoints::function_breakpoints_args(functions),
+                                    Pending::Other,
+                                );
+                            }
                         }
                         s.send("configurationDone", json!({}), Pending::ConfigurationDone);
                         s.phase = Phase::Running;

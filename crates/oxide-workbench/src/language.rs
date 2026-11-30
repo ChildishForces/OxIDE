@@ -311,6 +311,10 @@ pub struct ExceptionFilter {
     pub label: &'static str,
     /// On until the user says otherwise.
     pub default: bool,
+    /// A function to stop in instead (D-613): for what the adapter has no
+    /// exception filter for, such as Rust's panics under lldb-dap
+    /// (`rust_panic`), sent with `setFunctionBreakpoints`.
+    pub function: Option<&'static str>,
 }
 
 /// How settings configure a language server (its command, its settings):

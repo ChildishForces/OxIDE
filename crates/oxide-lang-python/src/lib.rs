@@ -189,11 +189,13 @@ impl Language for Python {
                         id: "uncaught",
                         label: "Python: uncaught exceptions",
                         default: true,
+                        function: None,
                     },
                     oxide_workbench::language::ExceptionFilter {
                         id: "raised",
                         label: "Python: raised exceptions",
                         default: false,
+                        function: None,
                     },
                 ],
                 launch: |_| serde_json::json!({}),

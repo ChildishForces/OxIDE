@@ -269,7 +269,16 @@ impl Language for Rust {
                 args: Vec::new(),
                 transport: oxide_workbench::language::DebugTransport::Stdio,
                 command: |s| s.text("rust.debugger.path"),
-                exception_filters: Vec::new(),
+                // RustRover's Break on panic (D-613), on by default:
+                // lldb-dap has no filter for panics, so it's a function
+                // breakpoint on std's `rust_panic` (`__rustc::rust_panic`
+                // since Rust 1.89's mangling; lldb matches the base name).
+                exception_filters: vec![oxide_workbench::language::ExceptionFilter {
+                    id: "rust_panic",
+                    label: "Rust: break on panic",
+                    default: true,
+                    function: Some("rust_panic"),
+                }],
                 launch: |_| json!({ "sourceLanguages": ["rust"] }),
             }],
             // Its run configuration templates (D-174): Cargo, which the
