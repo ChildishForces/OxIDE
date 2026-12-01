@@ -317,6 +317,9 @@ pub fn resolve(body: &str, cx: &Context, unknown: &mut Vec<String>) -> String {
         };
         let inner = after[..end].trim();
         let filled = match inner.split_once(':') {
+            // `{{=name}}`: braces as written (a request file's variables,
+            // D-801), no placeholder.
+            _ if inner.starts_with('=') => Some(format!("{{{{{}}}}}", &inner[1..])),
             Some(("action", id)) => cx.actions.action(id.trim()),
             Some(("keys", id)) => cx.actions.keys(id.trim()),
             None if inner == "oxide" => Some(cx.exe.clone()),

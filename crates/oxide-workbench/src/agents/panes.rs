@@ -159,6 +159,7 @@ pub(super) fn changes_pane(
     let mut list = TreeView::new(FileTree {
         root: Default::default(),
         nodes: vec![root_node(Vec::new())],
+        mounts: Vec::new(),
     })
     .on_open_node(move |_, n| {
         if n > 0 {
@@ -358,6 +359,7 @@ pub(super) fn sync_changes(
         v.set_tree(FileTree {
             root: root.to_path_buf(),
             nodes,
+            mounts: Vec::new(),
         });
         v.set_node_icons(icons);
         v.set_node_spans(spans);
@@ -569,6 +571,7 @@ pub(super) fn sync_git(
         v.set_tree(FileTree {
             root: w.tree.path.clone(),
             nodes,
+            mounts: Vec::new(),
         });
         v.set_node_icons(icons);
         v.set_node_spans(spans);

@@ -235,6 +235,7 @@ impl BranchPane {
         let tree = FileTree {
             root: PathBuf::new(),
             nodes,
+            mounts: Vec::new(),
         };
         self.tree = Some(tree.clone());
         tree
@@ -326,6 +327,7 @@ pub fn view(pane: &Pane, events: &PaneEvents) -> TreeView {
             kind: None,
             unloaded: false,
         }],
+        mounts: Vec::new(),
     })
     .expanding()
     .on_select(move |_, node| p.borrow_mut().selected_node(&e, node))

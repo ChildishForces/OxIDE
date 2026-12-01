@@ -187,6 +187,7 @@ fn runnables() {
                 match &r.kind {
                     oxide_workbench::language::RunnableKind::Main => "main".to_string(),
                     oxide_workbench::language::RunnableKind::Command { command } => command.clone(),
+                    oxide_workbench::language::RunnableKind::Entry { name } => name.clone(),
                     oxide_workbench::language::RunnableKind::Test { path } => path.join("::"),
                     oxide_workbench::language::RunnableKind::TestGroup { path } => {
                         format!("group {}", path.join("::"))

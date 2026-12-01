@@ -359,6 +359,7 @@ impl Workbench {
             env: self.project_env(),
             terminal: false,
             input: None,
+            task: None,
         };
         let program = if tool.use_console {
             let filters = tool

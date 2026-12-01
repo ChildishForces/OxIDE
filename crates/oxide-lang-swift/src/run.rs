@@ -116,7 +116,7 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                             vec!["test".into(), "--filter".into(), filter],
                         )
                     }
-                    RunnableKind::Command { .. } => return None,
+                    RunnableKind::Command { .. } | RunnableKind::Entry { .. } => return None,
                 };
                 Some((
                     name,
@@ -154,7 +154,9 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                         .collect::<Vec<_>>()
                         .join("::"),
                 ),
-                RunnableKind::Main | RunnableKind::Command { .. } => None,
+                RunnableKind::Main | RunnableKind::Command { .. } | RunnableKind::Entry { .. } => {
+                    None
+                }
             }
         }),
         upgrade: None,
@@ -830,7 +832,9 @@ pub fn xcode_config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                         .collect::<Vec<_>>()
                         .join("::"),
                 ),
-                RunnableKind::Main | RunnableKind::Command { .. } => None,
+                RunnableKind::Main | RunnableKind::Command { .. } | RunnableKind::Entry { .. } => {
+                    None
+                }
             }
         }),
         upgrade: None,
@@ -903,7 +907,7 @@ fn xcode_runnable(
             v.insert("tests".into(), only.clone());
             format!("Test {}", only.replace('/', "."))
         }
-        RunnableKind::Command { .. } => return None,
+        RunnableKind::Command { .. } | RunnableKind::Entry { .. } => return None,
     };
     Some((name, v))
 }

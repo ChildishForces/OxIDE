@@ -1,5 +1,6 @@
-//! OxIDE's HTTP client (D-766, D-767): GET requests made in the process,
-//! where `curl` processes made them before. HTTP/1.1 from `ureq`, TLS from
+//! OxIDE's HTTP client (D-766, D-767): requests made in the process,
+//! where `curl` processes made them before: GETs for downloads and any
+//! method with a body for the HTTP Client's request files. HTTP/1.1 from `ureq`, TLS from
 //! `rustls` with the `ring` crypto provider, and certificates checked
 //! against the operating system's trust store (`rustls-platform-verifier`:
 //! the Keychain on macOS, the certificate store on Windows, the system's
@@ -69,10 +70,13 @@ pub enum Proxy {
     Url(String),
 }
 
-/// A GET request.
+/// A request: GET unless made with [`Request::new`].
 #[derive(Clone, Debug)]
 pub struct Request {
+    method: String,
     url: String,
+    body: Option<Vec<u8>>,
+    follow_redirects: bool,
     headers: Vec<(String, String)>,
     https_only: bool,
     allow_file: bool,
@@ -85,13 +89,21 @@ pub struct Request {
 }
 
 /// An answer: its status, the URL it finally came from (after
-/// redirects), its content type and its body.
+/// redirects), its content type and its body; its reason phrase, HTTP
+/// version and headers (in the order received), and how long it took
+/// from the first byte sent to the last read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Response {
     pub status: u16,
     pub url: String,
     pub content_type: Option<String>,
     pub body: Vec<u8>,
+    /// The status's usual words (`OK`, `Not Found`); empty if it has none.
+    pub reason: String,
+    /// `HTTP/1.1`, `HTTP/2.0`…
+    pub version: String,
+    pub headers: Vec<(String, String)>,
+    pub elapsed: Duration,
 }
 
 impl Response {
@@ -104,6 +116,23 @@ impl Response {
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).into_owned()
     }
+
+    /// A header's value (the first of its name, any case).
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// What the answer to a request was, besides its body (see `run_with`).
+struct Head {
+    status: u16,
+    url: String,
+    content_type: Option<String>,
+    version: String,
+    headers: Vec<(String, String)>,
 }
 
 /// How far a download has come.
@@ -231,8 +260,16 @@ impl Request {
     /// A GET of `url`, with the defaults: 10 redirects, 30 s to connect,
     /// 60 s for the whole request, 64 MB at most, the environment's proxy.
     pub fn get(url: impl Into<String>) -> Self {
+        Self::new("GET", url)
+    }
+
+    /// A request with any method (`POST`, `PROPFIND`…), upper-cased.
+    pub fn new(method: &str, url: impl Into<String>) -> Self {
         Self {
+            method: method.trim().to_ascii_uppercase(),
             url: url.into(),
+            body: None,
+            follow_redirects: true,
             headers: Vec::new(),
             https_only: false,
             allow_file: false,
@@ -248,6 +285,23 @@ impl Request {
     /// The URL asked for.
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    /// The method asked with.
+    pub fn method(&self) -> &str {
+        &self.method
+    }
+
+    /// Send this body (with its `Content-Length`).
+    pub fn body(mut self, body: Vec<u8>) -> Self {
+        self.body = Some(body);
+        self
+    }
+
+    /// Follow redirects (the default), or answer with the 3xx itself.
+    pub fn follow_redirects(mut self, on: bool) -> Self {
+        self.follow_redirects = on;
+        self
     }
 
     /// Send this header too (`User-Agent` replaces the default one).
@@ -308,12 +362,17 @@ impl Request {
         let mut read = |r: &mut dyn Read, _total: Option<u64>, url: &str| {
             read_limited(r, &mut body, self.max_bytes, url)
         };
-        let (status, url, content_type) = self.run_with(&mut read, None)?;
+        let start = Instant::now();
+        let head = self.run_with(&mut read, None)?;
         Ok(Response {
-            status,
-            url,
-            content_type,
+            reason: reason(head.status).to_string(),
+            status: head.status,
+            url: head.url,
+            content_type: head.content_type,
             body,
+            version: head.version,
+            headers: head.headers,
+            elapsed: start.elapsed(),
         })
     }
 
@@ -386,9 +445,9 @@ impl Request {
                 });
                 Ok(())
             };
-            let (status, url, _) = self.run_with(&mut read, Some(&mut failed_status))?;
-            if !(200..300).contains(&status) {
-                return Err(status_error(&url, status));
+            let head = self.run_with(&mut read, Some(&mut failed_status))?;
+            if !(200..300).contains(&head.status) {
+                return Err(status_error(&head.url, head.status));
             }
             file.flush().map_err(io)?;
             Ok(written)
@@ -407,9 +466,11 @@ impl Request {
         &self,
         read: &mut BodyReader<'_>,
         mut failed: Option<&mut Option<u16>>,
-    ) -> Result<(u16, String, Option<String>), Error> {
+    ) -> Result<Head, Error> {
         let deadline = self.timeout.map(|t| Instant::now() + t);
         let mut url = self.url.trim().to_string();
+        let mut method = self.method.clone();
+        let mut body = self.body.clone();
         let mut hops = 0u32;
         loop {
             let scheme = scheme_of(&url).ok_or_else(|| Error::BadUrl {
@@ -449,7 +510,9 @@ impl Request {
                 }
                 None => None,
             };
-            let mut req = agent().get(&url);
+            let mut req = ureq::http::Request::builder()
+                .method(method.as_str())
+                .uri(url.as_str());
             let mut agent_header = None;
             for (k, v) in &self.headers {
                 if k.eq_ignore_ascii_case("user-agent") {
@@ -470,20 +533,25 @@ impl Request {
                 })?),
                 None => None,
             };
-            let res = req
-                .config()
-                .user_agent(agent_header.as_deref().unwrap_or(user_agent()))
-                .proxy(proxy)
-                .max_redirects(0)
-                .http_status_as_error(false)
-                .timeout_connect(Some(self.connect_timeout))
-                .timeout_global(remaining)
-                .timeout_per_read(self.stall_timeout)
-                .build()
-                .call()
-                .map_err(|e| call_error(&url, e))?;
+            let ua = agent_header.as_deref().unwrap_or(user_agent()).to_string();
+            let bad = |e: ureq::http::Error| Error::BadUrl {
+                url: url.clone(),
+                why: e.to_string(),
+            };
+            let res = match &body {
+                Some(b) => {
+                    let r = req.body(b.as_slice()).map_err(bad)?;
+                    self.call(r, &ua, proxy, remaining)
+                }
+                None => {
+                    let r = req.body(()).map_err(bad)?;
+                    self.call(r, &ua, proxy, remaining)
+                }
+            }
+            .map_err(|e| call_error(&url, e))?;
             let status = res.status().as_u16();
-            if matches!(status, 301 | 302 | 303 | 307 | 308)
+            if self.follow_redirects
+                && matches!(status, 301 | 302 | 303 | 307 | 308)
                 && let Some(loc) = res.headers().get("location").and_then(|v| v.to_str().ok())
             {
                 hops += 1;
@@ -494,8 +562,31 @@ impl Request {
                     });
                 }
                 url = join(&url, loc.trim());
+                // As curl -L and browsers: a 303 becomes a GET (a HEAD
+                // stays one), and so does a POST's 301 or 302; a 307 or
+                // 308 repeats the request as it was.
+                let to_get = match status {
+                    303 => method != "HEAD",
+                    301 | 302 => method == "POST",
+                    _ => false,
+                };
+                if to_get {
+                    method = "GET".into();
+                    body = None;
+                }
                 continue;
             }
+            let version = format!("{:?}", res.version());
+            let headers: Vec<(String, String)> = res
+                .headers()
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        header_case(k.as_str()),
+                        String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                    )
+                })
+                .collect();
             let content_type = res
                 .headers()
                 .get("content-type")
@@ -519,15 +610,40 @@ impl Request {
                 let mut reader = body.with_config().limit(u64::MAX).reader();
                 read(&mut reader, total, &url)?;
             }
-            return Ok((status, url, content_type));
+            return Ok(Head {
+                status,
+                url,
+                content_type,
+                version,
+                headers,
+            });
         }
     }
 
-    fn read_file(
+    /// Send one request (no redirects followed) with this request's
+    /// settings.
+    fn call<S: ureq::AsSendBody>(
         &self,
-        url: &str,
-        read: &mut BodyReader<'_>,
-    ) -> Result<(u16, String, Option<String>), Error> {
+        req: ureq::http::Request<S>,
+        ua: &str,
+        proxy: Option<ureq::Proxy>,
+        remaining: Option<Duration>,
+    ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        let a = agent();
+        let req = a
+            .configure_request(req)
+            .user_agent(ua)
+            .proxy(proxy)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_connect(Some(self.connect_timeout))
+            .timeout_global(remaining)
+            .timeout_per_read(self.stall_timeout)
+            .build();
+        a.run(req)
+    }
+
+    fn read_file(&self, url: &str, read: &mut BodyReader<'_>) -> Result<Head, Error> {
         let path = file_path(url);
         let io = |e: std::io::Error| Error::Io {
             path: path.clone(),
@@ -539,7 +655,13 @@ impl Request {
         }
         let total = f.metadata().ok().map(|m| m.len());
         read(&mut f, total, url)?;
-        Ok((200, url.to_string(), None))
+        Ok(Head {
+            status: 200,
+            url: url.to_string(),
+            content_type: None,
+            version: String::new(),
+            headers: Vec::new(),
+        })
     }
 }
 
@@ -551,9 +673,40 @@ fn status_error(url: &str, status: u16) -> Error {
     }
 }
 
+/// A header's name as servers usually write it (`content-type` →
+/// `Content-Type`); the HTTP library gives them lower case.
+fn header_case(name: &str) -> String {
+    name.split('-')
+        .map(|w| {
+            let mut c = w.chars();
+            match c.next() {
+                Some(f) => f.to_ascii_uppercase().to_string() + c.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
 /// The usual words for a status.
-fn reason(status: u16) -> &'static str {
+pub fn reason(status: u16) -> &'static str {
     match status {
+        100 => "Continue",
+        101 => "Switching Protocols",
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        203 => "Non-Authoritative Information",
+        204 => "No Content",
+        205 => "Reset Content",
+        206 => "Partial Content",
+        300 => "Multiple Choices",
+        301 => "Moved Permanently",
+        302 => "Found",
+        303 => "See Other",
+        304 => "Not Modified",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -561,7 +714,14 @@ fn reason(status: u16) -> &'static str {
         405 => "Method Not Allowed",
         407 => "Proxy Authentication Required",
         408 => "Request Timeout",
+        409 => "Conflict",
         410 => "Gone",
+        411 => "Length Required",
+        412 => "Precondition Failed",
+        413 => "Content Too Large",
+        415 => "Unsupported Media Type",
+        418 => "I'm a teapot",
+        422 => "Unprocessable Content",
         429 => "Too Many Requests",
         451 => "Unavailable For Legal Reasons",
         500 => "Internal Server Error",

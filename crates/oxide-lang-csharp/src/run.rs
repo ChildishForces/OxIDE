@@ -286,7 +286,7 @@ fn test_id(_file: &Path, runnable: &Runnable) -> Option<String> {
     match &runnable.kind {
         RunnableKind::Test { path } => Some(path.join("::")),
         RunnableKind::TestGroup { path } => path.first().cloned(),
-        RunnableKind::Main | RunnableKind::Command { .. } => None,
+        RunnableKind::Main | RunnableKind::Command { .. } | RunnableKind::Entry { .. } => None,
     }
 }
 

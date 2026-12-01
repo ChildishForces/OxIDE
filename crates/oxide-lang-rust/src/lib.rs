@@ -199,6 +199,9 @@ impl Language for Rust {
                 companion: None,
                 settings_for: None,
             }],
+            gutter_links: Vec::new(),
+            editor_toolbars: Vec::new(),
+            pastes: Vec::new(),
             runnables: vec![RunnablesContribution {
                 language: "rust",
                 extensions: vec!["rs"],

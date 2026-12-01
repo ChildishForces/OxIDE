@@ -94,6 +94,7 @@ pub(crate) fn content(tree: &mut WidgetTree, view: Rc<View>) -> WidgetId {
     let mut list = TreeView::new(FileTree {
         root: PathBuf::new(),
         nodes: vec![node("", 0, 0, true)],
+        mounts: Vec::new(),
     })
     .on_open_node(move |_, n| {
         if let Some(Some(src)) = v.srcs.borrow().get(n as usize) {
@@ -344,6 +345,7 @@ pub(crate) fn sync(tree: &mut WidgetTree, view: &View) {
     v.set_tree(FileTree {
         root: PathBuf::new(),
         nodes: r.nodes,
+        mounts: Vec::new(),
     });
     v.set_node_icons(r.icons);
     v.set_node_details(r.details);

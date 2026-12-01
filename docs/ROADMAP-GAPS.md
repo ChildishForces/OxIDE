@@ -309,7 +309,7 @@ Done: D-690 to D-697.
 **Needs:** Nothing.
 
 - [x] External Tools (§1 Reference: Tools; Medium): D-818 to D-821
-- [ ] Scratch files and Scratches and Consoles (§2 Project tool window; Medium)
+- [x] Scratch files and Scratches and Consoles (§2 Project tool window; Medium): D-800
 - [x] History of folders, the project and several files; restore deleted files (§3 Local History; Medium): D-815 to D-817 (labels too; limits D-816)
 - [x] **Search in the terminal** (§6 Terminal; High): D-789
 - [x] Rename a terminal tab (§6 Terminal; Medium): D-787
@@ -319,11 +319,11 @@ Done: D-690 to D-697.
 - [x] Shell command completion (§6 Terminal; Medium): D-791 (commands, subcommands and options from specs, branches, paths; no shell integration)
 - [x] Drag and drop files into the terminal (§6 Terminal; Medium): D-792
 - [x] Clear terminal (⌘K) and keyboard tab switching (§6 Terminal; Medium): D-790
-- [ ] Executing requests from `.http`/`.rest` files (§6 HTTP Client; Medium)
-- [ ] Response viewer (§6 HTTP Client; Medium)
-- [ ] Environments and variables (§6 HTTP Client; Medium)
-- [ ] cURL conversion (§6 HTTP Client; Medium)
-- [ ] HTTP scratch files (§6 HTTP Client; Medium)
+- [x] Executing requests from `.http`/`.rest` files (§6 HTTP Client; Medium): D-801, D-806, D-807. Scripts left out (JavaScript, D-808)
+- [x] Response viewer (§6 HTTP Client; Medium): D-801, D-802
+- [x] Environments and variables (§6 HTTP Client; Medium): D-803, D-805, D-807
+- [x] cURL conversion (§6 HTTP Client; Medium): D-804
+- [x] HTTP scratch files (§6 HTTP Client; Medium): D-800 (⇧⌘N ▸ HTTP Request), D-801 (`<>` references in scratches)
 
 ### S13. Project, inspections and Cargo.toml
 

@@ -269,6 +269,8 @@ impl Builder {
                         text: String::from_utf8_lossy(&b).into_owned(),
                         kind: OutputKind::Err,
                     }),
+                    // A task's (D-801): builds run programs.
+                    Chunk::System(_) | Chunk::Styled(..) | Chunk::Link(..) | Chunk::Edit(..) => {}
                     Chunk::Exit(code) => {
                         let rest = std::mem::take(&mut r.partial);
                         if !rest.is_empty() {

@@ -99,6 +99,7 @@ pub fn outline(
         tree: FileTree {
             root: path.to_path_buf(),
             nodes,
+            mounts: Vec::new(),
         },
         icons,
         marks,
@@ -201,6 +202,7 @@ impl Structure {
                         kind: None,
                         unloaded: false,
                     }],
+                    mounts: Vec::new(),
                 };
                 let mut v = TreeView::new(empty).on_open_node(move |_, n| {
                     let (path, at) = &*t.borrow();

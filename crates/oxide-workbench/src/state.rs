@@ -45,6 +45,39 @@ pub fn cache_dir() -> Option<PathBuf> {
     data_dir().map(|d| d.join("cache"))
 }
 
+/// A folder of a project's own in the data folder (D-801: a request
+/// file's responses), outside the project; a temporary one after
+/// [`use_ephemeral_cache`] (a snapshot never writes the real one).
+pub fn project_files_dir(root: &Path, name: &str) -> Option<PathBuf> {
+    if EPHEMERAL_CACHE.get().is_some() {
+        return Some(
+            std::env::temp_dir()
+                .join(format!("oxide-project-files-{}", std::process::id()))
+                .join(format!("{:016x}", fnv(&root.to_string_lossy())))
+                .join(name),
+        );
+    }
+    project_dir(root).map(|d| d.join(name))
+}
+
+/// Where scratch files are kept (S12): the data folder's `scratches/`,
+/// outside every project and shared by all of them, as IntelliJ keeps
+/// them in its configuration folder; a temporary folder of this run's
+/// after [`use_ephemeral_cache`] (a headless snapshot without
+/// `OXIDE_STATE_DIR`), so a snapshot never writes the real one.
+///
+/// Made if missing, and its real path (no symbolic links: `/tmp` is
+/// `/private/tmp` on macOS), as files opened are named.
+pub fn scratches_dir() -> Option<PathBuf> {
+    let d = if EPHEMERAL_CACHE.get().is_some() {
+        std::env::temp_dir().join(format!("oxide-scratches-{}", std::process::id()))
+    } else {
+        data_dir()?.join("scratches")
+    };
+    let _ = std::fs::create_dir_all(&d);
+    Some(std::fs::canonicalize(&d).unwrap_or(d))
+}
+
 #[cfg(target_os = "macos")]
 fn platform_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;

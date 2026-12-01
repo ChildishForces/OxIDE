@@ -82,6 +82,7 @@ impl ListPopup {
         let mut view = TreeView::new(FileTree {
             root: Default::default(),
             nodes,
+            mounts: Vec::new(),
         })
         .on_open_node(move |_, n| {
             if n > 0 {

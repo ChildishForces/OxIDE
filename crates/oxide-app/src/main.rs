@@ -684,6 +684,9 @@ fn project_window(
     wb.set_grammars(languages.grammars);
     wb.set_comments(std::mem::take(&mut languages.comments));
     wb.set_pairs(std::mem::take(&mut languages.pairs));
+    wb.set_gutter_links(std::mem::take(&mut languages.gutter_links));
+    wb.set_editor_toolbars(std::mem::take(&mut languages.editor_toolbars));
+    wb.set_pastes(std::mem::take(&mut languages.pastes));
     wb.set_keys(std::mem::take(&mut languages.keys));
     wb.set_commands(std::mem::take(&mut languages.commands));
     wb.set_statements(std::mem::take(&mut languages.statements));

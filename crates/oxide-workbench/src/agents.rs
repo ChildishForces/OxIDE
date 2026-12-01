@@ -1792,6 +1792,7 @@ impl Agents {
                 let mut list = TreeView::new(FileTree {
                     root: Default::default(),
                     nodes: vec![root_node(Vec::new())],
+                    mounts: Vec::new(),
                 })
                 .on_open_node(move |_, n| {
                     if n > 0 {
@@ -4527,6 +4528,7 @@ impl Agents {
             v.set_tree(FileTree {
                 root: self.root.clone(),
                 nodes,
+                mounts: Vec::new(),
             });
             v.set_root_detail("Opened as project".into());
             v.set_node_icons(icons);
@@ -6287,6 +6289,7 @@ mod tests {
         let list = tree.add(TreeView::new(FileTree {
             root: Default::default(),
             nodes: vec![root_node(Vec::new())],
+            mounts: Vec::new(),
         }));
         let top = tree.add(Panel::new(Style::default()));
         *agents.panel.borrow_mut() = Some((top, list));

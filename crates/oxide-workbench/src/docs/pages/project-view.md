@@ -3,7 +3,7 @@ id: project-view
 title: The Project view
 group: Tool windows
 order: 41
-summary: The Project tool window's file tree: opening files (with a single click if you like), following the editor, file icons, Git colours and problem files, folder kinds such as sources, tests and excluded, ignored files, creating, renaming, moving, copying and deleting files, views of a scope, and its context menu.
+summary: The Project tool window's file tree: opening files (with a single click if you like), following the editor, file icons, Git colours and problem files, folder kinds such as sources, tests and excluded, ignored files, creating, renaming, moving, copying and deleting files, scratch files, views of a scope, and its context menu.
 ---
 The Project tool window shows your project's files and folders as a tree. It opens on the left when you open a project; toggle it with {{action:toolwindow.project}}.
 
@@ -168,6 +168,12 @@ The project's own folder has no Cut, Copy, Rename, Move, Delete or Mark Director
 ### Finding usages of a file
 
 **Find Usages** on a file or folder lists what names it, as IntelliJ's: where a language's code refers to a file as a module or an import, the places its language server would change if the file were renamed, and paths to it in the language's own file references. The results open in the Find window. Files whose languages have no server only find their language's file references.
+
+## Scratch files
+
+A scratch file is a file of any language kept outside your projects, for notes, trying out code or requests: {{action:ide.newScratchFile}} (**File ▸ New Scratch File**, or **New ▸ Scratch File** in the tree's menu) asks for its language, the ones you used lately first, and opens a new `scratch.<ext>` (then `scratch_1.<ext>`, `scratch_2.<ext>`…). It's highlighted as its language's files are, and its language's server serves it where one is running for the project.
+
+Scratches are kept in OxIDE's data folder (`~/Library/Application Support/OxIDE/scratches` on macOS), shared by every project, and the Project view shows them after the project under **Scratches and Consoles ▸ Scratches**. Open, rename, move, copy and delete them as any file; New ▸ Directory there groups them. The Scratches folder itself can't be renamed or deleted.
 
 ## Finding the file you're editing
 

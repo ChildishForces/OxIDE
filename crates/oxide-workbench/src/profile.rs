@@ -419,6 +419,10 @@ pub struct RunConfig {
     pub terminal: bool,
     /// A file its standard input reads (D-638: "Redirect input from").
     pub input: Option<PathBuf>,
+    /// Work done in the process instead of a program (S12, D-801: a
+    /// request file's requests): run on a thread of its own, its output in
+    /// the same console. `program` and `args` are then only its title.
+    pub task: Option<crate::console::RunTask>,
 }
 
 /// Completes a line typed in Run Anything (D-639): whole lines.

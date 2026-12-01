@@ -2080,6 +2080,7 @@ fn file_tree() -> FileTree {
     FileTree {
         root: PathBuf::from("/project"),
         nodes,
+        mounts: Vec::new(),
     }
 }
 
