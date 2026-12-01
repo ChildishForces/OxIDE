@@ -11,6 +11,10 @@
 //! Like the editor, the view never waits on the shell: input is queued to
 //! the I/O thread, and output arrives as a wake (`TerminalView::poll`).
 
+mod tab_history;
+
+pub use tab_history::{TabHistory, keeps_tab_history};
+
 use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
@@ -244,6 +248,19 @@ impl Session {
         env: &[(String, String)],
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> std::io::Result<Self> {
+        Self::spawn_shell_keeping(cwd, shell, env, None, wake)
+    }
+
+    /// [`Session::spawn_shell`], the shell keeping its command history in
+    /// `history` too (a terminal tab's own, D-861) when it's one that can
+    /// ([`keeps_tab_history`]).
+    pub fn spawn_shell_keeping(
+        cwd: &Path,
+        shell: Option<&str>,
+        env: &[(String, String)],
+        history: Option<&TabHistory>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> std::io::Result<Self> {
         let shell = shell
             .filter(|s| !s.is_empty())
             .map_or_else(default_shell, str::to_string);
@@ -255,6 +272,10 @@ impl Session {
         let title = Path::new(&shell)
             .file_name()
             .map_or_else(|| shell.clone(), |n| n.to_string_lossy().into_owned());
+        if let Some((args, env)) = history.and_then(|h| tab_history::launch(&shell, &args, env, h))
+        {
+            return Self::spawn_program(cwd, &shell, &args, &env, &title, None, wake);
+        }
         Self::spawn_program(cwd, &shell, &args, env, &title, None, wake)
     }
 

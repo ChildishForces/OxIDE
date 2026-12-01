@@ -3,7 +3,7 @@ id: terminal
 title: Terminal
 group: Tool windows
 order: 42
-summary: The Terminal tool window: shell sessions in tabs and splits, in editor tabs, kept across restarts; search, clearing, command completion, dropped files, keys, copying and pasting, the mouse, links, and what the terminal supports.
+summary: The Terminal tool window: shell sessions in tabs and splits, in editor tabs, kept across restarts with their own command history; search, clearing, command completion, dropped files, keys, copying and pasting, the mouse, links, and what the terminal supports.
 ---
 The Terminal tool window runs your shell inside OxIDE, at the bottom of the window. Toggle it with {{action:toolwindow.terminal}}.
 
@@ -92,7 +92,17 @@ Drop files on a session, from the Finder or the [Project view](doc:project-view)
 
 ## Sessions kept across restarts
 
-When you close the project or quit, the Terminal remembers its sessions: their names, the shells they ran (from the ⌄ menu), and the folder each was in. The next time the Terminal shows, or the first time you open a session (a new tab, Open in Terminal, a folder dropped on the tabs), they start again there, ahead of the new one, and the one you were in (or the new one) is selected. SSH sessions and sessions an agent started aren't kept. The output isn't kept, and each shell keeps its own command history as it always does.
+When you close the project or quit, the Terminal remembers its sessions: their names, the shells they ran (from the ⌄ menu), and the folder each was in. The next time the Terminal shows, or the first time you open a session (a new tab, Open in Terminal, a folder dropped on the tabs), they start again there, ahead of the new one, and the one you were in (or the new one) is selected. SSH sessions and sessions an agent started aren't kept. The output isn't kept.
+
+### Each session's command history
+
+A bash, zsh or fish session keeps its own command history, as IntelliJ's terminal does: when it starts again after a restart, pressing ↑ brings back the commands you ran in that session, not those of your other sessions.
+
+- **A new session** starts with your shell's usual history (your history file), so ↑ works from the first command.
+- **Every command still goes to your shell's own history file** as well, as it would in any other terminal, so other terminals and new sessions see it.
+- **Closing a session's tab** deletes its history. The history files are kept in OxIDE's data folder with the project's other state, never beside your own history files, and OxIDE never changes your shell's startup files: it starts the shell through a small script of its own that reads your startup files first, then points the history at the session's file.
+- **Your settings win.** If your startup files turn history saving off (an empty `HISTFILE`, `SAVEHIST=0` in zsh, fish's private mode), the session keeps no history of its own either. In zsh, `SHARE_HISTORY` still shares new commands between running shells as you asked, so they appear in a restored session's history too.
+- **Other shells** (`sh`, PowerShell, the Windows command prompt) keep their usual history only, as in IntelliJ. fish older than 4.0 can't load a session's history, so its sessions start with the usual one.
 
 ## Typing and keys
 

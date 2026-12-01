@@ -15825,6 +15825,18 @@ impl Workbench {
         };
         let shown = self.areas[a].shown == Some(w) && self.area_visible(tree, a);
         let root = self.root_dir.clone();
+        // Tabs' own command histories (D-861): in the project's folder in
+        // the data folder (a temporary one in snapshots without a state
+        // folder of their own), the shell scripts with the caches. Files
+        // no kept session names are pruned only when the state is
+        // remembered (it names the ones to keep).
+        if !self.terminal.history_dirs_set() {
+            self.terminal.set_history_dirs(
+                state::project_files_dir(&root, "terminal-history"),
+                state::cache_dir().map(|d| d.join("terminal-shell")),
+                self.persist,
+            );
+        }
         let editor_area = tree.frame(self.groups_box);
         let out = self
             .terminal
