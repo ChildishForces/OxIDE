@@ -13,7 +13,7 @@
 //! switches are ignored, as are options IntelliJ doesn't take (with
 //! their values).
 
-use super::exec::{BodySource, Prepared};
+use super::exec::{BodySource, FormValue, Prepared};
 
 /// Options that take a value and mean nothing to a request file.
 const SKIPPED_WITH_VALUE: &[&str] = &[
@@ -492,7 +492,35 @@ fn sq(s: &str) -> String {
 pub fn to_curl(p: &Prepared) -> String {
     let mut lines = vec![format!("curl -X {} --location {}", p.method, dq(&p.url))];
     for (k, v) in &p.headers {
+        // curl writes a form's own Content-Type (with its boundary).
+        if p.form.is_some() && k.eq_ignore_ascii_case("content-type") {
+            continue;
+        }
         lines.push(format!("-H {}", dq(&format!("{k}: {v}"))));
+    }
+    // A multipart body as curl's `-F` parts, files as `@path` (D-837).
+    if let Some(form) = &p.form {
+        for part in form {
+            let arg = match &part.value {
+                FormValue::Text(t) => format!("{}={t}", part.name),
+                FormValue::File {
+                    path,
+                    filename,
+                    content_type,
+                } => {
+                    let mut a = format!("{}=@{}", part.name, path.display());
+                    if let Some(f) = filename {
+                        a.push_str(&format!(";filename={f}"));
+                    }
+                    if let Some(t) = content_type {
+                        a.push_str(&format!(";type={t}"));
+                    }
+                    a
+                }
+            };
+            lines.push(format!("-F {}", dq(&arg)));
+        }
+        return lines.join(" \\\n    ");
     }
     // `Digest user password`: curl answers the challenge itself.
     if let Some((user, pass)) = &p.digest {
@@ -600,6 +628,7 @@ mod tests {
             connection_timeout: Duration::from_secs(1),
             redirect: None,
             digest: None,
+            form: None,
         };
         assert_eq!(
             to_curl(&p),

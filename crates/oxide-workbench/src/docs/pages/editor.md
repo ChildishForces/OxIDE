@@ -129,6 +129,10 @@ The left of the status bar shows where you are: the project, the folders and the
 
 To hide them, turn off **Settings ▸ Appearance & Behavior ▸ Appearance ▸ Show breadcrumbs in the status bar**.
 
+## A language's toolbar
+
+Some languages put a toolbar at the top of their files' editors, above the text (it stays put as the text scrolls): buttons to run what the file holds, choices such as the environment it runs with, and links to files it uses. Each editor has its own, so a file split in two shows it in both. Rest the pointer on a button for its name; a choice opens a menu with the current one ticked.
+
 ## Bookmarks
 
 A bookmark marks a line so you can come back to it.

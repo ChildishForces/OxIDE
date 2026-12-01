@@ -40,6 +40,8 @@ pub struct Prepared {
     /// `>> file` (resolved): where to write the response, and whether to
     /// overwrite it.
     pub redirect: Option<(PathBuf, bool)>,
+    /// A multipart body's parts (Copy as cURL's `-F`), when it is one.
+    pub form: Option<Vec<FormPart>>,
     /// `Authorization: Digest user password`: the user and password to
     /// answer a server's Digest challenge with (the header itself is
     /// never sent).
@@ -89,9 +91,32 @@ fn unresolved(names: Vec<String>) -> String {
 /// `base_dir` (the request file's folder).
 pub fn prepare(
     block: &RequestBlock,
+    file: &HttpFile,
+    resolver: &Resolver,
+    base_dir: &Path,
+) -> Result<Prepared, String> {
+    prepare_with(block, file, resolver, base_dir, true)
+}
+
+/// [`prepare`] without reading `< file` bodies (Copy as cURL, on the UI
+/// thread, D-837): a body from one file is named (`BodySource::File`),
+/// a multipart body's parts are kept apart (`Prepared::form`); only
+/// `<@` files, whose variables must be filled in, are read.
+pub fn prepare_unread(
+    block: &RequestBlock,
+    file: &HttpFile,
+    resolver: &Resolver,
+    base_dir: &Path,
+) -> Result<Prepared, String> {
+    prepare_with(block, file, resolver, base_dir, false)
+}
+
+fn prepare_with(
+    block: &RequestBlock,
     _file: &HttpFile,
     resolver: &Resolver,
     base_dir: &Path,
+    read: bool,
 ) -> Result<Prepared, String> {
     let mut missing: Vec<String> = Vec::new();
     let mut res = |s: &str| -> String {
@@ -139,8 +164,12 @@ pub fn prepare(
             BodyPart::File { path, substitute } => {
                 let p = res(path);
                 let full = base_dir.join(&p);
-                let bytes = std::fs::read(&full)
-                    .map_err(|e| format!("Can't read {}: {e}", full.display()))?;
+                let bytes = if read || *substitute {
+                    std::fs::read(&full)
+                        .map_err(|e| format!("Can't read {}: {e}", full.display()))?
+                } else {
+                    Vec::new()
+                };
                 if *substitute {
                     let t = res(&String::from_utf8_lossy(&bytes));
                     body.extend_from_slice(t.as_bytes());
@@ -158,6 +187,7 @@ pub fn prepare(
         .redirect
         .as_ref()
         .map(|(p, force)| (base_dir.join(res(p)), *force));
+    let form = multipart.then(|| form_parts(block, &mut res, base_dir));
     if !missing.is_empty() {
         return Err(unresolved(missing));
     }
@@ -183,7 +213,100 @@ pub fn prepare(
             .unwrap_or(CONNECTION_TIMEOUT),
         redirect,
         digest,
+        form,
     })
+}
+
+/// A multipart body's part (D-837).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FormPart {
+    pub name: String,
+    pub value: FormValue,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FormValue {
+    Text(String),
+    /// From a file: its path, the file name sent and its content type.
+    File {
+        path: PathBuf,
+        filename: Option<String>,
+        content_type: Option<String>,
+    },
+}
+
+/// A multipart body's parts, from the request as written (its boundary
+/// lines, each part's headers, its text or `< file`).
+fn form_parts(
+    block: &RequestBlock,
+    res: &mut dyn FnMut(&str) -> String,
+    base_dir: &Path,
+) -> Vec<FormPart> {
+    enum Line {
+        Text(String),
+        File(String),
+    }
+    let mut lines = Vec::new();
+    for part in &block.body {
+        match part {
+            BodyPart::Text(t) => lines.extend(t.split('\n').map(|l| Line::Text(res(l)))),
+            BodyPart::File { path, .. } => lines.push(Line::File(res(path))),
+        }
+    }
+    let quoted = |h: &str, key: &str| -> Option<String> {
+        let i = h.find(&format!("{key}=\""))? + key.len() + 2;
+        Some(h[i..].split('"').next()?.to_string())
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        // A boundary line starts a part.
+        if !matches!(&lines[i], Line::Text(t) if t.trim_start().starts_with("--")) {
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let (mut name, mut filename, mut ct) = (None, None, None);
+        while let Some(Line::Text(h)) = lines.get(i) {
+            i += 1;
+            if h.trim().is_empty() {
+                break;
+            }
+            let lower = h.to_ascii_lowercase();
+            if lower.starts_with("content-disposition:") {
+                name = quoted(h, "name");
+                filename = quoted(h, "filename");
+            } else if let Some(v) = lower.strip_prefix("content-type:") {
+                ct = Some(h[h.len() - v.len()..].trim().to_string());
+            }
+        }
+        let mut text: Vec<String> = Vec::new();
+        let mut file = None;
+        while let Some(l) = lines.get(i) {
+            match l {
+                Line::Text(t) if t.trim_start().starts_with("--") => break,
+                Line::Text(t) => text.push(t.clone()),
+                Line::File(p) => file = Some(base_dir.join(p)),
+            }
+            i += 1;
+        }
+        let Some(name) = name else { continue };
+        let value = match file {
+            Some(path) => FormValue::File {
+                path,
+                filename,
+                content_type: ct,
+            },
+            None => {
+                while text.last().is_some_and(|l| l.is_empty()) {
+                    text.pop();
+                }
+                FormValue::Text(text.join("\n"))
+            }
+        };
+        out.push(FormPart { name, value });
+    }
+    out
 }
 
 /// A user and password.

@@ -182,6 +182,28 @@ impl Environments {
         Self { chain, others }
     }
 
+    /// For `file`: its folder's and its parents' up to the root only
+    /// (no search of the rest of the project; Copy as cURL, D-837).
+    pub fn load_near(file: &Path, project_root: Option<&Path>) -> Self {
+        let mut chain = Vec::new();
+        let mut dir = file.parent();
+        while let Some(d) = dir {
+            if let Some(f) = Folder::read(d) {
+                chain.push(f);
+            }
+            if project_root.is_none_or(|r| d == r)
+                || project_root.is_some_and(|r| !d.starts_with(r))
+            {
+                break;
+            }
+            dir = d.parent();
+        }
+        Self {
+            chain,
+            others: Vec::new(),
+        }
+    }
+
     /// The environments' names (not `$shared`): the nearest folders'
     /// first, then the rest of the project's.
     pub fn names(&self) -> Vec<String> {

@@ -281,6 +281,7 @@ mod tests {
                 connection_timeout: Duration::from_secs(1),
                 redirect: None,
                 digest: None,
+                form: None,
             },
             status,
             reason: "OK".into(),

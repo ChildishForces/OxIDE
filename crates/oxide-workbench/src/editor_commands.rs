@@ -169,6 +169,7 @@ impl EditorCommands {
             let rope = e.buffer.rope().clone();
             let selection = rope.char_to_byte(start)..rope.char_to_byte(end);
             let cx = CommandCx {
+                root: Path::new(""),
                 path: Path::new(""),
                 text: &text,
                 selection,
@@ -1064,6 +1065,7 @@ impl crate::Workbench {
             return false;
         };
         applies(&CommandCx {
+            root: &self.root_dir,
             path: &path,
             text: &text,
             selection,
@@ -1090,6 +1092,7 @@ impl crate::Workbench {
         };
         let menu_at = self.commands.menu_at.take();
         let cx = CommandCx {
+            root: &self.root_dir,
             path: &path,
             text: &text,
             selection,
@@ -1268,6 +1271,7 @@ impl crate::Workbench {
                 return;
             };
             let cx = CommandCx {
+                root: &self.root_dir,
                 path: &path,
                 text: &text,
                 selection,

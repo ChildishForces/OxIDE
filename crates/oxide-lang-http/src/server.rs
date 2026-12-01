@@ -200,7 +200,9 @@ impl Server {
     /// every environment's (each named after its value).
     fn env_vars(&self, file: &Path) -> (Environments, Vec<(String, String)>) {
         let envs = Environments::load(file, Some(&self.root_for(file)));
-        let vars = match crate::editor::chosen_env_in(file, &self.root_for(file)) {
+        let vars = match crate::editor::chosen_env_for(file)
+            .or_else(|| crate::editor::chosen_env_in(file, &self.root_for(file)))
+        {
             Some(e) => envs.vars(Some(&e)),
             None => {
                 let mut all: Vec<(String, String)> = Vec::new();
@@ -340,7 +342,8 @@ impl Server {
         let (name, range) = Self::variable_around(text, at)?;
         let file = parse(text);
         let (envs, _) = self.env_vars(path);
-        let chosen = crate::editor::chosen_env_in(path, &self.root_for(path));
+        let chosen = crate::editor::chosen_env_for(path)
+            .or_else(|| crate::editor::chosen_env_in(path, &self.root_for(path)));
         let mut lines = Vec::new();
         if let Some(v) = file.vars.iter().find(|v| v.name == name) {
             lines.push(format!("**{name}** = `{}` (in-place variable)", v.value));
@@ -411,7 +414,8 @@ impl Server {
         }
         let (envs, _) = self.env_vars(path);
         let quoted = format!("\"{name}\"");
-        let chosen = crate::editor::chosen_env_in(path, &self.root_for(path));
+        let chosen = crate::editor::chosen_env_for(path)
+            .or_else(|| crate::editor::chosen_env_in(path, &self.root_for(path)));
         let mut found = Vec::new();
         for f in envs.files() {
             let Ok(t) = std::fs::read_to_string(&f) else {

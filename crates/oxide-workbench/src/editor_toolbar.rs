@@ -1,23 +1,28 @@
-//! A language's toolbar over the editor (D-803), as IntelliJ's over a
-//! request file (Run All, Run with: an environment, …): a row of buttons
-//! and choices above the editors for the active file, 0 high when its
-//! language has none. Its items are asked of the language only when the
-//! active file or the settings change, or after a choice
+//! A language's toolbar in an editor (D-803, D-832), as IntelliJ's in a
+//! request file's editor (Run All, Run with: an environment, …): a row
+//! of buttons and choices at the top of the editor's frame, above its
+//! text, which doesn't scroll with it. Each editor of a file whose
+//! language has one has its own (split editors each show theirs). Its
+//! items are asked of the language on a worker (they may read the disk)
+//! when the file, the project, the settings or a choice change, or a
+//! file the language watches changes on disk
 //! (`language::EditorToolbarContribution`).
 
 use std::cell::Cell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use oxide_render::{Quad, Rect, ShapedLine};
 use oxide_ui::kit::taffy::{Dimension, Style};
 use oxide_ui::kit::widgets::ui_style;
-use oxide_ui::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetTree};
+use oxide_ui::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetId, WidgetTree};
 use oxide_ui::theme;
 
 use crate::language::{ToolbarClick, ToolbarItem};
 
-const H: f32 = 30.0;
+/// Its height, a separator line included.
+pub const H: f32 = 30.0;
 const PAD: f32 = 6.0;
 const ICON: f32 = 16.0;
 const ITEM_PAD: f32 = 6.0;
@@ -56,41 +61,47 @@ fn shown(items: &[ToolbarItem]) -> Vec<Shown> {
         .collect()
 }
 
-/// The toolbar: hidden without items.
+/// Clicks on editors' toolbars: the editor, the item and its place.
+pub type ToolbarClicks = Rc<Cell<Option<(WidgetId, usize, Rect)>>>;
+
+/// An editor's toolbar: as high as it is from the start (its items come
+/// from a worker), so the text below never jumps.
 pub struct EditorToolbar {
     items: Vec<ToolbarItem>,
     shown: Vec<Shown>,
     shaped: Option<(f32, Vec<ShapedLine>)>,
     rects: Vec<Rect>,
     hover: Option<usize>,
-    /// The item clicked and its place.
-    clicked: Rc<Cell<Option<(usize, Rect)>>>,
+    /// Its editor (the text view under it).
+    editor: WidgetId,
+    clicked: ToolbarClicks,
 }
 
 impl EditorToolbar {
-    pub fn new(clicked: Rc<Cell<Option<(usize, Rect)>>>) -> Self {
+    pub fn new(editor: WidgetId, clicked: ToolbarClicks) -> Self {
         Self {
             items: Vec::new(),
             shown: Vec::new(),
             shaped: None,
             rects: Vec::new(),
             hover: None,
+            editor,
             clicked,
         }
     }
 
-    /// Show `items`; whether its height changed (it's laid out again).
+    /// Show `items`; whether what's drawn changed.
     pub fn set(&mut self, items: Vec<ToolbarItem>) -> bool {
-        let was = !self.items.is_empty();
         let s = shown(&items);
-        if s != self.shown {
+        let changed = s != self.shown;
+        if changed {
             self.shaped = None;
             self.rects.clear();
             self.hover = None;
         }
         self.shown = s;
         self.items = items;
-        was != !self.items.is_empty()
+        changed
     }
 
     pub fn items(&self) -> &[ToolbarItem] {
@@ -115,22 +126,21 @@ impl Widget for EditorToolbar {
     }
 
     fn measure(&mut self, _cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
-        if self.items.is_empty() {
-            (0.0, 0.0)
-        } else {
-            (0.0, H + theme::metrics().island_gap)
-        }
+        (0.0, H)
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
-        if self.items.is_empty() {
-            return;
-        }
         let b = cx.bounds();
         let s = cx.scale;
-        let r = Rect::new(b.x, b.y, b.w, H);
-        cx.scene
-            .quad(Quad::fill(r, theme::BG.get()).rounded(theme::metrics().island_radius));
+        // The editor's background, a line under it (IntelliJ's editor
+        // header).
+        cx.scene.quad(Quad::fill(b, theme::BG.get()));
+        let line = 1.0 / s;
+        cx.scene.quad(Quad::fill(
+            Rect::new(b.x, b.y + b.h - line, b.w, line),
+            theme::BORDER.get(),
+        ));
+        let r = Rect::new(b.x, b.y, b.w, H - line);
         if self.shaped.as_ref().is_none_or(|(sc, _)| *sc != s) {
             let style = ui_style(theme::UI_FONT_SIZE);
             let lines = self
@@ -219,7 +229,7 @@ impl Widget for EditorToolbar {
             }
             Event::MouseDown { pos, .. } => {
                 if let Some(i) = at(&self.rects, *pos) {
-                    self.clicked.set(Some((i, self.rects[i])));
+                    self.clicked.set(Some((self.editor, i, self.rects[i])));
                 }
                 true
             }
@@ -245,52 +255,162 @@ impl Widget for EditorToolbar {
     oxide_ui::impl_as_any!();
 }
 
-impl crate::Workbench {
-    /// The toolbar over the editors (D-803): the active file's
-    /// language's items, asked again when the file, the settings or a
-    /// choice change; a click done.
-    pub(crate) fn sync_editor_toolbar(&mut self, tree: &mut WidgetTree) {
-        if let Some((i, rect)) = self.toolbar_clicks.take() {
-            let item = tree
-                .get_mut_quiet::<EditorToolbar>(self.editor_toolbar)
-                .and_then(|t| t.items().get(i).cloned());
-            let path = self.editors.active().map(|d| d.path.clone());
-            if let (Some(item), Some(path)) = (item, path) {
-                self.toolbar_click(tree, &path, i, item, rect);
-            }
-        }
-        let active = self.editors.active().map(|d| d.path.clone());
-        let key = (active, self.settings.version(), self.toolbar_generation);
-        if self.toolbar_key.as_ref() == Some(&key) {
-            return;
-        }
-        let items = key
-            .0
-            .as_deref()
-            .map(|p| self.toolbar_items(p))
-            .unwrap_or_default();
-        self.toolbar_key = Some(key);
-        if let Some(t) = tree.get_mut::<EditorToolbar>(self.editor_toolbar)
-            && t.set(items)
-        {
-            tree.set_needs_layout();
+/// What an editor's toolbar items were asked for: the file, the
+/// project, the settings' version and the toolbars' generation (a
+/// choice made, a watched file changed).
+pub(crate) type ToolbarKey = (PathBuf, PathBuf, u64, u64);
+
+/// The editors' toolbars' state in the workbench.
+#[derive(Default)]
+pub(crate) struct Toolbars {
+    pub clicks: ToolbarClicks,
+    /// Bumped by a choice or a watched file's change: every toolbar asks
+    /// again.
+    pub generation: u64,
+    /// Each toolbar's key, as asked (its items may still be coming).
+    keys: std::collections::HashMap<WidgetId, ToolbarKey>,
+    /// Items being worked out: the toolbar, its key, the answer.
+    jobs: Vec<(WidgetId, ToolbarKey, Receiver<Vec<ToolbarItem>>)>,
+}
+
+impl Toolbars {
+    pub fn new(clicks: ToolbarClicks) -> Self {
+        Self {
+            clicks,
+            ..Default::default()
         }
     }
+}
 
-    /// The languages' toolbar items for `path`.
-    pub(crate) fn toolbar_items(&self, path: &Path) -> Vec<ToolbarItem> {
-        let ext = crate::language::file_ext(path).unwrap_or_default();
-        self.editor_toolbars
-            .iter()
-            .filter(|t| t.extensions.contains(&ext.as_str()))
-            .flat_map(|t| (t.items)(path, &self.root_dir))
+impl crate::Workbench {
+    /// Every open editor with a toolbar: (toolbar, editor, file).
+    fn editor_toolbars(&self) -> Vec<(WidgetId, WidgetId, PathBuf)> {
+        std::iter::once(&self.editors)
+            .chain(&self.other_groups)
+            .flat_map(|g| &g.docs)
+            .filter_map(|d| Some((d.toolbar?, d.editor, d.path.clone())))
             .collect()
     }
 
-    /// What a toolbar item does when clicked.
+    /// Editors' toolbars (D-803, D-832): a click done; items asked again
+    /// (on a worker, or at once without a waker: tests) for a toolbar
+    /// whose file, project, settings or generation changed; answers put
+    /// in. Nothing here reads the disk.
+    pub(crate) fn sync_editor_toolbars(&mut self, tree: &mut WidgetTree) {
+        if let Some((editor, i, rect)) = self.toolbars.clicks.take()
+            && let Some((toolbar, _, path)) = self
+                .editor_toolbars()
+                .into_iter()
+                .find(|(_, e, _)| *e == editor)
+        {
+            let item = tree
+                .get_mut_quiet::<EditorToolbar>(toolbar)
+                .and_then(|t| t.items().get(i).cloned());
+            if let Some(item) = item {
+                self.toolbar_click(tree, editor, &path, i, item, rect);
+            }
+        }
+        // Answers.
+        let mut done = Vec::new();
+        self.toolbars
+            .jobs
+            .retain(|(id, key, rx)| match rx.try_recv() {
+                Ok(items) => {
+                    done.push((*id, key.clone(), items));
+                    false
+                }
+                Err(TryRecvError::Empty) => true,
+                Err(TryRecvError::Disconnected) => false,
+            });
+        for (id, key, items) in done {
+            if self.toolbars.keys.get(&id) == Some(&key) {
+                self.put_toolbar_items(tree, id, items);
+            }
+        }
+        // Asks.
+        let open = self.editor_toolbars();
+        self.toolbars
+            .keys
+            .retain(|id, _| open.iter().any(|(t, _, _)| t == id));
+        for (toolbar, _, path) in open {
+            let key: ToolbarKey = (
+                path.clone(),
+                self.root_dir.clone(),
+                self.settings.version(),
+                self.toolbars.generation,
+            );
+            if self.toolbars.keys.get(&toolbar) == Some(&key) {
+                continue;
+            }
+            self.toolbars.keys.insert(toolbar, key.clone());
+            let makers: Vec<fn(&Path, &Path) -> Vec<ToolbarItem>> = {
+                let ext = crate::language::file_ext(&path).unwrap_or_default();
+                self.editor_toolbar_contribs
+                    .iter()
+                    .filter(|t| t.extensions.contains(&ext.as_str()))
+                    .map(|t| t.items)
+                    .collect()
+            };
+            let root = self.root_dir.clone();
+            let make = move || -> Vec<ToolbarItem> {
+                makers.iter().flat_map(|m| m(&path, &root)).collect()
+            };
+            match &self.waker {
+                Some(w) => {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let w = w.clone();
+                    let spawned = std::thread::Builder::new()
+                        .name("editor toolbar".into())
+                        .spawn(move || {
+                            let _ = tx.send(make());
+                            w.wake();
+                        });
+                    if spawned.is_ok() {
+                        self.toolbars.jobs.push((toolbar, key, rx));
+                    }
+                }
+                None => {
+                    let items = make();
+                    self.put_toolbar_items(tree, toolbar, items);
+                }
+            }
+        }
+    }
+
+    fn put_toolbar_items(
+        &mut self,
+        tree: &mut WidgetTree,
+        toolbar: WidgetId,
+        items: Vec<ToolbarItem>,
+    ) {
+        if let Some(t) = tree.get_mut_quiet::<EditorToolbar>(toolbar)
+            && t.set(items)
+        {
+            let f = tree.frame(toolbar);
+            tree.invalidate(f);
+        }
+    }
+
+    /// Files a toolbar's language watches changed on disk (its
+    /// environment files): every toolbar asks again.
+    pub(crate) fn toolbar_files_changed(&mut self, paths: &[PathBuf]) {
+        let watched = paths.iter().any(|p| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            self.editor_toolbar_contribs
+                .iter()
+                .any(|t| t.watch.contains(&name))
+        });
+        if watched {
+            self.toolbars.generation += 1;
+        }
+    }
+
+    /// What a toolbar item does when clicked (in `editor`, showing
+    /// `path`).
     pub(crate) fn toolbar_click(
         &mut self,
         tree: &mut WidgetTree,
+        editor: WidgetId,
         path: &Path,
         index: usize,
         item: ToolbarItem,
@@ -302,9 +422,8 @@ impl crate::Workbench {
                 self.run_configuration(&name);
             }
             ToolbarClick::Action(a) => {
-                if let Some(d) = self.editors.active() {
-                    tree.set_focus(Some(d.editor));
-                }
+                // The command is the clicked editor's.
+                tree.set_focus(Some(editor));
                 if tree.perform_action(&a).is_none() {
                     self.perform_action_without_cx(tree, &a);
                 }
@@ -318,6 +437,8 @@ impl crate::Workbench {
                         self.notice = Some(format!("Couldn't make {}: {e}", p.display()));
                         return;
                     }
+                    // A file it watches made: asked again at once.
+                    self.toolbar_files_changed(std::slice::from_ref(&p));
                 }
                 if let Err(e) = self.open(tree, &p) {
                     self.notice = Some(format!("Can't open {}: {e}", p.display()));
@@ -350,7 +471,8 @@ impl crate::Workbench {
         }
     }
 
-    /// A toolbar choice made: the language told, the toolbar asked again.
+    /// A toolbar choice made: the language told (with the file and the
+    /// project), every toolbar asked again.
     pub(crate) fn toolbar_choose(
         &mut self,
         tree: &mut WidgetTree,
@@ -358,15 +480,21 @@ impl crate::Workbench {
         option: &str,
         item: usize,
     ) {
-        let choose = tree
-            .get_mut_quiet::<EditorToolbar>(self.editor_toolbar)
-            .and_then(|t| match t.items().get(item).map(|i| &i.click) {
-                Some(ToolbarClick::Choice { choose, .. }) => Some(*choose),
-                _ => None,
+        let choose = self
+            .editor_toolbars()
+            .into_iter()
+            .filter(|(_, _, p)| p == path)
+            .find_map(|(t, _, _)| {
+                tree.get_mut_quiet::<EditorToolbar>(t).and_then(|t| {
+                    match t.items().get(item).map(|i| &i.click) {
+                        Some(ToolbarClick::Choice { choose, .. }) => Some(*choose),
+                        _ => None,
+                    }
+                })
             });
         if let Some(choose) = choose {
-            choose(path, option);
+            choose(path, &self.root_dir, option);
         }
-        self.toolbar_generation += 1;
+        self.toolbars.generation += 1;
     }
 }

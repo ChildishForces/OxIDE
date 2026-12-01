@@ -156,7 +156,9 @@ fn command(root: &Path, v: &Values) -> Result<RunConfig, String> {
     let file = root.join(file);
     let request = v.get(REQUEST).cloned().unwrap_or_default();
     // Empty: the editor's choice when it runs; `No Environment`: none.
-    let env = match v.get(ENVIRONMENT).map(|e| e.trim()).unwrap_or("") {
+    let named = v.get(ENVIRONMENT).map(|e| e.trim()).unwrap_or("");
+    let env_chosen = named.is_empty();
+    let env = match named {
         "" => crate::editor::chosen_env_in(&file, root),
         e if e == crate::editor::NO_ENV => None,
         e => Some(e.to_string()),
@@ -179,6 +181,7 @@ fn command(root: &Path, v: &Values) -> Result<RunConfig, String> {
                     history: history.as_deref(),
                     scratch,
                     tests,
+                    env_chosen,
                 },
             )
         })
@@ -206,6 +209,9 @@ pub struct Job<'a> {
     /// Its tests go to the Run window's test tree (else they're lines of
     /// output).
     pub tests: bool,
+    /// `env` is the editor's choice (Run with:), not the configuration's:
+    /// one that's gone from the files means none, as the toolbar shows.
+    pub env_chosen: bool,
 }
 
 /// Run a job's requests in turn, writing to `out`; the exit code is 1 if
@@ -239,6 +245,17 @@ pub fn run(out: &TaskOut, job: &Job) -> Option<i32> {
         return Some(1);
     }
     let envs = Environments::load(job.file, Some(job.root));
+    let mut env = job.env;
+    if job.env_chosen
+        && let Some(e) = env
+        && !envs.names().iter().any(|n| n == e)
+    {
+        out.system(&format!(
+            "The environment chosen in the editor, '{e}', isn't in the environment files any more: running with none.\n\n"
+        ));
+        env = None;
+    }
+    let job = &Job { env, ..*job };
     if let Some(e) = job.env
         && !envs.names().iter().any(|n| n == e)
     {
@@ -1007,6 +1024,7 @@ mod tests {
                 history: Some(&history),
                 scratch: true,
                 tests: false,
+                env_chosen: false,
             },
         );
         assert_eq!(code, Some(0));
@@ -1086,6 +1104,7 @@ mod tests {
             history: None,
             scratch: false,
             tests: false,
+            env_chosen: false,
         };
         assert_eq!(run(&out, &job), Some(1));
         assert!(rx.try_iter().any(|c| matches!(c, Chunk::Err(_))));
@@ -1173,6 +1192,7 @@ mod tests {
                 history: Some(&history),
                 scratch: true,
                 tests: false,
+                env_chosen: false,
             },
         );
         assert_eq!(code, None);
@@ -1210,6 +1230,7 @@ mod tests {
             history: None,
             scratch: false,
             tests: false,
+            env_chosen: false,
         };
         assert_eq!(run(&out, &job), Some(0));
         let chunks: Vec<Chunk> = rx.try_iter().collect();
@@ -1314,6 +1335,7 @@ mod tests {
                 history: None,
                 scratch: false,
                 tests: true,
+                env_chosen: false,
             },
         );
         assert_eq!(code, Some(1), "a test failed and a script broke");
@@ -1396,6 +1418,52 @@ mod tests {
         assert_eq!(
             scripts::globals(&dir).vars.get("token"),
             Some(&serde_json::json!("t0k"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The editor's choice of an environment that's no longer in the
+    /// files runs with none, as the toolbar then shows (D-837); one the
+    /// configuration names still must exist.
+    #[test]
+    fn a_vanished_choice_runs_with_no_environment() {
+        let base = serve("{}");
+        let dir = tmp("vanished");
+        let file = dir.join("a.http");
+        std::fs::write(&file, format!("GET {base}/x\n")).unwrap();
+        let job = Job {
+            file: &file,
+            request: "",
+            env: Some("gone"),
+            root: &dir,
+            history: None,
+            scratch: false,
+            tests: false,
+            env_chosen: true,
+        };
+        let (out, rx) = TaskOut::channel();
+        assert_eq!(run(&out, &job), Some(0));
+        let system: String = rx
+            .try_iter()
+            .filter_map(|c| match c {
+                Chunk::System(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            system.contains("'gone', isn't in the environment files"),
+            "{system}"
+        );
+        let (out, _) = TaskOut::channel();
+        assert_eq!(
+            run(
+                &out,
+                &Job {
+                    env_chosen: false,
+                    ..job
+                }
+            ),
+            Some(1)
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
