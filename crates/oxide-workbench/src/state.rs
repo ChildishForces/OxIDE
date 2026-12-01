@@ -26,6 +26,25 @@ pub fn data_dir() -> Option<PathBuf> {
     platform_dir()
 }
 
+static EPHEMERAL_CACHE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Keep caches (downloaded answers) in a temporary folder of this run's,
+/// not the data folder: a headless snapshot without `OXIDE_STATE_DIR`
+/// (D-728).
+pub fn use_ephemeral_cache() {
+    let _ = EPHEMERAL_CACHE
+        .set(std::env::temp_dir().join(format!("oxide-cache-{}", std::process::id())));
+}
+
+/// Where caches go: the data folder's `cache/` (a temporary folder after
+/// [`use_ephemeral_cache`]).
+pub fn cache_dir() -> Option<PathBuf> {
+    if let Some(d) = EPHEMERAL_CACHE.get() {
+        return Some(d.clone());
+    }
+    data_dir().map(|d| d.join("cache"))
+}
+
 #[cfg(target_os = "macos")]
 fn platform_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;

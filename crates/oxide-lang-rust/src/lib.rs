@@ -57,6 +57,8 @@ impl Language for Rust {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // Its words for the spellchecker (D-723).
+            dictionary: vec![include_str!("dictionary.dic")],
             // rust-analyzer's own requests (D-595).
             server_requests: requests::requests(),
             // Change Signature's reading of functions and calls (D-603).

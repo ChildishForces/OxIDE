@@ -148,6 +148,8 @@ impl Language for TypeScript {
             .copied()
             .collect();
         LanguageContributions {
+            // Its words for the spellchecker (D-723).
+            dictionary: vec![include_str!("dictionary.dic")],
             // How statements end, for Complete Current Statement (D-587).
             statements: vec![oxide_workbench::language::StatementsContribution {
                 extensions: [JS_EXTENSIONS, TS_EXTENSIONS, TSX_EXTENSIONS].concat(),

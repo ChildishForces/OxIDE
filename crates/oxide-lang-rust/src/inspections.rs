@@ -399,11 +399,11 @@ fn parse(text: &str) -> Option<oxide_syntax::tree_sitter::Tree> {
     p.parse(text, None)
 }
 
-/// What a node is, for "Suppress for …", if it's a scope.
-fn scope_kind(n: &Node) -> Option<&'static str> {
-    let parent_is_block = n
-        .parent()
-        .is_some_and(|p| matches!(p.kind(), "block" | "source_file" | "declaration_list"));
+/// What a node is, for "Suppress for …", if it's a scope (`parent`: its
+/// parent's kind).
+fn scope_kind(n: &Node, parent: Option<&str>) -> Option<&'static str> {
+    let parent_is_block =
+        parent.is_some_and(|p| matches!(p, "block" | "source_file" | "declaration_list"));
     Some(match n.kind() {
         "let_declaration" | "expression_statement" if parent_is_block => "statement",
         "function_item" => "function",
@@ -416,70 +416,127 @@ fn scope_kind(n: &Node) -> Option<&'static str> {
     })
 }
 
-/// The statement, function, item and module around a byte offset, from
-/// the innermost out (for `noinspection` comments and `#[allow]`).
-pub fn scopes(text: &str, offset: usize) -> Vec<SuppressScope> {
+/// The statement, function, item and module around each byte offset,
+/// from the innermost out (for `noinspection` comments and `#[allow]`),
+/// from one parse of the text (D-715). A scope's first line is its first
+/// attribute's (a comment above `#[test]` is above the function). The
+/// file's items are found by a binary search, not tree-sitter's
+/// `parent` and sibling walks, which are linear in a file's items.
+pub fn scopes(text: &str, offsets: &[usize]) -> Vec<Vec<SuppressScope>> {
     let Some(tree) = parse(text) else {
-        return Vec::new();
+        return vec![Vec::new(); offsets.len()];
     };
+    let root = tree.root_node();
+    let mut cursor = root.walk();
+    let items: Vec<Node> = root.children(&mut cursor).collect();
+    offsets
+        .iter()
+        .map(|&offset| scopes_in(root, &items, text, offset))
+        .collect()
+}
+
+fn scopes_in<'t>(
+    root: Node<'t>,
+    items: &[Node<'t>],
+    text: &str,
+    offset: usize,
+) -> Vec<SuppressScope> {
+    let offset = offset.min(text.len());
     // The first token on the offset's line that isn't space.
-    let line_end = text[offset.min(text.len())..]
-        .find('\n')
-        .map_or(text.len(), |i| offset + i);
-    let first = text[offset.min(text.len())..line_end]
+    let line_end = text[offset..].find('\n').map_or(text.len(), |i| offset + i);
+    let first = text[offset..line_end]
         .find(|c: char| !c.is_whitespace())
         .map_or(offset, |i| offset + i);
-    let Some(mut n) = tree.root_node().descendant_for_byte_range(first, first) else {
+    // The file's item holding it, then down to the token: the chain from
+    // the root.
+    let k = items.partition_point(|n| n.end_byte() <= first);
+    let Some(item) = items.get(k).filter(|n| n.start_byte() <= first) else {
         return Vec::new();
     };
+    let mut chain = vec![(root, None::<usize>), (*item, Some(k))];
+    let mut cursor = item.walk();
+    while cursor.goto_first_child_for_byte(first).is_some() {
+        let n = cursor.node();
+        if n.start_byte() > first {
+            break;
+        }
+        chain.push((n, None));
+    }
     let mut out = Vec::new();
-    loop {
-        if let Some(what) = scope_kind(&n)
-            && !out
-                .iter()
-                .any(|s: &SuppressScope| s.what == what && what == "statement")
-        {
-            out.push(SuppressScope {
-                what,
-                line: n.start_position().row,
-                lines: n.start_position().row..n.end_position().row + 1,
-            });
+    for i in (1..chain.len()).rev() {
+        let (n, at) = chain[i];
+        let parent = chain[i - 1].0.kind();
+        let Some(what) = scope_kind(&n, Some(parent)) else {
+            continue;
+        };
+        if what == "statement" && out.iter().any(|s: &SuppressScope| s.what == what) {
+            continue;
         }
-        match n.parent() {
-            Some(p) => n = p,
-            None => break,
+        // Its attributes are its own.
+        let mut top = n;
+        match at {
+            Some(mut k) => {
+                while k > 0 && items[k - 1].kind() == "attribute_item" {
+                    k -= 1;
+                    top = items[k];
+                }
+            }
+            None => {
+                while let Some(p) = top.prev_named_sibling()
+                    && p.kind() == "attribute_item"
+                {
+                    top = p;
+                }
+            }
         }
+        out.push(SuppressScope {
+            what,
+            line: top.start_position().row,
+            lines: top.start_position().row..n.end_position().row + 1,
+        });
     }
     out
 }
 
-/// Where a module's inner attribute goes: after the file's leading
-/// comments, doc comments and inner attributes.
+/// Where a file's inner attribute goes: after its leading comments, doc
+/// comments and inner attributes, by the tree (an attribute over several
+/// lines is one), at the start of the line after the last.
 fn module_top(text: &str) -> usize {
-    let mut at = 0;
-    for line in text.split_inclusive('\n') {
-        let t = line.trim_start();
-        if t.starts_with("//") || t.starts_with("#![") || t.trim().is_empty() {
-            at += line.len();
-        } else {
-            break;
+    let Some(tree) = parse(text) else {
+        return 0;
+    };
+    let root = tree.root_node();
+    let mut end = None;
+    let mut cursor = root.walk();
+    for child in root.children(&mut cursor) {
+        match child.kind() {
+            "inner_attribute_item" | "line_comment" | "block_comment" => {
+                end = Some(child.end_byte());
+            }
+            _ => break,
         }
     }
-    // Not past blank lines at the end of that run.
-    while at > 0 && text[..at].ends_with("\n\n") {
-        at -= 1;
+    let Some(end) = end else {
+        return 0;
+    };
+    // The start of the next line (a line comment's node may end before
+    // or after its newline).
+    let end = end.min(text.len());
+    if end > 0 && text.as_bytes()[end - 1] == b'\n' {
+        return end;
     }
-    at
+    text[end..].find('\n').map_or(text.len(), |i| end + i + 1)
 }
 
 /// `#[allow(…)]` for a lint (intellij-rust's suppress fixes): on the
-/// statement, function or item around `offset`, or the module.
+/// statement, function or item around `offset`, an inline module, or
+/// the file (`#![allow(…)]` at its top).
 pub fn suppress(id: &str, text: &str, offset: usize) -> Vec<Suppression> {
     if !is_lint(id) {
         return Vec::new();
     }
     let mut out = Vec::new();
-    for s in scopes(text, offset) {
+    for s in scopes(text, &[offset]).into_iter().flatten() {
         let title = format!("Suppress for {}", s.what);
         if out.iter().any(|o: &Suppression| o.title == title) {
             continue;
@@ -496,7 +553,7 @@ pub fn suppress(id: &str, text: &str, offset: usize) -> Vec<Suppression> {
     }
     let top = module_top(text);
     out.push(Suppression {
-        title: "Suppress for module".into(),
+        title: "Suppress for file".into(),
         edits: vec![(top..top, format!("#![allow({id})]\n"))],
     });
     out
@@ -571,7 +628,7 @@ mod tests {
             [
                 "Suppress for statement",
                 "Suppress for function",
-                "Suppress for module"
+                "Suppress for file"
             ]
         );
         assert_eq!(s[0].edits[0].1, "    #[allow(unused_variables)]\n");
@@ -580,8 +637,118 @@ mod tests {
         assert_eq!(s[2].edits[0].0.start, "//! Doc.\n".len());
         // Not a lint: comments only (the platform's).
         assert!(suppress("inactive-code", text, offset).is_empty());
-        let sc = scopes(text, offset);
+        let sc = scopes(text, &[offset]).remove(0);
         assert_eq!(sc[0].what, "statement");
         assert_eq!(sc[0].line, 3);
+    }
+
+    #[test]
+    fn the_file_attribute_goes_after_a_multi_line_inner_attribute() {
+        // The review's case: `#![cfg_attr(…)]` over four lines.
+        let text = "#![cfg_attr(\n    docsrs,\n    feature(doc_cfg)\n)]\n\nfn main() {\n    let x = 1;\n}\n";
+        let offset = text.find("    let").unwrap();
+        let s = suppress("unused_variables", text, offset);
+        let f = s.iter().find(|s| s.title == "Suppress for file").unwrap();
+        let mut t = text.to_string();
+        t.insert_str(f.edits[0].0.start, &f.edits[0].1);
+        assert!(
+            t.starts_with(
+                "#![cfg_attr(\n    docsrs,\n    feature(doc_cfg)\n)]\n#![allow(unused_variables)]\n"
+            ),
+            "{t}"
+        );
+        // Comments and attributes, then the item.
+        let text = "//! Doc.\n#![deny(x)]\n/* b */\nuse a;\n";
+        assert_eq!(module_top(text), text.find("use").unwrap());
+        assert_eq!(module_top("fn f() {}\n"), 0);
+    }
+
+    #[test]
+    fn an_inline_module_and_the_file_are_named_apart() {
+        let text = "mod inner {\n    fn f() {\n        let x = 1;\n    }\n}\n";
+        let offset = text.find("        let").unwrap();
+        let titles: Vec<String> = suppress("unused_variables", text, offset)
+            .into_iter()
+            .map(|s| s.title)
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                "Suppress for statement",
+                "Suppress for function",
+                "Suppress for module",
+                "Suppress for file"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_comment_above_attributes_is_above_their_item() {
+        let text = "// noinspection unused_variables\n#[test]\nfn t() {\n    let x = 1;\n}\n";
+        let offset = text.find("    let").unwrap();
+        let sc = scopes(text, &[offset]).remove(0);
+        let f = sc.iter().find(|s| s.what == "function").unwrap();
+        assert_eq!((f.line, f.lines.clone()), (1, 1..5));
+    }
+
+    /// D-715: suppression comments in a big file with many problems cost
+    /// one parse, not one a problem (the review measured 5 ms a call on
+    /// 5,000 lines, ~7 s for 1,430 typos).
+    #[test]
+    fn suppressing_many_problems_parses_once() {
+        use oxide_workbench::inspections::{Resolver, Store};
+        let mut text = String::from("// noinspection SpellCheckingInspection\n");
+        for i in 0..1000 {
+            text.push_str(&format!(
+                "/// Doc {i}\nfn f{i}(a: u32) -> u32 {{\n    // noinspection unused_variables\n    let x = a + 1;\n    x\n}}\n"
+            ));
+        }
+        let r = Resolver::new(vec![contribution()], &Store::default());
+        let path = std::path::Path::new("big.rs");
+        let rope = ropey::Rope::from_str(&text);
+        let lines = rope.len_lines();
+        let t = std::time::Instant::now();
+        let s = r.suppressor_cached(path, &rope, |id| id == "unused_variables", None);
+        let mut n = 0;
+        for line in 0..lines {
+            // 1,500 problems a 5,000-line file might have.
+            if line % 4 == 0 {
+                n += usize::from(s.suppressed(line, "unused_variables"));
+            }
+        }
+        let first = t.elapsed();
+        // The same text again: kept.
+        let t = std::time::Instant::now();
+        let again = r.suppressor_cached(path, &rope, |id| id == "unused_variables", None);
+        let second = t.elapsed();
+        assert!(std::sync::Arc::ptr_eq(&s, &again));
+        // Each `let` line (the 4th of each function's 6) is covered.
+        assert!(n > 100, "{n}");
+        assert!(s.suppressed(4, "unused_variables"));
+        assert!(!s.suppressed(2, "unused_variables"));
+        assert!(first.as_millis() < 200, "{first:?}");
+        assert!(second.as_millis() < 50, "{second:?}");
+        eprintln!("{lines} lines: first {first:?}, again {second:?}");
+        // Over 5,000 lines with a way to be told: found on a worker, the
+        // caller told when it's in (the UI thread doesn't parse it).
+        let r = Resolver::new(vec![contribution()], &Store::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        let later: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(move || {
+            let _ = tx.lock().unwrap().send(());
+        });
+        let t = std::time::Instant::now();
+        let now = r.suppressor_cached(
+            path,
+            &rope,
+            |id| id == "unused_variables",
+            Some(later.clone()),
+        );
+        let asked = t.elapsed();
+        assert!(now.is_empty(), "not parsed on the asking thread");
+        rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        let then = r.suppressor_cached(path, &rope, |id| id == "unused_variables", Some(later));
+        assert!(then.suppressed(4, "unused_variables"));
+        eprintln!("asked in {asked:?}");
     }
 }

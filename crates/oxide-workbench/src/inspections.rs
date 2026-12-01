@@ -10,7 +10,10 @@
 //!   platform declares ([`InspectionDef`]), grouped as Settings ▸ Editor
 //!   ▸ Inspections lists them.
 //! - **Profiles:** [`Profile`]s hold what's changed from the catalogue:
-//!   an inspection on or off, its severity. The IDE's (Default, and any
+//!   an inspection on or off, its severity; and, as IntelliJ's, its
+//!   setting in named scopes (D-735), in order, the first scope holding a
+//!   file deciding for it, "everywhere else" the inspection's own (D-724).
+//!   The IDE's (Default, and any
 //!   made) are kept in the global settings; the project's (Project
 //!   Default) in `.oxide/inspections.toml`, shared through version
 //!   control, as IntelliJ's `.idea/inspectionProfiles`.
@@ -217,6 +220,10 @@ pub struct InspectionDef {
     pub enabled: bool,
     /// Code Cleanup applies its fixes (IntelliJ's cleanup tools).
     pub cleanup: bool,
+    /// ⌥⏎ offers "Fix all '…' problems in file": its fixes can be applied
+    /// without asking (IntelliJ offers it only for such fixes; a typo's
+    /// asks which word, D-717).
+    pub batch: bool,
 }
 
 impl InspectionDef {
@@ -230,6 +237,7 @@ impl InspectionDef {
             as_reported: false,
             enabled: true,
             cleanup: false,
+            batch: true,
         }
     }
 }
@@ -300,6 +308,10 @@ pub enum FixAction {
 /// offset).
 pub type SuppressFn = fn(&str, &str, usize) -> Vec<Suppression>;
 
+/// The suppression scopes around each of a text's byte offsets
+/// ([`InspectionContribution::scopes`]).
+pub type ScopesFn = fn(&str, &[usize]) -> Vec<Vec<SuppressScope>>;
+
 /// Inlay hints a pass gives a file's text: (byte, label), each shown
 /// after the text before it (off the UI thread).
 pub type LocalHints = Arc<dyn Fn(&LocalRequest) -> Vec<(usize, String)> + Send + Sync>;
@@ -320,9 +332,10 @@ pub struct InspectionContribution {
     /// The language's ways to suppress `id` at a byte offset (an
     /// attribute), before the comment ones.
     pub suppress: Option<SuppressFn>,
-    /// The statement, function and module around a byte offset, for
-    /// `noinspection` comments.
-    pub scopes: Option<fn(&str, usize) -> Vec<SuppressScope>>,
+    /// The statements, functions and modules around each byte offset,
+    /// for `noinspection` comments: one parse of the text for them all
+    /// (D-715).
+    pub scopes: Option<ScopesFn>,
     /// A local pass, and the name its problems go by (their source).
     pub local: Option<(&'static str, LocalInspect)>,
     /// Hints the files get from the same kind of pass (D-720: a
@@ -342,11 +355,42 @@ impl InspectionContribution {
 }
 
 /// An inspection's settings in a profile (what differs from the
-/// catalogue).
+/// catalogue): everywhere, and in scopes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Entry {
     pub enabled: Option<bool>,
     pub level: Option<Level>,
+    /// Its settings in named scopes, in order (IntelliJ's per-scope
+    /// tool states, D-724): the first scope holding a file decides.
+    pub scopes: Vec<ScopedEntry>,
+}
+
+/// An inspection's setting in one scope (by the scope's name).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScopedEntry {
+    pub scope: String,
+    pub enabled: bool,
+    pub level: Level,
+}
+
+impl ScopedEntry {
+    fn to_json(&self) -> Value {
+        json!({ "scope": self.scope, "enabled": self.enabled, "level": self.level.id() })
+    }
+
+    fn from_json(v: &Value) -> Option<Self> {
+        Some(Self {
+            scope: v.get("scope")?.as_str()?.to_string(),
+            enabled: v.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+            level: Level::from_id(v.get("level").and_then(Value::as_str).unwrap_or("WARNING")),
+        })
+    }
+}
+
+impl Entry {
+    fn is_empty(&self) -> bool {
+        self.enabled.is_none() && self.level.is_none() && self.scopes.is_empty()
+    }
 }
 
 /// An inspection profile.
@@ -382,7 +426,7 @@ impl Profile {
         let entries: serde_json::Map<String, Value> = self
             .entries
             .iter()
-            .filter(|(_, e)| e.enabled.is_some() || e.level.is_some())
+            .filter(|(_, e)| !e.is_empty())
             .map(|(id, e)| {
                 let mut o = serde_json::Map::new();
                 if let Some(on) = e.enabled {
@@ -390,6 +434,12 @@ impl Profile {
                 }
                 if let Some(l) = &e.level {
                     o.insert("level".into(), Value::from(l.id()));
+                }
+                if !e.scopes.is_empty() {
+                    o.insert(
+                        "scopes".into(),
+                        Value::Array(e.scopes.iter().map(ScopedEntry::to_json).collect()),
+                    );
                 }
                 (id.clone(), Value::Object(o))
             })
@@ -410,6 +460,11 @@ impl Profile {
                             Entry {
                                 enabled: e.get("enabled").and_then(Value::as_bool),
                                 level: e.get("level").and_then(Value::as_str).map(Level::from_id),
+                                scopes: e
+                                    .get("scopes")
+                                    .and_then(Value::as_array)
+                                    .map(|a| a.iter().filter_map(ScopedEntry::from_json).collect())
+                                    .unwrap_or_default(),
                             },
                         )
                     })
@@ -425,7 +480,7 @@ impl Profile {
             "# OxIDE's inspection profile for this project (Settings ▸ Editor ▸ Inspections).\n",
         );
         for (id, e) in &self.entries {
-            if e.enabled.is_none() && e.level.is_none() {
+            if e.is_empty() {
                 continue;
             }
             out.push_str(&format!("\n[inspections.{}]\n", toml_key(id)));
@@ -434,6 +489,18 @@ impl Profile {
             }
             if let Some(l) = &e.level {
                 out.push_str(&format!("level = {:?}\n", l.id()));
+            }
+            if !e.scopes.is_empty() {
+                out.push_str("scopes = [\n");
+                for sc in &e.scopes {
+                    out.push_str(&format!(
+                        "    {{ scope = {:?}, enabled = {}, level = {:?} }},\n",
+                        sc.scope,
+                        sc.enabled,
+                        sc.level.id()
+                    ));
+                }
+                out.push_str("]\n");
             }
         }
         out
@@ -457,13 +524,26 @@ impl Profile {
     }
 
     fn tidy(&mut self, id: &str) {
-        if self
-            .entries
-            .get(id)
-            .is_some_and(|e| e.enabled.is_none() && e.level.is_none())
-        {
+        if self.entries.get(id).is_some_and(Entry::is_empty) {
             self.entries.remove(id);
         }
+    }
+
+    /// An inspection's settings in scopes, in order.
+    pub fn scoped(&self, id: &str) -> &[ScopedEntry] {
+        self.entries.get(id).map_or(&[], |e| e.scopes.as_slice())
+    }
+
+    /// Change an inspection's settings in scopes (add, remove, reorder,
+    /// set), tidied after.
+    pub fn edit_scopes(&mut self, id: &str, f: impl FnOnce(&mut Vec<ScopedEntry>)) {
+        f(&mut self.entries.entry(id.to_string()).or_default().scopes);
+        self.tidy(id);
+    }
+
+    /// Whether any inspection has settings in scopes.
+    pub fn has_scopes(&self) -> bool {
+        self.entries.values().any(|e| !e.scopes.is_empty())
     }
 }
 
@@ -602,6 +682,13 @@ impl Store {
     }
 }
 
+/// Texts longer than this (lines) have their suppression comments' scopes
+/// found on a worker (as the syntax thread parses them, D-209).
+pub const BIG_TEXT: usize = 5000;
+
+/// A text's suppressor kept: its path, the text's hash, and it.
+type KeptSuppressor = (std::path::PathBuf, u64, Arc<Suppressor>);
+
 /// A snapshot of what's needed to resolve problems: the contributions,
 /// the catalogue, and the profile in use with its severities. Cheap to
 /// share (`Rc`); made again when any of them changes.
@@ -613,6 +700,16 @@ pub struct Resolver {
     pub order: Vec<String>,
     pub profile: Profile,
     pub severities: Vec<CustomSeverity>,
+    /// The project's folder and its scopes, matched as the project is
+    /// now (D-724: per-scope settings), by name.
+    pub root: std::path::PathBuf,
+    pub scopes: Vec<crate::scopes::Matcher>,
+    /// The last texts' suppressors, by path and the text's hash (D-715):
+    /// a text is parsed for its comments once, not each time its problems
+    /// are shown.
+    suppressors: Arc<std::sync::Mutex<Vec<KeptSuppressor>>>,
+    /// Big texts' suppressors being found on a worker (path, hash).
+    finding: Arc<std::sync::Mutex<Vec<(std::path::PathBuf, u64)>>>,
 }
 
 impl Resolver {
@@ -633,6 +730,73 @@ impl Resolver {
             order,
             profile: store.profile().clone(),
             severities: store.severities.clone(),
+            root: std::path::PathBuf::new(),
+            scopes: Vec::new(),
+            suppressors: Arc::default(),
+            finding: Arc::default(),
+        }
+    }
+
+    /// With the project's scopes (every predefined and named one), for
+    /// the profile's settings in scopes (D-724).
+    pub fn with_scopes(mut self, root: &Path, facts: Arc<crate::scopes::Facts>) -> Self {
+        self.root = root.to_path_buf();
+        self.scopes = crate::scopes::PREDEFINED
+            .iter()
+            .map(|n| n.to_string())
+            .chain(facts.named.names().iter().cloned())
+            .filter_map(|n| crate::scopes::Matcher::named(&n, facts.clone()))
+            .collect();
+        self
+    }
+
+    /// An inspection's setting in the first of its scopes holding `path`.
+    pub fn scoped(&self, id: &str, path: &Path) -> Option<&ScopedEntry> {
+        let list = self.profile.scoped(id);
+        if list.is_empty() {
+            return None;
+        }
+        let rel = path.strip_prefix(&self.root).ok()?;
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        list.iter().find(|s| {
+            self.scopes
+                .iter()
+                .find(|m| m.name == s.scope)
+                .is_some_and(|m| m.matches(&rel))
+        })
+    }
+
+    /// Which of the profile's scope settings decide for `path`, per
+    /// inspection that has any (to tell whether a change of the
+    /// project's facts changes anything for a file).
+    pub fn scoped_for(&self, path: &Path) -> Vec<(String, Option<usize>)> {
+        self.profile
+            .entries
+            .iter()
+            .filter(|(_, e)| !e.scopes.is_empty())
+            .map(|(id, e)| {
+                let at = self
+                    .scoped(id, path)
+                    .and_then(|s| e.scopes.iter().position(|x| x == s));
+                (id.clone(), at)
+            })
+            .collect()
+    }
+
+    /// Whether an inspection is on for `path` (its scope's setting, else
+    /// its own).
+    pub fn enabled_in(&self, id: &str, path: &Path) -> bool {
+        match self.scoped(id, path) {
+            Some(s) => s.enabled,
+            None => self.enabled(id),
+        }
+    }
+
+    /// An inspection's level for `path`, as [`Self::level_of`].
+    pub fn level_of_in(&self, id: &str, path: &Path) -> (Level, bool) {
+        match self.scoped(id, path) {
+            Some(s) => (self.known(s.level.clone()), false),
+            None => self.level_of(id),
         }
     }
 
@@ -702,10 +866,10 @@ impl Resolver {
         let Some(id) = self.id_of(path, d) else {
             return Some(Level::of_lsp(d.severity));
         };
-        if !self.enabled(&id) {
+        if !self.enabled_in(&id, path) {
             return None;
         }
-        let (level, as_reported) = self.level_of(&id);
+        let (level, as_reported) = self.level_of_in(&id, path);
         Some(if as_reported {
             Level::of_lsp(d.severity)
         } else {
@@ -757,7 +921,7 @@ impl Resolver {
             .iter()
             .filter(|c| c.applies(path))
             .filter_map(|c| c.scopes)
-            .flat_map(|f| f(text, offset))
+            .flat_map(|f| f(text, &[offset]).into_iter().flatten())
             .collect();
         scopes.push(SuppressScope {
             what: "file",
@@ -782,28 +946,174 @@ impl Resolver {
         out
     }
 
-    /// Whether a `noinspection` comment suppresses `id` at `line`: on the
-    /// line before a scope around it, or the file's first line.
+    /// Whether a `noinspection` comment suppresses `id` at `offset`: on
+    /// the line before a scope around it, or the file's first line. One
+    /// question; [`Self::suppressor`] answers many with one parse.
     pub fn suppressed(&self, path: &Path, text: &str, offset: usize, id: &str) -> bool {
+        let line = text[..offset.min(text.len())].matches('\n').count();
+        self.suppressor(path, text, |_| true).suppressed(line, id)
+    }
+
+    /// What a text's `noinspection` comments suppress (D-715): the lines
+    /// each one's scope covers. Only comments naming an id `wanted` takes
+    /// (or `ALL`) are looked at, and the language's scopes for all of
+    /// them come from one parse; no comment, no parse.
+    pub fn suppressor(&self, path: &Path, text: &str, wanted: impl Fn(&str) -> bool) -> Suppressor {
+        let mut out = Suppressor::default();
         if !text.contains("noinspection") {
-            return false;
+            return out;
         }
-        let names = |line: &str| -> bool {
-            line.split_once("noinspection").is_some_and(|(_, rest)| {
-                rest.split(|c: char| c == ',' || c.is_whitespace())
-                    .any(|w| w == id || w == "ALL")
+        let comments: Vec<(usize, Vec<String>)> = text
+            .lines()
+            .enumerate()
+            .filter_map(|(i, l)| {
+                let names = noinspection_names(l)?;
+                names
+                    .iter()
+                    .any(|n| n == "ALL" || wanted(n))
+                    .then_some((i, names))
             })
-        };
-        if text.lines().next().is_some_and(names) {
-            return true;
+            .collect();
+        if comments.is_empty() {
+            return out;
         }
-        let lines: Vec<&str> = text.lines().collect();
-        self.contributions
+        if let Some((0, names)) = comments.first() {
+            out.top = names.clone();
+        }
+        // The scopes starting on the line after each comment.
+        let starts: Vec<usize> = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+            .collect();
+        let offsets: Vec<usize> = comments
+            .iter()
+            .map(|(l, _)| starts.get(l + 1).copied().unwrap_or(text.len()))
+            .collect();
+        for f in self
+            .contributions
             .iter()
             .filter(|c| c.applies(path))
             .filter_map(|c| c.scopes)
-            .flat_map(|f| f(text, offset))
-            .any(|s| s.line > 0 && lines.get(s.line - 1).is_some_and(|l| names(l)))
+        {
+            let found = f(text, &offsets);
+            for ((line, names), scopes) in comments.iter().zip(found) {
+                for s in scopes.into_iter().filter(|s| s.line == line + 1) {
+                    out.ranges.push((s.lines, names.clone()));
+                }
+            }
+        }
+        out
+    }
+}
+
+impl Resolver {
+    /// [`Self::suppressor`] for a document's text, kept for the next time
+    /// the same text's problems are shown. `wanted`: the problems' ids;
+    /// when no comment names one (or `ALL`), nothing is parsed. A text of
+    /// more than [`BIG_TEXT`] lines is parsed on a worker when `later` is
+    /// given, as the syntax thread parses big files (D-715): meanwhile the
+    /// path's last suppressor is used, and `later` is called when it's in.
+    pub fn suppressor_cached(
+        &self,
+        path: &Path,
+        rope: &ropey::Rope,
+        wanted: impl Fn(&str) -> bool,
+        later: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Arc<Suppressor> {
+        let text = rope.to_string();
+        let relevant = text.lines().any(|l| {
+            noinspection_names(l).is_some_and(|n| n.iter().any(|w| w == "ALL" || wanted(w)))
+        });
+        if !relevant {
+            return Arc::default();
+        }
+        let hash = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            text.hash(&mut h);
+            h.finish()
+        };
+        {
+            let cache = self.suppressors.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((_, _, s)) = cache.iter().find(|(p, h, _)| p == path && *h == hash) {
+                return s.clone();
+            }
+        }
+        if let Some(later) = later
+            && rope.len_lines() > BIG_TEXT
+        {
+            let key = (path.to_path_buf(), hash);
+            let mut finding = self.finding.lock().unwrap_or_else(|e| e.into_inner());
+            if !finding.contains(&key) {
+                finding.push(key.clone());
+                let me = self.clone();
+                let _ = std::thread::Builder::new()
+                    .name("suppressions".into())
+                    .spawn(move || {
+                        let s = Arc::new(me.suppressor(&key.0, &text, |_| true));
+                        me.keep_suppressor(&key.0, key.1, s);
+                        me.finding
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .retain(|k| *k != key);
+                        later();
+                    });
+            }
+            // The last one for the file, its lines maybe moved a little.
+            let cache = self.suppressors.lock().unwrap_or_else(|e| e.into_inner());
+            return cache
+                .iter()
+                .find(|(p, ..)| p == path)
+                .map(|(.., s)| s.clone())
+                .unwrap_or_default();
+        }
+        let s = Arc::new(self.suppressor(path, &text, |_| true));
+        self.keep_suppressor(path, hash, s.clone());
+        s
+    }
+
+    fn keep_suppressor(&self, path: &Path, hash: u64, s: Arc<Suppressor>) {
+        let mut cache = self.suppressors.lock().unwrap_or_else(|e| e.into_inner());
+        cache.retain(|(p, ..)| p != path);
+        if cache.len() >= 16 {
+            cache.remove(0);
+        }
+        cache.push((path.to_path_buf(), hash, s));
+    }
+}
+
+/// The ids a `noinspection` comment on a line names, if it has one.
+fn noinspection_names(line: &str) -> Option<Vec<String>> {
+    let (_, rest) = line.split_once("noinspection")?;
+    Some(
+        rest.split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
+/// What a text's `noinspection` comments suppress (D-715): the ids the
+/// file's first line names, and the lines (0-based) of each scope a
+/// comment is before, with the ids it names.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Suppressor {
+    pub top: Vec<String>,
+    pub ranges: Vec<(Range<usize>, Vec<String>)>,
+}
+
+impl Suppressor {
+    /// Whether a problem of `id` on `line` is suppressed.
+    pub fn suppressed(&self, line: usize, id: &str) -> bool {
+        let names = |n: &[String]| n.iter().any(|w| w == id || w == "ALL");
+        names(&self.top)
+            || self
+                .ranges
+                .iter()
+                .any(|(r, n)| r.contains(&line) && names(n))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.top.is_empty() && self.ranges.is_empty()
     }
 }
 
@@ -868,12 +1178,17 @@ mod tests {
         ]
     }
 
-    fn scopes(_: &str, _: usize) -> Vec<SuppressScope> {
-        vec![SuppressScope {
-            what: "statement",
-            line: 2,
-            lines: 2..3,
-        }]
+    fn scopes(_: &str, offsets: &[usize]) -> Vec<Vec<SuppressScope>> {
+        offsets
+            .iter()
+            .map(|_| {
+                vec![SuppressScope {
+                    what: "statement",
+                    line: 2,
+                    lines: 2..3,
+                }]
+            })
+            .collect()
     }
 
     #[test]
@@ -938,6 +1253,69 @@ mod tests {
         assert_eq!(Profile::from_toml(&toml), Some(store.project.clone()));
     }
 
+    /// D-724: an inspection's settings in scopes, in order; the first
+    /// holding the file decides, else its own; kept through settings and
+    /// the project's file.
+    #[test]
+    fn settings_in_scopes_decide_for_their_files() {
+        let c = InspectionContribution {
+            catalogue: Some(catalogue),
+            ..Default::default()
+        };
+        let mut store = Store::default();
+        store.project.edit_scopes("typo", |s| {
+            s.push(ScopedEntry {
+                scope: "Docs".into(),
+                enabled: false,
+                level: Level::Typo,
+            });
+            s.push(ScopedEntry {
+                scope: crate::scopes::TESTS.into(),
+                enabled: true,
+                level: Level::Error,
+            });
+        });
+        let facts = Arc::new(crate::scopes::Facts {
+            roots: vec![("tests".into(), oxide_ui::tree::FolderKind::TestSources)],
+            named: crate::scopes::parse_all(&[crate::scopes::ScopeDef {
+                name: "Docs".into(),
+                pattern: "file:docs//*".into(),
+                shared: true,
+            }]),
+            ..Default::default()
+        });
+        let root = Path::new("/p");
+        let r = Resolver::new(vec![c], &store).with_scopes(root, facts);
+        let d = |code: &str| diag(code, Severity::Information);
+        assert_eq!(r.level(Path::new("/p/docs/a.md"), &d("typo")), None);
+        assert_eq!(
+            r.level(Path::new("/p/tests/t.rs"), &d("typo")),
+            Some(Level::Error)
+        );
+        assert_eq!(
+            r.level(Path::new("/p/src/a.rs"), &d("typo")),
+            Some(Level::Typo)
+        );
+        assert!(!r.enabled_in("typo", Path::new("/p/docs/a.md")));
+        assert!(r.enabled_in("typo", Path::new("/p/src/a.rs")));
+        // Round trips.
+        let mut s = crate::settings::Settings::new(vec![
+            crate::settings::SettingDef::text(CURRENT_KEY, "Profile", PAGE, "").per_project(),
+            crate::settings::SettingDef::text(PROJECT_KEY, "Project", PAGE, "").per_project(),
+        ]);
+        store.write(&mut s);
+        assert_eq!(Store::from_settings(&s), store);
+        let toml = store.project.to_toml();
+        assert_eq!(
+            Profile::from_toml(&toml),
+            Some(store.project.clone()),
+            "{toml}"
+        );
+        // Emptied: gone.
+        store.project.edit_scopes("typo", Vec::clear);
+        assert!(store.project.entries.is_empty());
+    }
+
     #[test]
     fn comments_suppress_before_a_scope_or_at_the_top() {
         let c = InspectionContribution {
@@ -947,8 +1325,11 @@ mod tests {
         let r = Resolver::new(vec![c], &Store::default());
         let p = Path::new("a.rs");
         let text = "fn f() {\n    // noinspection typo\n    let x = 1;\n}\n";
-        assert!(r.suppressed(p, text, 30, "typo"));
-        assert!(!r.suppressed(p, text, 30, "other"));
+        let at = text.find("    let").unwrap();
+        assert!(r.suppressed(p, text, at, "typo"));
+        assert!(!r.suppressed(p, text, at, "other"));
+        // Not the lines outside the scope.
+        assert!(!r.suppressed(p, text, 0, "typo"));
         let top = "// noinspection ALL\nfn f() {}\n";
         assert!(r.suppressed(p, top, 12, "anything"));
         let s = r.suppressions(p, "a\nb\n    let x = 1;\n", 10, "typo", Some("//"));

@@ -3,9 +3,15 @@
 //! - **The dictionary:** SCOWL's American English (size 60), as the
 //!   Hunspell `en_US` dictionary LibreOffice ships (`en_US.dic`, `.aff`;
 //!   its copyright and permission in `NOTICE-en_US.txt`), expanded once on
-//!   a worker; plus OxIDE's list of programming words (`programming.dic`),
-//!   the user's words (application and project) and their own
-//!   dictionaries (plain word lists, or Hunspell `.dic` with its `.aff`).
+//!   a worker; plus OxIDE's list of programming words (`programming.dic`,
+//!   naming no language or tool), the languages' own words (their
+//!   `LanguageContributions::dictionary`: a language's keywords and
+//!   tools, D-723), the user's words (application and project) and their
+//!   own dictionaries (plain word lists, or Hunspell `.dic` with its
+//!   `.aff`). The languages' words and the user's dictionaries are read
+//!   and merged on a worker when they change (their files looked at again
+//!   at most every few seconds, on a worker), never on the UI thread, which
+//!   only reads what's merged (D-723).
 //! - **What's checked:** comments and string literals, by the file's
 //!   grammar's highlight captures (injected languages' too, so every
 //!   language with a grammar is checked without naming it); declared names
@@ -267,9 +273,32 @@ fn is_dotted(p: &str) -> bool {
 /// The words of one chunk (no white space), at `base`.
 fn split_word(p: &str, base: usize, out: &mut Vec<Range<usize>>) {
     let chars: Vec<(usize, char)> = p.char_indices().collect();
+    // Runs of letters and digits that are numbers, not words (D-728):
+    // `0x…` (hexadecimal and the like), and hexadecimal digits with a
+    // digit among them (a hash, a UUID's parts).
+    let mut number = vec![false; chars.len()];
+    let mut k = 0;
+    while k < chars.len() {
+        if !chars[k].1.is_ascii_alphanumeric() {
+            k += 1;
+            continue;
+        }
+        let start = k;
+        while k < chars.len() && chars[k].1.is_ascii_alphanumeric() {
+            k += 1;
+        }
+        let run: Vec<char> = chars[start..k].iter().map(|c| c.1).collect();
+        let prefixed = run.len() > 2 && run[0] == '0' && run[1].is_ascii_alphabetic();
+        let hex = run.iter().all(char::is_ascii_hexdigit)
+            && run.iter().any(char::is_ascii_digit)
+            && run.iter().any(char::is_ascii_alphabetic);
+        if prefixed || hex {
+            number[start..k].fill(true);
+        }
+    }
     let mut i = 0;
     while i < chars.len() {
-        if !chars[i].1.is_alphabetic() {
+        if !chars[i].1.is_alphabetic() || number[i] {
             i += 1;
             continue;
         }
@@ -331,19 +360,23 @@ pub struct State {
     /// The file's grammar (by path) and the languages it injects.
     pub grammar_for: Option<GrammarFor>,
     pub languages: Option<oxide_syntax::Languages>,
+    /// The languages' words (D-723), and the user's dictionaries and
+    /// languages' words merged, as last read (on a worker).
+    pub language_words: Vec<&'static str>,
+    extra: Arc<Dictionary>,
+    /// What `extra` was read from: the files and their times, and how
+    /// many language word lists; when the files were last looked at.
+    extra_from: Option<(Vec<PathBuf>, Vec<Option<std::time::SystemTime>>, usize)>,
+    extra_checked: Option<std::time::Instant>,
+    /// Called when `extra` is read again (the files inspected again).
+    pub on_reload: Option<Arc<dyn Fn() + Send + Sync>>,
 }
+
+/// How often a worker looks at the user's dictionaries' files for changes.
+const RECHECK: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Finds a file's grammar.
 pub type GrammarFor = Arc<dyn Fn(&Path) -> Option<Arc<oxide_syntax::Grammar>> + Send + Sync>;
-
-/// The user's dictionaries as loaded: their files, the times they were
-/// read, and their words merged.
-#[derive(Default)]
-struct Loaded {
-    paths: Vec<PathBuf>,
-    stamps: Vec<Option<std::time::SystemTime>>,
-    words: Arc<Dictionary>,
-}
 
 /// Spellchecking's state, shared by the workbench and the passes.
 #[derive(Clone, Default)]
@@ -400,12 +433,90 @@ impl Spelling {
             || st.comments != comments
             || st.words != words
             || st.dictionaries != dictionaries;
+        let reload = st.dictionaries != dictionaries;
         st.code = code;
         st.literals = literals;
         st.comments = comments;
         st.words = words;
         st.dictionaries = dictionaries;
+        drop(st);
+        if reload {
+            self.reload_in_background();
+        }
         changed
+    }
+
+    /// What to call when the dictionaries are read again (the files
+    /// inspected again).
+    pub fn set_on_reload(&self, f: Arc<dyn Fn() + Send + Sync>) {
+        if let Ok(mut st) = self.0.write() {
+            st.on_reload = Some(f);
+        }
+    }
+
+    /// The languages' word lists (D-723), merged on a worker.
+    pub fn set_language_words(&self, lists: Vec<&'static str>) {
+        if let Ok(mut st) = self.0.write() {
+            st.language_words = lists;
+        }
+        self.reload_in_background();
+    }
+
+    /// Read the user's dictionaries and the languages' words again on a
+    /// worker, then call `on_reload`.
+    fn reload_in_background(&self) {
+        let me = self.clone();
+        let _ = std::thread::Builder::new()
+            .name("dictionaries".into())
+            .spawn(move || me.reload_if_changed(true));
+    }
+
+    /// On a worker: read the user's dictionaries and the languages' words
+    /// again if they changed (or `force`), and swap them in; the UI never
+    /// waits for this (it reads `extra` under a read lock).
+    fn reload_if_changed(&self, force: bool) {
+        let (paths, lists, from) = match self.0.read() {
+            Ok(st) => (
+                st.dictionaries.clone(),
+                st.language_words.clone(),
+                st.extra_from.clone(),
+            ),
+            Err(_) => return,
+        };
+        let stamps: Vec<Option<std::time::SystemTime>> = paths
+            .iter()
+            .map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+            .collect();
+        let key = (paths.clone(), stamps, lists.len());
+        if !force && from.as_ref() == Some(&key) {
+            if let Ok(mut st) = self.0.write() {
+                st.extra_checked = Some(std::time::Instant::now());
+            }
+            return;
+        }
+        let mut merged = Dictionary::default();
+        for list in &lists {
+            merged.load(list, None);
+        }
+        for p in &paths {
+            let Ok(dic) = std::fs::read_to_string(p) else {
+                continue;
+            };
+            let aff = std::fs::read_to_string(p.with_extension("aff")).ok();
+            merged.load(&dic, aff.as_deref());
+        }
+        let on_reload = match self.0.write() {
+            Ok(mut st) => {
+                st.extra = Arc::new(merged);
+                st.extra_from = Some(key);
+                st.extra_checked = Some(std::time::Instant::now());
+                st.on_reload.clone()
+            }
+            Err(_) => None,
+        };
+        if let Some(f) = on_reload {
+            f();
+        }
     }
 
     /// Grammars, for finding comments and strings.
@@ -457,38 +568,21 @@ impl Spelling {
         stem.is_some_and(|s| bundled().contains(s) || extra.contains(s))
     }
 
-    /// The user's dictionaries merged (read again when they change).
+    /// The user's dictionaries and the languages' words, merged as last
+    /// read: no disk, no waiting (D-723).
     fn extra(&self) -> Arc<Dictionary> {
-        static LOADED: OnceLock<Mutex<Loaded>> = OnceLock::new();
-        let paths = self
-            .0
-            .read()
-            .map(|s| s.dictionaries.clone())
-            .unwrap_or_default();
-        let cell = LOADED.get_or_init(Default::default);
-        let Ok(mut l) = cell.lock() else {
-            return Arc::default();
-        };
-        let stamps: Vec<Option<std::time::SystemTime>> = paths
-            .iter()
-            .map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
-            .collect();
-        if l.paths != paths || l.stamps != stamps {
-            let mut merged = Dictionary::default();
-            for p in &paths {
-                let Ok(dic) = std::fs::read_to_string(p) else {
-                    continue;
-                };
-                let aff = std::fs::read_to_string(p.with_extension("aff")).ok();
-                merged.load(&dic, aff.as_deref());
-            }
-            *l = Loaded {
-                paths,
-                stamps,
-                words: Arc::new(merged),
-            };
-        }
-        l.words.clone()
+        self.0.read().map(|s| s.extra.clone()).unwrap_or_default()
+    }
+
+    /// Whether the user's dictionaries and the languages' words have been
+    /// read since they last changed (tests).
+    #[cfg(test)]
+    pub fn extra_loaded(&self) -> bool {
+        self.0.read().is_ok_and(|s| {
+            s.extra_from
+                .as_ref()
+                .is_some_and(|(p, _, n)| *p == s.dictionaries && *n == s.language_words.len())
+        })
     }
 
     /// The misspelled words in `text` (bytes), each with what it's in.
@@ -692,8 +786,16 @@ impl Spelling {
         }
     }
 
-    /// A file's typos with their fixes.
+    /// A file's typos with their fixes (on a worker: the user's
+    /// dictionaries' files are looked at for changes here, now and then).
     pub fn inspect(&self, req: &LocalRequest) -> Vec<Found> {
+        let due = self
+            .0
+            .read()
+            .is_ok_and(|s| s.extra_checked.is_none_or(|t| t.elapsed() >= RECHECK));
+        if due {
+            self.reload_if_changed(false);
+        }
         let extra = self.extra();
         self.typos(req.path, req.text)
             .into_iter()
@@ -813,6 +915,8 @@ fn catalogue() -> Vec<InspectionDef> {
     vec![InspectionDef {
         description: "Finds misspelled words in comments, string literals, declared names and prose, against the bundled English dictionary, your own words and your dictionaries (Settings ▸ Editor ▸ Natural Languages ▸ Spelling).".into(),
         level: Level::Typo,
+        // As IntelliJ's: its fixes ask which word (no Fix all; D-717).
+        batch: false,
         ..InspectionDef::new(TYPO, "Typo", &["Proofreading"])
     }]
 }

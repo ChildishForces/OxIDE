@@ -646,6 +646,11 @@ pub struct Named {
 }
 
 impl Named {
+    /// The user's scopes' names, in order.
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
     pub fn new(scopes: &[ScopeDef]) -> Self {
         let names: Vec<String> = scopes.iter().map(|s| s.name.clone()).collect();
         let mut out = Self {

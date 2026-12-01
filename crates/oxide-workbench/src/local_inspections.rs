@@ -1,8 +1,9 @@
 //! Inspections OxIDE runs itself (D-710): each open file whose
 //! contributions have a local pass ([`InspectionContribution::local`]) is
 //! inspected on a worker once its text has rested a moment, and again when
-//! the profile changes or a contributor asks (a download came, a word was
-//! saved). What's found joins the file's other problems
+//! the profile changes or a contributor asks (a word was saved: every
+//! file; a download one file's pass waited for came: that file alone, a
+//! moment after the last such answer, D-728). What's found joins the file's other problems
 //! (`Analysis::set_local`), and its fixes are kept for ⌥⏎ while the text
 //! is the one inspected.
 
@@ -52,9 +53,12 @@ pub struct LocalRunner {
     generation: Arc<AtomicU64>,
     tx: Sender<Done>,
     rx: Receiver<Done>,
-    /// Per editor: the version and generation last asked, and since when
-    /// it's been waiting to rest.
-    asked: HashMap<WidgetId, (u64, u64)>,
+    /// Per editor: the version, generation and its own asks last run,
+    /// and since when it's been waiting to rest.
+    asked: HashMap<WidgetId, (u64, u64, u64)>,
+    /// Per editor: how many times its passes asked for another look (a
+    /// download they waited for came), and when last (D-728).
+    again_for: Arc<Mutex<HashMap<WidgetId, (u64, Instant)>>>,
     resting: HashMap<WidgetId, (u64, Instant)>,
     /// What each editor's runs found, with fixes: for the version.
     pub fixes: HashMap<WidgetId, (u64, Vec<LocalFixes>)>,
@@ -77,6 +81,7 @@ impl Default for LocalRunner {
             tx,
             rx,
             asked: HashMap::new(),
+            again_for: Arc::default(),
             resting: HashMap::new(),
             fixes: HashMap::new(),
             sources: HashMap::new(),
@@ -98,6 +103,25 @@ impl LocalRunner {
         let wake = self.wake.clone();
         Arc::new(move || {
             generation.fetch_add(1, Ordering::Relaxed);
+            if let Ok(w) = wake.lock()
+                && let Some(w) = w.as_ref()
+            {
+                w.wake();
+            }
+        })
+    }
+
+    /// What one editor's passes call to have that file looked at again
+    /// (a download they waited for came): the others aren't (D-728).
+    fn again_handle_for(&self, editor: WidgetId) -> Arc<dyn Fn() + Send + Sync> {
+        let again = self.again_for.clone();
+        let wake = self.wake.clone();
+        Arc::new(move || {
+            if let Ok(mut a) = again.lock() {
+                let e = a.entry(editor).or_insert((0, Instant::now()));
+                e.0 += 1;
+                e.1 = Instant::now();
+            }
             if let Ok(w) = wake.lock()
                 && let Some(w) = w.as_ref()
             {
@@ -149,6 +173,8 @@ impl LocalRunner {
             return (Vec::new(), None);
         }
         let now = Instant::now();
+        let again_for: HashMap<WidgetId, (u64, Instant)> =
+            self.again_for.lock().map(|a| a.clone()).unwrap_or_default();
         for (editor, path) in docs {
             let passes = self.passes(path);
             let hint_passes = self.hint_passes(path);
@@ -159,7 +185,21 @@ impl LocalRunner {
                 continue;
             };
             let version = e.buffer.version();
-            if self.asked.get(editor) == Some(&(version, generation)) {
+            let (own, own_at) = again_for.get(editor).copied().unwrap_or((0, now));
+            let key = (version, generation, own);
+            if self.asked.get(editor) == Some(&key) {
+                continue;
+            }
+            // Asked again by its own passes alone: a moment after the last
+            // ask, so answers coming one after another make one run.
+            if self
+                .asked
+                .get(editor)
+                .is_some_and(|a| a.0 == version && a.1 == generation)
+                && now < own_at + REST
+            {
+                let at = own_at + REST;
+                due = Some(due.map_or(at, |d| d.min(at)));
                 continue;
             }
             // Rested: the same version a moment (the first look at once).
@@ -177,20 +217,21 @@ impl LocalRunner {
                 continue;
             }
             if e.buffer.rope().len_bytes() > MAX_BYTES {
-                self.asked.insert(*editor, (version, generation));
+                self.asked.insert(*editor, key);
                 continue;
             }
-            self.asked.insert(*editor, (version, generation));
+            self.asked.insert(*editor, key);
             let text = e.buffer.text();
             let tx = self.tx.clone();
             let (editor, path, root) = (*editor, path.clone(), root.to_path_buf());
             let resolver = Resolver::clone(resolver);
-            let again = self.again_handle();
+            let again = self.again_handle_for(editor);
             let waker = waker.cloned();
             std::thread::Builder::new()
                 .name("local-inspections".into())
                 .spawn(move || {
-                    let enabled = |id: &str| resolver.enabled(id);
+                    // Per scope too (D-724).
+                    let enabled = |id: &str| resolver.enabled_in(id, &path);
                     let req = LocalRequest {
                         path: &path,
                         text: &text,
@@ -202,7 +243,7 @@ impl LocalRunner {
                         .iter()
                         .map(|(source, run)| {
                             let mut f = run(&req);
-                            f.retain(|x| resolver.enabled(&x.id));
+                            f.retain(|x| resolver.enabled_in(&x.id, &path));
                             (*source, f)
                         })
                         .collect();
@@ -216,6 +257,9 @@ impl LocalRunner {
         }
         // Closed editors forgotten.
         self.asked.retain(|e, _| docs.iter().any(|(d, _)| d == e));
+        if let Ok(mut a) = self.again_for.lock() {
+            a.retain(|e, _| docs.iter().any(|(d, _)| d == e));
+        }
         self.resting.retain(|e, _| docs.iter().any(|(d, _)| d == e));
         self.fixes.retain(|e, _| docs.iter().any(|(d, _)| d == e));
         let mut out = Vec::new();
@@ -227,16 +271,12 @@ impl LocalRunner {
                 continue;
             }
             let rope = e.buffer.rope().clone();
-            if !self
-                .hint_passes(
-                    &docs
-                        .iter()
-                        .find(|(d, _)| *d == editor)
-                        .map(|(_, p)| p.clone())
-                        .unwrap_or_default(),
-                )
-                .is_empty()
-            {
+            let path = docs
+                .iter()
+                .find(|(d, _)| *d == editor)
+                .map(|(_, p)| p.clone())
+                .unwrap_or_default();
+            if !self.hint_passes(&path).is_empty() {
                 let inlays = hints
                     .into_iter()
                     .map(|(byte, label)| oxide_editor::Inlay {
@@ -262,7 +302,7 @@ impl LocalRunner {
             for (source, list) in found {
                 let mut diags = Vec::new();
                 for f in list {
-                    let level = resolver.level_of(&f.id).0;
+                    let level = resolver.level_of_in(&f.id, &path).0;
                     diags.push(oxide_lsp::Diagnostic {
                         range: oxide_lsp::Range {
                             start: pos(f.range.start),
@@ -347,7 +387,7 @@ impl LocalRunner {
         root: &Path,
         resolver: &Resolver,
     ) -> Vec<(&'static str, Vec<Found>)> {
-        let enabled = |id: &str| resolver.enabled(id);
+        let enabled = |id: &str| resolver.enabled_in(id, path);
         let req = LocalRequest {
             path,
             text,
@@ -359,9 +399,77 @@ impl LocalRunner {
             .iter()
             .map(|(source, run)| {
                 let mut f = run(&req);
-                f.retain(|x| resolver.enabled(&x.id));
+                f.retain(|x| resolver.enabled_in(&x.id, path));
                 (*source, f)
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    /// D-728: a pass that waited for a download, woken when it came,
+    /// has its own file looked at again, not every open file; answers
+    /// coming one after another make one more run.
+    #[test]
+    fn a_download_reinspects_only_its_file() {
+        let runs: Arc<Mutex<HashMap<PathBuf, usize>>> = Arc::default();
+        let woke = Arc::new(AtomicUsize::new(0));
+        let (r, w) = (runs.clone(), woke.clone());
+        let pass: crate::inspections::LocalInspect = Arc::new(move |req: &LocalRequest| {
+            *r.lock().unwrap().entry(req.path.to_path_buf()).or_default() += 1;
+            // a.txt's first run waits for three "downloads" that come.
+            if req.path.ends_with("a.txt") && w.fetch_add(1, Ordering::SeqCst) == 0 {
+                for _ in 0..3 {
+                    (req.wake)();
+                }
+            }
+            Vec::new()
+        });
+        let mut runner = LocalRunner {
+            contributions: vec![InspectionContribution {
+                extensions: vec!["txt"],
+                local: Some(("Test", pass)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut tree = WidgetTree::new();
+        let root = tree.add(oxide_ui::kit::widgets::Panel::new(Default::default()));
+        let docs: Vec<(WidgetId, PathBuf)> = ["a.txt", "b.txt"]
+            .iter()
+            .map(|n| {
+                let p = PathBuf::from(format!("/nowhere/{n}"));
+                let e = tree.add_child(
+                    root,
+                    oxide_editor::EditorView::new("x", Some(p.clone()), Box::new(|_| Vec::new())),
+                );
+                (e, p)
+            })
+            .collect();
+        let resolver = std::rc::Rc::new(Resolver::default());
+        let count = |n: &str| {
+            runs.lock()
+                .unwrap()
+                .get(&PathBuf::from(format!("/nowhere/{n}")))
+                .copied()
+                .unwrap_or(0)
+        };
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until && count("a.txt") < 2 {
+            runner.step(&mut tree, &docs, Path::new("/nowhere"), &resolver, None);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // A moment more: nothing else runs.
+        let quiet = Instant::now() + REST * 2;
+        while Instant::now() < quiet {
+            runner.step(&mut tree, &docs, Path::new("/nowhere"), &resolver, None);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(count("a.txt"), 2, "three answers, one more run");
+        assert_eq!(count("b.txt"), 1, "the other file isn't looked at again");
     }
 }

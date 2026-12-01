@@ -1,11 +1,14 @@
 //! The external linter (D-711), RustRover's Settings ▸ Rust ▸ External
 //! Linters: Clippy or `cargo check`, extra arguments, the toolchain's
 //! channel, environment variables, and whether it runs on the fly (after
-//! each save, through rust-analyzer's check). The inspection profile's
-//! lints join its arguments: a lint off by default but turned on is
-//! `-W`, one on by default but turned off is `-A` (D-710). The status bar
-//! shows the linter, and Run External Linter in the Cargo window runs it
-//! over the workspace.
+//! each save, through rust-analyzer's check). With Clippy, the inspection
+//! profile's lints join its arguments: a lint off by default but turned
+//! on is `-W`, one on by default but turned off is `-A` (D-710). Cargo
+//! Check takes no lint flags (`cargo check` has no `--` for the compiler,
+//! and `RUSTFLAGS` would rebuild everything and override the project's
+//! own; D-716): a lint turned off is hidden in the editor instead, as
+//! the profile hides any inspection. The status bar shows the linter, and
+//! Run External Linter in the Cargo window runs it over the workspace.
 
 use std::rc::Rc;
 
@@ -72,17 +75,21 @@ pub fn parse_env(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The inspection profile's lints as flags (D-710): on but off by
-/// default, `-W`; off but on by default, `-A`. Clippy's only for Clippy.
+/// The inspection profile's lints as Clippy's flags (D-710): on but off
+/// by default, `-W`; off but on by default, `-A`. Only the profile's
+/// setting for everywhere counts (a scope's can't be said on a command
+/// line). None for Cargo Check (D-716).
 pub fn lint_flags(s: &Settings, clippy: bool) -> Vec<String> {
+    if !clippy {
+        return Vec::new();
+    }
     let store = Store::from_settings(s);
     let profile = store.profile();
     if profile.entries.is_empty() {
         return Vec::new();
     }
     let mut out = Vec::new();
-    let tool_lints = super::clippy::lints().filter(|_| clippy);
-    for (_, name, default, ..) in crate::inspections::lints().chain(tool_lints) {
+    for (_, name, default, ..) in crate::inspections::lints().chain(super::clippy::lints()) {
         let Some(on) = profile.entries.get(name).and_then(|e| e.enabled) else {
             continue;
         };
@@ -151,12 +158,18 @@ impl Linter {
 /// tool, and whether it runs on the fly; choosing switches either.
 pub fn status_choice() -> oxide_workbench::profile::StatusChoice {
     oxide_workbench::profile::StatusChoice {
+        // Only what it shows is read (the label is asked for whenever the
+        // settings change; D-729).
         label: Rc::new(|s| {
-            let l = Linter::from_settings(s);
-            if l.on_the_fly {
-                l.name().to_string()
+            let name = if s.text("cargo.check_command") != "check" {
+                "Clippy"
             } else {
-                format!("{} (off)", l.name())
+                "Cargo Check"
+            };
+            if s.bool("cargo.check_on_save") {
+                name.to_string()
+            } else {
+                format!("{name} (off)")
             }
         }),
         choices: Rc::new(|s| {
@@ -245,9 +258,26 @@ mod tests {
         let v = l.server_settings();
         assert_eq!(v["check"]["command"], "clippy");
         assert_eq!(v["check"]["extraEnv"]["RUSTUP_TOOLCHAIN"], "nightly");
-        // Cargo Check: no Clippy lints.
+        // Cargo Check: no lint flags at all (D-716).
         s.set("cargo.check_command", Some(json!("check")), Scope::Project);
         assert_eq!(Linter::from_settings(&s).args, ["--all-features"]);
+    }
+
+    /// D-716: turning off a lint that's on by default (the review's
+    /// `dead_code`) made Cargo Check `cargo check -- -A dead_code`, which
+    /// cargo refuses; Clippy takes it.
+    #[test]
+    fn a_default_on_lint_turned_off_never_breaks_cargo_check() {
+        let mut s = settings();
+        let mut store = Store::from_settings(&s);
+        store.profile_mut().set_enabled("dead_code", Some(false));
+        store.write(&mut s);
+        assert_eq!(Linter::from_settings(&s).args, ["--", "-A", "dead_code"]);
+        s.set("cargo.check_command", Some(json!("check")), Scope::Project);
+        let l = Linter::from_settings(&s);
+        assert!(l.args.is_empty(), "{:?}", l.args);
+        assert!(!l.args.iter().any(|a| a == "--"));
+        assert_eq!(l.server_settings()["check"]["extraArgs"], json!([]));
     }
 
     #[test]

@@ -60,13 +60,13 @@ Rust's problems are [inspections](doc:inspections) you can turn off, re-rank and
 - **Lints**: rustc's lints by their groups (Unused, Future incompatible, Rust 2024 compatibility…);
 - **Clippy**: Clippy's lints by their groups (Style, Complexity, Perf, Correctness, Suspicious, Pedantic, Restriction, Nursery, Cargo).
 
-A lint shows at the level the compiler or Clippy reports (your `#![deny(…)]` makes it an error) until you choose a severity. Lints allowed by default start off; turn one on (a pedantic lint, say) and the external linter is run with `-W lint`, and turn one off and it's run with `-A lint`.
+A lint shows at the level the compiler or Clippy reports (your `#![deny(…)]` makes it an error) until you choose a severity. Lints allowed by default start off; with Clippy as the external linter, turn one on (a pedantic lint, say) and Clippy is run with `-W lint`, and turn one off and it's run with `-A lint`. With Cargo Check, the profile only hides what you turn off: `cargo check` takes no lint flags, so lints off by default stay unreported.
 
-{{action:editor.showIntentionActions}} on a lint's problem offers **Suppress for statement**, **Suppress for function** (or impl, trait, item) and **Suppress for module**: `#[allow(lint)]` above the statement or item, or `#![allow(lint)]` after the file's leading comments and inner attributes. Any problem, a lint or not, can also be suppressed with a `// noinspection` comment.
+{{action:editor.showIntentionActions}} on a lint's problem offers **Suppress for statement**, **Suppress for function** (or impl, trait, item), **Suppress for module** inside an inline `mod`, and **Suppress for file**: `#[allow(lint)]` above the statement or item (above its attributes), or `#![allow(lint)]` after the file's leading comments and inner attributes. Any problem, a lint or not, can also be suppressed with a `// noinspection` comment.
 
 ## Cargo.toml and crates.io
 
-In a `Cargo.toml`, OxIDE knows your dependencies the way RustRover does. It asks crates.io (the sparse index for versions and features, the crates.io search for names) in the background, and keeps the answers for an hour in OxIDE's data folder, so the first lookup of a crate can take a moment.
+In a `Cargo.toml`, OxIDE knows your dependencies the way RustRover does. It asks crates.io (the sparse index for versions and features, the crates.io search for names) in the background, a few requests at a time, and keeps the answers for an hour in OxIDE's data folder, so the first lookup of a crate can take a moment. Offline, the answers kept from before are used, however old. Names that can't be a crate's (letters outside ASCII, spaces) aren't looked up.
 
 ### Completion
 
@@ -93,7 +93,7 @@ These are inspections under **Rust ▸ Cargo.toml** in **Settings ▸ Editor ▸
 | **Outdated dependency** | Weak warning | A requirement that doesn't allow the newest version | **Update to** the newest version |
 | **Unknown feature** | Error | A feature the dependency's version doesn't have, or a `[features]` value naming no feature, optional dependency (`dep:`) or dependency (`name/`) | **Change to '…'**, the closest names |
 | **Cyclic features** | Error | Features that turn each other on in a cycle | **Remove '…' from '…'**, the step that closes it |
-| **Unused dependency** | Weak warning | A dependency no Rust file of the package names (`-sys`, derive and macro crates aren't checked) | **Remove dependency** |
+| **Unused dependency** | Weak warning | A dependency no Rust file of the package names by the name its library goes by (`md-5`'s is `md5`, read from its own `Cargo.toml`); not checked: `-sys`, derive and macro crates, and dependencies whose sources Cargo hasn't downloaded yet | **Remove dependency** |
 
 ### Go to Declaration
 
@@ -115,7 +115,7 @@ To change it, open **Settings ▸ Languages & Frameworks ▸ Rust ▸ External L
 
 They all apply per project. The status bar shows the linter (**Clippy**, or **Clippy (off)** when it doesn't run on the fly); click it to switch to Cargo Check or back, or to turn running on the fly on or off.
 
-The [inspection profile](doc:inspections) adds to the arguments: a lint that's off by default but turned on there (a pedantic or restriction lint) is passed as `-W lint`, and one that's on by default but turned off as `-A lint`.
+With Clippy, the [inspection profile](doc:inspections) adds to the arguments: a lint that's off by default but turned on there (a pedantic or restriction lint) is passed as `-W lint`, and one that's on by default but turned off as `-A lint` (a profile's settings in scopes can't be said on a command line: only its setting for everywhere counts). Cargo Check gets none: `cargo check` has no place for them.
 
 ## The Cargo tool window
 

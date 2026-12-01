@@ -226,6 +226,7 @@ impl Workbench {
             .iter()
             .flat_map(|p| p.contributions.status_choices.iter().cloned())
             .collect();
+        self.status_labels = None;
         // How the project builds, and Run Anything's commands (D-614,
         // D-618).
         self.project_builds = parts

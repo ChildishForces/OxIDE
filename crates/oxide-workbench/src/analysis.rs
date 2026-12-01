@@ -511,26 +511,31 @@ pub fn resolve(
     path: &std::path::Path,
     rope: &ropey::Rope,
     all: Vec<oxide_lsp::Diagnostic>,
+    later: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
 ) -> (Vec<oxide_lsp::Diagnostic>, Vec<EditorDiagnostic>) {
-    // Suppression comments are looked for only when the file has one.
-    let text = rope
+    // Suppression comments are looked for only when the file has one,
+    // and the language's scopes for them all found with one parse
+    // (D-715), not one a problem.
+    let suppressor = rope
         .chunks()
         .any(|c| c.contains("noinspection"))
-        .then(|| rope.to_string());
+        .then(|| {
+            let ids: std::collections::HashSet<String> =
+                all.iter().filter_map(|d| resolver.id_of(path, d)).collect();
+            resolver.suppressor_cached(path, rope, |id| ids.contains(id), later)
+        })
+        .filter(|s| !s.is_empty());
     let mut kept = Vec::with_capacity(all.len());
     let mut converted = Vec::new();
     for mut d in all {
         let Some(level) = resolver.level(path, &d) else {
             continue;
         };
-        if let Some(text) = &text
+        if let Some(s) = &suppressor
             && let Some(id) = resolver.id_of(path, &d)
+            && s.suppressed(d.range.start.line as usize, &id)
         {
-            let line = (d.range.start.line as usize).min(rope.len_lines().saturating_sub(1));
-            let offset = rope.line_to_byte(line);
-            if resolver.suppressed(path, text, offset, &id) {
-                continue;
-            }
+            continue;
         }
         // Hints stay hints (fixes at the caret, not shown) unless the
         // profile shows them.
@@ -554,12 +559,15 @@ pub fn resolve(
     (kept, converted)
 }
 
-/// Fix All's requests (D-710): (server, request, problem) still out.
+/// Fix All's requests (D-710): (server, request, problem) still out;
+/// then the chosen fixes' edits being resolved (D-719: a server that
+/// resolves lazily may send a quick fix without its edit).
 struct FixAllAsk {
     editor: WidgetId,
     version: u64,
     asks: Vec<(usize, RequestId, usize)>,
     got: Vec<Vec<CodeAction>>,
+    resolving: Vec<(usize, RequestId, usize)>,
 }
 
 fn underline(rope: &ropey::Rope, range: &oxide_lsp::Range) -> (usize, usize, usize) {
@@ -659,6 +667,8 @@ pub struct Analysis {
     pushed_at: Option<Instant>,
     held_timer: bool,
     waker: Option<Waker>,
+    /// Files whose suppressions a worker found (D-715).
+    resuppressed: std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
     /// Ask for inlay hints (the editor's setting, D-160).
     pub inlay_hints: bool,
     /// Typing opens completion (D-590); off, only ⌃Space does (and typing
@@ -898,6 +908,7 @@ impl Analysis {
             pushed_at: None,
             held_timer: false,
             waker: None,
+            resuppressed: Default::default(),
             inlay_hints: true,
             auto_completion: true,
             completion_sources: Vec::new(),
@@ -1317,6 +1328,7 @@ impl Analysis {
         if self.waker.is_none() {
             self.waker = Some(waker.clone());
         }
+        self.show_resuppressed(tree);
         // Servers that run in process start with the project (D-671):
         // they cost nothing much, and answer for its files before any is
         // open (links that follow a file moved).
@@ -1668,15 +1680,65 @@ impl Analysis {
         }
     }
 
+    /// What a big file's suppressions found on a worker call (D-715): the
+    /// file's problems shown again on the next frame.
+    fn resuppress_later(&self, path: &Path) -> Option<std::sync::Arc<dyn Fn() + Send + Sync>> {
+        let waker = self.waker.clone();
+        let list = self.resuppressed.clone();
+        let path = path.to_path_buf();
+        Some(std::sync::Arc::new(move || {
+            list.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(path.clone());
+            if let Some(w) = &waker {
+                w.wake();
+            }
+        }))
+    }
+
+    /// Files whose suppressions came from a worker: their problems shown
+    /// again (each frame; cheap when there are none).
+    fn show_resuppressed(&mut self, tree: &mut WidgetTree) {
+        let paths: Vec<PathBuf> =
+            std::mem::take(&mut *self.resuppressed.lock().unwrap_or_else(|e| e.into_inner()));
+        if paths.is_empty() {
+            return;
+        }
+        let ids: Vec<WidgetId> = self
+            .inspected
+            .keys()
+            .chain(self.docs.keys())
+            .copied()
+            .filter(|id| {
+                tree.get_mut_quiet::<EditorView>(*id)
+                    .and_then(|e| e.path.clone())
+                    .is_some_and(|p| paths.contains(&p))
+            })
+            .collect();
+        let mut seen = Vec::new();
+        for id in ids {
+            if seen.contains(&id) {
+                continue;
+            }
+            seen.push(id);
+            match self.local.get(&id).and_then(|s| s.first().cloned()) {
+                Some((source, found)) if !self.docs.contains_key(&id) => {
+                    self.set_local(tree, id, source, found);
+                }
+                _ => self.show_diagnostics(tree, id),
+            }
+        }
+    }
+
     /// Show a document's problems (pulled and checked, without
     /// duplicates) in its editor and the other views of it.
     fn show_diagnostics(&mut self, tree: &mut WidgetTree, id: WidgetId) {
         let Some(all) = self.raw_of(tree, id) else {
             return;
         };
-        let Some(doc) = self.docs.get_mut(&id) else {
+        if !self.docs.contains_key(&id) {
             return;
-        };
+        }
         let Some(editor) = tree.get_mut_quiet::<EditorView>(id) else {
             return;
         };
@@ -1684,9 +1746,12 @@ impl Analysis {
         // Where each shows: one line lookup each (D-206).
         let rope = editor.buffer.rope().clone();
         let path = editor.path.clone().unwrap_or_default();
-        let (all, converted) = resolve(&self.resolver, &path, &rope, all);
+        let later = self.resuppress_later(&path);
+        let (all, converted) = resolve(&self.resolver, &path, &rope, all, later);
         self.marks.push((id, mark_rows(&rope, &all)));
-        doc.diagnostics = all;
+        if let Some(doc) = self.docs.get_mut(&id) {
+            doc.diagnostics = all;
+        }
         let others: Vec<WidgetId> = self
             .aliases
             .iter()
@@ -1923,6 +1988,7 @@ impl Analysis {
             version: e.buffer.version(),
             asks,
             got: vec![Vec::new(); problems.len()],
+            resolving: Vec::new(),
         });
         true
     }
@@ -1944,9 +2010,58 @@ impl Analysis {
             })
             .collect();
         if f.asks.is_empty() {
+            // Each problem's fix chosen; those that came without their
+            // edit resolved first (D-719).
+            f.got = crate::inspect::choose_fixes(&f.got)
+                .into_iter()
+                .map(|c| c.into_iter().collect())
+                .collect();
+            let mut resolving = Vec::new();
+            for (i, list) in f.got.iter().enumerate() {
+                if let Some(a) = list.first()
+                    && a.edit.is_none()
+                    && let Some(c) = self.servers.get(a.server).and_then(|x| x.client.as_ref())
+                {
+                    resolving.push((a.server, c.resolve_code_action(&a.raw), i));
+                }
+            }
+            f.resolving = resolving;
+            self.fix_all_done();
+        }
+        true
+    }
+
+    /// Fix All's result, once nothing is out.
+    fn fix_all_done(&mut self) {
+        if self
+            .fix_all_pending
+            .as_ref()
+            .is_some_and(|f| f.asks.is_empty() && f.resolving.is_empty())
+        {
             let f = self.fix_all_pending.take().expect("there");
             self.fix_all_result = Some((f.editor, f.version, f.got));
         }
+    }
+
+    /// A chosen fix resolved (`None`: it failed, so no fix for that
+    /// problem). Whether it was Fix All's.
+    fn fix_all_resolved(&mut self, s: usize, id: RequestId, action: Option<CodeAction>) -> bool {
+        let Some(f) = self.fix_all_pending.as_mut() else {
+            return false;
+        };
+        let Some(k) = f.resolving.iter().position(|a| (a.0, a.1) == (s, id)) else {
+            return false;
+        };
+        let (_, _, i) = f.resolving.remove(k);
+        f.got[i] = action
+            .filter(|a| a.edit.is_some())
+            .map(|mut a| {
+                a.server = s;
+                a
+            })
+            .into_iter()
+            .collect();
+        self.fix_all_done();
         true
     }
 
@@ -2604,6 +2719,17 @@ impl Analysis {
         let c = s.client.as_ref()?;
         let pulls = c.supports("diagnosticProvider");
         Some(s.quiescent && d.pull.is_none() && (d.answered || !pulls))
+    }
+
+    /// Whether `editor`'s server has been sent its text as it is (no
+    /// server: yes). After an edit, [`Self::diagnostics_ready`] then waits
+    /// for the problems of the new text (D-719: Code Cleanup's next round).
+    pub fn synced(&self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
+        let Some(d) = self.docs.get(&self.primary(editor)) else {
+            return true;
+        };
+        tree.get_mut_quiet::<EditorView>(editor)
+            .is_none_or(|e| e.buffer.version() == d.sent_version)
     }
 
     /// Tell `editor`'s server its file is saved (D-652, Analyze code): a
@@ -3360,6 +3486,14 @@ impl Analysis {
             LspEvent::RenameAt { uri, at } => self.rename_at = Some((uri, at)),
             LspEvent::CodeActionResolved { id, action }
                 if self
+                    .fix_all_pending
+                    .as_ref()
+                    .is_some_and(|f| f.resolving.iter().any(|a| (a.0, a.1) == (s, id))) =>
+            {
+                self.fix_all_resolved(s, id, action);
+            }
+            LspEvent::CodeActionResolved { id, action }
+                if self
                     .preview_resolving
                     .is_some_and(|(srv, r, _)| srv == s && r == id) =>
             {
@@ -3593,8 +3727,10 @@ impl Analysis {
                     self.goto_pending = None;
                     self.goto_result = None;
                 }
-                // A failed request: as if that server had no actions.
+                // A failed request: as if that server had no actions (or
+                // the fix couldn't be resolved).
                 self.fix_all_answered(s, id, Vec::new());
+                self.fix_all_resolved(s, id, None);
                 let asked = |a: &Option<ActionsAsk>| a.as_ref().is_some_and(|a| a.is(s, id));
                 if asked(&self.actions_pending) || asked(&self.bulb_pending) {
                     self.actions_answered(tree, s, id, Vec::new());
@@ -3899,7 +4035,14 @@ impl Analysis {
         };
         let rope = editor.buffer.rope().clone();
         let path = editor.path.clone().unwrap_or_default();
-        let (kept, converted) = resolve(&self.resolver, &path, &rope, self.inspected[&id].clone());
+        let later = self.resuppress_later(&path);
+        let (kept, converted) = resolve(
+            &self.resolver,
+            &path,
+            &rope,
+            self.inspected[&id].clone(),
+            later,
+        );
         self.inspected.insert(id, kept);
         let views: Vec<WidgetId> = std::iter::once(id)
             .chain(

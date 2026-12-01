@@ -9,7 +9,10 @@
 //!   checkbox; a group's turns them all on or off. Search by name, group
 //!   or id. Clicking a group opens or closes it.
 //! - **The selected one:** its description, its **Severity** (IntelliJ's
-//!   and the user's) and whether Code Cleanup fixes it.
+//!   and the user's) and whether Code Cleanup fixes it; and, as IntelliJ's,
+//!   its settings in **scopes** (D-724): each scope added on or off at a
+//!   severity, in order (the first holding a file decides, moved with ↑
+//!   and ↓), the inspection's own setting then "everywhere else".
 //! - **Edit Severities…:** the user's severities, each with a name, a
 //!   colour, an effect and a scrollbar mark.
 //!
@@ -32,7 +35,8 @@ use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
 
 use crate::inspections::{
-    CustomSeverity, DEFAULT, Effect, InspectionDef, Level, PROJECT_DEFAULT, Profile, Store,
+    CustomSeverity, DEFAULT, Effect, InspectionDef, Level, PROJECT_DEFAULT, Profile, ScopedEntry,
+    Store,
 };
 use crate::settings::Settings;
 
@@ -73,6 +77,15 @@ pub(crate) enum Req {
     SevColor(usize, String),
     SevEffect(usize, usize),
     SevStripe(usize, bool),
+    /// The selected inspection's settings in scopes (D-724): add one for
+    /// the scope at this index of the choices, on or off, its level, up,
+    /// down, remove.
+    AddScope(usize),
+    ScopeOn(usize, bool),
+    ScopeLevel(usize, usize),
+    ScopeUp(usize),
+    ScopeDown(usize),
+    RemoveScope(usize),
 }
 
 /// A row of the list: a group (its path) or an inspection (its index in
@@ -88,6 +101,8 @@ struct Shown {
     store: Store,
     defs: Vec<InspectionDef>,
     rows: Vec<Row>,
+    /// Every scope's name (predefined, then the project's).
+    scopes: Vec<String>,
 }
 
 impl Shown {
@@ -178,6 +193,7 @@ impl InspectionsPage {
         parent: WidgetId,
         draft: Rc<RefCell<Settings>>,
         catalogue: Vec<InspectionDef>,
+        scopes: Vec<String>,
     ) -> Self {
         let reqs: Rc<RefCell<Vec<Req>>> = Rc::default();
         let push = |r: &Rc<RefCell<Vec<Req>>>| {
@@ -260,6 +276,7 @@ impl InspectionsPage {
             store,
             defs: catalogue,
             rows: Vec::new(),
+            scopes,
         }));
         let s = shown.clone();
         let p = push(&reqs);
@@ -417,16 +434,85 @@ impl InspectionsPage {
             self.pane,
             Label::new(d.group.join(" ▸ ")).color(theme::UI_TEXT_MUTED),
         );
-        let row = tree.add_child(self.pane, Panel::new(row_style(8.0)));
-        tree.add_child(row, Label::new("Severity:"));
+        let scoped = s.store.profile().scoped(&d.id).to_vec();
         let levels = s.store.levels();
+        let titles: Vec<String> = levels.iter().map(|l| l.title().to_string()).collect();
+        // Its settings in scopes, in order (D-724).
+        if !scoped.is_empty() {
+            tree.add_child(
+                self.pane,
+                Label::new("In scopes (the first holding a file decides):")
+                    .color(theme::UI_TEXT_MUTED),
+            );
+        }
+        let n = scoped.len();
+        for (i, sc) in scoped.iter().enumerate() {
+            let row = tree.add_child(self.pane, Panel::new(row_style(6.0)));
+            let r = self.reqs.clone();
+            tree.add_child(
+                row,
+                Toggle::new(&sc.scope, sc.enabled)
+                    .on_change(move |_, on| r.borrow_mut().push(Req::ScopeOn(i, on))),
+            );
+            let r = self.reqs.clone();
+            let at = levels.iter().position(|l| *l == sc.level).unwrap_or(0);
+            tree.add_child(
+                row,
+                PopUpButton::new(titles.clone(), at)
+                    .on_change(move |_, k| r.borrow_mut().push(Req::ScopeLevel(i, k))),
+            );
+            for (title, req, on) in [
+                ("↑", Req::ScopeUp(i), i > 0),
+                ("↓", Req::ScopeDown(i), i + 1 < n),
+                ("Remove", Req::RemoveScope(i), true),
+            ] {
+                let r = self.reqs.clone();
+                let b = tree.add_child(
+                    row,
+                    Button::new(title).on_click(move |_| r.borrow_mut().push(req.clone())),
+                );
+                if let Some(b) = tree.get_mut::<Button>(b) {
+                    b.set_enabled(on);
+                }
+            }
+        }
+        let row = tree.add_child(self.pane, Panel::new(row_style(8.0)));
+        tree.add_child(
+            row,
+            Label::new(if scoped.is_empty() {
+                "Severity:"
+            } else {
+                "Everywhere else:"
+            }),
+        );
         let at = levels.iter().position(|l| *l == s.level(d)).unwrap_or(0);
         let r = self.reqs.clone();
         tree.add_child(
             row,
-            PopUpButton::new(levels.iter().map(|l| l.title().to_string()).collect(), at)
+            PopUpButton::new(titles.clone(), at)
                 .on_change(move |_, i| r.borrow_mut().push(Req::Level(i))),
         );
+        // A scope to add: those it has no setting for yet.
+        let free: Vec<String> = s
+            .scopes
+            .iter()
+            .filter(|n| !scoped.iter().any(|x| &x.scope == *n))
+            .cloned()
+            .collect();
+        if !free.is_empty() {
+            let row = tree.add_child(self.pane, Panel::new(row_style(8.0)));
+            let r = self.reqs.clone();
+            let mut options = vec!["Add scope…".to_string()];
+            options.extend(free.iter().cloned());
+            tree.add_child(
+                row,
+                PopUpButton::new(options, 0).on_change(move |_, k| {
+                    if k > 0 {
+                        r.borrow_mut().push(Req::AddScope(k - 1));
+                    }
+                }),
+            );
+        }
         if d.as_reported
             && s.store
                 .profile()
@@ -786,6 +872,11 @@ impl InspectionsPage {
                             if e.level == Some(Level::Custom(old.clone())) {
                                 e.level = Some(Level::Custom(name.clone()));
                             }
+                            for sc in &mut e.scopes {
+                                if sc.level == Level::Custom(old.clone()) {
+                                    sc.level = Level::Custom(name.clone());
+                                }
+                            }
                         }
                     }
                 }
@@ -813,6 +904,77 @@ impl InspectionsPage {
                 }
                 self.save();
             }
+            r @ (Req::AddScope(_)
+            | Req::ScopeOn(..)
+            | Req::ScopeLevel(..)
+            | Req::ScopeUp(_)
+            | Req::ScopeDown(_)
+            | Req::RemoveScope(_)) => self.scope_req(tree, r),
+        }
+    }
+
+    /// The selected inspection's settings in scopes changed (D-724).
+    fn edit_scopes(
+        &mut self,
+        tree: &mut WidgetTree,
+        f: impl FnOnce(&Shown, &mut Vec<ScopedEntry>),
+    ) {
+        let Some(i) = self.selected else { return };
+        let mut s = self.shown.borrow_mut();
+        let id = s.defs[i].id.clone();
+        let mut list = s.store.profile().scoped(&id).to_vec();
+        f(&s, &mut list);
+        s.store.profile_mut().edit_scopes(&id, |l| *l = list);
+        drop(s);
+        self.save();
+        self.build_pane(tree);
+    }
+
+    fn scope_req(&mut self, tree: &mut WidgetTree, r: Req) {
+        let sel = self.selected.unwrap_or(0);
+        match r {
+            Req::AddScope(k) => self.edit_scopes(tree, |s, list| {
+                let d = &s.defs[sel];
+                let free: Vec<&String> = s
+                    .scopes
+                    .iter()
+                    .filter(|n| !list.iter().any(|x| &x.scope == *n))
+                    .collect();
+                if let Some(name) = free.get(k) {
+                    // As the inspection is everywhere else, to start with.
+                    list.push(ScopedEntry {
+                        scope: (*name).clone(),
+                        enabled: s.enabled(d),
+                        level: s.level(d),
+                    });
+                }
+            }),
+            Req::ScopeOn(k, on) => self.edit_scopes(tree, |_, list| {
+                if let Some(x) = list.get_mut(k) {
+                    x.enabled = on;
+                }
+            }),
+            Req::ScopeLevel(k, l) => self.edit_scopes(tree, |s, list| {
+                if let (Some(x), Some(level)) = (list.get_mut(k), s.store.levels().get(l)) {
+                    x.level = level.clone();
+                }
+            }),
+            Req::ScopeUp(k) => self.edit_scopes(tree, |_, list| {
+                if k > 0 && k < list.len() {
+                    list.swap(k - 1, k);
+                }
+            }),
+            Req::ScopeDown(k) => self.edit_scopes(tree, |_, list| {
+                if k + 1 < list.len() {
+                    list.swap(k, k + 1);
+                }
+            }),
+            Req::RemoveScope(k) => self.edit_scopes(tree, |_, list| {
+                if k < list.len() {
+                    list.remove(k);
+                }
+            }),
+            _ => {}
         }
     }
 
@@ -922,7 +1084,13 @@ mod tests {
         let root = tree.add(Panel::new(Style::default()));
         let draft = Rc::new(RefCell::new(Settings::new(crate::settings::platform())));
         select_next(Some("clippy::unwrap_used"));
-        let mut page = InspectionsPage::build(&mut tree, root, draft.clone(), catalogue());
+        let mut page = InspectionsPage::build(
+            &mut tree,
+            root,
+            draft.clone(),
+            catalogue(),
+            vec!["Project Test Files".into(), "Docs".into()],
+        );
         // Opened down to the inspection asked for.
         assert_eq!(page.selected_id().as_deref(), Some("clippy::unwrap_used"));
         assert_eq!(
@@ -988,6 +1156,39 @@ mod tests {
             (store.current.as_str(), store.ide.len()),
             (PROJECT_DEFAULT, 1)
         );
+        // Settings in scopes (D-724): added as the inspection is, then
+        // changed, ordered and removed.
+        page.handle(&mut tree, Req::AddScope(1));
+        page.handle(&mut tree, Req::AddScope(0));
+        let scoped = |d: &Rc<RefCell<Settings>>| {
+            Store::from_settings(&d.borrow())
+                .project
+                .scoped("clippy::unwrap_used")
+                .iter()
+                .map(|s| (s.scope.clone(), s.enabled, s.level.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            scoped(&draft),
+            [
+                ("Docs".to_string(), false, Level::Custom("Mine".into())),
+                (
+                    "Project Test Files".to_string(),
+                    false,
+                    Level::Custom("Mine".into())
+                )
+            ]
+        );
+        page.handle(&mut tree, Req::ScopeOn(1, true));
+        page.handle(&mut tree, Req::ScopeLevel(1, 0));
+        page.handle(&mut tree, Req::ScopeUp(1));
+        assert_eq!(
+            scoped(&draft)[0],
+            ("Project Test Files".to_string(), true, Level::Error)
+        );
+        page.handle(&mut tree, Req::RemoveScope(1));
+        page.handle(&mut tree, Req::RemoveScope(0));
+        assert!(scoped(&draft).is_empty());
         // Search: what matches, its groups open.
         page.handle(&mut tree, Req::Filter("typo".into()));
         assert_eq!(page.row_texts(), ["Proofreading", "Typo"]);

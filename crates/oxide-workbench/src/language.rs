@@ -116,6 +116,10 @@ pub struct LanguageContributions {
     /// Its inspections (D-710): the catalogue, how its server's problems
     /// map to them, suppressing them, and passes OxIDE runs itself.
     pub inspections: Vec<crate::inspections::InspectionContribution>,
+    /// Words the spellchecker knows in any file (D-723): its keywords,
+    /// types and tools (one a line; `#` lines are comments), which the
+    /// platform's list doesn't name.
+    pub dictionary: Vec<&'static str>,
     /// Settings it declares, and how they configure its server (D-160).
     pub settings: Vec<crate::settings::SettingDef>,
     pub server_config: Vec<ServerConfig>,
@@ -1853,6 +1857,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.hierarchy.extend(c.hierarchy);
         all.intentions.extend(c.intentions);
         all.inspections.extend(c.inspections);
+        all.dictionary.extend(c.dictionary);
         all.symbol_icons.extend(c.symbol_icons);
         all.settings.extend(c.settings);
         all.server_config.extend(c.server_config);
