@@ -325,6 +325,8 @@ Done: D-690 to D-697.
 - [x] cURL conversion (§6 HTTP Client; Medium): D-804
 - [x] HTTP scratch files (§6 HTTP Client; Medium): D-800 (⇧⌘N ▸ HTTP Request), D-801 (`<>` references in scratches)
 
+Done: D-786 to D-859 (review fixes D-834 to D-859; scripts D-830, D-833), answers D-860.
+
 ### S13. Project, inspections and Cargo.toml
 
 **Goal:** Inspect Code, inspection profiles, severities and suppression, the Project view (errors, options, its context menu, new Rust files, modules and crates), toolchain and environment settings, project trust and Safe Mode, scopes, Cargo.toml's crate completion and version hints, and spellchecking.

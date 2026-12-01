@@ -11319,6 +11319,20 @@ The folder's stamp was its newest file time, which doesn't change when another w
 
 - **What:** the prompt sits under the tab (`TabBar::tab_rect`), at least 240 px wide, not at the bar's start (a `* 0.0` left in). Test: as D-858's, the second tab's prompt right of the first's.
 
+### D-860 · Answers on S12 and the MCP tokens (user)
+
+Chris's answers ("yes" to each) to the questions left open by S12 and the per-app MCP tokens:
+
+- **External Tools stay held in Safe Mode (user).** As D-820 built: a tool in an untrusted project asks Trust Project? first. No change.
+- **Local History keeps 5 days and at most 512 MB per project (user).** D-816's defaults stand. No change.
+- **Each terminal tab keeps its own command history, as IntelliJ does (user).** D-793 left history to the shell's one file; restored tabs now get a history file of their own. Built under D-861 onwards.
+- **Terminal completion reads the typed line from the screen (user).** D-791's trade-off (no shell-integration scripts in the user's rc files; no aliases or functions) stands. No change.
+- **The old shared MCP token is retired automatically (user).** D-779 kept it until revoked; clients set up with it move to tokens of their own and the old token stops working. Built under D-866 onwards.
+- **OxIDE's own agent sessions use an internal MCP token (user),** not listed among the client apps in Settings ▸ Tools ▸ MCP Server. Built under D-866 onwards.
+- **The private environment file wins over the public one (user),** as D-803/D-830 built. No change.
+- **A request's own header wins over one set by `client.global.headers.set` (user),** as D-830 built. No change.
+- **Trusted Locations sits in Build, Execution, Deployment (user),** as D-783 moved it. No change.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
