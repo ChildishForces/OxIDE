@@ -235,6 +235,8 @@ impl Page {
                     height: Dimension::length(BODY_H),
                 },
                 flex_shrink: 0.0,
+                // The list and the form as tall as the body.
+                align_items: AlignItems::STRETCH,
                 ..row(12.0)
             }),
         );
@@ -449,10 +451,8 @@ impl Page {
                 );
                 tree.add_child(
                     self.form,
-                    Label::new(
-                        "Files in the scope get the colour in the Project view and their editor tabs. The first colour whose scope holds a file is its colour.",
-                    )
-                    .color(theme::UI_TEXT_SECONDARY),
+                    Label::new("A file takes the colour of the first row whose scope holds it.")
+                        .color(theme::UI_TEXT_SECONDARY),
                 );
             }
         }

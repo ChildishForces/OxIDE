@@ -10012,7 +10012,7 @@ IntelliJ's scopes: named sets of files, local or shared, written in its scope la
 - **Not built:**
   - Scopes in inspections and refactorings: OxIDE's inspections come from the servers (another agent's Inspect Code may take a scope).
   - IntelliJ's Scratches and Recently Viewed/Changed scopes: Scratches are S12's.
-- **Verified:** scope language unit tests; workbench tests (Find in Files narrowed by a scope; the Project view's scope view; the Scopes page's Add, live status, Exclude Recursively, a shared scope written to `.oxide/scopes.toml`).
+- **Verified:** live snapshots of Settings ▸ Scopes ("Handlers (shared)", "6 files in the scope", the project's tree) and File Colors; scope language unit tests; workbench tests (Find in Files narrowed by a scope; the Project view's scope view; the Scopes page's Add, live status, Exclude Recursively, a shared scope written to `.oxide/scopes.toml`).
 
 ### D-736 · File colours by scope
 
