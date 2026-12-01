@@ -954,6 +954,18 @@ pub fn beep() {
     objc2_app_kit::NSBeep();
 }
 
+/// Whether the event AppKit is dispatching is a key press (D-851): a
+/// menu item chosen by its key equivalent rather than with the mouse.
+/// Asked from the menu's handler, which AppKit calls during that event.
+pub fn current_event_is_key() -> bool {
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return false;
+    };
+    objc2_app_kit::NSApplication::sharedApplication(mtm)
+        .currentEvent()
+        .is_some_and(|e| e.r#type() == objc2_app_kit::NSEventType::KeyDown)
+}
+
 pub fn play_sound(path: &std::path::Path, volume: f32) -> bool {
     use objc2::AllocAnyThread;
     use objc2_app_kit::NSSound;

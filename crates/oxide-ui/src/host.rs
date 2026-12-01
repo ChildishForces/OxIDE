@@ -98,8 +98,9 @@ pub enum UiEvent {
     Accessibility(accesskit_winit::Event),
     /// A background thread has results for the view; see [`Waker`].
     Wake,
-    /// A native menu item was chosen; the payload is its id.
-    Menu(String),
+    /// A native menu item was chosen: its id, and whether by its key
+    /// equivalent (D-851).
+    Menu(String, bool),
     /// A window asked for from outside (another launch, the Finder): a
     /// command line for [`App::open`].
     Open(Vec<String>),
@@ -262,12 +263,15 @@ impl Cx {
         Waker(self.proxy.clone())
     }
 
-    /// Delivers a menu item id to [`View::menu_item`] on the UI thread.
+    /// Delivers a menu item id to [`View::menu_item`] on the UI thread,
+    /// with whether its key equivalent chose it (asked now, while AppKit
+    /// dispatches the event; D-851).
     pub fn menu_sender(&self) -> impl Fn(String) + Send + Sync + 'static {
         let proxy = std::sync::Mutex::new(self.proxy.clone());
         move |id| {
+            let by_key = crate::platform::current_event_is_key();
             if let Ok(p) = proxy.lock() {
-                let _ = p.send_event(UiEvent::Menu(id));
+                let _ = p.send_event(UiEvent::Menu(id, by_key));
             }
         }
     }
@@ -383,9 +387,10 @@ pub trait View: 'static {
         let _ = cx;
     }
 
-    /// A native menu item was chosen (see [`Cx::menu_sender`]).
-    fn menu_item(&mut self, cx: &mut Cx, id: &str) {
-        let _ = (cx, id);
+    /// A native menu item was chosen (see [`Cx::menu_sender`]); `by_key`:
+    /// by its key equivalent, not the mouse (D-851).
+    fn menu_item(&mut self, cx: &mut Cx, id: &str, by_key: bool) {
+        let _ = (cx, id, by_key);
     }
 
     /// The app is about to exit (window closed or Quit): last chance to
@@ -2145,10 +2150,10 @@ impl Host {
                 self.open_requested(event_loop, args, None);
             }
             // A menu's choice goes to the window with the keys.
-            UiEvent::Menu(id) => {
+            UiEvent::Menu(id, by_key) => {
                 if let Some(k) = self.key_index() {
                     let top = &mut self.tops[k];
-                    top.view.menu_item(&mut top.cx, &id);
+                    top.view.menu_item(&mut top.cx, &id, by_key);
                 }
             }
         }
@@ -2259,7 +2264,10 @@ fn snapshot_step(
     let view = &mut top.view;
     let cx = &mut top.cx;
     match step.split_once(':') {
-        Some(("action", a)) => view.menu_item(cx, a),
+        Some(("action", a)) => view.menu_item(cx, a, false),
+        // A menu item chosen by its key equivalent, as AppKit sends it
+        // (D-851): what the item's keys are bound to ahead of it first.
+        Some(("menukey", a)) => view.menu_item(cx, a, true),
         // Typing goes to the window with focus (ADR 0013).
         Some(("text", t)) => {
             let e = WindowEvent::Ime(winit::event::Ime::Commit(t.to_string()));

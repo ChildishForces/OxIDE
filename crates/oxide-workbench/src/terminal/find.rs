@@ -133,8 +133,8 @@ pub(crate) struct FindBar {
     /// What was searched: the session's content version and the query.
     searched: Option<(u64, Query)>,
     searched_at: Option<Instant>,
-    /// The current match, as a line from the scrollback's top and a
-    /// column (kept through new output).
+    /// The current match, as its line's id (D-855) and a column (kept
+    /// through new output).
     current: Option<(i64, usize)>,
     /// Why the query can't search (a bad pattern).
     error: Option<String>,
@@ -306,21 +306,19 @@ impl FindBar {
                 Vec::new()
             }
         };
-        let history = v.session.history_size() as i64;
         // A new query goes to the newest match; new output keeps the one
-        // it was on (else the nearest after it).
-        let current = if fresh {
-            found.len().checked_sub(1)
-        } else {
-            self.current.and_then(|(abs, col)| {
-                let line = abs - history;
-                found
-                    .iter()
-                    .position(|f| (f.start.line as i64, f.start.col) >= (line, col))
-                    .or(found.len().checked_sub(1))
-            })
+        // it was on (else the nearest after it), by its line's id (D-855),
+        // wherever output has moved it; the newest if its line is gone.
+        let current = match self.current {
+            _ if fresh => found.len().checked_sub(1),
+            Some((line, col)) if v.session.has_line(line) => found
+                .iter()
+                .position(|f| (f.start.line, f.start.col) >= (line, col))
+                .or(found.len().checked_sub(1)),
+            Some(_) => found.len().checked_sub(1),
+            None => None,
         };
-        self.current = current.map(|i| abs(&found[i], history));
+        self.current = current.map(|i| at(&found[i]));
         let reveal = current.map(|i| found[i]);
         let mut damage = v.set_search(found, current);
         if fresh && let Some(f) = reveal {
@@ -342,17 +340,16 @@ impl FindBar {
         if n == 0 {
             return;
         }
-        let history = v.session.history_size() as i64;
-        let at = self
+        let here = self
             .current
-            .and_then(|c| found.iter().position(|f| abs(f, history) == c));
-        let i = match (at, up) {
+            .and_then(|c| found.iter().position(|f| at(f) == c));
+        let i = match (here, up) {
             (Some(i), true) => (i + n - 1) % n,
             (Some(i), false) => (i + 1) % n,
             (None, true) => n - 1,
             (None, false) => 0,
         };
-        self.current = Some(abs(&found[i], history));
+        self.current = Some(at(&found[i]));
         let mut damage = v.set_search(found.clone(), Some(i));
         v.reveal(found[i]);
         damage.push(tree.frame(view));
@@ -365,10 +362,9 @@ impl FindBar {
         let (n, i) = tree
             .get_mut_quiet::<TerminalView>(view)
             .map(|v| {
-                let history = v.session.history_size() as i64;
                 let i = self
                     .current
-                    .and_then(|c| v.search().iter().position(|f| abs(f, history) == c));
+                    .and_then(|c| v.search().iter().position(|f| at(f) == c));
                 (v.search().len(), i)
             })
             .unwrap_or((0, None));
@@ -383,9 +379,9 @@ impl FindBar {
     }
 }
 
-/// A match's start as a line from the scrollback's top and a column.
-fn abs(f: &Found, history: i64) -> (i64, usize) {
-    (history + f.start.line as i64, f.start.col)
+/// A match's start: its line's id (D-855) and column.
+fn at(f: &Found) -> (i64, usize) {
+    (f.start.line, f.start.col)
 }
 
 /// The query as a matcher of one line's text, giving char ranges; `None`

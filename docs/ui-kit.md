@@ -114,6 +114,8 @@ KeyDown ─► Keystroke (base key + modifiers, e.g. "cmd+shift+z")
 - **Items are actions.** A menu item's title comes from the `ActionRegistry` and its shortcut from the `Keymap`. Choosing it calls `KitWindow::perform_action`, the same path as pressing its keys. To add a command to a menu, register its title, bind its keys and list it in the `MenuBar`.
 - **Enabled state** comes from `validate_action`, re-checked after every event (0.41 µs for 13 items). Only changed items are updated natively.
 - **Only Cmd/Ctrl shortcuts are key equivalents.** The OS gives key equivalents to the menu before the window, so plain keys stay in the keymap, where the editor and the input method see them first.
+- **A key equivalent keeps the keymap's order (D-851).** An item chosen by its keys (`platform::current_event_is_key`, asked while AppKit dispatches; `View::menu_item`'s `by_key`) runs what its keystroke is bound to ahead of its own action first (`menu::key_equivalent_actions`; `Keymap::bind_first`, e.g. ⌘K clearing a terminal session before Commit), the first handled winning, as when the window gets the keys; a click runs only the item's. Such an item is enabled while any of them validates. Snapshot scripts send `menukey:<action>` for this path, `action:<action>` for a click.
+- **`PopupList::on_accept_by`** tells how a row was accepted (`Accepted::Enter`, `Tab`, `Click`; D-853).
 - **A shortcut runs once.** If the item is enabled the menu takes the key; if it's disabled the key reaches the keymap as usual.
 - **Platforms:** `NSMenu` on macOS (with the Window and Help menus registered with AppKit) and a window menu on Windows. Linux (GTK/KDE) comes with the Linux port.
 - **Debugging:** `OXIDE_LOG_ACTIONS=1` prints each keystroke, menu choice and action.

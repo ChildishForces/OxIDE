@@ -11185,6 +11185,60 @@ The folder's stamp was its newest file time, which doesn't change when another w
 
 `$ColumnNumber$`, `$SelectionStartColumn$` and `$SelectionEndColumn$` counted characters; IntelliJ's are logical columns, a tab reaching the next tab stop. They're now `logical_column(line, col, tab)` + 1, the tab width the file's (`Indent::width`, the editor's). Verified: `tool_runs::tests::columns_expand_tabs` (a line starting with a tab: column 4 + width, was 2).
 
+### D-850 · Dropped paths and completions never type a control character (S12 review; corrects D-792)
+
+- **What:** a file dropped on a terminal session, and every completion item, is escaped for the session's shell (`completion::escape_for`, `ShellKind` from the shell's name) as IntelliJ's reworked terminal does (`TerminalTextEscaping.kt`, read in intellij-community's master): in a Unix shell a backslash before a space or special character (D-792's single quotes replaced, so drops and completions are written alike), and a control character (below 0x20, or DEL; IntelliJ's `isControlCharacter`) as ANSI-C `$'\ooo'`; fish `\xHH`; PowerShell single quotes (`''` for a quote) and `cmd` double quotes, control characters left out (IntelliJ removes them there too). Completion's labels show them as `?`. Pastes drop C0 control characters other than tab and new line (`oxide_terminal::paste_bytes`; xterm's `allowPasteControls` off), bracketed or not.
+- **Why:** a review reproduced it in bash 3.2 and zsh: a file named `x<⌃C>\ntouch PWNED\n`, single-quoted, reached the tty as is; ⌃C is the driver's (SIGINT), so the quoted line went and `touch PWNED` ran, bracketed paste or not, and completion typed through `type_text`, never bracketed. Nothing typed for a name now holds a control character.
+- **Tests:** `terminal::completion::tests::control_characters_are_never_typed`; `terminal::tests::a_dropped_name_with_control_characters_runs_nothing` (a real `/bin/sh`: such a file dropped after `cat ` prints its contents and creates nothing; with the old quoting it fails); `oxide-terminal`'s `pastes_drop_control_characters`. Seen in a headless OxIDE snapshot: the drop typed `…/x$'\003'$'\012'touch\ PWNED` as one argument and nothing ran.
+
+### D-851 · A menu item's key equivalent keeps the keymap's order (S12 review; corrects D-790)
+
+- **What:** when AppKit fires a menu item by its key equivalent, the actions that keystroke is bound to ahead of the item's own (`Keymap::bind_first`) get the first chance, in order, the first handled winning, as when the window gets the keys; a click runs only the item's action. `platform::current_event_is_key` (macOS: `NSApp.currentEvent` is a key down) is asked in the menu's handler, while AppKit dispatches, and travels with `UiEvent::Menu` to `View::menu_item(.., by_key)`; `KitWindow` keeps each item's list (`menu::key_equivalent_actions`, made with the menu, so validating stays a lookup) and enables an item while any of them validates (AppKit sends a key equivalent only to an enabled item). Snapshot scripts have `menukey:<action>` for this path.
+- **Why:** D-790's ⌘K, ⌃Space and ⌃↓ only reordered the keymap: the native menu took them first as Git ▸ Commit…, Code Completion and Method Down, and `perform_action`-driven tests skipped the menu. Fixing it once in the platform also covers any later key a context takes first. The terminal mapping Commit to Clear instead would make a click on Git ▸ Commit… clear a focused terminal.
+- **Not verified:** Windows (muda's accelerators there aren't told apart from clicks yet: `current_event_is_key` is false, so a click's behaviour, as before). Live keys weren't pressed (no System Events keystrokes); `osascript` "click menu item" is a click, so it checks only that a click still runs the item.
+- **Checked:** `menu::tests::key_equivalents_keep_the_keymaps_order`; headless OxIDE snapshots (copy under `/tmp/oxide-s12/terminal2/`, scratch state) through the real `menu_item` with the focus in a session: `menukey:git.commit` → `terminal.clear handled=true`, the screen cleared; `menukey:editor.methodDown` → `terminal.showTabs`; `menukey:editor.completeCode` after `git sw` → `terminal.complete`, the popup offering switch; with the focus elsewhere `menukey:git.commit` → `terminal.clear handled=false`, `git.commit handled=true`; a click (`action:git.commit`) in a session opens Commit.
+
+### D-852 · Saved terminal sessions start ahead of the first one asked for (S12 review; corrects D-793)
+
+- **What:** last run's sessions start the first time the Terminal shows or a shown session is asked for (⌘T, Open in Terminal, a drop on the tabs), queued ahead of it (`Terminal::queue_saved`), the new one selected, as IntelliJ restores its tabs and then opens the new one. An agent's command alone (not shown) leaves them kept; `to_json` saves sessions not started yet ahead of the open tabs, whatever else ran.
+- **Why:** D-793 restored only when the window opened empty with nothing queued, and `to_json` then saved only the tabs open, overwriting the kept ones: a run whose first terminal use was ⌘T or an agent's command lost them.
+- **Test:** `terminal::tests::saved_sessions_start_ahead_of_one_asked_for` (⌘T first: Server, Logs, then the new tab, selected; an agent's command first: kept in `to_json`, started when the Terminal shows).
+
+### D-853 · Enter in terminal completion runs the line when the item is what's typed (S12 review; corrects D-791)
+
+- **What:** as IntelliJ's reworked terminal (`TerminalLookupManagerListener.kt`: the chosen item is inserted, then Enter is sent when `isItemFullyTyped`): Enter inserts the chosen item and runs the line when the item is what's typed already, any case, or but for a folder's `/` (`completion::fully_typed`, `chosen_text`); Tab and clicks only insert. Such an item shows the run icon, as IntelliJ marks it. `PopupList::on_accept_by` tells Enter, Tab and a click apart (`Accepted`). Whether ↑↓ were used doesn't matter, as in IntelliJ (the review suggested it might; IntelliJ's code has no such check).
+- **Why:** `ls`⏎ typed a space and `cd src`⏎ a `/`, the popup swallowing Enter.
+- **Tests:** `terminal::completion::tests::enter_runs_the_line_when_the_item_is_typed_already`, `popup::tests::accepting_says_how`; a headless snapshot: `ls` then Enter with the popup open ran `ls`.
+
+### D-854 · Completion only in local shells' sessions (S12 review)
+
+- **What:** the `Completer` gets the focused session only when its tab's `Launch` is the default shell or one from the ⌄ menu, and that shell is a Unix shell or fish (`Terminal::completes`): not SSH sessions (another machine's commands and files), not agents' commands, not PowerShell or `cmd` (their lines aren't read as a Unix shell's words; IntelliJ completes PowerShell, a gap for Windows).
+- **Tests:** `terminal::tests::only_local_shells_complete`, `a_command_session_offers_no_completion` (⌃Space in an agent's `cat`: no popup; fails without the check).
+
+### D-855 · Stable line ids in the terminal: the command line's start and search matches (S12 review; corrects D-789, D-791)
+
+- **What:** `GridPos::line` is a line's id (`i64`): `Session::line_base` counts the lines that have left the screen's top by following the row that was at the top as the grid rotates it up (its cells' address: alacritty rotates rows without moving their cells), so ids hold while the full 10,000-line scrollback drops lines; a lost row (a resize's reflow, more output than the scrollback between two looks) jumps ids past all given (`has_line` then says the line is gone). Counted on every wake (`drain`). The command line's start and the find bar's matches and current match use ids: highlights move with the text between the 250 ms re-searches (drawn through the base). ⌘K keeps the start (the cursor's line, all its rows when it wraps, keeps its id at the top); a resize carries it across the reflow as cells back from the cursor. A resize bumps `Session::version`, so a search runs again; the current match falls back to the newest if its line is gone.
+- **Why:** the start was kept as scrollback size + row, wrong once the scrollback was full (a command wrapping at the screen's foot scrolls without the history growing) or after a reflow; ⌘K dropped it, so `git ch` ⌘K then completion read only new text; matches sat on the wrong rows until the next search.
+- **Tests:** `oxide-terminal`'s `the_command_lines_start_holds_through_scrolling_clear_and_resize` (full scrollback, a 206-character line wrapping past the foot, ⌘K, narrowed to 40 columns), `matches_move_with_their_text_as_output_scrolls` (a match keeps its text through 50 lines of scrolling with the scrollback full, a search again gives the same id, gone after 10,100 more).
+- **Revisit:** if alacritty ever copies rows when scrolling, `line_base` would see every scroll as a lost row (ids would jump; nothing wrong would be shown, the start and matches dropped instead).
+
+### D-856 · Escaping follows IntelliJ's sets, plus `#` and `~`
+
+- **What:** the Unix escape set is IntelliJ's (space, `` ` ``, `$`, quotes, brackets, `|;&!*?\`) plus `#` and `~` and any whitespace, as OxIDE's completion had: a word starting `#` or `~` would otherwise be a comment or a home folder.
+
+### D-857 · Terminal review fixes: how they were checked
+
+- `cargo clippy --workspace --release --all-targets`: no warnings; `cargo test --workspace`: green; the terminal and popup tests under `OXIDE_VERIFY_LAYOUT=panic`; `editor-spike` and `kit-spike --verify-partial`: 0 differing pixels. Headless snapshots as in D-850, D-851 and D-853, on a copy of `fixtures/axum-service` under `/tmp/oxide-s12/terminal2/` with scratch state.
+- A stray run during the checks (the binary started with `--help` from the copy's folder, no `OXIDE_STATE_DIR`) opened the copy with the real state: it added it to `recent.json` and made its state folder; both were removed at once.
+
+### D-858 · The terminal's drop hint is described for screen readers
+
+- **What:** `DropHint` (D-786) fills `accessibility()`: a pane, "Drop the tab here". Test: `rename_asks_under_the_tab_and_the_drop_hint_is_described`.
+
+### D-859 · Rename Session… asks under the session's tab (corrects D-787)
+
+- **What:** the prompt sits under the tab (`TabBar::tab_rect`), at least 240 px wide, not at the bar's start (a `* 0.0` left in). Test: as D-858's, the second tab's prompt right of the first's.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

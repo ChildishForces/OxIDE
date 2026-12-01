@@ -223,6 +223,10 @@ pub struct KitWindow<D: WindowDelegate = ()> {
     /// `None` keeps the OS default. Change it before `run`.
     pub menu_bar: Option<MenuBar>,
     native_menu: Option<NativeMenu>,
+    /// Menu items whose key equivalent is bound to other actions ahead of
+    /// theirs (D-851): what the keys run, in order, the item's own last.
+    /// Made with the menu.
+    menu_keys: std::collections::HashMap<Action, Vec<Action>>,
     /// `OXIDE_LOG_ACTIONS=1`: print every action performed, and its source.
     log_actions: bool,
     last_click: Option<(Instant, (f32, f32), u8)>,
@@ -331,6 +335,7 @@ impl<D: WindowDelegate> KitWindow<D> {
             registry: ActionRegistry::standard(),
             menu_bar: Some(MenuBar::standard("OxIDE")),
             native_menu: None,
+            menu_keys: Default::default(),
             log_actions: std::env::var_os("OXIDE_LOG_ACTIONS").is_some(),
             last_click: None,
             buttons_down: 0,
@@ -567,7 +572,13 @@ impl<D: WindowDelegate> KitWindow<D> {
     /// state the moment a key is pressed; only changed items touch AppKit.
     fn validate_menu(&mut self) {
         if let Some(mut menu) = self.native_menu.take() {
-            menu.validate(|a| self.validate_action(a));
+            // An item is on while its own action applies, or one its key
+            // equivalent is bound to ahead of it does (D-851): AppKit sends
+            // an item's keys only while it's on.
+            menu.validate(|a| match self.menu_keys.get(a) {
+                Some(v) => v.iter().any(|a| self.validate_action(a)),
+                None => self.validate_action(a),
+            });
             self.native_menu = Some(menu);
         }
     }
@@ -628,6 +639,13 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                 &cx.window,
                 cx.menu_sender(),
             ));
+            self.menu_keys = bar
+                .actions()
+                .into_iter()
+                .map(|a| super::menu::key_equivalent_actions(&self.keymap, a))
+                .filter(|v| v.len() > 1)
+                .filter_map(|v| Some((v.last()?.clone(), v)))
+                .collect();
             self.validate_menu();
         }
         // `OXIDE_START_ACTIONS`: once, a second after the first frame.
@@ -982,17 +1000,24 @@ impl<D: WindowDelegate> View for KitWindow<D> {
         self.after_event(cx, handled);
     }
 
-    fn menu_item(&mut self, cx: &mut Cx, id: &str) {
-        // Menu ids are action names. Same path as the item's shortcut.
+    fn menu_item(&mut self, cx: &mut Cx, id: &str, by_key: bool) {
+        // Menu ids are action names. Same path as the item's shortcut: by
+        // its key equivalent, what the keys are bound to ahead of the item
+        // gets the first chance, as when the window gets the keys (D-851:
+        // ⌘K clears a terminal before it's Commit).
         let action = Action(id.to_string().into());
         if self.log_actions {
-            eprintln!("menu {id}");
+            eprintln!("menu {id}{}", if by_key { " (key)" } else { "" });
         }
+        let actions = match self.menu_keys.get(&action) {
+            Some(v) if by_key => v.clone(),
+            _ => vec![action],
+        };
         // A secondary window with focus takes it first (ADR 0013).
         if let Some(win) = self.key_window()
             && let Some(i) = self.tree.windows.iter().position(|w| w.id == win)
         {
-            let handled = self.perform_in_window(i, cx, &action);
+            let handled = actions.iter().any(|a| self.perform_in_window(i, cx, a));
             if let Some(w) = self.tree.window_mut(win) {
                 super::view::flush(&mut w.tree);
             }
@@ -1000,7 +1025,7 @@ impl<D: WindowDelegate> View for KitWindow<D> {
             self.after_event(cx, handled);
             return;
         }
-        let handled = self.perform_action(cx, &action);
+        let handled = actions.iter().any(|a| self.perform_action(cx, a));
         for action in self.tree.take_pending_actions() {
             self.perform_action(cx, &action);
         }
