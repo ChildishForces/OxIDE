@@ -9821,6 +9821,31 @@ S9's first piece: the log menu's items that change history, in IntelliJ's order 
   - **Workbench test on a real repository, through the dialogs:** Edit Message, Squash Commits, Drop (asked first), Undo (changes staged), Reset hard, Cherry-Pick, Revert, Fixup's message.
   - **Live snapshots:** the menu for a commit on the branch, and the Reset dialog.
 
+### D-664 · Interactively Rebase from Here
+
+IntelliJ's rebase dialog, from the log's menu (one commit on the branch, no merges after it).
+
+- **The dialog:** the commit and the ones after it up to `HEAD`, newest first, as the log and IntelliJ's dialog show them. Each row shows its action, hash, subject (a reworded one shows its new subject) and author.
+  - Buttons: Pick, Edit, Reword… (the message dialog from D-663), Squash, Fixup, Drop, Up, Down, Reset. ↑ and ↓ move the selection.
+  - The commits are read off the UI thread (`rewrite::rebase_commits`).
+- **Autosquash:** `fixup!` and `squash!` commits start under the commit they name, set to Fixup or Squash, as `git rebase --autosquash` does. That completes D-663's Fixup… and Squash Into….
+- **Steps:**
+  - A run of squashes ends with one message: the target's (or its reword) with each squashed commit's message added. Fixups add nothing.
+  - Squashing the oldest kept commit is refused with a message and the dialog stays open, since there's nothing before it.
+  - Start Rebasing runs D-663's rewrite, so local changes are stashed around it. An Edit stop or a conflict waits in the existing operation UI.
+- **Differences from IntelliJ:**
+  - Its dialog edits a reword inline in the table; here Reword… opens the message dialog.
+  - It also has ⌥-key shortcuts for the actions; these are buttons only.
+  - It draws dropped rows struck through; here they're grey, since the text renderer has no strikethrough in that path.
+- **Verified:**
+  - **Unit test:** autosquash order, the steps with a squash's joined message, squashing the oldest refused (also when it's dropped).
+  - **Log test:** the new row's enablement.
+  - **Workbench test on a real repository:**
+    - the `fixup!` commit came under `add a` as Fixup;
+    - squashing the oldest was refused and the dialog stayed open;
+    - dropping `b`, moving `c` and starting gave `add c`, `add a`, with the fixup folded in and `b.txt` gone.
+  - **Live snapshot:** the dialog for three commits.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

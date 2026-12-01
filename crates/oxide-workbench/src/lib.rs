@@ -86,6 +86,7 @@ pub mod profile;
 pub mod profiles;
 mod project_widget;
 mod push_dialog;
+mod rebase_dialog;
 pub mod reformat_dialog;
 mod rename;
 mod run;
@@ -571,6 +572,7 @@ enum HistoryDialog {
     /// Edit Commit Message (`Some(id)`) or Squash Commits (the ids).
     Message(history_dialogs::MessageDialog, HistoryEdit),
     Reset(history_dialogs::ResetDialog, String),
+    Rebase(rebase_dialog::RebaseDialog),
     /// A question first: what to do on the first button.
     Ask(WidgetId, Rc<std::cell::Cell<Option<usize>>>, HistoryThen),
 }
@@ -15939,6 +15941,19 @@ impl Workbench {
                 git::Done::GotRevision { path, rev, text } => {
                     self.got_revision(tree, path, rev, text)
                 }
+                git::Done::RebaseCommits(result) => match result {
+                    Ok((base, commits)) => {
+                        let branch = self
+                            .git
+                            .branches
+                            .current
+                            .clone()
+                            .unwrap_or_else(|| "HEAD".into());
+                        let d = rebase_dialog::RebaseDialog::show(tree, &branch, base, &commits);
+                        self.history_dialog = Some(HistoryDialog::Rebase(d));
+                    }
+                    Err(e) => self.notice = Some(format!("Can't rebase: {}", first_line(&e))),
+                },
                 git::Done::History { id, result } => match result {
                     Ok(commits) => self.git_log.set_history(tree, id, commits),
                     Err(e) => self.notice = Some(format!("Show History: {}", first_line(&e))),
@@ -19034,6 +19049,11 @@ impl Workbench {
                     self.history_message(tree, "Squash Commits", &message, edit);
                 }
             }
+            CommitOp::InteractiveRebase(id) => {
+                self.git.spawn(move |root| {
+                    git::Done::RebaseCommits(oxide_git::rewrite::rebase_commits(root, &id))
+                });
+            }
             _ => {}
         }
     }
@@ -19092,6 +19112,21 @@ impl Workbench {
                         let n = ids.len();
                         self.git.run(&format!("Squashed {n} commits"), move |root| {
                             rewrite::squash(root, &ids, &message)
+                        });
+                    }
+                }
+            }
+            HistoryDialog::Rebase(r) => {
+                let Some(answer) = r.sync(tree) else { return };
+                match answer {
+                    Err(e) => self.notice = Some(e),
+                    Ok(None) => self.history_dialog = None,
+                    Ok(Some(steps)) => {
+                        let base = r.base.clone();
+                        self.history_dialog = None;
+                        self.save_everything(tree);
+                        self.git.run("Rebased", move |root| {
+                            rewrite::rewrite(root, base.as_deref(), &steps)
                         });
                     }
                 }
@@ -23368,6 +23403,96 @@ mod tests {
             tree.get_mut_quiet::<EditorView>(m).unwrap().buffer.text(),
             "fixup! add a"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Interactively Rebase from Here (D-664) on a real repository: the
+    /// `fixup!` commit starts under its target; drop one, move one, and
+    /// the rebase does just that; squashing the oldest is refused.
+    #[test]
+    fn interactive_rebase_from_the_log() {
+        use log::CommitOp;
+        let dir = std::env::temp_dir().join(format!("oxide-irebase-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        let mut ids = Vec::new();
+        for (n, msg) in [
+            ("a", "add a"),
+            ("b", "add b"),
+            ("c", "add c"),
+            ("a2", "fixup! add a"),
+        ] {
+            std::fs::write(dir.join(format!("{n}.txt")), "x\n").unwrap();
+            git(&["add", "."]);
+            git(&["commit", "-qm", msg]);
+            ids.push(git(&["rev-parse", "HEAD"]).trim().to_string());
+        }
+        let dir = dir.canonicalize().unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let subjects = || oxide_git::cli::git(&dir, &["log", "--format=%s"]).unwrap_or_default();
+        let pump =
+            |wb: &mut Workbench, tree: &mut WidgetTree, until: &dyn Fn(&Workbench) -> bool| {
+                for _ in 0..400 {
+                    wb.run_git(tree);
+                    wb.run_history_dialog(tree);
+                    if until(wb) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("timed out: {} {:?}", subjects(), wb.notice)
+            };
+        wb.commit_op(&mut tree, CommitOp::InteractiveRebase(ids[0].clone()));
+        pump(&mut wb, &mut tree, &|wb| {
+            matches!(wb.history_dialog, Some(HistoryDialog::Rebase(_)))
+        });
+        let Some(HistoryDialog::Rebase(r)) = wb.history_dialog.as_mut() else {
+            unreachable!()
+        };
+        use rebase_dialog::RebaseAction as A;
+        assert_eq!(
+            r.rows_for_tests(),
+            [
+                (ids[0].clone(), A::Pick),
+                (ids[3].clone(), A::Fixup),
+                (ids[1].clone(), A::Pick),
+                (ids[2].clone(), A::Pick)
+            ]
+        );
+        // Squashing the oldest: refused, the dialog stays.
+        r.press_for_tests(&mut tree, &ids[0], "squash");
+        r.start_for_tests();
+        wb.run_history_dialog(&mut tree);
+        assert!(
+            wb.notice
+                .as_deref()
+                .is_some_and(|n| n.contains("can't be squashed"))
+        );
+        let Some(HistoryDialog::Rebase(r)) = wb.history_dialog.as_mut() else {
+            panic!("still open")
+        };
+        r.press_for_tests(&mut tree, &ids[0], "pick");
+        // Drop b; move c down (earlier), under the fixup.
+        r.press_for_tests(&mut tree, &ids[1], "drop");
+        r.press_for_tests(&mut tree, &ids[2], "down");
+        r.start_for_tests();
+        pump(&mut wb, &mut tree, &|_| {
+            subjects() == "add b\nadd c\nadd a" || subjects() == "add c\nadd a"
+        });
+        assert_eq!(subjects(), "add c\nadd a");
+        assert!(dir.join("a2.txt").exists(), "the fixup folded into add a");
+        assert!(!dir.join("b.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

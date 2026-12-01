@@ -263,6 +263,13 @@ The menu also changes history:
 - **Fixup…** and **Squash Into…**: open the Commit window with a `fixup!` or `squash!` message for that commit. Commit what's staged with it, and an interactive rebase folds it in.
 - **Drop Commits**: takes the selected commits out of the branch, after asking.
 - **Squash Commits…**: makes the selected commits one, with the message you edit.
+- **Interactively Rebase from Here…**: a dialog listing that commit and the ones after it, newest first. Choose what happens to each:
+  - **Pick** keeps it as it is, **Edit** stops after it so you can change it, and **Reword…** gives it a new message;
+  - **Squash** folds it into the commit before it, adding its message, and **Fixup** folds it in, dropping its message;
+  - **Drop** leaves it out;
+  - **Up** and **Down** move it, and **Reset** starts again.
+
+  `fixup!` and `squash!` commits start under the commit they name, set to Fixup or Squash. **Start Rebasing** runs it. An Edit stop, or a conflict, waits for Continue in the Branches popup.
 
 These work on commits of the current branch. Your local changes are set aside and put back around a rewrite. If a commit has already been pushed, you're warned that pushing again will need a force push. Rewritten or dropped commits aren't lost: `git reflog` still lists them. If a rewrite stops at a conflict, continue or abort it from the Branches popup, as any rebase.
 

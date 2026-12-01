@@ -129,6 +129,9 @@ pub enum Done {
         editor: WidgetId,
         result: Result<oxide_git::blame::Blame, String>,
     },
+    /// Interactively Rebase from Here's commits (D-664): the base and the
+    /// commits, oldest first.
+    RebaseCommits(Result<(Option<String>, Vec<oxide_git::Commit>), String>),
     /// A History tab's commits (D-659), each with the file's name there.
     History {
         id: u32,

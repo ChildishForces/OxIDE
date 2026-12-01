@@ -108,6 +108,8 @@ pub enum CommitOp {
         ids: Vec<String>,
         message: String,
     },
+    /// Interactively Rebase from Here… (D-664).
+    InteractiveRebase(String),
 }
 
 /// A row of a commit's menu.
@@ -632,6 +634,7 @@ impl LogView {
             })),
             all_on && ids.len() >= 2 && no_merges,
         );
+        let rebase = mine(op(CommitOp::InteractiveRebase), all_on && no_merges);
         let child = one
             .as_ref()
             .and_then(|id| self.child_of(id))
@@ -660,6 +663,7 @@ impl LogView {
             Some(("Squash Into\u{2026}", into(true))),
             Some(("Drop Commits", drop)),
             Some(("Squash Commits\u{2026}", squash)),
+            Some(("Interactively Rebase from Here\u{2026}", rebase)),
             None,
             Some(("New Branch\u{2026}", op(CommitOp::NewBranch))),
             Some(("New Tag\u{2026}", op(CommitOp::NewTag))),
@@ -3085,7 +3089,7 @@ mod tests {
         // Parent Commit, then Copy Revision Number.
         click(&mut tree, 1, none, MouseButton::Right);
         assert_eq!(log.selection_for_tests(&mut tree), ["c2"]);
-        log.choose_for_tests(&mut tree, 16);
+        log.choose_for_tests(&mut tree, 17);
         log.sync(&mut tree);
         assert_eq!(log.selection_for_tests(&mut tree), ["c1"]);
         click(&mut tree, 2, none, MouseButton::Right);
@@ -3106,7 +3110,7 @@ mod tests {
             log.menu_enabled_for_tests(&mut tree),
             [
                 true, false, true, true, false, true, true, false, true, true, true, true, false,
-                true, true, true, true
+                true, true, true, true, true
             ]
         );
         // HEAD itself: Undo too; two selected: Squash Commits.

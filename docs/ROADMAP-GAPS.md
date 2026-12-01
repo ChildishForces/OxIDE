@@ -245,7 +245,7 @@
 
 **Needs:** S8, for the log's context menu.
 
-- [ ] **Interactive rebase** (§4 Merge, rebase and cherry-pick; High)
+- [x] **Interactive rebase** (§4 Merge, rebase and cherry-pick; High)
 - [x] **Cherry-pick from the log** (§4 Merge, rebase and cherry-pick; High)
 - [ ] Cherry-Pick Selected Changes (§4 Merge, rebase and cherry-pick; Medium)
 - [ ] Changelists (§4 Changelists; Medium)

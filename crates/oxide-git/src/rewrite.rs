@@ -113,6 +113,39 @@ pub fn commits_since(root: &Path, base: Option<&str>) -> Result<Vec<String>, Str
         .collect())
 }
 
+/// Interactively Rebase from Here: `id` and the commits after it up to
+/// `HEAD`, oldest first, with their messages, and the base (`id`'s
+/// parent; `None`: it's the first commit).
+pub fn rebase_commits(
+    root: &Path,
+    id: &str,
+) -> Result<(Option<String>, Vec<crate::Commit>), String> {
+    if !on_branch(root, id) {
+        return Err("That commit isn't on the current branch".into());
+    }
+    let base = parent(root, id);
+    let range = match &base {
+        Some(b) => format!("{b}..HEAD"),
+        None => "HEAD".into(),
+    };
+    let merges = git(root, &["rev-list", "--merges", &range])?;
+    if !merges.trim().is_empty() {
+        return Err("There are merge commits in the way; rewriting would flatten them".into());
+    }
+    let format = format!(
+        "--format=%H{f}%P{f}%an{f}%ae{f}%at{f}%ai{f}%B{r}",
+        f = crate::cli::FIELD,
+        r = crate::cli::RECORD
+    );
+    let mut commits = crate::cli::parse_log(&crate::cli::git_raw(
+        root,
+        &["log", &format, "--reverse", &range],
+    )?);
+    // `--reverse` with a range keeps the order oldest first.
+    commits.retain(|c| !c.id.is_empty());
+    Ok((base, commits))
+}
+
 /// The parent of `id` (`None`: it's a root commit).
 pub fn parent(root: &Path, id: &str) -> Option<String> {
     git(root, &["rev-parse", "--verify", "-q", &format!("{id}^")])
