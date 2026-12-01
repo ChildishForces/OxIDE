@@ -154,11 +154,13 @@ Right-click a file or folder to select it and open its menu:
 | Run '…', Debug '…' (tests) | Runs or debugs the tests in the file, for a file with tests, or in the folder, where the project's tooling knows how (for example a Rust package's `tests` folder or the project's own folder), or in all the selected files with tests when several are selected. {{action:run.runContext}} with them selected does the same. See [Tests](doc:tests) |
 | Open In ▸ Finder | Shows it in the Finder (the file manager on other systems) |
 | Open In ▸ Terminal | Opens a new [terminal](doc:terminal) session in that folder |
-| Local History ▸ Show History | The file's [Local History](doc:local-history) (files only) |
+| Local History ▸ Show History | The file's [Local History](doc:local-history); a folder's, the project's or the selected files' changes, where deleted files can be got back. See [Local History](doc:local-history#a-folders-the-projects-or-several-files-history) |
+| Local History ▸ Put Label… | Marks the project as it is now in its [Local History](doc:local-history#labels) |
 | Reload from Disk | Reads the open files there again from the disk, asking first if you've unsaved changes; a folder's tree is read again too |
 | Compare With… | Compares the file with another you choose, in a diff (**Compare Files** when two files are selected) |
 | Compare File with Editor | Compares the file with the one you're editing |
 | Mark Directory as ▸ | Sets a folder's kind (folders only) |
+| Your external tools | Runs an [external tool](doc:external-tools) on that file or folder, under its group |
 | A profile's rows | What the active profiles do with that file, such as attaching a build tool's project file as a project of its own. Your profiles' pages say what theirs are |
 
 The project's own folder has no Cut, Copy, Rename, Move, Delete or Mark Directory as.

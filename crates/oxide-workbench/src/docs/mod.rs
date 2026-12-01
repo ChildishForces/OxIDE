@@ -185,6 +185,7 @@ platform_pages![
     "tests",
     "debugger",
     "live-preview",
+    "external-tools",
     "coding-agents",
     "mcp-server",
     "settings",

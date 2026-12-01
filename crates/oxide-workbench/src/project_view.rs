@@ -78,7 +78,13 @@ pub enum Act {
     /// Two files selected: compared.
     CompareFiles(PathBuf, PathBuf),
     CompareWithEditor(PathBuf),
-    LocalHistory(PathBuf),
+    /// Show History: a file's (its revisions), or a folder's, the
+    /// project's or several files' (their changes, D-815).
+    LocalHistory(Vec<PathBuf>),
+    /// Put Label… (D-817).
+    PutLabel,
+    /// An external tool (its action) run on a file or folder (D-818).
+    RunTool(oxide_ui::kit::Action, PathBuf),
     Reload(Vec<PathBuf>),
     /// Override File Type ▸ the list, or a type chosen (`None`: revert).
     ChooseFileType(PathBuf),
@@ -954,13 +960,12 @@ impl Workbench {
     ) -> Vec<MenuEntry> {
         let file = !path.is_dir();
         let mut out: Vec<MenuEntry> = Vec::new();
-        acts.push(CtxAct::Project(Act::LocalHistory(path.to_path_buf())));
-        // A folder's history is S12's (Local History of folders).
-        let history = vec![
-            MenuRow::new("Show History", acts.len() - 1)
-                .enabled(file)
-                .into(),
-        ];
+        acts.push(CtxAct::Project(Act::LocalHistory(files.to_vec())));
+        // A folder's, the project's or several files' too (D-815).
+        let mut history = vec![MenuRow::new("Show History", acts.len() - 1).into()];
+        acts.push(CtxAct::Project(Act::PutLabel));
+        history.push(MenuEntry::Separator);
+        history.push(MenuRow::new("Put Label…", acts.len() - 1).into());
         out.push(MenuRow::submenu("Local History", history).into());
         acts.push(CtxAct::Project(Act::Reload(files.to_vec())));
         out.push(MenuRow::new("Reload from Disk", acts.len() - 1).into());
@@ -1055,9 +1060,19 @@ impl Workbench {
                 };
                 self.open_diff(tree, &active, text, &name(&p));
             }
-            Act::LocalHistory(p) => {
-                if self.open(tree, &p).is_ok() {
-                    self.perform_action_without_cx(tree, &crate::LOCAL_HISTORY);
+            Act::LocalHistory(paths) => match paths.as_slice() {
+                [p] if p.is_file() => {
+                    if self.open(tree, p).is_ok() {
+                        self.perform_action_without_cx(tree, &crate::LOCAL_HISTORY);
+                    }
+                }
+                [] => {}
+                _ => self.show_folder_history(tree, paths),
+            },
+            Act::PutLabel => self.ask_label(tree),
+            Act::RunTool(action, path) => {
+                if let Some(t) = self.external_tool(&action).cloned() {
+                    self.start_external_tool(tree, t, Some(path));
                 }
             }
             Act::Reload(paths) => self.reload_paths(tree, paths, false),
@@ -2397,6 +2412,94 @@ mod tests {
             scopes::shared_file(&dir).is_file(),
             "shared: in .oxide/scopes.toml"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Local History of a folder (D-815, D-817): a file's save and its
+    /// folder's deletion are changes; Revert Selection brings the deleted
+    /// file back as it was, and the revert is a change too; Revert of the
+    /// whole deletion brings both; Put Label shows in the project's
+    /// history; a file's diff opens.
+    #[test]
+    fn a_folders_history_lists_changes_and_restores_deleted_files() {
+        let (mut tree, mut wb, dir) = bench("history");
+        let a = dir.join("src/handlers/a.rs");
+        let b = dir.join("src/handlers/b.rs");
+        std::fs::write(&b, "// b\n").unwrap();
+        wb.open(&mut tree, &a).unwrap();
+        wb.run_history(&mut tree);
+        let editor = wb.editors.active().unwrap().editor;
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+            let n = e.buffer.len_chars();
+            e.buffer.apply_edits(vec![(0..n, "// a2\n".to_string())], 0);
+        }
+        wb.history.clock = Some(1_000);
+        wb.save_all(&mut tree);
+        wb.run_history(&mut tree);
+        // The folder deleted, as the Project view's Delete does (without
+        // the Trash).
+        wb.history.clock = Some(2_000);
+        let handlers = dir.join("src/handlers");
+        wb.close_docs_under(&mut tree, &handlers);
+        wb.history_before_delete(&handlers);
+        std::fs::remove_dir_all(&handlers).unwrap();
+        // The watcher seeing it changes nothing more.
+        wb.history_watch(std::slice::from_ref(&handlers));
+        wb.run_project_act(&mut tree, Act::LocalHistory(vec![dir.join("src")]));
+        let w = wb.folder_history.as_mut().expect("the folder's history");
+        let (changes, files) = w.rows_for_tests(&mut tree);
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        assert!(changes[0].contains("Deleting   2 files"), "{changes:?}");
+        assert!(changes[1].contains("Saved   a.rs"), "{changes:?}");
+        assert_eq!(files, ["D   src/handlers/a.rs", "D   src/handlers/b.rs"]);
+        // Revert Selection on a.rs: only it comes back, as last saved.
+        w.press_for_tests(&mut tree, 0, Some(0), "Revert Selection");
+        wb.history.clock = Some(3_000);
+        wb.run_folder_history(&mut tree);
+        assert!(wb.folder_history.is_none(), "closed");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "// a2\n");
+        assert!(!b.exists());
+        assert_eq!(
+            wb.notice
+                .as_deref()
+                .map(|n| n.starts_with("Reverted 1 file")),
+            Some(true)
+        );
+        // The revert is a change of its own; reverting the deletion
+        // (Revert) brings b.rs back too.
+        wb.run_project_act(&mut tree, Act::LocalHistory(vec![dir.join("src")]));
+        let w = wb.folder_history.as_mut().unwrap();
+        let (changes, files) = w.rows_for_tests(&mut tree);
+        assert!(changes[0].contains("Revert to"), "{changes:?}");
+        assert_eq!(files, ["A   src/handlers/a.rs"]);
+        w.press_for_tests(&mut tree, 1, None, "Revert");
+        wb.run_folder_history(&mut tree);
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "// b\n");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "// a2\n");
+        // Put Label: on the project, shown in its history (the root).
+        wb.history.clock = Some(4_000);
+        wb.run_project_act(&mut tree, Act::PutLabel);
+        wb.label_dialog
+            .as_ref()
+            .unwrap()
+            .answer_for_tests("Before refactoring");
+        wb.run_folder_history(&mut tree);
+        assert_eq!(wb.notice.as_deref(), Some("Label 'Before refactoring' put"));
+        wb.run_project_act(&mut tree, Act::LocalHistory(vec![dir.clone()]));
+        let w = wb.folder_history.as_mut().unwrap();
+        let (changes, _) = w.rows_for_tests(&mut tree);
+        assert!(
+            changes[0].contains("Label: Before refactoring"),
+            "{changes:?}"
+        );
+        // A file's diff in a change: a diff tab.
+        let diffs = wb.diffs.len();
+        w.press_for_tests(&mut tree, 1, Some(0), "Show Difference");
+        wb.run_folder_history(&mut tree);
+        assert_eq!(wb.diffs.len(), diffs + 1, "a diff opened");
+        // One file's Show History is still its revisions' popup.
+        wb.run_project_act(&mut tree, Act::LocalHistory(vec![a.clone()]));
+        assert!(wb.folder_history.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

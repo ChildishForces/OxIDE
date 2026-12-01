@@ -26,6 +26,7 @@ In Safe Mode OxIDE is an editor: you can open, read, search and edit files, with
 - the profiles: no sync, no build tool, no tool window of theirs, none of their checks;
 - language servers, so no completion, errors, navigation or formatting from them;
 - run configurations, tests, builds and debugging, with their steps before launch (opening a web browser, say); the configurations a project suggests aren't looked for either, as finding them runs its build tools;
+- [external tools](doc:external-tools): they're yours, but they run in the project's folder on its files, so running one asks **Trust Project?** first, and it runs once you trust it;
 - the profiles' settings, such as a toolchain's version and location, which run the toolchain the project chooses;
 - version control, entirely (Git reads the repository's own settings, which may name programs);
 - coding agents (they read the project's own settings and servers);

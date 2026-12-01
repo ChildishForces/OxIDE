@@ -202,6 +202,8 @@ struct TextForm {
     prompt: String,
     initial: String,
     toggle: Option<(String, bool)>,
+    /// A password (D-819): typed as `*`s.
+    secure: bool,
     text: Rc<RefCell<Option<State<String>>>>,
     on: Rc<RefCell<Option<State<bool>>>>,
 }
@@ -220,7 +222,13 @@ impl Component for TextForm {
         *self.on.borrow_mut() = Some(on);
         vstack![
             label(self.prompt.clone()).size(12.0).secondary(),
-            oxide_ui::kit::view::text_field("", text).width(392.0),
+            if self.secure {
+                oxide_ui::kit::view::text_field("", text)
+                    .width(392.0)
+                    .secure()
+            } else {
+                oxide_ui::kit::view::text_field("", text).width(392.0)
+            },
             self.toggle
                 .as_ref()
                 .map(|(t, _)| oxide_ui::kit::view::toggle(t.clone(), on)),
@@ -249,9 +257,27 @@ impl TextDialog {
         toggle: Option<(&str, bool)>,
         ok: &str,
     ) -> Self {
+        Self::show_with(tree, title, prompt, initial, toggle, ok, false)
+    }
+
+    /// A password asked for (D-819: `$Password$`): typed as `*`s.
+    pub fn show_secure(tree: &mut WidgetTree, title: &str, prompt: &str) -> Self {
+        Self::show_with(tree, title, prompt, "", None, "OK", true)
+    }
+
+    fn show_with(
+        tree: &mut WidgetTree,
+        title: &str,
+        prompt: &str,
+        initial: &str,
+        toggle: Option<(&str, bool)>,
+        ok: &str,
+        secure: bool,
+    ) -> Self {
         let form = TextForm {
             prompt: prompt.to_string(),
             initial: initial.to_string(),
+            secure,
             toggle: toggle.map(|(t, on)| (t.to_string(), on)),
             text: Rc::default(),
             on: Rc::default(),

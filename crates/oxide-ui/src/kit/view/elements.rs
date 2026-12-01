@@ -271,6 +271,8 @@ pub struct TextFieldView {
     text: State<String>,
     width: Option<f32>,
     completions: Option<FieldCompletions>,
+    /// Built secure (D-819); not changed by a rebuild.
+    secure: bool,
 }
 
 /// A field's completions (D-648), the same when they're the same `Rc`.
@@ -290,10 +292,17 @@ pub fn text_field(placeholder: impl Into<String>, text: State<String>) -> TextFi
         text,
         width: None,
         completions: None,
+        secure: false,
     }
 }
 
 impl TextFieldView {
+    /// A password's field (D-819; `TextField::secure`).
+    pub fn secure(mut self) -> Self {
+        self.secure = true;
+        self
+    }
+
     pub fn width(mut self, w: f32) -> Self {
         self.width = Some(w);
         self
@@ -318,6 +327,9 @@ impl View for TextFieldView {
         }
         if let Some(c) = &self.completions {
             f = f.completions(c.0.clone());
+        }
+        if self.secure {
+            f = f.secure();
         }
         f.set_text(text.get());
         cx.insert(f)

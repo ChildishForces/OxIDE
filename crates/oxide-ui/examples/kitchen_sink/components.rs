@@ -1607,6 +1607,14 @@ fn text_fields(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
     filled.set_text("oxide-ui");
     tree.add_child(b, filled);
     tree.add_child(b, TextField::new("Port").width(120.0));
+    let b = section(
+        tree,
+        doc,
+        "Secure: a password, shown as stars, never copied (TextField::secure)",
+    );
+    let mut secret = TextField::new("Password").width(220.0).secure();
+    secret.set_text("hunter2");
+    tree.add_child(b, secret);
     let b = section(tree, doc, "Small, dark, and both");
     tree.add_child(b, TextField::new("Small").width(160.0).small());
     tree.add_child(b, TextField::new("Dark").width(160.0).dark());

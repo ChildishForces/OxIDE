@@ -53,6 +53,8 @@ pub mod downloads;
 mod editor_commands;
 mod editors;
 pub mod extensions;
+pub mod external_tools;
+mod external_tools_page;
 mod find;
 mod find_in_files;
 pub mod folders;
@@ -65,6 +67,7 @@ mod hierarchy;
 pub mod hierarchy_query;
 mod history;
 mod history_dialogs;
+mod history_window;
 mod hover;
 mod ide_tools;
 mod import_dialog;
@@ -80,6 +83,7 @@ mod list_popup;
 pub mod live_preview;
 pub mod live_templates;
 pub mod live_templates_page;
+mod local_history;
 mod local_inspections;
 mod log;
 mod log_filters;
@@ -134,6 +138,7 @@ mod terminal;
 pub mod test_runner;
 pub mod themes;
 mod todo;
+mod tool_runs;
 pub mod trust;
 mod usages;
 pub mod viewers;
@@ -264,6 +269,8 @@ pub mod workbench_actions {
     /// File ▸ Local History ▸ Show History, Revert… (D-219).
     pub const LOCAL_HISTORY: Action = Action::new("localHistory.show");
     pub const LOCAL_HISTORY_REVERT: Action = Action::new("localHistory.revert");
+    /// File ▸ Local History ▸ Put Label… (D-817).
+    pub const LOCAL_HISTORY_LABEL: Action = Action::new("localHistory.putLabel");
     /// File ▸ Open… (D-375): a folder, opened in a new window.
     pub const OPEN_PROJECT: Action = Action::new("ide.openProject");
     /// File ▸ New Project… and Clone Repository… (D-376), also the
@@ -1812,6 +1819,13 @@ pub struct Workbench {
     history: history::History,
     history_seen: std::collections::HashMap<WidgetId, u64>,
     history_choices: status::Choices<(history::Revision, bool)>,
+    /// A folder's, the project's or several files' history (D-815), and
+    /// Put Label's name being asked (D-817).
+    folder_history: Option<history_window::FolderHistory>,
+    label_dialog: Option<history_dialogs::TextDialog>,
+    /// External Tools (D-818): the user's, their settings page, a run's
+    /// questions and the runs under way.
+    ext_tools: tool_runs::ExternalTools,
     /// An editor tab's context menu open (D-230, D-231): its overlay, the
     /// row chosen, its tab's file, and what each row id does.
     tab_menu: Option<OpenTabMenu>,
@@ -2556,6 +2570,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (GIT_SHOW_CONSOLE, "Show Git Console"),
         (GIT_SHOW_WORKTREES, "Show Git Worktrees"),
         (LOCAL_HISTORY_REVERT, "Revert to Revision…"),
+        (LOCAL_HISTORY_LABEL, "Put Label…"),
         (OPEN_PROJECT, "Open…"),
         (NEW_PROJECT, "New Project…"),
         (CLONE_REPOSITORY, "Clone Repository…"),
@@ -3437,6 +3452,9 @@ impl Workbench {
             move_flow: None,
             files_flow: None,
             history: history::History::default(),
+            folder_history: None,
+            label_dialog: None,
+            ext_tools: Default::default(),
             history_seen: std::collections::HashMap::new(),
             history_choices: status::Choices::default(),
             tab_menu: None,
@@ -3834,7 +3852,10 @@ impl Workbench {
             // Pages the workbench builds: Scopes and File Colors (D-735,
             // D-736), the MCP and agent pages (D-693 to D-695).
             Some(settings_dialog::PageEvent::ShowCustom(path, parent)) => {
-                if path == settings_dialog::SCOPES_PAGE || path == settings_dialog::FILE_COLORS_PAGE
+                if path == settings_dialog::EXTERNAL_TOOLS_PAGE {
+                    self.show_tools_page(tree, parent);
+                } else if path == settings_dialog::SCOPES_PAGE
+                    || path == settings_dialog::FILE_COLORS_PAGE
                 {
                     self.show_custom_page(tree, &path, parent);
                 } else {
@@ -3846,6 +3867,9 @@ impl Workbench {
                 // (`pv.working`) until OK, Apply or Cancel (D-738).
                 self.custom_page = None;
                 self.pv.page = None;
+                // External Tools' working copy stays until OK, Apply or
+                // Cancel too (D-818).
+                self.ext_tools.page = None;
             }
             Some(settings_dialog::PageEvent::ShowInspections(parent)) => {
                 let catalogue: Vec<inspections::InspectionDef> = self
@@ -3886,6 +3910,7 @@ impl Workbench {
         }
         self.sync_custom_page(tree);
         self.sync_scopes_page(tree);
+        self.sync_tools_page(tree);
         if let (Some(p), Some(w)) = (&mut self.components_page, &self.waker)
             && let Some(t) = self.settings_dialog.tree(tree)
         {
@@ -3957,6 +3982,7 @@ impl Workbench {
         use settings_dialog::Outcome;
         // Scopes and file colours (D-735): kept, or their edits dropped.
         self.custom_pages_closed(tree, outcome != Outcome::Cancel, outcome == Outcome::Apply);
+        self.tools_page_closed(outcome != Outcome::Cancel, outcome == Outcome::Apply);
         // Closing drops the page's working copy, and its problem (D-647).
         if outcome != Outcome::Apply {
             *self.live_templates_problem.borrow_mut() = None;
@@ -5965,6 +5991,19 @@ impl Workbench {
         }
         // Local History ▸, Reload from Disk, Compare With… (D-734).
         entries.extend(self.project_menu_tail(path, &files, &mut acts));
+        // External Tools (D-818), run on this row's file or folder.
+        let target = path.to_path_buf();
+        let tools = self.tool_menu_rows(false, |a| {
+            acts.push(CtxAct::Project(project_view::Act::RunTool(
+                a,
+                target.clone(),
+            )));
+            acts.len() - 1
+        });
+        if !tools.is_empty() {
+            entries.push(MenuEntry::Separator);
+            entries.extend(tools);
+        }
         // Mark Directory as ▸ (D-382), for a folder other than the root.
         if path.is_dir() && !is_root {
             entries.push(MenuEntry::Separator);
@@ -6140,6 +6179,8 @@ impl Workbench {
         let history = vec![
             row(tr, wb, "Show History", "", LOCAL_HISTORY).into(),
             row(tr, wb, "Revert to Revision…", "", LOCAL_HISTORY_REVERT).into(),
+            MenuEntry::Separator,
+            row(tr, wb, "Put Label…", "", LOCAL_HISTORY_LABEL).into(),
         ];
         let git = vec![
             row(tr, wb, "Show History", "", GIT_SHOW_HISTORY).into(),
@@ -6167,6 +6208,15 @@ impl Workbench {
         entries.push(MenuEntry::Separator);
         entries.push(MenuRow::submenu("Local History", history).into());
         entries.push(MenuRow::submenu("Git", git).into());
+        // External Tools (D-818): those shown in the editor's menu.
+        let tools = self.tool_menu_rows(true, |a| {
+            acts.push(CtxAct::Action(a));
+            acts.len() - 1
+        });
+        if !tools.is_empty() {
+            entries.push(MenuEntry::Separator);
+            entries.extend(tools);
+        }
         self.show_ctx_menu(tree, entries, acts, at);
     }
 
@@ -6937,6 +6987,8 @@ impl Workbench {
     /// Trash; never deleted outright.
     fn delete_path(&mut self, tree: &mut WidgetTree, path: &Path) {
         self.close_docs_under(tree, path);
+        // Local History keeps what it deletes (D-815).
+        self.history_before_delete(path);
         if !oxide_ui::move_to_trash(path) {
             self.notice = Some(format!(
                 "Couldn't move {} to the Trash",
@@ -7963,6 +8015,7 @@ impl Workbench {
     /// it (one undo step).
     fn run_history(&mut self, tree: &mut WidgetTree) {
         let docs = self.all_docs();
+        let history_on = self.history_on();
         self.history_seen
             .retain(|e, _| docs.iter().any(|(d, _)| d == e));
         for (editor, path) in docs {
@@ -7978,7 +8031,7 @@ impl Workbench {
                 None => "Opened",
             };
             self.history_seen.insert(editor, hash);
-            if e.buffer.is_modified() {
+            if e.buffer.is_modified() || !history_on {
                 continue;
             }
             let text = e.buffer.text();
@@ -15090,9 +15143,14 @@ impl Workbench {
                 self.notice = Some(e);
             }
         }
-        // Local History in the project's state folder (D-219).
-        self.history =
-            history::History::open(state::project_dir(&self.root_dir).map(|d| d.join("history")));
+        // External Tools: the user's, from the data folder (D-818).
+        self.load_external_tools(state::data_dir().map(|d| external_tools::dir(&d)));
+        // Local History in the project's state folder (D-219), kept as
+        // long as the setting says (D-816).
+        self.history = history::History::open_keeping(
+            state::project_dir(&self.root_dir).map(|d| d.join("history")),
+            self.history_days(),
+        );
         let Some(ws) = state::Workspace::load(&self.root_dir) else {
             return;
         };
@@ -15342,6 +15400,8 @@ impl Workbench {
         if let Some((files_tree, files)) = rescan {
             self.apply_rescan(tree, files_tree, files);
         }
+        // Local History: deletions and changes to files it knows (D-815).
+        self.history_watch(&paths);
         self.reload_changed(tree, &paths);
         self.analysis.files_changed(&paths);
         // Rerun Automatically (D-625).
@@ -15846,6 +15906,8 @@ impl Workbench {
                     vec![
                         MenuItem::Action(LOCAL_HISTORY),
                         MenuItem::Action(LOCAL_HISTORY_REVERT),
+                        MenuItem::Separator,
+                        MenuItem::Action(LOCAL_HISTORY_LABEL),
                     ],
                 )));
             }
@@ -21488,6 +21550,11 @@ impl Workbench {
             self.unless_safe(safe_mode::Held::Action(action.clone()));
             return true;
         }
+        // An external tool (D-818), run where it's asked from.
+        if let Some(t) = self.external_tool(action).cloned() {
+            self.start_external_tool(tree, t, None);
+            return true;
+        }
         // A language's editor command in its files (D-675), and its Insert
         // popup on Generate (D-676): only in the editor that has the focus
         // (D-683), and where the command applies (on a link, ⌘B is Go to
@@ -21617,6 +21684,24 @@ impl Workbench {
             self.windows_asked.push(vec!["--welcome".into()]);
             return true;
         }
+        if *action == LOCAL_HISTORY_LABEL {
+            self.ask_label(tree);
+            return true;
+        }
+        // Show History on the Project view's folder or several files: their
+        // changes (D-815).
+        if *action == LOCAL_HISTORY
+            && let Some((path, selected)) = self.project_tree_selection(tree)
+            && (path.is_dir() || selected.len() > 1)
+        {
+            let scope = if selected.contains(&path) {
+                selected
+            } else {
+                vec![path]
+            };
+            self.show_folder_history(tree, scope);
+            return true;
+        }
         if *action == LOCAL_HISTORY || *action == LOCAL_HISTORY_REVERT {
             let Some(d) = self.editors.active() else {
                 return false;
@@ -21631,12 +21716,33 @@ impl Workbench {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |t| t.as_secs() as i64);
             let offset = oxide_ui::local_utc_offset();
-            let rows = revs
+            // Labels among them (D-817): the file as it was when each was
+            // put.
+            let mut all: Vec<(history::Revision, String, String)> = revs
                 .into_iter()
                 .map(|r| {
+                    let (when, why) =
+                        (oxide_git::when(r.time as i64, offset, now), r.label.clone());
+                    (r, when, why)
+                })
+                .collect();
+            for l in self.history.labels(&d.path) {
+                if let Some(r) = self.history.at_time(&d.path, l.time) {
+                    let when = oxide_git::when(l.time as i64, offset, now);
+                    all.push((
+                        history::Revision { time: l.time, ..r },
+                        format!("Label: {}", l.label),
+                        when,
+                    ));
+                }
+            }
+            all.sort_by_key(|a| std::cmp::Reverse(a.0.time));
+            let rows = all
+                .into_iter()
+                .map(|(r, label, detail)| {
                     let item = oxide_ui::kit::widgets::PopupItem {
-                        label: oxide_git::when(r.time as i64, offset, now),
-                        detail: r.label.clone(),
+                        label,
+                        detail,
                         ..Default::default()
                     };
                     (item, (r, revert))
@@ -22744,6 +22850,11 @@ impl WindowDelegate for Workbench {
 
     /// Keymap overrides from settings (D-162): the defaults with them
     /// applied, whenever they change; the actions for the Keymap page.
+    /// External Tools' actions and menu items (D-818).
+    fn actions(&mut self, registry: &mut ActionRegistry, menu: &mut Option<MenuBar>) -> bool {
+        self.install_tool_actions(registry, menu)
+    }
+
     fn keymap(&mut self, keymap: &mut Keymap, registry: &ActionRegistry) -> bool {
         let changed = self.apply_keymap(keymap, registry);
         // The docs' keys are the ones in effect (D-431): built again when
@@ -22777,6 +22888,10 @@ impl WindowDelegate for Workbench {
     }
 
     fn validate_action(&self, action: &Action) -> bool {
+        // An external tool's (D-818).
+        if self.external_tool(action).is_some() {
+            return true;
+        }
         // The commit message box's (D-651): ⌃M before Move to Matching
         // Brace, which `perform` falls through to elsewhere.
         if *action == SHOW_MESSAGE_HISTORY {
@@ -23489,6 +23604,10 @@ impl WindowDelegate for Workbench {
         self.remember_folds(tree);
         step.done("remember_folds");
         self.run_history(tree);
+        self.run_folder_history(tree);
+        // External Tools' questions, and the tools that ended (D-818).
+        self.run_tool_asks(tree);
+        self.poll_tool_runs(tree);
         step.done("run_history");
         self.sync_pairs(tree);
         step.done("sync_left_split");
@@ -23607,6 +23726,10 @@ impl WindowDelegate for Workbench {
         for stripe in self.stripes {
             let f = tree.frame(stripe);
             tree.invalidate(f);
+        }
+        if focused {
+            // Another window may have changed the external tools.
+            self.reload_external_tools();
         }
         if !focused {
             self.save_all(tree);

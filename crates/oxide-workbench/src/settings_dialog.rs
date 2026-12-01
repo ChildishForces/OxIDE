@@ -71,13 +71,16 @@ pub const MCP_SERVER_PAGE: &str = "Tools/MCP Server";
 pub const AGENT_MCP_PAGE: &str = "Tools/AI Agents/MCP Servers";
 /// Settings ▸ Tools ▸ AI Agents ▸ Agent Registry (D-695).
 pub const REGISTRY_PAGE: &str = "Tools/AI Agents/Agent Registry";
+/// Settings ▸ Tools ▸ External Tools (D-818), built by the workbench.
+pub const EXTERNAL_TOOLS_PAGE: &str = "Tools/External Tools";
 /// The pages the workbench builds through [`PageEvent::ShowCustom`].
-pub const CUSTOM_PAGES: [&str; 5] = [
+pub const CUSTOM_PAGES: [&str; 6] = [
     SCOPES_PAGE,
     FILE_COLORS_PAGE,
     MCP_SERVER_PAGE,
     AGENT_MCP_PAGE,
     REGISTRY_PAGE,
+    EXTERNAL_TOOLS_PAGE,
 ];
 /// Settings ▸ Editor ▸ Inspections (D-710), built by the workbench.
 pub const INSPECTIONS_PAGE: &str = crate::inspections::PAGE;
@@ -244,6 +247,9 @@ fn page_text(defs: &[SettingDef], path: &str) -> String {
     if path == AGENT_MCP_PAGE {
         t.push_str(" mcp model context protocol servers tools agents");
     }
+    if path == EXTERNAL_TOOLS_PAGE {
+        t.push_str(" external tools programs commands macros arguments working directory output filters synchronize console");
+    }
     if path == REGISTRY_PAGE {
         t.push_str(" acp agents registry install update browse");
     }
@@ -382,7 +388,7 @@ fn group_description(path: &str) -> &'static str {
             "Configure the settings related to version control used in your project"
         }
         "Languages & Frameworks" => "Configure language servers, debuggers and build tool support.",
-        "Tools" => "Configure the terminal, coding agents and other integrations.",
+        "Tools" => "Configure the terminal, coding agents, external tools and other integrations.",
         _ => "",
     }
 }
@@ -1683,6 +1689,9 @@ pub struct SettingsDialog {
     pub frame: Option<Rect>,
     /// The sidebar's width, as last dragged.
     pub sidebar: Option<f32>,
+    /// A page's working copy has edits the draft doesn't hold (D-818:
+    /// External Tools): Apply is enabled for them too.
+    pub other_pending: bool,
 }
 
 fn panel(style: Style) -> Panel {
@@ -2132,6 +2141,7 @@ impl SettingsDialog {
     /// the page when it changes, and report how the window ended (once)
     /// and a request about the Keymap page.
     pub fn poll(&mut self, main: &mut WidgetTree) -> (Option<Outcome>, Option<PageEvent>) {
+        let other_pending = self.other_pending;
         let Some(o) = &mut self.open else {
             return (None, None);
         };
@@ -2342,7 +2352,7 @@ impl SettingsDialog {
             }
         }
         // Apply while there's something to apply.
-        let pending = o.draft.0.borrow().differs(&o.original);
+        let pending = o.draft.0.borrow().differs(&o.original) || other_pending;
         if tree
             .get_mut_quiet::<Button>(o.apply)
             .is_some_and(|b| b.is_enabled() != pending)

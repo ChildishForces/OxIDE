@@ -69,6 +69,15 @@ pub trait WindowDelegate: 'static {
         let _ = (tree, focused);
     }
 
+    /// Each frame, before [`keymap`](Self::keymap): add or remove the
+    /// actions the app's own settings make (D-818: external tools), their
+    /// titles and menu items. Return true if it did, so the menu is built
+    /// again. Called every frame: compare a version, nothing more.
+    fn actions(&mut self, registry: &mut ActionRegistry, menu: &mut Option<MenuBar>) -> bool {
+        let _ = (registry, menu);
+        false
+    }
+
     /// Each frame: change `keymap` if the app's keymap settings changed
     /// (`registry` has every action's title). Return true if it did, so
     /// the menu's shortcuts are rebuilt (D-162).
@@ -597,6 +606,13 @@ impl<D: WindowDelegate> View for KitWindow<D> {
     fn update(&mut self, cx: &mut Cx, dt: f32) -> bool {
         if self.tree.window.is_none() {
             self.tree.window = Some(cx.window.clone());
+        }
+        // Actions the app's settings make, added or gone (D-818).
+        if self
+            .delegate
+            .actions(&mut self.registry, &mut self.menu_bar)
+        {
+            self.native_menu = None;
         }
         // Keymap settings changed: the menu's shortcuts follow (D-162).
         if self.delegate.keymap(&mut self.keymap, &self.registry) {

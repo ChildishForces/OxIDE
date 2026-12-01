@@ -75,6 +75,19 @@ struct RunTab {
     /// How its test output reads (a test run), and the test run.
     format: Option<TestFormat>,
     tests: Option<TestRun>,
+    /// An external tool's run (D-818): its filters and when output shows
+    /// the window, kept for Rerun.
+    tool: Option<ToolRun>,
+}
+
+/// How an external tool's run shows (D-818): its output filters, and
+/// whether output on standard output or error opens the Run window
+/// ("Make console active on message in stdout/stderr").
+#[derive(Clone, Debug, Default)]
+pub struct ToolRun {
+    pub filters: Vec<crate::external_tools::OutputFilter>,
+    pub on_out: bool,
+    pub on_err: bool,
 }
 
 /// A tab's test run (D-185): the tree, its reader, and the widgets
@@ -291,6 +304,7 @@ struct PendingRun {
     config: RunConfig,
     tests: Option<TestFormat>,
     options: StartOptions,
+    tool: Option<ToolRun>,
 }
 
 /// What `sync` asks of the workbench.
@@ -631,6 +645,7 @@ impl Run {
             config,
             tests,
             options,
+            tool: None,
         });
     }
 
@@ -778,6 +793,7 @@ impl Run {
                     config: c,
                     tests: f,
                     options: StartOptions::default(),
+                    tool: None,
                 });
             }
         }
@@ -785,13 +801,29 @@ impl Run {
 
     /// ⌘R in the Run window: the shown tab's configuration again.
     pub fn rerun_current(&mut self) {
-        if let Some((c, f)) = self
+        if let Some((c, f, tool)) = self
             .selected
             .and_then(|i| self.tabs.get(i))
-            .map(|t| (t.config.clone(), t.format))
+            .map(|t| (t.config.clone(), t.format, t.tool.clone()))
         {
-            self.start(c, f);
+            match tool {
+                Some(t) => self.start_tool(c, StartOptions::default(), t),
+                None => self.start(c, f),
+            }
         }
+    }
+
+    /// Run an external tool (D-818) on the next `sync`: its output in a
+    /// tab, with its filters' links.
+    pub fn start_tool(&mut self, config: RunConfig, options: StartOptions, tool: ToolRun) {
+        self.last = Some(config.clone());
+        self.exits.remove(&config.name);
+        self.pending.push(PendingRun {
+            config,
+            tests: None,
+            options,
+            tool: Some(tool),
+        });
     }
 
     /// Every test's latest result, by name (the gutter's marks): later
@@ -935,6 +967,7 @@ impl Run {
                 config,
                 tests: format,
                 options,
+                tool,
             } in std::mem::take(&mut self.pending)
             {
                 let w = w.clone();
@@ -968,7 +1001,11 @@ impl Run {
                     doc.borrow_mut()
                         .write(&format!("{command_line}\n"), Kind::Command);
                 }
-                let styles = Rc::new(ConsoleStyles::new(doc.clone(), config.cwd.clone()));
+                let mut styles = ConsoleStyles::new(doc.clone(), config.cwd.clone());
+                if let Some(t) = &tool {
+                    styles.filters = t.filters.clone();
+                }
+                let styles = Rc::new(styles);
                 let input: Rc<RefCell<Vec<Typed>>> = Rc::default();
                 let keys = ConsoleKeys {
                     typed: input.clone(),
@@ -998,6 +1035,7 @@ impl Run {
                     found: None,
                     format,
                     tests,
+                    tool,
                 };
                 // Running again reuses the configuration's tab (dropping
                 // the old program stops it); with multiple instances
@@ -1126,8 +1164,15 @@ impl Run {
                         }
                         self.results_version += 1;
                     }
-                    Chunk::Out(b) => doc.write_bytes(&b, Kind::Out),
-                    Chunk::Err(b) => doc.write_bytes(&b, Kind::Err),
+                    Chunk::Out(b) => {
+                        doc.write_bytes(&b, Kind::Out);
+                        // A tool's console comes forward (D-818).
+                        out.show |= t.tool.as_ref().is_some_and(|t| t.on_out);
+                    }
+                    Chunk::Err(b) => {
+                        doc.write_bytes(&b, Kind::Err);
+                        out.show |= t.tool.as_ref().is_some_and(|t| t.on_err);
+                    }
                     Chunk::Exit(code) => {
                         t.exited = true;
                         self.exits.insert(t.config.name.clone(), code);

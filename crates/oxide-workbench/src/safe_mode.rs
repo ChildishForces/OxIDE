@@ -51,6 +51,9 @@ pub(crate) enum Held {
     /// project's code (D-704): made once trusted, else answered that it
     /// wasn't.
     Tool(Box<crate::agent_tools::ToolCall>),
+    /// An external tool run in the project (D-820), where it was run
+    /// from: it runs once trusted.
+    External(Box<(crate::external_tools::Tool, crate::external_tools::Context)>),
 }
 
 /// The agents' tools Safe Mode holds (D-704, the user's): those that run
@@ -91,6 +94,7 @@ impl Held {
             Held::Action(_) => "version control".into(),
             Held::Agents => "starting a coding agent".into(),
             Held::Tool(c) => format!("an agent\u{2019}s \u{201c}{}\u{201d}", c.name),
+            Held::External(t) => format!("the external tool \u{201c}{}\u{201d}", t.0.name),
         }
     }
 }
@@ -616,6 +620,10 @@ impl Workbench {
                 }
                 Held::Agents => {}
                 Held::Tool(call) => self.run_agent_tool(tree, *call),
+                Held::External(t) => {
+                    let (tool, cx) = *t;
+                    self.run_external_tool(tree, tool, cx);
+                }
             }
         }
         self.notices_key = None;

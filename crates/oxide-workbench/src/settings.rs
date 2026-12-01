@@ -1279,6 +1279,18 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .section("Run/Debug")
         .help("Running a configuration that doesn't allow multiple instances while it runs asks before stopping the running one."),
+        // IntelliJ's Advanced Settings ▸ IDE: Local History's retention
+        // (D-816); 0 turns it off.
+        SettingDef::int(
+            crate::history::DAYS_KEY,
+            "Duration of storing changes in Local History (days)",
+            "Advanced Settings",
+            crate::history::KEEP_DAYS as i64,
+            0,
+            365,
+        )
+        .section("IDE")
+        .help("How long Local History keeps files' versions, deletions and labels. 0 turns Local History off. Takes effect when the project next opens; what's older goes then."),
         // Version Control.
         SettingDef::text(
             "git.path",
