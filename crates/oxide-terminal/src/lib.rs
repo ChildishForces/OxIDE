@@ -2312,7 +2312,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn busy_while_a_command_runs() {
-        let mut s = Session::spawn(&std::env::temp_dir(), Arc::new(|| {})).expect("spawn");
+        let mut s = scratch_shell(&std::env::temp_dir(), Arc::new(|| {})).expect("spawn");
         let wait_for = |s: &mut Session, want: bool| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while std::time::Instant::now() < deadline {
@@ -2340,7 +2340,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("oxide-term-links-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("notes.txt"), "a\nb\nc\n").unwrap();
-        let s = Session::spawn(&dir, Arc::new(|| {})).expect("spawn");
+        let s = scratch_shell(&dir, Arc::new(|| {})).expect("spawn");
         let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let o = opened.clone();
         let mut v = TerminalView::new(s).on_open_file(move |p, at| o.borrow_mut().push((p, at)));
@@ -2547,11 +2547,28 @@ mod tests {
 
     /// A real shell: what it prints reaches the grid.
     #[cfg(unix)]
+    /// The user's shell, as the Terminal starts it, but with a scratch
+    /// `HOME` and history: a test's commands never reach the real
+    /// history file (they did: `~/.zsh_history`).
+    fn scratch_shell(cwd: &Path, wake: Arc<dyn Fn() + Send + Sync>) -> std::io::Result<Session> {
+        let home = std::env::temp_dir().join(format!("oxide-term-home-{}", std::process::id()));
+        std::fs::create_dir_all(&home)?;
+        let env = [
+            ("HOME".to_string(), home.to_string_lossy().into_owned()),
+            ("ZDOTDIR".to_string(), home.to_string_lossy().into_owned()),
+            (
+                "HISTFILE".to_string(),
+                home.join("history").to_string_lossy().into_owned(),
+            ),
+        ];
+        Session::spawn_shell(cwd, None, &env, wake)
+    }
+
     #[test]
     fn a_shell_runs_and_its_output_reaches_the_grid() {
         let (tx, rx) = channel::<()>();
         let tx = std::sync::Mutex::new(tx);
-        let mut s = Session::spawn(
+        let mut s = scratch_shell(
             &std::env::temp_dir(),
             Arc::new(move || {
                 let _ = tx.lock().unwrap().send(());

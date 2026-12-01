@@ -73,8 +73,15 @@ pub fn forget(prefix: &str) -> std::io::Result<()> {
 
 fn forget_in(f: &Path, prefix: &str) -> std::io::Result<()> {
     let mut all = read(f);
-    if let Some(m) = all["answers"].as_object_mut() {
-        m.retain(|k, _| !k.starts_with(prefix));
+    let Some(m) = all["answers"].as_object_mut() else {
+        return Ok(());
+    };
+    let before = m.len();
+    m.retain(|k, _| !k.starts_with(prefix));
+    // Nothing forgotten, nothing written (a plugin removed that was never
+    // asked about doesn't make the file).
+    if m.len() == before {
+        return Ok(());
     }
     write(f, &all)
 }
@@ -140,5 +147,9 @@ mod tests {
         forget_in(&f, "zig@").unwrap();
         assert_eq!(answer_in(&f, &c, "zls"), Answer::Unknown);
         let _ = std::fs::remove_dir_all(&dir);
+        // Forgetting what was never answered writes nothing (a plugin
+        // removed in a test made the real data folder's file).
+        forget_in(&f, "zig@").unwrap();
+        assert!(!f.exists());
     }
 }
