@@ -269,16 +269,18 @@
 
 **Needs:** Nothing.
 
-- [ ] **Headings in Structure, File Structure and breadcrumbs; section folding** (§5 Markdown; High)
-- [ ] **Links to files and headers: completion, navigation, Find Usages, Rename** (§5 Markdown; High)
-- [ ] **Preview rendering of images, block quotes, task lists and HTML** (§5 Markdown; High)
-- [ ] Preview scroll sync (§5 Markdown; Medium)
-- [ ] Floating formatting toolbar and shortcuts (§5 Markdown; Medium)
-- [ ] Insert… popup (§5 Markdown; Medium)
-- [ ] Table editing in the editor (§5 Markdown; Medium)
-- [ ] List smart keys (§5 Markdown; Medium)
-- [ ] Run commands from Markdown (§5 Markdown; Medium)
-- [ ] Reformat, hard wrap and Fill Paragraph (§5 Markdown; Medium)
+**Done** (D-670 to D-680). Web images in the preview await Chris's decision (D-672).
+
+- [x] **Headings in Structure, File Structure and breadcrumbs; section folding** (§5 Markdown; High) (D-670)
+- [x] **Links to files and headers: completion, navigation, Find Usages, Rename** (§5 Markdown; High) (D-671)
+- [x] **Preview rendering of images, block quotes, task lists and HTML** (§5 Markdown; High) (D-672; web images await a decision)
+- [x] Preview scroll sync (§5 Markdown; Medium) (D-673)
+- [x] Floating formatting toolbar and shortcuts (§5 Markdown; Medium) (D-675)
+- [x] Insert… popup (§5 Markdown; Medium) (D-676)
+- [x] Table editing in the editor (§5 Markdown; Medium) (D-674, D-677; no inlay markers or visual-only alignment)
+- [x] List smart keys (§5 Markdown; Medium) (D-674)
+- [x] Run commands from Markdown (§5 Markdown; Medium) (D-678)
+- [x] Reformat, hard wrap and Fill Paragraph (§5 Markdown; Medium) (D-679, D-680)
 
 ### S11. Agents and MCP
 

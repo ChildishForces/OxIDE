@@ -482,6 +482,8 @@ pub struct Analysis {
     pub auto_completion: bool,
     /// Files outside it are served by an existing server (D-082).
     pub project_root: Option<PathBuf>,
+    /// The in-process servers have been started for the project (D-671).
+    in_process_started: bool,
     /// Why servers couldn't start (`LanguageServer::init_for`, D-408),
     /// for the workbench to notify once each.
     pub notices: Vec<String>,
@@ -691,6 +693,7 @@ impl Analysis {
             inlay_hints: true,
             auto_completion: true,
             project_root: None,
+            in_process_started: false,
             notices: Vec::new(),
             servers: Vec::new(),
             docs: HashMap::new(),
@@ -1098,6 +1101,21 @@ impl Analysis {
         if self.waker.is_none() {
             self.waker = Some(waker.clone());
         }
+        // Servers that run in process start with the project (D-671):
+        // they cost nothing much, and answer for its files before any is
+        // open (links that follow a file moved).
+        if !self.in_process_started
+            && let Some(project) = self.project_root.clone()
+        {
+            self.in_process_started = true;
+            for spec in 0..self.specs.len() {
+                if self.specs[spec].companion.is_none()
+                    && oxide_lsp::in_process(&self.specs[spec].command).is_some()
+                {
+                    let _ = self.start(spec, &project.join("_"), waker);
+                }
+            }
+        }
         // Closed documents, and renamed ones (D-248): closed at their old
         // URI, opened again below at the new one.
         let gone: Vec<WidgetId> = self
@@ -1270,6 +1288,14 @@ impl Analysis {
             Some((start, _)) => (start, None),
             None if before(1) == "." => (caret, Some('.')),
             None if before(2) == "::" => (caret, Some(':')),
+            // The server's own triggers (D-671: a Markdown link's `(`, `/`
+            // and `#`).
+            None if before(1).chars().next().is_some_and(|c| {
+                c != '.' && c != ':' && client.trigger_characters().contains(&c)
+            }) =>
+            {
+                (caret, before(1).chars().next())
+            }
             None if explicit => (caret, None),
             None => {
                 self.completion.close(tree);

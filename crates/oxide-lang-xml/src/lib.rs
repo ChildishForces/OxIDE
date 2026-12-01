@@ -81,6 +81,8 @@ impl Language for Xml {
             previews: vec![oxide_workbench::language::PreviewContribution {
                 extensions: vec!["svg"],
                 to_markup: |text| format!("```svg\n{}\n```\n", text.trim_end()),
+                sync_scroll: None,
+                anchor_line: None,
             }],
             ..Default::default()
         }

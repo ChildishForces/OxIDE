@@ -12,6 +12,10 @@
 //! `window/workDoneProgress/create`, `client/registerCapability`) are
 //! answered on the reader thread.
 //!
+//! A server written in Rust can run inside OxIDE instead (D-671):
+//! [`register_in_process`] names it, and a command with that name starts
+//! it on a thread of its own, talking over pipes as a process would.
+//!
 //! Positions are LSP's: line and UTF-16 column. `oxide_text::Buffer`
 //! converts (`utf16_position`, `char_at_utf16`) and records edits as
 //! [`TextChange`]s for incremental `didChange`.
@@ -884,8 +888,39 @@ pub struct LspClient {
     out: Sender<Value>,
     events: Receiver<LspEvent>,
     shared: Arc<Shared>,
-    child: Child,
+    /// The server's process; `None` for one in process (D-671), which
+    /// ends when it's told to exit or its input closes.
+    child: Option<Child>,
     root: PathBuf,
+}
+
+/// A language server that runs inside OxIDE (D-671): it reads the
+/// client's messages from the first stream and writes its own to the
+/// second (LSP's `Content-Length` framing; [`read_message`] and
+/// [`write_message`]), returning when its input ends or it's told to
+/// exit. It runs on a thread of its own.
+pub type InProcessServer = fn(Box<dyn io::Read + Send>, Box<dyn Write + Send>);
+
+/// The in-process servers, by the command that starts them.
+static IN_PROCESS: Mutex<Vec<(&'static str, InProcessServer)>> = Mutex::new(Vec::new());
+
+/// Let `command` start `serve` in process rather than a program by that
+/// name (D-671): a language's own server, written in Rust. Registering it
+/// again replaces it.
+pub fn register_in_process(command: &'static str, serve: InProcessServer) {
+    let mut v = IN_PROCESS.lock().unwrap();
+    v.retain(|(c, _)| *c != command);
+    v.push((command, serve));
+}
+
+/// The in-process server `command` names, if any.
+pub fn in_process(command: &str) -> Option<InProcessServer> {
+    IN_PROCESS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(c, _)| *c == command)
+        .map(|(_, s)| *s)
 }
 
 /// `FileRename`s: `oldUri`, `newUri`.
@@ -1123,16 +1158,34 @@ impl LspClient {
         init_options: Option<Value>,
         wake: impl Fn() + Send + 'static,
     ) -> io::Result<Self> {
-        let mut child = Command::new(&cmd.program)
-            .args(&cmd.args)
-            .envs(cmd.env.iter().map(|(k, v)| (k, v)))
-            .current_dir(root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let mut stdin = child.stdin.take().unwrap();
-        let stdout = child.stdout.take().unwrap();
+        let (child, mut stdin, stdout): (
+            Option<Child>,
+            Box<dyn Write + Send>,
+            Box<dyn io::Read + Send>,
+        ) = match in_process(&cmd.program) {
+            // On a thread, over pipes (D-671).
+            Some(serve) => {
+                let (from_client, to_server) = io::pipe()?;
+                let (from_server, to_client) = io::pipe()?;
+                std::thread::Builder::new()
+                    .name(format!("lsp-{}", cmd.program))
+                    .spawn(move || serve(Box::new(from_client), Box::new(to_client)))?;
+                (None, Box::new(to_server), Box::new(from_server))
+            }
+            None => {
+                let mut child = Command::new(&cmd.program)
+                    .args(&cmd.args)
+                    .envs(cmd.env.iter().map(|(k, v)| (k, v)))
+                    .current_dir(root)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()?;
+                let stdin = child.stdin.take().unwrap();
+                let stdout = child.stdout.take().unwrap();
+                (Some(child), Box::new(stdin), Box::new(stdout))
+            }
+        };
         let (out, out_rx) = channel::<Value>();
         let (events_tx, events) = channel();
         let shared = Arc::new(Shared {
@@ -1454,6 +1507,26 @@ impl LspClient {
     /// has answered `initialize`; changes before that go incrementally.
     pub fn wants_full_text(&self) -> bool {
         self.shared.full_sync.load(Ordering::Relaxed)
+    }
+
+    /// The characters that ask the server for completions as they're
+    /// typed (`completionProvider.triggerCharacters`), once it has
+    /// answered `initialize` (D-671).
+    pub fn trigger_characters(&self) -> Vec<char> {
+        self.shared
+            .capabilities
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|c| {
+                c["completionProvider"]["triggerCharacters"]
+                    .as_array()
+                    .cloned()
+            })
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|t| t.as_str()?.chars().next())
+            .collect()
     }
 
     /// The whole document, for a server that syncs no other way.
@@ -1829,9 +1902,10 @@ impl LspClient {
         self.events.try_iter().collect()
     }
 
-    /// The server process id (for memory reporting).
-    pub fn pid(&self) -> u32 {
-        self.child.id()
+    /// The server process id (for memory reporting); `None` for one in
+    /// process (D-671).
+    pub fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
     }
 
     /// Ask the server to shut down and exit (doesn't wait).
@@ -1846,15 +1920,20 @@ impl LspClient {
 impl Drop for LspClient {
     fn drop(&mut self) {
         self.shutdown();
+        // In process: it ends on `exit`, or when its input closes as the
+        // writer thread ends with the client (D-671).
+        let Some(child) = self.child.as_mut() else {
+            return;
+        };
         // Give it a moment to exit cleanly; never hang the UI on it.
         let deadline = Instant::now() + std::time::Duration::from_millis(500);
         while Instant::now() < deadline {
-            if let Ok(Some(_)) = self.child.try_wait() {
+            if let Ok(Some(_)) = child.try_wait() {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let _ = self.child.kill();
+        let _ = child.kill();
     }
 }
 

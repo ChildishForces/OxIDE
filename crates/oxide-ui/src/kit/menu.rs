@@ -144,6 +144,7 @@ impl MenuBar {
                         A(DUPLICATE_LINE),
                         A(DELETE_LINE),
                         A(JOIN_LINES),
+                        A(FILL_PARAGRAPH),
                         A(TOGGLE_CASE),
                         A(START_NEW_LINE_BEFORE),
                         Sep,

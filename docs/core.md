@@ -138,6 +138,8 @@ rust-analyzer runs out of process (D-065). `oxide-lsp::LspClient` keeps the UI t
 - **Rename requests** (D-520): a server's non-standard request `_<name>.rename` with a document and position (typescript-language-server's after an extraction) becomes `LspEvent::RenameAt`. The workbench applies the command's edits, puts the caret there and starts the in-place rename after the next sync, so the main server has the new text.
 - **Cancellation:** a newer completion cancels the older one (`$/cancelRequest`); a cancelled id is forgotten, so a late answer is dropped. A completion answer is used only if the caret and version are still the ones it was asked for.
 
+**In-process servers (D-671).** `oxide_lsp::register_in_process(command, serve)` lets a `LanguageServer` whose command names a registered server run it on a thread over `std::io::pipe`s instead of a process; everything above the transport is the same. Markdown's server (`oxide-lang-markdown/src/server.rs`) is one: links, anchors, references, rename, moved files and formatting, in Rust. `Analysis::sync` starts in-process servers with the project, and completion also triggers on a server's own `triggerCharacters`.
+
 ## 5.3 The trigram index: `oxide-index` (ADR 0012)
 
 Find in Files asks a trigram index which files can match, and reads only those. It runs on its own thread (`IndexService`):

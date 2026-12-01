@@ -13,7 +13,9 @@ Which files have previews depends on the languages installed; see [Languages](do
 
 A file whose language offers a preview opens split in two: the editor on the left and the rendered document on the right, half each. Drag the divider between them to give either more room.
 
-The preview renders headings at sizes by level, lists, emphasis, inline code and tables, and colours code blocks by their own language. It's drawn again as you type, so it always shows the text in the editor, saved or not. Only the parts you changed are redrawn, so typing stays fast in long documents.
+The preview renders headings at sizes by level, lists and task lists, emphasis and struck-out text, inline code, tables, block quotes, footnotes, images from files beside the document, and the HTML a document holds as far as OxIDE can draw it, and colours code blocks by their own language. It's drawn again as you type, so it always shows the text in the editor, saved or not. Only the parts you changed are redrawn, so typing stays fast in long documents.
+
+Links in the preview open: web pages in your browser, other files in the editor, and a link to a heading in the same document scrolls the preview there. A language may keep its preview scrolled level with the editor, as Markdown does; see its page in the Languages group.
 
 ## Choosing what the tab shows
 

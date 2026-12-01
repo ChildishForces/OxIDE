@@ -124,6 +124,7 @@ fn kinds(found: &[oxide_workbench::language::Runnable]) -> Vec<(usize, String)> 
                 r.line,
                 match &r.kind {
                     RunnableKind::Main => "main".to_string(),
+                    RunnableKind::Command { command } => command.clone(),
                     RunnableKind::Test { path } => path.join("::"),
                     RunnableKind::TestGroup { path } => format!("group {}", path.join("::")),
                 },

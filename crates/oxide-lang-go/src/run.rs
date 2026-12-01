@@ -169,6 +169,7 @@ fn run(file: &Path, runnable: &Runnable) -> Option<RunConfig> {
             format!("go test {package}"),
             vec!["test".into(), ".".into()],
         ),
+        RunnableKind::Command { .. } => return None,
     };
     Some(RunConfig {
         name,

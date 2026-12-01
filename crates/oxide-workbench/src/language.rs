@@ -130,6 +130,11 @@ pub struct LanguageContributions {
     /// What types in pairs in its files, where not the usual `()[]{}`
     /// and `"` (D-583).
     pub pairs: Vec<PairsContribution>,
+    /// Its own keys: Enter, Tab and the like in its files (D-674).
+    pub keys: Vec<KeysContribution>,
+    /// Its own editor commands (D-675): actions in its files, with keys,
+    /// in the floating toolbar over a selection and the Insert popup.
+    pub commands: Vec<CommandsContribution>,
     /// How its statements end, for Complete Current Statement (D-587).
     pub statements: Vec<StatementsContribution>,
     /// Code to show colour schemes on (D-592).
@@ -307,9 +312,16 @@ pub struct ShaderPreviewContribution {
     >,
 }
 
+#[derive(Clone)]
 pub struct PreviewContribution {
     pub extensions: Vec<&'static str>,
     pub to_markup: fn(&str) -> String,
+    /// The setting that keeps the preview scrolled level with the editor
+    /// (D-673); `None`: it isn't.
+    pub sync_scroll: Option<&'static str>,
+    /// The line of the heading a link's `#anchor` names in a document's
+    /// text, for links between documents in the preview (D-672).
+    pub anchor_line: Option<fn(&str, &str) -> Option<usize>>,
 }
 
 /// How OxIDE talks to a debug adapter (D-416).
@@ -427,6 +439,9 @@ pub enum RunnableKind {
     Test { path: Vec<String> },
     /// A group of tests (a test module or suite), by its path in the file.
     TestGroup { path: Vec<String> },
+    /// A command line written in the file (D-678: a shell command in a
+    /// Markdown code block), run as it is.
+    Command { command: String },
 }
 
 /// Finds a file's runnables from its path and text.
@@ -710,6 +725,113 @@ impl PairsContribution {
             typed: None,
         }
     }
+}
+
+/// A language's own keys for files of `extensions` (D-674): made from
+/// the settings (its Smart Keys), again when they change; `None` from
+/// `make` when they're all off.
+#[derive(Clone)]
+pub struct KeysContribution {
+    pub extensions: Vec<&'static str>,
+    pub make: fn(&crate::settings::Settings) -> Option<oxide_text::KeyHook>,
+}
+
+/// What an editor command is given (D-675): the file, its text, the
+/// selection (bytes; empty: the caret), the clipboard's text and the
+/// settings.
+pub struct CommandCx<'a> {
+    pub path: &'a Path,
+    pub text: &'a str,
+    pub selection: std::ops::Range<usize>,
+    pub clipboard: Option<String>,
+    pub settings: &'a crate::settings::Settings,
+}
+
+/// What an editor command does (D-675): edits (byte ranges of the text
+/// it was given, not overlapping) and the selections after them (bytes
+/// in the new text; the first is the primary; empty: the caret where it
+/// was).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CommandEdit {
+    pub edits: Vec<(std::ops::Range<usize>, String)>,
+    pub selections: Vec<std::ops::Range<usize>>,
+}
+
+/// A field of a form a command asks to be filled first (D-676): its
+/// label and starting value; a checkbox's is `"true"` or `"false"`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FormField {
+    pub label: &'static str,
+    pub value: String,
+    pub toggle: bool,
+}
+
+/// A command's form's fields, for the text and selection.
+pub type FormFields = fn(&CommandCx) -> Vec<FormField>;
+
+/// How an editor command runs (D-675).
+#[derive(Clone, Copy)]
+pub enum CommandRun {
+    /// At once: its edit, or `None` where it doesn't apply.
+    Edit(fn(&CommandCx) -> Option<CommandEdit>),
+    /// After a rows × columns picker (a table's size).
+    Grid(fn(&CommandCx, usize, usize) -> Option<CommandEdit>),
+    /// After a form (an image's path, alt text and size): the values in
+    /// the fields' order.
+    Form(
+        &'static str,
+        FormFields,
+        fn(&CommandCx, &[String]) -> Option<CommandEdit>,
+    ),
+    /// A choice of several (a heading's level): their titles, the one
+    /// that applies now, and the edit for the one chosen.
+    Choice(
+        fn(&CommandCx) -> (Vec<&'static str>, Option<usize>),
+        fn(&CommandCx, usize) -> Option<CommandEdit>,
+    ),
+}
+
+/// One of a language's editor commands (D-675).
+#[derive(Clone)]
+pub struct EditorCommand {
+    pub action: oxide_ui::kit::Action,
+    pub title: &'static str,
+    /// Its keys (IntelliJ's, macOS keymap), tried before what else they
+    /// do; in other files they do that.
+    pub keys: Option<&'static str>,
+    pub icon: Option<fn() -> oxide_render::Icon>,
+    /// In the floating toolbar over a selection, and where: commands with
+    /// the same group sit together, groups apart.
+    pub toolbar: Option<u8>,
+    /// In the Insert popup (Generate, ⌘N).
+    pub insert: bool,
+    pub run: CommandRun,
+    /// Whether it applies at the selection, for menus and the toolbar
+    /// (`None`: always).
+    pub applies: Option<fn(&CommandCx) -> bool>,
+}
+
+/// A language's editor commands, for files of `extensions` (D-675).
+#[derive(Clone)]
+pub struct CommandsContribution {
+    pub extensions: Vec<&'static str>,
+    pub commands: Vec<EditorCommand>,
+    /// The setting that hides the floating toolbar (IntelliJ's Advanced
+    /// Settings ▸ Markdown ▸ Hide floating toolbar).
+    pub hide_toolbar: Option<&'static str>,
+}
+
+/// The language's own keys for `path` (D-674).
+pub fn key_hook_for(
+    keys: &[KeysContribution],
+    path: &Path,
+    settings: &crate::settings::Settings,
+) -> Option<oxide_text::KeyHook> {
+    let ext = file_ext(path);
+    let ext = ext.as_deref().unwrap_or("");
+    keys.iter()
+        .find(|k| k.extensions.contains(&ext))
+        .and_then(|k| (k.make)(settings))
 }
 
 /// The language's own typing for `path` (D-583), unless the Smart Keys
@@ -1741,6 +1863,8 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.config_types.extend(c.config_types);
         all.comments.extend(c.comments);
         all.pairs.extend(c.pairs);
+        all.keys.extend(c.keys);
+        all.commands.extend(c.commands);
         all.statements.extend(c.statements);
         all.scheme_demos.extend(c.scheme_demos);
         all.imports.extend(c.imports);

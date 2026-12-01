@@ -270,6 +270,7 @@ mod tests {
                 RunnableKind::Test { path } => (r.line, false, path.join(" > ")),
                 RunnableKind::TestGroup { path } => (r.line, true, path.join(" > ")),
                 RunnableKind::Main => (r.line, false, "main".into()),
+                RunnableKind::Command { command } => (r.line, false, command),
             })
             .collect()
     }
