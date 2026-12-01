@@ -39,11 +39,20 @@ fn catalogue() -> Vec<InspectionDef> {
     crate::inspections::lint_defs(lints(), "Clippy", CLEANUP)
 }
 
-/// The profile's inspection contribution: Clippy's catalogue.
+/// A problem Clippy reported: its lint (rust-analyzer gives Clippy's
+/// codes without their `clippy::`).
+fn id_of(d: &oxide_lsp::Diagnostic) -> Option<String> {
+    let code = d.code.as_deref()?;
+    (d.source.as_deref() == Some("clippy") && !code.contains("::"))
+        .then(|| format!("clippy::{code}"))
+}
+
+/// The profile's inspection contribution: Clippy's catalogue and codes.
 pub fn contribution() -> InspectionContribution {
     InspectionContribution {
         extensions: vec!["rs"],
         catalogue: Some(catalogue),
+        id_of: Some(id_of),
         ..Default::default()
     }
 }
@@ -62,5 +71,28 @@ mod tests {
         assert!(!find("clippy::unwrap_used").enabled);
         assert!(all.len() > 800);
         assert!(crate::inspections::is_lint("clippy::len_zero"));
+        let mut d = oxide_lsp::Diagnostic {
+            range: oxide_lsp::Range {
+                start: oxide_lsp::Position {
+                    line: 0,
+                    character: 0,
+                },
+                end: oxide_lsp::Position {
+                    line: 0,
+                    character: 0,
+                },
+            },
+            severity: oxide_lsp::Severity::Warning,
+            message: String::new(),
+            code: Some("len_zero".into()),
+            source: Some("clippy".into()),
+            data: None,
+            unnecessary: false,
+            deprecated: false,
+            href: None,
+        };
+        assert_eq!(id_of(&d).as_deref(), Some("clippy::len_zero"));
+        d.source = Some("rustc".into());
+        assert_eq!(id_of(&d), None);
     }
 }

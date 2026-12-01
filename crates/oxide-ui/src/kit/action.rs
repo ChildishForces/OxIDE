@@ -277,6 +277,12 @@ pub mod actions {
     /// ⌃⌥H (D-596): IntelliJ's CallHierarchy.
     pub const CALL_HIERARCHY: Action = Action::new("editor.callHierarchy");
     pub const REFORMAT_FILE: Action = Action::new("editor.reformatFile");
+    /// Code ▸ Inspect Code…, Code Cleanup…, Silent Code Cleanup and Run
+    /// Inspection by Name… (⌥⇧⌘I; D-712, D-713).
+    pub const INSPECT_CODE: Action = Action::new("ide.inspectCode");
+    pub const CODE_CLEANUP: Action = Action::new("ide.codeCleanup");
+    pub const SILENT_CLEANUP: Action = Action::new("ide.silentCodeCleanup");
+    pub const RUN_INSPECTION: Action = Action::new("ide.runInspection");
     pub const INCREASE_FONT_SIZE: Action = Action::new("editor.increaseFontSize");
     pub const DECREASE_FONT_SIZE: Action = Action::new("editor.decreaseFontSize");
     pub const RESET_FONT_SIZE: Action = Action::new("editor.resetFontSize");
@@ -576,6 +582,7 @@ impl Keymap {
             ("ctrl+alt+h", CALL_HIERARCHY),
             ("cmd+f1", ERROR_DESCRIPTION),
             ("cmd+alt+shift+l", REFORMAT_FILE),
+            ("cmd+alt+shift+i", RUN_INSPECTION),
             ("cmd+.", COLLAPSE_SELECTION),
             ("cmd+alt+.", GOTO_CUSTOM_REGION),
             ("alt+shift+,", DECREASE_FONT_SIZE),
@@ -870,6 +877,10 @@ impl ActionRegistry {
             (CALL_HIERARCHY, "Call Hierarchy"),
             (ERROR_DESCRIPTION, "Error Description"),
             (REFORMAT_FILE, "Reformat File…"),
+            (INSPECT_CODE, "Inspect Code…"),
+            (CODE_CLEANUP, "Code Cleanup…"),
+            (SILENT_CLEANUP, "Silent Code Cleanup"),
+            (RUN_INSPECTION, "Run Inspection by Name…"),
             (ZOOM_IDE_IN, "Zoom In IDE"),
             (ZOOM_IDE_OUT, "Zoom Out IDE"),
             (ZOOM_IDE_RESET, "Reset IDE Zoom"),

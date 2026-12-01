@@ -3,7 +3,7 @@ id: inspections
 title: Inspections
 group: Tool windows
 order: 44
-summary: Inspections and inspection profiles: turning inspections on and off, their severities and your own, suppressing a problem, fixing all of a kind in a file, and sharing the project's profile.
+summary: Inspections and inspection profiles: turning inspections on and off, their severities and your own, suppressing a problem, fixing all of a kind in a file, Inspect Code and its results, Run Inspection by Name, Code Cleanup, and sharing the project's profile.
 ---
 Every problem OxIDE shows comes from an **inspection**: a check with a name, a group and a severity. Most come from your project's language servers (a compiler error, an unused variable, a linter's warning); others OxIDE runs itself. Inspections are set in **inspection profiles**, as in IntelliJ.
 
@@ -63,3 +63,42 @@ Put the caret on a problem and press {{action:editor.showIntentionActions}}. A q
 - **Edit inspection profile setting** opens Settings ▸ Editor ▸ Inspections at it.
 
 Press ← to go back to the list.
+
+## Inspect Code
+
+**Code ▸ Inspect Code…** ({{action:ide.inspectCode}}) runs the inspections over more than the file you're in. Its dialog, **Specify Inspection Scope**, asks:
+
+- **Inspection scope:** **Whole project**, **Uncommitted files** (changed or new in version control), the current **File**, or its **Directory**. Excluded folders are left out, and so are files no language inspects.
+- **Include test sources:** off leaves out files in `tests`, `test`, `benches` and `__tests__` folders and files named as tests are (`name_test.*`, `test_name.*`, `name.test.*`, `name.spec.*`).
+- **Inspection profile:** which profile's inspections and severities to use.
+
+Press **Analyze**. Files that aren't open are opened out of sight for their language servers; once the servers have loaded, checked the files and gone quiet, the problems are collected and the files closed. A background task in the status bar shows the run; choosing Inspect Code again while it runs stops it.
+
+## Run Inspection by Name
+
+**Code ▸ Run Inspection by Name…** ({{action:ide.runInspection}}) lists every inspection, with its group; type to filter, and press Enter. The same scope dialog follows, and only that inspection's problems are collected.
+
+## Inspection Results
+
+The results open in the [Problems](doc:problems) window, in a tab of their own: **Inspection Results:** the profile (or the inspection) **on** the scope. Close the tab with its ×.
+
+The tree lists each inspection (its groups and name, and how many problems), each file under it, and each problem under its file, by line. Enter or a double-click goes to a problem, and **Show Quick Fixes** lists its fixes, as in the other tabs. The toolbar's last three buttons work here:
+
+| Button | What it does |
+|---|---|
+| **Rerun Inspection** | Runs the same inspection again, with the same scope and profile |
+| **Exclude / Include** | Excludes the selected problem, or everything under the selected node, from the results; again includes them |
+| **Export** | Saves the results as an HTML page (a table per inspection) or as XML (IntelliJ's shape: a `<problem>` per problem with its file, line, inspection, severity and description) |
+
+**View Options** (the eye) has **Group by Severity** (a node per severity above the inspections), **Group by Directory** (a node per folder between an inspection and its files) and **Show Excluded** (excluded problems shown struck through rather than hidden).
+
+## Code Cleanup
+
+Some inspections are **cleanup** inspections: their fixes are safe to apply without asking (removing an unused import, a needless `return`). The inspections page says so under the selected one.
+
+- **Code ▸ Code Cleanup…** ({{action:ide.codeCleanup}}) asks for a scope and profile as Inspect Code does, then fixes every problem of the profile's cleanup inspections in those files. Files that weren't open are saved; open ones are left changed for you to look at. The status bar says how many problems were fixed.
+- **Code ▸ Silent Code Cleanup** ({{action:ide.silentCodeCleanup}}) does the current file with the current profile, without asking.
+- **Run code cleanup** in **Settings ▸ Tools ▸ Actions on Save** does it to each changed file when you save with {{action:file.saveAll}} (see [Actions on Save](doc:code-actions#actions-on-save)).
+- **Cleanup** in the Commit window's Commit Options does it to the files being committed (see [Git](doc:git)).
+
+A fix is chosen per problem as **Fix all** chooses it: the problem's only fix, else the one its language server prefers, else the one most of the problems share. Fixes that would overlap are left for another run.

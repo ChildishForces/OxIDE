@@ -253,6 +253,23 @@ impl LocalRunner {
         (out, due)
     }
 
+    /// Whether some local pass inspects `path`.
+    pub fn inspects(&self, path: &Path) -> bool {
+        self.contributions
+            .iter()
+            .any(|c| c.local.is_some() && c.applies(path))
+    }
+
+    /// Whether `editor`'s last run is for its text as it is now.
+    pub fn current(&self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
+        let Some(e) = tree.get_mut_quiet::<oxide_editor::EditorView>(editor) else {
+            return true;
+        };
+        self.fixes
+            .get(&editor)
+            .is_some_and(|(v, _)| *v == e.buffer.version())
+    }
+
     /// The fixes of the local problems at `byte` in `editor`'s text, if
     /// it's still the version inspected.
     pub fn at(&self, editor: WidgetId, version: u64, byte: usize) -> Vec<LocalFixes> {

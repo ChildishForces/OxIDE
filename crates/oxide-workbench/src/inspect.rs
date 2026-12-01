@@ -35,7 +35,8 @@ pub(crate) enum InspectionCommand {
 pub(crate) struct ProblemCommands {
     pub leading: Vec<intentions::Command>,
     pub options: HashMap<usize, Vec<intentions::Command>>,
-    pub problems: Vec<(String, String, Vec<intentions::Command>)>,
+    /// (message, line, inspection title, options).
+    pub problems: Vec<(String, u32, String, Vec<intentions::Command>)>,
 }
 
 impl Workbench {
@@ -125,17 +126,35 @@ impl Workbench {
             let mut fixed = false;
             for lf in locals.iter().filter(|l| l.id == id) {
                 for fix in &lf.fixes {
-                    let c = self.ctx_command(
+                    let mut c = self.ctx_command(
                         fix.title.clone(),
                         InspectionCommand::LocalFix(editor, version, fix.clone()),
                     );
+                    // What it leaves, as a server fix's preview.
+                    c.preview = match &fix.action {
+                        FixAction::Edits(edits) => {
+                            let i = language::Intention {
+                                id: "inspection-fix",
+                                title: fix.title.clone(),
+                                edits: edits.clone(),
+                                caret: None,
+                            };
+                            let after = intentions::apply_native(&text, &i);
+                            let lang = language::file_ext(&path).unwrap_or_default();
+                            intentions::preview(&text, &after)
+                                .map(|code| format!("```{lang}\n{code}\n```"))
+                                .unwrap_or_default()
+                        }
+                        _ => String::new(),
+                    };
                     out.options.insert(c.tag, options.clone());
                     out.leading.push(c);
                     fixed = true;
                 }
             }
             if !fixed {
-                out.problems.push((d.message.clone(), title, options));
+                out.problems
+                    .push((d.message.clone(), d.range.start.line, title, options));
             }
         }
         out
@@ -262,40 +281,12 @@ impl Workbench {
             return;
         };
         let version = e.buffer.version();
-        let local = self.local_runner.all_of(editor, version, id);
-        if !local.is_empty() {
-            let mut edits: Vec<(Range<usize>, String)> = Vec::new();
-            let mut n = 0;
-            for lf in &local {
-                let Some(FixAction::Edits(ed)) = lf
-                    .fixes
-                    .iter()
-                    .map(|f| &f.action)
-                    .find(|a| matches!(a, FixAction::Edits(_)))
-                else {
-                    continue;
-                };
-                if ed.iter().any(|(r, _)| {
-                    edits
-                        .iter()
-                        .any(|(o, _)| r.start < o.end && o.start < r.end)
-                }) {
-                    continue;
-                }
-                edits.extend(ed.iter().cloned());
-                n += 1;
-            }
-            if n == 0 {
-                self.notice = Some("No fixes to apply".into());
-                return;
-            }
-            edits.sort_by_key(|(r, _)| r.start);
-            if self.apply_byte_edits(tree, editor, version, "Fix all", edits) {
-                self.notice = Some(format!(
-                    "Fixed {n} problem{}",
-                    if n == 1 { "" } else { "s" }
-                ));
-            }
+        if let Some(n) = self.fix_local_all(tree, editor, version, id) {
+            self.notice = Some(match n {
+                0 => "No fixes to apply".to_string(),
+                1 => "Fixed 1 problem".to_string(),
+                n => format!("Fixed {n} problems"),
+            });
             return;
         }
         let Some(path) = self.path_of(editor) else {
@@ -311,6 +302,52 @@ impl Workbench {
             .collect();
         if problems.is_empty() || !self.analysis.fix_all(tree, editor, &problems) {
             self.notice = Some("No fixes to apply".into());
+        }
+    }
+
+    /// A local inspection's problems in `editor` all fixed (each one's
+    /// first fix that edits, leaving out overlaps), as one edit: how many,
+    /// or `None` when it has none there (D-713: Code Cleanup's too).
+    pub(crate) fn fix_local_all(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        version: u64,
+        id: &str,
+    ) -> Option<usize> {
+        let local = self.local_runner.all_of(editor, version, id);
+        if local.is_empty() {
+            return None;
+        }
+        let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+        let mut n = 0;
+        for lf in &local {
+            let Some(FixAction::Edits(ed)) = lf
+                .fixes
+                .iter()
+                .map(|f| &f.action)
+                .find(|a| matches!(a, FixAction::Edits(_)))
+            else {
+                continue;
+            };
+            if ed.iter().any(|(r, _)| {
+                edits
+                    .iter()
+                    .any(|(o, _)| r.start < o.end && o.start < r.end)
+            }) {
+                continue;
+            }
+            edits.extend(ed.iter().cloned());
+            n += 1;
+        }
+        if n == 0 {
+            return Some(0);
+        }
+        edits.sort_by_key(|(r, _)| r.start);
+        if self.apply_byte_edits(tree, editor, version, "Fix all", edits) {
+            Some(n)
+        } else {
+            Some(0)
         }
     }
 
@@ -341,6 +378,31 @@ impl Workbench {
             _ => self.notice = Some(format!("No fixes to apply ({n})")),
         }
     }
+}
+
+/// Whether a server's action fixes the problem with `message` on `line`:
+/// one of its problems is that one, or (a quick fix) on that line (a
+/// compiler's suggestion comes as a note of its own beside the problem).
+/// A quick fix that doesn't say which problems it fixes is taken for the
+/// caret's first problem's (`first`).
+pub(crate) fn fixes_problem(
+    a: &oxide_lsp::CodeAction,
+    message: &str,
+    line: u32,
+    first: bool,
+) -> bool {
+    let quickfix = a.kind.as_deref().is_some_and(|k| k.starts_with("quickfix"));
+    let said = a.raw.get("diagnostics").and_then(|d| d.as_array());
+    if said.is_none_or(|d| d.is_empty()) {
+        return quickfix && first;
+    }
+    said.is_some_and(|d| {
+        d.iter().any(|x| {
+            x.get("message").and_then(|m| m.as_str()) == Some(message)
+                || quickfix
+                    && x.pointer("/range/start/line").and_then(|l| l.as_u64()) == Some(line as u64)
+        })
+    })
 }
 
 /// Fix All's choice per problem, merged into one edit (and how many

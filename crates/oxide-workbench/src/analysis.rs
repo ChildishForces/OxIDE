@@ -1431,55 +1431,15 @@ impl Analysis {
     /// Show a document's problems (pulled and checked, without
     /// duplicates) in its editor and the other views of it.
     fn show_diagnostics(&mut self, tree: &mut WidgetTree, id: WidgetId) {
+        let Some(all) = self.raw_of(tree, id) else {
+            return;
+        };
         let Some(doc) = self.docs.get_mut(&id) else {
             return;
         };
         let Some(editor) = tree.get_mut_quiet::<EditorView>(id) else {
             return;
         };
-        let mut all = doc.pulled.clone();
-        for c in &doc.companions {
-            all.extend(c.pulled.iter().cloned());
-        }
-        if let Some(found) = self.inspected.get(&id) {
-            all.extend(found.iter().cloned());
-        }
-        // Without duplicates: by range and message (hashed, not copied).
-        let key = |d: &oxide_lsp::Diagnostic| {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            d.message.hash(&mut h);
-            let r = &d.range;
-            (
-                r.start.line,
-                r.start.character,
-                r.end.line,
-                r.end.character,
-                h.finish(),
-            )
-        };
-        let mut shown: std::collections::HashSet<_> = all.iter().map(key).collect();
-        for (m, d) in &doc.checked {
-            let Some(r) = editor.buffer.marker(*m) else {
-                continue;
-            };
-            let (a, b) = (
-                editor.buffer.utf16_position(r.start),
-                editor.buffer.utf16_position(r.end),
-            );
-            let mut d = d.clone();
-            d.range.start = oxide_lsp::Position {
-                line: a.0,
-                character: a.1,
-            };
-            d.range.end = oxide_lsp::Position {
-                line: b.0,
-                character: b.1,
-            };
-            if shown.insert(key(&d)) {
-                all.push(d);
-            }
-        }
         self.diagnostics_generation += 1;
         // Where each shows: one line lookup each (D-206).
         let rope = editor.buffer.rope().clone();
@@ -3677,6 +3637,83 @@ impl Analysis {
                 }
             }
         }
+    }
+
+    /// A document's problems before the inspection profile has its say
+    /// (D-710): its servers' (pulled, and checked on save at their
+    /// current places, without duplicates) and OxIDE's own inspections'.
+    fn raw_of(&self, tree: &mut WidgetTree, id: WidgetId) -> Option<Vec<oxide_lsp::Diagnostic>> {
+        let doc = self.docs.get(&id)?;
+        let editor = tree.get_mut_quiet::<EditorView>(id)?;
+        let mut all = doc.pulled.clone();
+        for c in &doc.companions {
+            all.extend(c.pulled.iter().cloned());
+        }
+        if let Some(sources) = self.local.get(&id) {
+            all.extend(sources.iter().flat_map(|(_, f)| f.iter().cloned()));
+        }
+        // Without duplicates: by range and message (hashed, not copied).
+        let key = |d: &oxide_lsp::Diagnostic| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            d.message.hash(&mut h);
+            let r = &d.range;
+            (
+                r.start.line,
+                r.start.character,
+                r.end.line,
+                r.end.character,
+                h.finish(),
+            )
+        };
+        let mut shown: std::collections::HashSet<_> = all.iter().map(key).collect();
+        for (m, d) in &doc.checked {
+            let Some(r) = editor.buffer.marker(*m) else {
+                continue;
+            };
+            let (a, b) = (
+                editor.buffer.utf16_position(r.start),
+                editor.buffer.utf16_position(r.end),
+            );
+            let mut d = d.clone();
+            d.range.start = oxide_lsp::Position {
+                line: a.0,
+                character: a.1,
+            };
+            d.range.end = oxide_lsp::Position {
+                line: b.0,
+                character: b.1,
+            };
+            if shown.insert(key(&d)) {
+                all.push(d);
+            }
+        }
+        Some(all)
+    }
+
+    /// The editor's document's problems before the profile's say (D-712:
+    /// Inspect Code with another profile; Code Cleanup).
+    pub fn raw_diagnostics_of(
+        &self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+    ) -> Vec<oxide_lsp::Diagnostic> {
+        let primary = self.primary(editor);
+        self.raw_of(tree, primary).unwrap_or_else(|| {
+            self.local
+                .get(&primary)
+                .map(|s| s.iter().flat_map(|(_, f)| f.iter().cloned()).collect())
+                .unwrap_or_default()
+        })
+    }
+
+    /// The extensions some language server serves (D-712: the files
+    /// Inspect Code takes).
+    pub fn served_extensions(&self) -> Vec<String> {
+        self.specs
+            .iter()
+            .flat_map(|s| s.extensions.iter().map(|e| e.to_string()))
+            .collect()
     }
 
     /// Every document's problems shown again (D-710): the inspection

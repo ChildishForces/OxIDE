@@ -622,6 +622,7 @@ impl Workbench {
         let mut checks = vec![
             item("commit.check.reformat", "Reformat code"),
             item("commit.check.imports", "Optimize imports"),
+            item("commit.check.cleanup", "Cleanup"),
         ];
         checks.extend(
             self.profile_commit_checks

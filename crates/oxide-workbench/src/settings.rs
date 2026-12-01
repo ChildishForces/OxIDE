@@ -1051,6 +1051,14 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .help("When you save with ⌘S, each changed file's unused imports go first (and its imports are sorted, where its language does that).")
         .per_project(),
+        // Commit Checks' Cleanup (D-713), IntelliJ's "Cleanup".
+        SettingDef::bool("commit.check.cleanup", "Cleanup", "Version Control/Commit", false)
+            .section("Commit Checks")
+            .help("Applies Code Cleanup's fixes (the cleanup inspections of the profile in use) to the files being committed.")
+            .per_project(),
+        SettingDef::bool("save.cleanup", "Run code cleanup", "Tools/Actions on Save", false)
+            .help("When you save with ⌘S, the changed file's problems whose inspections are cleanup ones (Settings ▸ Editor ▸ Inspections) are fixed first.")
+            .per_project(),
         // Builds (D-614): IntelliJ's Compiler page's option.
         SettingDef::bool(
             "build.show_first_error",

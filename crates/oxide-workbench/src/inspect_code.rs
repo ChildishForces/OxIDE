@@ -1,0 +1,1074 @@
+//! Inspect Code, Run Inspection by Name and Code Cleanup (D-712, D-713),
+//! IntelliJ's:
+//!
+//! - **The scope dialog** ("Specify Inspection Scope", "Specify Code
+//!   Cleanup Scope"): the whole project, uncommitted files, the current
+//!   file or its directory; test sources or not; the inspection profile.
+//! - **A run:** the scope's files found off the UI thread (the project's
+//!   files its languages inspect, `excluded` folders left out); files no
+//!   editor has open are opened in hidden editors for their servers, as
+//!   commit checks do (D-652). Once the servers have loaded and gone idle
+//!   after being told the files are saved (a check-on-save linter runs
+//!   then), the files' problems are asked for again, and taken.
+//! - **Inspect Code** shows what the profile keeps in the Problems
+//!   window's **Inspection Results** tab, by inspection (D-712).
+//!   **Run Inspection by Name** first picks one inspection: only its
+//!   problems are kept.
+//! - **Code Cleanup** applies, file by file, the fixes of the problems
+//!   whose inspection is a cleanup one and on in the profile (Fix All's
+//!   choice per problem, D-710); hidden editors' files are saved after
+//!   (D-713). **Silent Code Cleanup** does the current file with the
+//!   current profile, without asking.
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use oxide_editor::EditorView;
+use oxide_lsp::Diagnostic;
+use oxide_ui::kit::view::{Component, State, View, ViewCx, ViewExt, label, picker, toggle};
+use oxide_ui::kit::widgets::{Dialog, Panel};
+use oxide_ui::kit::{WidgetId, WidgetTree};
+use oxide_ui::vstack;
+
+use crate::inspections::{Level, Resolver, Store};
+use crate::{Workbench, inspect, workspace_edit};
+
+/// How long a server may take to load before the run goes on without it.
+const SERVER_WAIT: Duration = Duration::from_secs(90);
+/// How long a server has to start the check a save asks for.
+const CHECK_START: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 3000 });
+/// How long the servers stay idle before their problems are taken.
+const IDLE: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 1000 });
+/// How long a new hidden editor waits to be taken up by a server.
+const OPEN_WAIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
+/// At most this many files are opened in hidden editors; the rest get
+/// what a check on saving reports (and OxIDE's own inspections).
+const MAX_OPENED: usize = 1000;
+/// How long Code Cleanup waits for one file's server fixes.
+const FIX_WAIT: Duration = Duration::from_secs(10);
+
+/// What a run covers.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum InspectScope {
+    Project,
+    Uncommitted,
+    File(PathBuf),
+    Directory(PathBuf),
+    /// Files given (Actions on Save's changed ones).
+    Files(Vec<PathBuf>),
+}
+
+impl InspectScope {
+    /// As the results' title names it.
+    pub fn title(&self, root: &Path) -> String {
+        let name = |p: &Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
+        match self {
+            InspectScope::Project => format!(
+                "Project '{}'",
+                root.file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+            ),
+            InspectScope::Uncommitted => "Uncommitted Files".into(),
+            InspectScope::File(p) => format!("File '{}'", name(p)),
+            InspectScope::Directory(p) => format!("Directory '{}'", name(p)),
+            InspectScope::Files(f) => format!("{} files", f.len()),
+        }
+    }
+}
+
+/// A run asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct InspectRequest {
+    pub scope: InspectScope,
+    pub tests: bool,
+    /// The profile's name.
+    pub profile: String,
+    /// Run Inspection by Name's one inspection.
+    pub only: Option<String>,
+    /// Code Cleanup rather than Inspect Code.
+    pub cleanup: bool,
+    /// Actions on Save's cleanup: these editors, then saving (reformat,
+    /// optimize imports).
+    pub then_save: Option<(bool, bool)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Collecting,
+    Opening,
+    Analyzing,
+    Cleaning,
+}
+
+/// A run under way.
+pub(crate) struct InspectRun {
+    pub req: InspectRequest,
+    stage: Stage,
+    found: Option<Receiver<Vec<PathBuf>>>,
+    files: Vec<PathBuf>,
+    /// The editors of the files opened (theirs or hidden).
+    editors: Vec<(WidgetId, PathBuf)>,
+    hidden: Vec<WidgetId>,
+    host: Option<WidgetId>,
+    since: Instant,
+    saved_at: Option<Instant>,
+    idle_since: Option<Instant>,
+    repulled: bool,
+    /// Code Cleanup: the editors left, the one waiting for its server's
+    /// fixes and since when, and how many problems were fixed.
+    queue: VecDeque<WidgetId>,
+    pub waiting: Option<(WidgetId, Instant)>,
+    fixed: usize,
+}
+
+/// Whether a path is a test's (Inspect Code's "Include test sources" off
+/// leaves them out): under a `tests`, `test`, `benches` or `__tests__`
+/// folder, or named as tests are (`*_test.*`, `test_*.*`, `*.test.*`,
+/// `*.spec.*`).
+pub fn is_test_path(rel: &Path) -> bool {
+    let folders = rel
+        .parent()
+        .into_iter()
+        .flat_map(|p| p.components())
+        .any(|c| {
+            matches!(
+                c.as_os_str().to_str(),
+                Some("tests" | "test" | "benches" | "__tests__")
+            )
+        });
+    let name = rel.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let stem = name.split('.').next().unwrap_or_default();
+    folders
+        || stem.ends_with("_test")
+        || stem.starts_with("test_")
+        || name.contains(".test.")
+        || name.contains(".spec.")
+}
+
+/// The scope's files (absolute), found off the UI thread: those `wanted`
+/// keeps (a language inspects them).
+pub fn scope_files(
+    root: &Path,
+    excluded: &[String],
+    scope: &InspectScope,
+    tests: bool,
+    wanted: &dyn Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = match scope {
+        InspectScope::Project => oxide_index::walk(root, excluded)
+            .into_iter()
+            .map(|r| root.join(r))
+            .collect(),
+        InspectScope::Directory(d) => oxide_index::walk_in(root, d, excluded)
+            .into_iter()
+            .map(|r| d.join(r))
+            .collect(),
+        InspectScope::File(f) => vec![f.clone()],
+        InspectScope::Files(f) => f.clone(),
+        InspectScope::Uncommitted => oxide_git::Repo::discover(root)
+            .and_then(|r| r.status().ok())
+            .map(|s| {
+                s.into_iter()
+                    .filter(|f| f.kind != oxide_git::StatusKind::Deleted)
+                    .map(|f| f.path)
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
+    files.retain(|p| {
+        p.is_file()
+            && wanted(p)
+            && (tests
+                || matches!(scope, InspectScope::File(_) | InspectScope::Files(_))
+                || !is_test_path(p.strip_prefix(root).unwrap_or(p)))
+    });
+    files.sort();
+    files.dedup();
+    files
+}
+
+// ── The scope dialog ────────────────────────────────────────────────────
+
+#[derive(Default)]
+struct Handles {
+    scope: Option<State<String>>,
+    tests: Option<State<bool>>,
+    profile: Option<State<String>>,
+}
+
+#[derive(Clone)]
+struct Form {
+    scopes: Vec<(String, String)>,
+    profiles: Vec<String>,
+    current: String,
+    initial_scope: String,
+    initial_tests: bool,
+    handles: Rc<RefCell<Handles>>,
+}
+
+impl PartialEq for Form {
+    fn eq(&self, o: &Self) -> bool {
+        Rc::ptr_eq(&self.handles, &o.handles)
+    }
+}
+
+impl Component for Form {
+    fn body(&self, cx: &mut ViewCx) -> impl View {
+        let scope = cx.state(|| self.initial_scope.clone());
+        let tests = cx.state(|| self.initial_tests);
+        let profile = cx.state(|| self.current.clone());
+        {
+            let mut h = self.handles.borrow_mut();
+            h.scope = Some(scope);
+            h.tests = Some(tests);
+            h.profile = Some(profile);
+        }
+        let profiles = self
+            .profiles
+            .iter()
+            .map(|p| (p.clone(), p.clone()))
+            .collect();
+        vstack![
+            label("Inspection scope").size(12.0).secondary(),
+            picker(self.scopes.clone(), scope),
+            toggle("Include test sources", tests),
+            label("Inspection profile").size(12.0).secondary(),
+            picker(profiles, profile),
+        ]
+        .spacing(8.0)
+        .padding(4.0)
+        .frame(Some(400.0), None)
+    }
+}
+
+/// The open scope dialog: what it's for (`only`, `cleanup`) and its form.
+pub(crate) struct ScopeDialog {
+    overlay: WidgetId,
+    choice: Rc<Cell<Option<usize>>>,
+    handles: Rc<RefCell<Handles>>,
+    scopes: Vec<(String, InspectScope)>,
+    only: Option<String>,
+    cleanup: bool,
+}
+
+impl ScopeDialog {
+    #[allow(clippy::too_many_arguments)]
+    pub fn show(
+        tree: &mut WidgetTree,
+        root: &Path,
+        active: Option<&Path>,
+        store: &Store,
+        only: Option<(String, String)>,
+        cleanup: bool,
+        last: Option<&InspectRequest>,
+    ) -> Self {
+        let mut scopes: Vec<(String, InspectScope)> = vec![
+            ("project".into(), InspectScope::Project),
+            ("uncommitted".into(), InspectScope::Uncommitted),
+        ];
+        if let Some(f) = active {
+            scopes.push(("file".into(), InspectScope::File(f.to_path_buf())));
+            if let Some(d) = f.parent().filter(|d| d.starts_with(root)) {
+                scopes.push(("directory".into(), InspectScope::Directory(d.to_path_buf())));
+            }
+        }
+        let initial = last
+            .and_then(|l| scopes.iter().find(|(_, s)| *s == l.scope))
+            .map(|(k, _)| k.clone())
+            .or_else(|| active.map(|_| "file".to_string()))
+            .unwrap_or_else(|| "project".into());
+        let handles: Rc<RefCell<Handles>> = Rc::default();
+        let form = Form {
+            scopes: scopes
+                .iter()
+                .map(|(k, s)| {
+                    let title = match s {
+                        InspectScope::Project => "Whole project".to_string(),
+                        InspectScope::Uncommitted => "Uncommitted files".to_string(),
+                        s => s.title(root),
+                    };
+                    (k.clone(), title)
+                })
+                .collect(),
+            profiles: store.names(),
+            current: last.map_or_else(|| store.current.clone(), |l| l.profile.clone()),
+            initial_scope: initial,
+            initial_tests: last.is_none_or(|l| l.tests),
+            handles: handles.clone(),
+        };
+        let title = match (&only, cleanup) {
+            (_, true) => "Specify Code Cleanup Scope".to_string(),
+            (Some((_, t)), _) => format!("Run '{t}'"),
+            _ => "Specify Inspection Scope".to_string(),
+        };
+        let button = if cleanup { "Run" } else { "Analyze" };
+        let (overlay, choice) = Dialog::show_with(
+            tree,
+            &title,
+            &[],
+            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
+                oxide_ui::kit::view::hosting(tree, body, form);
+            })),
+            &[button, "Cancel"],
+            0,
+            1,
+        );
+        Self {
+            overlay,
+            choice,
+            handles,
+            scopes,
+            only: only.map(|(id, _)| id),
+            cleanup,
+        }
+    }
+
+    /// Each frame: the run asked for once chosen (`Some(None)`:
+    /// cancelled).
+    pub fn sync(&mut self, tree: &mut WidgetTree) -> Option<Option<InspectRequest>> {
+        let c = self.choice.take()?;
+        tree.close_overlay(self.overlay);
+        if c != 0 {
+            return Some(None);
+        }
+        Some(Some(self.answer()))
+    }
+
+    fn answer(&self) -> InspectRequest {
+        let h = self.handles.borrow();
+        let key = h.scope.map(|s| s.get()).unwrap_or_default();
+        let scope = self
+            .scopes
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map_or(InspectScope::Project, |(_, s)| s.clone());
+        InspectRequest {
+            scope,
+            tests: h.tests.is_none_or(|t| t.get()),
+            profile: h.profile.map(|p| p.get()).unwrap_or_default(),
+            only: self.only.clone(),
+            cleanup: self.cleanup,
+            then_save: None,
+        }
+    }
+
+    /// Choose a scope and press the button (tests).
+    #[cfg(test)]
+    pub fn answer_for_tests(&self, scope: &str, tests: bool) {
+        let h = self.handles.borrow();
+        if let Some(s) = h.scope {
+            s.set(scope.to_string());
+        }
+        if let Some(t) = h.tests {
+            t.set(tests);
+        }
+        self.choice.set(Some(0));
+    }
+}
+
+// ── Runs ────────────────────────────────────────────────────────────────
+
+impl Workbench {
+    /// Inspect Code… or Code Cleanup… (D-712, D-713): the scope dialog.
+    pub(crate) fn show_inspect_dialog(
+        &mut self,
+        tree: &mut WidgetTree,
+        only: Option<(String, String)>,
+        cleanup: bool,
+    ) {
+        // Asked again while one runs: that one stops.
+        if self.inspect_run.is_some() {
+            self.stop_inspection(tree);
+            self.notice = Some("Inspection stopped".into());
+            return;
+        }
+        let store = Store::from_settings(&self.settings);
+        let active = self.editors.active().map(|d| d.path.clone());
+        self.inspect_dialog = Some(ScopeDialog::show(
+            tree,
+            &self.root_dir,
+            active.as_deref(),
+            &store,
+            only,
+            cleanup,
+            self.last_inspect.as_ref(),
+        ));
+    }
+
+    /// Run Inspection by Name (⌥⇧⌘I): every inspection, searchable; the
+    /// one chosen goes to the scope dialog.
+    pub(crate) fn show_inspection_by_name(&mut self, tree: &mut WidgetTree) {
+        let resolver = self.analysis.resolver.clone();
+        let items: Vec<(String, String, String)> = resolver
+            .catalogue()
+            .into_iter()
+            .map(|d| (d.id.clone(), d.title.clone(), d.group.join(" ▸ ")))
+            .collect();
+        if items.is_empty() {
+            self.notice = Some("No inspections".into());
+            return;
+        }
+        let rows = items
+            .iter()
+            .map(|(_, t, g)| oxide_ui::kit::widgets::PopupItem {
+                label: t.clone(),
+                detail: g.clone(),
+                ..Default::default()
+            })
+            .collect();
+        let chosen: Rc<Cell<Option<usize>>> = Rc::default();
+        let c = chosen.clone();
+        let anchor = {
+            let f = tree.frame(self.editors.container);
+            oxide_render::Rect::new(f.x + f.w / 2.0 - 260.0, f.y + 60.0, 1.0, 1.0)
+        };
+        let popup = tree.show_overlay(
+            oxide_ui::kit::widgets::Popup::default(),
+            anchor,
+            oxide_ui::kit::OverlayOptions {
+                takes_keys_first: true,
+                ..Default::default()
+            },
+        );
+        let mut list = oxide_ui::kit::widgets::PopupList::new(rows, 0)
+            .filterable()
+            .ui_font()
+            .max_rows(16)
+            .max_width(620.0)
+            .on_accept(move |_, i| c.set(Some(i)));
+        list.overlay = Some(popup);
+        let field = tree.add_child(
+            popup,
+            oxide_ui::kit::widgets::SearchField::new("Enter inspection name").small(),
+        );
+        let list = tree.add_child(popup, list);
+        tree.set_focus(Some(field));
+        self.inspection_picker = Some((popup, field, list, chosen, items));
+    }
+
+    /// Run Inspection by Name's popup: the field filters the list, the
+    /// choice opens the scope dialog.
+    pub(crate) fn run_inspection_picker(&mut self, tree: &mut WidgetTree) {
+        let Some((popup, field, list, chosen, items)) = self.inspection_picker.take() else {
+            return;
+        };
+        if let Some(i) = chosen.take() {
+            tree.close_overlay(popup);
+            if let Some((id, title, _)) = items.get(i) {
+                self.show_inspect_dialog(tree, Some((id.clone(), title.clone())), false);
+            }
+            return;
+        }
+        if !tree.is_overlay(popup) {
+            return;
+        }
+        let query = tree
+            .get_mut_quiet::<oxide_ui::kit::widgets::SearchField>(field)
+            .map(|f| f.text().to_string())
+            .unwrap_or_default();
+        if let Some(l) = tree.get_mut_quiet::<oxide_ui::kit::widgets::PopupList>(list)
+            && l.query() != query
+        {
+            l.set_query(query);
+            let f = tree.frame(list);
+            tree.invalidate(f);
+            tree.set_needs_layout();
+        }
+        self.inspection_picker = Some((popup, field, list, chosen, items));
+    }
+
+    /// The scope dialog's answer: the run started.
+    pub(crate) fn run_inspect_dialog(&mut self, tree: &mut WidgetTree) {
+        let Some(d) = &mut self.inspect_dialog else {
+            return;
+        };
+        let Some(answer) = d.sync(tree) else {
+            return;
+        };
+        self.inspect_dialog = None;
+        if let Some(req) = answer {
+            self.start_inspection(tree, req);
+        }
+    }
+
+    /// Start a run: its files found on a worker.
+    pub(crate) fn start_inspection(&mut self, tree: &mut WidgetTree, req: InspectRequest) {
+        if !req.cleanup || req.then_save.is_none() {
+            self.last_inspect = Some(req.clone());
+        }
+        let (tx, rx) = channel();
+        let root = self.root_dir.clone();
+        let excluded = self.excluded.clone();
+        let scope = req.scope.clone();
+        let tests = req.tests;
+        let wanted = self.inspected_kinds();
+        let waker = self.waker.clone();
+        let work = move || {
+            let files = scope_files(&root, &excluded, &scope, tests, &|p| wanted(p));
+            let _ = tx.send(files);
+            if let Some(w) = waker {
+                w.wake();
+            }
+        };
+        if self.waker.is_some() {
+            std::thread::spawn(work);
+        } else {
+            work();
+        }
+        let what = if req.cleanup {
+            "Code Cleanup"
+        } else {
+            "Inspecting code"
+        };
+        self.inspect_status = Some(format!("{what}: finding files…"));
+        self.inspect_run = Some(InspectRun {
+            req,
+            stage: Stage::Collecting,
+            found: Some(rx),
+            files: Vec::new(),
+            editors: Vec::new(),
+            hidden: Vec::new(),
+            host: None,
+            since: Instant::now(),
+            saved_at: None,
+            idle_since: None,
+            repulled: false,
+            queue: VecDeque::new(),
+            waiting: None,
+            fixed: 0,
+        });
+        self.wake_inspection_later(tree);
+    }
+
+    /// Which files a run takes: those a language server or OxIDE's own
+    /// inspections look at.
+    fn inspected_kinds(&self) -> impl Fn(&Path) -> bool + Send + 'static {
+        let exts = self.analysis.served_extensions();
+        let locals = self.local_runner.contributions.clone();
+        move |p: &Path| {
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or_default();
+            exts.iter().any(|e| e == ext)
+                || locals.iter().any(|c| c.local.is_some() && c.applies(p))
+        }
+    }
+
+    /// Editors the local inspections also run in: the run's hidden ones.
+    pub(crate) fn inspection_docs(&self) -> Vec<(WidgetId, PathBuf)> {
+        self.inspect_run
+            .as_ref()
+            .map(|r| {
+                r.editors
+                    .iter()
+                    .filter(|(e, _)| r.hidden.contains(e))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn wake_inspection_later(&self, tree: &mut WidgetTree) {
+        tree.invalidate_at(
+            oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0),
+            Instant::now() + Duration::from_millis(250),
+        );
+    }
+
+    /// Stop the run (the status bar's ×, or a new project): hidden
+    /// editors closed.
+    pub(crate) fn stop_inspection(&mut self, tree: &mut WidgetTree) {
+        if let Some(run) = self.inspect_run.take() {
+            for e in run.hidden {
+                tree.remove(e);
+            }
+            if let Some(h) = run.host {
+                tree.remove(h);
+            }
+        }
+        self.inspect_status = None;
+    }
+
+    /// Each frame and wake: the run moved on as far as it can.
+    pub(crate) fn run_inspection(&mut self, tree: &mut WidgetTree) {
+        self.run_inspection_picker(tree);
+        self.run_inspect_dialog(tree);
+        let Some(mut run) = self.inspect_run.take() else {
+            return;
+        };
+        let keep = self.step_inspection(tree, &mut run);
+        if keep {
+            self.inspect_run = Some(run);
+        } else {
+            for e in std::mem::take(&mut run.hidden) {
+                tree.remove(e);
+            }
+            if let Some(h) = run.host.take() {
+                tree.remove(h);
+            }
+        }
+    }
+
+    fn step_inspection(&mut self, tree: &mut WidgetTree, run: &mut InspectRun) -> bool {
+        let waited = run.since.elapsed();
+        match run.stage {
+            Stage::Collecting => {
+                let Some(files) = run.found.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+                    return true;
+                };
+                run.found = None;
+                if files.is_empty() {
+                    self.inspect_status = None;
+                    let what = if run.req.cleanup {
+                        "clean up"
+                    } else {
+                        "inspect"
+                    };
+                    self.notice = Some(format!(
+                        "No files to {what} in {}",
+                        run.req.scope.title(&self.root_dir)
+                    ));
+                    return false;
+                }
+                // Open editors, else hidden ones (as many as allowed).
+                let open = self.all_docs();
+                for p in &files {
+                    if let Some((e, _)) = open.iter().find(|(_, q)| q == p) {
+                        run.editors.push((*e, p.clone()));
+                        continue;
+                    }
+                    if run.hidden.len() >= MAX_OPENED {
+                        continue;
+                    }
+                    if let Some(e) = self.hidden_editor(tree, run, p) {
+                        run.hidden.push(e);
+                        run.editors.push((e, p.clone()));
+                    }
+                }
+                run.files = files;
+                run.stage = Stage::Opening;
+                run.since = Instant::now();
+                self.inspect_status = Some(format!(
+                    "{}: {} files…",
+                    if run.req.cleanup {
+                        "Code Cleanup"
+                    } else {
+                        "Inspecting code"
+                    },
+                    run.files.len()
+                ));
+                self.wake_inspection_later(tree);
+                true
+            }
+            Stage::Opening => {
+                let ready =
+                    run.editors
+                        .iter()
+                        .all(|(e, _)| match self.analysis.diagnostics_ready(*e) {
+                            Some(_) => self.analysis.settled(*e),
+                            None => waited >= OPEN_WAIT,
+                        });
+                if !ready && waited < SERVER_WAIT {
+                    self.wake_inspection_later(tree);
+                    return true;
+                }
+                run.stage = Stage::Analyzing;
+                run.since = Instant::now();
+                true
+            }
+            Stage::Analyzing => {
+                // As commit checks' Analyze code (D-652): the files saved
+                // as far as their servers know, the servers idle, the
+                // problems asked again and answered; OxIDE's own
+                // inspections done for the text as it is.
+                let saved_at = *run.saved_at.get_or_insert_with(|| {
+                    for (e, _) in &run.editors {
+                        self.analysis.notify_saved(*e);
+                    }
+                    Instant::now()
+                });
+                let busy = run
+                    .editors
+                    .iter()
+                    .any(|(e, _)| self.analysis.server_busy(*e));
+                if busy {
+                    run.idle_since = None;
+                    run.repulled = false;
+                } else if run.idle_since.is_none() {
+                    run.idle_since = Some(Instant::now());
+                }
+                let quiet = saved_at.elapsed() >= CHECK_START
+                    && run.idle_since.is_some_and(|t| t.elapsed() >= IDLE);
+                if quiet && !run.repulled {
+                    for (e, _) in &run.editors {
+                        self.analysis.repull_diagnostics(*e);
+                    }
+                    run.repulled = true;
+                }
+                let local_done = run.editors.iter().all(|(e, p)| {
+                    !self.local_runner.inspects(p) || self.local_runner.current(tree, *e)
+                });
+                let ready = quiet
+                    && run.repulled
+                    && local_done
+                    && run
+                        .editors
+                        .iter()
+                        .all(|(e, _)| self.analysis.diagnostics_ready(*e).unwrap_or(true));
+                if !ready && waited < SERVER_WAIT {
+                    self.wake_inspection_later(tree);
+                    return true;
+                }
+                if run.req.cleanup {
+                    run.queue = run.editors.iter().map(|(e, _)| *e).collect();
+                    run.stage = Stage::Cleaning;
+                    run.since = Instant::now();
+                    return true;
+                }
+                let results = self.inspection_results(tree, run);
+                let n = results.items.len();
+                self.problems.show_inspection(results);
+                self.show_tool_window(
+                    tree,
+                    &oxide_ui::kit::Action::new("toolwindow.problems"),
+                    true,
+                );
+                self.inspect_status = None;
+                self.notice = Some(match n {
+                    0 => "Inspection finished: no problems found".into(),
+                    1 => "Inspection finished: 1 problem".into(),
+                    n => format!("Inspection finished: {n} problems"),
+                });
+                false
+            }
+            Stage::Cleaning => self.step_cleanup(tree, run),
+        }
+    }
+
+    /// An editor of its own for a file of the run, hidden.
+    fn hidden_editor(
+        &mut self,
+        tree: &mut WidgetTree,
+        run: &mut InspectRun,
+        path: &Path,
+    ) -> Option<WidgetId> {
+        let (text, format) = oxide_text::read_text(path).ok()?;
+        let mut view = EditorView::new(
+            &text,
+            Some(path.to_path_buf()),
+            (self.highlighter_for)(path),
+        );
+        view.buffer.set_format(format);
+        view.buffer.track_changes();
+        view.buffer.mark_saved();
+        let host = match run.host {
+            Some(h) => h,
+            None => {
+                let root = tree.root()?;
+                let h = tree.add_child(root, Panel::new(Default::default()));
+                tree.set_hidden(h, true);
+                run.host = Some(h);
+                h
+            }
+        };
+        Some(tree.add_child(host, view))
+    }
+
+    /// The run's profile, for resolving its problems.
+    fn run_resolver(&self, req: &InspectRequest) -> Resolver {
+        let mut store = Store::from_settings(&self.settings);
+        if store.profile_named(&req.profile).is_some() {
+            store.current = req.profile.clone();
+        }
+        Resolver::new(self.analysis.resolver.contributions.clone(), &store)
+    }
+
+    /// What the run found, through its profile (and its one inspection).
+    fn inspection_results(&mut self, tree: &mut WidgetTree, run: &InspectRun) -> InspectionResults {
+        let resolver = self.run_resolver(&run.req);
+        let mut items = Vec::new();
+        for p in &run.files {
+            let raw: Vec<Diagnostic> = match run.editors.iter().find(|(_, q)| q == p) {
+                Some((e, _)) => self.analysis.raw_diagnostics_of(tree, *e),
+                None => self.analysis.checked_of(p).to_vec(),
+            };
+            for mut d in raw {
+                let Some(level) = resolver.level(p, &d) else {
+                    continue;
+                };
+                if !level.shown()
+                    || d.severity == oxide_lsp::Severity::Hint && level == Level::Information
+                {
+                    continue;
+                }
+                let id = resolver
+                    .id_of(p, &d)
+                    .unwrap_or_else(|| d.source.clone().unwrap_or_else(|| "other".into()));
+                if run.req.only.as_ref().is_some_and(|o| *o != id) {
+                    continue;
+                }
+                let def = resolver.defs.get(&id);
+                d.severity = level.lsp();
+                items.push(crate::problems::InspectionItem {
+                    path: p.clone(),
+                    title: def.map_or_else(|| id.clone(), |d| d.title.clone()),
+                    group: def.map_or_else(|| vec!["Other".to_string()], |d| d.group.clone()),
+                    id,
+                    level: level.title().to_string(),
+                    diagnostic: d,
+                    excluded: false,
+                });
+            }
+        }
+        let name = match &run.req.only {
+            Some(id) => resolver
+                .defs
+                .get(id)
+                .map_or_else(|| id.clone(), |d| d.title.clone()),
+            None => run.req.profile.clone(),
+        };
+        InspectionResults {
+            title: format!("{name} on {}", run.req.scope.title(&self.root_dir)),
+            items,
+        }
+    }
+
+    /// Code Cleanup, a file at a time: OxIDE's own fixes at once, the
+    /// server's asked for and applied when they come (`cleanup_fixes`).
+    fn step_cleanup(&mut self, tree: &mut WidgetTree, run: &mut InspectRun) -> bool {
+        if let Some((_, since)) = run.waiting {
+            if since.elapsed() < FIX_WAIT {
+                self.wake_inspection_later(tree);
+                return true;
+            }
+            // No answer: on to the next.
+            run.waiting = None;
+        }
+        let resolver = self.run_resolver(&run.req);
+        while let Some(editor) = run.queue.pop_front() {
+            let Some(path) = run
+                .editors
+                .iter()
+                .find(|(e, _)| *e == editor)
+                .map(|(_, p)| p.clone())
+            else {
+                continue;
+            };
+            let raw = self.analysis.raw_diagnostics_of(tree, editor);
+            let cleanup: Vec<Diagnostic> = raw
+                .into_iter()
+                .filter(|d| {
+                    resolver.level(&path, d).is_some()
+                        && resolver
+                            .id_of(&path, d)
+                            .and_then(|id| resolver.defs.get(&id))
+                            .is_some_and(|def| def.cleanup)
+                })
+                .collect();
+            if cleanup.is_empty() {
+                continue;
+            }
+            // OxIDE's own first: their fixes are known.
+            let version = tree
+                .get_mut_quiet::<EditorView>(editor)
+                .map_or(0, |e| e.buffer.version());
+            let mut ids: Vec<String> = cleanup
+                .iter()
+                .filter_map(|d| resolver.id_of(&path, d))
+                .collect();
+            ids.dedup();
+            let mut local_fixed = false;
+            for id in &ids {
+                if let Some(n) = self.fix_local_all(tree, editor, version, id) {
+                    run.fixed += n;
+                    local_fixed = true;
+                    break;
+                }
+            }
+            if local_fixed {
+                // Its text changed: the server's after OxIDE's next look.
+                run.queue.push_front(editor);
+                continue;
+            }
+            let server: Vec<Diagnostic> = cleanup
+                .into_iter()
+                .filter(|d| {
+                    !self.local_runner.contributions.iter().any(|c| {
+                        c.local
+                            .as_ref()
+                            .is_some_and(|(s, _)| d.source.as_deref() == Some(s))
+                    })
+                })
+                .collect();
+            if !server.is_empty() && self.analysis.fix_all(tree, editor, &server) {
+                run.waiting = Some((editor, Instant::now()));
+                self.wake_inspection_later(tree);
+                return true;
+            }
+        }
+        // Done: hidden editors' files saved.
+        for e in &run.hidden {
+            if let Some(v) = tree.get_mut_quiet::<EditorView>(*e)
+                && v.is_dirty()
+            {
+                v.save();
+            }
+        }
+        self.inspect_status = None;
+        let n = run.fixed;
+        self.notice = Some(match n {
+            0 => "Code Cleanup: nothing to clean up".into(),
+            1 => "Code Cleanup: 1 problem fixed".into(),
+            n => format!("Code Cleanup: {n} problems fixed"),
+        });
+        if let Some((reformat, imports)) = run.req.then_save {
+            let editors: Vec<WidgetId> = run.editors.iter().map(|(e, _)| *e).collect();
+            if reformat || imports {
+                self.start_format_run(tree, editors, crate::FormatRun::saving(reformat, imports));
+            } else {
+                for e in editors {
+                    self.save_editor(tree, e);
+                }
+            }
+        }
+        false
+    }
+
+    /// The server's fixes for a Code Cleanup file came (D-713): applied to
+    /// that editor; whether they were the run's.
+    pub(crate) fn cleanup_fixes(&mut self, tree: &mut WidgetTree) -> bool {
+        let Some(run) = self.inspect_run.as_mut() else {
+            return false;
+        };
+        let Some((editor, _)) = run.waiting else {
+            return false;
+        };
+        let Some((e, version, per)) = self.analysis.fix_all_result.take() else {
+            return false;
+        };
+        if e != editor {
+            self.analysis.fix_all_result = Some((e, version, per));
+            return false;
+        }
+        run.waiting = None;
+        let uri = self.analysis.uri_of(editor);
+        if let (Some((edit, n)), Some(v)) = (
+            inspect::merge_fixes(&per),
+            tree.get_mut_quiet::<EditorView>(editor),
+        ) && v.buffer.version() == version
+        {
+            let edits: Vec<(oxide_lsp::Range, String)> = edit
+                .changes
+                .iter()
+                .filter_map(|c| match c {
+                    oxide_lsp::FileChange::Edit { uri: u, edits, .. }
+                        if Some(u) == uri.as_ref() =>
+                    {
+                        Some(edits.clone())
+                    }
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            if !edits.is_empty() {
+                let edits = workspace_edit::char_edits(&v.buffer, &edits);
+                for r in v.apply_edits_keeping_caret(edits) {
+                    tree.invalidate(r);
+                }
+                if let Some(run) = self.inspect_run.as_mut() {
+                    run.fixed += n;
+                }
+            }
+        }
+        true
+    }
+}
+
+/// Inspect Code's results, as the Problems window's Inspection Results tab
+/// shows them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InspectionResults {
+    /// "Project Default on Project 'app'".
+    pub title: String,
+    pub items: Vec<crate::problems::InspectionItem>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tests_are_told_by_folder_and_name() {
+        for p in [
+            "tests/a.rs",
+            "src/test/b.rs",
+            "benches/c.rs",
+            "src/a_test.go",
+            "test_x.py",
+            "a.test.ts",
+            "b.spec.js",
+        ] {
+            assert!(is_test_path(Path::new(p)), "{p}");
+        }
+        for p in [
+            "src/main.rs",
+            "src/testing.rs",
+            "latest.rs",
+            "src/contest/a.rs",
+        ] {
+            assert!(!is_test_path(Path::new(p)), "{p}");
+        }
+    }
+
+    #[test]
+    fn scopes_find_their_files() {
+        let dir = std::env::temp_dir().join(format!("oxide-inspect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        std::fs::create_dir_all(dir.join("target")).unwrap();
+        for f in ["src/a.rs", "src/b.txt", "tests/t.rs", "target/x.rs", "c.rs"] {
+            std::fs::write(dir.join(f), "").unwrap();
+        }
+        let rs = |p: &Path| p.extension().is_some_and(|e| e == "rs");
+        let excluded = vec!["target".to_string()];
+        let rel = |v: Vec<PathBuf>| -> Vec<String> {
+            v.iter()
+                .map(|p| p.strip_prefix(&dir).unwrap().display().to_string())
+                .collect()
+        };
+        assert_eq!(
+            rel(scope_files(
+                &dir,
+                &excluded,
+                &InspectScope::Project,
+                true,
+                &rs
+            )),
+            ["c.rs", "src/a.rs", "tests/t.rs"]
+        );
+        assert_eq!(
+            rel(scope_files(
+                &dir,
+                &excluded,
+                &InspectScope::Project,
+                false,
+                &rs
+            )),
+            ["c.rs", "src/a.rs"]
+        );
+        assert_eq!(
+            rel(scope_files(
+                &dir,
+                &excluded,
+                &InspectScope::Directory(dir.join("src")),
+                true,
+                &rs
+            )),
+            ["src/a.rs"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

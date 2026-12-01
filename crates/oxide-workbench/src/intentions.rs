@@ -327,7 +327,7 @@ pub fn preview(old: &str, new: &str) -> Option<String> {
 }
 
 /// `text` with OxIDE's byte-range edits applied.
-fn apply_native(text: &str, i: &Intention) -> String {
+pub(crate) fn apply_native(text: &str, i: &Intention) -> String {
     crate::intentions_query::apply(text, &i.edits)
 }
 
@@ -535,8 +535,12 @@ impl Intentions {
                 return;
             }
         }
-        // A command says what it does (IntelliJ's HTML preview).
+        // A command says what it does (IntelliJ's HTML preview); one with
+        // nothing to say shows none.
         if let Entry::Command(c) = &l.entries[row] {
+            if c.preview.is_empty() {
+                return;
+            }
             l.preview = Some(oxide_ui::kit::widgets::doc_popup::show_passive(
                 tree,
                 &c.preview,

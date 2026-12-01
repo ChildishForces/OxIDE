@@ -50,17 +50,43 @@ pub enum Scope {
     /// What a commit's Analyze code found (D-652), IntelliJ's Code
     /// Analysis: a tab of its own until closed.
     Analysis,
+    /// What Inspect Code found (D-712), IntelliJ's Inspection Results:
+    /// by inspection, a tab of its own until closed.
+    Inspection,
+}
+
+/// A problem Inspect Code found (D-712): its file, inspection (id, title,
+/// group), severity's title, the problem, and whether it's excluded.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InspectionItem {
+    pub path: PathBuf,
+    pub id: String,
+    pub title: String,
+    pub group: Vec<String>,
+    pub level: String,
+    pub diagnostic: Diagnostic,
+    pub excluded: bool,
 }
 
 /// The toolbar's buttons (D-445).
 const VIEW_OPTIONS: usize = 0;
 const QUICK_FIX: usize = 1;
 const PREVIEW: usize = 2;
+/// Inspection Results' (D-712): Rerun, Exclude / Include, Export.
+const RERUN: usize = 3;
+const EXCLUDE: usize = 4;
+const EXPORT: usize = 5;
 
 /// View Options' rows.
 const SHOW_ERRORS: usize = 0;
 const SHOW_WARNINGS: usize = 1;
 const GROUP: usize = 2;
+/// Inspection Results' View Options (D-712).
+const GROUP_DIRECTORY: usize = 3;
+const SHOW_EXCLUDED: usize = 4;
+/// Export's rows.
+const EXPORT_HTML: usize = 0;
+const EXPORT_XML: usize = 1;
 
 /// A place in a file: its path, line and column.
 pub type Place = (PathBuf, u32, u32);
@@ -106,6 +132,10 @@ struct View {
     icon_for: RefCell<Option<IconFor>>,
     /// The Code Analysis tab's problems (D-652), while it's there.
     analysis: RefCell<Option<FileProblems>>,
+    /// The Inspection Results tab's (D-712), while it's there; and the
+    /// items under each node of its tree.
+    inspection: RefCell<Option<crate::inspect_code::InspectionResults>>,
+    items_of: RefCell<Vec<Vec<usize>>>,
 }
 
 pub struct Problems {
@@ -123,6 +153,13 @@ pub struct Problems {
     previewed: Option<Place>,
     /// Show Quick Fixes was last shown enabled.
     fix_enabled: bool,
+    /// Rerun asked for; an export asked for (its text and file name);
+    /// Export's menu while it's open.
+    rerun: bool,
+    export: Option<(String, String)>,
+    export_menu: Option<(WidgetId, Rc<Cell<Option<usize>>>)>,
+    /// The toolbar's Inspection Results buttons last shown enabled.
+    inspection_tools: bool,
 }
 
 impl Default for Problems {
@@ -138,6 +175,10 @@ impl Default for Problems {
             preview: None,
             previewed: None,
             fix_enabled: true,
+            rerun: false,
+            export: None,
+            export_menu: None,
+            inspection_tools: true,
         }
     }
 }
@@ -178,25 +219,28 @@ impl Problems {
                     .inline()
                     .small()
                     .on_select(move |_, i| {
-                        let scope = match i {
-                            0 => Scope::File,
-                            1 => Scope::Project,
-                            _ => Scope::Analysis,
-                        };
+                        let scope = tab_scopes(&v).get(i).copied().unwrap_or_default();
                         if v.scope.replace(scope) != scope {
                             v.dirty.set(true);
                         }
                     })
-                    // Code Analysis closes; File and Project Errors don't.
+                    // Code Analysis and Inspection Results close; File and
+                    // Project Errors don't.
                     .on_close(move |_, i| {
-                        if i == 2 {
-                            closing.analysis.borrow_mut().take();
-                            closing.scope.set(Scope::File);
-                            closing.dirty.set(true);
-                            closing.retab.set(true);
+                        match tab_scopes(&closing).get(i) {
+                            Some(Scope::Analysis) => {
+                                closing.analysis.borrow_mut().take();
+                            }
+                            Some(Scope::Inspection) => {
+                                closing.inspection.borrow_mut().take();
+                            }
+                            _ => return,
                         }
+                        closing.scope.set(Scope::File);
+                        closing.dirty.set(true);
+                        closing.retab.set(true);
                     });
-                bar.set_tabs(scope_tabs(tab_view.analysis.borrow().is_some()), Some(0));
+                bar.set_tabs(scope_tabs(&tab_view), Some(0));
                 let bar = tree.add(bar);
                 tab_view.tabs.set(Some(bar));
                 bar
@@ -214,6 +258,31 @@ impl Problems {
         self.view.scope.set(Scope::Analysis);
         self.view.retab.set(true);
         self.view.dirty.set(true);
+    }
+
+    /// Inspect Code's results (D-712) in the Inspection Results tab,
+    /// shown.
+    pub fn show_inspection(&mut self, results: crate::inspect_code::InspectionResults) {
+        *self.view.inspection.borrow_mut() = Some(results);
+        self.view.scope.set(Scope::Inspection);
+        self.view.retab.set(true);
+        self.view.dirty.set(true);
+    }
+
+    /// The Inspection Results tab's results, if it's there (tests).
+    #[cfg(test)]
+    pub fn inspection(&self) -> Option<crate::inspect_code::InspectionResults> {
+        self.view.inspection.borrow().clone()
+    }
+
+    /// Rerun was clicked (D-712).
+    pub fn take_rerun(&mut self) -> bool {
+        std::mem::take(&mut self.rerun)
+    }
+
+    /// An export was asked for: its text and file name (D-712).
+    pub fn take_export(&mut self) -> Option<(String, String)> {
+        self.export.take()
     }
 
     /// Show the problems if they, the file, the scope or the filter
@@ -247,6 +316,7 @@ impl Problems {
             Scope::File => file
                 .map(|f| vec![(f.to_path_buf(), problems(diagnostics))])
                 .unwrap_or_default(),
+            Scope::Inspection => Vec::new(),
             Scope::Analysis => {
                 let mut all: Vec<(PathBuf, Vec<Problem>)> = self
                     .view
@@ -284,7 +354,14 @@ impl Problems {
         if scope == Scope::Project {
             opts.show = Show::Errors;
         }
-        let r = rows(&files, &query, root, &icon, opts);
+        let r = if scope == Scope::Inspection {
+            let results = self.view.inspection.borrow().clone().unwrap_or_default();
+            let (r, items) = inspection_rows(&results.items, &query, root, &icon, opts);
+            *self.view.items_of.borrow_mut() = items;
+            r
+        } else {
+            rows(&files, &query, root, &icon, opts)
+        };
         let shown = r.nodes.len() > 1;
         let note = match (scope, file, shown, query.is_empty()) {
             (_, _, true, _) => None,
@@ -296,7 +373,7 @@ impl Problems {
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
             )),
             (Scope::Project, ..) => Some("No errors found in the project".to_string()),
-            (Scope::Analysis, ..) => Some("No problems found".to_string()),
+            (Scope::Analysis | Scope::Inspection, ..) => Some("No problems found".to_string()),
         };
         let (Some(list), Some(label)) = (self.view.tree.get(), self.view.note.get()) else {
             return;
@@ -331,22 +408,49 @@ impl Problems {
             Some(VIEW_OPTIONS) => self.show_options(tree),
             Some(QUICK_FIX) => self.quick_fix = self.selected_problem(tree),
             Some(PREVIEW) => self.toggle_preview(tree),
+            Some(RERUN) => self.rerun = true,
+            Some(EXCLUDE) => self.toggle_excluded(tree),
+            Some(EXPORT) => self.show_export(tree),
             _ => {}
+        }
+        if let Some((menu, chosen)) = self.export_menu.take() {
+            match chosen.get() {
+                Some(row) => {
+                    tree.close_overlay(menu);
+                    self.export = self.export_text(row == EXPORT_XML);
+                }
+                None if tree.is_overlay(menu) => self.export_menu = Some((menu, chosen)),
+                None => {}
+            }
+        }
+        let tools = self.view.scope.get() == Scope::Inspection;
+        if tools != self.inspection_tools {
+            self.inspection_tools = tools;
+            if let Some(bar) = self.view.toolbar.get() {
+                for i in [RERUN, EXCLUDE, EXPORT] {
+                    if let Some(r) = tree
+                        .get_mut_quiet::<IconBar>(bar)
+                        .and_then(|b| b.set_enabled(i, tools))
+                    {
+                        tree.invalidate(r);
+                    }
+                }
+            }
         }
         // Code Analysis came or went: the tabs again.
         if self.view.retab.replace(false)
             && let Some(bar) = self.view.tabs.get()
             && let Some(b) = tree.get_mut::<TabBar>(bar)
         {
-            let r = b.set_tabs(scope_tabs(self.view.analysis.borrow().is_some()), None);
+            let r = b.set_tabs(scope_tabs(&self.view), None);
             tree.invalidate(r);
         }
         // The tab clicked shows selected (the bar only reports it).
-        let tab = match self.view.scope.get() {
-            Scope::File => 0,
-            Scope::Project => 1,
-            Scope::Analysis => 2,
-        };
+        let scope = self.view.scope.get();
+        let tab = tab_scopes(&self.view)
+            .iter()
+            .position(|s| *s == scope)
+            .unwrap_or(0);
         if let Some(bar) = self.view.tabs.get()
             && let Some(b) = tree.get_mut_quiet::<TabBar>(bar)
             && b.selected() != Some(tab)
@@ -403,6 +507,74 @@ impl Problems {
         let chosen: Rc<Cell<Option<usize>>> = Rc::default();
         let menu = ContextMenu::show(tree, entries, (r.x + r.w, r.y), chosen.clone());
         self.menu = Some((menu, chosen));
+    }
+
+    /// Exclude (or Include) the selected node's problems (D-712): an
+    /// excluded one shows struck through, or not at all unless Show
+    /// Excluded is on.
+    fn toggle_excluded(&mut self, tree: &mut WidgetTree) {
+        let Some(node) = self.selected_node(tree) else {
+            return;
+        };
+        let items = self
+            .view
+            .items_of
+            .borrow()
+            .get(node)
+            .cloned()
+            .unwrap_or_default();
+        let mut results = self.view.inspection.borrow_mut();
+        let Some(results) = results.as_mut() else {
+            return;
+        };
+        let exclude = items
+            .iter()
+            .any(|&i| results.items.get(i).is_some_and(|x| !x.excluded));
+        for i in items {
+            if let Some(x) = results.items.get_mut(i) {
+                x.excluded = exclude;
+            }
+        }
+        self.view.dirty.set(true);
+    }
+
+    /// Export's menu: HTML or XML.
+    fn show_export(&mut self, tree: &mut WidgetTree) {
+        let Some(bar) = self.view.toolbar.get() else {
+            return;
+        };
+        let Some(r) = tree
+            .get_mut_quiet::<IconBar>(bar)
+            .map(|b| b.button_rect(EXPORT))
+        else {
+            return;
+        };
+        let entries = vec![
+            MenuRow::new("Export to HTML", EXPORT_HTML).into(),
+            MenuRow::new("Export to XML", EXPORT_XML).into(),
+        ];
+        let chosen: Rc<Cell<Option<usize>>> = Rc::default();
+        let menu = ContextMenu::show(tree, entries, (r.x + r.w, r.y), chosen.clone());
+        self.export_menu = Some((menu, chosen));
+    }
+
+    /// The results as HTML or XML, and a file name for them.
+    fn export_text(&self, xml: bool) -> Option<(String, String)> {
+        let results = self.view.inspection.borrow().clone()?;
+        let options = self.view.options.get();
+        let kept: Vec<&InspectionItem> = results
+            .items
+            .iter()
+            .filter(|i| options.show_excluded || !i.excluded)
+            .collect();
+        Some(if xml {
+            (export_xml(&kept), "inspection-results.xml".into())
+        } else {
+            (
+                export_html(&results.title, &kept),
+                "inspection-results.html".into(),
+            )
+        })
     }
 
     /// The selected node's place, if it's a problem.
@@ -509,8 +681,32 @@ fn point_at(tree: &mut WidgetTree, e: WidgetId, place: &Place) {
     }
 }
 
-/// The header's tabs: File and Project Errors, neither closable.
-fn scope_tabs(analysis: bool) -> Vec<TabItem> {
+/// The scopes of the header's tabs, in order.
+fn tab_scopes(view: &View) -> Vec<Scope> {
+    let mut out = vec![Scope::File, Scope::Project];
+    if view.analysis.borrow().is_some() {
+        out.push(Scope::Analysis);
+    }
+    if view.inspection.borrow().is_some() {
+        out.push(Scope::Inspection);
+    }
+    out
+}
+
+/// The header's tabs: File and Project Errors, neither closable, then
+/// Code Analysis and Inspection Results while they're there.
+fn scope_tabs(view: &View) -> Vec<TabItem> {
+    let mut tabs = analysis_tabs(view.analysis.borrow().is_some());
+    if let Some(r) = view.inspection.borrow().as_ref() {
+        tabs.push(TabItem {
+            title: format!("Inspection Results: {}", r.title),
+            ..Default::default()
+        });
+    }
+    tabs
+}
+
+fn analysis_tabs(analysis: bool) -> Vec<TabItem> {
     let mut tabs: Vec<TabItem> = ["File", "Project Errors"]
         .into_iter()
         .map(|t| TabItem {
@@ -546,6 +742,22 @@ fn option_rows(opts: Options, scope: Scope) -> Vec<MenuEntry> {
             row
         }
     };
+    if scope == Scope::Inspection {
+        return vec![
+            check(opts.group, MenuRow::new("Group by Severity", GROUP)).into(),
+            check(
+                opts.by_directory,
+                MenuRow::new("Group by Directory", GROUP_DIRECTORY),
+            )
+            .into(),
+            MenuEntry::Separator,
+            check(
+                opts.show_excluded,
+                MenuRow::new("Show Excluded", SHOW_EXCLUDED),
+            )
+            .into(),
+        ];
+    }
     let (errors, warnings) = shown(opts.show);
     // Project Errors lists errors only: its severities are fixed.
     let project = scope == Scope::Project;
@@ -569,10 +781,13 @@ fn option_rows(opts: Options, scope: Scope) -> Vec<MenuEntry> {
 fn choose_option(opts: Options, row: usize) -> Options {
     let (mut errors, mut warnings) = shown(opts.show);
     let mut group = opts.group;
+    let (mut by_directory, mut show_excluded) = (opts.by_directory, opts.show_excluded);
     match row {
         SHOW_ERRORS => errors = !errors || !warnings,
         SHOW_WARNINGS => warnings = !warnings || !errors,
         GROUP => group = !group,
+        GROUP_DIRECTORY => by_directory = !by_directory,
+        SHOW_EXCLUDED => show_excluded = !show_excluded,
         _ => {}
     }
     let show = match (errors, warnings) {
@@ -580,7 +795,12 @@ fn choose_option(opts: Options, row: usize) -> Options {
         (false, true) => Show::Warnings,
         _ => Show::All,
     };
-    Options { show, group }
+    Options {
+        show,
+        group,
+        by_directory,
+        show_excluded,
+    }
 }
 
 /// The window's widgets: the toolbar down the left, then the filter field
@@ -634,6 +854,15 @@ fn content(tree: &mut WidgetTree, view: Rc<View>, wb: crate::WorkbenchHandle) ->
                 "Show Quick Fixes  ⌥⏎".into(),
             ),
             (oxide_ui::icons::preview().clone(), "Preview Source".into()),
+            (
+                oxide_ui::icons::refresh().clone(),
+                "Rerun Inspection".into(),
+            ),
+            (
+                oxide_ui::icons::general_remove().clone(),
+                "Exclude / Include".into(),
+            ),
+            (oxide_ui::icons::export().clone(), "Export".into()),
         ])
         .vertical()
         .small_hover()
@@ -825,6 +1054,10 @@ pub enum Show {
 pub struct Options {
     pub show: Show,
     pub group: bool,
+    /// Inspection Results' (D-712): directories between an inspection and
+    /// its files, and excluded problems shown (struck through).
+    pub by_directory: bool,
+    pub show_excluded: bool,
 }
 
 /// The tree for `files` filtered by `query`: a file matching keeps all its
@@ -959,10 +1192,379 @@ fn add_files(
     total
 }
 
+/// Inspection Results' tree (D-712): by inspection (its groups joined,
+/// "Rust ▸ Clippy ▸ Style"), each with its count; optionally under a
+/// severity, and with directories between an inspection and its files;
+/// each file's problems by line. Excluded problems struck through, or
+/// left out. Also each node's items (for Exclude).
+fn inspection_rows(
+    items: &[InspectionItem],
+    query: &str,
+    root: &Path,
+    icon: &dyn Fn(&str) -> Icon,
+    opts: Options,
+) -> (Rows, Vec<Vec<usize>>) {
+    let mut r = Rows {
+        nodes: vec![node("", 0, 0, true)],
+        icons: vec![None],
+        details: vec![None],
+        spans: vec![None],
+        targets: vec![None],
+    };
+    let mut under: Vec<Vec<usize>> = vec![Vec::new()];
+    let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
+    let kept: Vec<usize> = (0..items.len())
+        .filter(|&i| opts.show_excluded || !items[i].excluded)
+        .filter(|&i| {
+            let x = &items[i];
+            query.is_empty()
+                || found(&x.diagnostic.message, query).is_some()
+                || found(&rel(&x.path), query).is_some()
+                || found(&x.title, query).is_some()
+        })
+        .collect();
+    #[allow(clippy::too_many_arguments)]
+    fn add(
+        r: &mut Rows,
+        under: &mut Vec<Vec<usize>>,
+        parent: u32,
+        depth: u16,
+        name: &str,
+        icon: Option<Icon>,
+        target: Option<Place>,
+        dir: bool,
+    ) -> u32 {
+        let id = r.nodes.len() as u32;
+        r.nodes[parent as usize].children.push(id);
+        r.nodes.push(node(name, parent, depth, dir));
+        r.icons.push(icon);
+        r.details.push(None);
+        r.spans.push(None);
+        r.targets.push(target);
+        under.push(Vec::new());
+        id
+    }
+    let level_icon = |level: &str| match level {
+        "Error" => oxide_ui::icons::problem_error().clone(),
+        "Weak Warning" | "Grammar Error" => oxide_ui::icons::problem_weak_warning().clone(),
+        "Typo" => oxide_ui::icons::problem_typo().clone(),
+        _ => oxide_ui::icons::problem_warning().clone(),
+    };
+    // Severities (when grouped by them), in IntelliJ's order.
+    let mut levels: Vec<String> = Vec::new();
+    for &i in &kept {
+        if !levels.contains(&items[i].level) {
+            levels.push(items[i].level.clone());
+        }
+    }
+    let rank = |l: &str| match l {
+        "Error" => 0,
+        "Warning" => 1,
+        "Weak Warning" => 3,
+        "Server Problem" => 2,
+        "Grammar Error" => 4,
+        "Typo" => 5,
+        _ => 2,
+    };
+    levels.sort_by_key(|l| rank(l));
+    let tops: Vec<Option<String>> = if opts.group {
+        levels.into_iter().map(Some).collect()
+    } else {
+        vec![None]
+    };
+    for top in tops {
+        let (base, depth0) = match &top {
+            Some(l) => (
+                add(&mut r, &mut under, 0, 1, l, Some(level_icon(l)), None, true),
+                2,
+            ),
+            None => (0, 1),
+        };
+        let mine: Vec<usize> = kept
+            .iter()
+            .copied()
+            .filter(|&i| top.as_ref().is_none_or(|l| items[i].level == *l))
+            .collect();
+        // Inspections, by group then title.
+        let mut inspections: Vec<(String, String)> = Vec::new();
+        for &i in &mine {
+            let key = (items[i].group.join(" ▸ "), items[i].title.clone());
+            if !inspections.contains(&key) {
+                inspections.push(key);
+            }
+        }
+        inspections.sort();
+        for (group, title) in inspections {
+            let of: Vec<usize> = mine
+                .iter()
+                .copied()
+                .filter(|&i| items[i].group.join(" ▸ ") == group && items[i].title == title)
+                .collect();
+            let label = if group.is_empty() {
+                title.clone()
+            } else {
+                format!("{group} ▸ {title}")
+            };
+            let ins = add(&mut r, &mut under, base, depth0, &label, None, None, true);
+            let n = of.len();
+            r.details[ins as usize] = Some(vec![format!(
+                "{n} problem{}",
+                if n == 1 { "" } else { "s" }
+            )]);
+            // Files (under their directories when asked), by path.
+            let mut files: Vec<PathBuf> = Vec::new();
+            for &i in &of {
+                if !files.contains(&items[i].path) {
+                    files.push(items[i].path.clone());
+                }
+            }
+            files.sort();
+            let mut dirs: Vec<(String, u32)> = Vec::new();
+            for f in files {
+                let (parent, depth) = if opts.by_directory {
+                    let d = f
+                        .parent()
+                        .map(&rel)
+                        .filter(|d| !d.is_empty())
+                        .unwrap_or_else(|| ".".into());
+                    let id = match dirs.iter().find(|(n, _)| *n == d) {
+                        Some((_, id)) => *id,
+                        None => {
+                            let id = add(
+                                &mut r,
+                                &mut under,
+                                ins,
+                                depth0 + 1,
+                                &d,
+                                Some(oxide_ui::icons::folder().clone()),
+                                None,
+                                true,
+                            );
+                            dirs.push((d, id));
+                            id
+                        }
+                    };
+                    (id, depth0 + 2)
+                } else {
+                    (ins, depth0 + 1)
+                };
+                let name = if opts.by_directory {
+                    f.file_name()
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+                } else {
+                    rel(&f)
+                };
+                let file_name = f
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let fid = add(
+                    &mut r,
+                    &mut under,
+                    parent,
+                    depth,
+                    &name,
+                    Some(icon(&file_name)),
+                    Some((f.clone(), 0, 0)),
+                    true,
+                );
+                let mut probs: Vec<usize> =
+                    of.iter().copied().filter(|&i| items[i].path == f).collect();
+                probs.sort_by_key(|&i| {
+                    let s = items[i].diagnostic.range.start;
+                    (s.line, s.character)
+                });
+                for i in probs {
+                    let x = &items[i];
+                    let message = x
+                        .diagnostic
+                        .message
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_string();
+                    let s = x.diagnostic.range.start;
+                    let pid = add(
+                        &mut r,
+                        &mut under,
+                        fid,
+                        depth + 1,
+                        &message,
+                        Some(level_icon(&x.level)),
+                        Some((x.path.clone(), s.line, s.character)),
+                        false,
+                    );
+                    r.details[pid as usize] =
+                        Some(vec![format!(":{}:{}", s.line + 1, s.character + 1)]);
+                    if x.excluded {
+                        r.spans[pid as usize] = Some(vec![(
+                            0..message.len(),
+                            SpanStyle {
+                                strikethrough: true,
+                                color: theme::TEXT_MUTED.get(),
+                                ..Default::default()
+                            },
+                        )]);
+                    } else if let Some(range) = found(&message, query) {
+                        r.spans[pid as usize] = Some(vec![(
+                            range,
+                            SpanStyle {
+                                color: MATCH.get(),
+                                bold: true,
+                                ..Default::default()
+                            },
+                        )]);
+                    }
+                    // The item under this node and every node above it.
+                    let mut n = pid as usize;
+                    loop {
+                        under[n].push(i);
+                        if n == 0 {
+                            break;
+                        }
+                        n = r.nodes[n].parent as usize;
+                    }
+                }
+            }
+        }
+    }
+    (r, under)
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// IntelliJ's XML export's shape: a `<problems>` of `<problem>`s, each
+/// with its file, line, inspection, severity and description.
+fn export_xml(items: &[&InspectionItem]) -> String {
+    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<problems>\n");
+    for x in items {
+        let s = x.diagnostic.range.start;
+        out.push_str(&format!(
+            "  <problem>\n    <file>{}</file>\n    <line>{}</line>\n    <column>{}</column>\n    <problem_class id=\"{}\" severity=\"{}\">{}</problem_class>\n    <description>{}</description>\n  </problem>\n",
+            escape(&x.path.display().to_string()),
+            s.line + 1,
+            s.character + 1,
+            escape(&x.id),
+            escape(&x.level.to_uppercase()),
+            escape(&x.title),
+            escape(&x.diagnostic.message),
+        ));
+    }
+    out.push_str("</problems>\n");
+    out
+}
+
+/// The results as a page: a table per inspection.
+fn export_html(title: &str, items: &[&InspectionItem]) -> String {
+    let mut out = format!(
+        "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>Inspection Results: {t}</title>\n<style>body{{font-family:sans-serif}} td,th{{padding:2px 8px;text-align:left}} h2{{font-size:1.1em}}</style></head>\n<body><h1>Inspection Results: {t}</h1>\n",
+        t = escape(title)
+    );
+    let mut inspections: Vec<(String, String)> = Vec::new();
+    for x in items {
+        let key = (x.group.join(" ▸ "), x.title.clone());
+        if !inspections.contains(&key) {
+            inspections.push(key);
+        }
+    }
+    inspections.sort();
+    for (group, title) in inspections {
+        out.push_str(&format!(
+            "<h2>{} ▸ {}</h2>\n<table><tr><th>File</th><th>Line</th><th>Severity</th><th>Problem</th></tr>\n",
+            escape(&group),
+            escape(&title)
+        ));
+        for x in items
+            .iter()
+            .filter(|x| x.group.join(" ▸ ") == group && x.title == title)
+        {
+            out.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>\n",
+                escape(&x.path.display().to_string()),
+                x.diagnostic.range.start.line + 1,
+                escape(&x.level),
+                escape(&x.diagnostic.message),
+            ));
+        }
+        out.push_str("</table>\n");
+    }
+    out.push_str("</body></html>\n");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use oxide_lsp::{Position, Range};
+
+    fn item(path: &str, title: &str, level: &str, line: u32) -> InspectionItem {
+        InspectionItem {
+            path: PathBuf::from("/p").join(path),
+            id: title.to_lowercase(),
+            title: title.into(),
+            group: vec!["Rust".into(), "Clippy".into()],
+            level: level.into(),
+            diagnostic: diag(line, Severity::Warning, &format!("{title} here")),
+            excluded: false,
+        }
+    }
+
+    #[test]
+    fn inspection_results_group_by_inspection_severity_and_directory() {
+        let mut items = vec![
+            item("src/a.rs", "Len zero", "Warning", 3),
+            item("src/a.rs", "Len zero", "Warning", 1),
+            item("src/b/c.rs", "Useless vec", "Weak Warning", 2),
+            item("main.rs", "Len zero", "Warning", 0),
+        ];
+        let root = Path::new("/p");
+        let (r, under) = inspection_rows(&items, "", root, &no_icon, Options::default());
+        assert_eq!(
+            names(&r),
+            [
+                "Rust ▸ Clippy ▸ Len zero 3 problems",
+                "main.rs ",
+                "Len zero here :1:5",
+                "src/a.rs ",
+                "Len zero here :2:5",
+                "Len zero here :4:5",
+                "Rust ▸ Clippy ▸ Useless vec 1 problem",
+                "src/b/c.rs ",
+                "Useless vec here :3:5",
+            ]
+        );
+        assert_eq!(under[1].len(), 3);
+        let opts = Options {
+            group: true,
+            by_directory: true,
+            ..Default::default()
+        };
+        let (r, _) = inspection_rows(&items, "", root, &no_icon, opts);
+        assert_eq!(names(&r)[0], "Warning ");
+        assert_eq!(names(&r)[2], ". ");
+        assert!(names(&r).contains(&"Weak Warning ".to_string()));
+        assert!(names(&r).contains(&"src/b ".to_string()));
+        // Excluded: gone, unless shown.
+        items[0].excluded = true;
+        let (r, _) = inspection_rows(&items, "", root, &no_icon, Options::default());
+        assert_eq!(names(&r)[0], "Rust ▸ Clippy ▸ Len zero 2 problems");
+        let xml = export_xml(&items.iter().collect::<Vec<_>>());
+        assert!(
+            xml.contains(
+                "<problem_class id=\"len zero\" severity=\"WARNING\">Len zero</problem_class>"
+            ),
+            "{xml}"
+        );
+        let html = export_html("P on Project", &items.iter().collect::<Vec<_>>());
+        assert!(
+            html.contains("<h2>Rust ▸ Clippy ▸ Useless vec</h2>"),
+            "{html}"
+        );
+    }
 
     fn diag(line: u32, severity: Severity, message: &str) -> Diagnostic {
         let p = Position { line, character: 4 };
@@ -1083,7 +1685,11 @@ mod tests {
                 problems(&[diag(3, Severity::Warning, "dead code")]),
             ),
         ];
-        let opts = |show, group| Options { show, group };
+        let opts = |show, group| Options {
+            show,
+            group,
+            ..Default::default()
+        };
         let r = rows(
             &files,
             "",

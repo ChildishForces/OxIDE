@@ -136,6 +136,8 @@ icon!(vcs_fetch, "vcsFetch.svg");
 icon!(vcs_push, "vcsPush.svg");
 icon!(vcs_update, "vcsUpdate.svg");
 icon!(refresh, "refresh.svg");
+// Export (D-712): OxIDE's own, in the same style.
+icon!(export, "export.svg");
 icon!(general_add, "generalAdd.svg");
 icon!(bookmark, "bookmark.svg");
 icon!(tool_window_build, "toolWindowBuild.svg");

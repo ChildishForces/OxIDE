@@ -64,6 +64,7 @@ mod history_dialogs;
 mod hover;
 mod import_dialog;
 mod inspect;
+mod inspect_code;
 pub mod inspections;
 mod inspections_page;
 mod intentions;
@@ -587,6 +588,8 @@ enum BlameAct {
 /// What a file panel answered for a patch (D-667).
 enum PatchAnswer {
     Save(PathBuf, String),
+    /// Inspection Results exported (D-712).
+    Export(PathBuf, String),
     Apply(PathBuf),
 }
 
@@ -1607,6 +1610,23 @@ pub struct Workbench {
     /// The project file's text as last read or written, and its time.
     inspections_file: Option<(Option<std::time::SystemTime>, String)>,
     local_runner: local_inspections::LocalRunner,
+    /// Inspect Code and Code Cleanup (D-712, D-713): the run under way,
+    /// the scope dialog, Run Inspection by Name's popup (its overlay,
+    /// field, list, choice and the inspections listed), the last run
+    /// asked for (Rerun), what the status bar says, and an export asked.
+    inspect_run: Option<inspect_code::InspectRun>,
+    inspect_dialog: Option<inspect_code::ScopeDialog>,
+    #[allow(clippy::type_complexity)]
+    inspection_picker: Option<(
+        WidgetId,
+        WidgetId,
+        WidgetId,
+        Rc<std::cell::Cell<Option<usize>>>,
+        Vec<(String, String, String)>,
+    )>,
+    last_inspect: Option<inspect_code::InspectRequest>,
+    inspect_status: Option<String>,
+    save_export: Option<(String, String)>,
     check_results: std::collections::HashMap<usize, Result<(), profile::CheckFailure>>,
     todo_found: Option<commit_checks::TodoFound>,
     check_links: Vec<usize>,
@@ -3175,6 +3195,12 @@ impl Workbench {
             inspections_dirty: true,
             inspections_file: None,
             local_runner: Default::default(),
+            inspect_run: None,
+            inspect_dialog: None,
+            inspection_picker: None,
+            last_inspect: None,
+            inspect_status: None,
+            save_export: None,
             check_results: Default::default(),
             todo_found: None,
             check_links: Vec::new(),
@@ -7558,6 +7584,16 @@ impl Workbench {
             let e = self.preview_editor(tree, &place.0);
             self.problems.set_preview_editor(tree, e, &place);
         }
+        // Inspection Results' Rerun and Export (D-712).
+        if self.problems.take_rerun()
+            && let Some(req) = self.last_inspect.clone()
+            && self.inspect_run.is_none()
+        {
+            self.start_inspection(tree, req);
+        }
+        if let Some(e) = self.problems.take_export() {
+            self.save_export = Some(e);
+        }
         // Show Quick Fixes: go to the problem, then ⌥Enter's list there.
         if let Some((path, line, col)) = self.problems.take_quick_fix() {
             self.jump(tree, &path, Some((line, col)));
@@ -7644,41 +7680,25 @@ impl Workbench {
                     intentions::Entry::Command(cmd) => {
                         c.command_options.get(&cmd.tag).cloned().unwrap_or_default()
                     }
-                    intentions::Entry::Server(a) => {
-                        let fixes = a
-                            .raw
-                            .get("diagnostics")
-                            .and_then(|d| d.as_array())
-                            .map(|d| {
-                                d.iter()
-                                    .filter_map(|x| x.get("message").and_then(|m| m.as_str()))
-                                    .map(str::to_string)
-                                    .collect::<Vec<_>>()
-                            })
-                            .unwrap_or_default();
-                        problems
-                            .iter()
-                            .find(|(m, ..)| fixes.contains(m))
-                            .map(|p| p.2.clone())
-                            .unwrap_or_default()
-                    }
+                    intentions::Entry::Server(a) => problems
+                        .iter()
+                        .enumerate()
+                        .find(|(i, (m, line, ..))| inspect::fixes_problem(a, m, *line, *i == 0))
+                        .map(|(_, p)| p.3.clone())
+                        .unwrap_or_default(),
                     intentions::Entry::Native(_) => Vec::new(),
                 })
                 .collect();
-            problems.retain(|(m, ..)| {
+            let mut k = 0;
+            problems.retain(|(m, line, ..)| {
+                let first = k == 0;
+                k += 1;
                 !entries.iter().any(|e| match e {
-                    intentions::Entry::Server(a) => a
-                        .raw
-                        .get("diagnostics")
-                        .and_then(|d| d.as_array())
-                        .is_some_and(|d| {
-                            d.iter()
-                                .any(|x| x.get("message").and_then(|v| v.as_str()) == Some(m))
-                        }),
+                    intentions::Entry::Server(a) => inspect::fixes_problem(a, m, *line, first),
                     _ => false,
                 })
             });
-            for (_, title, opts) in problems {
+            for (_, _, title, opts) in problems {
                 let Some(edit) = opts.last().cloned() else {
                     continue;
                 };
@@ -7724,8 +7744,10 @@ impl Workbench {
                 }
             }
         }
-        // Fix All's fixes came (D-710).
-        self.finish_fix_all(tree);
+        // Fix All's fixes came (D-710), or Code Cleanup's (D-713).
+        if !self.cleanup_fixes(tree) {
+            self.finish_fix_all(tree);
+        }
         if self.intentions.is_open() {
             let styler = self.syntax.code_styler();
             self.intentions
@@ -19446,6 +19468,12 @@ impl Workbench {
     /// A patch's file chosen (D-667): written, or read and applied.
     fn patch_answer(&mut self, tree: &mut WidgetTree, a: PatchAnswer) {
         match a {
+            PatchAnswer::Export(path, text) => match std::fs::write(&path, text) {
+                Ok(()) => {
+                    self.notice = Some(format!("Inspection results exported to {}", path.display()))
+                }
+                Err(e) => self.notice = Some(format!("Can't export: {e}")),
+            },
             PatchAnswer::Save(path, text) => match std::fs::write(&path, text) {
                 Ok(()) => self.notice = Some(format!("Patch saved to {}", path.display())),
                 Err(e) => self.notice = Some(format!("Can't save the patch: {e}")),
@@ -20151,6 +20179,14 @@ impl Workbench {
             });
         }
         running.extend(self.analysis.tasks());
+        // Inspect Code and Code Cleanup (D-712).
+        if let Some(s) = &self.inspect_status {
+            running.push(profile::TaskProgress {
+                title: s.clone(),
+                detail: None,
+                fraction: None,
+            });
+        }
         // Git operations (push, pull, commit…) while they run (D-156).
         running.extend(self.git.running.iter().map(|t| profile::TaskProgress {
             title: format!("Git: {t}"),
@@ -20260,8 +20296,10 @@ impl Workbench {
         }
         self.inspections_dirty = false;
         self.inspection_store = store;
-        let mut all = self.language_inspections.clone();
-        all.extend(self.profile_inspections.iter().cloned());
+        // The profiles' first: their mappings (a tool's codes) before the
+        // languages'.
+        let mut all = self.profile_inspections.clone();
+        all.extend(self.language_inspections.iter().cloned());
         self.local_runner.contributions = all.clone();
         self.analysis.resolver = Rc::new(inspections::Resolver::new(all, &self.inspection_store));
         self.analysis.reresolve(tree);
@@ -20321,7 +20359,9 @@ impl Workbench {
     /// OxIDE's own inspections on open files (D-710): started once their
     /// text rests, and shown when they finish.
     fn run_local_inspections(&mut self, tree: &mut WidgetTree) {
-        let docs = self.all_docs();
+        let mut docs = self.all_docs();
+        // Inspect Code's hidden editors (D-712).
+        docs.extend(self.inspection_docs());
         let resolver = self.analysis.resolver.clone();
         let (done, due) =
             self.local_runner
@@ -21235,7 +21275,32 @@ impl Workbench {
             // imports optimized first, as the settings say; else saved.
             let reformat = self.settings.bool("save.reformat");
             let imports = self.settings.bool("save.optimize_imports");
-            if reformat || imports {
+            // Run code cleanup first (D-713): the changed files, then
+            // the rest, then saved.
+            let dirty_paths: Vec<PathBuf> = self
+                .primaries()
+                .0
+                .into_iter()
+                .filter(|(e, _)| {
+                    tree.get_mut_quiet::<EditorView>(*e)
+                        .is_some_and(|e| e.is_dirty())
+                })
+                .map(|(_, p)| p)
+                .collect();
+            if self.settings.bool("save.cleanup")
+                && self.inspect_run.is_none()
+                && !dirty_paths.is_empty()
+            {
+                let req = inspect_code::InspectRequest {
+                    scope: inspect_code::InspectScope::Files(dirty_paths),
+                    tests: true,
+                    profile: inspections::Store::from_settings(&self.settings).current,
+                    only: None,
+                    cleanup: true,
+                    then_save: Some((reformat, imports)),
+                };
+                self.start_inspection(tree, req);
+            } else if reformat || imports {
                 let (docs, _) = self.primaries();
                 let dirty: Vec<WidgetId> = docs
                     .into_iter()
@@ -21298,6 +21363,29 @@ impl Workbench {
                 analysis::Asked::Contributed(i),
             ) {
                 self.notice = Some("No language server for this file".into());
+            }
+        } else if *action == actions::INSPECT_CODE {
+            self.show_inspect_dialog(tree, None, false);
+        } else if *action == actions::CODE_CLEANUP {
+            self.show_inspect_dialog(tree, None, true);
+        } else if *action == actions::RUN_INSPECTION {
+            self.show_inspection_by_name(tree);
+        } else if *action == actions::SILENT_CLEANUP {
+            let Some(d) = self.editors.active() else {
+                return false;
+            };
+            let req = inspect_code::InspectRequest {
+                scope: inspect_code::InspectScope::File(d.path.clone()),
+                tests: true,
+                profile: inspections::Store::from_settings(&self.settings).current,
+                only: None,
+                cleanup: true,
+                then_save: None,
+            };
+            if self.inspect_run.is_some() {
+                self.notice = Some("Inspection is already running".into());
+            } else {
+                self.start_inspection(tree, req);
             }
         } else if *action == actions::OPTIMIZE_IMPORTS {
             let Some(d) = self.editors.active() else {
@@ -21765,8 +21853,16 @@ impl WindowDelegate for Workbench {
                 .editors
                 .active()
                 .is_some_and(|d| self.server_request_for(action, &d.path).is_some())
-            || ((*action == actions::OPTIMIZE_IMPORTS || *action == actions::REFORMAT_FILE)
+            || ((*action == actions::OPTIMIZE_IMPORTS
+                || *action == actions::REFORMAT_FILE
+                || *action == actions::SILENT_CLEANUP)
                 && self.editors.active().is_some())
+            || [
+                actions::INSPECT_CODE,
+                actions::CODE_CLEANUP,
+                actions::RUN_INSPECTION,
+            ]
+            .contains(action)
             || (*action == actions::GOTO_CUSTOM_REGION && self.editors.active().is_some())
             || ([actions::INCREASE_FONT_SIZE, actions::DECREASE_FONT_SIZE].contains(action)
                 && self.editors.active().is_some())
@@ -21909,6 +22005,8 @@ impl WindowDelegate for Workbench {
             self.apply_inspections(tree);
         }
         self.run_local_inspections(tree);
+        // Inspect Code and Code Cleanup (D-712, D-713).
+        self.run_inspection(tree);
         // Where you edit, for Last Edit Location (D-585).
         self.track_edits(tree);
         // The system's appearance changed, followed (D-591): a load of what
@@ -22052,6 +22150,16 @@ impl WindowDelegate for Workbench {
         }
         self.run_open_project(tree, cx);
         // Patches (D-667): where to save one, or which to apply.
+        // Inspection Results' Export (D-712): where to save it.
+        if let Some((text, name)) = self.save_export.take() {
+            let (answers, waker) = (self.patch_answers.clone(), cx.waker());
+            oxide_ui::choose_save_file(&cx.window, "Export", &name, move |path| {
+                if let Some(p) = path {
+                    answers.borrow_mut().push(PatchAnswer::Export(p, text));
+                    waker.wake();
+                }
+            });
+        }
         if let Some((text, name)) = self.save_patch.take() {
             let (answers, waker) = (self.patch_answers.clone(), cx.waker());
             oxide_ui::choose_save_file(&cx.window, "Save", &name, move |path| {
@@ -22449,6 +22557,8 @@ impl WindowDelegate for Workbench {
         // Plugins' inspections and actions finished (D-380).
         self.run_extensions(tree);
         self.run_local_inspections(tree);
+        // Inspect Code and Code Cleanup (D-712, D-713).
+        self.run_inspection(tree);
         // Runs, tests and the debugger may have ended or stopped: their
         // sounds now, even if no frame comes soon (D-377).
         self.sounds
@@ -22515,7 +22625,7 @@ struct CtxActions {
     /// The problems' options at the caret (D-710): by command row, and by
     /// problem message (for a server's fix of it, else a row of their own).
     command_options: std::collections::HashMap<usize, Vec<intentions::Command>>,
-    problem_options: Vec<(String, String, Vec<intentions::Command>)>,
+    problem_options: Vec<(String, u32, String, Vec<intentions::Command>)>,
 }
 
 /// A failed line's quick fix (D-631): the test's ▶, and for Debug where
@@ -28287,6 +28397,134 @@ mod tests {
     /// A failed line's quick fixes (D-631): with the caret in its mark,
     /// Run '…' (and Debug '…' where the type debugs) for the test's ▶;
     /// Run runs it. Elsewhere on the line, none.
+    /// A local inspection for the tests (D-710): "alpha" isn't shouted;
+    /// its fix shouts it, and Code Cleanup applies it.
+    fn shouting() -> inspections::InspectionContribution {
+        fn shout() -> Vec<inspections::InspectionDef> {
+            vec![inspections::InspectionDef {
+                cleanup: true,
+                ..inspections::InspectionDef::new("shout", "Lower-case word", &["Test"])
+            }]
+        }
+        let pass: inspections::LocalInspect = std::sync::Arc::new(|req| {
+            req.text
+                .match_indices("alpha")
+                .map(|(i, w)| inspections::Found {
+                    range: i..i + w.len(),
+                    id: "shout".into(),
+                    message: "Not shouted".into(),
+                    fixes: vec![inspections::Fix {
+                        title: "Shout it".into(),
+                        action: inspections::FixAction::Edits(vec![(
+                            i..i + w.len(),
+                            "ALPHA".into(),
+                        )]),
+                    }],
+                })
+                .collect()
+        });
+        inspections::InspectionContribution {
+            extensions: vec!["txt"],
+            catalogue: Some(shout),
+            local: Some(("Test", pass)),
+            ..Default::default()
+        }
+    }
+
+    /// Run frames until Inspect Code or Code Cleanup is done.
+    fn finish_inspection(wb: &mut Workbench, tree: &mut WidgetTree) {
+        for _ in 0..1000 {
+            wb.run_local_inspections(tree);
+            wb.run_inspection(tree);
+            if wb.inspect_run.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the run never finished");
+    }
+
+    /// Inspect Code (D-712) over the project: files no editor has open
+    /// inspected in hidden editors, the results by inspection in the
+    /// Problems window's tab; Run Inspection by Name's one inspection;
+    /// Code Cleanup (D-713) fixing and saving them.
+    #[test]
+    fn inspect_code_and_cleanup_over_the_project() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.set_inspections(vec![shouting()]);
+        std::fs::write(dir.join("a.txt"), "alpha and alpha\n").unwrap();
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        std::fs::write(dir.join("tests/t.txt"), "alpha\n").unwrap();
+        wb.apply_inspections(&mut tree);
+        let req = inspect_code::InspectRequest {
+            scope: inspect_code::InspectScope::Project,
+            tests: false,
+            profile: inspections::PROJECT_DEFAULT.into(),
+            only: None,
+            cleanup: false,
+            then_save: None,
+        };
+        // Through Code ▸ Inspect Code…'s dialog.
+        perform(&mut wb, &mut tree, &actions::INSPECT_CODE);
+        wb.inspect_dialog
+            .as_ref()
+            .expect("the dialog")
+            .answer_for_tests("project", false);
+        finish_inspection(&mut wb, &mut tree);
+        assert_eq!(wb.last_inspect.as_ref(), Some(&req));
+        let results = wb.problems.inspection().expect("the tab");
+        let places: Vec<String> = results
+            .items
+            .iter()
+            .map(|i| {
+                format!(
+                    "{}:{} {}",
+                    i.path.strip_prefix(&dir).unwrap().display(),
+                    i.diagnostic.range.start.character,
+                    i.title
+                )
+            })
+            .collect();
+        // Test sources left out.
+        assert_eq!(
+            places,
+            ["a.txt:0 Lower-case word", "a.txt:10 Lower-case word"]
+        );
+        assert!(results.title.ends_with("on Project '") || results.title.contains("Project"));
+        // No editor was left open.
+        assert!(wb.inspect_run.is_none() && wb.all_docs().is_empty());
+        // Run Inspection by Name: an inspection there isn't finds nothing.
+        wb.start_inspection(
+            &mut tree,
+            inspect_code::InspectRequest {
+                only: Some("other".into()),
+                tests: true,
+                ..req.clone()
+            },
+        );
+        finish_inspection(&mut wb, &mut tree);
+        assert!(wb.problems.inspection().unwrap().items.is_empty());
+        // Code Cleanup: fixed and saved, tests included.
+        wb.start_inspection(
+            &mut tree,
+            inspect_code::InspectRequest {
+                cleanup: true,
+                tests: true,
+                ..req
+            },
+        );
+        finish_inspection(&mut wb, &mut tree);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "ALPHA and ALPHA\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("tests/t.txt")).unwrap(),
+            "ALPHA\n"
+        );
+        assert_eq!(wb.notice.as_deref(), Some("Code Cleanup: 3 problems fixed"));
+    }
+
     /// OxIDE's own inspections (D-710): a local pass's problems shown
     /// and listed with their fix and options at ⌥⏎; Fix all fixes every
     /// one; Disable inspection drops them; the profile keeps it.
