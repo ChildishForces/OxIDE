@@ -129,7 +129,13 @@ impl Workbench {
 
     /// Make `choice`'s profiles the active ones, in place.
     pub(crate) fn apply_profiles(&mut self, tree: &mut WidgetTree, choice: &str) {
-        let ids = profile::chosen(&self.profile_state.parts, choice);
+        // In Safe Mode no profile is active (D-750): no sync, no build
+        // tool, nothing it would run.
+        let ids = if self.safe.on {
+            Vec::new()
+        } else {
+            profile::chosen(&self.profile_state.parts, choice)
+        };
         let first = self.profile_state.applied.is_none();
         self.profile_state.applied = Some(choice.to_string());
         let changed = first || ids != self.profile_state.active;
@@ -174,6 +180,9 @@ impl Workbench {
                 if let Some(w) = &waker
                     && !p.started
                 {
+                    // The settings first, as a task started on the first
+                    // frame has them (D-160).
+                    t.settings_changed(&self.settings);
                     t.start(w.clone());
                 }
                 self.tasks.push((t, None));
@@ -231,6 +240,33 @@ impl Workbench {
             .iter()
             .filter_map(|p| p.contributions.tests_in)
             .collect();
+        // New ▸'s items (D-752): the languages', then the profiles'.
+        self.new_items = self
+            .language_new_items
+            .iter()
+            .cloned()
+            .chain(
+                parts
+                    .iter()
+                    .flat_map(|p| p.contributions.new_items.iter().cloned()),
+            )
+            .collect();
+        // The Project view's rows for files (D-753), and the profiles'
+        // environment (D-754).
+        self.file_actions = parts
+            .iter()
+            .flat_map(|p| p.contributions.file_actions.iter().cloned())
+            .collect();
+        self.profile_env = parts
+            .iter()
+            .filter_map(|p| p.contributions.run_env)
+            .collect();
+        // Notifications over the editors (D-753).
+        self.editor_notices = parts
+            .iter()
+            .flat_map(|p| p.contributions.editor_notices.iter().cloned())
+            .collect();
+        self.notices_key = None;
         // Commit checks (D-652): Rust's Run rustfmt.
         self.profile_commit_checks = parts
             .iter()
@@ -310,6 +346,8 @@ impl Workbench {
                 self.rescan_project(tree);
             }
         }
+        // The profiles' environment for the servers (D-754).
+        self.sync_env();
         let ids = self.profile_state.active.clone();
         if let Some(f) = self.profile_state.on_switch.as_mut() {
             f(tree, &ids);

@@ -1,0 +1,38 @@
+---
+id: project-security
+title: Project security and Safe Mode
+group: Start
+order: 4
+summary: Why OxIDE asks whether to trust a project it hasn't opened before, what Safe Mode holds back, and how Trusted Locations skip the question.
+---
+Opening a project can run its code: a build tool's sync runs its build scripts and macros, a language server loads and builds the project, run configurations, tasks, version control and coding agents run programs it names. So the first time you open a project OxIDE doesn't know, it asks first, as IntelliJ does.
+
+## Trust and Open Project?
+
+The question has three answers:
+
+- **Trust Project** opens it with everything on. OxIDE remembers the answer: the project opens trusted from then on.
+- **Preview in Safe Mode** opens it to read, with none of its code run. See [Safe Mode](#safe-mode).
+- **Don't Open** closes its window.
+
+**Trust all projects in '…' folder** trusts the folder the project is in, and every project in it, as a [trusted location](#trusted-locations).
+
+A project you create with **New Project** is trusted. So is a Git worktree of a trusted repository (a coding agent's worktree, say).
+
+## Safe Mode
+
+In Safe Mode OxIDE is an editor: you can open, read, search and edit files, with their syntax colours, but it runs nothing of the project. The title bar says **Safe Mode**, and a banner over the editors says so too. Held back until you trust the project:
+
+- the profiles: no sync, no build tool, no tool window of theirs, none of their checks;
+- language servers, so no completion, errors, navigation or formatting from them;
+- run configurations, tests, builds and debugging;
+- version control, entirely (Git reads the repository's own settings, which may name programs);
+- coding agents (they read the project's own settings and servers).
+
+Running, building or debugging something, or anything of version control, asks **Trust Project?** first: **Trust Project** trusts it and then does what you asked; **Cancel** doesn't.
+
+To trust the project at any time, click **Safe Mode** in the title bar, the banner's **Trust Project…**, or choose **Trust Project…** in Find Action ({{action:ide.findAction}}). Everything held back starts at once, without opening the project again.
+
+## Trusted locations
+
+Projects in a trusted location open trusted, without the question. They're in **Settings ▸ Appearance & Behavior ▸ Trusted Locations**: folders separated by `;`, such as `~/Development;~/work`. **Trust all projects in '…' folder** adds one there.

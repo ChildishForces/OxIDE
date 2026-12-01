@@ -68,6 +68,30 @@ pub struct NewFileType {
     pub extension: &'static str,
 }
 
+/// A kind of item New ▸ makes from a name and a choice (D-752), as
+/// RustRover's New Rust File (attached to its module or not), Rust Module
+/// (a file or a folder, public or private) and Cargo Crate (a binary or a
+/// library): it writes files (and edits those that declare them), and
+/// runs no tool.
+#[derive(Clone, Debug)]
+pub struct NewItem {
+    pub title: &'static str,
+    /// A file name whose icon it shows (`new.rs`, `Cargo.toml`).
+    pub icon_for: &'static str,
+    /// The name field's placeholder.
+    pub hint: &'static str,
+    /// What to choose under the name; the first to start (none: no
+    /// choice).
+    pub kinds: Vec<&'static str>,
+    /// Make it in `dir` (the folder New ▸ was asked in): the name typed
+    /// and the kind chosen (an index into `kinds`); the files to open, or
+    /// why it couldn't.
+    pub create: NewItemFn,
+}
+
+/// Makes a [`NewItem`].
+pub type NewItemFn = fn(dir: &Path, name: &str, kind: usize) -> Result<Vec<PathBuf>, String>;
+
 /// What a language adds to the workbench.
 #[derive(Default)]
 pub struct LanguageContributions {
@@ -79,6 +103,8 @@ pub struct LanguageContributions {
     pub file_icons: Vec<FileIcon>,
     /// Kinds of file New ▸ offers (D-426).
     pub new_files: Vec<NewFileType>,
+    /// Items New ▸ makes from a name and a choice (D-752).
+    pub new_items: Vec<NewItem>,
     /// Its language server (D-075); profiles may tune its settings.
     pub language_servers: Vec<LanguageServer>,
     /// Where files of these extensions can be run (D-142).
@@ -249,7 +275,15 @@ pub struct ProjectTemplate {
     /// The files for a project named `name`: paths relative to its folder
     /// (`/`-separated), and their text.
     pub files: fn(name: &str) -> Vec<(String, String)>,
+    /// Lines New Project shows under it (D-755: RustRover's toolchain and
+    /// standard library), once found; `wake` is called when they are.
+    pub details: Option<TemplateDetails>,
 }
+
+/// Works out a template's lines (see [`ProjectTemplate::details`]): never
+/// waits; `None` until found.
+pub type TemplateDetails =
+    fn(wake: std::sync::Arc<dyn Fn() + Send + Sync>) -> Option<Vec<(String, String)>>;
 
 /// A preview of a language's files (D-316): their editor tab can show it
 /// beside the text, or alone (a view menu at its top right, as
@@ -1688,6 +1722,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.highlighters.extend(c.highlighters);
         all.file_icons.extend(c.file_icons);
         all.new_files.extend(c.new_files);
+        all.new_items.extend(c.new_items);
         all.language_servers.extend(c.language_servers);
         all.runnables.extend(c.runnables);
         all.hierarchy.extend(c.hierarchy);

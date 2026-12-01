@@ -329,21 +329,21 @@
 
 **Needs:** Nothing.
 
-- [ ] Project trust / Safe Mode (§1 Install, first run and updates; Medium)
-- [ ] More project templates and toolchain setup in New Project (§1 Quick start guide; Medium)
+- [x] Project trust / Safe Mode (§1 Install, first run and updates; Medium) (D-750)
+- [x] More project templates and toolchain setup in New Project (§1 Quick start guide; Medium) (D-755)
 - [x] Project view behaviour options (§1 Migrating from VS Code / another JetBrains IDE; Medium): Options ▸ Behavior, the preview tab already there (D-730)
 - [x] Ignored files and folders by pattern (§1 Performance tuning; Medium): D-732
 - [x] Named scopes (local or shared) with the scope pattern language (§1 Scopes and file colours; Medium): in Find in Files and the Project view's views (D-735), and file colours (D-736)
-- [ ] Toolchain settings and setup (§2 Rust toolchain and standard library; Medium)
-- [ ] Project-level environment variables (§2 Environment variables; Medium)
+- [x] Toolchain settings and setup (§2 Rust toolchain and standard library; Medium) (D-754)
+- [x] Project-level environment variables (§2 Environment variables; Medium) (D-751)
 - [x] View options: Open Files with Single Click, Always Select Opened File (autoscroll from source), Open Directories with Single Click (§2 Project tool window; Medium): D-730
 - [x] Errors highlighted in the project tree (§2 Project tool window; Medium): D-731
 - [x] Context menu: Find Usages, Find in Files / Replace in Files on a folder, Inspect Code, Refactor, Bookmarks, Reformat Code and Optimize Imports on a file or directory, Compare With / Compare File with Editor, Local History, Reload from Disk, External Tools, Override File Type, Diagrams (§2 Project tool window; Medium): D-733, D-734. Not built: External Tools (S12's item) and Diagrams (no diagrams subsystem); a folder's Local History is S12's
-- [ ] New Rust File attached to its module (§2 Add items to your project; Medium)
-- [ ] New Rust Module (§2 Add items to your project; Medium)
-- [ ] New Cargo Crate (§2 Add items to your project; Medium)
-- [ ] Attach / Detach Cargo projects (§2 Attach Cargo projects; Medium)
-- [ ] Trust dialog, Safe Mode and Trusted Locations (§2 Project security; Medium)
+- [x] New Rust File attached to its module (§2 Add items to your project; Medium) (D-752, D-753)
+- [x] New Rust Module (§2 Add items to your project; Medium) (D-752)
+- [x] New Cargo Crate (§2 Add items to your project; Medium) (D-752)
+- [x] Attach / Detach Cargo projects (§2 Attach Cargo projects; Medium) (D-753)
+- [x] Trust dialog, Safe Mode and Trusted Locations (§2 Project security; Medium) (D-750)
 - [ ] Inspect Code / Run Inspection by Name (§3 Inspections and problems; Medium)
 - [ ] Code Cleanup and Fix All in file (§3 Inspections and problems; Medium)
 - [ ] Inspection profiles and severities (§3 Inspections and problems; Medium)
@@ -353,7 +353,7 @@
 - [ ] Crate version hints (§3 Cargo.toml; Medium)
 - [ ] Cargo.toml inspections (§3 Cargo.toml; Medium)
 - [ ] Spellchecking (§3 Natural languages; Medium)
-- [ ] Project security (Safe Mode) (§5 JavaScript; Medium)
+- [x] Project security (Safe Mode) (§5 JavaScript; Medium) (D-750)
 
 ### S14. Debugger depth
 

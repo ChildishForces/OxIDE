@@ -10,12 +10,14 @@ pub fn all() -> Vec<ProjectTemplate> {
             name: "Executable package",
             description: "A Swift package with an executable target.",
             files: executable,
+            details: None,
         },
         ProjectTemplate {
             group: "Swift",
             name: "Library package",
             description: "A Swift package with a library target and Swift Testing tests.",
             files: library,
+            details: None,
         },
     ]
 }

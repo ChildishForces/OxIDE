@@ -10026,6 +10026,80 @@ IntelliJ's Settings ▸ Appearance & Behavior ▸ File Colors.
   - Worked out again only when scopes, Git status, the open files or the settings change.
 - **Not built:** colours in search results (IntelliJ's Find window rows). IntelliJ's default rows (Non-Project Files, Tests) aren't added; the list starts empty.
 - **Verified:** workbench test (the tab of a file in a coloured scope tinted, another not). **Live snapshot:** with a shared scope "Handlers" (`file:src//*&&!file:src/main.rs`) coloured Blue in `.oxide/scopes.toml`, its files' rows tinted and `main.rs` not; Project ▾ listed Project, the predefined scopes and Handlers, and choosing Handlers showed only `src/routes/*`, `error.rs`, `models.rs`, `state.rs` and `store.rs`.
+### D-750 · Project trust and Safe Mode (for Chris to check before it ships)
+
+IntelliJ's project security (RustRover's `project-security.html`): a project OxIDE doesn't know opens in Safe Mode and asks "Trust and Open Project 'name'?" with **Don't Open**, **Preview in Safe Mode** and **Trust Project**, and "Trust all projects in '…' folder". Closes S13's three entries for it (§1, §2 Project security, §5 JavaScript).
+
+- **What's trusted** (`oxide_workbench::trust`): projects trusted one by one in the data folder's `trusted.json`; Trusted Locations, the global setting `trust.locations` (Settings ▸ Appearance & Behavior ▸ Trusted Locations, folders separated by `;`, `~` allowed); and a linked Git worktree of a trusted repository (read from its `.git` file and `commondir`, running nothing), so agents' worktrees and Git ▸ New Worktree don't ask. A project New Project makes is trusted. Cloned projects ask, as IntelliJ's.
+- **The question** is asked by the project's own window (`safe_mode.rs`): the window opens in Safe Mode with nothing run, and the dialog shows on its first frame. Don't Open closes the window (the welcome screen shows if it was the last).
+- **What Safe Mode holds** (`Workbench::enter_safe_mode`), what IntelliJ's holds for OxIDE's parts:
+  - **profiles:** none active (`apply_profiles` chooses none), so no sync, no build tool, no profile tool window, commit check, Run Anything command, live preview or build;
+  - **language servers:** none start (`Analysis::hold`); rust-analyzer runs build scripts and proc macros, and others run what the project names;
+  - **runs, tests, builds and debugging:** held where they start (`start_run`, `start_build`, the debugger's `debug.start`), each asking "Trust Project?"; Trust Project does what was asked, Cancel drops it (and launches waiting on it);
+  - **version control:** off entirely, as IntelliJ's (`Git::hold`; a repository's config can name programs git runs); its actions and the Git and Commit windows ask to trust first;
+  - **coding agents:** their processes don't start (`Agents::held`; they read the project's own settings, hooks and MCP servers); a chat opened asks once.
+  - Not held: the terminal (yours, as in IntelliJ), syntax colours, search, Local History, the plugins (none come from a project: they're installed in OxIDE's data folder).
+- **Showing it:** "Safe Mode" in the title bar (a click asks to trust), and a banner over the editors (IntelliJ's editor notification) with **Trust Project…** and **Read more** (the new `project-security` page). Find Action has **Trust Project…** (`ide.trustProject`). The banner is a platform mechanism a profile can use too (`profile::EditorNotice`, D-753).
+- **Trusting** leaves Safe Mode in place, no reopening: the profiles are applied (their tasks get the settings, then start: a fix for D-345's switch too, which started a task without them), servers start on the next sync, Git reads the repository, held things run.
+- **Tests and snapshots aren't asked:** the trust store is never read or written under `cfg(test)`, the workbench is trusted unless `enter_safe_mode` is called, and snapshots trust their project unless `OXIDE_SNAPSHOT_TRUST=ask` (the store decides and asks, as live) or `safe` (Safe Mode, not asked). Live runs with a scratch `OXIDE_STATE_DIR` ask once per project.
+- **For Chris to decide:**
+  - Projects you've already opened ask once each the first time; IntelliJ trusted those opened before the feature. Grandfathering the recent projects would be one line in `trust::load` (not done: the task said not to add any of your projects to a real store).
+  - Trusted Locations are a `;`-separated field, as configurations' environment variables are; IntelliJ's page is a list with + and −. OxIDE's settings have no list editor yet.
+  - Safe Mode holds language servers entirely. IntelliJ's own analysis still works in Safe Mode; OxIDE's is the servers', so in Safe Mode there's no completion or errors (syntax colours only).
+- **Not built:** IntelliJ's Startup Tasks review (OxIDE has no startup tasks a project can carry), File Watchers and database connections (OxIDE has neither).
+- **Verified:**
+  - **Workbench test** `safe_mode_holds_what_runs_until_trusted`: the banner; a run held and asked, Cancel dropping it; Git ▸ Fetch and a run held together, Trust Project running the run; the banner gone; "Trust and Open Project?"'s Don't Open closing the window. `trust` tests: projects, locations (and their text), worktrees of trusted and untrusted repositories.
+  - **Live snapshots** (a copy of `fixtures/axum-service`, a scratch state folder, `OXIDE_SNAPSHOT_TRUST=ask`): the dialog over the window, Safe Mode in the title bar and the banner, no rust-analyzer started (the first run showed one started: `set_language_servers` replaced the held `Analysis`; fixed); Preview in Safe Mode then Run asking "Trust Project?" for the build before launch; Trust Project writing `trusted.json` and starting the Rust profile (Cargo window, its status bar choices) and rust-analyzer, the banner gone.
+  - Not verified live: Git held in a repository (the copy has none; the test covers the action), an agent's chat asking.
+
+### D-751 · The project's environment variables
+
+RustRover's Rust ▸ Environment variables, as a platform setting: `project.env` (per project, Settings ▸ Build, Execution, Deployment ▸ Environment Variables), `NAME=value` pairs separated by `;` as configurations' are (`run_configs::parse_env`), read with `settings::project_env`.
+
+- **Where they go, under each command's own** (which win): runs and tests (`start_run`), builds (`start_build_now`), debugging (the debug plan's build, and the launch's `env`: an object for adapters that take one, else `NAME=value` strings, `debug::with_env`), every language server (`Analysis::set_env`; changing them restarts the running ones), and the profiles' tools, which read the setting themselves: Rust's Cargo sync and rustfmt (a change syncs again).
+- **Why the platform's:** every language's tools want it, and a profile can't put a platform mechanism on its own page; the Rust page in the docs points to it.
+- **Verified:** the workspace's tests; not run live with a variable set.
+
+### D-752 · New Rust File, Rust Module and Cargo Crate
+
+RustRover's New ▸ items (`rust-add-files-and-crates.html`).
+
+- **The platform's part:** `language::NewItem`, an item New ▸ makes from a name and a choice (titles under the field, ↑ and ↓ or a click choose, `status::GoToLine::show_kinds`), contributed by languages (`LanguageContributions::new_items`) and profiles (`Contributions::new_items`, while active); listed with the kinds of file by title. It writes files and runs no tool.
+- **Rust's** (`new_items.rs`): **Rust File** (Attach to module, as public, Don't attach) replaces D-426's plain Rust File; a path `a/b/c` makes `mod.rs` modules between, each declared above; `x/mod` makes a folder's module. **Rust Module**: public or private, `x.rs` or `x/mod.rs`. The parent module is the folder's `mod.rs`, `lib.rs` or `main.rs`, else the `dir.rs` beside it; `mod x;` goes after the last top-level `mod` line, else after the header's doc comments and inner attributes (intellij-rust's placement). A file whose module isn't found isn't declared, as RustRover's.
+- **Cargo's** (`tooling/rust/new_crate.rs`, the profile's): **Cargo Crate**, Binary or Library, written as `cargo new` writes (D-376's templates, without `.gitignore`), added to the nearest `[workspace]`'s `members` in the manifest's own style (one line or one a line) unless a glob there or `exclude` covers it, as `cargo new` does; `edition.workspace = true` when the workspace sets one.
+- **The banner for a file in no module** came with D-753's notifications: "This file isn't in the module tree" with **Attach file to …** (`new_items::unattached`: not a crate root, not named by a `#[path]`, its parent module found and not declaring it).
+- **Also in the tree's menu:** New ▸ there lists the languages' kinds and items too, as the header's New does (it had File and Directory only).
+- **Not built:** New ▸ on a file making a child module of it (here it's the file's folder, as for every New ▸).
+- **Verified:** tests for the placements (after the last `mod`, after the header, comments after a declaration, nested `mod` inside items ignored), files attached privately, publicly and not, nested paths, 2018-style folders, modules of each kind, members added and covered, crates in a workspace.
+
+### D-753 · Attach and detach Cargo projects; notifications over the editors
+
+RustRover's Attach / Detach Cargo Projects (`rust-attach-cargo-projects.html`), and the platform's editor notifications they need.
+
+- **The platform's:** `profile::EditorNotice` (IntelliJ's `EditorNotificationProvider`): a profile's notice for the active file, shown in D-750's banner when Safe Mode's isn't, asked again only when the active file, the settings or its `generation` change. `FileAction` rows in the Project view's menu; `BackgroundTask::take_settings` and `take_file_choices` (a task sets project settings, or asks for a file with the window's panel and gets an action carrying its path). An `Action`'s id carries a path after a prefix (`cargo.attachProject:/…/Cargo.toml`): actions' ids may be owned strings.
+- **Rust's:** the Cargo projects are the project's own `Cargo.toml` unless detached, then the attached ones (`cargo.attached`, `cargo.detached`, per project, relative paths separated by `;`); each syncs with its own `cargo metadata --manifest-path` as a step. The Cargo window shows each as a node with its packages under it when there's more than the project's own (unchanged otherwise); + attaches (a file panel), − and a project's menu detach; a `Cargo.toml`'s menu in the Project view has Attach Cargo Project. The profile now also turns on for a folder holding Cargo projects (a subfolder with a `Cargo.toml`).
+- **Banners:** a Rust file in no attached Cargo project: "Attach Cargo.toml" (the nearest manifest above it, or a file panel); a file in no module (D-752).
+- **Not built:** RustRover's "Attach Cargo Projects" dialog on first open of an unusual layout (the banner and the profile turning on cover finding them) and its two Advanced Settings; detaching doesn't stop rust-analyzer serving a detached project's files (each file's server is its own workspace's, D-065).
+- **Verified:** tests (projects attached, detached, missing; attach and detach writing the settings; the window's rows grouped by project with their parents, depths and projects; files found unattached and attached). Live snapshots (a folder of two Cargo projects, copied to `/tmp`): the banner on `a/src/main.rs`; its link wrote `cargo.attached = "a/Cargo.toml"` and the banner went. The Cargo window itself didn't show in snapshots (neither `action:toolwindow.cargo` nor a click on its stripe button opened it, in this project or in `axum-service`; not looked into further).
+
+### D-754 · The Rust toolchain in Settings
+
+RustRover's Settings ▸ Rust toolchain fields (`rust-toolchain.html`).
+
+- **What's shown** (Languages & Frameworks ▸ Rust ▸ Toolchain): **Toolchain** (rustup's own choice, or one rustup has installed, per project), **Toolchain version**, **Toolchain location**, **Standard library**, and **Install Rustup** and **Download via Rustup** buttons.
+- **The platform's:** settings `Kind::Info` (a line worked out as the page draws; it mustn't wait) and `Kind::Button` (performs an action), never stored; `Contributions::run_env`, a profile's environment from the settings, under the user's `project.env` everywhere D-751's goes (runs, builds, debugging, servers).
+- **Rust's** (`tooling/rust/toolchain.rs`): `rustc --version`, `--print sysroot`, `rustup which cargo`, `rustup toolchain list` and `show active-toolchain` run on a thread once per project and choice and kept; lines say "Looking…" until then. The choice becomes `RUSTUP_TOOLCHAIN`. The buttons run `curl … sh.rustup.rs | sh -s -- -y` and `rustup component add rust-src [--toolchain]` in the Build window's Toolchain tab (the profile's task), then look again. Banners: no toolchain ("Set up toolchain", opening the page), no standard library sources ("Download via Rustup").
+- **Not built:** the buttons work while the Rust profile is active (its task runs them), not on a project without Cargo; the toolchain update notification and WSL toolchains (Low, separate gaps).
+- **Verified:** tests (rustup's list parsed, the commands, this machine's toolchain found once and kept, read-only; a page's Info line and Button drawn and not stored). The New Project dialog showed this machine's toolchain live (below). Not run: Install Rustup and Download via Rustup (they'd change this machine's toolchains). The Settings window isn't in snapshots (a window of its own).
+
+### D-755 · More Rust project templates, with the toolchain
+
+RustRover's New Project for Rust (`create-new-rust-project.html`, `rust-project-templates.html`).
+
+- **Templates:** Procedural Macro (intellij-rust's proc-macro quickstart: `syn`, `quote`, `proc-macro2`, a `#[derive(HelloMacro)]`) and WebAssembly Lib (the wasm-pack template: `cdylib` and `rlib`, `wasm-bindgen`, the panic hook, a browser test, its `.gitignore`), beside Binary and Library. Written directly, as D-376's are: RustRover runs cargo-generate for these two.
+- **The toolchain:** `ProjectTemplate::details`, lines under the template found off the UI thread (the window woken when they are): Rust's say the toolchain's version, its location and whether the standard library's sources are installed, or "N/A" and how to install it.
+- **Not built:** custom cargo-generate templates from a Git URL and installing cargo-generate: New Project's templates write files and run no tool (D-376), and running `cargo generate` (from the network) is Chris's call to make. Install Rustup inside New Project (the dialog says where it is: Settings ▸ Rust, D-754).
+- **Verified:** tests (the templates' files); live snapshot of New Project with the Procedural Macro and WebAssembly Lib templates chosen, showing "Toolchain: rustc 1.98.0 …", the location and "Standard library: installed (rust-src)" (first attempt's lines overflowed the dialog: shortened, the form widened to 460 px).
 
 ## Open Phase 0 items
 

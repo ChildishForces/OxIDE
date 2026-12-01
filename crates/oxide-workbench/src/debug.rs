@@ -39,6 +39,41 @@ use serde_json::{Value, json};
 use crate::profile::{DebugPlan, RunConfig};
 use crate::{Anchor, ToolWindow};
 
+/// A launch's `env` with the project's variables under its own (D-751):
+/// as the launch gives them, an object of names (debugpy's) or a list of
+/// `NAME=value` (lldb-dap's, and what's made when it has none).
+pub fn with_env(project: &[(String, String)], env: &Value) -> Value {
+    match env {
+        Value::Object(own) => {
+            let mut m = serde_json::Map::new();
+            for (k, v) in project {
+                m.insert(k.clone(), json!(v));
+            }
+            m.extend(own.clone());
+            Value::Object(m)
+        }
+        _ => {
+            let own: Vec<String> = env
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let named = |l: &String| l.split('=').next().unwrap_or("").to_string();
+            let mine: Vec<String> = own.iter().map(named).collect();
+            let mut out: Vec<String> = project
+                .iter()
+                .filter(|(k, _)| !mine.contains(k))
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            out.extend(own);
+            json!(out)
+        }
+    }
+}
+
 /// Run ▸ Debug: the last configuration again under the debugger (⌃D).
 pub const DEBUG: Action = Action::new("debug.debug");
 /// Run ▸ Debug Context Configuration: the ▶ at or above the caret (⌃⇧D).

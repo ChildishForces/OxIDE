@@ -20,6 +20,7 @@ pub mod tooling;
 pub mod hierarchy;
 pub mod highlight;
 pub mod live_templates;
+pub mod new_items;
 pub mod refactor;
 pub mod requests;
 pub mod run;
@@ -106,11 +107,10 @@ impl Language for Rust {
                     "trait", "mod", "unsafe",
                 ],
             }],
-            // New ▸ in the project view (D-426).
-            new_files: vec![oxide_workbench::language::NewFileType {
-                title: "Rust File",
-                extension: "rs",
-            }],
+            // New ▸ Rust File and Rust Module, attached to their module
+            // (D-752; D-426's plain Rust File before).
+            new_files: Vec::new(),
+            new_items: new_items::items(),
             grammars: vec![GrammarContribution {
                 names: vec!["rust", "rs"],
                 extensions: vec!["rs"],
@@ -214,6 +214,55 @@ impl Language for Rust {
             }],
             // Its settings page (D-160).
             settings: vec![
+                // The toolchain (D-754), RustRover's Settings ▸ Rust:
+                // which one, what it is, where the standard library is.
+                SettingDef::choice_with(
+                    crate::tooling::rust::toolchain::SETTING,
+                    "Toolchain",
+                    PAGE,
+                    crate::tooling::rust::toolchain::choices,
+                    "",
+                )
+                .help("rustup's toolchain for the project: Cargo, rustc and rust-analyzer run with it (`RUSTUP_TOOLCHAIN`).")
+                .section("Toolchain")
+                .per_project(),
+                SettingDef::info(
+                    "rust.toolchain.version",
+                    "Toolchain version",
+                    PAGE,
+                    crate::tooling::rust::toolchain::version_line,
+                )
+                .section("Toolchain"),
+                SettingDef::info(
+                    "rust.toolchain.location",
+                    "Toolchain location",
+                    PAGE,
+                    crate::tooling::rust::toolchain::location_line,
+                )
+                .section("Toolchain"),
+                SettingDef::info(
+                    "rust.toolchain.stdlib",
+                    "Standard library",
+                    PAGE,
+                    crate::tooling::rust::toolchain::stdlib_line,
+                )
+                .section("Toolchain"),
+                SettingDef::button(
+                    "rust.toolchain.install",
+                    "Install Rustup",
+                    PAGE,
+                    crate::tooling::rust::toolchain::INSTALL_RUSTUP,
+                )
+                .help("Downloads rustup from rustup.rs and installs the stable toolchain, as `curl https://sh.rustup.rs | sh -s -- -y` does; its output is in the Build window.")
+                .section("Toolchain"),
+                SettingDef::button(
+                    "rust.toolchain.stdlib_download",
+                    "Download via Rustup",
+                    PAGE,
+                    crate::tooling::rust::toolchain::DOWNLOAD_STDLIB,
+                )
+                .help("Installs the standard library's sources for the toolchain (`rustup component add rust-src`).")
+                .section("Toolchain"),
                 SettingDef::text(
                     "rust.server.path",
                     "rust-analyzer executable",

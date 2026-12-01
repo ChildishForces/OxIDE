@@ -94,6 +94,7 @@ mod run;
 pub mod run_configs;
 mod run_configs_dialog;
 mod run_widget;
+mod safe_mode;
 pub mod scopes;
 mod scopes_page;
 mod search;
@@ -117,6 +118,7 @@ mod terminal;
 pub mod test_runner;
 pub mod themes;
 mod todo;
+pub mod trust;
 mod usages;
 pub mod viewers;
 mod watch;
@@ -699,6 +701,8 @@ enum CtxAct {
     /// New ▸ a language's kind of file (D-426): the folder, its title and
     /// extension.
     NewTyped(PathBuf, &'static str, &'static str),
+    /// New ▸ an item (D-752): the folder, and which of `new_items`.
+    NewItem(PathBuf, usize),
     Rename(PathBuf),
     /// Move… (F6, D-612): the project tree's selected files and folders.
     MoveFiles(Vec<PathBuf>),
@@ -783,6 +787,8 @@ enum FilePrompt {
     /// A new file of a kind (D-426): its folder and extension, added to a
     /// name typed without it.
     NewTyped(PathBuf, &'static str),
+    /// An item's name (D-752): its folder and which of `new_items`.
+    NewItem(PathBuf, usize),
     NewDir(PathBuf),
     Rename(PathBuf),
     /// A copy's name, where its own is taken (D-248): the file, the folder.
@@ -1416,6 +1422,9 @@ pub struct Workbench {
     project_templates: Vec<language::ProjectTemplate>,
     /// New ▸'s kinds of file (D-426), from the languages.
     new_file_types: Vec<language::NewFileType>,
+    /// New ▸'s items (D-752): the languages' and the active profiles'.
+    language_new_items: Vec<language::NewItem>,
+    new_items: Vec<language::NewItem>,
     /// Where a menu opened from a header control goes (under the button,
     /// D-426), for the action it performs.
     menu_anchor: Option<(f32, f32)>,
@@ -1436,6 +1445,24 @@ pub struct Workbench {
     /// Asking whether a plugin may run its language server (D-379): the
     /// server's spec, the dialog, and the answer.
     consent_dialog: Option<ConsentDialog>,
+    /// Safe Mode (D-750): the project isn't trusted; what it holds.
+    safe: safe_mode::SafeMode,
+    /// The notification over the editors (Safe Mode's, or a profile's for
+    /// the active file), its links' clicks, and what it was worked out
+    /// for (the active file, Safe Mode, the settings and profiles'
+    /// generations).
+    banner: WidgetId,
+    banner_clicks: Rc<std::cell::Cell<Option<usize>>>,
+    notices_key: Option<(Option<PathBuf>, bool, u64, u64)>,
+    /// The active profiles' notifications over the editors (D-753).
+    editor_notices: Vec<profile::EditorNotice>,
+    /// The active profiles' rows for files in the Project view's menu
+    /// (D-753), their environment (D-754), and files their tasks asked to
+    /// choose, waiting for the window (and chosen).
+    file_actions: Vec<profile::FileAction>,
+    profile_env: Vec<profile::RunEnv>,
+    file_choices: Vec<profile::ChooseFile>,
+    files_chosen: Rc<RefCell<Vec<Action>>>,
     /// A configuration waiting for its debugger's download (D-525): its
     /// name and the download; the question's dialog and answer while it's
     /// asked; the downloads.
@@ -2385,6 +2412,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (agents::NEW_SESSION, "New Agent Session"),
         (agents::ADD_TO_CHAT, "Add to Agent Chat"),
         (DOCUMENTATION, "OxIDE Documentation"),
+        (safe_mode::TRUST_PROJECT, "Trust Project…"),
     ] {
         if registry.title(&action).is_none() {
             registry.register_owned(action, title.to_string());
@@ -2481,6 +2509,14 @@ impl Workbench {
             )
         };
         tree.set_hidden(profile_picker, true);
+        // Safe Mode (D-750), after them: shown while the project isn't
+        // trusted; a click asks to trust it.
+        let safe_clicked: Rc<std::cell::Cell<bool>> = Rc::default();
+        let safe_button = tree.add_child(
+            left_group,
+            safe_mode::SafeModeButton::new(safe_clicked.clone()),
+        );
+        tree.set_hidden(safe_button, true);
         // The run widget, right-aligned in the title bar (ADR 0010).
         let run_clicks: Rc<RefCell<Vec<run_widget::Click>>> = Rc::default();
         let run_widget = tree.add_child(title_row, run_widget::RunWidget::new(run_clicks.clone()));
@@ -2518,6 +2554,9 @@ impl Workbench {
         // The groups: one, or splits of them nested either way, islands
         // with the shell between (D-340).
         let groups_box = tree.add(Panel::new(column(true)));
+        // The notification over the editors (D-750): hidden without one.
+        let banner_clicks: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
+        let banner = tree.add_child(groups_box, safe_mode::Banner::new(banner_clicks.clone()));
         tree.append(groups_box, editors.container);
         // (left | editors | right) over bottom, between the stripes: the
         // bottom tool windows span every column and push them all up, as
@@ -3080,6 +3119,8 @@ impl Workbench {
             open_chosen: Rc::default(),
             project_templates: Vec::new(),
             new_file_types: Vec::new(),
+            language_new_items: Vec::new(),
+            new_items: Vec::new(),
             menu_anchor: None,
             controls_fading: Vec::new(),
             project_dialog: None,
@@ -3088,6 +3129,19 @@ impl Workbench {
             projects_to_open: Vec::new(),
             open_prompt: None,
             consent_dialog: None,
+            safe: safe_mode::SafeMode {
+                button: Some(safe_button),
+                clicked: safe_clicked,
+                ..Default::default()
+            },
+            banner,
+            banner_clicks,
+            notices_key: None,
+            editor_notices: Vec::new(),
+            file_actions: Vec::new(),
+            profile_env: Vec::new(),
+            file_choices: Vec::new(),
+            files_chosen: Rc::default(),
             debug_waiting: None,
             debug_consent: None,
             debug_downloads: Default::default(),
@@ -3391,6 +3445,8 @@ impl Workbench {
         let specs = language::configured(&specs, &self.server_configs, &self.settings);
         self.analysis = Analysis::new(specs);
         self.analysis.project_root = Some(self.root_dir.clone());
+        // Held in Safe Mode (D-750), whenever the servers are set.
+        self.analysis.hold(self.safe.on);
     }
 
     /// Settings languages and profiles declare, and how they configure
@@ -3508,6 +3564,12 @@ impl Workbench {
         // The Settings window (D-324): its page built and synced in its
         // own tree.
         let (outcome, page) = self.settings_dialog.poll(tree);
+        // A page's buttons (D-754): their actions, as from a menu.
+        for a in settings_dialog::take_asked_actions() {
+            if tree.perform_action(&a).is_none() {
+                self.perform_action_without_cx(tree, &a);
+            }
+        }
         match page {
             Some(settings_dialog::PageEvent::ShowKeymap(parent)) => {
                 self.build_keymap_page(tree, parent);
@@ -4041,6 +4103,7 @@ impl Workbench {
 
     fn apply_settings(&mut self, tree: &mut WidgetTree) {
         self.settings_gen += 1;
+        self.sync_env();
         self.apply_agent_settings();
         // Zoom IDE and the UI font (D-591): everything laid out and
         // shaped again.
@@ -4174,6 +4237,27 @@ impl Workbench {
 
     /// Save the global settings (the dialog applied, a toggle), reporting
     /// a failure.
+    /// The project's environment variables (D-751): the active profiles'
+    /// (D-754: the toolchain chosen), then the user's.
+    pub(crate) fn project_env(&self) -> Vec<(String, String)> {
+        let mut env: Vec<(String, String)> = self
+            .profile_env
+            .iter()
+            .flat_map(|f| f(&self.settings))
+            .collect();
+        env.extend(settings::project_env(&self.settings));
+        env
+    }
+
+    /// The language servers get the project's environment (D-751): those
+    /// running start again when it changed.
+    pub(crate) fn sync_env(&mut self) {
+        let env = self.project_env();
+        if env != *self.analysis.env() {
+            self.analysis.set_env(env, self.waker.as_ref());
+        }
+    }
+
     pub fn save_settings(&mut self) {
         if let Err(e) = self.settings.save() {
             self.notice = Some(format!("Can't save settings: {e}"));
@@ -5413,10 +5497,39 @@ impl Workbench {
                 acts.push(act);
                 MenuRow::new(title, acts.len() - 1)
             };
-            let new = vec![
+            let mut new: Vec<MenuEntry> = vec![
                 row("File", CtxAct::NewFile(dir.clone())).into(),
                 row("Directory", CtxAct::NewDir(dir.clone())).into(),
             ];
+            // The languages' kinds of file and items (D-426, D-752), as
+            // the header's New has them.
+            let icons = self.file_icons.borrow().clone();
+            let mut kinds: Vec<(&'static str, String, CtxAct)> = self
+                .new_file_types
+                .iter()
+                .map(|t| {
+                    (
+                        t.title,
+                        format!("new.{}", t.extension),
+                        CtxAct::NewTyped(dir.clone(), t.title, t.extension),
+                    )
+                })
+                .chain(self.new_items.iter().enumerate().map(|(i, item)| {
+                    (
+                        item.title,
+                        item.icon_for.to_string(),
+                        CtxAct::NewItem(dir.clone(), i),
+                    )
+                }))
+                .collect();
+            kinds.sort_by_key(|k| k.0);
+            if !kinds.is_empty() {
+                new.push(MenuEntry::Separator);
+            }
+            for (title, icon_for, act) in kinds {
+                let icon = language::icon_for_name(&icons, &icon_for);
+                new.push(row(title, act).icon(&icon).into());
+            }
             entries.push(MenuRow::submenu("New", new).into());
         }
         entries.push(MenuEntry::Separator);
@@ -5519,6 +5632,27 @@ impl Workbench {
             entries.push(MenuEntry::Separator);
             entries.push(row);
         }
+        // The profiles' rows for this file (D-753): Attach Cargo Project
+        // on a `Cargo.toml`.
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let file_rows: Vec<(&'static str, Action)> = self
+            .file_actions
+            .iter()
+            .filter(|f| one && path.is_file() && f.names.contains(&name))
+            .map(|f| {
+                (
+                    f.title,
+                    Action(format!("{}{}", f.prefix, path.display()).into()),
+                )
+            })
+            .collect();
+        if !file_rows.is_empty() {
+            entries.push(MenuEntry::Separator);
+            for (title, a) in file_rows {
+                acts.push(CtxAct::Action(a));
+                entries.push(MenuRow::new(title, acts.len() - 1).into());
+            }
+        }
         entries.push(MenuEntry::Separator);
         entries.push(Self::open_in_rows(path, &mut acts));
         // Git ▸ (D-659), in a repository.
@@ -5589,16 +5723,39 @@ impl Workbench {
                 .icon(oxide_ui::icons::folder())
                 .into(),
         ];
-        let mut types = self.new_file_types.clone();
-        types.sort_by_key(|t| t.title);
+        let types = self.new_file_types.clone();
+        let types_empty = types.is_empty();
         if !types.is_empty() {
             entries.push(oxide_ui::kit::widgets::MenuEntry::Separator);
         }
         let icons = self.file_icons.borrow().clone();
-        for t in types {
-            let icon = language::icon_for_name(&icons, &format!("new.{}", t.extension));
-            acts.push(CtxAct::NewTyped(dir.clone(), t.title, t.extension));
-            entries.push(MenuRow::new(t.title, acts.len() - 1).icon(&icon).into());
+        // The kinds of file, and the items made from a name and a choice
+        // (D-752), together by title.
+        let mut rows: Vec<(&'static str, String, CtxAct)> = types
+            .into_iter()
+            .map(|t| {
+                (
+                    t.title,
+                    format!("new.{}", t.extension),
+                    CtxAct::NewTyped(dir.clone(), t.title, t.extension),
+                )
+            })
+            .collect();
+        rows.extend(self.new_items.iter().enumerate().map(|(i, item)| {
+            (
+                item.title,
+                item.icon_for.to_string(),
+                CtxAct::NewItem(dir.clone(), i),
+            )
+        }));
+        rows.sort_by_key(|r| r.0);
+        if types_empty && !rows.is_empty() {
+            entries.push(oxide_ui::kit::widgets::MenuEntry::Separator);
+        }
+        for (title, icon_for, act) in rows {
+            let icon = language::icon_for_name(&icons, &icon_for);
+            acts.push(act);
+            entries.push(MenuRow::new(title, acts.len() - 1).icon(&icon).into());
         }
         if let Some((m, ..)) = self.ctx_menu.take() {
             tree.close_overlay(m);
@@ -5866,6 +6023,20 @@ impl Workbench {
                     .show_titled(tree, at, &format!("New {title}"), "Name");
                 self.file_prompt_for = Some(FilePrompt::NewTyped(dir, ext));
             }
+            CtxAct::NewItem(dir, i) => {
+                let at = anchor();
+                if let Some(item) = self.new_items.get(i) {
+                    let kinds = item.kinds.iter().map(|k| k.to_string()).collect();
+                    self.file_prompt.show_kinds(
+                        tree,
+                        at,
+                        &format!("New {}", item.title),
+                        item.hint,
+                        kinds,
+                    );
+                    self.file_prompt_for = Some(FilePrompt::NewItem(dir, i));
+                }
+            }
             CtxAct::NewDir(dir) => {
                 let at = anchor();
                 self.file_prompt
@@ -6088,6 +6259,25 @@ impl Workbench {
             }
             // Made a `NewFile` above.
             FilePrompt::NewTyped(..) => {}
+            // An item (D-752): its files made, the first opened.
+            FilePrompt::NewItem(dir, i) => {
+                let Some(item) = self.new_items.get(i).cloned() else {
+                    return;
+                };
+                let kind = self.file_prompt.kind();
+                match (item.create)(&dir, name.trim(), kind) {
+                    Ok(files) => {
+                        if let Some(first) = files.first() {
+                            if let Err(e) = self.open(tree, first) {
+                                self.notice = Some(format!("Can't open {name}: {e}"));
+                            } else if let Some(d) = self.editors.active() {
+                                tree.set_focus(Some(d.editor));
+                            }
+                        }
+                    }
+                    Err(e) => self.notice = Some(e),
+                }
+            }
             // Beside the repository, `<repo>-<branch>` (slashes as dashes).
             FilePrompt::NewWorktree => {
                 let branch = name.trim().to_string();
@@ -8619,7 +8809,7 @@ impl Workbench {
                         continue;
                     }
                     let program = args.remove(0);
-                    self.run.start(
+                    self.start_run(
                         profile::RunConfig {
                             name: line.clone(),
                             program,
@@ -8628,6 +8818,7 @@ impl Workbench {
                             ..Default::default()
                         },
                         None,
+                        run::StartOptions::default(),
                     );
                     self.launching[k].waiting = Some(LaunchWait::Runs(vec![line]));
                 }
@@ -8687,6 +8878,26 @@ impl Workbench {
     /// Run a configuration now (it becomes the selected one), as its
     /// options say (D-637: the Run window opened or focused, another tab
     /// for another instance).
+    /// Start a run (D-750: in Safe Mode it waits for the project's
+    /// trust).
+    fn start_run(
+        &mut self,
+        config: profile::RunConfig,
+        tests: Option<test_runner::TestFormat>,
+        options: run::StartOptions,
+    ) {
+        // The project's environment first (D-751): the command's wins.
+        let mut config = config;
+        let mut env = self.project_env();
+        env.append(&mut config.env);
+        config.env = env;
+        if let Some(safe_mode::Held::Run(c, t, o)) =
+            self.unless_safe(safe_mode::Held::Run(Box::new(config), tests, options))
+        {
+            self.run.start_with(*c, t, o);
+        }
+    }
+
     fn run_now(&mut self, name: &str) {
         let Some(c) = self.run_configs.get(name).cloned() else {
             return;
@@ -8704,7 +8915,7 @@ impl Workbench {
             parallel: c.options.parallel,
         };
         match self.run_configs.command(&self.root_dir, &c) {
-            Ok(cmd) => self.run.start_with(cmd, format, options),
+            Ok(cmd) => self.start_run(cmd, format, options),
             Err(e) => self.notice = Some(e),
         }
     }
@@ -8910,9 +9121,23 @@ impl Workbench {
     /// Start a build (D-614): its output in the Build window's Build
     /// Output tab.
     fn start_build(&mut self, b: builds::BuildCommand, purpose: builds::Purpose) {
+        // Not in Safe Mode (D-750): it waits for the project's trust.
+        if let Some(safe_mode::Held::Build(b, purpose)) =
+            self.unless_safe(safe_mode::Held::Build(Box::new(b), purpose))
+        {
+            self.start_build_now(*b, purpose);
+        }
+    }
+
+    /// [`start_build`](Self::start_build), the project trusted.
+    fn start_build_now(&mut self, mut b: builds::BuildCommand, purpose: builds::Purpose) {
         let Some(w) = self.waker.clone() else {
             return;
         };
+        // The project's environment first (D-751): the build's wins.
+        let mut env = self.project_env();
+        env.append(&mut b.config.env);
+        b.config.env = env;
         self.build_shown = false;
         self.builder
             .start(b, purpose, std::sync::Arc::new(move || w.wake()));
@@ -9130,6 +9355,30 @@ impl Workbench {
         let Some(waker) = self.waker.clone() else {
             return;
         };
+        // The project's environment (D-751) under the build's and the
+        // program's own.
+        let mut plan = plan;
+        let project_env = self.project_env();
+        if !project_env.is_empty() {
+            if let Some(b) = &mut plan.build {
+                let mut env = project_env.clone();
+                env.append(&mut b.env);
+                b.env = env;
+            }
+            let launch = plan.launch;
+            plan.launch = Box::new(move |out| {
+                let mut v = launch(out)?;
+                v["env"] = debug::with_env(&project_env, &v["env"]);
+                Ok(v)
+            });
+        }
+        // Not in Safe Mode (D-750): it waits for the project's trust.
+        let Some(safe_mode::Held::Debug(held)) =
+            self.unless_safe(safe_mode::Held::Debug(Box::new((plan, spec))))
+        else {
+            return;
+        };
+        let (plan, spec) = *held;
         if let Some(f) = &plan.hosted_by {
             self.analysis.ensure_server(f, &waker);
         }
@@ -10743,7 +10992,7 @@ impl Workbench {
             };
             let format = format.and_then(|f| f(&values));
             match self.run_configs.command(&self.root_dir, &once) {
-                Ok(cmd) => self.run.start(cmd, format),
+                Ok(cmd) => self.start_run(cmd, format, run::StartOptions::default()),
                 Err(e) => self.notice = Some(e),
             }
             return;
@@ -14810,10 +15059,13 @@ impl Workbench {
             let mut runs = Vec::new();
             let mut asks_run = Vec::new();
             let mut builds = Vec::new();
+            let mut set = Vec::new();
             for (t, status) in &mut self.tasks {
                 if let Some(s) = t.poll(tree) {
                     *status = Some(s);
                 }
+                set.extend(t.take_settings());
+                self.file_choices.extend(t.take_file_choices());
                 opens.extend(t.take_opens());
                 asked.extend(t.take_actions());
                 runs.extend(t.take_runs());
@@ -14828,6 +15080,15 @@ impl Workbench {
             }
             if failed {
                 self.show_tool_window(tree, &build::action(), false);
+            }
+            // Project settings a profile set (D-753): saved, and the
+            // tasks told.
+            if !set.is_empty() {
+                for (key, value) in set {
+                    self.settings
+                        .set(key, Some(value), settings::Scope::Project);
+                }
+                self.save_settings();
             }
             // Builds a profile asked for (D-619), as Build Project's.
             for b in builds {
@@ -20327,6 +20588,13 @@ impl Workbench {
     }
 
     /// New ▸'s kinds of file (D-426), from the languages.
+    /// New ▸'s items from the languages (D-752); the active profiles'
+    /// follow them.
+    pub fn set_new_items(&mut self, items: Vec<language::NewItem>) {
+        self.language_new_items = items.clone();
+        self.new_items = items;
+    }
+
     pub fn set_new_file_types(&mut self, types: Vec<language::NewFileType>) {
         self.new_file_types = types;
     }
@@ -20337,6 +20605,21 @@ impl Workbench {
     }
 
     pub fn perform_action_without_cx(&mut self, tree: &mut WidgetTree, action: &Action) -> bool {
+        // Trust Project… (D-750), and version control held in Safe Mode
+        // (IntelliJ turns it off): asked to trust first, then done.
+        if *action == safe_mode::TRUST_PROJECT {
+            if self.safe.on {
+                self.safe.clicked.set(true);
+                self.run_safe_mode(tree);
+            } else {
+                self.notice = Some("The project is trusted".into());
+            }
+            return true;
+        }
+        if self.safe.on && safe_mode::held_action(action) {
+            self.unless_safe(safe_mode::Held::Action(action.clone()));
+            return true;
+        }
         // The commit message box's own (D-651) before the editors'.
         if self.message_box_action(tree, action) {
             return true;
@@ -21902,6 +22185,10 @@ impl WindowDelegate for Workbench {
             self.consent_dialog = None;
             self.analysis.consent_answered(spec, c == 1);
         }
+        // Safe Mode (D-750): the trust question asked and answered, and
+        // the notification over the editors.
+        self.run_safe_mode(tree);
+        self.sync_banner(tree);
         self.debugger_download(tree);
         // Restart OxIDE (Settings ▸ Plugins, D-381): the app quits (every
         // window saved, the open projects remembered) and starts again
@@ -21944,6 +22231,23 @@ impl WindowDelegate for Workbench {
         let answers: Vec<PatchAnswer> = self.patch_answers.borrow_mut().drain(..).collect();
         for a in answers {
             self.patch_answer(tree, a);
+        }
+        // Files a profile's task asked to choose (D-753): the window's
+        // panel, then the task's action on the file chosen.
+        for c in std::mem::take(&mut self.file_choices) {
+            let (chosen, waker, prefix) = (self.files_chosen.clone(), cx.waker(), c.prefix);
+            oxide_ui::choose_files(&cx.window, &c.title, &c.extensions, move |paths| {
+                chosen.borrow_mut().extend(
+                    paths
+                        .into_iter()
+                        .map(|p| Action(format!("{prefix}{}", p.display()).into())),
+                );
+                waker.wake();
+            });
+        }
+        let chosen: Vec<Action> = self.files_chosen.borrow_mut().drain(..).collect();
+        for a in chosen {
+            self.perform_action_without_cx(tree, &a);
         }
         if let Some(chat) = self.choose_files.take() {
             let (chosen, waker) = (self.chosen.clone(), cx.waker());
@@ -22316,6 +22620,8 @@ impl WindowDelegate for Workbench {
         }
         self.run_tasks(tree, None);
         step.done("wake: run_tasks");
+        // Something held in Safe Mode asks to trust the project (D-750).
+        self.run_safe_mode(tree);
         self.run_terminal(tree);
         self.run_runs(tree);
         self.run_debug(tree);
@@ -25009,6 +25315,62 @@ mod tests {
         wb.run_or_debug(&mut tree, false, false);
         wb.poll_rerun_ask(&mut tree);
         assert!(wb.rerun_ask.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Safe Mode (D-750): runs, builds and version control wait for the
+    /// project's trust, asked once; Cancel drops them, Trust Project runs
+    /// them; the banner shows while it lasts; "Trust and Open Project?"'s
+    /// Don't Open closes the window.
+    #[test]
+    fn safe_mode_holds_what_runs_until_trusted() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.run_configs.types = Rc::new(vec![run_configs::program_type()]);
+        wb.run_configs.list = vec![run_configs::RunConfiguration {
+            name: "A".into(),
+            kind: "program".into(),
+            values: run_configs::Values::from([("program".to_string(), "true".to_string())]),
+            ..Default::default()
+        }];
+        wb.enter_safe_mode(&mut tree, false);
+        assert!(wb.in_safe_mode());
+        wb.sync_banner(&mut tree);
+        let banner = |tree: &mut WidgetTree, wb: &Workbench| {
+            tree.get_mut_quiet::<safe_mode::Banner>(wb.banner)
+                .and_then(|b| b.notice().map(|n| n.warning))
+        };
+        assert_eq!(banner(&mut tree, &wb), Some(true), "Safe Mode's banner");
+        wb.run_configuration("A");
+        assert!(wb.run.pending_for_tests().is_empty(), "held");
+        wb.run_safe_mode(&mut tree);
+        let choose =
+            |wb: &Workbench, c: usize| wb.safe.prompt.as_ref().unwrap().choice.set(Some(c));
+        assert!(wb.safe.prompt.is_some(), "asked");
+        choose(&wb, 0);
+        wb.run_safe_mode(&mut tree);
+        assert!(
+            wb.safe.prompt.is_none() && wb.safe.held.is_empty(),
+            "cancelled"
+        );
+        assert!(wb.run.pending_for_tests().is_empty());
+        // Version control is held too.
+        wb.perform_action_without_cx(&mut tree, &GIT_FETCH);
+        wb.run_configuration("A");
+        assert_eq!(wb.safe.held.len(), 2);
+        wb.run_safe_mode(&mut tree);
+        choose(&wb, 1);
+        wb.run_safe_mode(&mut tree);
+        assert!(!wb.in_safe_mode());
+        assert_eq!(wb.run.pending_for_tests().len(), 1, "run once trusted");
+        wb.sync_banner(&mut tree);
+        assert_eq!(banner(&mut tree, &wb), None);
+        // Opening untrusted: Don't Open closes the window.
+        wb.enter_safe_mode(&mut tree, true);
+        wb.run_safe_mode(&mut tree);
+        assert!(wb.safe.prompt.is_some());
+        choose(&wb, 0);
+        wb.run_safe_mode(&mut tree);
+        assert!(wb.close_asked && wb.in_safe_mode());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

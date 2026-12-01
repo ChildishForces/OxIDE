@@ -12,6 +12,8 @@
 mod cargo_options;
 mod features;
 mod fmt;
+pub mod new_crate;
+pub mod toolchain;
 mod window;
 
 use std::path::{Path, PathBuf};
@@ -65,8 +67,19 @@ impl LanguageProfile for RustProfile {
         "Rust"
     }
 
+    /// A `Cargo.toml` in the project, or in a folder in it: a folder of
+    /// Cargo projects, which can be attached (D-753).
     fn detect(&self, root: &Path) -> bool {
         root.join("Cargo.toml").is_file()
+            || std::fs::read_dir(root).is_ok_and(|d| {
+                d.flatten().any(|e| {
+                    let name = e.file_name();
+                    let name = name.to_string_lossy();
+                    !name.starts_with('.')
+                        && name != "target"
+                        && e.path().join("Cargo.toml").is_file()
+                })
+            })
     }
 
     /// A file opens its Cargo workspace (RustRover does the same).
@@ -85,6 +98,9 @@ impl LanguageProfile for RustProfile {
         let features_view = view.clone();
         let anything_view = view.clone();
         let complete_view = view.clone();
+        let notice_view = view.clone();
+        let generation_view = view.clone();
+        let notice_root = root.to_path_buf();
         Contributions {
             // Cargo's build output.
             excluded_dirs: vec!["target"],
@@ -160,6 +176,16 @@ impl LanguageProfile for RustProfile {
                 .help("Runs Cargo configurations' tests with cargo-nextest (`cargo nextest run`), which must be installed. Doctests still run with Cargo.")
                 .section("Testing")
                 .per_project(),
+                // Cargo projects attached and detached (D-753), RustRover's
+                // Attach / Detach Cargo Project.
+                SettingDef::text(ATTACHED, "Attached Cargo projects", PAGE, "")
+                    .help("Cargo projects loaded besides the project's own: their `Cargo.toml` (or folder), relative to the project, separated by `;`. The Cargo window's + and a Cargo.toml's Attach Cargo Project add them.")
+                    .section("Cargo Projects")
+                    .per_project(),
+                SettingDef::text(DETACHED, "Detached Cargo projects", PAGE, "")
+                    .help("Cargo projects not loaded (the Cargo window's −): the project's own `Cargo.toml`, say.")
+                    .section("Cargo Projects")
+                    .per_project(),
                 SettingDef::text("cargo.target", "Target", PAGE, "")
                     .help("The target triple to analyse for (`aarch64-apple-ios`, `wasm32-unknown-unknown`); empty: this machine's.")
                     .section("Features and Target")
@@ -191,6 +217,17 @@ impl LanguageProfile for RustProfile {
                             icon: oxide_ui::icons::refresh().clone(),
                             title: "Sync Cargo Project".into(),
                             action: SYNC,
+                        },
+                        // RustRover's + and − (D-753).
+                        oxide_workbench::ToolControl {
+                            icon: oxide_ui::icons::general_add().clone(),
+                            title: "Attach Cargo Project".into(),
+                            action: ATTACH,
+                        },
+                        oxide_workbench::ToolControl {
+                            icon: oxide_ui::icons::general_remove().clone(),
+                            title: "Detach Cargo Project".into(),
+                            action: DETACH,
                         },
                         // RustRover's (D-619): Execute Cargo Command, then
                         // rustfmt and the external linter.
@@ -239,11 +276,24 @@ impl LanguageProfile for RustProfile {
                 (SYNC, "Sync Cargo Project".into(), None),
                 (EXECUTE, "Execute Cargo Command".into(), None),
                 (LINT, "Run External Linter".into(), None),
+                (ATTACH, "Attach Cargo Project".into(), None),
+                (DETACH, "Detach Cargo Project".into(), None),
+                (
+                    toolchain::INSTALL_RUSTUP,
+                    "Install Rustup".into(),
+                    None,
+                ),
+                (
+                    toolchain::DOWNLOAD_STDLIB,
+                    "Download Standard Library via Rustup".into(),
+                    None,
+                ),
                 (fmt::FMT, "Reformat Cargo Project with Rustfmt".into(), None),
             ],
             tasks: vec![
                 Box::new(CargoSync::new(root.to_path_buf(), view)),
                 Box::new(fmt::CargoFmt::new(root.to_path_buf())),
+                Box::new(toolchain::ToolchainTask::new(root.to_path_buf())),
             ],
             live_previews: Vec::new(),
             project_views: Vec::new(),
@@ -289,6 +339,31 @@ impl LanguageProfile for RustProfile {
             tests_in: Some(crate::run::tests_in),
             // Run rustfmt before a commit (D-652).
             commit_checks: vec![fmt::commit_check()],
+            // The toolchain missing (D-754), a file in no Cargo project
+            // (D-753) or in no module (D-752).
+            editor_notices: vec![oxide_workbench::profile::EditorNotice {
+                notice: Rc::new(move |file, settings| {
+                    toolchain::notice(&notice_root, file, settings)
+                        .or_else(|| project_notice(&notice_root, &notice_view, file))
+                }),
+                generation: Rc::new(move || {
+                    generation_view
+                        .notices_gen
+                        .get()
+                        .wrapping_add(generation_view.synced.get())
+                        .wrapping_add(toolchain::generation())
+                }),
+            }],
+            // New ▸ Cargo Crate (D-752).
+            new_items: vec![new_crate::item()],
+            // A Cargo.toml's Attach Cargo Project (D-753).
+            file_actions: vec![oxide_workbench::profile::FileAction {
+                names: vec!["Cargo.toml"],
+                title: "Attach Cargo Project",
+                prefix: ATTACH_PREFIX,
+            }],
+            // The toolchain chosen, for everything run (D-754).
+            run_env: Some(toolchain::run_env),
         }
     }
 }
@@ -650,7 +725,8 @@ fn version_key(v: &str) -> Vec<u64> {
 /// packages (or why not).
 enum SyncMsg {
     Event(BuildEvent),
-    Done(Result<Vec<Package>, String>),
+    /// Each Cargo project's manifest and packages, or why not (D-753).
+    Done(Vec<(PathBuf, Result<Vec<Package>, String>)>),
     /// This machine's target and those installed (D-602).
     Targets(String, Vec<String>),
 }
@@ -700,6 +776,22 @@ struct CargoSync {
     /// The linter's builds asked for (D-619), and the profile chosen.
     builds: Vec<oxide_workbench::builds::BuildCommand>,
     profile: String,
+    /// The project's environment variables (D-751), for Cargo's commands.
+    env: Vec<(String, String)>,
+    /// Since it started: a change of environment syncs again.
+    waker: Option<Waker>,
+    /// The Cargo projects' manifests (D-753): the project's own, unless
+    /// detached, then those attached.
+    projects: Vec<PathBuf>,
+    /// Settings it changes (D-753: attached and detached projects), and
+    /// files it asks to choose.
+    settings_out: Vec<(&'static str, serde_json::Value)>,
+    choices: Vec<oxide_workbench::profile::ChooseFile>,
+    /// The attached and detached settings' text, as last seen.
+    attached: String,
+    detached: String,
+    /// A message for the status bar, once.
+    status: Option<String>,
 }
 
 impl CargoSync {
@@ -713,6 +805,14 @@ impl CargoSync {
             cancel: Default::default(),
             builds: Vec::new(),
             profile: String::new(),
+            env: Vec::new(),
+            waker: None,
+            projects: Vec::new(),
+            settings_out: Vec::new(),
+            choices: Vec::new(),
+            attached: String::new(),
+            detached: String::new(),
+            status: None,
         }
     }
 
@@ -727,6 +827,8 @@ impl CargoSync {
         self.cancel = cancel.clone();
         let (tx, rx) = channel();
         let root = self.root.clone();
+        let env = self.env.clone();
+        let projects = self.projects.clone();
         let name = root
             .file_name()
             .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
@@ -757,6 +859,7 @@ impl CargoSync {
                     let out = run_cancellable(
                         std::process::Command::new("cargo")
                             .args(args)
+                            .envs(env.iter().cloned())
                             .current_dir(&root),
                         &cancel,
                     );
@@ -790,43 +893,80 @@ impl CargoSync {
                         kind: OutputKind::Out,
                     });
                 }
-                let metadata = step(
-                    2,
-                    "Updating workspace info",
-                    &["metadata", "--format-version", "1", "--no-deps"],
-                );
-                let stopped = cancel.load(std::sync::atomic::Ordering::Relaxed);
-                let result = match metadata {
-                    _ if stopped => Err("stopped".into()),
-                    Some(o) => {
-                        let json = String::from_utf8_lossy(&o.stdout);
-                        // Dependencies' locked versions (D-291): the lock
-                        // next to the workspace's manifest.
-                        parse_metadata(&json).map(|mut packages| {
-                            let lock = serde_json::from_str::<serde_json::Value>(&json)
-                                .ok()
-                                .and_then(|v| v["workspace_root"].as_str().map(PathBuf::from))
-                                .unwrap_or_else(|| root.clone())
-                                .join("Cargo.lock");
-                            if let Ok(text) = std::fs::read_to_string(lock) {
-                                resolve_versions(&mut packages, &parse_lock(&text));
-                            }
-                            packages
-                        })
+                // Each Cargo project (D-753): the project's own, then those
+                // attached, each its own `cargo metadata`.
+                let mut results: Vec<(PathBuf, Result<Vec<Package>, String>)> = Vec::new();
+                for (i, manifest) in projects.iter().enumerate() {
+                    let several = projects.len() > 1;
+                    let manifest_arg = manifest.to_string_lossy().into_owned();
+                    let mut args = vec!["metadata", "--format-version", "1", "--no-deps"];
+                    // The project's own runs in its folder, as before;
+                    // another names its manifest.
+                    if *manifest != root.join("Cargo.toml") {
+                        args.push("--manifest-path");
+                        args.push(&manifest_arg);
                     }
-                    None if version.is_none() => Err("can't run cargo".into()),
-                    None => Err("cargo metadata failed".into()),
-                };
-                if let Ok(packages) = &result {
-                    let n = packages.len();
+                    let title = if several {
+                        format!("Updating workspace info: {}", project_name(&root, manifest))
+                    } else {
+                        "Updating workspace info".to_string()
+                    };
+                    let metadata = step(2 + i as u32, &title, &args);
+                    let stopped = cancel.load(std::sync::atomic::Ordering::Relaxed);
+                    let result = match metadata {
+                        _ if stopped => Err("stopped".into()),
+                        Some(o) => {
+                            let json = String::from_utf8_lossy(&o.stdout);
+                            // Dependencies' locked versions (D-291): the
+                            // lock next to the workspace's manifest.
+                            let dir = manifest.parent().unwrap_or(&root).to_path_buf();
+                            parse_metadata(&json).map(|mut packages| {
+                                let lock = serde_json::from_str::<serde_json::Value>(&json)
+                                    .ok()
+                                    .and_then(|v| {
+                                        v["workspace_root"].as_str().map(PathBuf::from)
+                                    })
+                                    .unwrap_or(dir)
+                                    .join("Cargo.lock");
+                                if let Ok(text) = std::fs::read_to_string(lock) {
+                                    resolve_versions(&mut packages, &parse_lock(&text));
+                                }
+                                packages
+                            })
+                        }
+                        None if version.is_none() => Err("can't run cargo".into()),
+                        None => Err("cargo metadata failed".into()),
+                    };
+                    if let Ok(packages) = &result {
+                        let n = packages.len();
+                        send(BuildEvent::Output {
+                            text: format!(
+                                "{n} package{} in the workspace\n",
+                                if n == 1 { "" } else { "s" }
+                            ),
+                            kind: OutputKind::Out,
+                        });
+                    }
+                    results.push((manifest.clone(), result));
+                    if stopped {
+                        break;
+                    }
+                }
+                let stopped = cancel.load(std::sync::atomic::Ordering::Relaxed);
+                let result: Result<(), String> = if stopped {
+                    Err("stopped".into())
+                } else if projects.is_empty() {
                     send(BuildEvent::Output {
-                        text: format!(
-                            "{n} package{} in the workspace\n",
-                            if n == 1 { "" } else { "s" }
-                        ),
+                        text: "No Cargo projects: attach one from the Cargo window or a Cargo.toml's menu\n".into(),
                         kind: OutputKind::Out,
                     });
-                }
+                    Ok(())
+                } else {
+                    match results.iter().find_map(|(_, r)| r.as_ref().err()) {
+                        Some(e) => Err(e.clone()),
+                        None => Ok(()),
+                    }
+                };
                 // The targets to analyse for (D-602): this machine's, and
                 // those rustup has installed.
                 if !stopped {
@@ -837,7 +977,7 @@ impl CargoSync {
                     ok: result.is_ok(),
                     message: result.as_ref().err().cloned(),
                 });
-                let _ = tx.send(SyncMsg::Done(result));
+                let _ = tx.send(SyncMsg::Done(results));
                 waker.wake();
             })
             .expect("spawn cargo-sync");
@@ -845,8 +985,210 @@ impl CargoSync {
     }
 }
 
+impl CargoSync {
+    /// Only the project's own Cargo project (the window shows its
+    /// packages at the top, as before D-753).
+    fn is_own_only(&self) -> bool {
+        self.projects.len() == 1 && self.projects[0] == self.root.join("Cargo.toml")
+    }
+
+    /// Attach the project at `manifest` (D-753): out of the detached ones
+    /// if it was there, else into the attached ones.
+    fn attach(&mut self, manifest: &Path) {
+        if manifest.file_name().is_none_or(|n| n != "Cargo.toml") || !manifest.is_file() {
+            self.status = Some(format!("{} isn't a Cargo.toml", manifest.display()));
+            return;
+        }
+        if self.projects.iter().any(|p| p == manifest) {
+            self.status = Some("That Cargo project is attached already".into());
+            return;
+        }
+        let rel = relative(&self.root, manifest);
+        let detached = list(&self.detached);
+        if detached.contains(&rel) {
+            let rest: Vec<String> = detached.into_iter().filter(|d| *d != rel).collect();
+            self.settings_out
+                .push((DETACHED, serde_json::json!(rest.join(";"))));
+        } else {
+            let mut attached = list(&self.attached);
+            attached.push(rel);
+            self.settings_out
+                .push((ATTACHED, serde_json::json!(attached.join(";"))));
+        }
+    }
+
+    /// Detach the project at `manifest` (D-753): out of the attached
+    /// ones, or (the project's own) into the detached ones.
+    fn detach(&mut self, manifest: &Path) {
+        let rel = relative(&self.root, manifest);
+        let attached = list(&self.attached);
+        if attached.contains(&rel) {
+            let rest: Vec<String> = attached.into_iter().filter(|a| *a != rel).collect();
+            self.settings_out
+                .push((ATTACHED, serde_json::json!(rest.join(";"))));
+        } else {
+            let mut detached = list(&self.detached);
+            if !detached.contains(&rel) {
+                detached.push(rel);
+            }
+            self.settings_out
+                .push((DETACHED, serde_json::json!(detached.join(";"))));
+        }
+    }
+}
+
+/// The notification over a Rust file in no Cargo project (D-753,
+/// RustRover's "Attach Cargo.toml"), or in no module (D-752's "Attach
+/// file to module").
+fn project_notice(
+    root: &Path,
+    view: &window::View,
+    file: &Path,
+) -> Option<oxide_workbench::profile::Notice> {
+    use oxide_workbench::profile::{Notice, NoticeLink};
+    if file.extension().is_none_or(|e| e != "rs") || !file.starts_with(root) {
+        return None;
+    }
+    // In a package the last sync found, or (before one) under a project.
+    let projects = view.projects.borrow();
+    let in_package = projects.iter().any(|(_, _, r)| {
+        r.as_ref().is_ok_and(|ps| {
+            ps.iter()
+                .any(|p| p.manifest.parent().is_some_and(|d| file.starts_with(d)))
+        })
+    });
+    let synced = !projects.is_empty();
+    drop(projects);
+    let nearest = file
+        .ancestors()
+        .skip(1)
+        .take_while(|d| d.starts_with(root))
+        .map(|d| d.join("Cargo.toml"))
+        .find(|m| m.is_file());
+    let manifests = view.manifests.borrow();
+    let under_project = manifests
+        .iter()
+        .any(|m| m.parent().is_some_and(|d| file.starts_with(d)));
+    let attached_nearest = nearest.as_ref().is_some_and(|n| manifests.contains(n));
+    drop(manifests);
+    let in_project = if synced { in_package } else { under_project };
+    if !in_project && !attached_nearest {
+        let link = match &nearest {
+            Some(m) => NoticeLink::Action(Action(format!("{ATTACH_PREFIX}{}", m.display()).into())),
+            None => NoticeLink::Action(ATTACH),
+        };
+        return Some(Notice {
+            text: "This file isn't in an attached Cargo project: Cargo sync, the Cargo window and its runs don't see it.".into(),
+            links: vec![(
+                if nearest.is_some() {
+                    "Attach Cargo.toml".into()
+                } else {
+                    "Attach Cargo.toml…".into()
+                },
+                link,
+            )],
+            warning: false,
+        });
+    }
+    let parent = crate::new_items::unattached(file)?;
+    let shown = parent.strip_prefix(root).map_or_else(
+        |_| parent.display().to_string(),
+        |p| p.display().to_string(),
+    );
+    Some(Notice {
+        text: "This file isn't in the module tree, so it isn't analysed.".into(),
+        links: vec![(
+            format!("Attach file to {shown}"),
+            NoticeLink::Action(Action(
+                format!("{ATTACH_FILE_PREFIX}{}", file.display()).into(),
+            )),
+        )],
+        warning: false,
+    })
+}
+
+/// The settings holding the attached and detached Cargo projects (D-753):
+/// manifests, relative to the project where they're in it, separated by
+/// `;`.
+pub const ATTACHED: &str = "cargo.attached";
+pub const DETACHED: &str = "cargo.detached";
+/// The Cargo window's + and −, and a manifest's Attach Cargo Project.
+pub const ATTACH: Action = Action::new("cargo.attachProject");
+pub const DETACH: Action = Action::new("cargo.detachProject");
+pub const ATTACH_PREFIX: &str = "cargo.attachProject:";
+/// The banner's Attach file to module (D-752).
+pub const ATTACH_FILE_PREFIX: &str = "rust.attachFile:";
+
+/// A `;`-separated list's entries.
+fn list(text: &str) -> Vec<String> {
+    text.split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// `path` relative to `root` (with `/`), or whole if it's outside.
+fn relative(root: &Path, path: &Path) -> String {
+    match path.strip_prefix(root) {
+        Ok(r) => r
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+/// The Cargo projects of the project at `root` (D-753): its own
+/// `Cargo.toml` unless detached, then the attached ones that exist, each
+/// once.
+pub fn cargo_projects(root: &Path, attached: &str, detached: &str) -> Vec<PathBuf> {
+    let resolve = |p: &str| {
+        let p = Path::new(p);
+        let p = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            root.join(p)
+        };
+        if p.is_dir() { p.join("Cargo.toml") } else { p }
+    };
+    let detached: Vec<PathBuf> = list(detached).iter().map(|d| resolve(d)).collect();
+    let mut out: Vec<PathBuf> = Vec::new();
+    let own = root.join("Cargo.toml");
+    if own.is_file() && !detached.contains(&own) {
+        out.push(own);
+    }
+    for a in list(attached) {
+        let m = resolve(&a);
+        if m.is_file() && !detached.contains(&m) && !out.contains(&m) {
+            out.push(m);
+        }
+    }
+    out
+}
+
+/// A Cargo project's name in the window: its folder's, relative to the
+/// project where that's needed (`tools/gen`).
+pub fn project_name(root: &Path, manifest: &Path) -> String {
+    let dir = manifest.parent().unwrap_or(root);
+    if dir == root {
+        return root
+            .file_name()
+            .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
+    }
+    match dir.strip_prefix(root) {
+        Ok(r) => relative(root, &root.join(r)),
+        Err(_) => dir.file_name().map_or_else(
+            || dir.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        ),
+    }
+}
+
 impl BackgroundTask for CargoSync {
     fn start(&mut self, waker: Waker) {
+        self.waker = Some(waker.clone());
         self.spawn(waker);
     }
 
@@ -870,7 +1212,25 @@ impl BackgroundTask for CargoSync {
         // Packages (or why not) into the Cargo window, which rebuilds when
         // they or its filter change. Nothing for the status bar: the sync
         // reports in the Build window (D-252).
-        if let Some(r) = result {
+        if let Some(results) = result {
+            // Every project's packages together (Run Anything, features),
+            // and each project's own for the window (D-753). With one
+            // project, its failure is the sync's.
+            let r: Result<Vec<Package>, String> = match results.as_slice() {
+                [(_, Err(e))] => Err(e.clone()),
+                _ => Ok(results
+                    .iter()
+                    .filter_map(|(_, r)| r.as_ref().ok())
+                    .flatten()
+                    .cloned()
+                    .collect()),
+            };
+            *self.view.projects.borrow_mut() = results
+                .into_iter()
+                .map(|(m, r)| (project_name(&self.root, &m), m, r))
+                .collect();
+            self.view.own_only.set(self.is_own_only());
+            self.view.no_projects.set(self.projects.is_empty());
             // Targets' required features, for the configurations' commands
             // (D-638).
             if let Ok(packages) = &r {
@@ -900,9 +1260,32 @@ impl BackgroundTask for CargoSync {
             self.view.dirty.set(true);
             self.view.synced.set(self.view.synced.get() + 1);
         }
+        // The window's Detach Cargo Project (D-753): the selected
+        // project.
+        if self.view.detach_asked.take() {
+            let manifest = window::selected_project(tree, &self.view);
+            match manifest {
+                Some(m) => self.detach(&m),
+                None => self.status = Some("Select a Cargo project to detach".into()),
+            }
+        }
+        let asked = self.view.detach.borrow_mut().take();
+        if let Some(m) = asked {
+            self.detach(&m);
+        }
         window::sync(tree, &self.view);
         window::poll_menu(tree, &self.view);
-        None
+        self.status.take()
+    }
+
+    /// Project settings changed by the window (D-753).
+    fn take_settings(&mut self) -> Vec<(&'static str, serde_json::Value)> {
+        std::mem::take(&mut self.settings_out)
+    }
+
+    /// A `Cargo.toml` to attach, asked for by the window's + (D-753).
+    fn take_file_choices(&mut self) -> Vec<oxide_workbench::profile::ChooseFile> {
+        std::mem::take(&mut self.choices)
     }
 
     /// Targets double-clicked in the Cargo window (D-290).
@@ -946,6 +1329,22 @@ impl BackgroundTask for CargoSync {
     /// external changes. Not on `Cargo.lock`: `cargo metadata` writes it.
     fn settings_changed(&mut self, settings: &Settings) {
         self.sync_on_change = settings.bool("cargo.sync_on_change");
+        // The toolchain chosen (D-754), then the project's variables.
+        let mut env = toolchain::run_env(settings);
+        env.extend(oxide_workbench::settings::project_env(settings));
+        // The projects attached and detached (D-753).
+        self.attached = settings.text(ATTACHED);
+        self.detached = settings.text(DETACHED);
+        let projects = cargo_projects(&self.root, &self.attached, &self.detached);
+        *self.view.manifests.borrow_mut() = projects.clone();
+        if env != self.env || projects != self.projects {
+            self.env = env;
+            self.projects = projects;
+            self.view.notices_gen.set(self.view.notices_gen.get() + 1);
+            if let Some(w) = self.waker.clone() {
+                self.spawn(w);
+            }
+        }
         // The profile switcher (D-616) for the configurations' commands.
         self.profile = settings.text("cargo.profile");
         crate::run::set_profile(&self.root, &self.profile);
@@ -966,6 +1365,42 @@ impl BackgroundTask for CargoSync {
     fn perform(&mut self, action: &Action, waker: &Waker) -> bool {
         if *action == SYNC {
             self.spawn(waker.clone());
+            return true;
+        }
+        // Attach and Detach Cargo Project (D-753): the window's + asks for
+        // a manifest; a manifest's path attaches it.
+        if *action == ATTACH {
+            self.choices.push(oxide_workbench::profile::ChooseFile {
+                title: "Attach".into(),
+                extensions: vec!["toml"],
+                prefix: ATTACH_PREFIX.into(),
+            });
+            waker.wake();
+            return true;
+        }
+        if let Some(path) = action.as_str().strip_prefix(ATTACH_PREFIX) {
+            let path = PathBuf::from(path);
+            let manifest = if path.is_dir() {
+                path.join("Cargo.toml")
+            } else {
+                path
+            };
+            self.attach(&manifest);
+            waker.wake();
+            return true;
+        }
+        if *action == DETACH {
+            self.view.detach_asked.set(true);
+            waker.wake();
+            return true;
+        }
+        // A file into its module (D-752's banner).
+        if let Some(path) = action.as_str().strip_prefix(ATTACH_FILE_PREFIX) {
+            if let Err(e) = crate::new_items::attach_file(Path::new(path)) {
+                self.status = Some(e);
+            }
+            self.view.notices_gen.set(self.view.notices_gen.get() + 1);
+            waker.wake();
             return true;
         }
         if *action == LINT {
@@ -1100,6 +1535,65 @@ mod tests {
             configured(&settings)[0].settings["cargo"]["features"],
             "all"
         );
+    }
+
+    /// Attached and detached Cargo projects (D-753): the project's own
+    /// unless detached, then those attached that exist; attaching and
+    /// detaching write the settings.
+    #[test]
+    fn projects_attach_and_detach() {
+        let root = std::env::temp_dir().join(format!(
+            "oxide-cargo-projects-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(root.join("tools/gen")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"a\"\n").unwrap();
+        std::fs::write(
+            root.join("tools/gen/Cargo.toml"),
+            "[package]\nname = \"g\"\n",
+        )
+        .unwrap();
+        let own = root.join("Cargo.toml");
+        let gen_manifest = root.join("tools/gen/Cargo.toml");
+        assert_eq!(cargo_projects(&root, "", ""), vec![own.clone()]);
+        assert_eq!(
+            cargo_projects(&root, "tools/gen; missing/Cargo.toml", ""),
+            vec![own.clone(), gen_manifest.clone()]
+        );
+        assert_eq!(
+            cargo_projects(&root, "tools/gen/Cargo.toml", "Cargo.toml"),
+            vec![gen_manifest.clone()]
+        );
+        assert_eq!(project_name(&root, &gen_manifest), "tools/gen");
+        let mut sync = CargoSync::new(root.clone(), Rc::default());
+        sync.projects = cargo_projects(&root, "", "");
+        sync.attach(&gen_manifest);
+        assert_eq!(
+            sync.settings_out,
+            vec![(ATTACHED, serde_json::json!("tools/gen/Cargo.toml"))]
+        );
+        sync.settings_out.clear();
+        sync.attach(&own);
+        assert!(sync.settings_out.is_empty(), "attached already");
+        sync.detach(&own);
+        assert_eq!(
+            sync.settings_out,
+            vec![(DETACHED, serde_json::json!("Cargo.toml"))]
+        );
+        // Attaching the detached one takes it out of the detached.
+        sync.settings_out.clear();
+        sync.detached = "Cargo.toml".into();
+        sync.projects.clear();
+        sync.attach(&own);
+        assert_eq!(sync.settings_out, vec![(DETACHED, serde_json::json!(""))]);
+        sync.settings_out.clear();
+        sync.attached = "tools/gen/Cargo.toml".into();
+        sync.detach(&gen_manifest);
+        assert_eq!(sync.settings_out, vec![(ATTACHED, serde_json::json!(""))]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

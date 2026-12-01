@@ -111,6 +111,8 @@ A few settings have a menu command or action as well, which changes the same set
 
 - **Appearance & Behavior ▸ System Settings ▸ Reopen projects on startup** (on by default): opened with no folder, OxIDE reopens the projects that were open when it last quit, else the last project. Turn it off to see the welcome screen with your recent projects instead.
 - **Appearance & Behavior ▸ System Settings ▸ Open project in** (Ask by default): where a project you open from a project's window goes. **New window** keeps both open; **This window** closes the open project (saved) and opens the new one in its place. See [Opening projects](doc:getting-started).
+- **Appearance & Behavior ▸ Trusted Locations**: folders whose projects open trusted. See [Project security and Safe Mode](doc:project-security#trusted-locations).
+- **Build, Execution, Deployment ▸ Environment Variables** (per project): variables for everything OxIDE runs for the project. See [Run configurations](doc:run-configurations#the-projects-environment-variables).
 - **Keymap**: your keyboard shortcuts. See [Keymap](doc:keymap).
 - **Editor ▸ Live Templates**: the abbreviations that expand with Tab, and your own. See [Live templates](doc:live-templates#making-and-changing-templates).
 - **Plugins**: the installed plugins. See [Plugins](doc:plugins).

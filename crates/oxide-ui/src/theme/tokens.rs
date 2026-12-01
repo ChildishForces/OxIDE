@@ -155,6 +155,13 @@ tokens! {
     INFO = "ui.info";
     /// Green marks (intentions' "+", the run widget).
     POSITIVE = "ui.positive";
+    /// Notifications over the editors (D-750, IntelliJ's banners): Safe
+    /// Mode's warning, and a profile's information (a file in no
+    /// project).
+    BANNER_WARNING = "ui.banner_warning";
+    BANNER_WARNING_BORDER = "ui.banner_warning_border";
+    BANNER_INFO = "ui.banner_info";
+    BANNER_INFO_BORDER = "ui.banner_info_border";
     LINK = "ui.link";
     /// Links in Settings, and hovered.
     LINK_BRIGHT = "ui.link_bright";

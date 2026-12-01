@@ -163,6 +163,7 @@ platform_pages![
     "welcome",
     "getting-started",
     "agents-and-docs",
+    "project-security",
     "editor",
     "completion",
     "live-templates",

@@ -334,6 +334,18 @@ impl Doc {
     }
 }
 
+/// A server's command with the project's environment under its own
+/// (D-751).
+fn with_env(
+    env: &[(String, String)],
+    mut cmd: oxide_lsp::ServerCommand,
+) -> oxide_lsp::ServerCommand {
+    let mut all = env.to_vec();
+    all.append(&mut cmd.env);
+    cmd.env = all;
+    cmd
+}
+
 /// A server's name until it says its own: its program's file name, not
 /// a toolchain's full path (D-331).
 /// A size as the download question says it: `662 MB`, `1.2 GB`.
@@ -451,6 +463,12 @@ type PendingCompletion = (usize, RequestId, WidgetId, usize, usize, u64);
 
 pub struct Analysis {
     specs: Vec<LanguageServer>,
+    /// Safe Mode (D-750): no server starts until the project is trusted
+    /// (they run its build scripts and macros, or tools it names).
+    on_hold: bool,
+    /// The project's environment variables (D-751), set for every server
+    /// under its own.
+    env: Vec<(String, String)>,
     /// Pushed diagnostics waiting to be shown (`PUSHED_EVERY`): server
     /// and event; when some were last shown; a wake-up is coming.
     held: Vec<(usize, LspEvent)>,
@@ -663,6 +681,8 @@ impl Analysis {
 
     pub fn new(specs: Vec<LanguageServer>) -> Self {
         Self {
+            on_hold: false,
+            env: Vec::new(),
             specs,
             held: Vec::new(),
             pushed_at: None,
@@ -769,6 +789,32 @@ impl Analysis {
         self.consent_known.insert(spec, allowed);
     }
 
+    /// The project's environment variables servers get (D-751).
+    pub fn env(&self) -> &Vec<(String, String)> {
+        &self.env
+    }
+
+    /// Change the project's environment variables (D-751): running
+    /// servers start again with them.
+    pub fn set_env(&mut self, env: Vec<(String, String)>, waker: Option<&Waker>) {
+        self.env = env;
+        let Some(w) = waker else { return };
+        for i in 0..self.servers.len() {
+            if self.servers[i].client.is_some() {
+                self.restart(i, w);
+            }
+        }
+    }
+
+    /// Hold every server back (Safe Mode, D-750), or let them start: the
+    /// open documents get theirs on the next `sync`.
+    pub fn hold(&mut self, on: bool) {
+        self.on_hold = on;
+        if !on && let Some(w) = &self.waker {
+            w.wake();
+        }
+    }
+
     /// Start the language server `path` would have (it need not exist),
     /// if it isn't running: for a debugger it hosts (D-466).
     pub fn ensure_server(&mut self, path: &Path, waker: &Waker) {
@@ -786,6 +832,9 @@ impl Analysis {
     }
 
     fn server_for(&mut self, path: &Path, waker: &Waker) -> Option<usize> {
+        if self.on_hold {
+            return None;
+        }
         let ext = crate::language::file_ext(path)?;
         let ext = ext.as_str();
         let spec = self
@@ -798,6 +847,9 @@ impl Analysis {
     /// The companion servers for `path` (D-519), started if need be; those
     /// not installed are skipped.
     fn companions_for(&mut self, path: &Path, waker: &Waker) -> Vec<usize> {
+        if self.on_hold {
+            return Vec::new();
+        }
         let Some(ext) = crate::language::file_ext(path) else {
             return Vec::new();
         };
@@ -835,7 +887,7 @@ impl Analysis {
             return None;
         }
         let s = &self.specs[spec];
-        let cmd = crate::language::server_command(s, &root);
+        let cmd = with_env(&self.env, crate::language::server_command(s, &root));
         // A plugin's server: only once the user allows it (D-379).
         let mut refused = false;
         let mut missing = false;
@@ -3404,7 +3456,10 @@ impl Analysis {
         let init = crate::language::init_options_at(spec, &server.root);
         server.client = match &init {
             Ok(init) => LspClient::spawn_with(
-                &crate::language::server_command(spec, &server.root),
+                &with_env(
+                    &self.env,
+                    crate::language::server_command(spec, &server.root),
+                ),
                 &server.root,
                 crate::language::settings_at(spec, &server.root),
                 init.clone(),

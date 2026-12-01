@@ -98,6 +98,8 @@ The setting is a list of names separated by semicolons, where `*` matches any ru
 
 The header's **New…** (+) opens a menu: **File** and **Directory**, then the kinds of file your languages offer (such as a Stylesheet or a Shell Script), each with its icon. Type to narrow the menu ("scri" finds Shell Script). A kind adds its extension to the name if you leave it off.
 
+Some kinds ask for a name and a choice, shown under the name: a language's file attached to its module or not, say, or a module as a file or as a folder. Press ↑ and ↓ (or click) to choose, then Enter. Your languages' pages say what theirs make.
+
 A new file can include folders on the way: typing `src/handlers/new_file.txt` creates `handlers` if it doesn't exist. The new file opens in the editor. A name that's already taken is refused.
 
 ## Renaming, moving and copying
@@ -135,7 +137,7 @@ Right-click a file or folder to select it and open its menu:
 
 | Item | What it does |
 |---|---|
-| New ▸ File / Directory | Creates a file or folder there |
+| New ▸ File / Directory, and your languages' kinds | Creates a file or folder there, or one of the kinds the header's New offers |
 | Cut, Copy, Paste | Moves or copies files (see above) |
 | Copy Path/Reference… ▸ | Copies the Absolute Path, the Path From Project Root, or the File Name |
 | Find Usages | Finds what refers to the file or folder, in the Find window: the places the language servers would change if it were renamed (a module's declaration and paths, an import) and the languages' own references to files. See [Finding usages](#finding-usages-of-a-file) |
@@ -157,6 +159,7 @@ Right-click a file or folder to select it and open its menu:
 | Compare With… | Compares the file with another you choose, in a diff (**Compare Files** when two files are selected) |
 | Compare File with Editor | Compares the file with the one you're editing |
 | Mark Directory as ▸ | Sets a folder's kind (folders only) |
+| A profile's rows | What the active profiles do with that file, such as attaching a build tool's project file as a project of its own. Your profiles' pages say what theirs are |
 
 The project's own folder has no Cut, Copy, Rename, Move, Delete or Mark Directory as.
 
