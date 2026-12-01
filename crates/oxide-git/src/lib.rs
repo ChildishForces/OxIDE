@@ -20,6 +20,7 @@ pub mod forge;
 pub mod graph;
 pub mod history;
 pub mod merge;
+pub mod patch;
 pub mod push;
 pub mod refs;
 pub mod rewrite;

@@ -112,6 +112,8 @@ pub enum CommitOp {
     },
     /// Interactively Rebase from Here… (D-664).
     InteractiveRebase(String),
+    /// Create Patch… (D-667): oldest first.
+    CreatePatch(Vec<String>),
 }
 
 /// A row of a commit's menu.
@@ -648,7 +650,11 @@ impl LogView {
         let rows: Vec<Option<(&str, Option<MenuChoice>)>> = vec![
             Some((
                 "Copy Revision Number",
-                Some(MenuChoice::Op(CommitOp::CopyRevision(oldest_first))),
+                Some(MenuChoice::Op(CommitOp::CopyRevision(oldest_first.clone()))),
+            )),
+            Some((
+                "Create Patch\u{2026}",
+                Some(MenuChoice::Op(CommitOp::CreatePatch(oldest_first))),
             )),
             None,
             Some(("Cherry-Pick", pick)),
@@ -3125,7 +3131,7 @@ mod tests {
         // Compare Versions: the older first.
         click(&mut tree, 0, none, MouseButton::Right);
         assert_eq!(log.selection_for_tests(&mut tree), ["c3", "c1"]);
-        log.choose_for_tests(&mut tree, 4);
+        log.choose_for_tests(&mut tree, 5);
         log.take();
         log.sync(&mut tree);
         assert_eq!(
@@ -3146,7 +3152,7 @@ mod tests {
         // Parent Commit, then Copy Revision Number.
         click(&mut tree, 1, none, MouseButton::Right);
         assert_eq!(log.selection_for_tests(&mut tree), ["c2"]);
-        log.choose_for_tests(&mut tree, 17);
+        log.choose_for_tests(&mut tree, 18);
         log.sync(&mut tree);
         assert_eq!(log.selection_for_tests(&mut tree), ["c1"]);
         click(&mut tree, 2, none, MouseButton::Right);
@@ -3161,28 +3167,28 @@ mod tests {
         // Reset, Edit, Fixup, Squash Into, Drop; not Cherry-Pick or Undo.
         log.set_head_commit(&mut tree, Some("c3".into()));
         click(&mut tree, 1, none, MouseButton::Right);
-        // Copy, Pick, Checkout, Local, Versions, Reset, Revert, Undo, Edit,
+        // Copy, Patch, Pick, Checkout, Local, Versions, Reset, Revert, Undo, Edit,
         // Fixup, Squash Into, Drop, Squash, Branch, Tag, Child, Parent.
         assert_eq!(
             log.menu_enabled_for_tests(&mut tree),
             [
-                true, false, true, true, false, true, true, false, true, true, true, true, false,
-                true, true, true, true, true
+                true, true, false, true, true, false, true, true, false, true, true, true, true,
+                false, true, true, true, true, true
             ]
         );
         // HEAD itself: Undo too; two selected: Squash Commits.
         click(&mut tree, 0, none, MouseButton::Right);
-        assert!(log.menu_enabled_for_tests(&mut tree)[7]);
+        assert!(log.menu_enabled_for_tests(&mut tree)[8]);
         click(&mut tree, 1, ModifiersState::SUPER, MouseButton::Left);
         click(&mut tree, 1, none, MouseButton::Right);
         let on = log.menu_enabled_for_tests(&mut tree);
-        assert!(on[12] && !on[8], "squash two, not edit one");
+        assert!(on[13] && !on[9], "squash two, not edit one");
         // Off the branch: only Cherry-Pick of the history rows.
         log.set_head_commit(&mut tree, None);
         click(&mut tree, 2, none, MouseButton::Left);
         click(&mut tree, 2, none, MouseButton::Right);
         let on = log.menu_enabled_for_tests(&mut tree);
-        assert!(on[1] && !on[6] && !on[11]);
+        assert!(on[2] && !on[7] && !on[12]);
     }
 
     /// The branches pane (D-434): a hairline under "Branch or tag" only

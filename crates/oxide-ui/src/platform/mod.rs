@@ -111,6 +111,16 @@ mod other {
         done(None);
     }
 
+    /// Not yet here (D-667): nothing chosen.
+    pub fn choose_save_file(
+        _window: &winit::window::Window,
+        _prompt: &str,
+        _name: &str,
+        done: impl FnOnce(Option<std::path::PathBuf>) + 'static,
+    ) {
+        done(None);
+    }
+
     /// Not yet here (D-285).
     pub fn clipboard_png() -> Option<Vec<u8>> {
         None

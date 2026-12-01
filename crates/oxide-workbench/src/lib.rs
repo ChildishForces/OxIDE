@@ -200,6 +200,12 @@ pub mod workbench_actions {
     pub const GIT_COMPARE_BRANCH: Action = Action::new("git.compareWithBranch");
     /// Stash Changes… and Unstash Changes… (D-666).
     pub const GIT_STASH: Action = Action::new("git.stash");
+    /// Patches (D-667): of local changes, saved or copied; applied from a
+    /// file or the clipboard.
+    pub const GIT_CREATE_PATCH: Action = Action::new("git.createPatch");
+    pub const GIT_COPY_PATCH: Action = Action::new("git.copyPatch");
+    pub const GIT_APPLY_PATCH: Action = Action::new("git.applyPatch");
+    pub const GIT_APPLY_PATCH_CLIPBOARD: Action = Action::new("git.applyPatchFromClipboard");
     pub const GIT_UNSTASH: Action = Action::new("git.unstash");
     /// In a diff: the next and previous difference (F7, ⇧F7; D-297).
     pub const DIFF_NEXT: Action = Action::new("diff.next");
@@ -569,6 +575,12 @@ enum BlameAct {
     ShowDiff,
     SelectInLog,
     Close,
+}
+
+/// What a file panel answered for a patch (D-667).
+enum PatchAnswer {
+    Save(PathBuf, String),
+    Apply(PathBuf),
 }
 
 /// The stash's dialogs (D-666).
@@ -1739,6 +1751,11 @@ pub struct Workbench {
     history_dialog: Option<HistoryDialog>,
     /// Stash Changes or Unstash Changes open (D-666).
     stash_dialog: Option<StashDialogs>,
+    /// Patches (D-667): one to save (its text, the name suggested), a
+    /// file to apply asked for, and what the system's panels answered.
+    save_patch: Option<(String, String)>,
+    open_patch: bool,
+    patch_answers: Rc<RefCell<Vec<PatchAnswer>>>,
     /// A diff of one of several files asked for (D-661): the files, which,
     /// and the diff it replaces.
     pending_chain: Option<(Rc<Vec<diff::DiffSource>>, usize, Option<WidgetId>)>,
@@ -2303,6 +2320,10 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (GIT_COMPARE_BRANCH, "Compare with Branch or Tag…"),
         (GIT_STASH, "Stash Changes…"),
         (GIT_UNSTASH, "Unstash Changes…"),
+        (GIT_CREATE_PATCH, "Create Patch…"),
+        (GIT_COPY_PATCH, "Copy as Patch to Clipboard"),
+        (GIT_APPLY_PATCH, "Apply Patch…"),
+        (GIT_APPLY_PATCH_CLIPBOARD, "Apply Patch from Clipboard"),
         (GIT_FETCH, "Fetch"),
         (GIT_PULL, "Pull"),
         (GIT_ANNOTATE, "Annotate with Git Blame"),
@@ -3173,6 +3194,9 @@ impl Workbench {
             version_pairs: Vec::new(),
             history_dialog: None,
             stash_dialog: None,
+            save_patch: None,
+            open_patch: false,
+            patch_answers: Rc::default(),
             pending_chain: None,
 
             resolution: None,
@@ -14942,6 +14966,11 @@ impl Workbench {
                             MenuItem::Action(GIT_STASH),
                             MenuItem::Action(GIT_UNSTASH),
                             MenuItem::Separator,
+                            MenuItem::Action(GIT_CREATE_PATCH),
+                            MenuItem::Action(GIT_COPY_PATCH),
+                            MenuItem::Action(GIT_APPLY_PATCH),
+                            MenuItem::Action(GIT_APPLY_PATCH_CLIPBOARD),
+                            MenuItem::Separator,
                             MenuItem::Action(GIT_ANNOTATE),
                             MenuItem::Action(GIT_RESOLVE),
                             MenuItem::Action(GIT_BRANCHES),
@@ -15977,6 +16006,23 @@ impl Workbench {
                 git::Done::GotRevision { path, rev, text } => {
                     self.got_revision(tree, path, rev, text)
                 }
+                git::Done::PatchText {
+                    result,
+                    name,
+                    clipboard,
+                } => match result {
+                    Ok(text) if text.trim().is_empty() => {
+                        self.notice = Some("No changes for a patch".into())
+                    }
+                    Ok(text) if clipboard => {
+                        oxide_ui::clipboard::set(&text);
+                        self.notice = Some("Patch copied".into());
+                    }
+                    Ok(text) => self.save_patch = Some((text, name)),
+                    Err(e) => {
+                        self.notice = Some(format!("Can't make the patch: {}", first_line(&e)))
+                    }
+                },
                 git::Done::StashList(result) => match result {
                     Ok(list) => match self.stash_dialog.as_mut() {
                         Some(StashDialogs::Unstash(d)) => d.set_stashes(tree, list),
@@ -19191,12 +19237,42 @@ impl Workbench {
                     self.history_message(tree, "Squash Commits", &message, edit);
                 }
             }
+            CommitOp::CreatePatch(ids) => {
+                let short = ids
+                    .last()
+                    .map(|i| i[..i.len().min(8)].to_string())
+                    .unwrap_or_default();
+                self.git.spawn(move |root| git::Done::PatchText {
+                    result: oxide_git::patch::commits_patch(root, &ids),
+                    name: format!("{short}.patch"),
+                    clipboard: false,
+                });
+            }
             CommitOp::InteractiveRebase(id) => {
                 self.git.spawn(move |root| {
                     git::Done::RebaseCommits(oxide_git::rewrite::rebase_commits(root, &id))
                 });
             }
             _ => {}
+        }
+    }
+
+    /// A patch's file chosen (D-667): written, or read and applied.
+    fn patch_answer(&mut self, tree: &mut WidgetTree, a: PatchAnswer) {
+        match a {
+            PatchAnswer::Save(path, text) => match std::fs::write(&path, text) {
+                Ok(()) => self.notice = Some(format!("Patch saved to {}", path.display())),
+                Err(e) => self.notice = Some(format!("Can't save the patch: {e}")),
+            },
+            PatchAnswer::Apply(path) => match std::fs::read_to_string(&path) {
+                Ok(text) => {
+                    self.save_everything(tree);
+                    self.git.run("Applied the patch", move |root| {
+                        oxide_git::patch::apply(root, &text)
+                    });
+                }
+                Err(e) => self.notice = Some(format!("Can't read the patch: {e}")),
+            },
         }
     }
 
@@ -20431,6 +20507,36 @@ impl Workbench {
                 let d = stash_dialogs::StashDialog::show(tree, &branch);
                 self.stash_dialog = Some(StashDialogs::Stash(d));
             }
+        } else if *action == GIT_CREATE_PATCH || *action == GIT_COPY_PATCH {
+            // The Commit window's selected file, or its ticked ones.
+            let files: Vec<String> = self
+                .commit
+                .for_rollback(tree)
+                .iter()
+                .filter_map(|f| self.repo_rel(&f.path))
+                .collect();
+            let clipboard = *action == GIT_COPY_PATCH;
+            let name = self
+                .root_dir
+                .file_name()
+                .map_or_else(|| "changes".into(), |n| n.to_string_lossy().into_owned());
+            self.git.spawn(move |root| git::Done::PatchText {
+                result: oxide_git::patch::local_patch(root, &files),
+                name: format!("{name}.patch"),
+                clipboard,
+            });
+        } else if *action == GIT_APPLY_PATCH {
+            self.open_patch = true;
+        } else if *action == GIT_APPLY_PATCH_CLIPBOARD {
+            match oxide_ui::clipboard::get() {
+                Some(text) if text.contains("@@") || text.contains("diff --git") => {
+                    self.save_everything(tree);
+                    self.git.run("Applied the patch", move |root| {
+                        oxide_git::patch::apply(root, &text)
+                    });
+                }
+                _ => self.notice = Some("The clipboard holds no patch".into()),
+            }
         } else if *action == GIT_UNSTASH {
             self.git
                 .spawn(|root| git::Done::StashList(oxide_git::stash::list(root)));
@@ -21407,6 +21513,29 @@ impl WindowDelegate for Workbench {
             cx.open_window(args);
         }
         self.run_open_project(tree, cx);
+        // Patches (D-667): where to save one, or which to apply.
+        if let Some((text, name)) = self.save_patch.take() {
+            let (answers, waker) = (self.patch_answers.clone(), cx.waker());
+            oxide_ui::choose_save_file(&cx.window, "Save", &name, move |path| {
+                if let Some(p) = path {
+                    answers.borrow_mut().push(PatchAnswer::Save(p, text));
+                    waker.wake();
+                }
+            });
+        }
+        if std::mem::take(&mut self.open_patch) {
+            let (answers, waker) = (self.patch_answers.clone(), cx.waker());
+            oxide_ui::choose_files(&cx.window, "Apply", &["patch", "diff"], move |paths| {
+                answers
+                    .borrow_mut()
+                    .extend(paths.into_iter().map(PatchAnswer::Apply));
+                waker.wake();
+            });
+        }
+        let answers: Vec<PatchAnswer> = self.patch_answers.borrow_mut().drain(..).collect();
+        for a in answers {
+            self.patch_answer(tree, a);
+        }
         if let Some(chat) = self.choose_files.take() {
             let (chosen, waker) = (self.chosen.clone(), cx.waker());
             oxide_ui::choose_files(&cx.window, "Attach", IMAGE_TYPES, move |paths| {
@@ -23644,6 +23773,71 @@ mod tests {
             tree.get_mut_quiet::<EditorView>(m).unwrap().buffer.text(),
             "fixup! add a"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Patches (D-667) on a real repository: local changes copied as a
+    /// patch and applied back from the clipboard; a commit's patch saved
+    /// to a file and applied from it.
+    #[test]
+    fn patches_copied_saved_and_applied() {
+        use log::CommitOp;
+        let dir = std::env::temp_dir().join(format!("oxide-patchui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "first"]);
+        std::fs::write(dir.join("a.txt"), "A\n").unwrap();
+        git(&["commit", "-qam", "second"]);
+        let second = git(&["rev-parse", "HEAD"]).trim().to_string();
+        std::fs::write(dir.join("a.txt"), "local\n").unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let read = || std::fs::read_to_string(dir.join("a.txt")).unwrap();
+        let pump =
+            |wb: &mut Workbench, tree: &mut WidgetTree, until: &dyn Fn(&Workbench) -> bool| {
+                for _ in 0..400 {
+                    wb.run_git(tree);
+                    if until(wb) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("timed out: {:?}", wb.notice)
+            };
+        oxide_ui::clipboard::stand_in_for_tests();
+        perform(&mut wb, &mut tree, &GIT_COPY_PATCH);
+        pump(&mut wb, &mut tree, &|_| {
+            oxide_ui::clipboard::get().is_some_and(|c| c.contains("+local"))
+        });
+        git(&["checkout", "--", "."]);
+        perform(&mut wb, &mut tree, &GIT_APPLY_PATCH_CLIPBOARD);
+        pump(&mut wb, &mut tree, &|_| read() == "local\n");
+        git(&["checkout", "--", "."]);
+        // The second commit's patch, saved; applied after resetting to the
+        // first.
+        wb.commit_op(&mut tree, CommitOp::CreatePatch(vec![second.clone()]));
+        pump(&mut wb, &mut tree, &|wb| wb.save_patch.is_some());
+        let (text, name) = wb.save_patch.take().unwrap();
+        assert_eq!(name, format!("{}.patch", &second[..8]));
+        let file = dir.join("out.patch");
+        wb.patch_answer(&mut tree, PatchAnswer::Save(file.clone(), text));
+        assert!(std::fs::read_to_string(&file).unwrap().contains("+A"));
+        git(&["reset", "-q", "--hard", "HEAD~1"]);
+        wb.patch_answer(&mut tree, PatchAnswer::Apply(file));
+        pump(&mut wb, &mut tree, &|_| read() == "A\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -280,6 +280,40 @@ pub fn choose_folder(
     panel.beginSheetModalForWindow_completionHandler(&w, &handler);
 }
 
+/// Let the user pick where to save a file (D-667: Create Patch), in a
+/// sheet on `window`, `name` suggested: `done` gets the path, or `None`
+/// if cancelled (as `choose_files`).
+pub fn choose_save_file(
+    window: &winit::window::Window,
+    prompt: &str,
+    name: &str,
+    done: impl FnOnce(Option<std::path::PathBuf>) + 'static,
+) {
+    use objc2_app_kit::NSSavePanel;
+    use objc2_foundation::{MainThreadMarker, NSString};
+    let (Some(w), Some(mtm)) = (ns_window(window), MainThreadMarker::new()) else {
+        done(None);
+        return;
+    };
+    let panel = NSSavePanel::savePanel(mtm);
+    panel.setCanCreateDirectories(true);
+    panel.setPrompt(Some(&NSString::from_str(prompt)));
+    panel.setNameFieldStringValue(&NSString::from_str(name));
+    let done = std::cell::RefCell::new(Some(done));
+    let p = panel.clone();
+    let handler = block2::RcBlock::new(move |response: isize| {
+        let path = (response == 1)
+            .then(|| p.URL())
+            .flatten()
+            .and_then(|u| u.path())
+            .map(|s| std::path::PathBuf::from(s.to_string()));
+        if let Some(f) = done.borrow_mut().take() {
+            f(path);
+        }
+    });
+    panel.beginSheetModalForWindow_completionHandler(&w, &handler);
+}
+
 /// The pasteboard's image as PNG data, if it holds one (a screenshot
 /// copied with ⌃⇧⌘4; D-285).
 pub fn clipboard_png() -> Option<Vec<u8>> {

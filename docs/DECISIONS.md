@@ -9874,6 +9874,27 @@ IntelliJ's Git ▸ Stash Changes… and Unstash Changes… dialogs.
   - **Workbench test on a real repository, through the dialogs:** stashed with a message; Unstash listed its file; Pop restored it and removed the stash; two stashes, one dropped after asking, then cleared.
   - **Live snapshot:** two stashes, the first selected, its `README.md`. The first snapshot showed no selection and no headings, which led to those fixes.
 
+### D-667 · Create Patch, Copy as Patch, Apply Patch
+
+IntelliJ's patches, as files git can apply.
+
+- **`oxide_git::patch`:**
+  - **Commits:** `git diff --binary` from the oldest's parent (the empty tree for a first commit) to the newest.
+  - **Local changes:** against `HEAD`, untracked files added through `diff --no-index`, so they apply as new files.
+  - **Applying:** plain `git apply`, else `--3way`, with conflicts marked.
+- **Where:**
+  - Create Patch… in the log's menu.
+  - Git ▸ Create Patch… and Copy as Patch to Clipboard, for the Commit window's selected file, its ticked files, or all changes.
+  - Git ▸ Apply Patch… and Apply Patch from Clipboard.
+- **A native save panel:** `oxide_ui::choose_save_file`, an NSSavePanel sheet on macOS, as `choose_files` is (D-285); it's a no-op elsewhere. The panels open from the frame that has the window, and their answers come back through a waker.
+- **Differences from IntelliJ:** its Create Patch dialog also has a base path, encoding and "Reverse patch", and Apply Patch shows the changes to review first. Here a patch applies at once. If it doesn't apply cleanly, the conflicts are marked in the files, and Local History or Rollback undoes it.
+- **Verified:**
+  - **oxide-git test:** two commits' patch, a commit's patch applied after a reset, local changes with an untracked file taken out and applied back.
+  - **Workbench test on a real repository:**
+    - Copy as Patch put the change on the clipboard stand-in, and Apply from Clipboard restored it.
+    - The log's Create Patch suggested `<hash>.patch`; the patch was saved and applied after resetting.
+  - **Not checked live:** the native save and open panels. A headless snapshot has no window to put a sheet on.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

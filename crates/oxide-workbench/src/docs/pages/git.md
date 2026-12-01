@@ -196,6 +196,13 @@ If the remote has moved on, **Push Rejected** offers **Merge** or **Rebase** (yo
 - **As new branch:** a name here unstashes onto a new branch, made at the commit the stash was taken on.
 - **Drop** removes the selected stash, and **Clear** removes them all. Both ask first.
 
+## Patches
+
+- **Create Patch…** (Git menu): saves your local changes as a patch file, untracked files included. If a file is selected in the Commit window, or files are ticked, only those go in.
+- **Copy as Patch to Clipboard:** the same, onto the clipboard.
+- **Create Patch… in the log's menu:** a patch of the selected commits' changes.
+- **Apply Patch…** applies a `.patch` or `.diff` file to your working tree, and **Apply Patch from Clipboard** one you've copied. If it doesn't apply cleanly, it's applied three-way and the conflicts are marked in the files.
+
 ## The branch widget
 
 The title bar's left side shows the current branch with a branch icon (or a commit's icon and its short hash when `HEAD` is detached). During a rebase, merge or similar operation that stopped part way, it says so ("Rebasing main"). Arrows show when the branch is behind its upstream (incoming commits) or ahead of it (outgoing commits). Hover over it to see the branch, what it tracks and the counts.
