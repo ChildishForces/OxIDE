@@ -2635,6 +2635,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (debug::RELOAD_CLASSES, "Reload Changed Classes"),
         (debug::MUTE_BREAKPOINTS, "Mute Breakpoints"),
         (debug::ADD_TO_WATCHES, "Add to Watches"),
+        (debug::SHOW_DISASSEMBLY, "Show Disassembly"),
         (debug::EVALUATE_IN_CONSOLE, "Evaluate in Console"),
         (run::EDIT_CONFIGS, "Edit Configurations…"),
         (builds::BUILD_CONFIGURATION, "Build Selected Configuration"),
@@ -10836,6 +10837,16 @@ impl Workbench {
                 }
                 debug::Effect::GoToLocal(name) => self.go_to_local(tree, &name),
                 debug::Effect::GoToType(ty) => self.go_to_type(&ty),
+                // The Disassembly view (S14): its tab, made once.
+                debug::Effect::ShowDisassembly => {
+                    let (w, new) = self.debug.open_disassembly(tree);
+                    if new {
+                        let path = self.root_dir.join("Disassembly");
+                        self.editors.add_widget(tree, &path, w);
+                    } else if let Some(i) = self.editors.docs.iter().position(|d| d.editor == w) {
+                        self.editors.select(tree, i);
+                    }
+                }
             }
         }
         // Breakpoints, the execution line and inline values (D-179) in
@@ -16464,6 +16475,7 @@ impl Workbench {
                             MenuItem::Separator,
                             MenuItem::Action(debug::RUN_TO_CURSOR),
                             MenuItem::Action(debug::SHOW_EXECUTION_POINT),
+                            MenuItem::Action(debug::SHOW_DISASSEMBLY),
                             MenuItem::Action(debug::EVALUATE),
                             MenuItem::Action(debug::RELOAD_CLASSES),
                             MenuItem::Separator,
@@ -22973,6 +22985,17 @@ impl Workbench {
             self.show_goto_line(tree);
         } else if *action == debug::DEBUG || *action == debug::DEBUG_CONTEXT {
             self.run_or_debug(tree, true, *action == debug::DEBUG_CONTEXT);
+        } else if (*action == debug::STEP_OVER || *action == debug::STEP_INTO)
+            && tree
+                .focused()
+                .is_some_and(|f| self.debug.in_disassembly(tree, f))
+        {
+            // In the Disassembly view, steps are by instruction (S14).
+            self.debug.push_request(if *action == debug::STEP_OVER {
+                debug::Request::StepOverInstruction
+            } else {
+                debug::Request::StepIntoInstruction
+            });
         } else if let Some(r) = [
             (debug::RESUME, debug::Request::Resume),
             (debug::PAUSE, debug::Request::Pause),
@@ -22984,6 +23007,7 @@ impl Workbench {
                 debug::Request::ShowExecutionPoint,
             ),
             (debug::MUTE_BREAKPOINTS, debug::Request::Mute),
+            (debug::SHOW_DISASSEMBLY, debug::Request::ShowDisassembly),
         ]
         .iter()
         .find(|(a, _)| a == action)
@@ -23819,6 +23843,7 @@ impl WindowDelegate for Workbench {
             || (*action == debug::PAUSE && self.debug.going())
             || (*action == debug::SHOW_EXECUTION_POINT && self.debug.stopped())
             || (*action == debug::ADD_TO_WATCHES && self.debug.stopped())
+            || (*action == debug::SHOW_DISASSEMBLY && self.debug.stopped())
             || (*action == debug::EVALUATE_IN_CONSOLE && self.debug.console_ready())
             || (*action == debug::MUTE_BREAKPOINTS && self.debug.session().is_some())
             || (self.find_tool_window(action).is_some() && self.tool_window_available(action))
@@ -32100,12 +32125,13 @@ mod tests {
         );
         until(&mut wb, &mut tree, &|wb| wb.debug.stopped());
         let (field, view, bar) = wb.debug.repl_ids_for_tests().unwrap();
-        // Three views: Threads & Variables, Console, the console.
+        // Its views: Threads & Variables, Console, the console, and the
+        // Memory View (the adapter reads memory).
         let titles = tree
             .get_mut_quiet::<oxide_ui::kit::widgets::TabBar>(bar)
             .map(|b| b.tabs().iter().map(|t| t.title.clone()).collect::<Vec<_>>())
             .unwrap();
-        assert_eq!(titles, ["Threads & Variables", "Console", "Test"]);
+        assert_eq!(titles, ["Threads & Variables", "Console", "Test", "Memory View"]);
         // Choose the tab as a click would, then type a line.
         wb.debug.select_view_for_tests(2);
         wb.run_debug(&mut tree);

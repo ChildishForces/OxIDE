@@ -369,7 +369,7 @@ Done: D-786 to D-859 (review fixes D-834 to D-859; scripts D-830, D-833), answer
 
 **Needs:** S5.
 
-- [ ] Debugger memory and disassembly views (§1 Quick start guide; Medium)
+- [x] Debugger memory and disassembly views (§1 Quick start guide; Medium): D-875, D-876
 - [ ] Run with Coverage and the Coverage tool window (§1 Quick start guide; Medium)
 - [x] Mute Breakpoints (§2 Breakpoints; Medium): D-870
 - [x] Rerun in the Debug window (Ctrl+F5) (§2 Start the debugger session; Medium): D-869 (⌘R, IntelliJ's macOS key)
@@ -379,8 +379,8 @@ Done: D-786 to D-859 (review fixes D-834 to D-859; scripts D-830, D-833), answer
 - [x] Do not step into stdlib (§2 Step through; Medium): D-874
 - [ ] Attach to Process (Ctrl+Alt+F5) (§2 Attach to process; Medium)
 - [x] LLDB console tab (§2 Debug tool window; Medium): D-873
-- [ ] Memory View (§2 Memory, Disassembly, Hex views; Medium)
-- [ ] Disassembly view (§2 Memory, Disassembly, Hex views; Medium)
+- [x] Memory View (§2 Memory, Disassembly, Hex views; Medium): D-876
+- [x] Disassembly view (§2 Memory, Disassembly, Hex views; Medium): D-875
 - [ ] Run with Coverage, coverage suites and Coverage tool window (§2 Code coverage; Medium)
 
 ### S15. VCS breadth and hosting

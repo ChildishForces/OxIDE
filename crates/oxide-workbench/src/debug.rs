@@ -129,6 +129,9 @@ pub const JUMP_TO_TYPE_SOURCE: Action = Action::new("debug.jumpToTypeSource");
 /// selection, else the expression at the caret; S14).
 pub const ADD_TO_WATCHES: Action = Action::new("debug.addToWatches");
 pub const EVALUATE_IN_CONSOLE: Action = Action::new("debug.evaluateInConsole");
+/// Show Disassembly (S14): the selected frame's code as instructions, in an
+/// editor tab (CLion's and RustRover's Disassembly view).
+pub const SHOW_DISASSEMBLY: Action = Action::new("debug.showDisassembly");
 
 /// The Variables tree's menu (IntelliJ's `XDebugger.ValueGroup`, and
 /// `XDebugger.Watches.Tree.Popup`'s watch rows above it), by row id.
@@ -146,6 +149,7 @@ pub(crate) const ROW_REMOVE_WATCH: usize = 10;
 pub(crate) const ROW_REMOVE_ALL_WATCHES: usize = 11;
 pub(crate) const ROW_EDIT_WATCH: usize = 12;
 pub(crate) const ROW_EVALUATE_IN_CONSOLE: usize = 13;
+pub(crate) const ROW_SHOW_IN_MEMORY: usize = 14;
 
 /// How Set Value's editor ended: `Some(Some(text))` on Enter,
 /// `Some(None)` on Escape, `None` while it's open.
@@ -615,6 +619,11 @@ enum Pending {
     /// text.
     Repl,
     Completions(String),
+    /// Instructions around one (its reference), for the Disassembly view.
+    Disassemble(String),
+    /// The Memory View's bytes, and an expression's address for it.
+    ReadMemory,
+    MemoryAddress(String),
     Other,
 }
 
@@ -712,6 +721,21 @@ pub struct Session {
     pub repl: String,
     /// It answers `completions` (`supportsCompletionsRequest`).
     can_complete: bool,
+    /// It disassembles (`supportsDisassembleRequest`), reads memory
+    /// (`supportsReadMemoryRequest`), takes instruction breakpoints
+    /// (`supportsInstructionBreakpoints`) and steps by instruction
+    /// (`supportsSteppingGranularity`) (S14).
+    can_disassemble: bool,
+    can_read_memory: bool,
+    can_break_at_addresses: bool,
+    can_step_instructions: bool,
+    /// Disassembly that came for an instruction (its reference), new
+    /// since the window last took it; and whether the Disassembly view
+    /// follows this session (asked again at each stop and frame).
+    disassembly: Option<(String, Vec<protocol::Instruction>)>,
+    follow_disassembly: bool,
+    /// The Memory View's (S14).
+    pub memory: Option<Memory>,
     /// The console's completions for the text asked about, new since the
     /// window last took them.
     completions: Option<(String, Vec<(String, String)>)>,
@@ -752,6 +776,8 @@ pub enum Effect {
     GoTo(PathBuf, usize, usize),
     GoToLocal(String),
     GoToType(String),
+    /// Show the Disassembly view's tab (making it if need be).
+    ShowDisassembly,
     Notice(String),
     /// The session ended.
     Ended,
@@ -814,6 +840,13 @@ impl Session {
             inspect: HashMap::new(),
             repl: String::new(),
             can_complete: false,
+            can_disassemble: false,
+            can_read_memory: false,
+            can_break_at_addresses: false,
+            can_step_instructions: false,
+            disassembly: None,
+            follow_disassembly: false,
+            memory: None,
             completions: None,
             refresh: 0,
             changed: true,
@@ -976,6 +1009,51 @@ impl Session {
         self.changed = true;
     }
 
+    /// Read the Memory View's window again (S14).
+    fn read_memory(&mut self) {
+        let Some(m) = &self.memory else { return };
+        let args = json!({
+            "memoryReference": m.reference,
+            "offset": m.offset,
+            "count": MEMORY_WINDOW,
+        });
+        self.send("readMemory", args, Pending::ReadMemory);
+    }
+
+    /// Look at memory from `reference` (an address, or what an adapter
+    /// gave a variable), from its start.
+    fn memory_at(&mut self, reference: String) {
+        self.memory = Some(Memory {
+            reference,
+            message: "…".into(),
+            ..Default::default()
+        });
+        self.read_memory();
+    }
+
+    /// Ask for the instructions around the selected frame's (S14), a
+    /// screenful either side.
+    fn disassemble(&mut self) -> bool {
+        let Some(ip) = self
+            .frames
+            .get(self.frame)
+            .and_then(|f| f.instruction_pointer.clone())
+        else {
+            return false;
+        };
+        self.send(
+            "disassemble",
+            json!({
+                "memoryReference": ip,
+                "instructionOffset": -48,
+                "instructionCount": 128,
+                "resolveSymbols": true,
+            }),
+            Pending::Disassemble(ip),
+        );
+        true
+    }
+
     /// The selected frame's place.
     pub fn place(&self) -> Option<(PathBuf, usize)> {
         let f = self.frames.get(self.frame)?;
@@ -990,11 +1068,15 @@ impl Session {
 
 /// Take a session's build's and adapter's news (its breakpoints as
 /// `sources` and `exceptions` say); return what the workbench should do.
+#[allow(clippy::type_complexity)]
 fn poll_session(
     s: &mut Session,
     watches: &[String],
-    sources: &[(PathBuf, Vec<u64>, Vec<SourceBreakpoint>)],
-    exception_filters: &Option<(Vec<String>, Vec<String>)>,
+    (sources, exception_filters, addresses): (
+        &[(PathBuf, Vec<u64>, Vec<SourceBreakpoint>)],
+        &Option<(Vec<String>, Vec<String>)>,
+        &Option<Value>,
+    ),
     waker: Option<&Waker>,
     verified: &mut Vec<(u64, bool)>,
 ) -> Vec<Effect> {
@@ -1189,6 +1271,20 @@ fn poll_session(
                             s.changed = true;
                             continue;
                         }
+                        Pending::Disassemble(_) => {
+                            out.push(Effect::Notice(format!("Can't disassemble: {why}")));
+                            continue;
+                        }
+                        Pending::ReadMemory | Pending::MemoryAddress(_) => {
+                            if let Some(m) = &mut s.memory {
+                                m.message = format!("Can't read memory: {why}");
+                                m.bytes.clear();
+                                m.changed.clear();
+                                m.fresh = true;
+                            }
+                            s.changed = true;
+                            continue;
+                        }
                         Pending::Completions(_) => continue,
                         Pending::Locations(name) => {
                             out.push(Effect::Notice(format!("No source for '{name}'")));
@@ -1234,6 +1330,11 @@ fn poll_session(
                     Pending::Initialize => {
                         s.can_set_values = body["supportsSetVariable"].as_bool() == Some(true);
                         s.can_complete = body["supportsCompletionsRequest"].as_bool() == Some(true);
+                        let says = |k: &str| body[k].as_bool() == Some(true);
+                        s.can_disassemble = says("supportsDisassembleRequest");
+                        s.can_read_memory = says("supportsReadMemoryRequest");
+                        s.can_break_at_addresses = says("supportsInstructionBreakpoints");
+                        s.can_step_instructions = says("supportsSteppingGranularity");
                         let mut args = s.launch_args.take().unwrap_or(json!({}));
                         // `"request": "attach"`: to a running program
                         // (D-458), as DAP's launch configurations say.
@@ -1263,6 +1364,9 @@ fn poll_session(
                         // The first frame with source (not a library's).
                         s.frame = s.frames.iter().position(|f| f.path.is_some()).unwrap_or(0);
                         s.refresh_frame(watches);
+                        if s.follow_disassembly {
+                            s.disassemble();
+                        }
                         if let Some((p, l)) = s.place() {
                             out.push(Effect::Show(p, l));
                         }
@@ -1385,6 +1489,65 @@ fn poll_session(
                         s.changed = true;
                         out.push(Effect::HoverValue);
                     }
+                    // The Disassembly view's instructions (S14).
+                    Pending::Disassemble(ip) => {
+                        s.disassembly = Some((ip, protocol::instructions(&body)));
+                        s.changed = true;
+                    }
+                    // The Memory View's bytes (S14): those that differ from what was
+                    // read at the same address before marked.
+                    Pending::ReadMemory => {
+                        if let (Some(m), Some((start, bytes))) =
+                            (&mut s.memory, protocol::memory(&body))
+                        {
+                            let before = |a: u64| {
+                                let i = a.checked_sub(m.start)? as usize;
+                                m.bytes.get(i).copied().flatten()
+                            };
+                            let had = !m.bytes.is_empty();
+                            m.changed = bytes
+                                .iter()
+                                .enumerate()
+                                .map(|(i, b)| {
+                                    had && b.is_some()
+                                        && before(start + i as u64)
+                                            .is_some_and(|old| Some(old) != *b)
+                                })
+                                .collect();
+                            m.start = start;
+                            m.bytes = bytes;
+                            m.message = if m.bytes.is_empty() {
+                                "No memory there".into()
+                            } else {
+                                String::new()
+                            };
+                            m.fresh = true;
+                            s.changed = true;
+                        }
+                    }
+                    // An expression's address: its memory reference, else the
+                    // address in its value.
+                    Pending::MemoryAddress(expr) => {
+                        let reference = body["memoryReference"]
+                            .as_str()
+                            .map(str::to_string)
+                            .or_else(|| {
+                                body["result"]
+                                    .as_str()
+                                    .and_then(protocol::address_in)
+                                    .map(|a| format!("0x{a:x}"))
+                            });
+                        match reference {
+                            Some(r) => s.memory_at(r),
+                            None => {
+                                if let Some(m) = &mut s.memory {
+                                    m.message = format!("'{expr}' has no address");
+                                    m.fresh = true;
+                                }
+                                s.changed = true;
+                            }
+                        }
+                    }
                     // The console's answer (S14).
                     Pending::Repl => {
                         if let Some(r) = body["result"].as_str().filter(|r| !r.is_empty()) {
@@ -1466,6 +1629,10 @@ fn poll_session(
                             );
                         }
                     }
+                    // Instruction breakpoints (S14).
+                    if let Some(args) = addresses {
+                        s.send("setInstructionBreakpoints", args.clone(), Pending::Other);
+                    }
                     s.send("configurationDone", json!({}), Pending::ConfigurationDone);
                     s.phase = Phase::Running;
                 }
@@ -1482,6 +1649,8 @@ fn poll_session(
                     s.phase = Phase::Stopped;
                     s.thread = st.thread.or(s.thread);
                     s.stopped_thread = s.thread;
+                    // The Memory View, as it is now (S14).
+                    s.read_memory();
                     s.resumed();
                     // The threads for the picker; the stopped one's stack.
                     s.send("threads", json!({}), Pending::Threads);
@@ -1670,6 +1839,18 @@ pub enum Request {
     ReplTyped(String),
     ReplComplete(String),
     EvaluateInConsole(String),
+    /// The Disassembly view (S14): shown for the selected frame; a step
+    /// by instruction (F8, F7 with it focused); an instruction breakpoint
+    /// at an address added or removed.
+    ShowDisassembly,
+    StepOverInstruction,
+    StepIntoInstruction,
+    ToggleAddressBreakpoint(u64),
+    /// The Memory View (S14): go to an address or an expression's; move
+    /// earlier (-1) or later (1); show a variable's memory.
+    MemoryGo(String),
+    MemoryPage(i64),
+    ShowInMemory(String),
 }
 
 type Requests = Rc<RefCell<Vec<Request>>>;
@@ -2137,6 +2318,137 @@ impl Widget for Vars {
     oxide_ui::impl_as_any!();
 }
 
+/// The Memory View's grid (S14), as CLion's: a row per 16 bytes, its
+/// address, the bytes in hex in two groups of eight, then as text; bytes
+/// that changed since the last stop in their own colour, unreadable ones
+/// `??`.
+struct MemoryGrid {
+    memory: Memory,
+}
+
+const MEMORY_ROW: f32 = 18.0;
+
+impl MemoryGrid {
+    /// The first row's address (16-byte aligned) and how many rows.
+    fn rows(&self) -> (u64, usize) {
+        let first = self.memory.start & !15;
+        let n = (self.memory.start - first) as usize + self.memory.bytes.len();
+        (first, n.div_ceil(16))
+    }
+
+    /// Row `r`'s text, and the ranges of its changed bytes (in the text).
+    fn row(&self, r: usize) -> (String, Vec<std::ops::Range<usize>>) {
+        let (first, _) = self.rows();
+        let at = first + r as u64 * 16;
+        let mut text = format!("{at:016x}  ");
+        let mut ascii = String::new();
+        let mut changed = Vec::new();
+        for k in 0..16u64 {
+            if k == 8 {
+                text.push(' ');
+            }
+            let a = at + k;
+            let byte = a
+                .checked_sub(self.memory.start)
+                .and_then(|i| self.memory.bytes.get(i as usize).map(|b| (i as usize, *b)));
+            match byte {
+                Some((i, Some(b))) => {
+                    if self.memory.changed.get(i).copied().unwrap_or(false) {
+                        changed.push(text.len()..text.len() + 2);
+                    }
+                    text.push_str(&format!("{b:02x} "));
+                    ascii.push(if b.is_ascii_graphic() || b == b' ' {
+                        b as char
+                    } else {
+                        '.'
+                    });
+                }
+                Some((_, None)) => {
+                    text.push_str("?? ");
+                    ascii.push('?');
+                }
+                None => {
+                    text.push_str("   ");
+                    ascii.push(' ');
+                }
+            }
+        }
+        text.push(' ');
+        text.push_str(&ascii);
+        (text, changed)
+    }
+}
+
+impl Widget for MemoryGrid {
+    fn style(&self) -> Style {
+        Style {
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::auto(),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn measure(&mut self, _cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
+        let (_, n) = self.rows();
+        (620.0, n.max(1) as f32 * MEMORY_ROW + 8.0)
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        let style = ui_style(12.0);
+        if self.memory.bytes.is_empty() {
+            let message = if self.memory.message.is_empty() {
+                "Type an address or an expression above, then Enter"
+            } else {
+                &self.memory.message
+            };
+            let l = cx
+                .text
+                .shape_line(message, &[], theme::TEXT_MUTED.get(), &style, s);
+            cx.text.paint_line(cx.scene, &l, (b.x + 10.0, b.y + 4.0));
+            return;
+        }
+        let clip = cx.scene.current_clip().intersect(&b);
+        let (_, n) = self.rows();
+        let top = b.y + 4.0;
+        let first = (((clip.y - top) / MEMORY_ROW).floor().max(0.0)) as usize;
+        let last = ((((clip.y + clip.h) - top) / MEMORY_ROW).ceil().max(0.0) as usize).min(n);
+        for r in first..last {
+            let (text, changed) = self.row(r);
+            let mono = |color: oxide_render::Color| SpanStyle {
+                color,
+                family: Some(theme::MONO_FONT),
+                ..Default::default()
+            };
+            let mut spans = vec![
+                (0..16, mono(theme::UI_TEXT_SECONDARY.get())),
+                (16..text.len(), mono(theme::UI_TEXT.get())),
+            ];
+            spans.extend(
+                changed
+                    .into_iter()
+                    .map(|c| (c, mono(theme::DEBUG_CHANGED.get()))),
+            );
+            let l = cx
+                .text
+                .shape_line_styled(&text, &spans, theme::UI_TEXT.get(), &style, s);
+            let y =
+                ((top + r as f32 * MEMORY_ROW + (MEMORY_ROW - l.height / s) / 2.0) * s).round() / s;
+            cx.text.paint_line(cx.scene, &l, (b.x + 10.0, y));
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Table);
+        cx.node.set_label("Memory");
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
 /// The Variables menu's rows a key does in the tree (S14): ⌘C, F4 and
 /// ⌘↓ (IntelliJ's EditSource keys), ⇧F4.
 fn row_key(action: &Action) -> Option<usize> {
@@ -2164,6 +2476,8 @@ enum BoxKey {
     ReplDown,
     /// Tab: its completions asked for.
     ReplComplete,
+    /// The Memory View's address field's Enter (S14).
+    MemoryEnter,
 }
 
 /// Turns Enter and Escape in the field inside it into `BoxKey`s.
@@ -2249,6 +2563,7 @@ const MORE_RUN_TO_CURSOR: usize = 0;
 const MORE_EXECUTION_POINT: usize = 1;
 const MORE_EVALUATE: usize = 2;
 const MORE_UNMUTE_ON_STOP: usize = 3;
+const MORE_DISASSEMBLY: usize = 4;
 
 /// The session's views, tabs at the toolbar's start (IntelliJ's Threads
 /// & Variables and Console).
@@ -2288,6 +2603,10 @@ struct Ids {
     /// The debugger console's output and input (S14).
     repl: WidgetId,
     repl_field: WidgetId,
+    /// The Memory View's box, address field and grid (S14).
+    memory_box: WidgetId,
+    memory_field: WidgetId,
+    memory_grid: WidgetId,
 }
 
 /// Evaluate Expression's popup: its overlay, field and result tree.
@@ -2366,6 +2685,12 @@ pub struct Debug {
     /// Tab asked for them and nothing's been typed since.
     completions_armed: Rc<std::cell::Cell<bool>>,
     shown_views: Vec<String>,
+    /// The Disassembly view (S14), and the instruction breakpoints'
+    /// addresses (sent to every session that takes them).
+    disasm: Option<DisasmView>,
+    /// The session a view asked for follows (until it's made).
+    disasm_for: Option<u64>,
+    address_breakpoints: Vec<u64>,
     /// The toolbar's More menu: asked for, and while open its overlay and
     /// the row chosen.
     more_wanted: bool,
@@ -2383,6 +2708,58 @@ pub struct Debug {
     empty_links: Rc<RefCell<Vec<EmptyLink>>>,
     /// The header's Debugger and Console tabs (hidden while empty).
     title_tabs: Rc<RefCell<Option<WidgetId>>>,
+}
+
+/// How much the Memory View reads at once, and how far Earlier and Later
+/// move it (S14).
+const MEMORY_WINDOW: i64 = 4096;
+const MEMORY_PAGE: i64 = 2048;
+
+/// The Memory View's memory (S14): where it's looking (a memory reference
+/// and the window's offset from it), the bytes there from their address
+/// (`None`: unreadable), those that changed since the last read, why it
+/// shows none, and whether the window's yet to take them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Memory {
+    reference: String,
+    offset: i64,
+    pub start: u64,
+    pub bytes: Vec<Option<u8>>,
+    pub changed: Vec<bool>,
+    pub message: String,
+    fresh: bool,
+}
+
+/// The Disassembly view (S14): its tab's widget and its editor, the
+/// session it follows, each line's address (a function's header line
+/// none), and the instruction the selected frame is at.
+struct DisasmView {
+    container: WidgetId,
+    editor: WidgetId,
+    session: u64,
+    lines: Vec<Option<u64>>,
+    ip: Option<u64>,
+}
+
+/// The Disassembly view's text: a line per instruction, `0x…  text`,
+/// under a line naming its function where that changes; and each line's
+/// address.
+pub fn disassembly_text(instructions: &[protocol::Instruction]) -> (String, Vec<Option<u64>>) {
+    let mut text = String::new();
+    let mut lines = Vec::new();
+    let mut function: Option<&str> = None;
+    for i in instructions {
+        if i.symbol.as_deref() != function {
+            function = i.symbol.as_deref();
+            if let Some(f) = function {
+                text.push_str(&format!("{f}:\n"));
+                lines.push(None);
+            }
+        }
+        text.push_str(&format!("    0x{:x}  {}\n", i.address, i.text));
+        lines.push(Some(i.address));
+    }
+    (text, lines)
 }
 
 /// What a row's editor changes: a value (Set Value) or a watch's
@@ -2873,6 +3250,60 @@ impl Debug {
                         })),
                 );
                 tree.set_hidden(repl_box, true);
+                // The Memory View (S14): an address field and Earlier and
+                // Later over the grid.
+                let memory_box = tree.add_child(col, Panel::new(fill(1.0, FlexDirection::Column)));
+                let memory_row = tree.add_child(
+                    memory_box,
+                    Keys {
+                        enter: BoxKey::MemoryEnter,
+                        escape: None,
+                        updown: None,
+                        tab: None,
+                        keys: keys.clone(),
+                        style: Style {
+                            flex_shrink: 0.0,
+                            flex_direction: FlexDirection::Row,
+                            align_items: oxide_ui::kit::taffy::AlignItems::CENTER,
+                            gap: oxide_ui::kit::taffy::Size {
+                                width: pad(6.0),
+                                height: pad(0.0),
+                            },
+                            padding: oxide_ui::kit::taffy::Rect {
+                                left: pad(6.0),
+                                right: pad(6.0),
+                                top: pad(4.0),
+                                bottom: pad(4.0),
+                            },
+                            ..Default::default()
+                        },
+                    },
+                );
+                let memory_field = tree.add_child(
+                    memory_row,
+                    TextField::new("An address or an expression, then Enter").width(360.0),
+                );
+                let rm = requests.clone();
+                tree.add_child(
+                    memory_row,
+                    IconBar::new(vec![
+                        (oxide_ui::icons::chevron_up().clone(), "Earlier".into()),
+                        (oxide_ui::icons::chevron_down().clone(), "Later".into()),
+                    ])
+                    .on_click(move |_, i| {
+                        rm.borrow_mut()
+                            .push(Request::MemoryPage(if i == 0 { -1 } else { 1 }))
+                    }),
+                );
+                hairline(tree, memory_box, false);
+                let (_, doc) = scroll_view(tree, memory_box, Style::default());
+                let memory_grid = tree.add_child(
+                    doc,
+                    MemoryGrid {
+                        memory: Memory::default(),
+                    },
+                );
+                tree.set_hidden(memory_box, true);
                 *ids.borrow_mut() = Some(Ids {
                     root: col,
                     bar: views,
@@ -2885,6 +3316,9 @@ impl Debug {
                     debugger,
                     repl: repl_view,
                     repl_field,
+                    memory_box,
+                    memory_field,
+                    memory_grid,
                 });
                 // Nothing to debug yet: how to start (D-239).
                 let content = empty_state(tree, &DEBUG_HINTS, &empty_links);
@@ -3101,6 +3535,35 @@ impl Debug {
         }
         let i = self.current;
         self.send_all_breakpoints(i);
+        self.send_address_breakpoints();
+    }
+
+    /// Session `i`'s instruction breakpoints (none while muted), for
+    /// `setInstructionBreakpoints`.
+    fn address_breakpoints_for(&self, s: &Session) -> Option<Value> {
+        s.can_break_at_addresses.then(|| {
+            let muted = self.muted.contains(&s.name);
+            let list: Vec<Value> = self
+                .address_breakpoints
+                .iter()
+                .filter(|_| !muted)
+                .map(|a| json!({ "instructionReference": format!("0x{a:x}") }))
+                .collect();
+            json!({ "breakpoints": list })
+        })
+    }
+
+    /// Send every session that takes them the instruction breakpoints.
+    fn send_address_breakpoints(&mut self) {
+        for i in 0..self.sessions.len() {
+            let s = &self.sessions[i];
+            if !matches!(s.phase, Phase::Running | Phase::Stopped) {
+                continue;
+            }
+            if let Some(args) = self.address_breakpoints_for(s) {
+                self.sessions[i].send("setInstructionBreakpoints", args, Pending::Other);
+            }
+        }
     }
 
     /// Send session `i` every file's breakpoints and the exception
@@ -3200,6 +3663,7 @@ impl Debug {
                     MORE_RUN_TO_CURSOR => self.act(Request::RunToCursor),
                     MORE_EXECUTION_POINT => self.act(Request::ShowExecutionPoint),
                     MORE_EVALUATE => self.act(Request::ShowEvaluate),
+                    MORE_DISASSEMBLY => self.act(Request::ShowDisassembly),
                     MORE_UNMUTE_ON_STOP => {
                         self.unmute_on_stop = !self.unmute_on_stop;
                         out
@@ -3212,6 +3676,16 @@ impl Debug {
                 return out;
             }
             Request::RowAction(tree, i, id) => return self.row_action(tree, i, id),
+            Request::ToggleAddressBreakpoint(a) => {
+                match self.address_breakpoints.iter().position(|b| *b == a) {
+                    Some(i) => {
+                        self.address_breakpoints.remove(i);
+                    }
+                    None => self.address_breakpoints.push(a),
+                }
+                self.send_address_breakpoints();
+                return out;
+            }
             Request::SelectSession(i) if i < self.sessions.len() => {
                 self.current = i;
                 self.sessions[i].changed = true;
@@ -3237,6 +3711,8 @@ impl Debug {
         }
         let files = self.breakpoints.files();
         let to_console = matches!(req, Request::EvaluateInConsole(_));
+        let over_instruction = matches!(req, Request::StepOverInstruction);
+        let show_memory = matches!(req, Request::ShowInMemory(_));
         // An Inspect window's tree is its own session's.
         let si = match &req {
             Request::Toggle(tree, _) => self.session_for(*tree),
@@ -3294,6 +3770,17 @@ impl Debug {
             Request::Frame(i) if i < s.frames.len() => {
                 s.frame = i;
                 s.refresh_frame(&self.watches);
+                // A frame without source shows its instructions (as
+                // CLion's), and an open Disassembly view follows.
+                if s.can_disassemble
+                    && (s.follow_disassembly || s.frames[i].path.is_none())
+                    && s.disassemble()
+                    && !s.follow_disassembly
+                {
+                    s.follow_disassembly = true;
+                    self.disasm_for = Some(s.id);
+                    out.push(Effect::ShowDisassembly);
+                }
                 if let Some((p, l)) = s.place() {
                     out.push(Effect::Show(p, l));
                 }
@@ -3416,6 +3903,64 @@ impl Debug {
                     s.send("completions", args, Pending::Completions(text));
                 }
             }
+            // The Disassembly view (S14).
+            Request::ShowDisassembly if s.phase == Phase::Stopped => {
+                if !s.can_disassemble {
+                    out.push(Effect::Notice("This debugger can't disassemble".into()));
+                } else if s.disassemble() {
+                    s.follow_disassembly = true;
+                    self.disasm_for = Some(s.id);
+                    out.push(Effect::ShowDisassembly);
+                }
+            }
+            Request::StepOverInstruction | Request::StepIntoInstruction
+                if s.phase == Phase::Stopped =>
+            {
+                let cmd = if over_instruction { "next" } else { "stepIn" };
+                let mut args = protocol::thread_args(t);
+                if s.can_step_instructions {
+                    args["granularity"] = json!("instruction");
+                }
+                s.send(cmd, args, Pending::Other);
+                s.phase = Phase::Running;
+                s.resumed();
+                out.push(Effect::Resumed);
+            }
+            // The Memory View (S14).
+            Request::MemoryGo(text) | Request::ShowInMemory(text) if s.can_read_memory => {
+                let text = text.trim().to_string();
+                if show_memory {
+                    *self.tab.borrow_mut() = 2 + s.adapter.console.is_some() as usize;
+                }
+                if text.is_empty() {
+                    return out;
+                }
+                match protocol::address(&text) {
+                    Some(a) => s.memory_at(format!("0x{a:x}")),
+                    None => {
+                        let frame = if s.phase == Phase::Stopped {
+                            s.frame_id()
+                        } else {
+                            None
+                        };
+                        s.memory = Some(Memory {
+                            message: "…".into(),
+                            ..s.memory.clone().unwrap_or_default()
+                        });
+                        s.send(
+                            "evaluate",
+                            protocol::evaluate(&text, frame, protocol::EvalContext::Watch),
+                            Pending::MemoryAddress(text),
+                        );
+                    }
+                }
+            }
+            Request::MemoryPage(by) if s.memory.is_some() => {
+                if let Some(m) = &mut s.memory {
+                    m.offset += by * MEMORY_PAGE;
+                }
+                s.read_memory();
+            }
             Request::RunToCursor => out.push(Effect::RunToCursor),
             Request::ShowEvaluate => out.push(Effect::ShowEvaluate),
             Request::SetValue(i, at) => {
@@ -3486,6 +4031,17 @@ impl Debug {
             ROW_COPY_NAME => out.push(Effect::CopyText(v.name)),
             ROW_EVALUATE => out.push(Effect::Evaluate(expr)),
             ROW_EVALUATE_IN_CONSOLE => return self.act(Request::EvaluateInConsole(expr)),
+            // Its memory: the adapter's reference, else the address in
+            // its value, else its expression's (CLion's Show in Memory
+            // View).
+            ROW_SHOW_IN_MEMORY => {
+                let at = v
+                    .memory_reference
+                    .clone()
+                    .or_else(|| protocol::address_in(&v.value).map(|a| format!("0x{a:x}")))
+                    .unwrap_or(expr);
+                return self.act(Request::ShowInMemory(at));
+            }
             ROW_ADD_WATCH => return self.act(Request::AddWatch(expr)),
             ROW_JUMP_SOURCE if v.declaration_location != 0 => {
                 s.send(
@@ -3588,6 +4144,12 @@ impl Debug {
                 value && stopped && console,
             ),
             item("Add to Watches", "", ROW_ADD_WATCH, value && !watch),
+            item(
+                "Show in Memory View",
+                "",
+                ROW_SHOW_IN_MEMORY,
+                value && stopped && s.is_some_and(|s| s.can_read_memory),
+            ),
             MenuEntry::Separator,
             item("Jump to Source", "F4", ROW_JUMP_SOURCE, value && stopped),
             item(
@@ -3831,12 +4393,12 @@ impl Debug {
         for i in 0..self.sessions.len() {
             let muted = self.muted.contains(&self.sessions[i].name);
             let (sources, exceptions) = self.breakpoint_sets(&self.sessions[i], muted);
+            let addresses = self.address_breakpoints_for(&self.sessions[i]);
             let mut verified = Vec::new();
             let effects = poll_session(
                 &mut self.sessions[i],
                 &self.watches,
-                &sources,
-                &exceptions,
+                (&sources, &exceptions, &addresses),
                 waker,
                 &mut verified,
             );
@@ -3904,9 +4466,17 @@ impl Debug {
         // The views: Threads & Variables, Console, and the debugger's
         // console where the shown session's adapter has one (S14).
         let debugger_console = self.session().and_then(|s| s.adapter.console);
+        let memory_view = self.session().is_some_and(|s| s.can_read_memory);
         let mut views: Vec<String> = VIEWS.iter().map(|v| v.to_string()).collect();
+        let mut boxes = vec![Some(ids.debugger), tree.parent(ids.console)];
         if let Some(c) = debugger_console {
             views.push(c.title.to_string());
+            boxes.push(tree.parent(ids.repl));
+        }
+        // CLion's Memory View, for a debugger that reads memory (S14).
+        if memory_view {
+            views.push("Memory View".into());
+            boxes.push(Some(ids.memory_box));
         }
         let mut tab = *self.tab.borrow();
         if tab >= views.len() {
@@ -3930,31 +4500,37 @@ impl Debug {
             tree.get_mut::<TabBar>(ids.bar);
             tree.set_needs_layout();
         }
-        let boxes = [
+        let shown = boxes.get(tab).copied().flatten();
+        for b in [
             Some(ids.debugger),
             tree.parent(ids.console),
             tree.parent(ids.repl),
-        ];
-        for (i, b) in boxes.into_iter().enumerate() {
-            if let Some(b) = b
-                && tree.is_hidden(b) != (i != tab)
-            {
-                tree.set_hidden(b, i != tab);
+            Some(ids.memory_box),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let hide = Some(b) != shown;
+            if tree.is_hidden(b) != hide {
+                tree.set_hidden(b, hide);
                 tree.set_needs_layout();
-                match i {
-                    1 => self.console_end = true,
-                    2 => {
-                        self.repl_end = true;
-                        tree.set_focus(Some(ids.repl_field));
-                    }
-                    _ => {}
+                if !hide && Some(b) == tree.parent(ids.console) {
+                    self.console_end = true;
+                }
+                if !hide && Some(b) == tree.parent(ids.repl) {
+                    self.repl_end = true;
+                    tree.set_focus(Some(ids.repl_field));
+                }
+                if !hide && b == ids.memory_box {
+                    tree.set_focus(Some(ids.memory_field));
                 }
             }
         }
         // Follow the output, after the layout that sized the view.
+        let repl_shown = shown.is_some() && shown == tree.parent(ids.repl);
         for (view, end, shown) in [
             (ids.console, &mut self.console_end, tab == 1),
-            (ids.repl, &mut self.repl_end, tab == 2),
+            (ids.repl, &mut self.repl_end, repl_shown),
         ] {
             let h = tree.frame(view).h;
             if *end && shown && h > 0.0 {
@@ -4030,6 +4606,13 @@ impl Debug {
                     }
                 }
                 BoxKey::ReplUp | BoxKey::ReplDown => {}
+                BoxKey::MemoryEnter => {
+                    let text = tree
+                        .get_mut_quiet::<TextField>(ids.memory_field)
+                        .map(|f| f.text().to_string())
+                        .unwrap_or_default();
+                    self.requests.borrow_mut().push(Request::MemoryGo(text));
+                }
                 BoxKey::ReplComplete => {
                     let text = tree
                         .get_mut_quiet::<TextField>(ids.repl_field)
@@ -4134,6 +4717,7 @@ impl Debug {
             self.edit_row(tree, kind, i, at);
         }
         self.sync_inspects(tree);
+        self.sync_disassembly(tree);
         // The sessions' tabs in the header.
         let titles: Vec<String> = self.sessions.iter().map(|s| s.name.clone()).collect();
         if let Some(bar) = *self.title_tabs.borrow()
@@ -4200,6 +4784,16 @@ impl Debug {
                 e.buffer.mark_saved();
             }
             self.repl_end = true;
+        }
+        // The Memory View's bytes (S14).
+        if let Some(m) = s.memory.as_mut().filter(|m| m.fresh) {
+            m.fresh = false;
+            let m = m.clone();
+            if let Some(g) = tree.get_mut::<MemoryGrid>(ids.memory_grid) {
+                g.memory = m;
+            }
+            let f = tree.frame(ids.memory_grid);
+            tree.invalidate(f);
         }
         // Its completions: offered, the list opened again for the text
         // they're for while the field's being typed in.
@@ -4474,6 +5068,128 @@ impl Debug {
             .map(|ids| (ids.repl_field, ids.repl, ids.bar))
     }
 
+    /// The Disassembly view's tab widget (S14), made if it isn't open; and
+    /// whether it's new (the workbench adds it as a tab).
+    pub fn open_disassembly(&mut self, tree: &mut WidgetTree) -> (WidgetId, bool) {
+        let session = self
+            .disasm_for
+            .take()
+            .or_else(|| self.session().map(|s| s.id));
+        if let Some(v) = &mut self.disasm
+            && tree.contains(v.container)
+        {
+            if let Some(id) = session {
+                v.session = id;
+            }
+            return (v.container, false);
+        }
+        let container = tree.add(Panel::new(Style {
+            flex_direction: FlexDirection::Column,
+            flex_grow: 1.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::percent(1.0),
+            },
+            min_size: oxide_ui::kit::taffy::Size {
+                width: LengthPercentageAuto::length(0.0),
+                height: LengthPercentageAuto::length(0.0),
+            },
+            ..Default::default()
+        }));
+        // A gutter for its breakpoints, with no line numbers (the
+        // addresses are in the text, as CLion's).
+        let mut e = EditorView::new("", None, Box::new(|_| Vec::new())).read_only();
+        e.set_minimap(false);
+        e.set_line_labels(Some(Rc::new(Vec::new())));
+        let editor = tree.add_child(container, e);
+        self.disasm = Some(DisasmView {
+            container,
+            editor,
+            session: session.unwrap_or(0),
+            lines: Vec::new(),
+            ip: None,
+        });
+        (container, true)
+    }
+
+    /// Is `w` in the Disassembly view (its steps are by instruction)?
+    pub fn in_disassembly(&self, tree: &WidgetTree, w: WidgetId) -> bool {
+        self.disasm
+            .as_ref()
+            .is_some_and(|v| tree.is_descendant_or_self(w, v.container))
+    }
+
+    /// The Disassembly view each frame (S14): closed with its tab; its
+    /// instructions when they come; the line execution is at; its
+    /// instruction breakpoints; a click in its gutter adds or removes one.
+    fn sync_disassembly(&mut self, tree: &mut WidgetTree) {
+        let Some(v) = &mut self.disasm else { return };
+        if !tree.contains(v.container) {
+            let id = v.session;
+            self.disasm = None;
+            if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
+                s.follow_disassembly = false;
+            }
+            return;
+        }
+        let s = self.sessions.iter_mut().find(|s| s.id == v.session);
+        let stopped = s.as_ref().is_some_and(|s| s.phase == Phase::Stopped);
+        if let Some(s) = s
+            && let Some((ip, instructions)) = s.disassembly.take()
+        {
+            let (text, lines) = disassembly_text(&instructions);
+            v.lines = lines;
+            v.ip = protocol::address(&ip);
+            if let Some(e) = tree.get_mut::<EditorView>(v.editor) {
+                let len = e.buffer.len_chars();
+                e.set_line_labels(Some(Rc::new(vec![String::new(); v.lines.len() + 1])));
+                e.apply_edits_keeping_caret(vec![(0..len, text)]);
+                e.buffer.mark_saved();
+                if let Some(l) =
+                    v.ip.and_then(|ip| v.lines.iter().position(|a| *a == Some(ip)))
+                {
+                    e.go_to(l as u32, 0);
+                }
+            }
+        }
+        let line =
+            v.ip.filter(|_| stopped)
+                .and_then(|ip| v.lines.iter().position(|a| *a == Some(ip)));
+        let marks: Vec<BreakpointMark> = v
+            .lines
+            .iter()
+            .enumerate()
+            .filter_map(|(l, a)| {
+                let a = (*a)?;
+                self.address_breakpoints
+                    .contains(&a)
+                    .then_some(BreakpointMark {
+                        id: a,
+                        line: l,
+                        kind: BreakpointKind::Line,
+                    })
+            })
+            .collect();
+        let mut toggles = Vec::new();
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(v.editor) {
+            let mut rects = e.set_execution_line(line);
+            rects.extend(e.set_breakpoints(marks));
+            for (l, _) in e.take_gutter_clicks() {
+                if let Some(Some(a)) = v.lines.get(l) {
+                    toggles.push(*a);
+                }
+            }
+            for r in rects {
+                tree.invalidate(r);
+            }
+        }
+        for a in toggles {
+            self.requests
+                .borrow_mut()
+                .push(Request::ToggleAddressBreakpoint(a));
+        }
+    }
+
     /// Is the shown session's console ready for expressions (S14)?
     pub fn console_ready(&self) -> bool {
         self.session()
@@ -4531,6 +5247,11 @@ impl Debug {
                 oxide_ui::icons::run_evaluate(),
                 stopped,
             ),
+            {
+                let mut m = MenuRow::new("Show Disassembly", MORE_DISASSEMBLY);
+                m.enabled = stopped && self.session().is_some_and(|s| s.can_disassemble);
+                MenuEntry::Item(m)
+            },
             MenuEntry::Separator,
             MenuEntry::Item(unmute),
         ];
@@ -4965,6 +5686,7 @@ mod tests {
             path: path.map(PathBuf::from),
             line: 45,
             column: 1,
+            ..Default::default()
         };
         let l = frame_label(&f(
             "axum_service::models::tests::todo_keeps_its_tags",

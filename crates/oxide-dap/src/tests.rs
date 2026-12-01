@@ -290,3 +290,25 @@ fn connects_to_a_running_adapter() {
     drop(c);
     assert!(server.join().unwrap(), "closed");
 }
+
+/// `readMemory`'s answer and `disassemble`'s (S14).
+#[test]
+fn memory_and_instructions_are_read() {
+    use crate::protocol::{address, address_in, instructions, memory};
+    let (at, bytes) = memory(&serde_json::json!({
+        "address": "0x1000", "data": "AAEC/w==", "unreadableBytes": 2
+    }))
+    .unwrap();
+    assert_eq!(at, 0x1000);
+    assert_eq!(bytes, [Some(0), Some(1), Some(2), Some(255), None, None]);
+    assert_eq!(address("0x1F"), Some(31));
+    assert_eq!(address("42"), Some(42));
+    assert_eq!(address_in("&p1::Todo 0x16fdfd4c8"), Some(0x16fdfd4c8));
+    assert_eq!(address_in("3"), None);
+    let i = instructions(&serde_json::json!({ "instructions": [
+        { "address": "0x10", "instruction": "ret", "symbol": "a`main", "instructionBytes": "c0 03 5f d6" },
+        { "instruction": "no address" }
+    ] }));
+    assert_eq!(i.len(), 1);
+    assert_eq!((i[0].address, i[0].text.as_str()), (0x10, "ret"));
+}

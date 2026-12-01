@@ -4890,6 +4890,7 @@ dependencies = [
 name = "oxide-dap"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "oxide-lsp",
  "serde_json",
 ]
@@ -5539,6 +5540,7 @@ name = "oxide-workbench"
 version = "0.1.0"
 dependencies = [
  "accesskit",
+ "base64 0.22.1",
  "bzip2",
  "flate2",
  "getrandom 0.3.4",

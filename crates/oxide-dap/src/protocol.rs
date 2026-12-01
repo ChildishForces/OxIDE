@@ -116,7 +116,7 @@ pub fn stack_trace(thread: i64) -> Value {
     json!({ "threadId": thread, "startFrame": 0, "levels": 200 })
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct StackFrame {
     pub id: i64,
     pub name: String,
@@ -125,6 +125,8 @@ pub struct StackFrame {
     /// 1-based (0 when there's no source).
     pub line: u32,
     pub column: u32,
+    /// Where its code is (`instructionPointerReference`), for disassembly.
+    pub instruction_pointer: Option<String>,
 }
 
 pub fn stack_frames(body: &Value) -> Vec<StackFrame> {
@@ -138,6 +140,9 @@ pub fn stack_frames(body: &Value) -> Vec<StackFrame> {
                     path: f["source"]["path"].as_str().map(PathBuf::from),
                     line: f["line"].as_u64().unwrap_or(0) as u32,
                     column: f["column"].as_u64().unwrap_or(0) as u32,
+                    instruction_pointer: f["instructionPointerReference"]
+                        .as_str()
+                        .map(str::to_string),
                 })
                 .collect()
         })
@@ -297,4 +302,67 @@ pub fn error_text(message: Option<&str>, body: &Value) -> String {
         }
     }
     text
+}
+
+/// One of `disassemble`'s instructions (DAP's `DisassembledInstruction`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Instruction {
+    /// Its address (`0x…` as the adapter wrote it), as a number.
+    pub address: u64,
+    pub text: String,
+    /// The function it's in (`resolveSymbols`), if the adapter said.
+    pub symbol: Option<String>,
+    /// Its bytes, as hex.
+    pub bytes: Option<String>,
+}
+
+/// A `0x…` (or decimal) address as a number.
+pub fn address(text: &str) -> Option<u64> {
+    let t = text.trim();
+    match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        Some(hex) => u64::from_str_radix(hex, 16).ok(),
+        None => t.parse().ok(),
+    }
+}
+
+pub fn instructions(body: &Value) -> Vec<Instruction> {
+    body["instructions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| {
+            Some(Instruction {
+                address: address(i["address"].as_str()?)?,
+                text: i["instruction"].as_str().unwrap_or("").to_string(),
+                symbol: i["symbol"].as_str().map(str::to_string),
+                bytes: i["instructionBytes"].as_str().map(str::to_string),
+            })
+        })
+        .collect()
+}
+
+/// A `readMemory` answer (S14): where its bytes start, and each byte, or
+/// `None` where it couldn't be read (`unreadableBytes` after the data).
+pub fn memory(body: &Value) -> Option<(u64, Vec<Option<u8>>)> {
+    use base64::Engine;
+    let start = address(body["address"].as_str()?)?;
+    let data = body["data"]
+        .as_str()
+        .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
+        .unwrap_or_default();
+    let unreadable = body["unreadableBytes"].as_u64().unwrap_or(0).min(1 << 20) as usize;
+    let mut bytes: Vec<Option<u8>> = data.into_iter().map(Some).collect();
+    bytes.extend(std::iter::repeat_n(None, unreadable));
+    Some((start, bytes))
+}
+
+/// The first `0x…` address in a value as debuggers print it (a pointer,
+/// `&T 0x16fdfd4c8`, `(int *) 0x…`).
+pub fn address_in(text: &str) -> Option<u64> {
+    let at = text.find("0x").or_else(|| text.find("0X"))?;
+    let hex: String = text[at + 2..]
+        .chars()
+        .take_while(char::is_ascii_hexdigit)
+        .collect();
+    u64::from_str_radix(&hex, 16).ok()
 }

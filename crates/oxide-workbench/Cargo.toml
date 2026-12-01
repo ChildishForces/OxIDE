@@ -50,3 +50,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 [target.'cfg(unix)'.dependencies]
 # Signals to a run's process group (Stop, D-181).
 libc = "0.2"
+
+[dev-dependencies]
+# The fake debug adapter's readMemory answers (S14).
+base64 = "0.22"

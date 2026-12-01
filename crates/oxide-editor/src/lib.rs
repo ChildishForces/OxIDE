@@ -3441,6 +3441,11 @@ impl EditorView {
 
     /// The line execution stopped on (`None`: not stopped here). Returns
     /// the rows to repaint.
+    /// The line execution is stopped at, if any.
+    pub fn execution_line(&self) -> Option<usize> {
+        self.execution_line
+    }
+
     pub fn set_execution_line(&mut self, line: Option<usize>) -> Vec<Rect> {
         if line == self.execution_line {
             return Vec::new();

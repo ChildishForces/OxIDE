@@ -156,7 +156,14 @@ pub(crate) fn settle(d: &mut Debug) -> Vec<Effect> {
 /// worker in `work.rs` line 7.
 pub(crate) fn program(command: &str, args: &Value) -> Value {
     match command {
-        "initialize" => json!({ "supportsSetVariable": true, "supportsCompletionsRequest": true }),
+        "initialize" => json!({
+            "supportsSetVariable": true,
+            "supportsCompletionsRequest": true,
+            "supportsDisassembleRequest": true,
+            "supportsReadMemoryRequest": true,
+            "supportsInstructionBreakpoints": true,
+            "supportsSteppingGranularity": true,
+        }),
         "threads" => json!({ "threads": [
             { "id": 1, "name": "main" }, { "id": 2, "name": "worker" }
         ] }),
@@ -165,10 +172,45 @@ pub(crate) fn program(command: &str, args: &Value) -> Value {
               "source": { "path": "/tmp/app/work.rs" } }
         ] }),
         "stackTrace" => json!({ "stackFrames": [
-            { "id": 10, "name": "core::panicking::panic", "line": 0, "column": 0 },
+            { "id": 10, "name": "core::panicking::panic", "line": 0, "column": 0,
+              "instructionPointerReference": "0x1000" },
             { "id": 11, "name": "app::main", "line": 3, "column": 1,
-              "source": { "path": "/tmp/app/main.rs" } }
+              "source": { "path": "/tmp/app/main.rs" }, "instructionPointerReference": "0x2008" }
         ] }),
+        // 32 bytes from the address asked (plus the offset): 0, 1, 2…,
+        // the fifth one counting reads (it changes between stops).
+        "readMemory" => {
+            use base64::Engine;
+            static READS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+            let at = oxide_dap::protocol::address(args["memoryReference"].as_str().unwrap())
+                .unwrap() as i64
+                + args["offset"].as_i64().unwrap_or(0);
+            let mut data: Vec<u8> = (0..32u8).collect();
+            data[4] = READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            json!({
+                "address": format!("0x{at:x}"),
+                "data": base64::engine::general_purpose::STANDARD.encode(data),
+                "unreadableBytes": 2,
+            })
+        }
+        "evaluate" if args["expression"] == "buffer" => {
+            json!({ "result": "0x0000000000004000", "memoryReference": "0x4000" })
+        }
+        "evaluate" if args["expression"] == "count" && args["context"] == "watch" => {
+            json!({ "result": "3" })
+        }
+        "disassemble" => {
+            let at =
+                oxide_dap::protocol::address(args["memoryReference"].as_str().unwrap()).unwrap();
+            let one = |a: u64, text: &str, sym: &str| json!({ "address": format!("0x{a:x}"), "instruction": text, "symbol": sym });
+            json!({ "instructions": [
+                one(at - 8, "stp x29, x30, [sp, #-0x10]!", "app`main"),
+                one(at - 4, "mov x29, sp", "app`main"),
+                one(at, "ldr x8, [sp, #0x10]", "app`main"),
+                one(at + 4, "bl 0x3000", "app`main"),
+                one(at + 8, "ret", "app`helper"),
+            ] })
+        }
         "scopes" => json!({ "scopes": [{ "name": "Locals", "variablesReference": 100 }] }),
         "variables" => {
             json!({ "variables": [{ "name": "x", "value": "1", "variablesReference": 0 }] })
@@ -589,4 +631,139 @@ fn the_console_evaluates_lines_and_completes() {
     assert_eq!(*d.tab.borrow(), 2);
     assert!(d.session().unwrap().repl.contains("(test) count\n"));
     d.stop_all();
+}
+
+/// The Disassembly view (S14): Show Disassembly asks for the selected
+/// frame's instructions, the view shows them under their functions with
+/// the one execution is at; a frame without source opens it; an
+/// instruction breakpoint is sent and marked; steps from it are by
+/// instruction; closing its tab stops it following.
+#[test]
+fn the_disassembly_view_follows_the_frame() {
+    let a = Fake::start(program);
+    let mut d = Debug::default();
+    let (p, s) = plan("A", &a);
+    d.start(p, s, &Waker::new(|| {}), false);
+    poll_until(&mut d, |d| running(d, "A"));
+    a.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+    poll_until(&mut d, |d| d.stopped_at().is_some());
+    assert_eq!(d.act(Request::ShowDisassembly), [Effect::ShowDisassembly]);
+    poll_until(&mut d, |d| {
+        d.session().is_some_and(|s| s.disassembly.is_some())
+    });
+    assert_eq!(a.requests("disassemble")[0]["memoryReference"], "0x2008");
+    let mut tree = WidgetTree::new();
+    let (w, new) = d.open_disassembly(&mut tree);
+    assert!(new);
+    d.sync_disassembly(&mut tree);
+    let editor = d.disasm.as_ref().unwrap().editor;
+    let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+    assert_eq!(
+        e.buffer.text(),
+        "app`main:\n    0x2000  stp x29, x30, [sp, #-0x10]!\n    0x2004  mov x29, sp\n    0x2008  ldr x8, [sp, #0x10]\n    0x200c  bl 0x3000\napp`helper:\n    0x2010  ret\n"
+    );
+    assert_eq!(e.execution_line(), Some(3), "at 0x2008");
+    // An instruction breakpoint, sent and marked.
+    d.act(Request::ToggleAddressBreakpoint(0x200c));
+    settle(&mut d);
+    assert_eq!(
+        a.requests("setInstructionBreakpoints").last().unwrap()["breakpoints"],
+        json!([{ "instructionReference": "0x200c" }])
+    );
+    d.sync_disassembly(&mut tree);
+    let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+    assert_eq!(
+        e.breakpoints().iter().map(|m| m.line).collect::<Vec<_>>(),
+        [4]
+    );
+    // A frame without source: the view follows it.
+    d.act(Request::Frame(0));
+    poll_until(&mut d, |d| {
+        d.session().is_some_and(|s| s.disassembly.is_some())
+    });
+    assert_eq!(
+        a.requests("disassemble").last().unwrap()["memoryReference"],
+        "0x1000"
+    );
+    // A step by instruction.
+    d.act(Request::StepOverInstruction);
+    settle(&mut d);
+    let next = a.requests("next");
+    assert_eq!(next.last().unwrap()["granularity"], "instruction");
+    // Its tab closed: it no longer follows.
+    tree.remove(w);
+    d.sync_disassembly(&mut tree);
+    assert!(d.disasm.is_none());
+    assert!(!d.session().unwrap().follow_disassembly);
+    d.stop_all();
+}
+
+/// The Memory View (S14): an address read from its start, an expression's
+/// at its memory reference, one without an address said so; Later moves
+/// the window; at each stop it's read again and the bytes that changed
+/// marked; Show in Memory View shows its tab.
+#[test]
+fn the_memory_view_reads_and_marks_changes() {
+    let a = Fake::start(program);
+    let mut d = Debug::default();
+    let (p, s) = plan("A", &a);
+    d.start(p, s, &Waker::new(|| {}), false);
+    poll_until(&mut d, |d| running(d, "A"));
+    a.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+    poll_until(&mut d, |d| d.stopped_at().is_some());
+    let memory = |d: &Debug| d.session().unwrap().memory.clone().unwrap_or_default();
+    d.act(Request::MemoryGo("0x3000".into()));
+    poll_until(&mut d, |d| !memory(d).bytes.is_empty());
+    let m = memory(&d);
+    assert_eq!(m.start, 0x3000);
+    assert_eq!(m.bytes.len(), 34, "32 read, 2 unreadable");
+    assert_eq!((m.bytes[3], m.bytes[33]), (Some(3), None));
+    assert!(m.changed.iter().all(|c| !c), "nothing changed yet");
+    // A step: read again, its fifth byte changed.
+    d.act(Request::StepOver);
+    a.event("stopped", json!({ "reason": "step", "threadId": 1 }));
+    poll_until(&mut d, |d| memory(d).changed.iter().any(|c| *c));
+    let m = memory(&d);
+    assert_eq!(
+        m.changed
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| **c)
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>(),
+        [4]
+    );
+    // Later: 2 KiB on.
+    d.act(Request::MemoryPage(1));
+    poll_until(&mut d, |d| memory(d).start == 0x3800);
+    assert_eq!(a.requests("readMemory").last().unwrap()["offset"], 2048);
+    // An expression's memory reference; one with no address.
+    d.act(Request::MemoryGo("buffer".into()));
+    poll_until(&mut d, |d| memory(d).start == 0x4000);
+    d.act(Request::MemoryGo("count".into()));
+    poll_until(&mut d, |d| memory(d).message.contains("no address"));
+    assert_eq!(memory(&d).message, "'count' has no address");
+    // From the Variables menu: its tab (after the console's).
+    d.act(Request::RowAction(VarTree::Frame, 0, ROW_SHOW_IN_MEMORY));
+    assert_eq!(*d.tab.borrow(), 3);
+    d.stop_all();
+}
+
+#[test]
+fn memory_rows_show_hex_text_and_holes() {
+    let g = MemoryGrid {
+        memory: Memory {
+            start: 0x1004,
+            bytes: vec![Some(b'O'), Some(b'x'), Some(0), None],
+            changed: vec![false, true, false, false],
+            ..Default::default()
+        },
+    };
+    assert_eq!(g.rows(), (0x1000, 1));
+    let (text, changed) = g.row(0);
+    assert_eq!(
+        text,
+        "0000000000001000              4f 78 00 ??                               Ox.?        "
+    );
+    assert_eq!(&text[changed[0].clone()], "78");
 }

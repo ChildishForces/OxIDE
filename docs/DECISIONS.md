@@ -11421,6 +11421,17 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
 
 - **What:** Rust's **Do not step into stdlib (std, core, alloc)** setting (Debugger ▸ Rust, under Stepping; off by default, as intellij-rust's `skipStdlibInStepping`), in `oxide-lang-rust`: when on, the language's part of lldb-dap's `launch` gets intellij-rust's stepping filter as a `preRunCommands` entry, `settings set target.process.thread.step-avoid-regexp ^(std|core|alloc)::.*` (`preRunCommands`, so the Cargo plan's `initCommands`, the formatters, aren't replaced by the merge). Checked live: lldb reports the setting in a session started with it on. It applies to sessions started after a change, as in intellij-rust. The platform names nothing: it's the language's launch arguments.
 
+### D-875 · The Disassembly view (S14)
+
+- **What:** as CLion's and RustRover's, the selected frame's machine instructions in an editor tab, **Disassembly**, opened by Show Disassembly (the Debug toolbar's More menu, the Run menu) and when a frame without source is chosen, and following the program while it's open (each stop and frame asks again). DAP's `disassemble` (48 instructions before the frame's `instructionPointerReference`, 128 in all, symbols resolved): a line per instruction (`0x…  text`, lldb's notes on calls and source lines kept), a line naming each function where it changes, the frame's instruction as the execution line. With the tab focused, Step Over and Step Into go by instruction (`granularity: instruction`). A click in its gutter sets an instruction breakpoint (`setInstructionBreakpoints`), for every session that takes them; they aren't saved with the project (addresses change between builds) and are muted with the others. Only for adapters that say `supportsDisassembleRequest`.
+- **Checked live** against lldb-dap 21 on a Rust program: the instructions around `main`, the current one marked.
+
+### D-876 · The Memory View (S14)
+
+- **What:** as CLion's Memory View, a view of the Debug window for adapters that say `supportsReadMemoryRequest`: an address field (an address, or an expression whose `memoryReference`, else the first `0x…` in its value, is used), Earlier and Later (2 KiB), and a grid of 16 bytes a row (address, hex in two groups of eight, text; `??` unreadable). It reads 4 KiB with DAP's `readMemory`, again at each stop, and colours the bytes that changed since the last read (new token `editor.debug_changed`). Show in Memory View in the Variables menu opens it at a variable's memory. Read-only, as CLion's.
+- **Dependencies:** `base64` 0.22 in `oxide-dap` (already in the lock through other crates) for `readMemory`'s data.
+- **Checked live** against lldb-dap 21: `&todo`'s memory, and after a step the bytes `total` was written to marked as changed.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

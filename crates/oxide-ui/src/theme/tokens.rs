@@ -296,6 +296,8 @@ tokens! {
     EXECUTION_LINE = "editor.execution_line";
     /// Values shown inline while debugging.
     DEBUG_VALUE = "editor.debug_value";
+    /// Bytes the Memory View shows changed since the last stop (S14).
+    DEBUG_CHANGED = "editor.debug_changed";
     /// Changed lines in the gutter.
     CHANGE_ADDED = "editor.change_added";
     CHANGE_MODIFIED = "editor.change_modified";

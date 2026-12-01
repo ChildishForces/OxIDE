@@ -3,7 +3,7 @@ id: debugger
 title: Debugger
 group: Run and debug
 order: 62
-summary: Debugging your programs and tests: breakpoints and their conditions, muting them, several sessions as tabs, the Debug tool window's frames, variables (and their menu: Inspect, copy, compare, jump to source) and watches, stepping, Show Execution Point, Run to Cursor, Evaluate Expression, Rerun and inline values.
+summary: Debugging your programs and tests: breakpoints and their conditions, muting them, several sessions as tabs, the Debug tool window's frames, variables (and their menu: Inspect, copy, compare, jump to source) and watches, the debugger's console, Memory View and disassembly, stepping, Show Execution Point, Run to Cursor, Evaluate Expression, Rerun and inline values.
 ---
 OxIDE debugs programs through the debug adapter your language provides. You set breakpoints in the editor, start a debug session from a ▶ or a run configuration, and step through the code in the **Debug** tool window. The keys and layout follow IntelliJ's.
 
@@ -59,7 +59,7 @@ A language's debugger may offer to stop wherever an exception is thrown, such as
 
 Each debug session is a tab in the Debug window's title row, named after its configuration; click one to show it, or its × to close it (which ends the session if it's still going). Several sessions can run at once: debugging another configuration opens another tab. Debugging a configuration that's already being debugged reuses its tab, after asking whether to stop the running one, unless the configuration allows multiple instances (**Allow multiple instances** in Edit Configurations). When a session that isn't shown stops at a breakpoint, its tab is shown.
 
-Within a session, **Threads & Variables**, **Console** and, where the language's debugger has one, the debugger's own console (named as in the language's JetBrains IDE, such as **LLDB**) are tabs at the start of the toolbar's row.
+Within a session, **Threads & Variables**, **Console**, the debugger's own console where the language's debugger has one (named as in the language's JetBrains IDE, such as **LLDB**), and **Memory View** where the debugger can read memory, are tabs at the start of the toolbar's row.
 
 **The toolbar**, in IntelliJ's groups:
 
@@ -92,6 +92,10 @@ The debugger's console tab (**LLDB**, for a debugger that's LLDB) is where you t
 - **Completion:** press Tab for the debugger's completions of what you've typed, in a list under the field; ↑↓ and Enter (or a click) put one in, and typing on closes it. (They aren't offered as you type: the list would take the Enter that runs your line.)
 - **From elsewhere:** **Evaluate in Console** (the Variables menu, and the editor's context menu while stopped, {{action:debug.evaluateInConsole}}) evaluates the variable or the selection there and shows the tab.
 
+### Memory View
+
+For a debugger that can read your program's memory, the **Memory View** tab shows it as CLion's does: rows of 16 bytes, each with its address, the bytes in hex, and the same bytes as text (`.` for what isn't printable, `??` for what can't be read). Type an address (`0x16fdfd4c8`) or an expression that has one (`&todo`, a pointer) in its field and press Enter; the arrows beside it move a page earlier or later. At each stop it's read again, and the bytes that changed since the last read are shown in their own colour, so you can watch a value being written as you step. **Show in Memory View** in the Variables menu opens it at a variable's memory.
+
 ### The Variables menu
 
 Right-click a row of the Variables tree (or ⌃-click it) for what you can do with its value, as in IntelliJ:
@@ -107,6 +111,7 @@ Right-click a row of the Variables tree (or ⌃-click it) for what you can do wi
 | **Evaluate Expression…** | Opens Evaluate Expression with the variable's expression (for a field, its whole path, such as `todo.id`). |
 | **Evaluate in Console** | Evaluates it in the debugger's console (see [The debugger's console](#the-debuggers-console)). |
 | **Add to Watches** | Adds the variable's expression as a watch. |
+| **Show in Memory View** | Opens the Memory View at the variable's memory (see [Memory View](#memory-view)). |
 | **Jump to Source** | Goes to where the variable is declared ({{action:debug.jumpToSource}}, or ⌘↓ in the tree): where the debugger says, else, for a local, its first mention in the function. |
 | **Jump to Type Source** | Goes to the declaration of the value's type ({{action:debug.jumpToTypeSource}}), found among the project's symbols by its language server. |
 
@@ -124,6 +129,15 @@ When the program stops at a breakpoint, the Debug window shows the stack with th
 - **Show Execution Point:** after looking at other threads or frames, {{action:debug.showExecutionPoint}} goes back to where the program stopped: the thread that stopped, its top frame, and that line in the editor.
 
 To hear when the debugger stops at a breakpoint or exception, choose a sound for **Debugger stopped at a breakpoint or exception** in **Settings ▸ Appearance & Behavior ▸ Sounds**.
+
+## Disassembly
+
+**Show Disassembly** (the toolbar's **More** menu, or the Run menu, {{action:debug.showDisassembly}}) opens a **Disassembly** tab beside your files with the machine instructions around where the selected frame is, each with its address, the one it's at highlighted as the execution line, under the name of its function; the debugger's notes (what a call goes to, which source line an instruction came from) follow them. Choosing a frame that has no source (a library's) opens it by itself. While it's open, it follows the program: each stop and each frame you choose shows its instructions.
+
+- **Stepping by instruction:** with the Disassembly tab focused, {{action:debug.stepOver}} and {{action:debug.stepInto}} go one instruction at a time instead of one line.
+- **Breakpoints at an instruction:** click in the Disassembly tab's gutter to stop at that instruction; click again to remove it. They apply to every session, aren't remembered when OxIDE quits (addresses change from one build to the next), and are muted with the others.
+
+Close the tab to stop following.
 
 ## Run to Cursor
 
