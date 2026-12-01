@@ -85,6 +85,18 @@ impl LanguageProfile for GradleProfile {
         );
         let shown = view.clone();
         Contributions {
+            // Build files (D-703): an agent's write of one makes the next
+            // check on saving ask first. Gradle's scripts, settings and wrapper.
+            build_files: vec![
+                "build.gradle",
+                "build.gradle.kts",
+                "settings.gradle",
+                "settings.gradle.kts",
+                "gradle.properties",
+                "gradle/wrapper/gradle-wrapper.properties",
+                "*.gradle",
+                "*.gradle.kts",
+            ],
             excluded_dirs: vec!["build", ".gradle", ".kotlin"],
             settings: vec![SettingDef::bool(
                 "gradle.sync_on_change",

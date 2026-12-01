@@ -138,7 +138,22 @@ pub struct ServerPage {
     status: Option<(String, bool)>,
     /// What the page was built from.
     shown: Option<String>,
+    /// Each client's installed and configured, as last read; the read
+    /// under way on a worker, its answer, and when the last began
+    /// (D-709: never the disk on the UI thread, which looks through
+    /// `PATH` and reads each client's configuration).
+    clients_state: Vec<(bool, bool)>,
+    probe: Probe,
+    probing: bool,
+    probed: Option<std::time::Instant>,
+    wake: Option<oxide_ui::Waker>,
 }
+
+/// The clients' states as a worker read them.
+type Probe = std::sync::Arc<std::sync::Mutex<Option<Vec<(bool, bool)>>>>;
+
+/// How often the clients' states are read again while the page shows.
+const PROBE_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
 
 impl ServerPage {
     pub fn build(
@@ -147,39 +162,79 @@ impl ServerPage {
         draft: Draft,
         clients: Vec<McpClient>,
         home: Option<PathBuf>,
+        wake: Option<oxide_ui::Waker>,
     ) -> Self {
         let mut p = Self {
             parent,
             draft,
+            clients_state: vec![(false, false); clients.len()],
             clients,
             home,
             reqs: Rc::default(),
             consent: None,
             status: None,
             shown: None,
+            probe: Default::default(),
+            probing: false,
+            probed: None,
+            wake,
         };
+        p.start_probe();
         p.rebuild(tree);
         p
+    }
+
+    /// Read the clients' states again, on a worker.
+    fn start_probe(&mut self) {
+        if self.probing {
+            return;
+        }
+        self.probing = true;
+        self.probed = Some(std::time::Instant::now());
+        let (clients, home, out, wake) = (
+            self.clients.clone(),
+            self.home.clone(),
+            self.probe.clone(),
+            self.wake.clone(),
+        );
+        std::thread::spawn(move || {
+            let states: Vec<(bool, bool)> = clients
+                .iter()
+                .map(|c| match &home {
+                    Some(h) => ((c.installed)(h), agent_pages::client_configured(c, h)),
+                    None => (false, false),
+                })
+                .collect();
+            if let Ok(mut o) = out.lock() {
+                *o = Some(states);
+            }
+            if let Some(w) = wake {
+                w.wake();
+            }
+        });
+    }
+
+    /// The worker's answer taken; another read started if it's time.
+    fn take_probe(&mut self) {
+        if let Some(states) = self.probe.lock().ok().and_then(|mut o| o.take()) {
+            self.clients_state = states;
+            self.probing = false;
+        }
+        if !self.probing && self.probed.is_none_or(|t| t.elapsed() >= PROBE_EVERY) {
+            self.start_probe();
+        }
     }
 
     /// What the page shows, besides text fields being typed in.
     fn key(&self) -> String {
         let s = self.draft.0.borrow();
-        let configured: Vec<(bool, bool)> = self
-            .clients
-            .iter()
-            .map(|c| match &self.home {
-                Some(h) => ((c.installed)(h), agent_pages::client_configured(c, h)),
-                None => (false, false),
-            })
-            .collect();
         format!(
             "{}|{}|{}|{:?}|{:?}|{:?}",
             s.bool(ENABLED_KEY),
             s.bool(crate::ide_tools::BRAVE_KEY),
             s.bool(agent_pages::BANNER_KEY),
             crate::mcp_server::running_port(),
-            configured,
+            self.clients_state,
             self.status
         )
     }
@@ -260,10 +315,7 @@ impl ServerPage {
                     ..Default::default()
                 }),
             );
-            let (installed, configured) = match &self.home {
-                Some(h) => ((c.installed)(h), agent_pages::client_configured(c, h)),
-                None => (false, false),
-            };
+            let (installed, configured) = self.clients_state.get(i).copied().unwrap_or_default();
             let (state, error) = match (installed, configured) {
                 (_, true) => ("Configured", false),
                 (true, false) => ("Not configured", false),
@@ -344,6 +396,7 @@ impl ServerPage {
     /// Each frame while it shows.
     pub fn sync(&mut self, tree: &mut WidgetTree) -> Vec<ServerOutcome> {
         let mut out = Vec::new();
+        self.take_probe();
         if let Some((overlay, choice)) = &self.consent {
             let (overlay, choice) = (*overlay, choice.clone());
             match choice.get() {
@@ -368,9 +421,10 @@ impl ServerPage {
                         tree,
                         "Enable MCP Server?",
                         &[
-                            "Clients connected to the MCP server can read and change your project's files,",
-                            "run commands and run configurations (asking you first unless brave mode is on),",
-                            "and see your project's problems, history and changes.",
+                            "Clients connected to the MCP server can read and change your project's files (only",
+                            "the project's, and files open in the editor), run commands, run configurations and",
+                            "builds (asking you first unless brave mode is on; in Safe Mode only once the project",
+                            "is trusted), and see your project's problems, history and changes.",
                             "Only programs on this computer that have its token can connect.",
                         ],
                         &["Enable", "Cancel"],
@@ -412,6 +466,10 @@ impl ServerPage {
                         ),
                         Err(e) => (format!("Couldn't configure {}: {e}", c.name), true),
                     });
+                    // Its state read again at once.
+                    self.probing = false;
+                    *self.probe.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    self.start_probe();
                 }
                 ServerReq::Copy(stdio) => {
                     out.push(ServerOutcome::Copy(agent_pages::manual_config(stdio)));
@@ -723,7 +781,7 @@ impl ServersPage {
 pub(crate) enum CustomPage {
     Server(ServerPage),
     Servers(ServersPage),
-    Registry(crate::agent_registry::RegistryPage),
+    Registry(Box<crate::agent_registry::RegistryPage>),
 }
 
 impl crate::Workbench {
@@ -749,15 +807,20 @@ impl crate::Workbench {
         let (clients, home) = self.mcp_clients();
         let t = self.settings_dialog.tree(tree)?;
         Some(match path {
-            crate::settings_dialog::MCP_SERVER_PAGE => {
-                CustomPage::Server(ServerPage::build(t, parent, draft, clients, home))
-            }
+            crate::settings_dialog::MCP_SERVER_PAGE => CustomPage::Server(ServerPage::build(
+                t,
+                parent,
+                draft,
+                clients,
+                home,
+                self.waker.clone(),
+            )),
             crate::settings_dialog::AGENT_MCP_PAGE => {
                 CustomPage::Servers(ServersPage::build(t, parent, draft))
             }
-            crate::settings_dialog::REGISTRY_PAGE => CustomPage::Registry(
+            crate::settings_dialog::REGISTRY_PAGE => CustomPage::Registry(Box::new(
                 crate::agent_registry::RegistryPage::build(t, parent, draft, &self.registry),
-            ),
+            )),
             _ => return None,
         })
     }

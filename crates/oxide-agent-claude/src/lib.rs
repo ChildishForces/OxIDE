@@ -64,10 +64,11 @@ pub fn mcp_client() -> agents::McpClient {
 }
 
 /// Claude Code's skills (D-696): the user's (`~/.claude/skills`), then
-/// the project's (`.claude/skills`).
+/// the project's (`.claude/skills`); of two with one name, the user's
+/// (Claude Code's own order: personal skills over the project's; D-709).
 pub fn skills(home: &std::path::Path, project: &std::path::Path) -> Vec<agents::Skill> {
-    let mut all = agents::skills_in(&project.join(".claude/skills"));
-    for s in agents::skills_in(&home.join(".claude/skills")) {
+    let mut all = agents::skills_in(&home.join(".claude/skills"));
+    for s in agents::skills_in(&project.join(".claude/skills")) {
         if !all.iter().any(|x| x.name == s.name) {
             all.push(s);
         }

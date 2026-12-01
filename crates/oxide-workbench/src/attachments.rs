@@ -1,5 +1,6 @@
 //! More context for an agent's prompt (S11, D-696), as Air's + menu: a
-//! folder (a link to it and its files, two levels down), a commit (its
+//! folder (a link to it and its files, three levels down, listed on a
+//! worker), a commit (its
 //! message and changes, from `git show`), a picture of the IDE's window
 //! (taken offscreen, saved where the agent can read it, attached as an
 //! image is), and one of the agent's skills (from its own skills
@@ -18,12 +19,14 @@ pub(crate) enum AttachJob {
     Commits(usize, (f32, f32), Result<Vec<oxide_git::Commit>, String>),
     /// A commit's text, for a chat.
     Commit(usize, String, String, Result<String, String>),
+    /// A folder and its listing, for a chat (D-709).
+    Folder(usize, PathBuf, String),
 }
 
 /// The most of a commit's text attached (its diff beyond is cut).
 const COMMIT_MAX: usize = 60_000;
 
-/// A folder as context: its files, two levels down, as a tree.
+/// A folder as context: its files, three levels down, as a tree.
 pub fn folder_listing(
     dir: &std::path::Path,
     root: &std::path::Path,
@@ -146,11 +149,19 @@ impl Workbench {
                 waker.wake();
             });
         }
+        // Listed on a worker (a big folder takes a while; D-709).
         let folders: Vec<(usize, PathBuf)> = self.chosen_folders.borrow_mut().drain(..).collect();
         for (chat, path) in folders {
-            let listing = folder_listing(&path, &self.root_dir, &self.excluded);
-            self.agents
-                .attach(chat, Attachment::Folder { path, listing });
+            let (root, excluded) = (self.root_dir.clone(), self.excluded.clone());
+            let tx = self.attach_jobs.0.clone();
+            let wake = self.waker.clone();
+            std::thread::spawn(move || {
+                let listing = folder_listing(&path, &root, &excluded);
+                let _ = tx.send(AttachJob::Folder(chat, path, listing));
+                if let Some(w) = wake {
+                    w.wake();
+                }
+            });
         }
         if let Some((chat, path, since, asked)) = self.attach_capture.take() {
             if !asked {
@@ -206,6 +217,10 @@ impl Workbench {
                 }
                 AttachJob::Commits(_, _, Err(e)) | AttachJob::Commit(_, _, _, Err(e)) => {
                     self.notice = Some(format!("Can't read the commits: {e}"));
+                }
+                AttachJob::Folder(chat, path, listing) => {
+                    self.agents
+                        .attach(chat, Attachment::Folder { path, listing });
                 }
                 AttachJob::Commit(chat, id, summary, Ok(mut text)) => {
                     if text.len() > COMMIT_MAX {

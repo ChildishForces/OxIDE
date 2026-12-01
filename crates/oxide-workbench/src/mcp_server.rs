@@ -19,9 +19,13 @@
 //!   the server sends none; `DELETE` ends a session.
 //! - **Calls:** `tools/list` is answered here; `tools/call` goes to the
 //!   project window whose folder holds the call's `projectPath` (or the
-//!   bridge's folder), else the one last focused, and waits for its
-//!   answer: the workbench runs it on the UI thread, as an agent's call
-//!   over ACP.
+//!   bridge's folder); a folder in no open project is refused, and a
+//!   client that says neither gets the only open project (D-706). It
+//!   waits for the answer: the workbench runs it on the UI thread, as an
+//!   agent's call over ACP.
+//! - **Limits** (D-705): at most 32 connections at once, a request's
+//!   headers at most 64 KB (100 of them, 8 KB a line), its body 16 MB,
+//!   60 s to send it.
 //!
 //! Nothing here names a client.
 
@@ -32,7 +36,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -45,6 +49,15 @@ const VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-
 pub const PROJECT_HEADER: &str = "x-oxide-project";
 /// How long a call may take (a build, a run) before the client is told.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// Connections served at once (D-705): more are answered 503 and closed.
+pub const MAX_CONNECTIONS: usize = 32;
+/// How long a connection may wait for a client's request's bytes.
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// A request line's or a header's length at most, how many headers, and
+/// all of them together (D-705).
+const MAX_LINE: usize = 8 * 1024;
+const MAX_HEADERS: usize = 100;
+const MAX_HEAD: usize = 64 * 1024;
 
 /// A call from outside, for a project window to run.
 pub struct RemoteCall {
@@ -60,7 +73,6 @@ struct Endpoint {
     root: PathBuf,
     tx: Sender<RemoteCall>,
     wake: Arc<dyn Fn() + Send + Sync>,
-    focused: Instant,
 }
 
 struct Running {
@@ -76,17 +88,6 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 pub struct Registration {
     pub key: u64,
     pub calls: Receiver<RemoteCall>,
-    focused: std::cell::Cell<bool>,
-}
-
-impl Registration {
-    /// Whether its window has the focus (each frame; told on a change).
-    pub fn set_focused(&self, on: bool) {
-        if on && !self.focused.get() {
-            focused(self.key);
-        }
-        self.focused.set(on);
-    }
 }
 
 impl Drop for Registration {
@@ -107,23 +108,9 @@ pub fn register(root: &Path, wake: Arc<dyn Fn() + Send + Sync>) -> Registration 
             root: canonical(root),
             tx,
             wake,
-            focused: Instant::now(),
         });
     }
-    Registration {
-        key,
-        calls,
-        focused: std::cell::Cell::new(false),
-    }
-}
-
-/// The window was focused: calls without a project go to it.
-pub fn focused(key: u64) {
-    if let Ok(mut e) = ENDPOINTS.lock()
-        && let Some(x) = e.iter_mut().find(|x| x.key == key)
-    {
-        x.focused = Instant::now();
-    }
+    Registration { key, calls }
 }
 
 fn canonical(p: &Path) -> PathBuf {
@@ -248,18 +235,40 @@ pub fn ensure(on: bool, port: u16) -> Result<Option<u16>, String> {
 
 fn serve(listener: TcpListener, port: u16, token: String, stop: Arc<AtomicBool>) {
     let sessions: Arc<Mutex<HashMap<String, String>>> = Arc::default();
+    let live = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     for stream in listener.incoming() {
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        let Ok(stream) = stream else { continue };
-        let (token, sessions) = (token.clone(), sessions.clone());
-        let _ = std::thread::Builder::new()
+        let Ok(mut stream) = stream else { continue };
+        // At most so many at once (D-705): a thread each.
+        if live.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+            live.fetch_sub(1, Ordering::SeqCst);
+            let _ = Response::status(503, "too many connections").write(&mut stream);
+            continue;
+        }
+        let (token, sessions, done) = (token.clone(), sessions.clone(), live.clone());
+        let spawned = std::thread::Builder::new()
             .name("mcp-connection".into())
             .spawn(move || {
                 let _ = connection(stream, port, &token, &sessions);
+                done.fetch_sub(1, Ordering::SeqCst);
             });
+        if spawned.is_err() {
+            // The thread never ran: its count goes here.
+            live.fetch_sub(1, Ordering::SeqCst);
+        }
     }
+}
+
+/// A line of at most `max` bytes (its ending included); an error if
+/// it's longer. 0 at the stream's end.
+fn read_line_max(r: &mut impl BufRead, line: &mut String, max: usize) -> std::io::Result<usize> {
+    let n = r.take(max as u64).read_line(line)?;
+    if n == max && !line.ends_with('\n') {
+        return Err(std::io::Error::other("a line is too long"));
+    }
+    Ok(n)
 }
 
 /// An HTTP request: method, path, headers (lower-case names), body.
@@ -283,9 +292,10 @@ impl Request {
 /// Read one request; `None` at the connection's end.
 pub fn read_request(r: &mut impl BufRead) -> std::io::Result<Option<Request>> {
     let mut line = String::new();
-    if r.read_line(&mut line)? == 0 {
+    if read_line_max(r, &mut line, MAX_LINE)? == 0 {
         return Ok(None);
     }
+    let mut head = line.len();
     let mut parts = line.split_whitespace();
     let mut req = Request {
         method: parts.next().unwrap_or("").to_string(),
@@ -294,8 +304,13 @@ pub fn read_request(r: &mut impl BufRead) -> std::io::Result<Option<Request>> {
     };
     loop {
         let mut h = String::new();
-        if r.read_line(&mut h)? == 0 {
+        let n = read_line_max(r, &mut h, MAX_LINE)?;
+        if n == 0 {
             return Ok(None);
+        }
+        head += n;
+        if head > MAX_HEAD || req.headers.len() >= MAX_HEADERS {
+            return Err(std::io::Error::other("the request's headers are too big"));
         }
         let h = h.trim_end();
         if h.is_empty() {
@@ -355,6 +370,7 @@ impl Response {
             403 => "Forbidden",
             404 => "Not Found",
             405 => "Method Not Allowed",
+            503 => "Service Unavailable",
             _ => "Error",
         };
         let mut head = format!(
@@ -381,7 +397,7 @@ fn connection(
     token: &str,
     sessions: &Mutex<HashMap<String, String>>,
 ) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(600)))?;
+    stream.set_read_timeout(Some(READ_TIMEOUT))?;
     let mut out = stream.try_clone()?;
     let mut r = BufReader::new(stream);
     while let Some(req) = read_request(&mut r)? {
@@ -434,10 +450,11 @@ pub fn handle(
     if path != "/mcp" && path != "/" {
         return Response::status(404, "the MCP endpoint is /mcp");
     }
+    // The scheme's name is case-insensitive (RFC 9110).
     let authorized = req
         .header("authorization")
-        .and_then(|a| a.strip_prefix("Bearer "))
-        .is_some_and(|t| t.trim() == token);
+        .and_then(|a| a.trim().split_once(' '))
+        .is_some_and(|(scheme, t)| scheme.eq_ignore_ascii_case("bearer") && t.trim() == token);
     if !authorized {
         let mut r = Response::status(
             401,
@@ -547,6 +564,47 @@ pub fn answer(msg: &Value, project: Option<&Path>, dispatch: &Dispatch) -> Optio
     }
 }
 
+/// The window a call goes to (D-706): the open project holding `wanted`
+/// (the call's `projectPath`, or the folder the client runs in); a
+/// folder in no open project is refused, so an agent working in one
+/// folder never changes another project. A client that says neither (a
+/// bare HTTP client) gets the only open project, else is asked to name
+/// it.
+fn choose<'a, E>(
+    endpoints: &'a [E],
+    wanted: Option<&Path>,
+    of: impl Fn(&E) -> &PathBuf,
+) -> Result<&'a E, String> {
+    let open = || {
+        endpoints
+            .iter()
+            .map(|e| of(e).display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if endpoints.is_empty() {
+        return Err("No project is open in OxIDE: open one, then call again.".into());
+    }
+    match wanted {
+        Some(p) => endpoints
+            .iter()
+            .filter(|e| p.starts_with(of(e)))
+            .max_by_key(|e| of(e).as_os_str().len())
+            .ok_or_else(|| {
+                format!(
+                    "{} isn't in a project open in OxIDE, so the call wasn't made. Open: {}. Pass `projectPath` to name one.",
+                    p.display(),
+                    open()
+                )
+            }),
+        None if endpoints.len() == 1 => Ok(&endpoints[0]),
+        None => Err(format!(
+            "Several projects are open in OxIDE: pass `projectPath` to say which ({}).",
+            open()
+        )),
+    }
+}
+
 /// Send a call to the project window that should run it and wait for
 /// its answer.
 fn dispatch(project: Option<&Path>, name: &str, args: &Value) -> Result<Value, String> {
@@ -554,32 +612,7 @@ fn dispatch(project: Option<&Path>, name: &str, args: &Value) -> Result<Value, S
     {
         let endpoints = ENDPOINTS.lock().map_err(|_| "busy")?;
         let wanted = project.map(canonical);
-        let matching = wanted.as_ref().and_then(|p| {
-            endpoints
-                .iter()
-                .filter(|e| p.starts_with(&e.root))
-                .max_by_key(|e| e.root.as_os_str().len())
-        });
-        // A project named and not open is an error; the bridge's folder
-        // not being one falls back to the window last focused.
-        if matching.is_none()
-            && let Some(p) = &wanted
-            && args["projectPath"].is_string()
-        {
-            return Err(format!(
-                "{} isn't open in OxIDE. Open: {}",
-                p.display(),
-                endpoints
-                    .iter()
-                    .map(|e| e.root.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
-        let chosen = matching.or_else(|| endpoints.iter().max_by_key(|e| e.focused));
-        let Some(e) = chosen else {
-            return Err("No project is open in OxIDE: open one, then call again.".into());
-        };
+        let e = choose(&endpoints, wanted.as_deref(), |e| &e.root)?;
         e.tx.send(RemoteCall {
             id: next_id(),
             name: name.to_string(),
@@ -832,5 +865,76 @@ mod tests {
             "{s}"
         );
         assert!(s.ends_with("\r\n\r\n{\"a\":1}"));
+    }
+
+    /// The scheme's name in any case (D-705).
+    #[test]
+    fn bearer_is_case_insensitive() {
+        let s = Mutex::default();
+        let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        for a in ["bearer t", "BEARER t", "Bearer  t"] {
+            let r = handle(
+                &req("POST", &[("authorization", a)], ping),
+                1,
+                "t",
+                &s,
+                &echo,
+            );
+            assert_eq!(r.status, 200, "{a}");
+        }
+        let r = handle(
+            &req("POST", &[("authorization", "Basic t")], ping),
+            1,
+            "t",
+            &s,
+            &echo,
+        );
+        assert_eq!(r.status, 401);
+    }
+
+    /// Requests' heads are bounded (D-705): a long line, too many headers
+    /// or too much in all is an error, not memory spent.
+    #[test]
+    fn request_heads_are_bounded() {
+        let long = format!("POST /mcp HTTP/1.1\r\nX: {}\r\n\r\n", "a".repeat(MAX_LINE));
+        assert!(read_request(&mut BufReader::new(long.as_bytes())).is_err());
+        let many = format!(
+            "POST /mcp HTTP/1.1\r\n{}\r\n",
+            (0..MAX_HEADERS + 1)
+                .map(|i| format!("X{i}: y\r\n"))
+                .collect::<String>()
+        );
+        assert!(read_request(&mut BufReader::new(many.as_bytes())).is_err());
+        let big = format!(
+            "POST /mcp HTTP/1.1\r\n{}\r\n",
+            (0..20)
+                .map(|i| format!("X{i}: {}\r\n", "b".repeat(MAX_LINE - 20)))
+                .collect::<String>()
+        );
+        assert!(read_request(&mut BufReader::new(big.as_bytes())).is_err());
+        let line = format!("{} /mcp HTTP/1.1\r\n\r\n", "P".repeat(MAX_LINE));
+        assert!(read_request(&mut BufReader::new(line.as_bytes())).is_err());
+    }
+
+    /// A call goes to the open project holding the client's folder; a
+    /// folder in none is refused rather than sent to another project
+    /// (D-706); a client that says nothing gets the only project.
+    #[test]
+    fn calls_go_only_to_the_clients_project() {
+        let one = vec![PathBuf::from("/p/a")];
+        let two = vec![PathBuf::from("/p/a"), PathBuf::from("/p/a/inner")];
+        let pick = |e: &[PathBuf], w: Option<&str>| {
+            choose(e, w.map(Path::new), |x| x).map(|x| x.display().to_string())
+        };
+        assert_eq!(pick(&one, Some("/p/a/src")).unwrap(), "/p/a");
+        assert!(
+            pick(&one, Some("/p/other"))
+                .unwrap_err()
+                .contains("isn't in a project")
+        );
+        assert_eq!(pick(&two, Some("/p/a/inner/x")).unwrap(), "/p/a/inner");
+        assert_eq!(pick(&one, None).unwrap(), "/p/a");
+        assert!(pick(&two, None).unwrap_err().contains("projectPath"));
+        assert!(pick(&[], Some("/p/a")).is_err());
     }
 }

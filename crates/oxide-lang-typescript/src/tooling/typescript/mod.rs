@@ -63,6 +63,9 @@ impl LanguageProfile for TypeScriptProfile {
 
     fn activate(&self, _root: &Path) -> Contributions {
         Contributions {
+            // Build files (D-703): an agent's write of one makes the next
+            // check on saving ask first. The package's manifest (its scripts) and the engine's settings.
+            build_files: vec!["package.json", ".npmrc", "bunfig.toml", "deno.json", "deno.jsonc"],
             excluded_dirs: vec!["node_modules"],
             folder_kinds: vec![folder_kind],
             settings: vec![

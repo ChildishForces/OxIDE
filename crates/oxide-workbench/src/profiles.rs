@@ -272,10 +272,15 @@ impl Workbench {
             .iter()
             .flat_map(|p| p.contributions.commit_checks.iter().cloned())
             .collect();
-        // The project's model, for agents (D-692).
+        // The project's model, for agents (D-692), and its build files
+        // (D-703).
         self.project_models = parts
             .iter()
             .filter_map(|p| p.contributions.project_model)
+            .collect();
+        self.build_files = parts
+            .iter()
+            .flat_map(|p| p.contributions.build_files.iter().copied())
             .collect();
         // Inspections (D-710): the resolver made again on the next frame.
         self.profile_inspections = parts

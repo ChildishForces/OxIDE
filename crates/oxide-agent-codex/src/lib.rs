@@ -42,54 +42,54 @@ pub fn mcp_client() -> agents::McpClient {
     }
 }
 
-/// `config.toml` with the server's table set, or removed: edited as
-/// text, so the rest of the file (comments too) stays as it is.
+/// `config.toml` with the server's table set, or removed (D-709): edited
+/// with a TOML editor, so the rest of the file (comments, layout, the
+/// server written as a table, an inline table or dotted keys) stays as it
+/// is, and the result is parsed again before it's given back.
 fn edit_config(text: &str, entry: Option<&agents::McpEntry>) -> Result<String, String> {
-    if !text.trim().is_empty() {
-        toml::from_str::<toml::Table>(text)
-            .map_err(|e| format!("its configuration isn't valid TOML: {e}"))?;
-    }
+    use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value, value};
+    let mut doc: DocumentMut = text
+        .parse()
+        .map_err(|e| format!("its configuration isn't valid TOML: {e}"))?;
     let name = entry.map_or(oxide_workbench::agent_pages::CLIENT_SERVER_NAME, |e| {
         &e.name
     });
-    let headers = [
-        format!("[mcp_servers.{name}]"),
-        format!("[mcp_servers.\"{name}\"]"),
-    ];
-    // The table's lines (its header to the next header) taken out.
-    let mut out: Vec<&str> = Vec::new();
-    let mut inside = false;
-    for line in text.lines() {
-        let t = line.trim();
-        if t.starts_with('[') {
-            inside = headers.iter().any(|h| t == h)
-                || t.starts_with(&format!("[mcp_servers.{name}."))
-                || t.starts_with(&format!("[mcp_servers.\"{name}\"."));
+    match entry {
+        Some(e) => {
+            let args: Array = e.args.iter().map(String::as_str).collect();
+            if !doc.contains_key("mcp_servers") {
+                let mut t = Table::new();
+                t.set_implicit(true);
+                doc.insert("mcp_servers", Item::Table(t));
+            }
+            match &mut doc["mcp_servers"] {
+                Item::Table(servers) => {
+                    servers.remove(name);
+                    let mut t = Table::new();
+                    t.insert("command", value(e.command.as_str()));
+                    t.insert("args", value(args));
+                    servers.insert(name, Item::Table(t));
+                }
+                Item::Value(Value::InlineTable(servers)) => {
+                    servers.remove(name);
+                    let mut t = InlineTable::new();
+                    t.insert("command", e.command.as_str().into());
+                    t.insert("args", Value::Array(args));
+                    servers.insert(name, Value::InlineTable(t));
+                }
+                _ => return Err("its configuration's mcp_servers isn't a table".into()),
+            }
         }
-        if !inside {
-            out.push(line);
+        None => {
+            if let Some(servers) = doc.get_mut("mcp_servers").and_then(Item::as_table_like_mut) {
+                servers.remove(name);
+            }
         }
     }
-    while out.last().is_some_and(|l| l.trim().is_empty()) {
-        out.pop();
-    }
-    let mut s = out.join("\n");
-    if let Some(e) = entry {
-        let quote = |v: &str| toml::Value::String(v.to_string()).to_string();
-        let args: Vec<String> = e.args.iter().map(|a| quote(a)).collect();
-        if !s.is_empty() {
-            s.push_str("\n\n");
-        }
-        s.push_str(&format!(
-            "[mcp_servers.{name}]\ncommand = {}\nargs = [{}]",
-            quote(&e.command),
-            args.join(", ")
-        ));
-    }
-    if !s.is_empty() {
-        s.push('\n');
-    }
-    Ok(s)
+    let out = doc.to_string();
+    toml::from_str::<toml::Table>(&out)
+        .map_err(|e| format!("the edited configuration wouldn't be valid TOML: {e}"))?;
+    Ok(out)
 }
 
 /// Codex's skills (D-696): the project's `.codex/skills`, then the
@@ -158,5 +158,45 @@ mod tests {
         assert!(removed.contains("[mcp_servers.other]"));
         let fresh = edit_config("", Some(&e)).unwrap();
         assert!((mcp_client().has)(&fresh, "oxide-ide"), "{fresh}");
+    }
+
+    /// Its forms other than a plain table (D-709): a header with a
+    /// comment after it, dotted keys, an inline table; each edited in
+    /// place, never a second table, and the file still valid.
+    #[test]
+    fn its_config_is_edited_in_any_form() {
+        let e = agents::McpEntry {
+            name: "oxide-ide".into(),
+            command: "/b/oxide".into(),
+            args: vec!["mcp".into()],
+        };
+        let count = |t: &str| t.matches("oxide-ide").count();
+        for before in [
+            "[mcp_servers.oxide-ide] # ours\ncommand = \"/a/oxide\"\nargs = [\"mcp\"]\n",
+            "mcp_servers.oxide-ide.command = \"/a/oxide\"\nmcp_servers.oxide-ide.args = [\"mcp\"]\n",
+            "mcp_servers = { oxide-ide = { command = \"/a/oxide\", args = [\"mcp\"] }, other = { command = \"x\" } }\n",
+            "[mcp_servers]\n\"oxide-ide\" = { command = \"/a/oxide\" }\n",
+        ] {
+            let after = edit_config(before, Some(&e)).unwrap();
+            toml::from_str::<toml::Table>(&after).unwrap_or_else(|x| panic!("{after}: {x}"));
+            assert_eq!(count(&after), 1, "{after}");
+            assert!(
+                after.contains("/b/oxide") && !after.contains("/a/oxide"),
+                "{after}"
+            );
+            let removed = edit_config(&after, None).unwrap();
+            assert!(!(mcp_client().has)(&removed, "oxide-ide"), "{removed}");
+        }
+        let kept = edit_config(
+            "# top\n[mcp_servers.other] # theirs\ncommand = \"x\"\n",
+            Some(&e),
+        )
+        .unwrap();
+        assert!(
+            kept.contains("# top") && kept.contains("# theirs"),
+            "{kept}"
+        );
+        assert!(edit_config("mcp_servers = 3\n", Some(&e)).is_err());
+        assert!(edit_config("[x\n", Some(&e)).is_err());
     }
 }

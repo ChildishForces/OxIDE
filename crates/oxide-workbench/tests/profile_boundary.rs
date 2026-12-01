@@ -96,6 +96,52 @@ fn sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// The platform files that may run package runners (D-708): the ACP
+/// registry's distribution kinds (`npx`, `uvx`), the same for every
+/// agent, and the built-in agents' `npx` fallback. No other platform file
+/// names one in code.
+const PACKAGE_RUNNERS: &[&str] = &["\"npm\"", "\"npx\"", "\"uvx\""];
+const RUNNERS_ALLOWED: &[&str] = &[
+    "oxide-workbench/src/agent_registry.rs",
+    "oxide-workbench/src/agents.rs",
+];
+
+#[test]
+fn package_runners_stay_with_agent_distribution() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut found = Vec::new();
+    for krate in PLATFORM {
+        let mut files = Vec::new();
+        sources(&crates.join(krate).join("src"), &mut files);
+        for f in files {
+            let rel = f
+                .strip_prefix(&crates)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if RUNNERS_ALLOWED.contains(&rel.as_str()) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&f).unwrap();
+            // Tests' sample data (a server's JSON) may name them.
+            let code = text.split("#[cfg(test)]").next().unwrap_or("");
+            for (n, line) in code.lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("");
+                for word in PACKAGE_RUNNERS {
+                    if code.contains(word) {
+                        found.push(format!("{rel}:{}: {word}: {}", n + 1, line.trim()));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "package runners outside the agents' distribution (D-708):\n{}",
+        found.join("\n")
+    );
+}
+
 /// The platform's documentation pages (D-431) name no language or tool
 /// either: those go in a profile's (or agent's) own pages.
 #[test]

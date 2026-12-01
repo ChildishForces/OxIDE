@@ -20,6 +20,8 @@ pub struct Prose {
     weight: f32,
     color: Paint,
     max: f32,
+    /// All of it in the monospace font (code shown as it is).
+    mono: bool,
     /// Shaped at a width, a scale and a colour.
     shaped: Option<(f32, f32, Color, ShapedLine)>,
 }
@@ -47,8 +49,28 @@ impl Prose {
             weight: 400.0,
             color: theme::UI_TEXT.into(),
             max: f32::INFINITY,
+            mono: false,
             shaped: None,
         }
+    }
+
+    /// Text as it is: backticks are kept, not read as code's marks (a
+    /// command shown for consent, D-700).
+    pub fn plain(text: &str) -> Self {
+        let mut p = Self::new("");
+        p.text = text.to_string();
+        p.spans = if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![(0..text.len(), false)]
+        };
+        p
+    }
+
+    /// Set in the monospace font, in its own colour (a command, a path).
+    pub fn mono(mut self) -> Self {
+        self.mono = true;
+        self
     }
 
     pub fn size(mut self, size: f32) -> Self {
@@ -84,13 +106,20 @@ impl Prose {
             style.weight = self.weight;
             style.line_height = 1.45;
             let code = theme::LINK_BRIGHT.get();
+            let mono = self.mono;
             let spans: Vec<(Range<usize>, SpanStyle)> = self
                 .spans
                 .iter()
                 .map(|(r, is_code)| {
                     (
                         r.clone(),
-                        if *is_code {
+                        if mono {
+                            SpanStyle {
+                                color,
+                                family: Some(theme::MONO_FONT),
+                                ..Default::default()
+                            }
+                        } else if *is_code {
                             SpanStyle {
                                 color: code,
                                 family: Some(theme::MONO_FONT),

@@ -12,7 +12,7 @@ OxIDE offers its own tools to coding agents through the Model Context Protocol (
 | Tool | What it does |
 |---|---|
 | `get_file_problems`, `lint_files` | A file's errors and warnings from its language server, as the editor and the [Problems window](doc:problems) show them, with each one's line, column and the line's text. A file that isn't open is opened out of sight so its server analyses it. |
-| `build_project` | Builds the project as **Build ▸ Build Project** ({{action:build.buildProject}}) does, and answers with whether it worked and the compiler's errors and warnings. |
+| `build_project` | Builds the project as **Build ▸ Build Project** ({{action:build.buildProject}}) does, and answers with whether it worked and the compiler's errors and warnings. You're asked first (see below). |
 | `get_symbol_info` | The documentation of the symbol at a line and column (Quick Documentation) and where it's declared. |
 | `search_symbol` | Finds declarations by name across the project and its libraries, as Go to Symbol does. |
 | `analyze_calls` | A function's callers or callees, a few levels deep (the [Call Hierarchy](doc:navigation)). |
@@ -24,8 +24,12 @@ OxIDE offers its own tools to coding agents through the Model Context Protocol (
 | `execute_terminal_command` | Runs a shell command in a tab of the [Terminal](doc:terminal), in the project's folder, and answers with its exit code and output. |
 | `get_all_open_file_paths`, `open_file_in_editor` | What's open in the editor; opening a file at a line. |
 | `list_directory_tree`, `search_file`, `search_text`, `search_regex` | The project's files as a tree, and searches through Find in Files' index, including text you haven't saved. |
-| `read_file`, `create_new_file`, `replace_text_in_file`, `apply_patch` | Reading and changing files as the editor has them. Every change goes through your open editors, and [Local History](doc:local-history) keeps what each file was. Only files in the project can be changed. |
+| `read_file`, `create_new_file`, `replace_text_in_file`, `apply_patch` | Reading and changing files as the editor has them. Every change goes through your open editors, and [Local History](doc:local-history) keeps what each file was. `apply_patch` checks the whole patch first: if any part doesn't fit, nothing is changed. It deletes only files (never a folder), to the Trash. |
 | `get_repositories`, `git_status` | The project's repository, its branch and remotes, and the files changed. |
+
+### What the tools can reach
+
+The tools read only the project's files, plus files you already have open in the editor (a library's source you went to, for example), and write only inside the project. A path outside it, or one that leads out of it through a symbolic link, is refused, and so are pipes, devices and files over 16 MB.
 
 The Preview and Documentation tools are there too: see [Coding agents](doc:coding-agents) and [Ask your agent about OxIDE](doc:agents-and-docs).
 
@@ -33,7 +37,13 @@ Long calls (a build, a run, a server still starting) answer when they're done or
 
 ### Running things: brave mode
 
-Before an agent runs a command in the Terminal or a run configuration, OxIDE asks: **Run on the Agent's Behalf?**, with what it would run, **Run** or **Cancel**. Tick **Don't ask again** in that dialog, or turn on **Run shell commands and run configurations without confirmation (brave mode)** in **Settings ▸ Tools ▸ MCP Server**, to let agents run things without asking.
+Before an agent runs a command in the Terminal or a run configuration, or builds the project, OxIDE asks **Run on the Agent's Behalf?** It shows everything that would run: the whole command, or the configuration's command line with any arguments, environment variables and folder the agent changed for this run. Every character is shown as it is: a run of spaces as **⟨N spaces⟩**, a tab as **⇥**, a line break as **⏎**, and control or invisible characters by their code (**⟨U+…⟩**), so nothing can be hidden off to the side. Long text wraps and scrolls. **Run** runs it; **Cancel**, which Return presses, doesn't.
+
+After an agent writes a build file (a build script, the project's manifest, the build tool's settings), the next problems check that saves files asks too, because checking runs the build. **Don't Check** gives the problems found without it.
+
+Tick **Don't ask again** in that dialog, or turn on **Run shell commands and run configurations without confirmation (brave mode)** in **Settings ▸ Tools ▸ MCP Server**, to let agents run and build without asking.
+
+In a project open in [Safe Mode](doc:project-security#safe-mode), these tools, and the ones that need a language server, a formatter, a preview or the build tool, wait until you trust the project.
 
 ## Agents inside OxIDE
 
@@ -44,9 +54,9 @@ A session started in OxIDE gets the tools through its own server, `oxide`, witho
 Coding agents' command-line tools, or any other MCP client on your computer, can use the tools while OxIDE runs. Open **Settings ▸ Tools ▸ MCP Server** ({{action:ide.settings}}):
 
 - **Enable MCP Server** starts the server (OxIDE asks you to confirm first). It listens on this computer only, at `http://127.0.0.1:<port>/mcp` (MCP's Streamable HTTP transport), and only clients that send its token are answered. **Port** is the port it tries first; if it's taken, the next free one is used.
-- **Clients Auto-Configuration** lists the clients OxIDE knows, whether each is installed and configured. **Auto-Configure** adds the IDE's server to the client's own settings as `oxide-ide`, keeping everything else in the file; **Remove** takes it out again. Restart the client afterwards.
+- **Clients Auto-Configuration** lists the clients OxIDE knows, whether each is installed and configured. **Auto-Configure** adds the IDE's server to the client's own settings as `oxide-ide`, keeping everything else in the file; **Remove** takes it out again. Restart the client afterwards. Before OxIDE first changes a client's file, it keeps a copy beside it (named `….oxide-backup`). The file is written whole or not at all, and a file OxIDE can't read or understand is left alone.
 - **Manual Client Configuration**: **Copy Stdio Config** copies the JSON that runs `oxide mcp` (for any client that starts MCP servers as programs), and **Copy HTTP Stream Config** the server's address with its token, for clients that connect to a URL. Keep the token to yourself.
 
-`oxide mcp` connects to the OxIDE that's running and passes everything through; a client started in a project folder gets that project's window, if it's open. Otherwise each tool takes `projectPath`, and a call without one goes to the window you used last. When OxIDE isn't running (or the server is off), `oxide mcp` serves only the documentation.
+`oxide mcp` connects to the OxIDE that's running and passes everything through; a client started in a project folder gets that project's window, if it's open. A client started in a folder that isn't in an open project is refused rather than sent to another project; it can name one with each tool's `projectPath`. A client that connects over HTTP without saying where it runs gets the project if only one is open, and otherwise must pass `projectPath`. When OxIDE isn't running (or the server is off), `oxide mcp` serves only the documentation.
 
 When a client that isn't configured starts in the Terminal, a banner at the top of the Terminal offers **Configure**, **Not Now** or **Don't Ask Again** (also **Suggest configuring a client that starts in the Terminal** on the settings page).

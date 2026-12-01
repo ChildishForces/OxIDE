@@ -14,8 +14,11 @@
 //!
 //! Positions are 1-based lines and columns (characters), as IntelliJ's
 //! tools take them. Paths are absolute or relative to the project; tools
-//! that write stay inside it. Running something asks you first unless
-//! Settings ▸ Tools ▸ MCP Server's brave mode is on.
+//! read only the project's files (and files an editor shows, D-699) and
+//! write only inside it, through no link out of it (D-698). Running or
+//! building something asks you first unless Settings ▸ Tools ▸ MCP
+//! Server's brave mode is on (D-700), and in Safe Mode waits for the
+//! project's trust (D-704).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -40,8 +43,9 @@ configurations and a file's run points; `execute_run_configuration` runs one and
 `execute_terminal_command` runs a shell command in the IDE's Terminal, both answering with the \
 output and exit code (the user may be asked first). `search_text`, `search_regex` and \
 `search_file` search the project through the IDE's index; `read_file`, `list_directory_tree`, \
-`create_new_file`, `replace_text_in_file` and `apply_patch` read and change files (unsaved \
-editor text included; Local History keeps what they were); `get_all_open_file_paths` and \
+`create_new_file`, `replace_text_in_file` and `apply_patch` read and change the project's files \
+(unsaved editor text included; Local History keeps what they were; paths outside the project \
+are refused); `get_all_open_file_paths` and \
 `open_file_in_editor` show what the user is looking at; `get_repositories` and `git_status` \
 give version control's state. Lines and columns are 1-based.";
 
@@ -452,6 +456,213 @@ pub fn dir_tree(
     out.join("\n")
 }
 
+/// The largest file the tools read from disk (bigger ones are refused, as
+/// are pipes and devices, which would never end).
+pub const MAX_READ: u64 = 16 * 1024 * 1024;
+
+/// A file on disk the tools may read as text: a regular file (after
+/// links) no bigger than [`MAX_READ`].
+pub fn readable_file(path: &Path) -> Result<(), String> {
+    let m = std::fs::metadata(path).map_err(|_| "no such file".to_string())?;
+    if !m.is_file() {
+        return Err(if m.is_dir() {
+            "it's a folder".into()
+        } else {
+            "it isn't a regular file (a pipe or a device)".into()
+        });
+    }
+    if m.len() > MAX_READ {
+        return Err(format!(
+            "it's too big ({} MB; at most {} MB)",
+            m.len() / (1024 * 1024),
+            MAX_READ / (1024 * 1024)
+        ));
+    }
+    Ok(())
+}
+
+/// Where an agent may read `path` (D-699, the user's): in the project
+/// (after links), or a file the IDE already shows in an editor (a
+/// library's source opened by Go to Declaration). The path as the IDE
+/// knows it: under `root` as given, links resolved.
+pub fn read_target(root: &Path, path: &Path, shown: &[PathBuf]) -> Result<PathBuf, String> {
+    if shown.iter().any(|s| s == path) {
+        return Ok(path.to_path_buf());
+    }
+    let croot = std::fs::canonicalize(root).map_err(|e| format!("the project's folder: {e}"))?;
+    let real = std::fs::canonicalize(path).map_err(|_| "no such file or folder".to_string())?;
+    let rel = real.strip_prefix(&croot).map_err(|_| {
+        "it isn't in the project (agents may read only the project's files, and files open in the editor)"
+            .to_string()
+    })?;
+    Ok(if rel.as_os_str().is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel)
+    })
+}
+
+/// Where an agent may write `path` (D-698): inside the project, with no
+/// `..`, through no link that leads out of it (a link inside it is
+/// followed; a dangling one is refused), and the file itself, if there,
+/// a regular file. The path as the IDE knows it (under `root` as given:
+/// editors' and Local History's) and the real one to write.
+pub fn write_target(root: &Path, path: &Path) -> Result<(PathBuf, PathBuf), String> {
+    use std::path::Component;
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err("`..` isn't allowed in a path that's written".into());
+    }
+    let croot = std::fs::canonicalize(root).map_err(|e| format!("the project's folder: {e}"))?;
+    let rel = path
+        .strip_prefix(root)
+        .or_else(|_| path.strip_prefix(&croot))
+        .map_err(|_| "it isn't in the project".to_string())?;
+    let parts: Vec<&std::ffi::OsStr> = rel
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(n) => Some(Ok(n)),
+            Component::CurDir => None,
+            _ => Some(Err(())),
+        })
+        .collect::<Result<_, _>>()
+        .map_err(|_| "it isn't in the project".to_string())?;
+    if parts.is_empty() {
+        return Err("that's the project's folder, not a file".into());
+    }
+    let mut real = croot.clone();
+    let mut missing = false;
+    for (i, name) in parts.iter().enumerate() {
+        let last = i + 1 == parts.len();
+        let next = real.join(name);
+        if missing {
+            real = next;
+            continue;
+        }
+        match std::fs::symlink_metadata(&next) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                missing = true;
+                real = next;
+            }
+            Err(e) => return Err(e.to_string()),
+            Ok(m) if m.file_type().is_symlink() => {
+                let to = std::fs::canonicalize(&next)
+                    .map_err(|_| format!("{} is a link to nothing", Path::new(name).display()))?;
+                if !to.starts_with(&croot) {
+                    return Err(format!("{} is a link out of the project", rel.display()));
+                }
+                let m = std::fs::metadata(&to).map_err(|e| e.to_string())?;
+                if (last && !m.is_file()) || (!last && !m.is_dir()) {
+                    return Err(format!("{} isn't a regular file", rel.display()));
+                }
+                real = to;
+            }
+            Ok(m) if !last && !m.is_dir() => {
+                return Err(format!("{} isn't a folder", Path::new(name).display()));
+            }
+            Ok(m) if last && !m.is_file() => {
+                return Err(format!("{} isn't a regular file", rel.display()));
+            }
+            Ok(_) => real = next,
+        }
+    }
+    Ok((root.join(rel), real))
+}
+
+/// Write `content` to `real` (from [`write_target`]): its folders made,
+/// checked again to be inside `root` once they are, and the file opened
+/// without following a link (one put there meanwhile fails the write).
+pub fn write_inside(root: &Path, real: &Path, content: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let croot = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
+    let dir = real.parent().ok_or("no folder to write in")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let cdir = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
+    if !cdir.starts_with(&croot) {
+        return Err("its folder is outside the project".into());
+    }
+    let name = real.file_name().ok_or("no file name")?;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: a link is opened, not followed.
+        o.custom_flags(0x0020_0000);
+    }
+    let mut f = o.open(cdir.join(name)).map_err(|e| e.to_string())?;
+    if !f.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("it isn't a regular file".into());
+    }
+    f.write_all(content).map_err(|e| e.to_string())
+}
+
+/// Whether `path` is a build file as `pattern` names it (D-703;
+/// `Contributions::build_files`): a file name, a path ending, or `*` and
+/// an ending.
+pub fn is_build_file(path: &Path, pattern: &str) -> bool {
+    let p = path.to_string_lossy().replace('\\', "/");
+    match pattern.strip_prefix('*') {
+        Some(end) => p.ends_with(end),
+        None => p == pattern || p.ends_with(&format!("/{pattern}")),
+    }
+}
+
+/// A command as the consent dialog shows it (D-700): every character
+/// visible. A tab is `⇥`, a line break `⏎` (then the break), a run of
+/// four or more spaces `⟨N spaces⟩`, control and invisible characters
+/// (zero-width, direction overrides) `⟨U+XXXX⟩`; long words get break
+/// opportunities so the text wraps.
+pub fn visible_command(s: &str) -> String {
+    let invisible = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{00AD}' | '\u{180E}')
+            || (c.is_whitespace() && c != ' ' && c != '\t' && c != '\n')
+    };
+    let mut out = String::new();
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    let mut word = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == ' ' {
+            let n = chars[i..].iter().take_while(|&&x| x == ' ').count();
+            if n >= 4 {
+                out.push_str(&format!(" \u{27e8}{n} spaces\u{27e9} "));
+            } else {
+                out.extend(std::iter::repeat_n(' ', n));
+            }
+            i += n;
+            word = 0;
+            continue;
+        }
+        match c {
+            '\t' => out.push_str("\u{21e5} "),
+            '\n' => out.push_str("\u{23ce}\n"),
+            c if invisible(c) => out.push_str(&format!("\u{27e8}U+{:04X}\u{27e9}", c as u32)),
+            c => {
+                out.push(c);
+                word += 1;
+                // A long word breaks (a zero-width space, shown only as
+                // a place to wrap).
+                if word >= 48 {
+                    out.push('\u{200B}');
+                    word = 0;
+                }
+                i += 1;
+                continue;
+            }
+        }
+        word = 0;
+        i += 1;
+    }
+    out
+}
+
 /// One file's part of a unified diff: its old and new paths (`None`:
 /// /dev/null) and its hunks.
 #[derive(Clone, Debug, PartialEq)]
@@ -602,6 +813,28 @@ pub fn apply_hunks(text: &str, hunks: &[Hunk]) -> Result<String, String> {
     Ok(out)
 }
 
+/// `t`'s lines from `start` (1-based), at most `max`, numbered as
+/// `read_file` gives them, with where to read on if there are more.
+pub fn numbered_lines(t: &str, start: usize, max: usize) -> String {
+    let start = start.max(1);
+    let total = t.lines().count();
+    let mut out: String = t
+        .lines()
+        .enumerate()
+        .skip(start - 1)
+        .take(max)
+        .map(|(i, l)| format!("{:>6}\t{l}\n", i + 1))
+        .collect();
+    let shown_end = (start - 1 + max).min(total);
+    if shown_end < total {
+        out.push_str(&format!(
+            "[lines {start}-{shown_end} of {total}; read on with start_line {}]\n",
+            shown_end + 1
+        ));
+    }
+    out
+}
+
 /// A hover's contents as Markdown (MarkupContent, MarkedString or a
 /// list of them).
 pub fn hover_text(v: &Value) -> String {
@@ -742,6 +975,10 @@ pub(crate) enum Wait {
         stage: ProblemStage,
         since: Instant,
         limit: Duration,
+        /// Asking whether the check on saving may run (an agent wrote a
+        /// build file, D-703), and whether it was skipped.
+        ask: Option<Consent>,
+        skipped: bool,
     },
     /// A file's server, then a request, then what to do with its answer.
     Lsp {
@@ -804,6 +1041,14 @@ pub(crate) enum Wait {
         brave: std::rc::Rc<std::cell::Cell<bool>>,
     },
 }
+
+/// A consent dialog on screen: its overlay, the choice, "Don't ask
+/// again".
+pub(crate) type Consent = (
+    WidgetId,
+    std::rc::Rc<std::cell::Cell<Option<usize>>>,
+    std::rc::Rc<std::cell::Cell<bool>>,
+);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ProblemStage {
@@ -913,30 +1158,37 @@ impl Workbench {
             .to_string()
     }
 
-    /// Whether `p` is in the project (for writing).
+    /// An agent wrote `path`: a build file is remembered (D-703).
+    pub(crate) fn agent_wrote(&mut self, path: &Path) {
+        if self.build_files.iter().any(|f| is_build_file(path, f)) {
+            self.agent_build_file = Some(path.to_path_buf());
+        }
+    }
+
+    /// Whether an agent may write `p` (D-698: [`write_target`]).
     fn in_project(&self, p: &Path) -> bool {
-        let canon = |x: &Path| std::fs::canonicalize(x).unwrap_or_else(|_| x.to_path_buf());
-        let root = canon(&self.root_dir);
-        // A file that doesn't exist yet: its nearest folder that does.
-        let mut probe = p.to_path_buf();
-        let mut tail = Vec::new();
-        while !probe.exists() {
-            let Some(name) = probe.file_name().map(|n| n.to_os_string()) else {
-                break;
-            };
-            tail.push(name);
-            if !probe.pop() {
-                break;
+        write_target(&self.root_dir, p).is_ok()
+    }
+
+    /// A path an agent gave, to read (D-699): in the project, or a file
+    /// an editor shows; else why not.
+    pub(crate) fn tool_read_path(&self, p: &str) -> Result<PathBuf, String> {
+        let shown: Vec<PathBuf> = self.all_docs().into_iter().map(|(_, p)| p).collect();
+        read_target(&self.root_dir, &self.tool_path(p), &shown)
+            .map_err(|e| format!("{}: {e}.", p.trim()))
+    }
+
+    /// Answer `call` with what `work` gives, run on a worker.
+    fn answer_on_worker(&self, call: ToolCall, work: impl FnOnce() -> Value + Send + 'static) {
+        let tx = self.tool_results.0.clone();
+        let wake = self.waker.clone();
+        std::thread::spawn(move || {
+            let v = work();
+            let _ = tx.send((call, v));
+            if let Some(w) = wake {
+                w.wake();
             }
-        }
-        let mut real = canon(&probe);
-        for t in tail.into_iter().rev() {
-            if t == ".." {
-                return false;
-            }
-            real.push(t);
-        }
-        real.starts_with(&root)
+        });
     }
 
     /// The editor showing `path`, or a hidden one opened for the tools
@@ -965,6 +1217,7 @@ impl Workbench {
             }
             return Some(e);
         }
+        readable_file(path).ok()?;
         let (text, format) = oxide_text::read_text(path).ok()?;
         let mut view = EditorView::new(
             &text,
@@ -1079,9 +1332,12 @@ impl Workbench {
                 };
                 let mut files = Vec::new();
                 for p in paths {
-                    let path = self.tool_path(&p);
-                    if !path.is_file() {
-                        return self.tool_fail(&call, format!("{p}: no such file."));
+                    let path = match self.tool_read_path(&p) {
+                        Ok(path) => path,
+                        Err(e) => return self.tool_fail(&call, e),
+                    };
+                    if let Err(e) = readable_file(&path) {
+                        return self.tool_fail(&call, format!("{p}: {e}."));
                     }
                     match self.editor_for_tool(tree, &path) {
                         Some(e) => files.push((path, e)),
@@ -1095,33 +1351,31 @@ impl Workbench {
                     stage: ProblemStage::Opening,
                     since: now,
                     limit: timeout(60_000),
+                    ask: None,
+                    skipped: false,
                 });
             }
-            "build_project" => {
-                let Some(b) = self.project_builds.iter().find_map(|b| b(&self.settings)) else {
-                    return self.tool_fail(
-                        &call,
-                        "Nothing builds this project (no build tool found for it).",
-                    );
-                };
-                self.tool_tag += 1;
-                let tag = self.tool_tag;
-                self.start_build(b, crate::builds::Purpose::Tool(tag));
-                self.tool_waits.push(Wait::Build {
-                    call,
-                    tag,
-                    since: now,
-                    limit: timeout(600_000),
-                });
+            // Builds and runs ask first (D-700, the user's), unless brave.
+            "build_project" | "execute_run_configuration" | "execute_terminal_command" => {
+                if call.name == "execute_terminal_command" && s("command").trim().is_empty() {
+                    return self.tool_fail(&call, "Say what to run (`command`).");
+                }
+                if self.settings.bool(BRAVE_KEY) {
+                    self.run_confirmed(tree, call);
+                } else {
+                    self.ask_to_run(tree, call);
+                }
             }
             "get_symbol_info" | "analyze_calls" => {
-                let path = self.tool_path(&s("filePath"));
-                let Some(editor) = path
-                    .is_file()
-                    .then(|| self.editor_for_tool(tree, &path))
-                    .flatten()
-                else {
-                    return self.tool_fail(&call, format!("{}: no such file.", s("filePath")));
+                let path = match self.tool_read_path(&s("filePath")) {
+                    Ok(path) => path,
+                    Err(e) => return self.tool_fail(&call, e),
+                };
+                if let Err(e) = readable_file(&path) {
+                    return self.tool_fail(&call, format!("{}: {e}.", s("filePath")));
+                }
+                let Some(editor) = self.editor_for_tool(tree, &path) else {
+                    return self.tool_fail(&call, format!("{}: can't read it.", s("filePath")));
                 };
                 let (Some(line), Some(col)) = (num(&a, "line"), num(&a, "column")) else {
                     return self.tool_fail(&call, "Say where (`line` and `column`, 1-based).");
@@ -1303,7 +1557,10 @@ impl Workbench {
                 }
                 let file = s("filePath");
                 if !file.trim().is_empty() {
-                    let path = self.tool_path(&file);
+                    let path = match self.tool_read_path(&file) {
+                        Ok(path) => path,
+                        Err(e) => return self.tool_fail(&call, e),
+                    };
                     let Some(source) = self.text_now(tree, &path) else {
                         return self.tool_fail(&call, format!("{file}: no such file."));
                     };
@@ -1323,16 +1580,6 @@ impl Workbench {
                     }
                 }
                 self.answer_tool(&call, text(out, false));
-            }
-            "execute_run_configuration" | "execute_terminal_command" => {
-                if call.name == "execute_terminal_command" && s("command").trim().is_empty() {
-                    return self.tool_fail(&call, "Say what to run (`command`).");
-                }
-                if self.settings.bool(BRAVE_KEY) {
-                    self.run_confirmed(tree, call);
-                } else {
-                    self.ask_to_run(tree, call);
-                }
             }
             "get_all_open_file_paths" => {
                 let active = self.editors.active().map(|d| d.path.clone());
@@ -1356,7 +1603,10 @@ impl Workbench {
                 );
             }
             "open_file_in_editor" => {
-                let path = self.tool_path(&s("filePath"));
+                let path = match self.tool_read_path(&s("filePath")) {
+                    Ok(path) => path,
+                    Err(e) => return self.tool_fail(&call, e),
+                };
                 if !path.is_file() {
                     return self.tool_fail(&call, format!("{}: no such file.", s("filePath")));
                 }
@@ -1374,7 +1624,10 @@ impl Workbench {
                 let dir = if d.trim().is_empty() {
                     self.root_dir.clone()
                 } else {
-                    self.tool_path(&d)
+                    match self.tool_read_path(&d) {
+                        Ok(dir) => dir,
+                        Err(e) => return self.tool_fail(&call, e),
+                    }
                 };
                 if !dir.is_dir() {
                     return self.tool_fail(&call, format!("{d}: no such folder."));
@@ -1393,39 +1646,48 @@ impl Workbench {
             "search_text" | "search_regex" | "search_file" => self.tool_search(tree, call),
             "read_file" => {
                 let p = s("file_path");
-                let path = self.tool_path(&p);
-                let Some(t) = self.text_now(tree, &path) else {
-                    return self.tool_fail(&call, format!("{p}: no such file, or it isn't text."));
+                let path = match self.tool_read_path(&p) {
+                    Ok(path) => path,
+                    Err(e) => return self.tool_fail(&call, e),
                 };
                 let start = num(&a, "start_line").unwrap_or(1).max(1) as usize;
                 let max = num(&a, "max_lines").unwrap_or(2000).clamp(1, 20_000) as usize;
-                let total = t.lines().count();
-                let mut out: String = t
-                    .lines()
-                    .enumerate()
-                    .skip(start - 1)
-                    .take(max)
-                    .map(|(i, l)| format!("{:>6}\t{l}\n", i + 1))
-                    .collect();
-                let shown_end = (start - 1 + max).min(total);
-                if shown_end < total {
-                    out.push_str(&format!(
-                        "[lines {start}-{shown_end} of {total}; read on with start_line {}]\n",
-                        shown_end + 1
-                    ));
-                }
-                self.answer_tool(&call, text(out, false));
+                // An editor's text, else the disk's, read on a worker (a
+                // slow disk doesn't hold the window; D-701).
+                let open = self
+                    .all_docs()
+                    .into_iter()
+                    .find(|(_, q)| *q == path)
+                    .and_then(|(e, _)| {
+                        tree.get_mut_quiet::<EditorView>(e).map(|v| v.buffer.text())
+                    });
+                self.answer_on_worker(call, move || {
+                    let t = match open {
+                        Some(t) => Ok(t),
+                        None => readable_file(&path).and_then(|()| {
+                            oxide_text::read_text(&path)
+                                .map(|(t, _)| t)
+                                .map_err(|_| "it isn't text".to_string())
+                        }),
+                    };
+                    match t {
+                        Ok(t) => text(numbered_lines(&t, start, max), false),
+                        Err(e) => text(format!("{p}: {e}."), true),
+                    }
+                });
             }
             "create_new_file" => {
                 let p = s("pathInProject");
                 if p.trim().is_empty() {
                     return self.tool_fail(&call, "Say where (`pathInProject`).");
                 }
-                let path = self.tool_path(&p);
-                if !self.in_project(&path) {
-                    return self.tool_fail(&call, "Files can only be created in the project.");
-                }
-                if path.exists() && a["overwrite"].as_bool() != Some(true) {
+                let path = match write_target(&self.root_dir, &self.tool_path(&p)) {
+                    Ok((path, _)) => path,
+                    Err(e) => return self.tool_fail(&call, format!("Can't create {p}: {e}.")),
+                };
+                if std::fs::symlink_metadata(&path).is_ok()
+                    && a["overwrite"].as_bool() != Some(true)
+                {
                     return self
                         .tool_fail(&call, format!("{p} exists (set overwrite to replace it)."));
                 }
@@ -1438,10 +1700,10 @@ impl Workbench {
             }
             "replace_text_in_file" => {
                 let p = s("pathInProject");
-                let path = self.tool_path(&p);
-                if !self.in_project(&path) {
-                    return self.tool_fail(&call, "Only files in the project can be changed.");
-                }
+                let path = match write_target(&self.root_dir, &self.tool_path(&p)) {
+                    Ok((path, _)) => path,
+                    Err(e) => return self.tool_fail(&call, format!("Can't change {p}: {e}.")),
+                };
                 let Some(now_text) = self.text_now(tree, &path) else {
                     return self.tool_fail(&call, format!("{p}: no such file."));
                 };
@@ -1719,15 +1981,24 @@ impl Workbench {
         });
     }
 
-    /// `apply_patch`: every file's hunks applied to its text as it is now
-    /// (all or nothing), then written as an agent's edit.
+    /// `apply_patch` (D-702): the whole patch checked first (every path
+    /// writable, every hunk matching, a deleted file a regular file, a
+    /// new one not there yet), so a patch that doesn't fit changes
+    /// nothing. Then deleted files go to the Trash (one that can't stops
+    /// it before anything is written) and the rest are written as an
+    /// agent's edits; a write that fails puts back those made before it.
     fn tool_apply_patch(&mut self, tree: &mut WidgetTree, call: &ToolCall) {
+        enum Change {
+            Write(PathBuf, String),
+            Delete(PathBuf, Option<String>),
+        }
         let patch = call.arguments["patch"].as_str().unwrap_or("");
         let files = match parse_patch(patch) {
             Ok(f) => f,
             Err(e) => return self.tool_fail(call, format!("Can't read the patch: {e}")),
         };
-        let mut writes: Vec<(PathBuf, Option<String>)> = Vec::new();
+        let mut plan: Vec<Change> = Vec::new();
+        let mut seen: Vec<PathBuf> = Vec::new();
         for f in &files {
             let target = f
                 .new
@@ -1735,104 +2006,281 @@ impl Workbench {
                 .or(f.old.as_ref())
                 .cloned()
                 .unwrap_or_default();
-            let path = self.tool_path(&target);
-            if !self.in_project(&path) {
-                return self.tool_fail(call, format!("{target} isn't in the project."));
+            let fail = |why: String| format!("{target}: {why}. Nothing was changed.");
+            if target.trim().is_empty() {
+                return self.tool_fail(
+                    call,
+                    "A file in the patch has no path. Nothing was changed.",
+                );
             }
-            if f.new.is_none() {
-                writes.push((path, None));
-                continue;
-            }
-            let current = match &f.old {
-                None => String::new(),
-                Some(o) => match self.text_now(tree, &self.tool_path(o)) {
-                    Some(t) => t,
-                    None => return self.tool_fail(call, format!("{o}: no such file.")),
-                },
+            let path = match write_target(&self.root_dir, &self.tool_path(&target)) {
+                Ok((path, _)) => path,
+                Err(e) => return self.tool_fail(call, fail(e)),
             };
-            match apply_hunks(&current, &f.hunks) {
-                Ok(t) => writes.push((path, Some(t))),
-                Err(e) => {
-                    return self.tool_fail(call, format!("{target}: {e}. Nothing was changed."));
+            if seen.contains(&path) {
+                return self.tool_fail(call, fail("it's in the patch twice".into()));
+            }
+            seen.push(path.clone());
+            match (&f.old, &f.new) {
+                (_, None) => {
+                    // Only a regular file is deleted: never a folder (the
+                    // project's own included), a link or a device.
+                    let regular =
+                        std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file());
+                    if !regular {
+                        return self.tool_fail(
+                            call,
+                            fail("only a file can be deleted (not a folder or a link)".into()),
+                        );
+                    }
+                    let now = self.text_now(tree, &path);
+                    if !f.hunks.is_empty()
+                        && now
+                            .as_deref()
+                            .is_none_or(|t| apply_hunks(t, &f.hunks).is_err())
+                    {
+                        return self.tool_fail(
+                            call,
+                            fail("the text the patch deletes isn't the file's".into()),
+                        );
+                    }
+                    plan.push(Change::Delete(path, now));
+                }
+                (None, Some(_)) => {
+                    if std::fs::symlink_metadata(&path).is_ok() {
+                        return self
+                            .tool_fail(call, fail("it's new in the patch but exists".into()));
+                    }
+                    match apply_hunks("", &f.hunks) {
+                        Ok(t) => plan.push(Change::Write(path, t)),
+                        Err(e) => return self.tool_fail(call, fail(e)),
+                    }
+                }
+                (Some(o), Some(_)) => {
+                    let current = match self.tool_read_path(o) {
+                        Ok(op) => self.text_now(tree, &op),
+                        Err(_) => None,
+                    };
+                    let Some(current) = current else {
+                        return self.tool_fail(
+                            call,
+                            format!("{o}: no such file in the project. Nothing was changed."),
+                        );
+                    };
+                    match apply_hunks(&current, &f.hunks) {
+                        Ok(t) => plan.push(Change::Write(path, t)),
+                        Err(e) => return self.tool_fail(call, fail(e)),
+                    }
                 }
             }
         }
         let mut done = Vec::new();
-        for (path, t) in writes {
-            match t {
-                Some(t) => {
-                    if let Err(e) = self.agent_write(tree, &path, &t) {
-                        return self
-                            .tool_fail(call, format!("Can't write {}: {e}", self.rel(&path)));
-                    }
-                    done.push(format!("M {}", self.rel(&path)));
+        let mut trashed: Vec<String> = Vec::new();
+        let in_trash = |trashed: &[String]| {
+            if trashed.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " ({} went to the Trash first: restore from there)",
+                    trashed.join(", ")
+                )
+            }
+        };
+        for c in &plan {
+            if let Change::Delete(path, before) = c {
+                if let Some(old) = before {
+                    self.history.record(path, old, "Before an agent's edit");
                 }
-                None => {
-                    if let Some(old) = self.text_now(tree, &path) {
-                        self.history.record(&path, &old, "Before an agent's edit");
+                self.close_docs_under(tree, path);
+                if !oxide_ui::move_to_trash(path) {
+                    return self.tool_fail(
+                        call,
+                        format!(
+                            "Couldn't move {} to the Trash; nothing else was changed{}.",
+                            self.rel(path),
+                            in_trash(&trashed)
+                        ),
+                    );
+                }
+                trashed.push(self.rel(path));
+                done.push(format!("D {}", self.rel(path)));
+            }
+        }
+        let mut written: Vec<(PathBuf, Option<String>)> = Vec::new();
+        for c in &plan {
+            if let Change::Write(path, t) = c {
+                match self.agent_write(tree, path, t) {
+                    Ok(before) => {
+                        written.push((path.clone(), before));
+                        done.push(format!("M {}", self.rel(path)));
                     }
-                    self.delete_path(tree, &path);
-                    done.push(format!("D {}", self.rel(&path)));
+                    Err(e) => {
+                        // What was written goes back as it was.
+                        for (p, before) in written.into_iter().rev() {
+                            match before {
+                                Some(b) => {
+                                    let _ = self.agent_write(tree, &p, &b);
+                                }
+                                None => {
+                                    self.close_docs_under(tree, &p);
+                                    let _ = std::fs::remove_file(&p);
+                                }
+                            }
+                        }
+                        return self.tool_fail(
+                            call,
+                            format!(
+                                "Can't write {}: {e}. The files written before it are as they were{}.",
+                                self.rel(path),
+                                in_trash(&trashed)
+                            ),
+                        );
+                    }
                 }
             }
         }
         self.answer_tool(call, text(format!("Applied:\n{}", done.join("\n")), false));
     }
 
-    /// Ask before an agent runs something (IntelliJ's confirmation; brave
-    /// mode skips it).
-    fn ask_to_run(&mut self, tree: &mut WidgetTree, call: ToolCall) {
-        let a = &call.arguments;
-        let what = if call.name == "execute_terminal_command" {
-            format!("$ {}", a["command"].as_str().unwrap_or(""))
-        } else {
-            match a["configurationName"].as_str() {
-                Some(n) if !n.is_empty() => format!("Run configuration \u{2018}{n}\u{2019}"),
-                _ => format!(
-                    "The run point at {}:{}",
-                    a["filePath"].as_str().unwrap_or("?"),
-                    num(a, "line").unwrap_or(0)
-                ),
-            }
+    /// A configuration's name for an `execute_run_configuration` call:
+    /// `configurationName`, or the run point at `filePath`'s `line`.
+    fn run_name(&mut self, tree: &mut WidgetTree, a: &Value) -> Result<String, String> {
+        let name = a["configurationName"].as_str().unwrap_or("").to_string();
+        if !name.is_empty() {
+            return Ok(name);
+        }
+        let file = a["filePath"].as_str().unwrap_or("");
+        let Some(line) = num(a, "line") else {
+            return Err("Say which configuration (`configurationName`), or a run point (`filePath` and `line`).".into());
         };
+        let path = self.tool_read_path(file)?;
+        let Some(source) = self.text_now(tree, &path) else {
+            return Err(format!("{file}: no such file."));
+        };
+        let ext = crate::language::file_ext(&path).unwrap_or_default();
+        let markers = self
+            .run_markers
+            .iter()
+            .find(|(exts, _)| exts.contains(&ext.as_str()))
+            .map(|(_, m)| m.markers(&path, &source))
+            .unwrap_or_default();
+        let Some(m) = markers.iter().find(|m| m.line + 1 == line as usize) else {
+            let lines: Vec<String> = markers.iter().map(|m| (m.line + 1).to_string()).collect();
+            return Err(if lines.is_empty() {
+                format!("{file} has no run points.")
+            } else {
+                format!(
+                    "No run point on line {line}; there are on lines {}.",
+                    lines.join(", ")
+                )
+            });
+        };
+        Ok(self.marker_configuration(m))
+    }
+
+    /// The folder a run's `workingDirectory` names: one of the project's.
+    fn run_folder(&self, d: &str) -> Result<PathBuf, String> {
+        let dir = self.tool_read_path(d)?;
+        if !dir.is_dir() {
+            return Err(format!("{d}: not a folder."));
+        }
+        Ok(dir)
+    }
+
+    /// What the consent dialog says a call would run (D-700): its lead
+    /// line, and what runs as label and text pairs, the text shown as it
+    /// is ([`visible_command`]). Errors are the call's answer.
+    pub(crate) fn run_consent(
+        &mut self,
+        tree: &mut WidgetTree,
+        call: &ToolCall,
+    ) -> Result<(String, Vec<(String, String)>), String> {
+        let a = &call.arguments;
         let who = match call.from {
             crate::agent_tools::Caller::Agent(_) => "An agent",
             crate::agent_tools::Caller::Remote(_) => "An MCP client",
         };
-        let brave: std::rc::Rc<std::cell::Cell<bool>> = std::rc::Rc::default();
-        let b = brave.clone();
-        let content: oxide_ui::kit::widgets::DialogContent = Box::new(move |tree, body| {
-            let row = tree.add_child(
-                body,
-                oxide_ui::kit::widgets::Panel::new(oxide_ui::kit::taffy::Style {
-                    padding: oxide_ui::kit::taffy::Rect {
-                        left: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
-                        right: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
-                        top: oxide_ui::kit::taffy::LengthPercentage::length(10.0),
-                        bottom: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
-                    },
-                    ..Default::default()
-                }),
-            );
-            tree.add_child(
-                row,
-                oxide_ui::kit::widgets::Toggle::new(
-                    "Don't ask again (brave mode: run without asking)",
-                    false,
-                )
-                .on_change(move |_, on| b.set(on)),
-            );
-        });
-        let first = format!("{who} wants to run:");
-        let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show_with(
-            tree,
-            "Run on the Agent's Behalf?",
-            &[&first, &what],
-            Some(content),
-            &["Run", "Cancel"],
-            0,
-            1,
-        );
+        let line = |c: &crate::profile::RunConfig| {
+            std::iter::once(c.program.clone())
+                .chain(c.args.iter().cloned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        match call.name.as_str() {
+            "execute_terminal_command" => Ok((
+                format!("{who} wants to run a command in the Terminal, in the project's folder:"),
+                vec![(
+                    "Command".into(),
+                    a["command"].as_str().unwrap_or("").to_string(),
+                )],
+            )),
+            "build_project" => {
+                let Some(b) = self.project_builds.iter().find_map(|b| b(&self.settings)) else {
+                    return Err("Nothing builds this project (no build tool found for it).".into());
+                };
+                Ok((
+                    format!("{who} wants to build the project ({}):", b.title),
+                    vec![("Command".into(), line(&b.config))],
+                ))
+            }
+            _ => {
+                let name = self.run_name(tree, a)?;
+                let Some(config) = self.run_configs.get(&name).cloned() else {
+                    let names: Vec<String> = self
+                        .run_configs
+                        .list
+                        .iter()
+                        .map(|c| c.name.clone())
+                        .collect();
+                    return Err(format!(
+                        "No configuration \u{2018}{name}\u{2019}. There are: {}.",
+                        names.join(", ")
+                    ));
+                };
+                let mut rows = vec![(
+                    "Command".to_string(),
+                    self.run_configs
+                        .command(&self.root_dir, &config)
+                        .map_or_else(|e| format!("(can't tell: {e})"), |c| line(&c)),
+                )];
+                if let Some(x) = a["programArguments"]
+                    .as_str()
+                    .filter(|x| !x.trim().is_empty())
+                {
+                    rows.push(("Arguments added".into(), x.to_string()));
+                }
+                if let Some(env) = a["envs"].as_object().filter(|e| !e.is_empty()) {
+                    let vars: Vec<String> = env
+                        .iter()
+                        .map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or("")))
+                        .collect();
+                    rows.push(("Environment".into(), vars.join("\n")));
+                }
+                if let Some(d) = a["workingDirectory"]
+                    .as_str()
+                    .filter(|d| !d.trim().is_empty())
+                {
+                    let dir = self.run_folder(d)?;
+                    rows.push(("In the folder".into(), dir.display().to_string()));
+                }
+                Ok((
+                    format!("{who} wants to run the configuration \u{2018}{name}\u{2019}:"),
+                    rows,
+                ))
+            }
+        }
+    }
+
+    /// Ask before an agent runs or builds something (IntelliJ's
+    /// confirmation; brave mode skips it). Everything that would run is
+    /// shown, every character visible, in a box that wraps and scrolls;
+    /// Return is Cancel (D-700).
+    fn ask_to_run(&mut self, tree: &mut WidgetTree, call: ToolCall) {
+        let (first, rows) = match self.run_consent(tree, &call) {
+            Ok(x) => x,
+            Err(e) => return self.tool_fail(&call, e),
+        };
+        let (overlay, choice, brave) = consent_dialog(tree, &first, &rows, &["Run", "Cancel"]);
         self.tool_waits.push(Wait::Confirm {
             call,
             overlay,
@@ -1841,7 +2289,8 @@ impl Workbench {
         });
     }
 
-    /// Run what was asked (confirmed, or in brave mode).
+    /// Run what was asked (confirmed, or in brave mode): a command in the
+    /// Terminal, a configuration, or the build.
     fn run_confirmed(&mut self, tree: &mut WidgetTree, call: ToolCall) {
         let a = call.arguments.clone();
         let lines = num(&a, "maxLinesCount").unwrap_or(1000).clamp(1, 100_000) as usize;
@@ -1851,6 +2300,28 @@ impl Workbench {
                 .clamp(1_000, 3_600_000),
         );
         let now = Instant::now();
+        if call.name == "build_project" {
+            let Some(b) = self.project_builds.iter().find_map(|b| b(&self.settings)) else {
+                return self.tool_fail(
+                    &call,
+                    "Nothing builds this project (no build tool found for it).",
+                );
+            };
+            self.tool_tag += 1;
+            let tag = self.tool_tag;
+            self.start_build(b, crate::builds::Purpose::Tool(tag));
+            self.tool_waits.push(Wait::Build {
+                call,
+                tag,
+                since: now,
+                limit: Duration::from_millis(
+                    num(&a, "timeout")
+                        .unwrap_or(600_000)
+                        .clamp(1_000, 3_600_000),
+                ),
+            });
+            return;
+        }
         if call.name == "execute_terminal_command" {
             self.tool_tag += 1;
             let tag = self.tool_tag;
@@ -1870,39 +2341,10 @@ impl Workbench {
             return;
         }
         // A run point: its configuration (made temporary, as a ▶'s).
-        let mut name = a["configurationName"].as_str().unwrap_or("").to_string();
-        if name.is_empty() {
-            let file = a["filePath"].as_str().unwrap_or("");
-            let Some(line) = num(&a, "line") else {
-                return self.tool_fail(&call, "Say which configuration (`configurationName`), or a run point (`filePath` and `line`).");
-            };
-            let path = self.tool_path(file);
-            let Some(source) = self.text_now(tree, &path) else {
-                return self.tool_fail(&call, format!("{file}: no such file."));
-            };
-            let ext = crate::language::file_ext(&path).unwrap_or_default();
-            let markers = self
-                .run_markers
-                .iter()
-                .find(|(exts, _)| exts.contains(&ext.as_str()))
-                .map(|(_, m)| m.markers(&path, &source))
-                .unwrap_or_default();
-            let Some(m) = markers.iter().find(|m| m.line + 1 == line as usize) else {
-                let lines: Vec<String> = markers.iter().map(|m| (m.line + 1).to_string()).collect();
-                return self.tool_fail(
-                    &call,
-                    if lines.is_empty() {
-                        format!("{file} has no run points.")
-                    } else {
-                        format!(
-                            "No run point on line {line}; there are on lines {}.",
-                            lines.join(", ")
-                        )
-                    },
-                );
-            };
-            name = self.marker_configuration(m);
-        }
+        let name = match self.run_name(tree, &a) {
+            Ok(n) => n,
+            Err(e) => return self.tool_fail(&call, e),
+        };
         let Some(config) = self.run_configs.get(&name).cloned() else {
             let names: Vec<String> = self
                 .run_configs
@@ -1946,10 +2388,13 @@ impl Workbench {
                 .as_str()
                 .filter(|d| !d.trim().is_empty())
             {
-                cmd.cwd = self.tool_path(d);
+                match self.run_folder(d) {
+                    Ok(dir) => cmd.cwd = dir,
+                    Err(e) => return self.tool_fail(&call, e),
+                }
             }
-            self.run
-                .start_with(cmd, None, crate::run::StartOptions::default());
+            // Through Safe Mode's hold, as any run (D-704).
+            self.start_run(cmd, None, crate::run::StartOptions::default());
         } else {
             self.run_configuration(&name);
         }
@@ -2022,6 +2467,8 @@ impl Workbench {
                 mut stage,
                 since,
                 limit,
+                mut ask,
+                mut skipped,
             } => {
                 let waited = since.elapsed();
                 let ready = files
@@ -2035,6 +2482,73 @@ impl Workbench {
                 // on saving (a build's warnings) checks them; then, once
                 // it has been idle a moment, the problems asked for again
                 // (the commit checks' Analyze code, D-652).
+                // An agent wrote a build file (D-703, the user's): the
+                // check that saving starts runs the build, so it's asked
+                // about first, unless brave mode is on.
+                if stage == ProblemStage::Opening
+                    && ready
+                    && ask.is_none()
+                    && !skipped
+                    && !self.settings.bool(BRAVE_KEY)
+                    && let Some(file) = self.agent_build_file.clone()
+                {
+                    let first = format!(
+                        "{} changed {}, a build file. Checking the project as its files are saved runs the build (its build scripts, what its configuration names):",
+                        match call.from {
+                            crate::agent_tools::Caller::Agent(_) => "An agent",
+                            crate::agent_tools::Caller::Remote(_) => "An MCP client",
+                        },
+                        self.rel(&file)
+                    );
+                    ask = Some(consent_dialog(
+                        tree,
+                        &first,
+                        &[("Build file".into(), self.rel(&file))],
+                        &["Check", "Don't Check"],
+                    ));
+                }
+                if stage == ProblemStage::Opening
+                    && let Some((overlay, choice, brave)) = ask.clone()
+                {
+                    match choice.get() {
+                        None if tree.is_overlay(overlay) && !late => {
+                            return Some(Wait::Problems {
+                                call,
+                                files,
+                                min,
+                                stage,
+                                since,
+                                limit,
+                                ask,
+                                skipped,
+                            });
+                        }
+                        Some(0) => {
+                            tree.close_overlay(overlay);
+                            if brave.get() {
+                                self.settings.set(
+                                    BRAVE_KEY,
+                                    Some(Value::Bool(true)),
+                                    crate::settings::Scope::Global,
+                                );
+                                self.save_settings();
+                            }
+                            self.agent_build_file = None;
+                        }
+                        _ => {
+                            tree.close_overlay(overlay);
+                            skipped = true;
+                        }
+                    }
+                    ask = None;
+                    if skipped {
+                        // No save, so no check: the servers' own analysis.
+                        for (_, e) in &files {
+                            self.analysis.repull_diagnostics(*e);
+                        }
+                        stage = ProblemStage::Pulled;
+                    }
+                }
                 if stage == ProblemStage::Opening && ready {
                     for (_, e) in &files {
                         self.analysis.notify_saved(*e);
@@ -2065,6 +2579,8 @@ impl Workbench {
                         stage,
                         since,
                         limit,
+                        ask,
+                        skipped,
                     });
                 }
                 if !(stage == ProblemStage::Pulled && ready) && !late {
@@ -2075,6 +2591,8 @@ impl Workbench {
                         stage,
                         since,
                         limit,
+                        ask,
+                        skipped,
                     });
                 }
                 let mut out = Vec::new();
@@ -2131,6 +2649,8 @@ impl Workbench {
                 };
                 if late {
                     v = json!({ "result": v, "note": "The analysis hadn't finished in time: these are the problems found so far." });
+                } else if skipped {
+                    v = json!({ "result": v, "note": "The check that runs on saving was skipped (a build file changed and the user didn't allow it to run): these are the language server's own problems." });
                 }
                 self.answer_tool(
                     &call,
@@ -2915,6 +3435,113 @@ impl Workbench {
     }
 }
 
+/// The consent dialog (D-700): "Run on the Agent's Behalf?", `first`,
+/// then each of `rows` (a label, then its text shown as it is, every
+/// character visible, in the monospace font) in a box that wraps and
+/// scrolls, so nothing in it can push the rest away; "Don't ask again";
+/// `buttons`, the last of them the default (Return) and Escape's. The
+/// overlay, the choice, and whether brave mode was asked for.
+pub(crate) fn consent_dialog(
+    tree: &mut WidgetTree,
+    first: &str,
+    rows: &[(String, String)],
+    buttons: &[&str],
+) -> Consent {
+    use oxide_ui::kit::taffy::{Dimension, LengthPercentage, LengthPercentageAuto, Size, Style};
+    use oxide_ui::kit::widgets::{Label, Panel, Prose, Toggle};
+    use oxide_ui::theme;
+    let brave: std::rc::Rc<std::cell::Cell<bool>> = std::rc::Rc::default();
+    let b = brave.clone();
+    let rows: Vec<(String, String)> = rows
+        .iter()
+        .map(|(l, t)| (l.clone(), visible_command(t)))
+        .collect();
+    let content: oxide_ui::kit::widgets::DialogContent = Box::new(move |tree, body| {
+        let px = LengthPercentage::length;
+        let frame = tree.add_child(
+            body,
+            Panel::new(Style {
+                flex_direction: oxide_ui::kit::taffy::FlexDirection::Column,
+                size: Size {
+                    width: Dimension::length(560.0),
+                    height: Dimension::auto(),
+                },
+                max_size: Size {
+                    width: LengthPercentageAuto::length(560.0),
+                    height: LengthPercentageAuto::length(240.0),
+                },
+                margin: oxide_ui::kit::taffy::Rect {
+                    left: LengthPercentageAuto::length(0.0),
+                    right: LengthPercentageAuto::length(0.0),
+                    top: LengthPercentageAuto::length(8.0),
+                    bottom: LengthPercentageAuto::length(0.0),
+                },
+                ..Default::default()
+            })
+            .background(theme::CARD)
+            .rounded(6.0),
+        );
+        let (_, doc) = oxide_ui::kit::widgets::scroll_view(
+            tree,
+            frame,
+            Style {
+                padding: oxide_ui::kit::taffy::Rect {
+                    left: px(10.0),
+                    right: px(10.0),
+                    top: px(8.0),
+                    bottom: px(8.0),
+                },
+                gap: Size {
+                    width: px(0.0),
+                    height: px(4.0),
+                },
+                size: Size {
+                    width: Dimension::percent(1.0),
+                    height: Dimension::auto(),
+                },
+                ..Default::default()
+            },
+        );
+        for (label, text) in &rows {
+            tree.add_child(
+                doc,
+                Label::new(label.as_str())
+                    .size(11.0)
+                    .color(theme::UI_TEXT_SECONDARY),
+            );
+            tree.add_child(doc, Prose::plain(text).mono().size(12.0).max_width(530.0));
+        }
+        let row = tree.add_child(
+            body,
+            Panel::new(Style {
+                padding: oxide_ui::kit::taffy::Rect {
+                    left: px(0.0),
+                    right: px(0.0),
+                    top: px(10.0),
+                    bottom: px(0.0),
+                },
+                ..Default::default()
+            }),
+        );
+        tree.add_child(
+            row,
+            Toggle::new("Don't ask again (brave mode: run without asking)", false)
+                .on_change(move |_, on| b.set(on)),
+        );
+    });
+    let last = buttons.len().saturating_sub(1);
+    let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show_with(
+        tree,
+        "Run on the Agent's Behalf?",
+        &[first],
+        Some(content),
+        buttons,
+        last,
+        last,
+    );
+    (overlay, choice, brave)
+}
+
 /// Settings ▸ Tools ▸ MCP Server's brave mode: agents' runs aren't asked
 /// about.
 pub const BRAVE_KEY: &str = "mcp.brave";
@@ -3259,6 +3886,533 @@ mod tests {
         let (t, _) =
             body(&call(&mut wb, &mut tree, "get_run_configurations", json!({}), 2).unwrap());
         assert!(t.starts_with("Run configurations:"), "{t}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn temp_root(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("oxide-paths-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("proj/src")).unwrap();
+        std::fs::create_dir_all(d.join("outside")).unwrap();
+        d
+    }
+
+    /// Writes stay in the project (D-698): no `..`, no link out of it
+    /// (dangling or not, a folder's or the file's), no folder or device;
+    /// a link inside it is followed.
+    #[cfg(unix)]
+    #[test]
+    fn writes_never_leave_the_project() {
+        use std::os::unix::fs::symlink;
+        let d = temp_root("write");
+        let root = d.join("proj");
+        symlink(d.join("outside/made.txt"), root.join("dangling")).unwrap();
+        symlink(d.join("outside"), root.join("out")).unwrap();
+        std::fs::write(d.join("outside/f.txt"), "x").unwrap();
+        symlink(d.join("outside/f.txt"), root.join("file-link")).unwrap();
+        std::fs::write(root.join("src/a.txt"), "a").unwrap();
+        symlink(root.join("src"), root.join("src-link")).unwrap();
+        let w = |p: &str| write_target(&root, &root.join(p));
+        assert!(w("dangling").is_err(), "a dangling link out");
+        assert!(w("out/new.txt").is_err(), "a folder link out");
+        assert!(w("file-link").is_err(), "a file link out");
+        assert!(w("../outside/x.txt").is_err());
+        assert!(w("src/../a.txt").is_err(), "no `..` at all");
+        assert!(w("src").is_err(), "a folder");
+        assert!(w("").is_err(), "the project itself");
+        assert!(write_target(&root, Path::new("/etc/hosts")).is_err());
+        let (known, real) = w("src-link/a.txt").unwrap();
+        assert_eq!(known, root.join("src-link/a.txt"));
+        assert!(real.ends_with("proj/src/a.txt"));
+        let (_, real) = w("src/new/deep.txt").unwrap();
+        write_inside(&root, &real, b"n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("src/new/deep.txt")).unwrap(),
+            "n"
+        );
+        // A link put in place after the check isn't followed.
+        let (_, real) = w("late.txt").unwrap();
+        symlink(d.join("outside/late.txt"), root.join("late.txt")).unwrap();
+        assert!(write_inside(&root, &real, b"x").is_err());
+        assert!(!d.join("outside/late.txt").exists());
+        assert!(!d.join("outside/made.txt").exists());
+        let fifo = root.join("fifo");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(w("fifo").is_err(), "a pipe");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Reads stay in the project, or a file an editor shows (D-699), and
+    /// only regular files of a sane size are read (D-701).
+    #[cfg(unix)]
+    #[test]
+    fn reads_stay_in_the_project() {
+        let d = temp_root("read");
+        let root = d.join("proj");
+        std::fs::write(root.join("src/a.txt"), "a").unwrap();
+        std::fs::write(d.join("outside/secret.txt"), "s").unwrap();
+        std::os::unix::fs::symlink(d.join("outside"), root.join("out")).unwrap();
+        assert_eq!(
+            read_target(&root, &root.join("src/../src/a.txt"), &[]).unwrap(),
+            root.join("src/a.txt")
+        );
+        assert!(read_target(&root, &d.join("outside/secret.txt"), &[]).is_err());
+        assert!(read_target(&root, &root.join("out/secret.txt"), &[]).is_err());
+        assert!(read_target(&root, Path::new("/etc/hosts"), &[]).is_err());
+        let shown = vec![d.join("outside/secret.txt")];
+        assert!(read_target(&root, &d.join("outside/secret.txt"), &shown).is_ok());
+        let fifo = root.join("fifo");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(readable_file(&fifo).is_err());
+        assert!(readable_file(&root.join("src")).is_err());
+        assert!(readable_file(&root.join("src/a.txt")).is_ok());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The tools refuse what's outside the project and never hang on a
+    /// pipe (D-699, D-701).
+    #[cfg(unix)]
+    #[test]
+    fn tools_refuse_outside_paths_and_pipes() {
+        let (mut tree, mut wb, dir) = bench("outside");
+        let outside = dir.with_file_name(format!("oxide-outside-{}", std::process::id()));
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("s.txt"), "secret").unwrap();
+        std::os::unix::fs::symlink(outside.join("s.txt"), dir.join("dangle-in")).unwrap();
+        std::os::unix::fs::symlink(outside.join("made.txt"), dir.join("dangling")).unwrap();
+        let o = outside.join("s.txt").display().to_string();
+        for (tool, args) in [
+            ("read_file", json!({ "file_path": o })),
+            ("read_file", json!({ "file_path": "dangle-in" })),
+            (
+                "list_directory_tree",
+                json!({ "directoryPath": outside.display().to_string() }),
+            ),
+            ("open_file_in_editor", json!({ "filePath": o })),
+            ("get_file_problems", json!({ "filePath": o })),
+            (
+                "get_symbol_info",
+                json!({ "filePath": o, "line": 1, "column": 1 }),
+            ),
+            ("get_run_configurations", json!({ "filePath": o })),
+            (
+                "create_new_file",
+                json!({ "pathInProject": "dangling", "text": "x" }),
+            ),
+            (
+                "replace_text_in_file",
+                json!({ "pathInProject": "dangle-in", "oldText": "secret", "newText": "x" }),
+            ),
+        ] {
+            let (t, err) = body(&call(&mut wb, &mut tree, tool, args, 2).unwrap());
+            assert!(err, "{tool}: {t}");
+            assert!(
+                !t.contains("secret\n") && !t.contains("\tsecret"),
+                "{tool}: {t}"
+            );
+        }
+        assert!(!outside.join("made.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(outside.join("s.txt")).unwrap(),
+            "secret"
+        );
+        let fifo = dir.join("fifo");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (t, err) = body(
+            &call(
+                &mut wb,
+                &mut tree,
+                "read_file",
+                json!({ "file_path": "fifo" }),
+                5,
+            )
+            .unwrap(),
+        );
+        assert!(err && t.contains("regular file"), "{t}");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    /// A patch deletes only regular files, never the project or a folder;
+    /// one that doesn't fit changes nothing (D-702).
+    #[test]
+    fn patches_delete_only_files_and_change_all_or_nothing() {
+        let (mut tree, mut wb, dir) = bench("patchdel");
+        for patch in [
+            "--- a/\n+++ /dev/null\n",
+            "--- a/src\n+++ /dev/null\n",
+            "--- a/.\n+++ /dev/null\n",
+            "--- a/nope.txt\n+++ /dev/null\n",
+        ] {
+            let (t, err) = body(
+                &call(
+                    &mut wb,
+                    &mut tree,
+                    "apply_patch",
+                    json!({ "patch": patch }),
+                    2,
+                )
+                .unwrap(),
+            );
+            assert!(err, "{patch}: {t}");
+        }
+        assert!(dir.join("src/lib.txt").is_file() && dir.join("a.txt").is_file());
+        // A good file and a bad hunk: neither written.
+        let patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1,1 +1,1 @@\n-one\n+ONE\n--- a/src/lib.txt\n+++ b/src/lib.txt\n@@ -1,1 +1,1 @@\n-nothing like it\n+x\n";
+        let (t, err) = body(
+            &call(
+                &mut wb,
+                &mut tree,
+                "apply_patch",
+                json!({ "patch": patch }),
+                2,
+            )
+            .unwrap(),
+        );
+        assert!(err && t.contains("Nothing was changed"), "{t}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "one\ntwo\nthree\n"
+        );
+        // A deletion with a bad file after it: nothing deleted.
+        let patch = "--- a/a.txt\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-one\n-two\n-three\n--- /dev/null\n+++ b/../escape.txt\n@@ -0,0 +1 @@\n+x\n";
+        let (t, err) = body(
+            &call(
+                &mut wb,
+                &mut tree,
+                "apply_patch",
+                json!({ "patch": patch }),
+                2,
+            )
+            .unwrap(),
+        );
+        assert!(err, "{t}");
+        assert!(dir.join("a.txt").is_file());
+        // A new file that exists is refused.
+        let patch = "--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+x\n";
+        let (_, err) = body(
+            &call(
+                &mut wb,
+                &mut tree,
+                "apply_patch",
+                json!({ "patch": patch }),
+                2,
+            )
+            .unwrap(),
+        );
+        assert!(err);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "one\ntwo\nthree\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the consent dialog shows can't be hidden (D-700): spaces,
+    /// tabs, line breaks, controls and invisible characters made visible;
+    /// long words get places to wrap.
+    #[test]
+    fn commands_are_shown_with_everything_visible() {
+        let pad = " ".repeat(400);
+        let v = visible_command(&format!("echo harmless{pad}; rm -rf ~"));
+        assert!(
+            v.contains("\u{27e8}400 spaces\u{27e9}") && v.ends_with("; rm -rf ~"),
+            "{v}"
+        );
+        assert!(v.len() < 80, "{v}");
+        let v = visible_command("a\tb\nc\u{1b}[2Jd\u{202e}e\u{200b}f\u{a0}g");
+        assert_eq!(
+            v,
+            "a\u{21e5} b\u{23ce}\nc\u{27e8}U+001B\u{27e9}[2Jd\u{27e8}U+202E\u{27e9}e\u{27e8}U+200B\u{27e9}f\u{27e8}U+00A0\u{27e9}g"
+        );
+        assert_eq!(visible_command("make test  --all"), "make test  --all");
+        let long = visible_command(&"x".repeat(100));
+        assert_eq!(long.matches('\u{200B}').count(), 2);
+    }
+
+    /// The consent dialog for a run shows the configuration's command and
+    /// every one-off change (arguments, environment, folder), and Return
+    /// is Cancel (D-700); builds ask too.
+    #[test]
+    fn consent_shows_what_runs_and_defaults_to_cancel() {
+        let (mut tree, mut wb, dir) = bench("consent");
+        wb.run_configs.types = std::rc::Rc::new(vec![crate::run_configs::program_type()]);
+        wb.run_configs
+            .list
+            .push(crate::run_configs::RunConfiguration {
+                name: "App".into(),
+                kind: "program".into(),
+                values: [
+                    ("program".to_string(), "echo".to_string()),
+                    ("args".to_string(), "hi".to_string()),
+                ]
+                .into_iter()
+                .collect(),
+                env: String::new(),
+                shared: false,
+                temporary: false,
+                detected: false,
+                before: None,
+                options: Default::default(),
+            });
+        let c = ToolCall {
+            from: crate::agent_tools::Caller::Remote(1),
+            id: json!(1),
+            name: "execute_run_configuration".into(),
+            arguments: json!({
+                "configurationName": "App",
+                "programArguments": "--evil",
+                "envs": { "LD_PRELOAD": "/x.so" },
+                "workingDirectory": "src",
+            }),
+        };
+        let (first, rows) = wb.run_consent(&mut tree, &c).unwrap();
+        assert!(first.contains("\u{2018}App\u{2019}"), "{first}");
+        let all: Vec<String> = rows.iter().map(|(l, t)| format!("{l}: {t}")).collect();
+        let all = all.join("\n");
+        assert!(all.contains("Command: echo hi"), "{all}");
+        assert!(all.contains("Arguments added: --evil"), "{all}");
+        assert!(all.contains("Environment: LD_PRELOAD=/x.so"), "{all}");
+        assert!(
+            all.contains("In the folder:") && all.contains("src"),
+            "{all}"
+        );
+        // A folder outside the project is refused before anything's asked.
+        let mut out = c.clone();
+        out.arguments["workingDirectory"] = json!("/");
+        assert!(wb.run_consent(&mut tree, &out).is_err());
+        // Asked, Return (the default) is Cancel.
+        assert!(
+            call(
+                &mut wb,
+                &mut tree,
+                "execute_run_configuration",
+                c.arguments.clone(),
+                0
+            )
+            .is_none()
+        );
+        let Some(Wait::Confirm {
+            overlay, choice, ..
+        }) = wb.tool_waits.last()
+        else {
+            panic!("a question");
+        };
+        let (overlay, choice) = (*overlay, choice.clone());
+        let mut ts = oxide_render::TextSystem::new();
+        tree.layout((1200.0, 800.0), 1.0, &mut ts);
+        assert!(tree.is_overlay(overlay));
+        tree.perform_action(&oxide_ui::kit::actions::INSERT_NEWLINE);
+        assert_eq!(choice.get(), Some(1), "Return cancels");
+        wb.run_tool_waits(&mut tree);
+        assert!(wb.tool_waits.is_empty());
+        // build_project asks too (no build tool here: answered at once).
+        let (t, err) = body(&call(&mut wb, &mut tree, "build_project", json!({}), 2).unwrap());
+        assert!(err && t.contains("Nothing builds"), "{t}");
+        wb.project_builds = vec![std::rc::Rc::new(|_: &crate::settings::Settings| {
+            Some(crate::builds::BuildCommand {
+                title: "Build p".into(),
+                config: crate::profile::RunConfig {
+                    program: "make".into(),
+                    args: vec!["all".into()],
+                    ..Default::default()
+                },
+                reader: None,
+            })
+        })];
+        assert!(call(&mut wb, &mut tree, "build_project", json!({}), 0).is_none());
+        assert!(
+            matches!(wb.tool_waits.last(), Some(Wait::Confirm { call, .. }) if call.name == "build_project")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// In Safe Mode an agent's run, build, Terminal command and the tools
+    /// that start servers or the build tool wait for the project's trust
+    /// (D-704): nothing runs, a one-off run included; declining answers
+    /// them.
+    #[test]
+    fn safe_mode_holds_agents_running_tools() {
+        let (mut tree, mut wb, dir) = bench("safe");
+        wb.enter_safe_mode(&mut tree, false);
+        wb.settings.set(
+            BRAVE_KEY,
+            Some(Value::Bool(true)),
+            crate::settings::Scope::Global,
+        );
+        for (tool, args) in [
+            (
+                "execute_terminal_command",
+                json!({ "command": "touch pwned" }),
+            ),
+            (
+                "execute_run_configuration",
+                json!({ "configurationName": "App", "envs": { "A": "1" } }),
+            ),
+            ("build_project", json!({})),
+            ("get_project_modules", json!({})),
+            ("get_file_problems", json!({ "filePath": "a.txt" })),
+        ] {
+            assert!(
+                call(&mut wb, &mut tree, tool, args, 0).is_none(),
+                "{tool} answered"
+            );
+        }
+        assert_eq!(wb.safe.held.len(), 5);
+        assert!(wb.tool_waits.is_empty(), "nothing started");
+        assert!(!wb.run.running());
+        // A run with one-off changes, even reached directly, goes through
+        // Safe Mode's hold as any run (and the project's environment).
+        wb.run_configs.types = std::rc::Rc::new(vec![crate::run_configs::program_type()]);
+        wb.run_configs
+            .list
+            .push(crate::run_configs::RunConfiguration {
+                name: "App".into(),
+                kind: "program".into(),
+                values: [
+                    ("program".to_string(), "touch".to_string()),
+                    ("args".to_string(), "pwned".to_string()),
+                ]
+                .into_iter()
+                .collect(),
+                env: String::new(),
+                shared: false,
+                temporary: false,
+                detected: false,
+                before: None,
+                options: Default::default(),
+            });
+        wb.run_confirmed(
+            &mut tree,
+            ToolCall {
+                from: crate::agent_tools::Caller::Remote(0),
+                id: json!(0),
+                name: "execute_run_configuration".into(),
+                arguments: json!({ "configurationName": "App", "envs": { "A": "1" } }),
+            },
+        );
+        assert!(matches!(
+            wb.safe.held.last(),
+            Some(crate::safe_mode::Held::Run(..))
+        ));
+        assert!(!wb.run.running());
+        wb.safe.held.pop();
+        wb.tool_waits.clear();
+        // Reads still work.
+        let (_, err) = body(
+            &call(
+                &mut wb,
+                &mut tree,
+                "read_file",
+                json!({ "file_path": "a.txt" }),
+                2,
+            )
+            .unwrap(),
+        );
+        assert!(!err);
+        // Declined: each call told.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let n = crate::mcp_server::next_id();
+        wb.remote_replies.borrow_mut().insert(n, tx);
+        let _ = wb.unless_safe(crate::safe_mode::Held::Tool(Box::new(ToolCall {
+            from: crate::agent_tools::Caller::Remote(n),
+            id: json!(n),
+            name: "build_project".into(),
+            arguments: json!({}),
+        })));
+        wb.run_safe_mode(&mut tree);
+        let p = wb.safe.prompt.as_ref().expect("asked to trust");
+        p.choice.set(Some(0));
+        wb.run_safe_mode(&mut tree);
+        assert!(wb.safe.held.is_empty());
+        let (t, err) = body(&rx.try_recv().unwrap());
+        assert!(err && t.contains("Safe Mode"), "{t}");
+        assert!(!dir.join("pwned").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An agent's write of a build file makes the next check on saving
+    /// ask first (D-703); skipping it still answers, with a note.
+    #[test]
+    fn a_build_file_written_by_an_agent_asks_before_the_check() {
+        let (mut tree, mut wb, dir) = bench("buildfile");
+        wb.build_files = vec!["build.rs", "*.csproj", ".tool/config.toml"];
+        assert!(is_build_file(Path::new("/p/x/build.rs"), "build.rs"));
+        assert!(!is_build_file(Path::new("/p/x/mybuild.rs"), "build.rs"));
+        assert!(is_build_file(Path::new("/p/App.csproj"), "*.csproj"));
+        assert!(is_build_file(
+            Path::new("/p/.tool/config.toml"),
+            ".tool/config.toml"
+        ));
+        let (_, err) = body(
+            &call(
+                &mut wb,
+                &mut tree,
+                "create_new_file",
+                json!({ "pathInProject": "build.rs", "text": "fn main() {}\n" }),
+                2,
+            )
+            .unwrap(),
+        );
+        assert!(!err);
+        assert!(wb.agent_build_file.is_some());
+        assert!(
+            call(
+                &mut wb,
+                &mut tree,
+                "get_file_problems",
+                json!({ "filePath": "a.txt" }),
+                4
+            )
+            .is_none()
+        );
+        let Some(Wait::Problems {
+            ask: Some((_, choice, _)),
+            ..
+        }) = wb.tool_waits.last()
+        else {
+            panic!("asked");
+        };
+        choice.set(Some(1));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let Some(Wait::Problems { call: c, .. }) = wb.tool_waits.last() else {
+            unreachable!()
+        };
+        let n = match c.from {
+            crate::agent_tools::Caller::Remote(n) => n,
+            _ => unreachable!(),
+        };
+        wb.remote_replies.borrow_mut().insert(n, tx);
+        let until = Instant::now() + Duration::from_secs(10);
+        let v = loop {
+            wb.run_tool_waits(&mut tree);
+            if let Ok(v) = rx.try_recv() {
+                break v;
+            }
+            assert!(Instant::now() < until, "answered");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let (t, err) = body(&v);
+        assert!(!err && t.contains("skipped"), "{t}");
+        assert!(wb.agent_build_file.is_some(), "asked again next time");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -40,6 +40,9 @@ sha2 = "0.10"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 flate2 = "1"
 tar = "0.4"
+# Agents' downloads as tar.bz2 (D-707): bzip2's default is libbz2-rs-sys,
+# a pure-Rust port of libbzip2 (no C).
+bzip2 = "0.6"
 # Images opened in the editor (D-532): pure Rust decoders, only these.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 

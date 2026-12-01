@@ -119,7 +119,7 @@ A diff opened from the chat (**Review Code**, a file's **Review**, or the Change
 
 ## Agent registry
 
-**Settings ▸ Tools ▸ AI Agents ▸ Agent Registry** lists the agents in the [ACP registry](https://agentclientprotocol.com) (or your organization's: set **Registry** to its address), with what each is, its version, who makes it and how it's distributed. **Install** downloads it into OxIDE's data folder (an archive for your computer, checked against its published checksum, or a package installed with its package manager). An installed agent appears with the others: in the agent menu, and with its own switch on the AI Agents page. When the registry has a newer version, **Update to …** installs it, and its next session uses it; **Remove** deletes it. **Refresh** reads the registry again.
+**Settings ▸ Tools ▸ AI Agents ▸ Agent Registry** lists the agents in the [ACP registry](https://agentclientprotocol.com) (or your organization's: set **Registry** to its address), with what each is, its version, who makes it and how it's distributed. **Install** downloads it into OxIDE's data folder, over HTTPS only: an archive (zip or tar) or a program for your computer, checked against its published checksum, or a package installed with its package manager. When the registry gives no checksum for a download, the card says so and **Install** asks first, since OxIDE can't check the file. An installed agent appears with the others: in the agent menu, and with its own switch on the AI Agents page. When the registry has a newer version, **Update to …** installs it, and its next session uses it; **Remove** deletes it. **Refresh** reads the registry again.
 
 ## Sessions in a worktree
 

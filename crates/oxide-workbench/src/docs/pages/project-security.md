@@ -30,8 +30,9 @@ In Safe Mode OxIDE is an editor: you can open, read, search and edit files, with
 - version control, entirely (Git reads the repository's own settings, which may name programs);
 - coding agents (they read the project's own settings and servers);
 - links in a document's preview other than web pages and mail: a `file:` link could open the project's own app or script.
+- the [IDE's tools](doc:mcp-server) that run something of the project for an agent or an MCP client: builds, runs, Terminal commands, the build tool's view of the project, and the tools that need a language server, a formatter or a preview. The call waits, and **Trust Project?** is asked; if you cancel, the agent is told the project isn't trusted.
 
-The **Terminal** isn't held, as in IntelliJ: it's your shell, started in the project's folder, so what your shell's setup does there (direnv, a prompt that shows Git's status) still happens.
+Your own **Terminal** isn't held, as in IntelliJ (an agent's Terminal commands are, above): it's your shell, started in the project's folder, so what your shell's setup does there (direnv, a prompt that shows Git's status) still happens.
 
 Running, building or debugging something, or anything of version control, asks **Trust Project?** first: **Trust Project** trusts it and then does what you asked; **Cancel** doesn't.
 

@@ -12,3 +12,5 @@ oxide-render.workspace = true
 oxide-workbench.workspace = true
 serde_json = "1"
 toml = "1"
+# Its config edited in place, comments and layout kept (D-709). Pure Rust.
+toml_edit = "0.25"

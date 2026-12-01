@@ -105,6 +105,9 @@ impl LanguageProfile for SwiftProfile {
         let navigator: Rc<xcode_view::View> = Rc::default();
         let nav = navigator.clone();
         Contributions {
+            // Build files (D-703): an agent's write of one makes the next
+            // check on saving ask first. SwiftPM's manifest, which its tools run.
+            build_files: vec!["Package.swift"],
             // Xcode's bundles are one item each in the Project view (D-336).
             excluded_dirs: vec![".build", ".swiftpm", "*.xcodeproj", "*.xcworkspace"],
             folder_kinds: vec![folder_kind],
