@@ -348,6 +348,28 @@ pub fn menu_keystroke(keymap: &Keymap, action: &Action) -> Option<Keystroke> {
         .find(|k| k.cmd || k.ctrl)
 }
 
+/// What a menu item chosen by its key equivalent runs (D-851), in order:
+/// the actions its keystroke is bound to ahead of the item's own (keys a
+/// context takes first, `Keymap::bind_first`: ⌘K clears a terminal
+/// session before it's Commit), then its own. The first that's handled
+/// wins, as for keys the window gets. On macOS the menu bar takes a key
+/// equivalent before the window sees the key, so this is how those keys
+/// keep their order.
+pub fn key_equivalent_actions(keymap: &Keymap, action: &Action) -> Vec<Action> {
+    let mut out: Vec<Action> = menu_keystroke(keymap, action)
+        .map(|k| {
+            keymap
+                .lookup(&k)
+                .iter()
+                .take_while(|a| *a != action)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    out.push(action.clone());
+    out
+}
+
 /// A menu item's title: the registry's, or the action name as a fallback.
 pub fn menu_title(registry: &ActionRegistry, action: &Action) -> String {
     registry
@@ -633,6 +655,26 @@ mod tests {
         assert_eq!(shortcut(&actions::FIND_ACTION).as_deref(), Some("⇧⌘A"));
         assert_eq!(shortcut(&actions::GOTO_FILE).as_deref(), Some("⇧⌘O"));
         assert_eq!(shortcut(&actions::GOTO_SYMBOL).as_deref(), Some("⌥⌘O"));
+    }
+
+    /// D-851: a menu item's key equivalent runs what its keys are bound
+    /// to ahead of it first, then the item's own; a click only the item's.
+    #[test]
+    fn key_equivalents_keep_the_keymaps_order() {
+        let mut keymap = Keymap::default_macos();
+        let commit = Action::new("git.commit");
+        let clear = Action::new("terminal.clear");
+        keymap.bind("cmd+k", commit.clone());
+        keymap.bind_first("cmd+k", clear.clone());
+        assert_eq!(
+            key_equivalent_actions(&keymap, &commit),
+            [clear.clone(), commit.clone()]
+        );
+        // The first-bound action's own item: only itself.
+        assert_eq!(key_equivalent_actions(&keymap, &clear), [clear]);
+        // An action without a menu key: only itself.
+        let none = Action::new("nothing.bound");
+        assert_eq!(key_equivalent_actions(&keymap, &none), [none]);
     }
 
     #[test]
