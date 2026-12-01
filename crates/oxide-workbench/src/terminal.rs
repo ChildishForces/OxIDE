@@ -69,6 +69,9 @@ const OPTIONS_BUTTON: usize = 1;
 /// it there (S12).
 const EDGE: f32 = 0.25;
 
+/// The start of a tab's history file's name (D-861): `history-<n>-<shell>`.
+const HISTORY_PREFIX: &str = "history-";
+
 /// What a new session runs.
 #[derive(Clone, Debug, PartialEq)]
 enum Launch {
@@ -94,6 +97,8 @@ struct Start {
     /// Shown and focused (not an agent's command, not restored behind the
     /// selected one).
     select: bool,
+    /// A restored session's own history file (D-861), by name.
+    history: Option<String>,
 }
 
 /// A session's tab: its pane (the find bar, when open, over the view),
@@ -112,6 +117,9 @@ struct Tab {
     tag: Option<u64>,
     launch: Launch,
     find: Option<find::FindBar>,
+    /// Its own command history's file (D-861), by name in the history
+    /// folder: a local shell's that keeps one.
+    history: Option<String>,
 }
 
 impl Tab {
@@ -311,6 +319,8 @@ struct Saved {
     name: Option<String>,
     shell: Option<String>,
     dir: Option<PathBuf>,
+    /// Its own history file's name (D-861).
+    history: Option<String>,
 }
 
 /// Shows where a dragged tab would land (S12): a tinted rect, the mouse
@@ -415,6 +425,11 @@ pub struct Terminal {
     drop_hint: Option<(WidgetId, Rect)>,
     /// Sessions asked back from their editor tabs (their panes).
     returning: Vec<WidgetId>,
+    /// Where tabs keep their own command history (D-861) and OxIDE's
+    /// shell scripts are written, once told.
+    history_dir: Option<PathBuf>,
+    scripts_dir: Option<PathBuf>,
+    history_told: bool,
 }
 
 impl Terminal {
@@ -614,6 +629,7 @@ impl Terminal {
             name: None,
             group: None,
             select: true,
+            history: None,
         });
     }
 
@@ -623,6 +639,112 @@ impl Terminal {
         if settings != self.settings {
             self.settings = settings;
             self.settings_applied = false;
+        }
+    }
+
+    /// Where tabs keep their own command history (D-861): `dir` (the
+    /// project's folder in the data folder), the shell scripts in
+    /// `scripts`. `prune`: history files no kept session names are
+    /// removed (tabs closed for good while a shell was still writing, a
+    /// crash), as IntelliJ keeps only the files of the tabs it saves.
+    pub fn set_history_dirs(
+        &mut self,
+        dir: Option<PathBuf>,
+        scripts: Option<PathBuf>,
+        prune: bool,
+    ) {
+        self.history_told = true;
+        if prune
+            && let Some(d) = &dir
+            && let Ok(entries) = std::fs::read_dir(d)
+        {
+            let kept: Vec<&str> = self
+                .saved
+                .iter()
+                .filter_map(|s| s.history.as_deref())
+                .chain(self.all_tabs().filter_map(|t| t.history.as_deref()))
+                .collect();
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with(HISTORY_PREFIX) && !kept.contains(&name.as_str()) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+        self.history_dir = dir;
+        self.scripts_dir = scripts;
+    }
+
+    /// Whether [`Terminal::set_history_dirs`] was called.
+    pub fn history_dirs_set(&self) -> bool {
+        self.history_told
+    }
+
+    /// The shell a session runs, if it's a local shell (the settings', the
+    /// user's, or one from the ⌄ menu).
+    fn local_shell(&self, launch: &Launch) -> Option<String> {
+        match launch {
+            Launch::Default if self.settings.shell.trim().is_empty() => {
+                Some(oxide_terminal::default_shell())
+            }
+            Launch::Default => Some(self.settings.shell.trim().to_string()),
+            Launch::Shell(p) => Some(p.clone()),
+            Launch::Ssh(_) | Launch::Command { .. } => None,
+        }
+    }
+
+    /// A session's own history (D-861), if its shell keeps one: the file
+    /// it had (`kept`, a restored session's, if it was the same shell's;
+    /// IntelliJ, too, starts a new one when the old is unusable) or a new
+    /// one, `history-<n>-<shell>`, named but not made: the shell starts it
+    /// from its shared history.
+    fn tab_history(
+        &self,
+        shell: &str,
+        kept: Option<String>,
+    ) -> Option<(String, oxide_terminal::TabHistory)> {
+        let (dir, scripts) = (self.history_dir.as_ref()?, self.scripts_dir.as_ref()?);
+        if !oxide_terminal::keeps_tab_history(shell) {
+            return None;
+        }
+        let _ = std::fs::create_dir_all(dir);
+        let suffix = format!("-{}", oxide_terminal::shell_name(shell));
+        let name = match kept {
+            Some(k)
+                if k.starts_with(HISTORY_PREFIX) && k.ends_with(&suffix) && !k.contains('/') =>
+            {
+                k
+            }
+            other => {
+                // Another shell's file: it can't read it.
+                if let Some(o) = other.filter(|o| o.starts_with(HISTORY_PREFIX) && !o.contains('/'))
+                {
+                    let _ = std::fs::remove_file(dir.join(o));
+                }
+                let used: Vec<&str> = self
+                    .saved
+                    .iter()
+                    .filter_map(|s| s.history.as_deref())
+                    .chain(self.all_tabs().filter_map(|t| t.history.as_deref()))
+                    .chain(self.starts.iter().filter_map(|s| s.history.as_deref()))
+                    .collect();
+                (1..)
+                    .map(|n| format!("{HISTORY_PREFIX}{n}{suffix}"))
+                    .find(|n| !used.contains(&n.as_str()) && !dir.join(n).exists())?
+            }
+        };
+        let history = oxide_terminal::TabHistory {
+            file: dir.join(&name),
+            scripts: scripts.clone(),
+        };
+        Some((name, history))
+    }
+
+    /// A tab closed for good (D-861): its history file goes, as IntelliJ's
+    /// does.
+    fn forget_history(&self, tab: &Tab) {
+        if let (Some(dir), Some(name)) = (&self.history_dir, &tab.history) {
+            let _ = std::fs::remove_file(dir.join(name));
         }
     }
 
@@ -661,6 +783,7 @@ impl Terminal {
             name: None,
             group: None,
             select: false,
+            history: None,
         });
     }
 
@@ -728,6 +851,7 @@ impl Terminal {
             name: None,
             group: None,
             select: true,
+            history: None,
         });
     }
 
@@ -742,6 +866,7 @@ impl Terminal {
                 name: None,
                 group: None,
                 select: true,
+                history: None,
             });
         }
     }
@@ -938,7 +1063,13 @@ impl Terminal {
         }
         // Sessions in editor tabs whose tab was closed: gone with it.
         let before = self.in_editor.len();
-        self.in_editor.retain(|t| tree.contains(t.view));
+        let (open, closed): (Vec<Tab>, Vec<Tab>) = std::mem::take(&mut self.in_editor)
+            .into_iter()
+            .partition(|t| tree.contains(t.view));
+        self.in_editor = open;
+        for t in &closed {
+            self.forget_history(t);
+        }
         if self.in_editor.len() != before {
             self.editor_shown.clear();
         }
@@ -1060,6 +1191,7 @@ impl Terminal {
                 name: s.name,
                 group: None,
                 select: selected.is_none_or(|k| k == i),
+                history: s.history,
             })
             .collect();
         self.starts.splice(0..0, saved);
@@ -1080,14 +1212,25 @@ impl Terminal {
             let dir = dir.as_path();
             let env = &self.settings.env;
             let name = self.settings.tab_name.trim();
+            // A local shell's own command history (D-861).
+            let history = self
+                .local_shell(&start.launch)
+                .and_then(|shell| self.tab_history(&shell, start.history.clone()));
+            let keeping = history.as_ref().map(|(_, h)| h);
             let (base, spawned) = match &start.launch {
                 Launch::Default => (
                     if name.is_empty() { "Local" } else { name }.to_string(),
-                    Session::spawn_shell(dir, Some(&self.settings.shell), env, wake),
+                    Session::spawn_shell_keeping(
+                        dir,
+                        Some(&self.settings.shell),
+                        env,
+                        keeping,
+                        wake,
+                    ),
                 ),
                 Launch::Shell(path) => (
                     oxide_terminal::shell_name(path),
-                    Session::spawn_shell(dir, Some(path), env, wake),
+                    Session::spawn_shell_keeping(dir, Some(path), env, keeping, wake),
                 ),
                 Launch::Ssh(target) => (
                     target.clone(),
@@ -1167,6 +1310,7 @@ impl Terminal {
                 tag,
                 launch: start.launch.clone(),
                 find: None,
+                history: history.map(|(name, _)| name),
             });
             let i = self.groups[g].tabs.len() - 1;
             if start.select || self.groups[g].selected.is_none() {
@@ -1232,6 +1376,7 @@ impl Terminal {
                 name: None,
                 group: None,
                 select: true,
+                history: None,
             }),
             MenuChoice::Ssh => out.ssh = self.options_rect(tree),
             MenuChoice::Settings => out.settings = true,
@@ -1511,6 +1656,7 @@ impl Terminal {
             .focused()
             .is_some_and(|f| tree.is_descendant_or_self(f, self.groups[g].tabs[i].pane));
         if let Some(tab) = self.take_tab(tree, g, i) {
+            self.forget_history(&tab);
             tree.remove(tab.pane);
         }
         if self.empty() {
@@ -1553,6 +1699,7 @@ impl Terminal {
                 name: None,
                 group: Some(self.groups[h].cell),
                 select: true,
+                history: None,
             });
         }
     }
@@ -1596,6 +1743,7 @@ impl Terminal {
                 break;
             };
             let Some(t) = self.groups.iter().position(|x| x.cell == target_cell) else {
+                self.forget_history(&tab);
                 tree.remove(tab.pane);
                 continue;
             };
@@ -2180,6 +2328,7 @@ impl Terminal {
                         continue;
                     };
                     let Some(t) = self.groups.iter().position(|g| g.cell == cell) else {
+                        self.forget_history(&tab);
                         tree.remove(tab.pane);
                         continue;
                     };
@@ -2300,6 +2449,7 @@ impl Terminal {
                         name: None,
                         group: Some(self.groups[g].cell),
                         select: true,
+                        history: None,
                     });
                     return true;
                 }
@@ -2400,6 +2550,7 @@ impl Terminal {
                 name: t.name.clone(),
                 shell,
                 dir,
+                history: t.history.clone(),
             });
         }
         saved_json(&saved, selected)
@@ -2416,6 +2567,7 @@ impl Terminal {
                 name: t["name"].as_str().map(str::to_string),
                 shell: t["shell"].as_str().map(str::to_string),
                 dir: t["dir"].as_str().map(PathBuf::from),
+                history: t["history"].as_str().map(str::to_string),
             })
             .collect();
         self.saved_selected = v["selected"].as_u64().map(|s| s as usize);
@@ -2425,11 +2577,18 @@ impl Terminal {
 /// The JSON of sessions kept.
 fn saved_json(saved: &[Saved], selected: Option<usize>) -> Value {
     json!({
-        "sessions": saved.iter().map(|s| json!({
-            "name": s.name,
-            "shell": s.shell,
-            "dir": s.dir.as_ref().map(|d| d.to_string_lossy()),
-        })).collect::<Vec<_>>(),
+        "sessions": saved.iter().map(|s| {
+            let mut v = json!({
+                "name": s.name,
+                "shell": s.shell,
+                "dir": s.dir.as_ref().map(|d| d.to_string_lossy()),
+            });
+            // Its own history file (D-861), when its shell keeps one.
+            if let Some(h) = &s.history {
+                v["history"] = json!(h);
+            }
+            v
+        }).collect::<Vec<_>>(),
         "selected": selected,
     })
 }
@@ -2970,6 +3129,125 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
         false
+    }
+
+    /// D-861: a local shell's tab keeps its own history file, named in
+    /// the saved sessions; a tab closed for good loses it; started again,
+    /// the tab gets its file back and ↑ recalls its command; files no
+    /// kept session names are pruned. bash, in a scratch home (`HOME`,
+    /// `ZDOTDIR`, `HISTFILE`, the XDG folders), the history and scripts in
+    /// the test's folder: nothing of the user's is read or written.
+    #[cfg(unix)]
+    #[test]
+    fn each_tab_keeps_its_own_history_file() {
+        let Some(bash) = ["/bin/bash", "/usr/bin/bash"]
+            .into_iter()
+            .find(|p| Path::new(p).is_file())
+        else {
+            return;
+        };
+        let settings = |dir: &Path| TerminalSettings {
+            shell: bash.into(),
+            env: [
+                ("HOME", dir.to_path_buf()),
+                ("ZDOTDIR", dir.to_path_buf()),
+                ("HISTFILE", dir.join("shared_history")),
+                ("XDG_DATA_HOME", dir.join("data")),
+                ("XDG_CONFIG_HOME", dir.join("config")),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string_lossy().into_owned()))
+            .chain([("PS1".to_string(), "$ ".to_string())])
+            .collect(),
+            ..Default::default()
+        };
+        let (mut tree, mut t, dir) = in_tree("history");
+        let (hist, scripts) = (dir.join("terminal-history"), dir.join("shell"));
+        t.set_settings(settings(&dir));
+        t.set_history_dirs(Some(hist.clone()), Some(scripts.clone()), true);
+        sync(&mut t, &mut tree, &dir);
+        t.request_new();
+        sync(&mut t, &mut tree, &dir);
+        let names: Vec<Option<String>> =
+            t.groups[0].tabs.iter().map(|t| t.history.clone()).collect();
+        assert_eq!(
+            names,
+            [Some("history-1-bash".into()), Some("history-2-bash".into())]
+        );
+        let (first, second) = (t.groups[0].tabs[0].view, t.groups[0].tabs[1].view);
+        let file = |n: &str| hist.join(n);
+        let holds = |n: &str, text: &str| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                if std::fs::read_to_string(file(n)).is_ok_and(|t| t.contains(text)) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            false
+        };
+        // Each tab's commands in its own file, as they run.
+        assert!(wait_text(&mut tree, first, |s| s.contains('$')));
+        tree.get_mut_quiet::<TerminalView>(first)
+            .unwrap()
+            .session
+            .write(b"echo oxide-kept\r".to_vec());
+        assert!(holds("history-1-bash", "echo oxide-kept"));
+        assert!(wait_text(&mut tree, second, |s| s.contains('$')));
+        tree.get_mut_quiet::<TerminalView>(second)
+            .unwrap()
+            .session
+            .write(b"echo oxide-closed\r".to_vec());
+        assert!(holds("history-2-bash", "echo oxide-closed"));
+        assert!(
+            !std::fs::read_to_string(file("history-1-bash"))
+                .unwrap()
+                .contains("oxide-closed")
+        );
+        // Kept with the sessions; the second closed for good: its file goes.
+        let mut out = Outcome::default();
+        t.close_tab(&mut tree, second, &mut out);
+        assert!(!file("history-2-bash").exists());
+        let kept = t.to_json(&mut tree);
+        assert_eq!(kept["sessions"][0]["history"], "history-1-bash");
+        assert_eq!(kept["sessions"].as_array().unwrap().len(), 1);
+        drop(t);
+        drop(tree);
+        // Next time: a stray file pruned, the tab's own kept and read.
+        std::fs::write(file("history-7-bash"), "stray\n").unwrap();
+        let (mut tree2, mut t2, _) = in_tree("history-again");
+        t2.set_settings(settings(&dir));
+        t2.restore(&kept);
+        t2.set_history_dirs(Some(hist.clone()), Some(scripts.clone()), true);
+        assert!(!file("history-7-bash").exists(), "pruned");
+        assert!(file("history-1-bash").exists());
+        sync(&mut t2, &mut tree2, &dir);
+        assert_eq!(
+            t2.groups[0].tabs[0].history.as_deref(),
+            Some("history-1-bash")
+        );
+        let view = t2.groups[0].tabs[0].view;
+        assert!(wait_text(&mut tree2, view, |s| s.contains('$')));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        // ↑ then Enter: its own last command, not the other tab's (the
+        // shared file's last).
+        let v = tree2.get_mut_quiet::<TerminalView>(view).unwrap();
+        v.session.write(b"\x1b[A".to_vec());
+        v.session.write(b"\r".to_vec());
+        assert!(wait_text(&mut tree2, view, |s| s
+            .lines()
+            .any(|l| l.trim() == "oxide-kept")));
+        // The shell's own file has every tab's commands (saved as each
+        // shell hangs up).
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let all = |t: &str| t.contains("oxide-closed") && t.contains("oxide-kept");
+        let mut shared = String::new();
+        while std::time::Instant::now() < deadline && !all(&shared) {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            shared = std::fs::read_to_string(dir.join("shared_history")).unwrap_or_default();
+        }
+        assert!(all(&shared), "{shared}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// D-850: a file whose name holds ⌃C and new lines, dropped on a
