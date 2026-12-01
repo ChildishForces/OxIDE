@@ -5260,6 +5260,15 @@ impl EditorView {
         }
     }
 
+    /// Paste the clipboard's `text` as ⌘V does: what the file's language
+    /// makes of it (D-804), else as it is.
+    pub fn paste_clipboard_text(&mut self, text: &str) {
+        match self.paste_transform.as_ref().and_then(|f| f(text)) {
+            Some(t) => self.paste_text(&t),
+            None => self.paste_text(text),
+        }
+    }
+
     /// Paste `text` as ⌘V does in code (D-587): lines copied whole go in
     /// above the caret's line, blocks take its indent. (Paste from
     /// History's choice comes here too.)
@@ -5549,12 +5558,7 @@ impl EditorView {
         } else if *a == PASTE {
             let text = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok());
             if let Some(t) = text {
-                let t = self
-                    .paste_transform
-                    .as_ref()
-                    .and_then(|f| f(&t))
-                    .unwrap_or(t);
-                self.paste_text(&t);
+                self.paste_clipboard_text(&t);
             }
         } else if *a == UNDO {
             self.buffer.undo();

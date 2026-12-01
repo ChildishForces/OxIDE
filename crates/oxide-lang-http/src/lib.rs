@@ -33,7 +33,7 @@ unsafe extern "C" {
 }
 
 /// The vendored parser (D-400, `grammar/http/README.md`).
-const LANGUAGE: tree_sitter_language::LanguageFn =
+pub(crate) const LANGUAGE: tree_sitter_language::LanguageFn =
     // SAFETY: the generated parser's entry point, returning its static
     // `TSLanguage`, as every grammar crate wraps it.
     unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_http) };
@@ -82,7 +82,11 @@ impl Language for Http {
                     oxide_workbench::language::repository_root(f)
                         .or_else(|| f.parent().map(std::path::Path::to_path_buf))
                 },
-                semantic_capture: oxide_workbench::language::standard_semantic_capture,
+                // `<> file` references as links (D-801).
+                semantic_capture: |ty, m| match ty {
+                    "responseReference" => Some("markup.link.url"),
+                    _ => oxide_workbench::language::standard_semantic_capture(ty, m),
+                },
                 consent: None,
                 companion: None,
                 settings_for: None,

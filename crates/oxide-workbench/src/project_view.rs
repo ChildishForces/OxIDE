@@ -2445,6 +2445,12 @@ mod tests {
                 Some(path.clone())
             );
         }
+        // Select Opened File finds it under its folder.
+        assert!(wb.select_opened_file(&mut tree));
+        {
+            let t = tree.get_mut_quiet::<TreeView>(v).unwrap();
+            assert_eq!(t.node_name(t.selected_node()), Some("scratch.txt"));
+        }
         // A second one, and the tree replaced (a rescan): still there.
         let second = wb.new_scratch(&mut tree, "txt", "").unwrap();
         assert_eq!(second, sdir.join("scratch_1.txt"));

@@ -3205,6 +3205,10 @@ mod tests {
             ["proj", "Scratches and Consoles", "Scratches", "scratch.txt"]
         );
         v.set_expanded(0, true);
+        // Selecting a node under a mount opens its folders.
+        let mut w = TreeView::new(t.clone());
+        w.select_node(file);
+        assert_eq!(w.node_name(w.selected_node()), Some("scratch.txt"));
         // A new tree keeps them open (by their absolute paths).
         let mut t2 = t.pruned(&|_, _| false);
         assert!(t2.mounts.is_empty(), "pruning drops mounts");

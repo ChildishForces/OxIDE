@@ -127,6 +127,10 @@ impl Server {
                         "completionProvider": { "triggerCharacters": ["{", "$", ".", ":", " "] },
                         "hoverProvider": true,
                         "definitionProvider": true,
+                        "semanticTokensProvider": {
+                            "legend": { "tokenTypes": ["responseReference"], "tokenModifiers": [] },
+                            "full": true,
+                        },
                     },
                     "serverInfo": { "name": "OxIDE HTTP Client" },
                 })
@@ -166,6 +170,10 @@ impl Server {
             "textDocument/definition" => {
                 let (path, text, at) = self.at(p)?;
                 self.definition(&path, &text, at).unwrap_or(Value::Null)
+            }
+            "textDocument/semanticTokens/full" => {
+                let (_, text, _) = self.at(p)?;
+                json!({ "data": reference_tokens(&text) })
             }
             _ => return None,
         })
@@ -395,6 +403,29 @@ impl Server {
     }
 }
 
+/// `<> file` lines as semantic tokens (the grammar reads them as an XML
+/// body): each line's file name, as a link (D-801).
+pub fn reference_tokens(text: &str) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut last = 0u32;
+    for (i, line) in text.lines().enumerate() {
+        let lead = line.len() - line.trim_start().len();
+        let Some(rest) = line[lead..].strip_prefix("<>") else {
+            continue;
+        };
+        let name = rest.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let start = line.len() - rest.trim_start().len();
+        let col: usize = line[..start].chars().map(char::len_utf16).sum();
+        let len: usize = name.chars().map(char::len_utf16).sum();
+        out.extend([i as u32 - last, col as u32, len as u32, 0, 0]);
+        last = i as u32;
+    }
+    out
+}
+
 fn uri(doc: &Value) -> Option<PathBuf> {
     uri_to_path(doc["uri"].as_str()?)
 }
@@ -478,6 +509,12 @@ mod tests {
             .iter()
             .map(|i| i["label"].as_str().unwrap().to_string())
             .collect()
+    }
+
+    #[test]
+    fn response_references_are_tokens() {
+        let t = "GET http://x/\n\n<> b.json\n<> a.json\n";
+        assert_eq!(reference_tokens(t), [2, 3, 6, 0, 0, 1, 3, 6, 0, 0]);
     }
 
     #[test]

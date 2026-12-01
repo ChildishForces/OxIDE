@@ -7645,19 +7645,24 @@ impl Workbench {
             .iter()
             .flat_map(|a| a.windows.iter().map(|w| w.1))
             .collect();
+        // Every view of the project's files (a profile's views among
+        // them) follows.
+        let mut found = false;
         while let Some(id) = stack.pop() {
             if let Some(v) = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(id)
                 && v.tree.root == self.root_dir
-                && let Some(n) = v.tree.find(&path)
             {
-                v.select_node(n);
-                let f = tree.frame(id);
-                tree.invalidate(f);
-                return true;
+                if let Some(n) = v.tree.find(&path) {
+                    v.select_node(n);
+                    let f = tree.frame(id);
+                    tree.invalidate(f);
+                    found = true;
+                }
+                continue;
             }
             stack.extend(tree.children(id).iter().copied());
         }
-        false
+        found
     }
 
     /// Hide Active Tool Window (⇧⎋, D-241): the one holding the focus.
@@ -27860,6 +27865,145 @@ mod tests {
             ))
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A language's toolbar over the editor (D-803): its items for the
+    /// active file, asked again after a choice; a choice's menu tells
+    /// the language; a language's gutter links (D-802) show and open; a
+    /// language's paste (D-804) converts what's pasted; a run's edit
+    /// (D-801) goes into the open editor as one undo step.
+    #[test]
+    fn languages_toolbars_links_pastes_and_run_edits() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CHOSEN: AtomicUsize = AtomicUsize::new(0);
+        let (mut tree, mut wb, dir) = bench();
+        let mut text = oxide_render::TextSystem::new();
+        let file = dir.join("a.tpl2");
+        std::fs::write(&file, "one\ntwo\n").unwrap();
+        fn items(_: &Path, _: &Path) -> Vec<language::ToolbarItem> {
+            let selected = CHOSEN.load(Ordering::SeqCst);
+            vec![
+                language::ToolbarItem {
+                    title: "Open".into(),
+                    icon: None,
+                    tip: "Open b".into(),
+                    click: language::ToolbarClick::Action(actions::RECENT_FILES),
+                },
+                language::ToolbarItem {
+                    title: "Run with".into(),
+                    icon: None,
+                    tip: String::new(),
+                    click: language::ToolbarClick::Choice {
+                        options: vec!["none".into(), "dev".into()],
+                        selected,
+                        choose: |_, o| CHOSEN.store(usize::from(o == "dev"), Ordering::SeqCst),
+                    },
+                },
+            ]
+        }
+        wb.set_editor_toolbars(vec![language::EditorToolbarContribution {
+            extensions: vec!["tpl2"],
+            items,
+        }]);
+        wb.set_gutter_links(vec![language::GutterLinksContribution {
+            extensions: vec!["tpl2"],
+            find: |p, t, _| {
+                t.lines()
+                    .position(|l| l == "two")
+                    .map(|line| language::GutterLink {
+                        line,
+                        icon: language::GutterLinkIcon::Compare,
+                        tip: "Compare".into(),
+                        target: language::GutterTarget::Open(p.with_file_name("b.txt")),
+                    })
+                    .into_iter()
+                    .collect()
+            },
+        }]);
+        wb.set_pastes(vec![language::PasteContribution {
+            extensions: vec!["tpl2"],
+            convert: |t| t.starts_with("curl ").then(|| "converted".to_string()),
+        }]);
+        wb.open(&mut tree, &file).unwrap();
+        wb.sync_editor_toolbar(&mut tree);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        let shown = |tree: &mut WidgetTree, wb: &Workbench| -> Vec<String> {
+            let t = tree
+                .get_mut_quiet::<editor_toolbar::EditorToolbar>(wb.editor_toolbar)
+                .unwrap();
+            t.items()
+                .iter()
+                .map(|i| match &i.click {
+                    language::ToolbarClick::Choice {
+                        options, selected, ..
+                    } => {
+                        format!("{}: {}", i.title, options[*selected])
+                    }
+                    _ => i.title.clone(),
+                })
+                .collect()
+        };
+        assert_eq!(shown(&mut tree, &wb), ["Open", "Run with: none"]);
+        assert!(
+            tree.frame(wb.editor_toolbar).h > 0.0,
+            "shown over the editors"
+        );
+        // The choice: a menu; its row tells the language.
+        wb.toolbar_clicks
+            .set(Some((1, oxide_render::Rect::new(0.0, 0.0, 10.0, 10.0))));
+        wb.sync_editor_toolbar(&mut tree);
+        let acts = wb.ctx_menu.as_ref().map(|m| m.2.clone()).unwrap();
+        assert_eq!(acts.len(), 2);
+        wb.run_ctx_act(&mut tree, acts[1].clone());
+        wb.sync_editor_toolbar(&mut tree);
+        assert_eq!(shown(&mut tree, &wb), ["Open", "Run with: dev"]);
+        // Another file: no toolbar.
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        wb.sync_editor_toolbar(&mut tree);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        assert!(shown(&mut tree, &wb).is_empty());
+        assert_eq!(tree.frame(wb.editor_toolbar).h, 0.0);
+        // The gutter link: on its line, after nothing else; it opens b.txt.
+        let i = wb.open(&mut tree, &file).unwrap();
+        let editor = wb.editors.docs[i].editor;
+        wb.run_hierarchy(&mut tree);
+        assert!(matches!(wb.gutter_icon(editor, 1, 0), GutterIcon::Link(0)));
+        wb.follow_gutter_link(&mut tree, editor, 1, 0);
+        assert_eq!(
+            wb.editors.active().map(|d| d.path.clone()),
+            Some(dir.join("b.txt"))
+        );
+        // The paste, converted in the language's files only.
+        let i = wb.open(&mut tree, &file).unwrap();
+        let editor = wb.editors.docs[i].editor;
+        tree.get_mut::<EditorView>(editor)
+            .unwrap()
+            .paste_clipboard_text("curl https://x");
+        let now = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .text();
+        assert!(now.starts_with("converted"), "{now}");
+        // A run's edit: into the open editor.
+        let edit = console::TextEdit(std::sync::Arc::new(|t: &str| {
+            let at = t.find("two").unwrap();
+            Some((at..at, "<> x\n".to_string()))
+        }));
+        wb.apply_text_edit(&mut tree, &file, &edit);
+        let now = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .text();
+        assert!(now.contains("<> x\ntwo"), "{now}");
+        // Not open: on disk.
+        std::fs::write(dir.join("c2.txt"), "two\n").unwrap();
+        wb.apply_text_edit(&mut tree, &dir.join("c2.txt"), &edit);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("c2.txt")).unwrap(),
+            "<> x\ntwo\n"
+        );
     }
 
     fn perform(wb: &mut Workbench, tree: &mut WidgetTree, a: &Action) {

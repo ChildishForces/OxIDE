@@ -917,6 +917,86 @@ impl LineStyles for ConsoleStyles {
 mod tests {
     use super::*;
 
+    /// A task (D-801): run on its thread, its chunks as a program's, its
+    /// exit last; Stop sets its flag; highlighted text keeps its styles
+    /// and is styled again on a theme change; links and edits arrive.
+    #[test]
+    fn tasks_run_in_process_with_styled_output() {
+        let task = RunTask::new(|out| {
+            out.system("GET x\n");
+            out.styled("{\"a\": 1}", "json");
+            out.link("> f.json", "open:/tmp/f.json");
+            out.edit(PathBuf::from("/tmp/a.http"), |_| Some((0..0, "x".into())));
+            while !out.cancelled() {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Some(0)
+        });
+        let mut p = Program::task(&task, Arc::new(|| {})).unwrap();
+        assert!(p.is_task());
+        let mut got = Vec::new();
+        let start = std::time::Instant::now();
+        while got.len() < 4 && start.elapsed().as_secs() < 5 {
+            got.extend(p.poll());
+        }
+        assert_eq!(got[0], Chunk::System("GET x\n".into()));
+        assert_eq!(got[1], Chunk::Styled("{\"a\": 1}".into(), "json".into()));
+        assert_eq!(
+            got[2],
+            Chunk::Link("> f.json".into(), "open:/tmp/f.json".into())
+        );
+        assert!(matches!(&got[3], Chunk::Edit(p, _) if p == Path::new("/tmp/a.http")));
+        p.terminate();
+        let mut exit = None;
+        while exit.is_none() && start.elapsed().as_secs() < 5 {
+            exit = p.poll().into_iter().find(|c| matches!(c, Chunk::Exit(_)));
+        }
+        assert_eq!(exit, Some(Chunk::Exit(None)), "stopped");
+        // Styled text: its spans, the rest plain; restyled in place.
+        let styler: Styler = std::rc::Rc::new(|_: &str, text: &str| {
+            text.split('\n')
+                .map(|l| {
+                    if l.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![(
+                            0..1,
+                            SpanStyle {
+                                color: Color::hex(0x123456),
+                                ..Default::default()
+                            },
+                        )]
+                    }
+                })
+                .collect()
+        });
+        let mut doc = ConsoleDoc::default();
+        doc.write("before", Kind::System);
+        doc.write_styled("ab\ncd", "json", Some(&styler));
+        assert_eq!(doc.lines, ["before", "ab", "cd"]);
+        assert_eq!(doc.spans[1][0].1.color, Paint::Fixed(Color::hex(0x123456)));
+        assert_eq!(doc.spans[1][1].0, 1..2);
+        assert!(doc.has_regions());
+        let other: Styler = std::rc::Rc::new(|_: &str, text: &str| {
+            text.split('\n')
+                .map(|_| {
+                    vec![(
+                        1..2,
+                        SpanStyle {
+                            color: Color::hex(0x654321),
+                            ..Default::default()
+                        },
+                    )]
+                })
+                .collect()
+        });
+        doc.restyle(&other);
+        assert_eq!(doc.spans[2][1].1.color, Paint::Fixed(Color::hex(0x654321)));
+        assert_eq!(doc.spans[2][0].0, 0..1);
+        doc.write_hyperlink("open it", "open:/x");
+        assert_eq!(doc.hyperlink_at(2, 3), Some("open:/x"));
+    }
+
     fn colors(doc: &ConsoleDoc, line: usize) -> Vec<(String, Color)> {
         doc.spans[line]
             .iter()

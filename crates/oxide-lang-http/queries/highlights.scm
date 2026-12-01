@@ -9,6 +9,10 @@
   (request_separator)
 ] @comment
 
+; Response references (`<> file`, D-801): links, as IntelliJ shows them.
+((xml_body) @markup.link.url
+  (#match? @markup.link.url "^<>"))
+
 (method) @keyword
 (request
   url: (_) @markup.link.url)
