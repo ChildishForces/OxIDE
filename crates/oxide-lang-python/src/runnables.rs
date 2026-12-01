@@ -133,6 +133,7 @@ mod tests {
                     match r.kind {
                         RunnableKind::Main => "main".to_string(),
                         RunnableKind::Command { command } => command,
+                        RunnableKind::Entry { name } => name,
                         RunnableKind::Test { path } => format!("test {}", path.join("::")),
                         RunnableKind::TestGroup { path } => format!("group {}", path.join("::")),
                     },

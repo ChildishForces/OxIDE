@@ -44,13 +44,14 @@ mod completion;
 pub mod components;
 pub mod components_page;
 pub mod consent;
-mod console;
+pub mod console;
 pub mod debug;
 mod debug_breakpoints;
 mod diff;
 pub mod docs;
 pub mod downloads;
 mod editor_commands;
+mod editor_toolbar;
 mod editors;
 pub mod extensions;
 mod find;
@@ -727,6 +728,9 @@ enum SelectedAct {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CtxAct {
     Action(Action),
+    /// An editor toolbar's choice (D-803): the file, the option, and
+    /// the toolbar's item it's for.
+    ToolbarChoice(PathBuf, String, usize),
     NewFile(PathBuf),
     NewDir(PathBuf),
     /// New ▸ a language's kind of file (D-426): the folder, its title and
@@ -1528,6 +1532,15 @@ pub struct Workbench {
     notices_key: Option<(Option<PathBuf>, bool, u64, u64)>,
     /// The active profiles' notifications over the editors (D-753).
     editor_notices: Vec<profile::EditorNotice>,
+    /// Languages' toolbars over the editor (D-803): the contributions,
+    /// the widget, its clicks, and what its items were asked for.
+    editor_toolbars: Vec<language::EditorToolbarContribution>,
+    editor_toolbar: WidgetId,
+    toolbar_clicks: Rc<std::cell::Cell<Option<(usize, oxide_render::Rect)>>>,
+    toolbar_key: Option<(Option<PathBuf>, u64, u64)>,
+    toolbar_generation: u64,
+    /// Languages' pastes (D-804).
+    pastes: Vec<language::PasteContribution>,
     /// The active profiles' rows for files in the Project view's menu
     /// (D-753), their environment (D-754), and files their tasks asked to
     /// choose, waiting for the window (and chosen).
@@ -2034,6 +2047,10 @@ pub struct Workbench {
     /// Each editor's checkboxes: (text version, settings generation),
     /// and (line, item, on, which contribution).
     toggle_marks: std::collections::HashMap<WidgetId, ToggleMarks>,
+    /// Languages' gutter links (D-802), and each open editor's: its
+    /// text's version and the links.
+    gutter_links: Vec<language::GutterLinksContribution>,
+    link_marks: std::collections::HashMap<WidgetId, (u64, Vec<language::GutterLink>)>,
     /// The status bar choice open: its popup (value chosen) and which.
     choice_popup: status::Choices<String>,
     choice_open: Option<usize>,
@@ -2713,6 +2730,14 @@ impl Workbench {
         // The notification over the editors (D-750): hidden without one.
         let banner_clicks: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
         let banner = tree.add_child(groups_box, safe_mode::Banner::new(banner_clicks.clone()));
+        // A language's toolbar for the active file (D-803): hidden
+        // without one.
+        let toolbar_clicks: Rc<std::cell::Cell<Option<(usize, oxide_render::Rect)>>> =
+            Rc::default();
+        let editor_toolbar = tree.add_child(
+            groups_box,
+            editor_toolbar::EditorToolbar::new(toolbar_clicks.clone()),
+        );
         tree.append(groups_box, editors.container);
         // (left | editors | right) over bottom, between the stripes: the
         // bottom tool windows span every column and push them all up, as
@@ -3307,6 +3332,12 @@ impl Workbench {
             banner_clicks,
             notices_key: None,
             editor_notices: Vec::new(),
+            editor_toolbars: Vec::new(),
+            editor_toolbar,
+            toolbar_clicks,
+            toolbar_key: None,
+            toolbar_generation: 0,
+            pastes: Vec::new(),
             file_actions: Vec::new(),
             profile_env: Vec::new(),
             file_choices: Vec::new(),
@@ -3543,6 +3574,8 @@ impl Workbench {
             status_labels: None,
             inspection_scopes_for: None,
             toggle_marks: std::collections::HashMap::new(),
+            gutter_links: Vec::new(),
+            link_marks: std::collections::HashMap::new(),
             choice_popup: status::Choices::default(),
             choice_open: None,
             settings_gen: 0,
@@ -6424,6 +6457,9 @@ impl Workbench {
             CtxAct::Reveal(p) => {
                 oxide_ui::reveal_in_file_manager(&p);
             }
+            CtxAct::ToolbarChoice(path, option, item) => {
+                self.toolbar_choose(tree, &path, &option, item);
+            }
             CtxAct::RunMarker(m, debug) => {
                 let name = self.marker_configuration(&m);
                 if debug {
@@ -9297,6 +9333,45 @@ impl Workbench {
         }
     }
 
+    /// A run's edit of a file (D-801): worked out from its open editor's
+    /// text (one undo step, the caret kept) or else from the disk's.
+    pub(crate) fn apply_text_edit(
+        &mut self,
+        tree: &mut WidgetTree,
+        path: &Path,
+        f: &console::TextEdit,
+    ) {
+        let open: Option<WidgetId> = self
+            .all_docs()
+            .into_iter()
+            .find(|(_, p)| p == path)
+            .map(|(e, _)| e);
+        if let Some(editor) = open
+            && let Some(e) = tree.get_mut::<EditorView>(editor)
+        {
+            let rope = e.buffer.rope().clone();
+            let text = rope.to_string();
+            if let Some((r, new)) = (f.0)(&text) {
+                let a = rope.byte_to_char(r.start.min(text.len()));
+                let b = rope.byte_to_char(r.end.min(text.len()));
+                for rect in e.apply_edits_keeping_caret(vec![(a..b, new)]) {
+                    tree.invalidate(rect);
+                }
+            }
+            return;
+        }
+        if let Ok(text) = std::fs::read_to_string(path)
+            && let Some((r, new)) = (f.0)(&text)
+            && r.end <= text.len()
+        {
+            let mut out = text;
+            out.replace_range(r, &new);
+            if let Err(e) = std::fs::write(path, out) {
+                self.notice = Some(format!("Couldn't write {}: {e}", path.display()));
+            }
+        }
+    }
+
     fn run_now(&mut self, name: &str) {
         let Some(c) = self.run_configs.get(name).cloned() else {
             return;
@@ -10717,6 +10792,7 @@ impl Workbench {
                         }
                         GutterIcon::Bulb => self.pending_actions = Some(*editor),
                         GutterIcon::Toggle(nth) => self.flip_toggle(tree, *editor, line, nth),
+                        GutterIcon::Link(nth) => self.follow_gutter_link(tree, *editor, line, nth),
                         GutterIcon::Run | GutterIcon::None => {}
                     }
                 }
@@ -10751,6 +10827,7 @@ impl Workbench {
         self.gutter_keys
             .retain(|e, _| open.iter().any(|(d, _)| d == e));
         self.sync_toggle_marks(tree, &open);
+        self.sync_link_marks(tree, &open);
         for (editor, _) in &open {
             let key = (
                 self.markers.get(editor).map(|m| m.0),
@@ -10761,6 +10838,8 @@ impl Workbench {
                     let mut h = std::collections::hash_map::DefaultHasher::new();
                     (k, m).hash(&mut h);
                     h.finish()
+                }) ^ self.link_marks.get(editor).map_or(0, |(v, m)| {
+                    v.wrapping_mul(31).wrapping_add(m.len() as u64) << 1
                 }),
             );
             if self.gutter_keys.get(editor) == Some(&key) {
@@ -10792,6 +10871,17 @@ impl Workbench {
                         format!("{what} `{item}` is off: click to turn it on")
                     };
                     tips.push(((*line, nth), tip));
+                }
+            }
+            // Then the language's links (D-802).
+            if let Some((_, links)) = self.link_marks.get(editor) {
+                for l in links {
+                    let nth = gutter.iter().filter(|m| m.0 == l.line).count();
+                    let icon = match l.icon {
+                        language::GutterLinkIcon::Compare => oxide_ui::icons::vcs_diff(),
+                    };
+                    gutter.push((l.line, icon.clone()));
+                    tips.push(((l.line, nth), l.tip.clone()));
                 }
             }
             // Then the bulb, last on its line.
@@ -10923,11 +11013,17 @@ impl Workbench {
             .toggle_marks
             .get(&editor)
             .map_or(0, |(_, m)| m.iter().filter(|t| t.0 == line).count());
+        let links = self
+            .link_marks
+            .get(&editor)
+            .map_or(0, |(_, m)| m.iter().filter(|l| l.line == line).count());
         if i - run < marks {
             GutterIcon::Hierarchy(i - run)
         } else if i - run - marks < toggles {
             GutterIcon::Toggle(i - run - marks)
-        } else if i - run - marks == toggles && self.bulb.line_in(editor) == Some(line) {
+        } else if i - run - marks - toggles < links {
+            GutterIcon::Link(i - run - marks - toggles)
+        } else if i - run - marks - toggles == links && self.bulb.line_in(editor) == Some(line) {
             GutterIcon::Bulb
         } else {
             GutterIcon::None
@@ -11268,6 +11364,10 @@ impl Workbench {
                             self.flip_toggle(tree, *editor, line, nth);
                             continue;
                         }
+                        GutterIcon::Link(nth) => {
+                            self.follow_gutter_link(tree, *editor, line, nth);
+                            continue;
+                        }
                         GutterIcon::None => continue,
                     }
                     // A preview's ▶: sent to the Preview tool window,
@@ -11330,7 +11430,22 @@ impl Workbench {
         }
         self.run_hierarchy(tree);
         self.run.autotest_delay = self.settings.int("test.autotest_delay").max(0) as u64;
+        // A task reads its files from disk (D-801): what's typed is
+        // saved first, as IntelliJ saves before a run; its output is
+        // highlighted with the grammars.
+        if self.run.task_pending() && self.waker.is_some() {
+            self.save_all(tree);
+            self.run.styler = Some(self.syntax.code_styler());
+        }
         let out = self.run.sync(tree, self.waker.as_ref());
+        for p in &out.open {
+            if let Err(e) = self.open(tree, p) {
+                self.notice = Some(format!("Can't open {}: {e}", p.display()));
+            }
+        }
+        for (path, f) in &out.edits {
+            self.apply_text_edit(tree, path, f);
+        }
         // Set Auto-Test Delay (D-634): the project's.
         if let Some(secs) = out.autotest_delay {
             self.settings.set(
@@ -12338,6 +12453,95 @@ impl Workbench {
             }
         }
         Ok(before)
+    }
+
+    /// Languages' toolbars over the editor (D-803) and pastes (D-804).
+    pub fn set_editor_toolbars(&mut self, toolbars: Vec<language::EditorToolbarContribution>) {
+        self.editor_toolbars = toolbars;
+        self.toolbar_key = None;
+    }
+
+    pub fn set_pastes(&mut self, pastes: Vec<language::PasteContribution>) {
+        self.pastes = pastes;
+    }
+
+    /// Languages' gutter links (D-802).
+    pub fn set_gutter_links(&mut self, links: Vec<language::GutterLinksContribution>) {
+        self.gutter_links = links;
+        self.link_marks.clear();
+    }
+
+    /// Each open editor's gutter links (D-802), worked out again when its
+    /// text changes.
+    fn sync_link_marks(&mut self, tree: &mut WidgetTree, open: &[(WidgetId, PathBuf)]) {
+        self.link_marks
+            .retain(|e, _| open.iter().any(|(d, _)| d == e));
+        if self.gutter_links.is_empty() {
+            return;
+        }
+        for (editor, path) in open {
+            let ext = language::file_ext(path).unwrap_or_default();
+            let finders: Vec<_> = self
+                .gutter_links
+                .iter()
+                .filter(|g| g.extensions.contains(&ext.as_str()))
+                .map(|g| g.find)
+                .collect();
+            if finders.is_empty() {
+                continue;
+            }
+            let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) else {
+                continue;
+            };
+            let version = e.buffer.version();
+            if self
+                .link_marks
+                .get(editor)
+                .is_some_and(|(v, _)| *v == version)
+            {
+                continue;
+            }
+            let text = e.buffer.rope().to_string();
+            let links = finders
+                .iter()
+                .flat_map(|f| f(path, &text, &self.root_dir))
+                .collect();
+            self.link_marks.insert(*editor, (version, links));
+        }
+    }
+
+    /// A gutter link clicked (D-802): its file opened, or its two files
+    /// compared.
+    fn follow_gutter_link(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        line: usize,
+        nth: usize,
+    ) {
+        let Some(target) = self.link_marks.get(&editor).and_then(|(_, m)| {
+            m.iter()
+                .filter(|l| l.line == line)
+                .nth(nth)
+                .map(|l| l.target.clone())
+        }) else {
+            return;
+        };
+        match target {
+            language::GutterTarget::Open(p) => {
+                if let Err(e) = self.open(tree, &p) {
+                    self.notice = Some(format!("Can't open {}: {e}", p.display()));
+                }
+            }
+            language::GutterTarget::Compare { older, newer } => {
+                if !newer.is_file() || !older.is_file() {
+                    let gone = if newer.is_file() { &older } else { &newer };
+                    self.notice = Some(format!("{} isn't there any more", gone.display()));
+                    return;
+                }
+                self.compare_files(tree, &newer, &older);
+            }
+        }
     }
 
     /// Languages' comment syntax (D-251), for editors opened from now.
@@ -15200,7 +15404,8 @@ impl Workbench {
                 continue;
             };
             let editor = self.editors.docs[i].editor;
-            let outside = !t.path.starts_with(&self.root_dir);
+            // Scratches are the user's own (D-800): editable.
+            let outside = !t.path.starts_with(&self.root_dir) && !self.scratches.holds(&t.path);
             if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
                 if outside {
                     e.buffer.set_read_only(true);
@@ -15272,7 +15477,7 @@ impl Workbench {
         match self.open(tree, path) {
             Ok(i) => {
                 let editor = self.editors.docs[i].editor;
-                let outside = !path.starts_with(&self.root_dir);
+                let outside = !path.starts_with(&self.root_dir) && !self.scratches.holds(path);
                 if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
                     if outside {
                         e.buffer.set_read_only(true);
@@ -16317,7 +16522,17 @@ impl Workbench {
             let pairs = self.pairs_for(path);
             let hook = language::typed_hook_for(&self.pairs, path, &self.settings);
             let keys = language::key_hook_for(&self.keys, path, &self.settings);
+            let ext = language::file_ext(path).unwrap_or_default();
+            let paste: Option<oxide_editor::PasteTransform> = self
+                .pastes
+                .iter()
+                .find(|p| p.extensions.contains(&ext.as_str()))
+                .map(|p| {
+                    let f = p.convert;
+                    Box::new(move |t: &str| f(t)) as oxide_editor::PasteTransform
+                });
             if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+                e.set_paste_transform(paste);
                 e.set_comment_tokens(tokens);
                 e.buffer.set_pairs(pairs);
                 e.buffer.set_typed_hook(hook);
@@ -23199,6 +23414,7 @@ impl WindowDelegate for Workbench {
         // the notification over the editors.
         self.run_safe_mode(tree);
         self.sync_banner(tree);
+        self.sync_editor_toolbar(tree);
         self.debugger_download(tree);
         // Restart OxIDE (Settings ▸ Plugins, D-381): the app quits (every
         // window saved, the open projects remembered) and starts again
@@ -23979,6 +24195,8 @@ enum GutterIcon {
     Hierarchy(usize),
     /// A profile's checkbox (D-602): the line's nth.
     Toggle(usize),
+    /// A language's link (D-802): the line's nth.
+    Link(usize),
     Bulb,
     None,
 }

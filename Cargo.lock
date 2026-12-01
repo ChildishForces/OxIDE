@@ -5081,9 +5081,11 @@ name = "oxide-lang-http"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "oxide-lsp",
  "oxide-net",
  "oxide-render",
  "oxide-syntax",
+ "oxide-ui",
  "oxide-workbench",
  "serde_json",
  "tree-sitter-language",

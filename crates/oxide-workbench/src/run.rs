@@ -313,6 +313,9 @@ pub struct Outcome {
     pub diff: Option<Diff>,
     /// Set Auto-Test Delay chose this many seconds (D-634).
     pub autotest_delay: Option<u64>,
+    /// Files a task's run edits (D-801), and files its links open.
+    pub edits: Vec<(std::path::PathBuf, crate::console::TextEdit)>,
+    pub open: Vec<std::path::PathBuf>,
 }
 
 /// The toolbar's buttons, in order.
@@ -403,6 +406,10 @@ impl Widget for FindKeys {
 
 #[derive(Default)]
 pub struct Run {
+    /// Highlights tasks' styled output (D-801), set by the workbench.
+    pub styler: Option<crate::console::Styler>,
+    /// The theme the styled output was highlighted in.
+    styled_theme: u64,
     /// The tab bar and the deck of outputs, once built.
     ids: Rc<Cell<Option<(WidgetId, WidgetId)>>>,
     /// The toolbar, its clicks, and which buttons were last enabled.
@@ -619,6 +626,11 @@ impl Run {
     }
 
     /// [`start`](Self::start), as `options` say (D-637).
+    /// Whether a task is about to run (D-801): its files are saved first.
+    pub fn task_pending(&self) -> bool {
+        self.pending.iter().any(|p| p.config.task.is_some())
+    }
+
     pub fn start_with(
         &mut self,
         config: RunConfig,
@@ -941,13 +953,22 @@ impl Run {
                 let wake = Arc::new(move || w.wake());
                 // On a pseudo-terminal, in a terminal (D-638), unless it
                 // runs tests (their output is read, as RustRover's).
-                let terminal = config.terminal && format.is_none();
+                let terminal = config.terminal && format.is_none() && config.task.is_none();
                 let command_line = format!("{} {}", config.program, config.args.join(" "));
                 let (program, term) = if terminal {
                     match self.spawn_terminal(tree, deck, &config, &command_line, wake) {
                         Ok(id) => (None, Some(id)),
                         Err(e) => {
                             out.notice = Some(format!("Can't run {}: {e}", config.program));
+                            continue;
+                        }
+                    }
+                } else if let Some(task) = &config.task {
+                    // Work in the process (D-801): no command line.
+                    match Program::task(task, wake) {
+                        Ok(p) => (Some(p), None),
+                        Err(e) => {
+                            out.notice = Some(format!("Can't run {}: {e}", config.name));
                             continue;
                         }
                     }
@@ -964,7 +985,7 @@ impl Run {
                 // The command line first, italic and grey, as IntelliJ
                 // shows it.
                 let doc: Rc<RefCell<ConsoleDoc>> = Rc::default();
-                if !terminal {
+                if !terminal && config.task.is_none() {
                     doc.borrow_mut()
                         .write(&format!("{command_line}\n"), Kind::Command);
                 }
@@ -1057,6 +1078,18 @@ impl Run {
                 | TabRequest::Drag(_) => {}
             }
         }
+        // Highlighted output follows a theme change (D-801).
+        let theme = oxide_ui::theme::generation();
+        if theme != self.styled_theme {
+            self.styled_theme = theme;
+            if let Some(s) = &self.styler {
+                for t in &self.tabs {
+                    if t.doc.borrow().has_regions() {
+                        t.doc.borrow_mut().restyle(s);
+                    }
+                }
+            }
+        }
         // Typing, output, processes that ended, link clicks, test trees.
         let handle = self.handle.borrow().clone();
         let mut menus = Vec::new();
@@ -1128,6 +1161,10 @@ impl Run {
                     }
                     Chunk::Out(b) => doc.write_bytes(&b, Kind::Out),
                     Chunk::Err(b) => doc.write_bytes(&b, Kind::Err),
+                    Chunk::System(s) => doc.write(&s, Kind::System),
+                    Chunk::Styled(text, ext) => doc.write_styled(&text, &ext, self.styler.as_ref()),
+                    Chunk::Link(text, target) => doc.write_hyperlink(&text, &target),
+                    Chunk::Edit(path, f) => out.edits.push((path, f)),
                     Chunk::Exit(code) => {
                         t.exited = true;
                         self.exits.insert(t.config.name.clone(), code);
@@ -1157,14 +1194,21 @@ impl Run {
                                 (None, Some(_)) => event(SoundEvent::RunFailed),
                             }
                         }
+                        // A task says how it went itself (D-801), unless
+                        // stopped.
+                        let task = t.config.task.is_some();
                         let line = match code {
+                            _ if task && code.is_some() => String::new(),
                             Some(code) => format!("Process finished with exit code {code}"),
+                            None if task => "Stopped".to_string(),
                             None => "Process finished (stopped)".to_string(),
                         };
-                        if doc.lines.last().is_some_and(|l| !l.is_empty()) {
-                            doc.write("\n", Kind::System);
+                        if !line.is_empty() {
+                            if doc.lines.last().is_some_and(|l| !l.is_empty()) {
+                                doc.write("\n", Kind::System);
+                            }
+                            doc.write(&format!("\n{line}\n"), Kind::System);
                         }
-                        doc.write(&format!("\n{line}\n"), Kind::System);
                     }
                 }
             }
@@ -1228,6 +1272,14 @@ impl Run {
                 );
             }
             for (node_console, row, line, col) in clicks {
+                // A task's own links (D-801): a file to open.
+                if t.tests.is_none() {
+                    let target = t.doc.borrow().hyperlink_at(row, col).map(str::to_string);
+                    if let Some(p) = target.as_deref().and_then(|s| s.strip_prefix("open:")) {
+                        out.open.push(std::path::PathBuf::from(p));
+                        continue;
+                    }
+                }
                 // `<Click to see difference>`: View Difference.
                 if let Some(run) = &t.tests {
                     let doc = if node_console { &run.node_doc } else { &t.doc };

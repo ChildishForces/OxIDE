@@ -174,6 +174,8 @@ pub struct Scratches {
     pub popup: Option<(crate::list_popup::ListPopup, Vec<(String, String)>)>,
     /// Extensions used lately, newest first.
     pub recent: Option<Vec<String>>,
+    /// The folder, found once (it asks the disk).
+    found: std::cell::OnceCell<Option<PathBuf>>,
     pub watch: Option<Watch>,
 }
 
@@ -186,7 +188,7 @@ impl Scratches {
         if cfg!(test) {
             return None;
         }
-        crate::state::scratches_dir()
+        self.found.get_or_init(crate::state::scratches_dir).clone()
     }
 
     /// Whether `path` is a scratch (or the folder of them).

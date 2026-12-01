@@ -319,11 +319,11 @@ Done: D-690 to D-697.
 - [ ] Shell command completion (§6 Terminal; Medium)
 - [ ] Drag and drop files into the terminal (§6 Terminal; Medium)
 - [ ] Clear terminal (⌘K) and keyboard tab switching (§6 Terminal; Medium)
-- [ ] Executing requests from `.http`/`.rest` files (§6 HTTP Client; Medium)
-- [ ] Response viewer (§6 HTTP Client; Medium)
-- [ ] Environments and variables (§6 HTTP Client; Medium)
-- [ ] cURL conversion (§6 HTTP Client; Medium)
-- [ ] HTTP scratch files (§6 HTTP Client; Medium)
+- [x] Executing requests from `.http`/`.rest` files (§6 HTTP Client; Medium): D-801, D-806, D-807. Scripts left out (JavaScript, D-808)
+- [x] Response viewer (§6 HTTP Client; Medium): D-801, D-802
+- [x] Environments and variables (§6 HTTP Client; Medium): D-803, D-805, D-807
+- [x] cURL conversion (§6 HTTP Client; Medium): D-804
+- [x] HTTP scratch files (§6 HTTP Client; Medium): D-800 (⇧⌘N ▸ HTTP Request), D-801 (`<>` references in scratches)
 
 ### S13. Project, inspections and Cargo.toml
 

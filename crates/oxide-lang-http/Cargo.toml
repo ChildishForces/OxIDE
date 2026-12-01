@@ -6,13 +6,17 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
-# HTTP request files (.http, .rest): grammar, highlighting, symbols (ADR
-# 0006, D-531). No server. Its grammar is vendored (D-400): see build.rs.
+# HTTP request files (.http, .rest), IntelliJ's HTTP Client (ADR 0006,
+# D-531, D-801 to D-805): grammar, highlighting, symbols, running requests
+# through oxide-net, environments, cURL, its own in-process server. Its
+# grammar is vendored (D-400): see build.rs.
 [dependencies]
 oxide-render.workspace = true
 oxide-syntax.workspace = true
 oxide-workbench.workspace = true
 oxide-net.workspace = true
+oxide-lsp.workspace = true
+oxide-ui.workspace = true
 serde_json = "1"
 tree-sitter-language = "0.1"
 

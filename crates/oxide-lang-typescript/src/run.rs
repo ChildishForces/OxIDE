@@ -717,7 +717,9 @@ pub fn tests_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                     RunnableKind::Test { path } | RunnableKind::TestGroup { path } => {
                         (path.join(SEP), path.join(SEP))
                     }
-                    RunnableKind::Main | RunnableKind::Command { .. } => return None,
+                    RunnableKind::Main
+                    | RunnableKind::Command { .. }
+                    | RunnableKind::Entry { .. } => return None,
                 };
                 Some((
                     name,
@@ -770,7 +772,9 @@ pub fn tests_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                         .collect::<Vec<_>>()
                         .join("::"),
                 ),
-                RunnableKind::Main | RunnableKind::Command { .. } => None,
+                RunnableKind::Main | RunnableKind::Command { .. } | RunnableKind::Entry { .. } => {
+                    None
+                }
             }
         }),
         build: None,

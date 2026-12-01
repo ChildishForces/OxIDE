@@ -35,6 +35,133 @@ pub enum Chunk {
     Err(Vec<u8>),
     /// It ended: its exit code (128 + the signal when killed).
     Exit(Option<i32>),
+    /// A task's (D-801): the IDE's own grey text.
+    System(String),
+    /// A task's: text highlighted as a file of this extension's.
+    Styled(String, String),
+    /// A task's: a link of the IDE's own (`open:<path>` opens a file).
+    Link(String, String),
+    /// A task's: an edit of a file, worked out from its text as it is
+    /// then (open in an editor, else on disk).
+    Edit(PathBuf, TextEdit),
+}
+
+/// An edit worked out from a file's text (bytes; `None`: none).
+#[derive(Clone)]
+pub struct TextEdit(pub Arc<EditFn>);
+
+/// Works out an edit from a file's text.
+pub type EditFn = dyn Fn(&str) -> Option<(Range<usize>, String)> + Send + Sync;
+
+impl std::fmt::Debug for TextEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TextEdit")
+    }
+}
+
+impl PartialEq for TextEdit {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Work a run does in the process (D-801): given where to write, it
+/// returns its exit code (`None`: stopped).
+#[derive(Clone)]
+pub struct RunTask(pub Arc<TaskFn>);
+
+/// A task's work.
+pub type TaskFn = dyn Fn(&TaskOut) -> Option<i32> + Send + Sync;
+
+impl RunTask {
+    pub fn new(f: impl Fn(&TaskOut) -> Option<i32> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(f))
+    }
+}
+
+impl std::fmt::Debug for RunTask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RunTask")
+    }
+}
+
+impl PartialEq for RunTask {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Where a task writes (D-801), from its thread.
+pub struct TaskOut {
+    tx: Sender<Chunk>,
+    wake: Wake,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl TaskOut {
+    /// One not tied to a run, and what it's sent (a task's tests).
+    pub fn channel() -> (Self, Receiver<Chunk>) {
+        let (tx, rx) = channel();
+        (
+            Self {
+                tx,
+                wake: Arc::new(|| {}),
+                cancel: Arc::default(),
+            },
+            rx,
+        )
+    }
+
+    fn send(&self, c: Chunk) {
+        if self.tx.send(c).is_ok() {
+            (self.wake)();
+        }
+    }
+
+    /// Output, as a program's standard output (ANSI colours kept).
+    pub fn out(&self, text: &str) {
+        self.send(Chunk::Out(text.as_bytes().to_vec()));
+    }
+
+    /// An error, red.
+    pub fn err(&self, text: &str) {
+        self.send(Chunk::Err(text.as_bytes().to_vec()));
+    }
+
+    /// The IDE's own words, grey.
+    pub fn system(&self, text: &str) {
+        self.send(Chunk::System(text.to_string()));
+    }
+
+    /// Text highlighted as a file of extension `ext` is (a body).
+    pub fn styled(&self, text: &str, ext: &str) {
+        self.send(Chunk::Styled(text.to_string(), ext.to_string()));
+    }
+
+    /// A link: a click gives `target` to the IDE (`open:<path>`).
+    pub fn link(&self, text: &str, target: &str) {
+        self.send(Chunk::Link(text.to_string(), target.to_string()));
+    }
+
+    /// Edit `path` (its editor's text if open) with what `f` works out.
+    pub fn edit(
+        &self,
+        path: PathBuf,
+        f: impl Fn(&str) -> Option<(Range<usize>, String)> + Send + Sync + 'static,
+    ) {
+        self.send(Chunk::Edit(path, TextEdit(Arc::new(f))));
+    }
+
+    /// Stop was asked for.
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// A flag that turns on when Stop is asked for (for a call that can
+    /// look while it waits).
+    pub fn cancel_flag(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.cancel.clone()
+    }
 }
 
 /// A running program on pipes.
@@ -45,6 +172,8 @@ pub struct Program {
     chunks: Receiver<Chunk>,
     /// It has exited.
     pub exited: bool,
+    /// A task's (D-801): set by Stop.
+    cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// Called (on a reader thread) when output arrives.
@@ -142,7 +271,40 @@ impl Program {
             pid,
             chunks,
             exited: false,
+            cancel: None,
         })
+    }
+
+    /// Run `task` on a thread of its own (D-801): its output arrives as
+    /// a program's does, and Stop asks it to end (it's no process).
+    pub fn task(task: &RunTask, wake: Wake) -> std::io::Result<Self> {
+        let (tx, chunks) = channel();
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let out = TaskOut {
+            tx,
+            wake,
+            cancel: cancel.clone(),
+        };
+        let f = task.0.clone();
+        std::thread::Builder::new()
+            .name("run-task".into())
+            .spawn(move || {
+                let code = f(&out);
+                let code = if out.cancelled() { None } else { code };
+                out.send(Chunk::Exit(code));
+            })?;
+        Ok(Self {
+            stdin: None,
+            pid: 0,
+            chunks,
+            exited: false,
+            cancel: Some(cancel),
+        })
+    }
+
+    /// Whether it's a task, not a process.
+    pub fn is_task(&self) -> bool {
+        self.cancel.is_some()
     }
 
     /// What arrived since the last call.
@@ -171,6 +333,10 @@ impl Program {
 
     #[cfg(unix)]
     fn signal(&self, sig: i32) {
+        if let Some(c) = &self.cancel {
+            c.store(true, std::sync::atomic::Ordering::Release);
+            return;
+        }
         if !self.exited {
             // SAFETY: kill only sends a signal to the group we started.
             unsafe {
@@ -182,12 +348,18 @@ impl Program {
     /// Ask it to stop: SIGINT to its process group, as ⌃C would (Windows:
     /// not yet).
     pub fn interrupt(&self) {
+        if let Some(c) = &self.cancel {
+            c.store(true, std::sync::atomic::Ordering::Release);
+        }
         #[cfg(unix)]
         self.signal(libc::SIGINT);
     }
 
     /// End it and what it started (SIGTERM to its group).
     pub fn terminate(&self) {
+        if let Some(c) = &self.cancel {
+            c.store(true, std::sync::atomic::Ordering::Release);
+        }
         #[cfg(unix)]
         self.signal(libc::SIGTERM);
     }
@@ -314,7 +486,14 @@ pub struct ConsoleDoc {
     /// The IDE's own links (D-632: a failed comparison's `<Click to see
     /// difference>`): line, byte range, and what the link is for.
     hyperlinks: Vec<(usize, Range<usize>, String)>,
+    /// Highlighted text (D-801, a response's body): its first line, its
+    /// extension and text, styled again when the theme changes.
+    regions: Vec<(usize, String, String)>,
 }
+
+/// Highlights text as a file of an extension's: each line's byte ranges
+/// and styles (the workbench's grammars, `Syntax::code_styler`).
+pub type Styler = oxide_ui::kit::widgets::CodeStyler;
 
 fn style_for(kind: Kind, sgr: Sgr) -> Style {
     let (color, italic) = match kind {
@@ -435,6 +614,11 @@ impl ConsoleDoc {
                 *l = l.saturating_sub(n);
                 keep
             });
+            self.regions.retain_mut(|(l, _, _)| {
+                let keep = *l >= n;
+                *l = l.saturating_sub(n);
+                keep
+            });
             self.dropped += n;
             self.dirty_from = self.dirty_from.map(|d| d.saturating_sub(n));
         }
@@ -451,6 +635,89 @@ impl ConsoleDoc {
             let end = self.lines[l].len();
             self.hyperlinks.push((l, start..end, target.to_string()));
         }
+    }
+
+    /// `text` highlighted as a file of extension `ext` is (D-801), from a
+    /// new line; plain without a styler or a grammar for it.
+    pub fn write_styled(&mut self, text: &str, ext: &str, styler: Option<&Styler>) {
+        if self.lines.last().is_some_and(|l| !l.is_empty()) {
+            self.newline();
+        }
+        let first = self.last();
+        let spans = styler.map(|s| s(ext, text)).unwrap_or_default();
+        let plain = style_for(Kind::Out, Sgr::default());
+        for (i, line) in text.split('\n').enumerate() {
+            if i > 0 {
+                self.newline();
+            }
+            self.put_spans(line, spans.get(i).map_or(&[][..], Vec::as_slice), plain);
+        }
+        self.regions
+            .push((first, ext.to_string(), text.to_string()));
+    }
+
+    /// A line's text with its highlighted ranges, the rest `plain`.
+    fn put_spans(&mut self, line: &str, spans: &[(Range<usize>, SpanStyle)], plain: Style) {
+        let mut at = 0;
+        for (r, s) in spans {
+            if r.start < at || r.end > line.len() || r.start >= r.end {
+                continue;
+            }
+            self.put(&line[at..r.start], plain);
+            self.put(
+                &line[r.clone()],
+                Style {
+                    color: Paint::Fixed(s.color),
+                    bold: s.bold,
+                    italic: s.italic,
+                },
+            );
+            at = r.end;
+        }
+        self.put(&line[at..], plain);
+    }
+
+    /// Highlight the highlighted regions again (the theme changed).
+    pub fn restyle(&mut self, styler: &Styler) {
+        let plain = style_for(Kind::Out, Sgr::default());
+        for (first, ext, text) in self.regions.clone() {
+            let spans = styler(&ext, &text);
+            for (i, line) in text.split('\n').enumerate() {
+                let l = first + i;
+                if l >= self.lines.len() || self.lines[l] != line {
+                    break;
+                }
+                let mut seg: Vec<(Range<usize>, Style)> = Vec::new();
+                let mut at = 0;
+                for (r, s) in spans.get(i).map_or(&[][..], Vec::as_slice) {
+                    if r.start < at || r.end > line.len() || r.start >= r.end {
+                        continue;
+                    }
+                    if at < r.start {
+                        seg.push((at..r.start, plain));
+                    }
+                    seg.push((
+                        r.clone(),
+                        Style {
+                            color: Paint::Fixed(s.color),
+                            bold: s.bold,
+                            italic: s.italic,
+                        },
+                    ));
+                    at = r.end;
+                }
+                if at < line.len() {
+                    seg.push((at..line.len(), plain));
+                }
+                self.spans[l] = seg;
+                self.touch(l);
+            }
+        }
+    }
+
+    /// Whether anything in it is highlighted.
+    pub fn has_regions(&self) -> bool {
+        !self.regions.is_empty()
     }
 
     /// The IDE's own link at char `col` of line `line`, if any.

@@ -405,7 +405,9 @@ pub fn tests_type(icon: Option<oxide_render::Icon>) -> ConfigType {
             Box::new(|file, r| {
                 let path = match &r.kind {
                     RunnableKind::Test { path } | RunnableKind::TestGroup { path } => path,
-                    RunnableKind::Main | RunnableKind::Command { .. } => return None,
+                    RunnableKind::Main
+                    | RunnableKind::Command { .. }
+                    | RunnableKind::Entry { .. } => return None,
                 };
                 let dir = project_dir(file)?;
                 let rel = file
@@ -439,7 +441,9 @@ pub fn tests_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         test_id: Some(|file, r| {
             let path = match &r.kind {
                 RunnableKind::Test { path } | RunnableKind::TestGroup { path } => path,
-                RunnableKind::Main | RunnableKind::Command { .. } => return None,
+                RunnableKind::Main | RunnableKind::Command { .. } | RunnableKind::Entry { .. } => {
+                    return None;
+                }
             };
             let dir = project_dir(file)?;
             let rel = file

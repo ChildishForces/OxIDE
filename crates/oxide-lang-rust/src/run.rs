@@ -208,7 +208,9 @@ fn test_name(file: &Path, runnable: &Runnable) -> Option<String> {
     let (_, base) = locate(&pkg_dir, &pkg, file)?;
     let path = match &runnable.kind {
         RunnableKind::Test { path } | RunnableKind::TestGroup { path } => path,
-        RunnableKind::Main | RunnableKind::Command { .. } => return None,
+        RunnableKind::Main | RunnableKind::Command { .. } | RunnableKind::Entry { .. } => {
+            return None;
+        }
     };
     Some(
         base.iter()
@@ -872,7 +874,7 @@ fn run(file: &Path, runnable: &Runnable) -> Option<RunConfig> {
             (format!("Tests in {}", full(path)), args)
         }
         // A command line is the Markdown's (D-678).
-        RunnableKind::Command { .. } => return None,
+        RunnableKind::Command { .. } | RunnableKind::Entry { .. } => return None,
     };
     Some(RunConfig {
         name,
@@ -1044,6 +1046,7 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 env,
                 terminal,
                 input,
+                task: None,
             })
         }),
         debug: Some(Box::new(debug)),

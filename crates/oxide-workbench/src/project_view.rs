@@ -1399,7 +1399,7 @@ impl Workbench {
 
     /// A diff of two files: `a` (as the document, editable) on the
     /// right, `b` on the left.
-    fn compare_files(&mut self, tree: &mut WidgetTree, a: &Path, b: &Path) {
+    pub(crate) fn compare_files(&mut self, tree: &mut WidgetTree, a: &Path, b: &Path) {
         let Ok((text, _)) = oxide_text::read_text(b) else {
             self.notice = Some(format!("Can't read {}", name(b)));
             return;

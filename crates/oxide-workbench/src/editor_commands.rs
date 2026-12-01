@@ -1099,6 +1099,16 @@ impl crate::Workbench {
         let cmd = self.commands.get(id).clone();
         let edit = match cmd.run {
             CommandRun::Edit(f) => f(&cx),
+            CommandRun::Copy(f) => {
+                match f(&cx) {
+                    Ok((text, said)) => {
+                        oxide_ui::clipboard::set(&text);
+                        self.notice = Some(said);
+                    }
+                    Err(e) => self.notice = Some(e),
+                }
+                return;
+            }
             CommandRun::Grid(_) => {
                 self.commands.show_grid(tree, id, editor, anchor);
                 return;

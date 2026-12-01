@@ -291,6 +291,7 @@ fn command(root: &Path, v: &Values) -> Result<RunConfig, String> {
         env: Vec::new(),
         terminal: false,
         input: None,
+        task: None,
     })
 }
 

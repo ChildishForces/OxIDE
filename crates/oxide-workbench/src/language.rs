@@ -109,6 +109,15 @@ pub struct LanguageContributions {
     pub language_servers: Vec<LanguageServer>,
     /// Where files of these extensions can be run (D-142).
     pub runnables: Vec<RunnablesContribution>,
+    /// Gutter icons that show something (D-802: compare a response with
+    /// the one before).
+    pub gutter_links: Vec<GutterLinksContribution>,
+    /// A toolbar over its files' editors (D-803: a request file's Run
+    /// All and environment).
+    pub editor_toolbars: Vec<EditorToolbarContribution>,
+    /// What pasting into its files makes of the clipboard's text (D-804:
+    /// a cURL command becomes a request).
+    pub pastes: Vec<PasteContribution>,
     /// What implements what, for the gutter's markers (D-482).
     pub hierarchy: Vec<HierarchyContribution>,
     /// OxIDE's own ⌥Enter intentions (D-505).
@@ -449,6 +458,9 @@ pub enum RunnableKind {
     /// A command line written in the file (D-678: a shell command in a
     /// Markdown code block), run as it is.
     Command { command: String },
+    /// One of the things a file holds that run each on its own, by name
+    /// (D-801: a request in a request file); `name` empty: all of them.
+    Entry { name: String },
 }
 
 /// Finds a file's runnables from its path and text.
@@ -678,6 +690,89 @@ impl HierarchyContribution {
     }
 }
 
+/// Icons in the gutter that show something (D-802), for files of
+/// `extensions`: found from a file's path, its text and the project's
+/// root, again when the text changes. Plain text in: no disk read per
+/// edit (a click finds out whether the target is there).
+#[derive(Clone)]
+pub struct GutterLinksContribution {
+    pub extensions: Vec<&'static str>,
+    pub find: fn(&Path, &str, &Path) -> Vec<GutterLink>,
+}
+
+/// A gutter icon that shows something when clicked (D-802).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GutterLink {
+    /// 0-based.
+    pub line: usize,
+    pub icon: GutterLinkIcon,
+    /// Its tooltip.
+    pub tip: String,
+    pub target: GutterTarget,
+}
+
+/// The platform's icons a gutter link may show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GutterLinkIcon {
+    /// Compare (IntelliJ's diff icon).
+    Compare,
+}
+
+/// What a gutter link shows.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GutterTarget {
+    /// A file, opened.
+    Open(PathBuf),
+    /// Two files compared: `older` on the left, `newer` on the right.
+    Compare { older: PathBuf, newer: PathBuf },
+}
+
+/// What pasting into files of `extensions` makes of the clipboard's text
+/// (D-804): `None` pastes it as it is.
+#[derive(Clone)]
+pub struct PasteContribution {
+    pub extensions: Vec<&'static str>,
+    pub convert: fn(&str) -> Option<String>,
+}
+
+/// A toolbar over the editor of files of `extensions` (D-803), as
+/// IntelliJ's over a request file: its items for a file and the project's
+/// root, asked again when the active file or the settings change, or
+/// after a choice.
+#[derive(Clone)]
+pub struct EditorToolbarContribution {
+    pub extensions: Vec<&'static str>,
+    pub items: fn(&Path, &Path) -> Vec<ToolbarItem>,
+}
+
+/// An editor toolbar's button or choice (D-803).
+#[derive(Clone)]
+pub struct ToolbarItem {
+    pub title: String,
+    pub icon: Option<fn() -> oxide_render::Icon>,
+    /// Its tooltip.
+    pub tip: String,
+    pub click: ToolbarClick,
+}
+
+/// What a toolbar item does.
+#[derive(Clone)]
+pub enum ToolbarClick {
+    /// Run a configuration, as its ▶ would: its type, name and values.
+    Run(crate::profile::RunRequest),
+    /// Perform an action (one of the language's editor commands).
+    Action(oxide_ui::kit::Action),
+    /// Open a file, made with this text if it isn't there.
+    Open(PathBuf, String),
+    /// Choose one of `options` from a menu (`title` is the item's label,
+    /// the selected option shown after it): `choose(file, option)`.
+    Choice {
+        options: Vec<String>,
+        selected: usize,
+        choose: fn(&Path, &str),
+    },
+}
+
 pub struct RunnablesContribution {
     /// The language's id, matched with configuration types' runnables.
     pub language: &'static str,
@@ -796,6 +891,9 @@ pub enum CommandRun {
         fn(&CommandCx) -> (Vec<&'static str>, Option<usize>),
         fn(&CommandCx, usize) -> Option<CommandEdit>,
     ),
+    /// Text put on the clipboard (D-804: a request as a cURL command),
+    /// with the status bar's word for it, or why it can't be.
+    Copy(fn(&CommandCx) -> Result<(String, String), String>),
 }
 
 /// One of a language's editor commands (D-675).
@@ -1854,6 +1952,9 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.new_items.extend(c.new_items);
         all.language_servers.extend(c.language_servers);
         all.runnables.extend(c.runnables);
+        all.gutter_links.extend(c.gutter_links);
+        all.editor_toolbars.extend(c.editor_toolbars);
+        all.pastes.extend(c.pastes);
         all.hierarchy.extend(c.hierarchy);
         all.intentions.extend(c.intentions);
         all.inspections.extend(c.inspections);

@@ -577,6 +577,10 @@ struct ViewState {
 /// A background over a range (lines or chars) of a document.
 pub type Background = (Range<usize>, Paint);
 
+/// What pasting makes of the clipboard's text (D-804): `None` pastes it
+/// as it is.
+pub type PasteTransform = Box<dyn Fn(&str) -> Option<String>>;
+
 /// How long the mouse rests on a blame annotation before its commit's
 /// popup (D-662), as IntelliJ's tooltips.
 pub const ANNOTATION_HOVER_DELAY: std::time::Duration = std::time::Duration::from_millis(600);
@@ -758,6 +762,9 @@ pub struct EditorView {
     /// Asked first on Paste; true if it took the clipboard (files or an
     /// image on a chat's prompt, D-285), and the text isn't pasted.
     on_paste: Option<Box<dyn FnMut() -> bool>>,
+    /// What its language makes of pasted text (D-804): `None` pastes it
+    /// as it is.
+    paste_transform: Option<PasteTransform>,
     pending_swap: Option<(
         std::ops::RangeInclusive<usize>,
         std::ops::RangeInclusive<usize>,
@@ -2316,6 +2323,7 @@ impl EditorView {
             submit_on_enter: false,
             submitted: false,
             on_paste: None,
+            paste_transform: None,
             pending_swap: None,
             gutter_clicks: Vec::new(),
             marker_tips: Vec::new(),
@@ -2925,6 +2933,11 @@ impl EditorView {
 
     /// Asked first on Paste: return true if it took the clipboard
     /// (attached files or an image), so the text isn't pasted (D-285).
+    /// What pasting makes of the clipboard's text (D-804).
+    pub fn set_paste_transform(&mut self, f: Option<PasteTransform>) {
+        self.paste_transform = f;
+    }
+
     pub fn on_paste(mut self, f: impl FnMut() -> bool + 'static) -> Self {
         self.on_paste = Some(Box::new(f));
         self
@@ -5536,6 +5549,11 @@ impl EditorView {
         } else if *a == PASTE {
             let text = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok());
             if let Some(t) = text {
+                let t = self
+                    .paste_transform
+                    .as_ref()
+                    .and_then(|f| f(&t))
+                    .unwrap_or(t);
                 self.paste_text(&t);
             }
         } else if *a == UNDO {
