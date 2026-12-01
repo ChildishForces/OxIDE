@@ -29,6 +29,7 @@ pub fn agent() -> AgentContribution {
 /// in its user settings, `~/.gemini/settings.json`.
 pub fn mcp_client() -> agents::McpClient {
     agents::McpClient {
+        id: "gemini-cli",
         name: "Gemini CLI",
         programs: &["gemini"],
         config_path: |home| home.join(".gemini/settings.json"),

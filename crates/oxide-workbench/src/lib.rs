@@ -85,6 +85,7 @@ mod log;
 mod log_filters;
 mod mcp_pages;
 pub mod mcp_server;
+pub mod mcp_tokens;
 mod merge;
 mod move_dialog;
 mod navigation;
@@ -1415,6 +1416,9 @@ pub struct Workbench {
     remote: Option<mcp_server::Registration>,
     remote_replies:
         RefCell<std::collections::HashMap<u64, std::sync::mpsc::Sender<serde_json::Value>>>,
+    /// Which client app made each of those calls, as the user is told
+    /// ("Claude Code wants to run…", D-777).
+    remote_clients: RefCell<std::collections::HashMap<u64, String>>,
     /// What the MCP server's settings were last applied as.
     mcp_applied: Option<(bool, u16)>,
     /// What the agents' open-files list was last made for: the active
@@ -1572,6 +1576,9 @@ pub struct Workbench {
     /// The home folder whose clients Auto-Configure edits (tests: a
     /// scratch one; else the user's).
     client_home: Option<PathBuf>,
+    /// Where the MCP clients' tokens are kept, in place of the data
+    /// folder (tests).
+    client_data: Option<PathBuf>,
     /// Clients whose Terminal banner was answered this run (D-693).
     banner_dismissed: std::collections::HashSet<&'static str>,
     /// Notes on agents' changes waiting to be attached (D-697), their
@@ -3236,6 +3243,7 @@ impl Workbench {
             agent_build_file: None,
             remote: None,
             remote_replies: RefCell::default(),
+            remote_clients: RefCell::default(),
             mcp_applied: None,
             project_widget,
             project_clicked,
@@ -3311,6 +3319,7 @@ impl Workbench {
             custom_page: None,
             registry: agent_registry::Registry::new(agent_registry::agents_dir()),
             client_home: None,
+            client_data: None,
             banner_dismissed: Default::default(),
             review_notes: Vec::new(),
             note_dialog: None,

@@ -1129,10 +1129,25 @@ impl Workbench {
         match call.from {
             crate::agent_tools::Caller::Agent(_) => self.agents.answer_tool(call, result),
             crate::agent_tools::Caller::Remote(n) => {
+                self.remote_clients.borrow_mut().remove(&n);
                 if let Some(tx) = self.remote_replies.borrow_mut().remove(&n) {
                     let _ = tx.send(result);
                 }
             }
+        }
+    }
+
+    /// Who made a call, as dialogs name it: "An agent", the client app
+    /// ("Claude Code", D-777), or "An MCP client" when it's not known.
+    pub(crate) fn caller_who(&self, from: crate::agent_tools::Caller) -> String {
+        match from {
+            crate::agent_tools::Caller::Agent(_) => "An agent".into(),
+            crate::agent_tools::Caller::Remote(n) => self
+                .remote_clients
+                .borrow()
+                .get(&n)
+                .cloned()
+                .unwrap_or_else(|| "An MCP client".into()),
         }
     }
 
@@ -2196,10 +2211,7 @@ impl Workbench {
         call: &ToolCall,
     ) -> Result<(String, Vec<(String, String)>), String> {
         let a = &call.arguments;
-        let who = match call.from {
-            crate::agent_tools::Caller::Agent(_) => "An agent",
-            crate::agent_tools::Caller::Remote(_) => "An MCP client",
-        };
+        let who = self.caller_who(call.from);
         let line = |c: &crate::profile::RunConfig| {
             std::iter::once(c.program.clone())
                 .chain(c.args.iter().cloned())
@@ -2447,6 +2459,9 @@ impl Workbench {
         };
         for c in calls {
             self.remote_replies.borrow_mut().insert(c.id, c.reply);
+            self.remote_clients
+                .borrow_mut()
+                .insert(c.id, c.client.who());
             let call = ToolCall {
                 from: crate::agent_tools::Caller::Remote(c.id),
                 id: json!(c.id),
@@ -2494,10 +2509,7 @@ impl Workbench {
                 {
                     let first = format!(
                         "{} changed {}, a build file. Checking the project as its files are saved runs the build (its build scripts, what its configuration names):",
-                        match call.from {
-                            crate::agent_tools::Caller::Agent(_) => "An agent",
-                            crate::agent_tools::Caller::Remote(_) => "An MCP client",
-                        },
+                        self.caller_who(call.from),
                         self.rel(&file)
                     );
                     ask = Some(consent_dialog(
@@ -4184,7 +4196,13 @@ mod tests {
                 "workingDirectory": "src",
             }),
         };
+        // An unknown client is "An MCP client"; a known one is named
+        // (D-777).
+        let (first, _) = wb.run_consent(&mut tree, &c).unwrap();
+        assert!(first.starts_with("An MCP client wants to run"), "{first}");
+        wb.remote_clients.borrow_mut().insert(1, "Zed".into());
         let (first, rows) = wb.run_consent(&mut tree, &c).unwrap();
+        assert!(first.starts_with("Zed wants to run"), "{first}");
         assert!(first.contains("\u{2018}App\u{2019}"), "{first}");
         let all: Vec<String> = rows.iter().map(|(l, t)| format!("{l}: {t}")).collect();
         let all = all.join("\n");

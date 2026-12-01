@@ -53,9 +53,20 @@ A session started in OxIDE gets the tools through its own server, `oxide`, witho
 
 Coding agents' command-line tools, or any other MCP client on your computer, can use the tools while OxIDE runs. Open **Settings ▸ Tools ▸ MCP Server** ({{action:ide.settings}}):
 
-- **Enable MCP Server** starts the server (OxIDE asks you to confirm first). It listens on this computer only, at `http://127.0.0.1:<port>/mcp` (MCP's Streamable HTTP transport), and only clients that send its token are answered. **Port** is the port it tries first; if it's taken, the next free one is used.
-- **Clients Auto-Configuration** lists the clients OxIDE knows, whether each is installed and configured. **Auto-Configure** adds the IDE's server to the client's own settings as `oxide-ide`, keeping everything else in the file; **Remove** takes it out again. Restart the client afterwards. Before OxIDE first changes a client's file, it keeps a copy beside it (named `….oxide-backup`). The file is written whole or not at all, and a file OxIDE can't read or understand is left alone.
-- **Manual Client Configuration**: **Copy Stdio Config** copies the JSON that runs `oxide mcp` (for any client that starts MCP servers as programs), and **Copy HTTP Stream Config** the server's address with its token, for clients that connect to a URL. Keep the token to yourself.
+- **Enable MCP Server** starts the server (OxIDE asks you to confirm first). It listens on this computer only, at `http://127.0.0.1:<port>/mcp` (MCP's Streamable HTTP transport), and only clients that send a valid token are answered. **Port** is the port it tries first; if it's taken, the next free one is used.
+- **Clients Auto-Configuration** lists the clients OxIDE knows, whether each is installed and configured, and for a configured one when it was set up and last used. **Auto-Configure** adds the IDE's server to the client's own settings as `oxide-ide`, keeping everything else in the file, and gives the client its own token (see below). Restart the client afterwards. Before OxIDE first changes a client's file, it keeps a copy beside it (named `….oxide-backup`). The file is written whole or not at all, and a file OxIDE can't read or understand is left alone.
+- **Manual Client Configuration**: **Copy Stdio Config…** copies the JSON that runs `oxide mcp` (for any client that starts MCP servers as programs), and **Copy HTTP Stream Config…** the server's address with a token, for clients that connect to a URL. Each first asks which app the configuration is for: that app gets its own token and is listed below the buttons. Keep an HTTP configuration's token to yourself.
+
+### Each app's own token
+
+Every client app has its own token, so you can cut one off without affecting the others. The server knows which app is calling: the dialog asking before a run says so ("*app* wants to run…", naming the app).
+
+- A configured client's settings name only the client (`oxide mcp --client <its id>`), never the token: `oxide mcp` reads that client's token from OxIDE's data folder, where it's readable only by you.
+- **Revoke** makes a client's token stop working at once, even on a connection it has open. The client stays listed as revoked and can't connect until you **Regenerate** its token or configure it again.
+- **Regenerate** gives the client a new token and makes the old one stop working. A client using `oxide mcp` picks it up by itself from its next message; for a client set up with Copy HTTP Stream Config, the new configuration is copied for you to give it.
+- **Remove** takes the server out of an auto-configured client's settings and revokes its token; for a client set up by hand, it revokes the token and takes the client off the list.
+
+Clients configured before OxIDE gave each app its own token share one older token. They keep working, and **Clients Configured Before Per-App Tokens** shows when it was last used, until you **Revoke** it; then configure those clients again (**Auto-Configure** on a client still marked *Configured before per-app tokens* does it), and each gets its own.
 
 `oxide mcp` connects to the OxIDE that's running and passes everything through; a client started in a project folder gets that project's window, if it's open. A client started in a folder that isn't in an open project is refused rather than sent to another project; it can name one with each tool's `projectPath`. A client that connects over HTTP without saying where it runs gets the project if only one is open, and otherwise must pass `projectPath`. When OxIDE isn't running (or the server is off), `oxide mcp` serves only the documentation.
 
