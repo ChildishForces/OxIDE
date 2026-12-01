@@ -1844,6 +1844,8 @@ pub struct Workbench {
     /// last kept, and the revisions popup (a revision, and whether to
     /// revert to it rather than compare).
     history: history::History,
+    /// Local History's work on workers (D-844, D-848).
+    history_jobs: local_history::HistoryJobs,
     history_seen: std::collections::HashMap<WidgetId, u64>,
     history_choices: status::Choices<(history::Revision, bool)>,
     /// A folder's, the project's or several files' history (D-815), and
@@ -3534,6 +3536,7 @@ impl Workbench {
             move_flow: None,
             files_flow: None,
             history: history::History::default(),
+            history_jobs: Default::default(),
             folder_history: None,
             label_dialog: None,
             ext_tools: Default::default(),
@@ -5769,9 +5772,9 @@ impl Workbench {
                 Some(c) => {
                     tree.close_overlay(dialog);
                     if c == 0 {
-                        for path in &paths {
-                            self.delete_path(tree, path);
-                        }
+                        // Read for Local History off the UI thread, then
+                        // the Trash (D-844).
+                        self.delete_paths(tree, paths);
                     }
                 }
                 None if tree.is_overlay(dialog) => {
@@ -7093,18 +7096,10 @@ impl Workbench {
     }
 
     /// Delete (D-244): its open files closed (saved), then it goes to the
-    /// Trash; never deleted outright.
+    /// Trash; never deleted outright. Local History keeps what it deletes
+    /// first (D-815, `delete_now`).
     fn delete_path(&mut self, tree: &mut WidgetTree, path: &Path) {
-        self.close_docs_under(tree, path);
-        // Local History keeps what it deletes (D-815).
-        self.history_before_delete(path);
-        if !oxide_ui::move_to_trash(path) {
-            self.notice = Some(format!(
-                "Couldn't move {} to the Trash",
-                path.file_name()
-                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
-            ));
-        }
+        self.delete_now(tree, path, "Deleting");
     }
 
     /// Close (saving) every tab, in every group, of a file at or under
@@ -24304,6 +24299,8 @@ impl WindowDelegate for Workbench {
         self.sounds
             .play_pending(&self.settings, tree.is_window_focused());
         self.run_watch(tree);
+        // Local History's reading done on workers (D-844, D-848).
+        self.run_history_jobs();
         self.apply_preview_parse(tree);
         step.done("wake: terminal, runs, debug, watch");
         self.analysis.poll(tree);

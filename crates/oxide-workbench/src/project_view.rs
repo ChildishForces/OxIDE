@@ -2437,13 +2437,12 @@ mod tests {
         wb.history.clock = Some(1_000);
         wb.save_all(&mut tree);
         wb.run_history(&mut tree);
-        // The folder deleted, as the Project view's Delete does (without
-        // the Trash).
+        // The folder deleted, as the Project view's Delete does (tests
+        // delete rather than use the Trash).
         wb.history.clock = Some(2_000);
         let handlers = dir.join("src/handlers");
-        wb.close_docs_under(&mut tree, &handlers);
-        wb.history_before_delete(&handlers);
-        std::fs::remove_dir_all(&handlers).unwrap();
+        wb.delete_paths(&mut tree, vec![handlers.clone()]);
+        assert!(!handlers.exists());
         // The watcher seeing it changes nothing more.
         wb.history_watch(std::slice::from_ref(&handlers));
         wb.run_project_act(&mut tree, Act::LocalHistory(vec![dir.join("src")]));
