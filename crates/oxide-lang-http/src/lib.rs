@@ -7,6 +7,8 @@
 
 use std::sync::Arc;
 
+pub mod client;
+
 use oxide_workbench::language::{
     CommentContribution, FileIcon, GrammarContribution, Language, LanguageContributions,
 };
