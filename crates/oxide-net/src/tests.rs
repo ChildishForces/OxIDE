@@ -371,3 +371,126 @@ fn says_what_failed() {
         "{e}"
     );
 }
+
+/// A server reading each request's body too, answering through `route`
+/// with (method, target, headers, body).
+type EchoRoute = Arc<dyn Fn(&str, &str, &str, &[u8]) -> Vec<u8> + Send + Sync>;
+
+fn serve_bodies(route: EchoRoute) -> String {
+    use std::io::Read as _;
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { continue };
+            let route = route.clone();
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                loop {
+                    let mut head = String::new();
+                    loop {
+                        let mut line = String::new();
+                        if r.read_line(&mut line).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        if line == "\r\n" {
+                            break;
+                        }
+                        head.push_str(&line);
+                    }
+                    let len: usize = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse().ok())?
+                        })
+                        .unwrap_or(0);
+                    let mut body = vec![0u8; len];
+                    if r.read_exact(&mut body).is_err() {
+                        return;
+                    }
+                    let mut words = head.split(' ');
+                    let method = words.next().unwrap_or("").to_string();
+                    let target = words.next().unwrap_or("").to_string();
+                    if c.write_all(&route(&method, &target, &head, &body)).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    base
+}
+
+fn echo_route() -> EchoRoute {
+    Arc::new(|method, target, _head, body| match target {
+        "/see-other" => answer("303 See Other", &[("Location", "/echo")], b""),
+        "/found" => answer("302 Found", &[("Location", "/echo")], b""),
+        "/temp" => answer("307 Temporary Redirect", &[("Location", "/echo")], b""),
+        _ => {
+            let mut out = format!("{method} ").into_bytes();
+            out.extend_from_slice(body);
+            answer(
+                "201 Created",
+                &[("X-Thing", "one"), ("Content-Type", "text/plain")],
+                &out,
+            )
+        }
+    })
+}
+
+#[test]
+fn methods_bodies_and_headers() {
+    let base = serve_bodies(echo_route());
+    let r = Request::new("post", format!("{base}/echo"))
+        .header("Content-Type", "application/json")
+        .body(b"{\"a\":1}".to_vec())
+        .send()
+        .unwrap();
+    assert_eq!(r.status, 201);
+    assert_eq!(r.reason, "Created");
+    assert_eq!(r.version, "HTTP/1.1");
+    assert_eq!(r.text(), "POST {\"a\":1}");
+    assert_eq!(r.header("x-thing"), Some("one"));
+    assert!(
+        r.headers.iter().any(|(k, _)| k == "Content-Type"),
+        "{:?}",
+        r.headers
+    );
+    let r = Request::new("DELETE", format!("{base}/echo"))
+        .send()
+        .unwrap();
+    assert_eq!(r.text(), "DELETE ");
+    let r = Request::new("PUT", format!("{base}/echo"))
+        .body(b"x".to_vec())
+        .send()
+        .unwrap();
+    assert_eq!(r.text(), "PUT x");
+}
+
+#[test]
+fn redirects_change_or_keep_the_method() {
+    let base = serve_bodies(echo_route());
+    let post = |path: &str| {
+        Request::new("POST", format!("{base}{path}"))
+            .body(b"data".to_vec())
+            .send()
+            .unwrap()
+    };
+    // 303 and a POST's 302: a GET without the body.
+    assert_eq!(post("/see-other").text(), "GET ");
+    assert_eq!(post("/found").text(), "GET ");
+    // 307: the same request again.
+    let r = post("/temp");
+    assert_eq!(r.text(), "POST data");
+    assert!(r.url.ends_with("/echo"));
+    // Not followed: the 3xx itself.
+    let r = Request::new("POST", format!("{base}/temp"))
+        .body(b"data".to_vec())
+        .follow_redirects(false)
+        .send()
+        .unwrap();
+    assert_eq!(r.status, 307);
+    assert_eq!(r.header("location"), Some("/echo"));
+}
