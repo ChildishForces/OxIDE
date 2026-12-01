@@ -377,7 +377,7 @@ Done: D-786 to D-859 (review fixes D-834 to D-859; scripts D-830, D-833), answer
 - [x] Variables context menu: Compare Value with Clipboard, Inspect (separate window), Jump to Source (F4), Jump to Type Source, Add to Watches, Copy Value (§2 Examine suspended program; Medium): D-872
 - [x] Show Execution Point (Alt+F10) (§2 Examine suspended program; Medium): D-871
 - [x] Do not step into stdlib (§2 Step through; Medium): D-874
-- [ ] Attach to Process (Ctrl+Alt+F5) (§2 Attach to process; Medium)
+- [x] Attach to Process (Ctrl+Alt+F5) (§2 Attach to process; Medium): D-877 (⌥⇧F5, IntelliJ's macOS key)
 - [x] LLDB console tab (§2 Debug tool window; Medium): D-873
 - [x] Memory View (§2 Memory, Disassembly, Hex views; Medium): D-876
 - [x] Disassembly view (§2 Memory, Disassembly, Hex views; Medium): D-875

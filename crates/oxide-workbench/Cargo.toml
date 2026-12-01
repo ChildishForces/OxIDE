@@ -51,6 +51,10 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # Signals to a run's process group (Stop, D-181).
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+# Attach to Process's list of processes (S14).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp"] }
+
 [dev-dependencies]
 # The fake debug adapter's readMemory answers (S14).
 base64 = "0.22"

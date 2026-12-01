@@ -132,6 +132,8 @@ pub const EVALUATE_IN_CONSOLE: Action = Action::new("debug.evaluateInConsole");
 /// Show Disassembly (S14): the selected frame's code as instructions, in an
 /// editor tab (CLion's and RustRover's Disassembly view).
 pub const SHOW_DISASSEMBLY: Action = Action::new("debug.showDisassembly");
+/// Run ▸ Attach to Process… (⌥⇧F5, S14).
+pub const ATTACH_TO_PROCESS: Action = Action::new("debug.attachToProcess");
 
 /// The Variables tree's menu (IntelliJ's `XDebugger.ValueGroup`, and
 /// `XDebugger.Watches.Tree.Popup`'s watch rows above it), by row id.
@@ -692,6 +694,9 @@ pub struct Session {
     launch_args: Option<Value>,
     /// The adapter answered `launch` (or `attach`).
     launched: bool,
+    /// It attached to a running process (S14): Stop detaches from it,
+    /// leaving it running, rather than ending it.
+    pub attached: bool,
     /// The plan's build for Reload Changed Classes, and its run while
     /// it builds (D-480).
     reload: Option<RunConfig>,
@@ -824,6 +829,7 @@ impl Session {
             pending: HashMap::new(),
             launch_args: None,
             launched: false,
+            attached: false,
             can_set_values: false,
             reload: None,
             reloading: None,
@@ -976,6 +982,15 @@ impl Session {
     fn end_parents(&mut self) {
         for mut p in self.parents.drain(..) {
             p.request("disconnect", json!({ "terminateDebuggee": true }));
+            p.close();
+        }
+    }
+
+    /// Let the adapter go once what's queued (a `disconnect`) is sent
+    /// (S14: an attached program must hear it to be detached from).
+    fn close_client(&mut self) {
+        if let Some(c) = self.client.take() {
+            c.close();
         }
     }
 
@@ -1109,7 +1124,7 @@ fn poll_session(
                 s.say("The program ended");
                 s.send("disconnect", json!({}), Pending::Other);
                 s.phase = Phase::Ended;
-                s.client = None;
+                s.close_client();
                 s.build = None;
                 s.resumed();
                 out.push(Effect::Resumed);
@@ -1339,7 +1354,10 @@ fn poll_session(
                         // `"request": "attach"`: to a running program
                         // (D-458), as DAP's launch configurations say.
                         let request = match args.as_object_mut().and_then(|o| o.remove("request")) {
-                            Some(r) if r == "attach" => "attach",
+                            Some(r) if r == "attach" => {
+                                s.attached = true;
+                                "attach"
+                            }
                             _ => "launch",
                         };
                         s.send(request, args, Pending::Launch);
@@ -1679,7 +1697,7 @@ fn poll_session(
                 "terminated" => {
                     s.phase = Phase::Ended;
                     s.send("disconnect", json!({}), Pending::Other);
-                    s.client = None;
+                    s.close_client();
                     s.end_parents();
                     s.resumed();
                     out.push(Effect::Resumed);
@@ -1774,14 +1792,15 @@ fn end_session(s: &mut Session) {
     if s.phase == Phase::Ended {
         return;
     }
+    // An attached process is detached from, and runs on (S14).
     s.send(
         "disconnect",
-        json!({ "terminateDebuggee": true }),
+        json!({ "terminateDebuggee": !s.attached }),
         Pending::Other,
     );
     s.phase = Phase::Ended;
-    s.say("Stopped");
-    s.client = None;
+    s.say(if s.attached { "Detached" } else { "Stopped" });
+    s.close_client();
     s.end_parents();
     s.build = None;
     s.end_host();

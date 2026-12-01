@@ -11432,6 +11432,14 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
 - **Dependencies:** `base64` 0.22 in `oxide-dap` (already in the lock through other crates) for `readMemory`'s data.
 - **Checked live** against lldb-dap 21: `&todo`'s memory, and after a step the bytes `total` was written to marked as changed.
 
+### D-877 · Attach to Process (S14)
+
+- **What:** Run ▸ Attach to Process… (⌥⇧F5, IntelliJ's macOS key) lists the running processes in a searchable popup under each debugger that can attach to them, as IntelliJ's: a language's adapter contributes `DebugAttach` (its group's label, which processes it takes, `attach`'s arguments). Rust's and Swift's lldb-dap ("Native (LLDB)") take any process (by `pid`), listed once; Python's debugpy its `python…` processes, TypeScript's js-debug `node`, C#'s netcoredbg `dotnet` (`processId`). Go's and Java's adapters have none: GoLand finds Go binaries by reading their build info, not done yet (revisit), and IntelliJ attaches to a JVM through a remote configuration's port, not a process. The five processes attached to lately (by name) come first. The session is named `name (pid)`, in a tab of its own, and Stop detaches (`terminateDebuggee: false`), leaving the program running, as IntelliJ's Detach.
+- **The list** comes from the system, not a program (`processes.rs`): macOS's `proc_*` calls and `sysctl(KERN_PROCARGS2)` for command lines, Linux's `/proc`, Windows' Toolhelp snapshot (`windows-sys` 0.61, already in the lock, Windows only); only the user's own processes, never OxIDE's own.
+- **Safe Mode** doesn't hold it: it runs the user's debugger against a process the user chose, no project code.
+- **Ending a session gracefully:** `DapClient::close` lets the writer send what's queued (the `disconnect`) and the adapter exit by itself (two seconds each, on a thread of its own) before it's killed; dropping the client had killed the adapter at once, so a `disconnect` just queued could be lost (an attached program must hear it to be detached from). Found by this work's test.
+- **Checked live:** attached lldb-dap to a running Rust program from a headless OxIDE (searched, Enter), paused it (its stack down into `sleep`), and on quitting it was detached and still running.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

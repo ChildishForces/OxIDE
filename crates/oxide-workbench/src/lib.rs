@@ -100,6 +100,7 @@ mod partial;
 pub mod plugins_page;
 mod preview_panel;
 mod problems;
+pub mod processes;
 pub mod profile;
 pub mod profiles;
 mod project_view;
@@ -2118,6 +2119,10 @@ pub struct Workbench {
     run_clicks: Rc<RefCell<Vec<run_widget::Click>>>,
 
     run_menu: status::Choices<run_widget::Choice>,
+    /// Attach to Process's list (S14): a process and the adapter (by its
+    /// index) to attach with; the names attached to lately, newest first.
+    attach_menu: status::Choices<(usize, processes::ProcessInfo)>,
+    attach_recent: Vec<String>,
     /// Run Anything (⌃⌃, D-618): its popup, and the command lines run
     /// from it, latest first.
     anything: status::Choices<Anything>,
@@ -2525,6 +2530,11 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
             "Hide Active Tool Window",
         ),
         ("ctrl+d", debug::DEBUG, "Debug"),
+        (
+            "alt+shift+f5",
+            debug::ATTACH_TO_PROCESS,
+            "Attach to Process…",
+        ),
         (
             "ctrl+shift+d",
             debug::DEBUG_CONTEXT,
@@ -3678,6 +3688,8 @@ impl Workbench {
             branch_clicked,
             run_clicks,
             run_menu: status::Choices::default(),
+            attach_menu: status::Choices::default(),
+            attach_recent: Vec::new(),
             anything: status::Choices::default(),
             anything_recent: Vec::new(),
             anything_typed: String::new(),
@@ -10039,6 +10051,126 @@ impl Workbench {
         }
     }
 
+    /// Attach to Process… (⌥⇧F5, S14): the running processes each
+    /// language's debugger can attach to, in a searchable list grouped by
+    /// debugger (once per debugger, however many languages share it), the
+    /// ones attached to lately first, as IntelliJ's.
+    fn show_attach(&mut self, tree: &mut WidgetTree) {
+        let rows = self.attach_rows(processes::list());
+        if rows.is_empty() {
+            self.notice = Some("No processes to attach to".into());
+            return;
+        }
+        let anchor = tree.frame(self.main);
+        let anchor = oxide_render::Rect::new(
+            anchor.x + anchor.w / 2.0 - 300.0,
+            anchor.y + 60.0,
+            600.0,
+            1.0,
+        );
+        self.attach_menu.show_searchable(
+            tree,
+            anchor,
+            rows,
+            Some(0),
+            oxide_ui::kit::Placement::Below,
+            "Search processes",
+            0,
+        );
+    }
+
+    /// Attach to Process's rows for `all`: a process under each debugger
+    /// that takes it, the ones attached to lately first.
+    #[allow(clippy::type_complexity)]
+    fn attach_rows(
+        &self,
+        all: Vec<processes::ProcessInfo>,
+    ) -> Vec<(
+        oxide_ui::kit::widgets::PopupItem,
+        (usize, processes::ProcessInfo),
+    )> {
+        let mut seen: Vec<(&str, &str)> = Vec::new();
+        let mut rows: Vec<(
+            oxide_ui::kit::widgets::PopupItem,
+            (usize, processes::ProcessInfo),
+        )> = Vec::new();
+        for (i, a) in self.debug_adapters.iter().enumerate() {
+            let Some(at) = a.attach else { continue };
+            if seen.contains(&(a.adapter_id, at.label)) {
+                continue;
+            }
+            seen.push((a.adapter_id, at.label));
+            for p in all.iter().filter(|p| (at.accepts)(p)) {
+                let recent = self.attach_recent.iter().position(|n| *n == p.name);
+                rows.push((
+                    oxide_ui::kit::widgets::PopupItem {
+                        label: format!("{} {}", p.pid, p.name),
+                        label_detail: format!("  {}", p.command),
+                        detail: if recent.is_some() {
+                            format!("Recent · {}", at.label)
+                        } else {
+                            at.label.to_string()
+                        },
+                        ..Default::default()
+                    },
+                    (i, p.clone()),
+                ));
+            }
+        }
+        // The recent ones first, most recent first; then by debugger.
+        let rank = |p: &processes::ProcessInfo| {
+            self.attach_recent
+                .iter()
+                .position(|n| *n == p.name)
+                .unwrap_or(usize::MAX)
+        };
+        rows.sort_by_key(|(_, (_, p))| rank(p));
+        rows
+    }
+
+    /// Attach adapter `a`'s debugger to process `p` (S14): a session of
+    /// its own, in a tab named after it; Stop detaches.
+    fn attach_to(&mut self, tree: &mut WidgetTree, a: usize, p: processes::ProcessInfo) {
+        let Some(adapter) = self.debug_adapters.get(a) else {
+            return;
+        };
+        let Some(at) = adapter.attach else { return };
+        let spec = debug::AdapterSpec {
+            command: (adapter.command)(&self.settings),
+            args: adapter.args.iter().map(|s| s.to_string()).collect(),
+            transport: adapter.transport,
+            adapter_id: adapter.adapter_id,
+            launch: (adapter.launch)(&self.settings),
+            offers_exceptions: !adapter.exception_filters.is_empty(),
+            console: adapter.console,
+        };
+        let args = (at.args)(&p);
+        let plan = profile::DebugPlan {
+            name: format!("{} ({})", p.name, p.pid),
+            language: adapter.language,
+            build: None,
+            launch: Box::new(move |_| Ok(args)),
+            waits: None,
+            hosted_by: None,
+            reload: None,
+            adapter: None,
+            download: None,
+        };
+        let Some(waker) = self.waker.clone() else {
+            return;
+        };
+        self.attach_recent.retain(|n| *n != p.name);
+        self.attach_recent.insert(0, p.name.clone());
+        self.attach_recent.truncate(5);
+        self.debug.start(plan, spec, &(&waker).into(), true);
+        let tw = Action::new("toolwindow.debug");
+        if let Some((a, w)) = self.find_tool_window(&tw)
+            && !(self.areas[a].shown == Some(w) && self.area_visible(tree, a))
+        {
+            self.show_tool_window(tree, &tw, false);
+        }
+    }
+
     /// A ▶'s configuration: an existing one with its values, else a new
     /// temporary one. Selected; returns its name.
     fn marker_configuration(&mut self, m: &profile::RunMarker) -> String {
@@ -10570,6 +10702,9 @@ impl Workbench {
             if let run_widget::Choice::Select(n) = choice {
                 self.config_inline_clicked(tree, &n, k);
             }
+        }
+        if let Some((a, p)) = self.attach_menu.chosen(tree) {
+            self.attach_to(tree, a, p);
         }
         if let Some(choice) = self.run_menu.chosen(tree) {
             match choice {
@@ -16463,6 +16598,7 @@ impl Workbench {
                             MenuItem::Action(debug::DEBUG_CONTEXT),
                             MenuItem::Action(run::CHOOSE_RUN),
                             MenuItem::Action(run::CHOOSE_DEBUG),
+                            MenuItem::Action(debug::ATTACH_TO_PROCESS),
                             MenuItem::Action(run::EDIT_CONFIGS),
                             MenuItem::Separator,
                             MenuItem::Action(run::STOP),
@@ -22983,6 +23119,8 @@ impl Workbench {
             self.start_push(None, None, false);
         } else if *action == GOTO_LINE {
             self.show_goto_line(tree);
+        } else if *action == debug::ATTACH_TO_PROCESS {
+            self.show_attach(tree);
         } else if *action == debug::DEBUG || *action == debug::DEBUG_CONTEXT {
             self.run_or_debug(tree, true, *action == debug::DEBUG_CONTEXT);
         } else if (*action == debug::STEP_OVER || *action == debug::STEP_INTO)
@@ -23824,6 +23962,8 @@ impl WindowDelegate for Workbench {
                 && self.editors.active().is_some())
             || (*action == run::STOP && (self.run.running() || self.debug.running()))
             || [debug::DEBUG, debug::DEBUG_CONTEXT].contains(action)
+            || (*action == debug::ATTACH_TO_PROCESS
+                && self.debug_adapters.iter().any(|a| a.attach.is_some()))
             || *action == debug::VIEW_BREAKPOINTS
             || ([debug::EVALUATE, debug::RUN_TO_CURSOR].contains(action) && self.debug.stopped())
             || (*action == debug::RELOAD_CLASSES && self.debug.can_reload())
@@ -32131,7 +32271,10 @@ mod tests {
             .get_mut_quiet::<oxide_ui::kit::widgets::TabBar>(bar)
             .map(|b| b.tabs().iter().map(|t| t.title.clone()).collect::<Vec<_>>())
             .unwrap();
-        assert_eq!(titles, ["Threads & Variables", "Console", "Test", "Memory View"]);
+        assert_eq!(
+            titles,
+            ["Threads & Variables", "Console", "Test", "Memory View"]
+        );
         // Choose the tab as a click would, then type a line.
         wb.debug.select_view_for_tests(2);
         wb.run_debug(&mut tree);
@@ -32198,6 +32341,64 @@ mod tests {
             Some("frame variable")
         );
         wb.debug.stop_all();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Attach to Process's rows (S14): each process under each debugger
+    /// that takes it, a debugger two languages share listed once, the
+    /// processes attached to lately first.
+    #[test]
+    fn attach_lists_processes_by_debugger_recent_first() {
+        let (_tree, mut wb, dir) = bench();
+        let adapter = |id: &'static str,
+                       label: &'static str,
+                       accepts: fn(&processes::ProcessInfo) -> bool| {
+            language::DebugAdapter {
+                language: "test",
+                extensions: Vec::new(),
+                adapter_id: id,
+                command: |_| String::new(),
+                args: Vec::new(),
+                transport: language::DebugTransport::Stdio,
+                exception_filters: Vec::new(),
+                launch: |_| serde_json::json!({}),
+                console: None,
+                attach: Some(language::DebugAttach {
+                    label,
+                    accepts,
+                    args: |p| serde_json::json!({ "request": "attach", "pid": p.pid }),
+                }),
+            }
+        };
+        wb.debug_adapters = vec![
+            adapter("native", "Native", |_| true),
+            adapter("native", "Native", |_| true),
+            adapter("py", "Python", |p| p.name.starts_with("python")),
+        ];
+        let p = |pid: u32, name: &str| processes::ProcessInfo {
+            pid,
+            name: name.into(),
+            path: format!("/bin/{name}"),
+            command: format!("/bin/{name} -x"),
+        };
+        let all = vec![p(10, "a"), p(11, "python3"), p(12, "zsh")];
+        let rows = |wb: &Workbench| {
+            wb.attach_rows(all.clone())
+                .into_iter()
+                .map(|(item, (a, p))| (a, p.pid, item.detail))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            rows(&wb),
+            [
+                (0, 10, "Native".to_string()),
+                (0, 11, "Native".to_string()),
+                (0, 12, "Native".to_string()),
+                (2, 11, "Python".to_string()),
+            ]
+        );
+        wb.attach_recent = vec!["zsh".into()];
+        assert_eq!(rows(&wb)[0], (0, 12, "Recent · Native".to_string()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

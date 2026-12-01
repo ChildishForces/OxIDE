@@ -172,6 +172,7 @@ impl Language for Java {
                 ],
                 launch: |_| serde_json::json!({}),
                 console: None,
+                attach: None,
             }],
             config_types: vec![
                 run::config_type(Some(icon(include_bytes!("../icons/gradle.svg")))),

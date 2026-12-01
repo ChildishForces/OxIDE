@@ -332,6 +332,12 @@ impl Language for Rust {
                     title: "LLDB",
                     prompt: "(lldb) ",
                 }),
+                attach: Some(oxide_workbench::language::DebugAttach {
+                    // Any native process (lldb attaches to it by its id).
+                    label: "Native (LLDB)",
+                    accepts: |_| true,
+                    args: |p| json!({ "request": "attach", "pid": p.pid }),
+                }),
             }],
             // Its run configuration templates (D-174): Cargo, which the
             // ▶ on mains and tests makes.

@@ -15,6 +15,7 @@ A configuration can be debugged when its type supports debugging. The debugger f
 - **From the caret:** {{action:debug.debugContext}} debugs the ▶ at or above the caret. The editor's context menu has **Debug '…'** too.
 - **The selected configuration:** {{action:debug.debug}} debugs the configuration selected in the title bar (else the ▶ at the caret). The title bar's **Debug** button does the same.
 - **Any configuration:** {{action:run.chooseDebug}} lists the configurations that can be debugged.
+- **A program that's already running:** {{action:debug.attachToProcess}} (**Run ▸ Attach to Process…**) lists your running processes under each debugger that can attach to them (a native debugger takes any program; a language's runtime, its own processes), the ones you attached to lately first. Type to filter by id, name or command line, and press Enter: a debug session starts, attached, in a tab named after the process. Stopping it detaches the debugger and leaves the program running.
 
 The **Debug** tool window opens at the bottom ({{action:toolwindow.debug}}). With no session, it lists these ways to start one.
 
@@ -161,4 +162,4 @@ Type an expression in the field above the Variables tree ("Add a watch: an expre
 
 ## Stop a debug session
 
-{{action:run.stop}} (or **Stop** in the Debug window or the title bar) ends the debug session that's shown. If there's no debug session, it stops the run shown in the Run tool window instead. The session also ends when the program exits; its tab stays, with its console, until you close it or debug its configuration again.
+{{action:run.stop}} (or **Stop** in the Debug window or the title bar) ends the debug session that's shown (one attached to a running process detaches from it instead, leaving it running). If there's no debug session, it stops the run shown in the Run tool window instead. The session also ends when the program exits; its tab stays, with its console, until you close it or debug its configuration again.

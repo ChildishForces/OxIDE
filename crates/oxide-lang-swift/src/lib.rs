@@ -154,6 +154,12 @@ impl Language for Swift {
                     title: "LLDB",
                     prompt: "(lldb) ",
                 }),
+                attach: Some(oxide_workbench::language::DebugAttach {
+                    // The same lldb-dap as Rust's: listed once.
+                    label: "Native (LLDB)",
+                    accepts: |_| true,
+                    args: |p| serde_json::json!({ "request": "attach", "pid": p.pid }),
+                }),
             }],
             runnables: vec![RunnablesContribution {
                 language: "swift",

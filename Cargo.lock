@@ -5567,6 +5567,7 @@ dependencies = [
  "streaming-iterator",
  "tar",
  "toml",
+ "windows-sys 0.61.2",
  "winit",
  "zip",
 ]

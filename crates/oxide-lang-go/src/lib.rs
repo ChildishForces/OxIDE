@@ -253,6 +253,7 @@ impl Language for Go {
                 exception_filters: Vec::new(),
                 launch: |_| serde_json::json!({}),
                 console: None,
+                attach: None,
             }],
             // Go's bundle (D-575): the toolchain, then what `go install`
             // puts in OxIDE's folder with it.

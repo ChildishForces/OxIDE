@@ -355,6 +355,15 @@ impl Language for CSharp {
                 exception_filters: Vec::new(),
                 launch: |_| serde_json::json!({ "justMyCode": true }),
                 console: None,
+                attach: Some(oxide_workbench::language::DebugAttach {
+                    // netcoredbg attaches to a running .NET process.
+                    label: ".NET",
+                    accepts: |p| {
+                        let n = p.name.to_lowercase();
+                        n == "dotnet" || n == "dotnet.exe"
+                    },
+                    args: |p| serde_json::json!({ "request": "attach", "processId": p.pid }),
+                }),
             }],
             ..Default::default()
         }

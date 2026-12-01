@@ -207,6 +207,12 @@ impl Language for Python {
                     title: "Debug Console",
                     prompt: ">>> ",
                 }),
+                attach: Some(oxide_workbench::language::DebugAttach {
+                    // debugpy injects itself into a running Python.
+                    label: "Python",
+                    accepts: |p| p.name.to_lowercase().starts_with("python"),
+                    args: |p| serde_json::json!({ "request": "attach", "processId": p.pid }),
+                }),
             }],
             // uv (D-575): installs Python tools such as esbonio (and the
             // Python they run on) into OxIDE's folder.

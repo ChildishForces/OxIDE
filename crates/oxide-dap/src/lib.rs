@@ -48,6 +48,8 @@ pub struct DapClient {
     /// A connection to close when the client goes (TCP).
     conn: Option<std::net::TcpStream>,
     out: Sender<Value>,
+    /// Told when the writer has written everything queued and stopped.
+    written: Option<Receiver<()>>,
     events: Receiver<DapEvent>,
     seq: u64,
     /// Where it listens, for an adapter reached over TCP: another session
@@ -233,15 +235,17 @@ impl DapClient {
         wake: impl Fn() + Send + 'static,
     ) -> std::io::Result<Self> {
         let (out, out_rx) = channel::<Value>();
+        let (written_tx, written) = channel::<()>();
         std::thread::Builder::new()
             .name("dap-writer".into())
             .spawn(move || {
                 let mut w = std::io::BufWriter::new(writer);
                 while let Ok(msg) = out_rx.recv() {
                     if oxide_lsp::write_message(&mut w, &msg).is_err() || w.flush().is_err() {
-                        return;
+                        break;
                     }
                 }
+                let _ = written_tx.send(());
             })?;
         let (tx, events) = channel();
         std::thread::Builder::new()
@@ -269,6 +273,7 @@ impl DapClient {
             child,
             conn: None,
             out,
+            written: Some(written),
             events,
             seq: 0,
             address: None,
@@ -309,6 +314,43 @@ impl DapClient {
     /// IDE polls).
     pub fn wait(&self, timeout: std::time::Duration) -> Option<DapEvent> {
         self.events.recv_timeout(timeout).ok()
+    }
+}
+
+impl DapClient {
+    /// End the client once what's queued (a `disconnect`) has been sent
+    /// (S14): on a thread of its own, so nothing waits, the writer is given
+    /// two seconds to write it, the adapter two more to exit by itself (an
+    /// attached program is then detached from, not killed with it), and
+    /// only then is the adapter killed and the connection closed.
+    pub fn close(mut self) {
+        let child = self.child.take();
+        let conn = self.conn.take();
+        let written = self.written.take();
+        // The writer ends once every message queued is written.
+        drop(self);
+        let _ = std::thread::Builder::new()
+            .name("dap-close".into())
+            .spawn(move || {
+                let grace = std::time::Duration::from_secs(2);
+                if let Some(w) = written {
+                    let _ = w.recv_timeout(grace);
+                }
+                if let Some(mut c) = child {
+                    let end = std::time::Instant::now() + grace;
+                    while std::time::Instant::now() < end {
+                        if c.try_wait().ok().flatten().is_some() {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+                if let Some(c) = conn {
+                    let _ = c.shutdown(std::net::Shutdown::Both);
+                }
+            });
     }
 }
 

@@ -340,6 +340,15 @@ impl Language for TypeScript {
                     title: "Debugger Console",
                     prompt: "> ",
                 }),
+                attach: Some(oxide_workbench::language::DebugAttach {
+                    // js-debug opens Node's inspector in a running Node.
+                    label: "Node.js",
+                    accepts: |p| {
+                        let n = p.name.to_lowercase();
+                        n == "node" || n == "node.exe"
+                    },
+                    args: |p| serde_json::json!({ "request": "attach", "processId": p.pid.to_string() }),
+                }),
             }],
             comments: vec![CommentContribution {
                 extensions: all,

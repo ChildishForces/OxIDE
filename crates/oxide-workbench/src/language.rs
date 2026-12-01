@@ -414,6 +414,31 @@ pub struct DebugAdapter {
     /// the debugger evaluates (DAP's `evaluate` in the `repl` context), as
     /// IntelliJ's LLDB tab; `None`: it has none (as IntelliJ's Java).
     pub console: Option<DebugConsole>,
+    /// How it attaches to a running process (S14: Attach to Process),
+    /// if it can.
+    pub attach: Option<DebugAttach>,
+}
+
+/// A running process, as Attach to Process lists it (S14).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub name: String,
+    /// Its executable.
+    pub path: String,
+    /// Its command line (the executable's path where it can't be read).
+    pub command: String,
+}
+
+/// How a debug adapter attaches to a running process (S14), as
+/// IntelliJ's attach debugger types: the group its processes are listed
+/// under, which processes it can debug, and `attach`'s arguments for one
+/// (merged over the adapter's `launch`).
+#[derive(Clone, Copy)]
+pub struct DebugAttach {
+    pub label: &'static str,
+    pub accepts: fn(&ProcessInfo) -> bool,
+    pub args: fn(&ProcessInfo) -> serde_json::Value,
 }
 
 /// A debug adapter's console (S14): its tab's title and its prompt.

@@ -767,3 +767,25 @@ fn memory_rows_show_hex_text_and_holes() {
     );
     assert_eq!(&text[changed[0].clone()], "78");
 }
+
+/// Attach to Process (S14): the adapter's `attach` is sent (not
+/// `launch`), and Stop detaches, leaving the process running.
+#[test]
+fn an_attached_session_detaches() {
+    let a = Fake::start(program);
+    let mut d = Debug::default();
+    let (mut p, s) = plan("sleep (42)", &a);
+    let port = a.port;
+    p.launch =
+        Box::new(move |_| Ok(json!({ "debugServer": port, "request": "attach", "pid": 42 })));
+    d.start(p, s, &Waker::new(|| {}), true);
+    poll_until(&mut d, |d| running(d, "sleep (42)"));
+    poll_until(&mut d, |_| !a.requests("attach").is_empty());
+    assert_eq!(a.requests("attach")[0]["pid"], 42);
+    assert!(a.requests("launch").is_empty());
+    assert!(d.session().unwrap().attached);
+    d.stop();
+    poll_until(&mut d, |_| !a.requests("disconnect").is_empty());
+    assert_eq!(a.requests("disconnect")[0]["terminateDebuggee"], false);
+    assert!(d.session().unwrap().console.contains("Detached"));
+}
