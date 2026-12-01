@@ -2012,6 +2012,10 @@ pub struct Workbench {
     /// Active profiles' gutter checkboxes and status bar choices (D-602).
     gutter_toggles: Vec<profile::GutterToggles>,
     status_choices: Vec<profile::StatusChoice>,
+    /// The choices' labels and the settings' version they're for (D-729).
+    status_labels: Option<(u64, Vec<String>)>,
+    /// What the inspection resolver's scopes were matched for (D-724).
+    inspection_scopes_for: Option<(u64, u64, usize, Option<WidgetId>)>,
     /// Each editor's checkboxes: (text version, settings generation),
     /// and (line, item, on, which contribution).
     toggle_marks: std::collections::HashMap<WidgetId, ToggleMarks>,
@@ -3515,6 +3519,8 @@ impl Workbench {
             agent_env: Vec::new(),
             gutter_toggles: Vec::new(),
             status_choices: Vec::new(),
+            status_labels: None,
+            inspection_scopes_for: None,
             toggle_marks: std::collections::HashMap::new(),
             choice_popup: status::Choices::default(),
             choice_open: None,
@@ -3835,8 +3841,11 @@ impl Workbench {
                     self.settings_dialog.draft(),
                     self.settings_dialog.tree(tree),
                 ) {
+                    // The scopes an inspection's settings may be for
+                    // (D-724).
+                    let scopes = self.pv.scopes.names();
                     self.inspections_page = Some(inspections_page::InspectionsPage::build(
-                        t, parent, draft, catalogue,
+                        t, parent, draft, catalogue, scopes,
                     ));
                 }
             }
@@ -20808,12 +20817,27 @@ impl Workbench {
                 segments.push(Segment::button(f.indent.label(), Button::Indent));
             }
         }
-        // Profiles' choices (D-602): the target analysed for.
-        for (i, c) in self.status_choices.iter().enumerate() {
-            segments.push(Segment::button(
-                (c.label)(&self.settings),
-                Button::Choice(i),
-            ));
+        // Profiles' choices (D-602): the target analysed for. Their labels
+        // asked for again only when the settings change (D-729), not each
+        // frame.
+        let version = self.settings.version();
+        let n = self.status_choices.len();
+        if self
+            .status_labels
+            .as_ref()
+            .is_none_or(|(v, l)| *v != version || l.len() != n)
+        {
+            let labels = self
+                .status_choices
+                .iter()
+                .map(|c| (c.label)(&self.settings))
+                .collect();
+            self.status_labels = Some((version, labels));
+        }
+        if let Some((_, labels)) = &self.status_labels {
+            for (i, label) in labels.iter().enumerate() {
+                segments.push(Segment::button(label.clone(), Button::Choice(i)));
+            }
         }
         // The Git branch is the title bar's (D-257); not here too (D-560).
         if tree
@@ -20980,12 +21004,20 @@ impl Workbench {
         true
     }
 
+    /// The languages' words for the spellchecker (D-723).
+    pub fn set_dictionary_words(&mut self, lists: Vec<&'static str>) {
+        self.spelling.set_language_words(lists);
+    }
+
     /// Languages' inspections (D-710): their catalogues, mappings and
     /// passes, with the platform's.
     pub fn set_inspections(&mut self, mut list: Vec<inspections::InspectionContribution>) {
         list.extend(inspections::builtin());
-        // The Typo inspection (D-725).
+        // The Typo inspection (D-725); its files inspected again when the
+        // dictionaries are read again (D-723).
         list.push(self.spelling.contribution());
+        self.spelling
+            .set_on_reload(self.local_runner.again_handle());
         self.language_inspections = list;
         self.inspections_dirty = true;
     }
@@ -21011,10 +21043,55 @@ impl Workbench {
         let mut all = self.profile_inspections.clone();
         all.extend(self.language_inspections.iter().cloned());
         self.local_runner.contributions = all.clone();
-        self.analysis.resolver = Rc::new(inspections::Resolver::new(all, &self.inspection_store));
+        // With the project's scopes, for settings in scopes (D-724).
+        let facts = self.scope_facts(tree);
+        self.inspection_scopes_for = Some(self.inspection_scopes_key());
+        self.analysis.resolver = Rc::new(
+            inspections::Resolver::new(all, &self.inspection_store)
+                .with_scopes(&self.root_dir, facts),
+        );
         self.analysis.reresolve(tree);
         self.local_runner.again();
         self.sync_inspections_file();
+    }
+
+    /// What the project's scopes are matched against, as far as per-scope
+    /// inspection settings care (D-724): its folders and scopes, its open
+    /// and current files, the version control's changes.
+    fn inspection_scopes_key(&self) -> (u64, u64, usize, Option<WidgetId>) {
+        (
+            self.pv.generation,
+            self.git.status_generation,
+            self.editors.docs.len(),
+            self.editors.active().map(|d| d.editor),
+        )
+    }
+
+    /// Each frame: when the profile has settings in scopes and what the
+    /// scopes are matched against changed, the resolver's scopes matched
+    /// anew; the files' problems shown again only if a file's scopes
+    /// changed (D-724).
+    pub(crate) fn sync_inspection_scopes(&mut self, tree: &mut WidgetTree) {
+        if !self.analysis.resolver.profile.has_scopes() {
+            return;
+        }
+        let key = self.inspection_scopes_key();
+        if self.inspection_scopes_for == Some(key) {
+            return;
+        }
+        self.inspection_scopes_for = Some(key);
+        let facts = self.scope_facts(tree);
+        let old = self.analysis.resolver.clone();
+        let new = inspections::Resolver::clone(&old).with_scopes(&self.root_dir, facts);
+        let changed = self
+            .all_docs()
+            .iter()
+            .any(|(_, p)| old.scoped_for(p) != new.scoped_for(p));
+        self.analysis.resolver = Rc::new(new);
+        if changed {
+            self.analysis.reresolve(tree);
+            self.local_runner.again();
+        }
     }
 
     /// `.oxide/inspections.toml`, Project Default's shared copy: read
@@ -28395,8 +28472,13 @@ mod tests {
         wb.open(&mut tree, &dir.join("a.txt")).unwrap();
         let chosen: Rc<RefCell<Vec<String>>> = Rc::default();
         let c = chosen.clone();
+        let asked: Rc<std::cell::Cell<usize>> = Rc::default();
+        let a = asked.clone();
         wb.status_choices = vec![profile::StatusChoice {
-            label: Rc::new(|_| "host-triple".into()),
+            label: Rc::new(move |_| {
+                a.set(a.get() + 1);
+                "host-triple".into()
+            }),
             choices: Rc::new(|_| {
                 (
                     vec![
@@ -28409,6 +28491,10 @@ mod tests {
             choose: Rc::new(move |_, v| c.borrow_mut().push(v.to_string())),
         }];
         wb.update_status(&mut tree);
+        // The label is asked for once, not each frame (D-729).
+        wb.update_status(&mut tree);
+        wb.update_status(&mut tree);
+        assert_eq!(asked.get(), 1);
         let mut text = oxide_render::TextSystem::new();
         tree.layout((1200.0, 800.0), 1.0, &mut text);
         // Drawn: where its segment is.
@@ -28433,6 +28519,15 @@ mod tests {
         wb.run_status(&mut tree);
         assert_eq!(*chosen.borrow(), ["wasm32"]);
         assert!(wb.settings_gen > before);
+        // Settings changed: asked again.
+        let n = asked.get();
+        wb.settings.set(
+            "editor.font.family",
+            Some(serde_json::json!("Menlo")),
+            settings::Scope::Global,
+        );
+        wb.update_status(&mut tree);
+        assert_eq!(asked.get(), n + 1);
     }
 
     /// Refactorings (D-597): only their own of the server's actions; a
@@ -29721,6 +29816,45 @@ mod tests {
             "ALPHA\n"
         );
         assert_eq!(wb.notice.as_deref(), Some("Code Cleanup: 3 problems fixed"));
+    }
+
+    /// D-718: Inspect Code's files are read on the worker and opened in
+    /// hidden editors a few a frame (one in tests), not all in one frame.
+    #[test]
+    fn inspect_code_opens_its_files_over_frames() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.set_inspections(vec![shouting()]);
+        for i in 0..6 {
+            std::fs::write(dir.join(format!("f{i}.txt")), "alpha\n").unwrap();
+        }
+        wb.apply_inspections(&mut tree);
+        wb.start_inspection(
+            &mut tree,
+            inspect_code::InspectRequest {
+                scope: inspect_code::InspectScope::Project,
+                tests: true,
+                profile: inspections::PROJECT_DEFAULT.into(),
+                only: None,
+                cleanup: false,
+                then_save: None,
+            },
+        );
+        let files = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .is_ok_and(|e| e.path().extension().is_some_and(|x| x == "txt"))
+            })
+            .count();
+        // The first frame takes the worker's answer and opens one.
+        wb.run_inspection(&mut tree);
+        assert_eq!(wb.inspection_to_open(), Some(files - 1));
+        wb.run_inspection(&mut tree);
+        assert_eq!(wb.inspection_to_open(), Some(files - 2));
+        finish_inspection(&mut wb, &mut tree);
+        // Each file's "alpha" (the bench's a.txt has one too).
+        let n = wb.problems.inspection().expect("the tab").items.len();
+        assert_eq!(n, 7);
     }
 
     /// OxIDE's own inspections (D-710): a local pass's problems shown

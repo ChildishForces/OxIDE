@@ -5,7 +5,7 @@ group: Tool windows
 order: 45
 summary: The spellchecker: typos in comments, strings, declared names, documents and commit messages; changing a word, renaming a name, saving a word to your dictionary or the project's, and your own dictionaries.
 ---
-OxIDE checks your spelling as you type, as IntelliJ does, against an American English dictionary, a list of common programming words, and your own words and dictionaries. A misspelled word gets a green wavy underline; it's a problem of the **Typo** inspection (**Proofreading ▸ Typo** in [Inspections](doc:inspections)), listed in the [Problems](doc:problems) window with the typo icon.
+OxIDE checks your spelling as you type, as IntelliJ does, against an American English dictionary, a list of common programming words, each of your languages' own words (their keywords, types and tools), and your own words and dictionaries. A misspelled word gets a green wavy underline; it's a problem of the **Typo** inspection (**Proofreading ▸ Typo** in [Inspections](doc:inspections)), listed in the [Problems](doc:problems) window with the typo icon.
 
 ## What's checked
 
@@ -14,7 +14,7 @@ OxIDE checks your spelling as you type, as IntelliJ does, against an American En
 - **Documents**: prose in documents (headings, paragraphs, lists, link text) and `.txt` files, leaving out code spans, code blocks, link targets and markup;
 - **Commit messages**, in the Commit window's message box.
 
-Left alone: words of one or two letters, words in capitals (`HTTP`, `JSON`), words with letters outside English's, and anything that looks like a web address, an e-mail address, a path or a file name.
+Left alone: words of one or two letters, words in capitals (`HTTP`, `JSON`), words with letters outside English's, numbers such as `0xdeadbeef`, hashes and UUIDs, and anything that looks like a web address, an e-mail address, a path or a file name.
 
 ## Fixing a typo
 
@@ -27,14 +27,14 @@ Put the caret on the word and press {{action:editor.showIntentionActions}}:
 | **Save '…' to dictionary** | Adds the word to your own list, for every project |
 | **Save '…' to project-level dictionary** | Adds the word to the project's list, `.oxide/dictionary.txt`, which you can commit to share it |
 
-The same fixes appear in the commit message box. A fix's ▸ opens the Typo inspection's options (Disable inspection, Suppress…); see [Inspections](doc:inspections).
+The same fixes appear in the commit message box. A fix's ▸ opens the Typo inspection's options (Disable inspection, Suppress…); see [Inspections](doc:inspections). There's no **Fix all** for typos, as in IntelliJ: each word's fix is your choice.
 
 ## Settings
 
 **Settings ▸ Editor ▸ Natural Languages ▸ Spelling** ({{action:ide.settings}}):
 
 - **Accepted words**: type a word and click **Add to Application** or **Add to Project**; select one in a list and click **Remove**. The project's list is the project's `.oxide/dictionary.txt` (one word a line; lines starting with `#` are comments), read again when it changes on disk.
-- **Custom dictionaries**: **Add…** a word list (a `.dic` or `.txt` file with a word on each line) or a Hunspell dictionary (a `.dic` file with its `.aff` affix file beside it, of the same name). Their words count as spelt right, in every project.
+- **Custom dictionaries**: **Add…** a word list (a `.dic` or `.txt` file with a word on each line) or a Hunspell dictionary (a `.dic` file with its `.aff` affix file beside it, of the same name). Their words count as spelt right, in every project. They're read in the background when you add them, and again when they change on disk (looked at every few seconds while files are checked).
 - **Typo inspection**: **Process code** (declared names), **Process literals** (strings) and **Process comments** choose what's checked.
 
 To stop checking altogether, turn off **Proofreading ▸ Typo** in Settings ▸ Editor ▸ Inspections, or choose **Disable inspection** from a typo's options.

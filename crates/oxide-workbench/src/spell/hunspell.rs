@@ -223,7 +223,7 @@ pub fn expand(dic: &str, aff: &Aff, mut out: impl FnMut(String, bool)) {
         if !has(&aff.need_affix) {
             out(word.to_string(), suggest);
         }
-        let mut prefixed: Vec<String> = Vec::new();
+        let mut prefixed: Vec<&Rule> = Vec::new();
         let mut suffixed: Vec<(String, bool)> = Vec::new();
         for f in &flags {
             let Some(a) = aff.affixes.get(f) else {
@@ -238,7 +238,7 @@ pub fn expand(dic: &str, aff: &Aff, mut out: impl FnMut(String, bool)) {
                 if let Some(m) = made {
                     if a.prefix {
                         if a.cross {
-                            prefixed.push(r.add.clone());
+                            prefixed.push(r);
                         }
                     } else {
                         suffixed.push((m.clone(), a.cross));
@@ -248,11 +248,11 @@ pub fn expand(dic: &str, aff: &Aff, mut out: impl FnMut(String, bool)) {
             }
         }
         // Cross products: a prefix that crosses on each suffixed form
-        // that does.
+        // that does, with its strip and condition (D-728).
         for p in &prefixed {
             for (s, cross) in &suffixed {
-                if *cross {
-                    out(format!("{p}{s}"), suggest);
+                if *cross && let Some(w) = apply_prefix(s, p) {
+                    out(w, suggest);
                 }
             }
         }
@@ -281,6 +281,22 @@ mod tests {
         // D doesn't cross: no "unworked".
         assert!(!w.contains(&"unworked"));
         assert!(words.iter().any(|(w, s)| w == "damn" && !s));
+    }
+
+    /// D-728: a crossing prefix keeps its strip and condition on the
+    /// suffixed form.
+    #[test]
+    fn cross_products_strip_and_check_the_prefix() {
+        let aff = Aff::parse(
+            "PFX A Y 1\nPFX A e re e\n\nPFX B Y 1\nPFX B 0 un [xyz]\n\nSFX S Y 1\nSFX S 0 s .\n",
+        );
+        let mut words = Vec::new();
+        expand("2\nedit/AS\nlock/BS\n", &aff, |w, _| words.push(w));
+        // `e` stripped before `re`: "redit", "redits".
+        assert!(words.contains(&"redits".to_string()), "{words:?}");
+        assert!(!words.contains(&"reedits".to_string()), "{words:?}");
+        // `lock` doesn't start with x, y or z: no "unlocks".
+        assert!(!words.iter().any(|w| w.starts_with("un")), "{words:?}");
     }
 
     #[test]

@@ -675,6 +675,7 @@ fn project_window(
     wb.set_hierarchy(std::mem::take(&mut languages.hierarchy));
     wb.set_intentions(std::mem::take(&mut languages.intentions));
     wb.set_inspections(std::mem::take(&mut languages.inspections));
+    wb.set_dictionary_words(std::mem::take(&mut languages.dictionary));
     wb.set_debugging(std::mem::take(&mut languages.debug_adapters));
     wb.set_run_config_types(config_types);
     wb.set_grammars(languages.grammars);
@@ -731,8 +732,11 @@ fn project_window(
         );
     }
     // Headless snapshots leave the remembered state alone, unless pointed
-    // at a state folder of their own.
+    // at a state folder of their own; their caches too (D-728).
     wb.persist = (persist && snapshot.is_none()) || std::env::var_os("OXIDE_STATE_DIR").is_some();
+    if snapshot.is_some() && std::env::var_os("OXIDE_STATE_DIR").is_none() {
+        oxide_workbench::state::use_ephemeral_cache();
+    }
     // Coding agents (ADR 0014), after `persist`: their sessions are
     // remembered state.
     wb.set_agents(vec![

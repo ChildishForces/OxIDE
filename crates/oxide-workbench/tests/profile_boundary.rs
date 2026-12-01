@@ -124,6 +124,52 @@ fn platform_docs_name_no_language() {
     );
 }
 
+/// The platform's own word list for the spellchecker (D-723) names no
+/// language or tool either: a language's words come with it
+/// (`LanguageContributions::dictionary`). (The English dictionary has
+/// "cargo" and "swift" as the words they are; it isn't checked.)
+#[test]
+fn platform_dictionary_names_no_language() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/spell/programming.dic");
+    let extra = [
+        "rust",
+        "rustc",
+        "rustup",
+        "rustdoc",
+        "clippy",
+        "serde",
+        "usize",
+        "isize",
+        "javascript",
+        "tsx",
+        "jdk",
+        "jvm",
+        "kotlin",
+        "python",
+        "py",
+        "golang",
+        "csharp",
+        "dotnet",
+        "docker",
+        "dockerfile",
+        "constexpr",
+        "npm",
+        "xcode",
+    ];
+    let mut found = Vec::new();
+    for (n, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+        let word = line.trim().to_lowercase();
+        if FORBIDDEN.iter().any(|f| f.to_lowercase() == word) || extra.contains(&word.as_str()) {
+            found.push(format!("programming.dic:{}: `{word}`", n + 1));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "the platform's dictionary naming a language or tool (move it to the language's):\n{}",
+        found.join("\n")
+    );
+}
+
 #[test]
 fn platform_crates_name_no_language() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");

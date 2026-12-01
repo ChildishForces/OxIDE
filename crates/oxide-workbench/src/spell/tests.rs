@@ -102,13 +102,64 @@ fn custom_dictionaries_plain_or_hunspell() {
     let sp = Spelling::new();
     sp.0.write().unwrap().dictionaries = vec![dir.join("words.dic"), dir.join("h.dic")];
     let text = "zorbling quuxify flurbs flurbz\n";
+    let typos = |sp: &Spelling| -> Vec<String> {
+        sp.typos(Path::new("a.txt"), text)
+            .into_iter()
+            .map(|(r, _)| text[r].to_string())
+            .collect()
+    };
+    // Not read until a worker reads them (D-723): checking never waits
+    // for the disk.
+    assert!(!sp.extra_loaded());
+    assert_eq!(typos(&sp), ["zorbling", "quuxify", "flurbs", "flurbz"]);
+    sp.reload_if_changed(false);
+    assert!(sp.extra_loaded());
+    assert_eq!(typos(&sp), ["flurbz"]);
+    // The files gone: what was read stays until a worker looks again.
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(typos(&sp), ["flurbz"]);
+    sp.reload_if_changed(false);
+    assert_eq!(typos(&sp).len(), 4);
+}
+
+/// D-723: settings naming dictionaries have them read on a worker, which
+/// calls back when they're in; the languages' words join them.
+#[test]
+fn dictionaries_and_language_words_load_on_a_worker() {
+    let dir = std::env::temp_dir().join(format!("oxide-spell-w-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("w.dic"), "zorbling\n").unwrap();
+    let sp = Spelling::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+    sp.set_on_reload(Arc::new(move || {
+        let _ = tx.lock().unwrap().send(());
+    }));
+    sp.set_language_words(vec!["# A language's.\nfrobnicate\n"]);
+    rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let mut s = crate::settings::Settings::new(crate::settings::platform());
+    s.set_global_value(
+        DICTIONARIES_KEY,
+        Some(serde_json::json!([dir.join("w.dic").display().to_string()])),
+    );
+    sp.apply(&s);
+    rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let text = "frobnicate zorbling blorptastic\n";
     let found: Vec<&str> = sp
         .typos(Path::new("a.txt"), text)
         .into_iter()
         .map(|(r, _)| &text[r])
         .collect();
-    assert_eq!(found, ["flurbz"]);
+    assert_eq!(found, ["blorptastic"]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// D-728: hexadecimal numbers, hashes and UUIDs aren't words.
+#[test]
+fn hex_hashes_and_uuids_are_left_alone() {
+    let t = "0xdeadbeef 0XFFu32 a3f9c2e1 550e8400-e29b-41d4-a716-446655440000 deadbeef sha256 base64Encode";
+    assert_eq!(texts(t), ["deadbeef", "sha", "base", "Encode"]);
 }
 
 /// The pass's cost on a 5,000-line file of prose (D-727's numbers).

@@ -49,15 +49,19 @@ Select an inspection to see what it finds and choose its **Severity**:
 
 Inspections whose tool chooses the level (a compiler's lints, which the code itself can make errors) show as their tool reports them until you choose a severity.
 
+### In scopes
+
+An inspection can be set differently in some [scopes](doc:scopes) than everywhere else, as in IntelliJ: tests at a weaker severity, generated code not checked at all. Under the selected inspection, **Add scope…** lists the scopes (the predefined ones and your own); choosing one adds a row for it, on and at the inspection's severity to start with. Each row has a checkbox (on or off in that scope), its severity, **↑** and **↓** to order the rows, and **Remove**. The first row whose scope holds a file decides for it; the severity below them, then labelled **Everywhere else**, applies to every other file. The settings go with the profile (and into `.oxide/inspections.toml` for Project Default).
+
 **Edit Severities…** lists your own severities: each has a name, a colour (`#RRGGBB`), an effect (underwaved, underscored, bold underscored, dotted, bold dotted, or none) and whether it marks the scrollbar. Choose one for any inspection.
 
 ## Suppressing a problem and other options
 
 Put the caret on a problem and press {{action:editor.showIntentionActions}}. A quick fix for it has a ▸ at its end; press → (or click the ▸) for the problem's options. A problem without a fix gets a row of its own, **'Name' inspection options**:
 
-- **Fix all 'Name' problems in file** applies a fix to every problem of that inspection in the file, as one change.
-- **Suppress for statement**, **function**, **module**… add the language's own suppression where it has one (an attribute on the statement, the function or the module, say).
-- **Suppress for statement with comment** (and function, module, file) adds a `noinspection` comment on the line above: `// noinspection inactive-code`. A comment at the very top of a file suppresses the inspection in the whole file; `noinspection ALL` suppresses everything.
+- **Fix all 'Name' problems in file** applies a fix to every problem of that inspection in the file, as one change. It isn't offered where the fixes need a choice from you (a typo's word), as in IntelliJ.
+- **Suppress for statement**, **function**, **module**, **file**… add the language's own suppression where it has one (an attribute on the statement, the function, a module in the file, or the whole file, say).
+- **Suppress for statement with comment** (and function, module, file) adds a `noinspection` comment on the line above (above its attributes, if it has any): `// noinspection inactive-code`. The comment suppresses the inspection in everything the statement or item spans. A comment at the very top of a file suppresses the inspection in the whole file; `noinspection ALL` suppresses everything.
 - **Disable inspection** clears its checkbox in the current profile.
 - **Disable highlighting, keep fix** sets its severity to No highlighting (fix available).
 - **Edit inspection profile setting** opens Settings ▸ Editor ▸ Inspections at it.
@@ -68,11 +72,11 @@ Press ← to go back to the list.
 
 **Code ▸ Inspect Code…** ({{action:ide.inspectCode}}) runs the inspections over more than the file you're in. Its dialog, **Specify Inspection Scope**, asks:
 
-- **Inspection scope:** **Whole project**, **Uncommitted files** (changed or new in version control), the current **File**, or its **Directory**. Excluded folders are left out, and so are files no language inspects.
+- **Inspection scope:** **Whole project**, **Uncommitted files** (changed or new in version control), the current **File**, its **Directory**, or any [scope](doc:scopes), predefined or your own. Excluded folders are left out, and so are files no language inspects.
 - **Include test sources:** off leaves out files in `tests`, `test`, `benches` and `__tests__` folders and files named as tests are (`name_test.*`, `test_name.*`, `name.test.*`, `name.spec.*`).
 - **Inspection profile:** which profile's inspections and severities to use.
 
-Press **Analyze**. Files that aren't open are opened out of sight for their language servers; once the servers have loaded, checked the files and gone quiet, the problems are collected and the files closed. A background task in the status bar shows the run; choosing Inspect Code again while it runs stops it.
+Press **Analyze**. Files that aren't open are read in the background and opened out of sight for their language servers, a few at a time so that OxIDE stays responsive; once the servers have loaded, checked the files and gone quiet, the problems are collected and the files closed. A background task in the status bar shows the run; choosing Inspect Code again while it runs stops it.
 
 ## Run Inspection by Name
 
@@ -101,7 +105,7 @@ Some inspections are **cleanup** inspections: their fixes are safe to apply with
 - **Run code cleanup** in **Settings ▸ Tools ▸ Actions on Save** does it to each changed file when you save with {{action:file.saveAll}} (see [Actions on Save](doc:code-actions#actions-on-save)).
 - **Cleanup** in the Commit window's Commit Options does it to the files being committed (see [Git](doc:git)).
 
-A fix is chosen per problem as **Fix all** chooses it: the problem's only fix, else the one its language server prefers, else the one most of the problems share. Fixes that would overlap are left for another run.
+A fix is chosen per problem as **Fix all** chooses it: the problem's only fix, else the one its language server prefers, else the one most of the problems share. Fixes that would overlap are left for another run. After OxIDE's own fixes change a file, its language server's problems are looked at again for the new text before their fixes are applied.
 ## Spelling
 
 The **Proofreading ▸ Typo** inspection is OxIDE's spellchecker: it marks misspelled words in comments, strings, declared names, documents and commit messages. See [Spelling](doc:spelling).

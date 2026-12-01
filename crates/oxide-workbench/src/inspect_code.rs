@@ -5,9 +5,10 @@
 //!   Cleanup Scope"): the whole project, uncommitted files, the current
 //!   file or its directory; test sources or not; the inspection profile.
 //! - **A run:** the scope's files found off the UI thread (the project's
-//!   files its languages inspect, `excluded` folders left out); files no
-//!   editor has open are opened in hidden editors for their servers, as
-//!   commit checks do (D-652). Once the servers have loaded and gone idle
+//!   files its languages inspect, `excluded` folders left out), and the
+//!   texts of those no editor has open read there too; they're opened in
+//!   hidden editors for their servers, as commit checks do (D-652), a few
+//!   each frame (D-718). Once the servers have loaded and gone idle
 //!   after being told the files are saved (a check-on-save linter runs
 //!   then), the files' problems are asked for again, and taken.
 //! - **Inspect Code** shows what the profile keeps in the Problems
@@ -50,6 +51,9 @@ const OPEN_WAIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 20
 const MAX_OPENED: usize = 1000;
 /// How long Code Cleanup waits for one file's server fixes.
 const FIX_WAIT: Duration = Duration::from_secs(10);
+/// How many rounds of fixes Code Cleanup gives one file (each round's
+/// fixes may leave new problems; D-719).
+const MAX_ROUNDS: usize = 8;
 
 /// What a run covers.
 #[derive(Clone, Debug, PartialEq)]
@@ -107,11 +111,20 @@ enum Stage {
     Cleaning,
 }
 
+/// A scope's files, found on a worker, with the texts of those to open
+/// in hidden editors (read there too, D-718).
+type FoundFiles = (Vec<PathBuf>, Vec<(PathBuf, String, oxide_text::FileFormat)>);
+
+/// How long a frame may spend opening hidden editors (D-718).
+const OPEN_BUDGET: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 4 });
+
 /// A run under way.
 pub(crate) struct InspectRun {
     pub req: InspectRequest,
     stage: Stage,
-    found: Option<Receiver<Vec<PathBuf>>>,
+    found: Option<Receiver<FoundFiles>>,
+    /// Texts read, still to open in hidden editors.
+    to_open: VecDeque<(PathBuf, String, oxide_text::FileFormat)>,
     files: Vec<PathBuf>,
     /// The editors of the files opened (theirs or hidden).
     editors: Vec<(WidgetId, PathBuf)>,
@@ -126,6 +139,11 @@ pub(crate) struct InspectRun {
     queue: VecDeque<WidgetId>,
     pub waiting: Option<(WidgetId, Instant)>,
     fixed: usize,
+    /// An editor whose text a fix just changed: its problems are looked
+    /// at again once they're for the new text (D-719), and how many
+    /// rounds each editor has had (at most [`MAX_ROUNDS`]).
+    stale: Option<(WidgetId, Instant)>,
+    rounds: std::collections::HashMap<WidgetId, usize>,
 }
 
 /// Whether a path is a test's (Inspect Code's "Include test sources" off
@@ -544,9 +562,21 @@ impl Workbench {
         let tests = req.tests;
         let wanted = self.inspected_kinds();
         let waker = self.waker.clone();
+        let open: Vec<PathBuf> = self.all_docs().into_iter().map(|(_, p)| p).collect();
         let work = move || {
             let files = scope_files(&root, &excluded, &scope, tests, &|p| wanted(p));
-            let _ = tx.send(files);
+            // The texts of those no editor has open, read here, not on
+            // the UI thread (D-718).
+            let read = files
+                .iter()
+                .filter(|p| !open.contains(p))
+                .take(MAX_OPENED)
+                .filter_map(|p| {
+                    let (text, format) = oxide_text::read_text(p).ok()?;
+                    Some((p.clone(), text, format))
+                })
+                .collect();
+            let _ = tx.send((files, read));
             if let Some(w) = waker {
                 w.wake();
             }
@@ -566,6 +596,7 @@ impl Workbench {
             req,
             stage: Stage::Collecting,
             found: Some(rx),
+            to_open: VecDeque::new(),
             files: Vec::new(),
             editors: Vec::new(),
             hidden: Vec::new(),
@@ -577,6 +608,8 @@ impl Workbench {
             queue: VecDeque::new(),
             waiting: None,
             fixed: 0,
+            stale: None,
+            rounds: Default::default(),
         });
         self.wake_inspection_later(tree);
     }
@@ -652,7 +685,11 @@ impl Workbench {
         let waited = run.since.elapsed();
         match run.stage {
             Stage::Collecting => {
-                let Some(files) = run.found.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+                if run.found.is_none() {
+                    return self.open_some(tree, run);
+                }
+                let Some((files, read)) = run.found.as_ref().and_then(|rx| rx.try_recv().ok())
+                else {
                     return true;
                 };
                 run.found = None;
@@ -669,24 +706,20 @@ impl Workbench {
                     ));
                     return false;
                 }
-                // Open editors, else hidden ones (as many as allowed).
+                // Open editors, else hidden ones (as many as allowed),
+                // opened a few a frame from the texts the worker read.
                 let open = self.all_docs();
                 for p in &files {
                     if let Some((e, _)) = open.iter().find(|(_, q)| q == p) {
                         run.editors.push((*e, p.clone()));
-                        continue;
-                    }
-                    if run.hidden.len() >= MAX_OPENED {
-                        continue;
-                    }
-                    if let Some(e) = self.hidden_editor(tree, run, p) {
-                        run.hidden.push(e);
-                        run.editors.push((e, p.clone()));
                     }
                 }
+                run.to_open = read
+                    .into_iter()
+                    .filter(|(p, ..)| !open.iter().any(|(_, q)| q == p))
+                    .take(MAX_OPENED)
+                    .collect();
                 run.files = files;
-                run.stage = Stage::Opening;
-                run.since = Instant::now();
                 self.inspect_status = Some(format!(
                     "{}: {} files…",
                     if run.req.cleanup {
@@ -696,8 +729,7 @@ impl Workbench {
                     },
                     run.files.len()
                 ));
-                self.wake_inspection_later(tree);
-                true
+                self.open_some(tree, run)
             }
             Stage::Opening => {
                 let ready =
@@ -784,19 +816,48 @@ impl Workbench {
         }
     }
 
-    /// An editor of its own for a file of the run, hidden.
+    /// Hidden editors for the run's files read, as many as fit in a
+    /// frame's budget (at least one), then on to Opening (D-718).
+    fn open_some(&mut self, tree: &mut WidgetTree, run: &mut InspectRun) -> bool {
+        let start = Instant::now();
+        while let Some((p, text, format)) = run.to_open.pop_front() {
+            if let Some(e) = self.hidden_editor(tree, run, &p, &text, format) {
+                run.hidden.push(e);
+                run.editors.push((e, p));
+            }
+            if start.elapsed() >= OPEN_BUDGET {
+                break;
+            }
+        }
+        if !run.to_open.is_empty() {
+            // The rest next frame.
+            tree.invalidate_at(oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0), Instant::now());
+            return true;
+        }
+        run.stage = Stage::Opening;
+        run.since = Instant::now();
+        self.wake_inspection_later(tree);
+        true
+    }
+
+    /// How many hidden editors are still to open (tests).
+    #[cfg(test)]
+    pub(crate) fn inspection_to_open(&self) -> Option<usize> {
+        self.inspect_run.as_ref().map(|r| r.to_open.len())
+    }
+
+    /// An editor of its own for a file of the run (its text read on the
+    /// worker), hidden.
     fn hidden_editor(
         &mut self,
         tree: &mut WidgetTree,
         run: &mut InspectRun,
         path: &Path,
+        text: &str,
+        format: oxide_text::FileFormat,
     ) -> Option<WidgetId> {
-        let (text, format) = oxide_text::read_text(path).ok()?;
-        let mut view = EditorView::new(
-            &text,
-            Some(path.to_path_buf()),
-            (self.highlighter_for)(path),
-        );
+        let mut view =
+            EditorView::new(text, Some(path.to_path_buf()), (self.highlighter_for)(path));
         view.buffer.set_format(format);
         view.buffer.track_changes();
         view.buffer.mark_saved();
@@ -819,7 +880,11 @@ impl Workbench {
         if store.profile_named(&req.profile).is_some() {
             store.current = req.profile.clone();
         }
-        Resolver::new(self.analysis.resolver.contributions.clone(), &store)
+        let mut r = Resolver::new(self.analysis.resolver.contributions.clone(), &store);
+        // The project's scopes as matched now (D-724).
+        r.root = self.analysis.resolver.root.clone();
+        r.scopes = self.analysis.resolver.scopes.clone();
+        r
     }
 
     /// What the run found, through its profile (and its one inspection).
@@ -883,8 +948,32 @@ impl Workbench {
             // No answer: on to the next.
             run.waiting = None;
         }
+        // A file a fix changed: its problems for the new text first
+        // (sent to its server and answered, OxIDE's own run again).
+        if let Some((editor, since)) = run.stale {
+            let local = run
+                .editors
+                .iter()
+                .find(|(e, _)| *e == editor)
+                .is_some_and(|(_, p)| self.local_runner.inspects(p));
+            let fresh = self.analysis.synced(tree, editor)
+                && self.analysis.diagnostics_ready(editor).unwrap_or(true)
+                && (!local || self.local_runner.current(tree, editor));
+            if !fresh && since.elapsed() < FIX_WAIT {
+                self.wake_inspection_later(tree);
+                return true;
+            }
+            run.stale = None;
+        }
         let resolver = self.run_resolver(&run.req);
         while let Some(editor) = run.queue.pop_front() {
+            // Each file a few rounds at most: fixes that leave what they
+            // fix can't keep it going (D-719).
+            let round = run.rounds.entry(editor).or_default();
+            *round += 1;
+            if *round > MAX_ROUNDS {
+                continue;
+            }
             let Some(path) = run
                 .editors
                 .iter()
@@ -918,16 +1007,23 @@ impl Workbench {
             ids.dedup();
             let mut local_fixed = false;
             for id in &ids {
-                if let Some(n) = self.fix_local_all(tree, editor, version, id) {
+                // Only a fix that changed the text counts (`Some(0)`: none
+                // applied, D-719).
+                if let Some(n) = self.fix_local_all(tree, editor, version, id)
+                    && n > 0
+                {
                     run.fixed += n;
                     local_fixed = true;
                     break;
                 }
             }
             if local_fixed {
-                // Its text changed: the server's after OxIDE's next look.
+                // Its text changed: the server's fixes once its problems
+                // are for the new text.
                 run.queue.push_front(editor);
-                continue;
+                run.stale = Some((editor, Instant::now()));
+                self.wake_inspection_later(tree);
+                return true;
             }
             let server: Vec<Diagnostic> = cleanup
                 .into_iter()

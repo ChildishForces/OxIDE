@@ -294,7 +294,7 @@ impl<'a> Cursor<'a> {
                 let start = self.at;
                 while self
                     .peek()
-                    .is_some_and(|c| !matches!(c, ',' | '}' | ']' | '\n' | '#' | ' ' | '\t'))
+                    .is_some_and(|c| !matches!(c, ',' | '}' | ']' | '\n' | '\r' | '#' | ' ' | '\t'))
                 {
                     self.bump();
                 }
@@ -306,6 +306,30 @@ impl<'a> Cursor<'a> {
             }
         }
     }
+}
+
+/// A manifest's `[lib] name`, if it gives one (D-728: the name its
+/// dependents' sources use).
+pub fn lib_name(text: &str) -> Option<String> {
+    let mut in_lib = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            in_lib = t.split('#').next().map(str::trim) == Some("[lib]");
+            continue;
+        }
+        if !in_lib {
+            continue;
+        }
+        if let Some((k, v)) = t.split_once('=')
+            && k.trim() == "name"
+        {
+            let v = v.split('#').next().unwrap_or("").trim();
+            let v = v.trim_matches(|c| c == '"' || c == '\'');
+            return (!v.is_empty()).then(|| v.to_string());
+        }
+    }
+    None
 }
 
 /// Read a manifest.
@@ -651,6 +675,22 @@ fast = ["serde/rc", "dep:tokio"]
             Some(Spot::FeatureValue { feature: 1, .. })
         ));
         assert_eq!(spot(&m, at("[package]", 2)), None);
+    }
+
+    #[test]
+    fn crlf_and_lib_names() {
+        // D-728: a file with Windows line endings, as read from disk.
+        let m = parse(
+            "[dependencies.foo]\r\nversion = \"1\"\r\noptional = true\r\n\r\n[features]\r\nx = [\"dep:foo\"]\r\n",
+        );
+        assert!(m.dependencies[0].bool("optional"));
+        assert_eq!(m.dependencies[0].str("version").unwrap().0, "1");
+        assert_eq!(m.features[0].array("value")[0].0, "dep:foo");
+        assert_eq!(
+            lib_name("[package]\nname = \"md-5\"\n\n[lib] # here\nname = \"md5\"\n").as_deref(),
+            Some("md5")
+        );
+        assert_eq!(lib_name("[package]\nname = \"a\"\n"), None);
     }
 
     #[test]

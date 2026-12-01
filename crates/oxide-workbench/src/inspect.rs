@@ -100,10 +100,15 @@ impl Workbench {
                 .defs
                 .get(&id)
                 .map_or_else(|| id.clone(), |def| def.title.clone());
-            let mut options = vec![self.ctx_command(
-                format!("Fix all '{title}' problems in file"),
-                InspectionCommand::FixAll(editor, id.clone()),
-            )];
+            // Only for fixes that need no choice (D-717: not a typo's).
+            let batch = resolver.defs.get(&id).is_none_or(|d| d.batch);
+            let mut options = Vec::new();
+            if batch {
+                options.push(self.ctx_command(
+                    format!("Fix all '{title}' problems in file"),
+                    InspectionCommand::FixAll(editor, id.clone()),
+                ));
+            }
             for s in resolver.suppressions(&path, &text, line_start, &id, comment.as_deref()) {
                 let c = InspectionCommand::Suppress(editor, version, s.edits);
                 options.push(self.ctx_command(s.title, c));
@@ -112,7 +117,7 @@ impl Workbench {
                 "Disable inspection".into(),
                 InspectionCommand::Disable(id.clone()),
             ));
-            if resolver.level_of(&id).0 != Level::Information {
+            if resolver.level_of_in(&id, &path).0 != Level::Information {
                 options.push(self.ctx_command(
                     "Disable highlighting, keep fix".into(),
                     InspectionCommand::KeepFix(id.clone()),
@@ -319,6 +324,16 @@ impl Workbench {
         if local.is_empty() {
             return None;
         }
+        // Fixes that ask (a typo's word) aren't applied in bulk (D-717).
+        if self
+            .analysis
+            .resolver
+            .defs
+            .get(id)
+            .is_some_and(|d| !d.batch)
+        {
+            return Some(0);
+        }
         let mut edits: Vec<(Range<usize>, String)> = Vec::new();
         let mut n = 0;
         for lf in &local {
@@ -405,15 +420,16 @@ pub(crate) fn fixes_problem(
     })
 }
 
-/// Fix All's choice per problem, merged into one edit (and how many
-/// problems it fixes): quick fixes only; a problem's only one, else its
-/// preferred one, else the title most problems offer.
-pub(crate) fn merge_fixes(
+/// Fix All's choice per problem: quick fixes only (with their edit, or
+/// one to resolve); a problem's only one, else its preferred one, else
+/// the title most problems offer.
+pub(crate) fn choose_fixes(
     per_problem: &[Vec<oxide_lsp::CodeAction>],
-) -> Option<(oxide_lsp::WorkspaceEdit, usize)> {
+) -> Vec<Option<oxide_lsp::CodeAction>> {
     let fixes = |list: &[oxide_lsp::CodeAction]| -> Vec<oxide_lsp::CodeAction> {
         list.iter()
-            .filter(|a| a.disabled.is_none() && a.edit.is_some())
+            .filter(|a| a.disabled.is_none())
+            .filter(|a| a.edit.is_some() || a.raw.get("data").is_some())
             .filter(|a| a.kind.as_deref().is_none_or(|k| k.starts_with("quickfix")))
             .cloned()
             .collect()
@@ -424,6 +440,28 @@ pub(crate) fn merge_fixes(
             *titles.entry(a.title.clone()).or_default() += 1;
         }
     }
+    per_problem
+        .iter()
+        .map(|list| {
+            let mut list = fixes(list);
+            if list.len() == 1 {
+                list.pop()
+            } else if let Some(p) = list.iter().position(|a| a.preferred) {
+                Some(list.swap_remove(p))
+            } else {
+                list.into_iter()
+                    .max_by_key(|a| titles.get(&a.title).copied().unwrap_or(0))
+            }
+        })
+        .collect()
+}
+
+/// Fix All's choice per problem ([`choose_fixes`]), merged into one edit
+/// (and how many problems it fixes), leaving out those that overlap and
+/// those without their edit.
+pub(crate) fn merge_fixes(
+    per_problem: &[Vec<oxide_lsp::CodeAction>],
+) -> Option<(oxide_lsp::WorkspaceEdit, usize)> {
     let mut changes: Vec<(String, Vec<(oxide_lsp::Range, String)>)> = Vec::new();
     let mut n = 0;
     let overlaps = |a: &oxide_lsp::Range, b: &oxide_lsp::Range| {
@@ -437,16 +475,7 @@ pub(crate) fn merge_fixes(
         );
         a0 < b1 && b0 < a1 || (a0 == a1 && a0 == b0) || (b0 == b1 && b0 == a0)
     };
-    for list in per_problem {
-        let mut list = fixes(list);
-        let chosen = if list.len() == 1 {
-            list.pop()
-        } else if let Some(p) = list.iter().position(|a| a.preferred) {
-            Some(list.swap_remove(p))
-        } else {
-            list.into_iter()
-                .max_by_key(|a| titles.get(&a.title).copied().unwrap_or(0))
-        };
+    for chosen in choose_fixes(per_problem) {
         let Some(edit) = chosen.and_then(|a| a.edit) else {
             continue;
         };
@@ -526,6 +555,30 @@ mod tests {
             raw: serde_json::Value::Null,
             server: 0,
         }
+    }
+
+    /// D-719: a quick fix that comes without its edit (the client
+    /// resolves lazily) is still the one chosen, for its edit to be
+    /// resolved; one that can't be resolved isn't.
+    #[test]
+    fn fixes_without_edits_are_chosen_for_resolving() {
+        let mut lazy = action("Remove unnecessary braces", 1, false);
+        lazy.edit = None;
+        lazy.raw = serde_json::json!({ "data": { "id": "x" } });
+        let mut dead = action("Nothing", 2, false);
+        dead.edit = None;
+        let chosen = choose_fixes(&[vec![lazy.clone()], vec![dead]]);
+        assert_eq!(
+            chosen[0].as_ref().map(|a| a.title.as_str()),
+            Some("Remove unnecessary braces")
+        );
+        assert!(chosen[1].is_none());
+        // Unresolved, nothing to merge; resolved, merged.
+        assert!(merge_fixes(&[vec![lazy]]).is_none());
+        assert_eq!(
+            merge_fixes(&[vec![action("Remove", 1, false)]]).unwrap().1,
+            1
+        );
     }
 
     #[test]

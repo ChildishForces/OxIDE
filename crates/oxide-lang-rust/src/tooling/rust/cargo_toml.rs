@@ -734,8 +734,26 @@ fn source_words(dir: &Path) -> Arc<HashSet<String>> {
     words
 }
 
-/// Dependencies no source names (as `name` with `-` as `_`), nor a
-/// feature (`dep:name`, `name/…`); `-sys` and macro crates left out.
+/// The name a dependency goes by in its dependents' sources: its key
+/// when it's renamed (`package = …`), else its library's name from its
+/// own manifest (`md-5`'s is `md5`), else (no `[lib] name`) its package
+/// name with `-` as `_`. `None` when its manifest isn't there to read
+/// (not downloaded yet): not known, so not judged (D-728).
+fn code_name(e: &Entry, cx: &Context) -> Option<String> {
+    if e.str("package").is_some() {
+        return Some(e.key.replace('-', "_"));
+    }
+    let manifest = std::fs::read_to_string(dependency_manifest(e, cx)?).ok()?;
+    Some(
+        manifest::lib_name(&manifest)
+            .unwrap_or_else(|| e.package().to_string())
+            .replace('-', "_"),
+    )
+}
+
+/// Dependencies no source names (by the name they go by there), nor a
+/// feature (`dep:name`, `name/…`); `-sys` and macro crates left out, and
+/// those whose name there isn't known.
 fn unused(m: &Manifest, cx: &Context, out: &mut Vec<Found>) {
     let words = source_words(&cx.dir);
     if words.is_empty() {
@@ -755,12 +773,18 @@ fn unused(m: &Manifest, cx: &Context, out: &mut Vec<Found>) {
         if e.table.starts_with("workspace") || e.fields.is_empty() {
             continue;
         }
-        let name = e.key.replace('-', "_");
-        let skip = name.ends_with("_sys")
-            || name.contains("derive")
-            || name.contains("macro")
-            || name.ends_with("_impl");
-        if skip || words.contains(&name) || in_features(&e.key) {
+        let key = e.key.replace('-', "_");
+        let skip = key.ends_with("_sys")
+            || key.contains("derive")
+            || key.contains("macro")
+            || key.ends_with("_impl");
+        if skip || words.contains(&key) || in_features(&e.key) {
+            continue;
+        }
+        let Some(name) = code_name(e, cx) else {
+            continue;
+        };
+        if words.contains(&name) {
             continue;
         }
         out.push(Found {
@@ -1036,11 +1060,20 @@ mod tests {
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(
             dir.join("src/main.rs"),
-            "use serde::Serialize;\nfn main() { serdo::x(); old::y(); }\n",
+            "use serde::Serialize;\nfn main() { serdo::x(); old::y(); md5::compute(); }\n",
         )
         .unwrap();
+        // Path dependencies' own manifests: one whose library is named
+        // apart from its package (D-728).
+        for (d, m) in [
+            ("x", "[package]\nname = \"unused-thing\"\n"),
+            ("m", "[package]\nname = \"md-5\"\n\n[lib]\nname = \"md5\"\n"),
+        ] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+            std::fs::write(dir.join(d).join("Cargo.toml"), m).unwrap();
+        }
         let cx = cx(c, &dir);
-        let text = "[package]\nname = \"app\"\n\n[dependencies]\nserde = { version = \"0.9\", features = [\"rcc\"] }\nserdo = \"1\"\nold = \"1.0.100\"\nunused-thing = { path = \"x\" }\n\n[features]\na = [\"b\"]\nb = [\"c\", \"a\"]\nc = [\"nope\"]\n";
+        let text = "[package]\nname = \"app\"\n\n[dependencies]\nserde = { version = \"0.9\", features = [\"rcc\"] }\nserdo = \"1\"\nold = \"1.0.100\"\nunused-thing = { path = \"x\" }\nmd-5 = { path = \"m\" }\nrust-ini = \"0.21\"\n\n[features]\na = [\"b\"]\nb = [\"c\", \"a\"]\nc = [\"nope\"]\n";
         let text = text.replace(
             "old = \"1.0.100\"",
             "serde2 = { package = \"serde\", version = \"=1.0.100\" }",
@@ -1066,6 +1099,13 @@ mod tests {
         assert!(
             !ids.iter()
                 .any(|(id, s)| *id == UNUSED && (*s == "serde" || *s == "serdo"))
+        );
+        // `md-5` is used as `md5`; `rust-ini`'s library name isn't known
+        // (not downloaded): not judged (D-728).
+        assert!(
+            !ids.iter()
+                .any(|(id, s)| *id == UNUSED && (*s == "md-5" || *s == "rust-ini")),
+            "{ids:?}"
         );
         let fix = |id: &str| found.iter().find(|f| f.id == id).unwrap().fixes.clone();
         let edit = |f: &Fix| match &f.action {
@@ -1125,6 +1165,31 @@ mod tests {
             Some((me.clone(), 4, 0))
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// D-728: a dependency named with letters outside ASCII (the
+    /// review's `café`) is neither looked up nor a panic.
+    #[test]
+    fn names_outside_ascii_dont_panic() {
+        let c = fake(vec![]);
+        let cx = Context {
+            client: c,
+            locked: vec![],
+            dir: PathBuf::from("/nowhere"),
+        };
+        for text in [
+            "[dependencies]\n\"café\" = \"1\"\n",
+            "[dependencies]\n\"éa\" = \"1\"\n",
+        ] {
+            let found = inspect(text, &cx, &|_| true, None);
+            assert!(found.iter().any(|f| f.id == UNKNOWN_CRATE), "{text}");
+            assert!(hints(text, &cx, None).is_empty());
+            for at in 0..text.len() {
+                if text.is_char_boundary(at) {
+                    let _ = complete(text, at, &cx);
+                }
+            }
+        }
     }
 
     #[test]

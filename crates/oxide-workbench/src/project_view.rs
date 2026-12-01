@@ -327,6 +327,7 @@ impl Workbench {
         self.sync_problem_marks(tree);
         self.sync_badges(tree);
         self.sync_file_colors(tree);
+        self.sync_inspection_scopes(tree);
         self.poll_file_usages(tree);
         self.poll_dir_format(tree);
         self.poll_format_dialog(tree);
