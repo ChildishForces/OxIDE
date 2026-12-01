@@ -275,6 +275,22 @@ pub fn client_bridge_command(id: &str) -> (String, Vec<String>) {
     (exe, args)
 }
 
+/// The stdio server OxIDE gives its own agent sessions in place of the
+/// IDE's when the agent can't take it over ACP (D-693): `oxide mcp
+/// --session`, with OxIDE's internal token for this run in its
+/// environment (D-867), never in a file. `None` without randomness.
+pub fn session_bridge() -> Option<Value> {
+    let token = crate::mcp_tokens::session_token()?;
+    let (command, mut args) = bridge_command();
+    args.push("--session".into());
+    Some(json!({
+        "name": crate::agent_tools::SERVER_NAME,
+        "command": command,
+        "args": args,
+        "env": [{ "name": crate::mcp_tokens::SESSION_TOKEN_ENV, "value": token }],
+    }))
+}
+
 /// The name clients know the IDE's server by (D-693): not the in-IDE
 /// server's `oxide`, so an agent given both doesn't see one name twice.
 pub const CLIENT_SERVER_NAME: &str = "oxide-ide";
@@ -381,6 +397,122 @@ pub fn configure_client_in(
         let _ = mcp_tokens::forget(data, client.id);
     }
     written
+}
+
+/// What retiring the shared token did (D-866): the clients moved to
+/// tokens of their own, and those that couldn't be, with why.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Retired {
+    pub moved: Vec<&'static str>,
+    pub failed: Vec<(&'static str, String)>,
+}
+
+impl Retired {
+    /// The notification it's reported in, once: a title line, then what
+    /// was done and how to reconnect what wasn't.
+    pub fn notice(&self) -> String {
+        let mut out = String::from("The shared MCP token is retired\n");
+        let list = |names: &[&str]| match names {
+            [] => String::new(),
+            [one] => one.to_string(),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        };
+        if !self.moved.is_empty() {
+            out.push_str(&format!(
+                "{} {} now connected with {} own token: restart {} to reconnect. ",
+                list(&self.moved),
+                if self.moved.len() == 1 { "is" } else { "are" },
+                if self.moved.len() == 1 {
+                    "its"
+                } else {
+                    "their"
+                },
+                if self.moved.len() == 1 { "it" } else { "them" },
+            ));
+        }
+        for (name, why) in &self.failed {
+            out.push_str(&format!(
+                "Couldn't move {name} ({why}): connect it again with Auto-Configure in Settings ▸ Tools ▸ MCP Server. "
+            ));
+        }
+        out.push_str(
+            "A client you set up by hand with the shared token (Copy Stdio Config or Copy HTTP Stream Config) needs its configuration copied again there.",
+        );
+        out
+    }
+}
+
+/// Retire the token clients shared before per-app tokens (D-866, Chris's
+/// D-860), if it's still kept in `data`: each client in `clients`
+/// configured with it (its file in `home` names the IDE's server, and the
+/// client has no token, or its entry isn't what Auto-Configure writes
+/// now) is configured again as Auto-Configure does (its own token issued
+/// first, then its file rewritten whole with the backup kept), and then
+/// the shared token is removed. `None` if there was none.
+///
+/// Safe to stop anywhere and run again: until the shared token goes,
+/// both it and each new token are accepted, so no client's file names a
+/// token the server refuses; a client already moved isn't moved again
+/// (its token is kept, its file already says so), and a revoked one is
+/// left revoked.
+pub fn retire_shared_token(
+    clients: &[crate::agents::McpClient],
+    home: Option<&Path>,
+    data: &Path,
+) -> Result<Option<Retired>, String> {
+    use crate::mcp_tokens;
+    if !mcp_tokens::has_legacy(data) {
+        return Ok(None);
+    }
+    let mut r = Retired::default();
+    let tokens = mcp_tokens::load(data);
+    for c in clients {
+        let Some(home) = home else { break };
+        let text = match read_config(&(c.config_path)(home)) {
+            Ok(t) => t,
+            Err(e) => {
+                r.failed.push((c.name, e));
+                continue;
+            }
+        };
+        if !(c.has)(&text, CLIENT_SERVER_NAME) {
+            continue;
+        }
+        let token = tokens.get(c.id);
+        if token.is_some_and(|t| t.token.is_none()) {
+            // Revoked by the user: left so.
+            continue;
+        }
+        if token.is_some() {
+            let (command, args) = client_bridge_command(c.id);
+            let entry = crate::agents::McpEntry {
+                name: CLIENT_SERVER_NAME.into(),
+                command,
+                args,
+            };
+            if (c.edit)(&text, Some(&entry)).is_ok_and(|t| t == text) {
+                // Already on its own token.
+                continue;
+            }
+        }
+        match configure_client_in(c, home, data, true) {
+            Ok(_) => r.moved.push(c.name),
+            Err(e) => r.failed.push((c.name, e)),
+        }
+    }
+    mcp_tokens::retire_legacy(data)?;
+    Ok(Some(r))
+}
+
+/// The shared token's retirement's notice, once it's done (D-866): taken
+/// by whichever window wakes first.
+static RETIRE_NOTICE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// Whether this run has started retiring it (once per run of the app).
+static RETIRE_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The notice of the shared token's retirement, if it's waiting.
+pub(crate) fn take_retire_notice() -> Option<String> {
+    RETIRE_NOTICE.lock().ok()?.take()
 }
 
 fn write_client_config(
@@ -500,6 +632,7 @@ impl Workbench {
         if !self.persist || self.waker.is_none() {
             return;
         }
+        self.retire_shared_token();
         let want = (
             self.settings.bool(ENABLED_KEY),
             self.settings.int(PORT_KEY).clamp(1024, 65535) as u16,
@@ -518,6 +651,39 @@ impl Workbench {
         if let Err(e) = crate::mcp_server::ensure(want.0, want.1) {
             self.notice = Some(format!("Can't start the MCP server: {e}"));
         }
+    }
+
+    /// The shared token retired (D-866), once a run, on a worker (it
+    /// reads and writes clients' files, which may be big): its notice
+    /// comes on a wake. Only a window that keeps its state does it.
+    fn retire_shared_token(&mut self) {
+        use std::sync::atomic::Ordering;
+        let Some(data) = self.client_data.clone().or_else(crate::state::data_dir) else {
+            return;
+        };
+        if RETIRE_STARTED.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if !crate::mcp_tokens::has_legacy(&data) {
+            return;
+        }
+        let (clients, home) = self.mcp_clients();
+        let waker = self.waker.clone();
+        let _ = std::thread::Builder::new()
+            .name("mcp-retire".into())
+            .spawn(move || {
+                let notice = match retire_shared_token(&clients, home.as_deref(), &data) {
+                    Ok(Some(r)) => r.notice(),
+                    Ok(None) => return,
+                    Err(e) => format!("Couldn't retire the shared MCP token: {e}"),
+                };
+                if let Ok(mut n) = RETIRE_NOTICE.lock() {
+                    *n = Some(notice);
+                }
+                if let Some(w) = waker {
+                    w.wake();
+                }
+            });
     }
 
     /// The Terminal's banner (D-693), as IntelliJ's: a client that isn't
@@ -632,6 +798,27 @@ mod tests {
         assert!(parse_servers("").unwrap().is_empty());
     }
 
+    /// OxIDE's sessions' bridge (D-867): `oxide mcp --session`, OxIDE's
+    /// internal token in its environment, accepted by the server, and
+    /// the bridge's client OxIDE's sessions.
+    #[test]
+    fn sessions_get_the_internal_token_in_their_environment() {
+        let s = session_bridge().unwrap();
+        let args: Vec<String> = serde_json::from_value(s["args"].clone()).unwrap();
+        assert_eq!(&args[args.len() - 2..], ["mcp", "--session"]);
+        assert_eq!(
+            crate::mcp_server::bridge_client(&args).as_deref(),
+            Some(crate::mcp_tokens::SESSION_CLIENT)
+        );
+        assert_eq!(s["env"][0]["name"], crate::mcp_tokens::SESSION_TOKEN_ENV);
+        let token = s["env"][0]["value"].as_str().unwrap();
+        assert_eq!(Some(token), crate::mcp_tokens::session_token());
+        let dir = std::env::temp_dir().join(format!("oxide-session-{}", std::process::id()));
+        let v = crate::mcp_tokens::Verifier::new(dir.clone());
+        assert_eq!(v.check(token).unwrap().who(), "An agent");
+        assert!(!dir.exists(), "nothing written");
+    }
+
     /// Auto-Configure and Remove on a client in a scratch home.
     #[test]
     fn clients_are_configured_and_unconfigured() {
@@ -690,6 +877,129 @@ mod tests {
             http["mcpServers"][CLIENT_SERVER_NAME]["headers"]["Authorization"],
             "Bearer tok"
         );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The shared token retired (D-866): a client configured with it is
+    /// moved to its own token (its file rewritten as Auto-Configure
+    /// writes it, the backup kept), one moved halfway before (its token
+    /// issued, its file not yet rewritten) is finished with the same
+    /// token, a revoked or unconfigured one is left alone, one whose file
+    /// can't be written is reported; then the shared token is refused
+    /// and gone, and running it again does nothing.
+    #[cfg(unix)]
+    #[test]
+    fn the_shared_token_is_retired() {
+        use crate::mcp_tokens::{self, Kind, LEGACY_FILE, Verifier};
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::temp_dir().join(format!("oxide-home-retire-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("locked")).unwrap();
+        let data = home.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        macro_rules! client {
+            ($id:literal, $name:literal, $file:literal) => {
+                crate::agents::McpClient {
+                    id: $id,
+                    name: $name,
+                    programs: &[],
+                    config_path: |h| h.join($file),
+                    installed: |_| true,
+                    edit: |t, e| {
+                        let v = e.map(|e| json!({ "command": e.command, "args": e.args }));
+                        json_set(t, &["mcpServers"], CLIENT_SERVER_NAME, v)
+                    },
+                    has: |t, n| json_has(t, &["mcpServers"], n),
+                }
+            };
+        }
+        let clients = [
+            client!("app-a", "App A", "a.json"),
+            client!("app-b", "App B", "locked/b.json"),
+            client!("app-c", "App C", "c.json"),
+            client!("app-d", "App D", "d.json"),
+            client!("app-e", "App E", "e.json"),
+        ];
+        let shared =
+            r#"{"keep": 1, "mcpServers": {"oxide-ide": {"command": "oxide", "args": ["mcp"]}}}"#;
+        for f in ["a.json", "locked/b.json", "e.json"] {
+            std::fs::write(home.join(f), shared).unwrap();
+        }
+        // App D was moved and then revoked by the user.
+        let d_file = r#"{"mcpServers": {"oxide-ide": {"command": "oxide", "args": ["mcp", "--client", "app-d"]}}}"#;
+        std::fs::write(home.join("d.json"), d_file).unwrap();
+        mcp_tokens::issue(&data, "app-d", "App D", Kind::Auto).unwrap();
+        mcp_tokens::revoke(&data, "app-d").unwrap();
+        // App E: a run stopped after its token was issued.
+        let e = mcp_tokens::issue(&data, "app-e", "App E", Kind::Auto).unwrap();
+        let old = "ab".repeat(24);
+        std::fs::write(data.join(LEGACY_FILE), &old).unwrap();
+        let v = Verifier::new(data.clone());
+        // Halfway, both work: nothing names a token that's refused.
+        assert!(v.check(&old).is_some() && v.check(&e).is_some());
+        std::fs::set_permissions(home.join("locked"), std::fs::Permissions::from_mode(0o555))
+            .unwrap();
+
+        let r = retire_shared_token(&clients, Some(&home), &data)
+            .unwrap()
+            .expect("retired");
+        std::fs::set_permissions(home.join("locked"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        assert_eq!(r.moved, ["App A", "App E"]);
+        assert_eq!(r.failed.len(), 1);
+        assert_eq!(r.failed[0].0, "App B");
+        let n = r.notice();
+        assert!(n.starts_with("The shared MCP token is retired\n"), "{n}");
+        assert!(
+            n.contains("App A and App E are now connected") && n.contains("Couldn't move App B")
+        );
+        assert!(n.contains("Auto-Configure") && !n.contains(&old));
+        // The shared token: refused, gone.
+        assert!(v.check(&old).is_none());
+        assert!(!data.join(LEGACY_FILE).exists());
+        // App A: its own token, accepted, its file rewritten with it named.
+        let a = mcp_tokens::token_for(&data, Some("app-a")).unwrap();
+        assert!(v.check(&a).is_some_and(|c| c.id == "app-a"));
+        let text = std::fs::read_to_string(home.join("a.json")).unwrap();
+        let json: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json["keep"], 1);
+        assert_eq!(
+            json["mcpServers"][CLIENT_SERVER_NAME]["args"],
+            json!(["mcp", "--client", "app-a"])
+        );
+        assert!(!text.contains(&a), "no token in the client's file");
+        assert_eq!(
+            std::fs::read_to_string(home.join("a.json.oxide-backup")).unwrap(),
+            shared
+        );
+        // App E: finished with the token it had.
+        assert_eq!(mcp_tokens::token_for(&data, Some("app-e")).unwrap(), e);
+        assert!(
+            std::fs::read_to_string(home.join("e.json"))
+                .unwrap()
+                .contains("app-e")
+        );
+        // App B: unchanged, no token left half-made.
+        assert_eq!(
+            std::fs::read_to_string(home.join("locked/b.json")).unwrap(),
+            shared
+        );
+        assert!(mcp_tokens::load(&data).get("app-b").is_none());
+        // App C untouched; App D still revoked, its file as it was.
+        assert!(!home.join("c.json").exists());
+        assert!(
+            mcp_tokens::load(&data)
+                .get("app-d")
+                .unwrap()
+                .token
+                .is_none()
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.join("d.json")).unwrap(),
+            d_file
+        );
+        // Again: nothing to do.
+        assert_eq!(retire_shared_token(&clients, Some(&home), &data), Ok(None));
         let _ = std::fs::remove_dir_all(&home);
     }
 

@@ -47,7 +47,7 @@ In a project open in [Safe Mode](doc:project-security#safe-mode), these tools, a
 
 ## Agents inside OxIDE
 
-A session started in OxIDE gets the tools through its own server, `oxide`, without any setup. An agent that can't take a server over its connection gets it as a program instead (`oxide mcp`) while the MCP server below is on.
+A session started in OxIDE gets the tools through its own server, `oxide`, without any setup. An agent that can't take a server over its connection gets it as a program instead (`oxide mcp --session`) while the MCP server below is on. That program connects with a token OxIDE makes each time it starts and hands to the session when it starts it. The token is never saved to a file, and it isn't one of the client apps on the settings page: there's nothing to configure or revoke, and it stops working when you quit OxIDE.
 
 ## MCP clients outside OxIDE
 
@@ -66,8 +66,12 @@ Every client app has its own token, so you can cut one off without affecting the
 - **Regenerate** gives the client a new token and makes the old one stop working. A client using `oxide mcp` picks it up by itself from its next message; for a client set up with Copy HTTP Stream Config, the new configuration is copied for you to give it.
 - **Remove** takes the server out of an auto-configured client's settings and revokes its token; for a client set up by hand, it revokes the token and takes the client off the list.
 
-Clients configured before OxIDE gave each app its own token share one older token. They keep working, and **Clients Configured Before Per-App Tokens** shows when it was last used, until you **Revoke** it; then configure those clients again (**Auto-Configure** on a client still marked *Configured before per-app tokens* does it), and each gets its own.
-
 `oxide mcp` connects to the OxIDE that's running and passes everything through; a client started in a project folder gets that project's window, if it's open. A client started in a folder that isn't in an open project is refused rather than sent to another project; it can name one with each tool's `projectPath`. A client that connects over HTTP without saying where it runs gets the project if only one is open, and otherwise must pass `projectPath`. When OxIDE isn't running (or the server is off), `oxide mcp` serves only the documentation.
 
 When a client that isn't configured starts in the Terminal, a banner at the top of the Terminal offers **Configure**, **Not Now** or **Don't Ask Again** (also **Suggest configuring a client that starts in the Terminal** on the settings page).
+
+### Clients set up before each app had its own token
+
+Earlier versions of OxIDE gave every client one shared token. When OxIDE starts and finds that token, it moves each client it configured with it to a token of its own, rewriting that client's settings as **Auto-Configure** does (the copy of the file from before OxIDE first changed it is kept). Then the shared token stops working and is deleted. A notification says which clients were moved: restart them to reconnect.
+
+If OxIDE can't move a client (its settings file can't be read or written), the notification names it. That client is listed as *Not connected: no token of its own*: click **Auto-Configure** beside it to connect it again. OxIDE can't find clients you set up by hand with the shared token (with **Copy Stdio Config…** or **Copy HTTP Stream Config…**). Copy their configuration again to connect them.

@@ -198,8 +198,10 @@ pub fn serve_mcp(
         && !std::env::args().any(|a| a == "--session");
     let project = std::env::current_dir().unwrap_or_default();
     // The client it's for (D-777): `--client <id>`, whose own token it
-    // sends, read for each message (a regenerated one is picked up); none
-    // for a client configured before per-app tokens (the old token).
+    // sends, read for each message (a regenerated one is picked up);
+    // `--session`, OxIDE's own sessions', whose internal token OxIDE put
+    // in its environment (D-867); none for a client configured before
+    // per-app tokens (the old token, until it's retired, D-866).
     let args: Vec<String> = std::env::args().collect();
     let client = oxide_workbench::mcp_server::bridge_client(&args);
     let data = oxide_workbench::state::data_dir();
@@ -228,7 +230,7 @@ pub fn serve_mcp(
             let sent = data
                 .as_deref()
                 .ok_or_else(|| "there's no data folder".to_string())
-                .and_then(|d| oxide_workbench::mcp_tokens::token_for(d, client.as_deref()))
+                .and_then(|d| oxide_workbench::mcp_tokens::bridge_token(d, client.as_deref()))
                 .and_then(|token| {
                     oxide_workbench::mcp_server::forward(&info, &token, &project, &line)
                 });
