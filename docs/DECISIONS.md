@@ -11453,6 +11453,17 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
 - **Finding llvm-tools-preview:** it isn't a program on the `PATH`, so a component may now say how its language finds it (`Component::locate`, which alone decides when given, and reads only the disk, since the Components page asks on the UI thread). Rust's reads rustup's folder (`RUSTUP_HOME`, else `~/.rustup`): its `settings.toml`'s default toolchain (`stable` naming `stable-<host>`), else any toolchain, and `lib/rustlib/<target>/bin/llvm-profdata` there. A project's `rust-toolchain.toml` isn't followed (revisit if a project's pinned toolchain lacks it while the default has it).
 - **Checked:** the real release installed for this Mac by the installer and run as Run with Coverage runs it (an ignored test, `cargo test -p oxide-lang-rust -- --ignored cargo_llvm_cov`).
 
+### D-880 · GitHub sign-in: a token, or GitHub CLI's account, kept in the keychain (user)
+
+- **What:** Chris chose how OxIDE signs in to GitHub (S15): **Log In with Token** (a personal access token pasted in), and **Use GitHub CLI's account**, offered when `gh` is installed and signed in, which takes its token from `gh auth token`. No OAuth device flow of OxIDE's own (that needs an OAuth app registered for OxIDE, which doesn't exist yet). Tokens are kept in the system keychain, never in OxIDE's settings or state files.
+- **Revisit:** when OxIDE has a registered GitHub app, IntelliJ's Log In via GitHub (a browser sign-in) can be added beside them.
+
+### D-881 · Ignoring files: Add to .gitignore, .git/info/exclude, Show Ignored Files (S15)
+
+- **What:** IntelliJ's. The Project view's Git submenu offers, for unversioned files and folders: **Add** (`git add`), **Add to .gitignore ▸** (each `.gitignore` from the file's folder up to the root that exists, nearest first, then the root's even if it isn't there yet: it's made) and **Add to .git/info/exclude** (a worktree's resolved through its common folder). The line is the path from the ignore file's folder (`/src/x.log`, `/target/` for a folder), anchored so it matches only that path, with `* ? [ \`, a leading `#` or `!` and trailing spaces escaped; it's added only if it isn't there already (`oxide_git::ignore`).
+- **Ignored files are read with each status** (`git status --ignored=matching`, a folder ignored whole listed once without looking inside: 40 ms on OxIDE's own checkout with its `target`, on the Git reader's thread). They take the new `vcs.ignored` colour (olive, IntelliJ's) in the Project view and on editor tabs, everything in an ignored folder too (the tree's new subtree colours, `TreeView::set_subtree_colors`); and the Commit window's **Show Ignored Files** toggle (the toolbar's eye, remembered with the project) lists them in an **Ignored Files** group (also with the staging area), without checkboxes, never committed, rolled back or put on a changelist; double-click opens one.
+- **Checked live:** a headless OxIDE on a scratch repository (`/target/`, `*.log` ignored): the Commit window's group with `build.log` and the `target` folder, the toggle remembered across a restart, the Project view's olive names, and Git ▸ Add to .gitignore ▸ `.gitignore` on `src/new.rs` writing `/src/new.rs` and turning it olive at once.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -722,6 +722,14 @@ enum GitFileAct {
         commit: String,
         files: Vec<PathBuf>,
     },
+    /// Git ▸ Add (S15): unversioned files added to the index.
+    Add(Vec<PathBuf>),
+    /// Add to .gitignore or .git/info/exclude (S15): the files ignored in
+    /// that file.
+    Ignore {
+        file: PathBuf,
+        paths: Vec<PathBuf>,
+    },
 }
 
 /// What's done with a commit's selected changes (D-665).
@@ -6154,6 +6162,43 @@ impl Workbench {
             ] {
                 acts.push(act);
                 rows.push(MenuRow::new(title, acts.len() - 1).enabled(one).into());
+            }
+            // Add, Add to .gitignore ▸ and Add to .git/info/exclude for
+            // unversioned files and folders (S15), as IntelliJ's.
+            if let Some(root) = self.git.repo.as_ref().map(|r| r.root().to_path_buf()) {
+                let unversioned = |p: &Path| {
+                    p.is_dir()
+                        || matches!(
+                            self.git.status.get(p),
+                            Some(oxide_git::StatusKind::Untracked)
+                        )
+                };
+                let picked: Vec<PathBuf> =
+                    files.iter().filter(|p| unversioned(p)).cloned().collect();
+                if !picked.is_empty() && picked.iter().all(|p| p.starts_with(&root) && *p != root) {
+                    rows.push(MenuEntry::Separator);
+                    let files_only: Vec<PathBuf> =
+                        picked.iter().filter(|p| p.is_file()).cloned().collect();
+                    if !files_only.is_empty() {
+                        acts.push(CtxAct::GitFile(GitFileAct::Add(files_only)));
+                        rows.push(MenuRow::new("Add", acts.len() - 1).into());
+                    }
+                    let mut ignores = Vec::new();
+                    for f in oxide_git::ignore::ignore_files(&root, &picked[0]) {
+                        let title = f.strip_prefix(&root).unwrap_or(&f).display().to_string();
+                        acts.push(CtxAct::GitFile(GitFileAct::Ignore {
+                            file: f,
+                            paths: picked.clone(),
+                        }));
+                        ignores.push(MenuRow::new(title, acts.len() - 1).into());
+                    }
+                    rows.push(MenuRow::submenu("Add to .gitignore", ignores).into());
+                    acts.push(CtxAct::GitFile(GitFileAct::Ignore {
+                        file: oxide_git::ignore::exclude_file(&root),
+                        paths: picked,
+                    }));
+                    rows.push(MenuRow::new("Add to .git/info/exclude", acts.len() - 1).into());
+                }
             }
             entries.push(MenuRow::submenu("Git", rows).into());
         }
@@ -15604,6 +15649,7 @@ impl Workbench {
         group.table_menus = self.editors.table_menus.clone();
         group.live = self.editors.live.clone();
         group.colors = self.editors.colors.clone();
+        group.ignored = self.editors.ignored.clone();
         group.closed = self.editors.closed.clone();
         let old = self.editors.container;
         let parent = tree.parent(old).unwrap_or(self.groups_box);
@@ -15989,6 +16035,7 @@ impl Workbench {
         ws.branches["push"] = self.push_memory.to_json();
         ws.branches["commit_messages"] = serde_json::json!(self.commit_messages);
         ws.branches["changelists"] = self.commit.lists.borrow().to_json();
+        ws.branches["show_ignored"] = serde_json::json!(self.commit.show_ignored());
         ws.folders = self.folders.marks_json();
         ws.stripes = self.stripe_order(tree);
         // Where Find in Files' and Settings' windows were (ADR 0013,
@@ -16061,6 +16108,9 @@ impl Workbench {
         self.bookmarks = ws.bookmarks.clone();
         self.branch_memory = branches::model::Memory::from_json(&ws.branches);
         self.push_memory = PushMemory::from_json(&ws.branches["push"]);
+        if ws.branches["show_ignored"].as_bool() == Some(true) {
+            self.set_show_ignored(tree, true);
+        }
         if ws.branches.get("changelists").is_some() {
             *self.commit.lists.borrow_mut() =
                 commit::Changelists::from_json(&ws.branches["changelists"]);
@@ -17981,6 +18031,10 @@ impl Workbench {
                     }
                 }
                 git::Done::CommitSetup(setup) => self.commit_setup_loaded(tree, setup),
+                git::Done::Ignored(paths) => {
+                    self.apply_git_colors(tree);
+                    self.commit.set_ignored(tree, paths);
+                }
                 git::Done::StageStatus(Ok(entries)) => {
                     self.stage_status_loaded(tree, entries);
                     // Staging diffs open: their texts again.
@@ -18735,6 +18789,12 @@ impl Workbench {
             match r {
                 commit::Request::Refresh => self.git.refresh(),
                 commit::Request::Init => self.git.init(),
+                commit::Request::ShowIgnored(on) => self.set_show_ignored(tree, on),
+                commit::Request::Open(p) => {
+                    if p.is_file() && self.open(tree, &p).is_ok() {
+                        self.focus_editor(tree);
+                    }
+                }
                 commit::Request::History => self.show_message_history(tree),
                 commit::Request::Options => self.show_commit_options(tree),
                 // A conflicted file opens in the merge view (D-308).
@@ -20951,6 +21011,38 @@ impl Workbench {
             GitFileAct::History(path) => self.show_history(tree, path, None),
             GitFileAct::ChooseRevision(path) => self.compare_with_revision(path),
             GitFileAct::ChooseRef(path) => self.compare_with_branch(tree, path),
+            GitFileAct::Add(paths) => {
+                let rels: Vec<String> = paths.iter().filter_map(|p| self.repo_rel(p)).collect();
+                self.git.run("Add to Git", move |root| {
+                    let mut args = vec!["add", "--"];
+                    args.extend(rels.iter().map(String::as_str));
+                    oxide_git::cli::git(root, &args).map(|_| String::new())
+                });
+            }
+            GitFileAct::Ignore { file, paths } => {
+                let Some(root) = self.git.repo.as_ref().map(|r| r.root().to_path_buf()) else {
+                    return;
+                };
+                let mut written = Vec::new();
+                for p in &paths {
+                    let line = oxide_git::ignore::ignore_line(&file, &root, p, p.is_dir());
+                    if let Err(e) = oxide_git::ignore::add_line(&file, &line) {
+                        self.notice = Some(e);
+                        return;
+                    }
+                    written.push(line);
+                }
+                let shown = file
+                    .strip_prefix(&root)
+                    .unwrap_or(&file)
+                    .display()
+                    .to_string();
+                self.notice = Some(match written.as_slice() {
+                    [one] => format!("Added {one} to {shown}"),
+                    many => format!("Added {} entries to {shown}", many.len()),
+                });
+                self.git.refresh();
+            }
             GitFileAct::Selected { act, commit, files } => {
                 self.selected_changes(tree, act, commit, files)
             }
@@ -21439,6 +21531,16 @@ impl Workbench {
         self.show_ctx_menu(tree, entries, acts, at);
     }
 
+    /// Show Ignored Files (S15), the Commit window's toggle: on, each
+    /// status read lists the ignored files too.
+    fn set_show_ignored(&mut self, tree: &mut WidgetTree, on: bool) {
+        self.commit.set_show_ignored(tree, on);
+        if on {
+            let paths = self.git.ignored.clone();
+            self.commit.set_ignored(tree, paths);
+        }
+    }
+
     /// A changelist action chosen (D-669).
     fn list_act(&mut self, tree: &mut WidgetTree, a: ListAct) {
         match a {
@@ -21789,8 +21891,16 @@ impl Workbench {
             .filter(|_| on)
             .map(|(p, k)| (p.clone(), git::status_color(*k).into()))
             .collect();
-        let colors = if on {
-            self.git.tree_colors(&self.root_dir)
+        *self.editors.ignored.borrow_mut() = if on {
+            self.git.ignored.clone()
+        } else {
+            Vec::new()
+        };
+        let (colors, ignored) = if on {
+            (
+                self.git.tree_colors(&self.root_dir),
+                self.git.ignored_colors(&self.root_dir),
+            )
         } else {
             Default::default()
         };
@@ -21803,7 +21913,7 @@ impl Workbench {
         for body in bodies {
             if let Some(view) = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(body)
                 && view.tree.root == self.root_dir
-                && view.set_colors(colors.clone())
+                && (view.set_colors(colors.clone()) | view.set_subtree_colors(ignored.clone()))
             {
                 let f = tree.frame(body);
                 tree.invalidate(f);
@@ -26660,6 +26770,66 @@ mod tests {
             std::fs::read_to_string(dir.join("b.txt")).unwrap() == "b1\n"
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Git ▸ Add to .gitignore, Add to .git/info/exclude and Add (S15)
+    /// on a real repository.
+    #[test]
+    fn ignore_and_add_unversioned_files() {
+        let dir = std::env::temp_dir().join(format!("oxide-ignore-wb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src/build")).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap();
+        git(&["init", "-q"]);
+        std::fs::write(dir.join("a.log"), "").unwrap();
+        std::fs::write(dir.join("src/b.txt"), "b\n").unwrap();
+        std::fs::write(dir.join("src/build/x"), "").unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.git_file_act(
+            &mut tree,
+            GitFileAct::Ignore {
+                file: dir.join(".gitignore"),
+                paths: vec![dir.join("a.log")],
+            },
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".gitignore")).unwrap(),
+            "/a.log\n"
+        );
+        assert_eq!(wb.notice.as_deref(), Some("Added /a.log to .gitignore"));
+        wb.git_file_act(
+            &mut tree,
+            GitFileAct::Ignore {
+                file: oxide_git::ignore::exclude_file(&dir),
+                paths: vec![dir.join("src/build")],
+            },
+        );
+        assert!(
+            std::fs::read_to_string(dir.join(".git/info/exclude"))
+                .unwrap()
+                .ends_with("/src/build/\n")
+        );
+        assert_eq!(
+            oxide_git::ignore::ignored(&dir).unwrap(),
+            [dir.join("a.log"), dir.join("src/build")]
+        );
+        wb.git_file_act(&mut tree, GitFileAct::Add(vec![dir.join("src/b.txt")]));
+        for _ in 0..400 {
+            wb.run_git(&mut tree);
+            if git(&["diff", "--cached", "--name-only"]) == "src/b.txt" {
+                let _ = std::fs::remove_dir_all(&dir);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("not added");
     }
 
     /// Show History (D-659) on a real repository: a renamed file's

@@ -52,6 +52,10 @@ pub enum Request {
         list: Option<usize>,
         at: (f32, f32),
     },
+    /// Show Ignored Files (S15), IntelliJ's view option: on or off.
+    ShowIgnored(bool),
+    /// An ignored file opened (it has no diff).
+    Open(PathBuf),
 }
 
 /// Changelists (D-669), IntelliJ's: named groups of local changes; new
@@ -192,6 +196,9 @@ const STAGED: usize = 0;
 const UNSTAGED: usize = 1;
 const UNTRACKED: usize = 2;
 const UNMERGED: usize = 3;
+/// Ignored Files' group with the staging area (S15); without it, the one
+/// after Unversioned Files.
+const STAGE_IGNORED: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Row {
@@ -218,6 +225,16 @@ pub struct ChangesList {
     requests: Requests,
     icon_for: Rc<dyn Fn(&str) -> Icon>,
     shaped: Vec<Option<(f32, ShapedLine)>>,
+    /// Show Ignored Files (S15): the ignored files and folders, in a group
+    /// of their own after the others, never ticked.
+    ignored: Vec<PathBuf>,
+    /// Which of them are folders (looked at when they arrive, not when
+    /// drawn).
+    ignored_dirs: std::collections::HashSet<PathBuf>,
+}
+
+fn is_ignored(s: &FileStatus) -> bool {
+    s.kind == StatusKind::Ignored
 }
 
 fn is_unversioned(s: &FileStatus) -> bool {
@@ -243,9 +260,68 @@ impl ChangesList {
             requests,
             icon_for,
             shaped: Vec::new(),
+            ignored: Vec::new(),
+            ignored_dirs: Default::default(),
         };
         l.rebuild_rows();
         l
+    }
+
+    /// Ignored Files' group (S15).
+    fn ignored_group(&self) -> usize {
+        if self.staging {
+            STAGE_IGNORED
+        } else {
+            self.lists.borrow().names.len() + 1
+        }
+    }
+
+    /// The ignored files' entries, in their group.
+    fn ignored_entries(&self) -> Vec<Entry> {
+        let group = self.ignored_group();
+        self.ignored
+            .iter()
+            .map(|p| Entry {
+                status: FileStatus {
+                    path: p.clone(),
+                    kind: StatusKind::Ignored,
+                },
+                checked: false,
+                partial: false,
+                group,
+            })
+            .collect()
+    }
+
+    /// Show Ignored Files (S15): these ignored files and folders (none:
+    /// the option's off). Whether anything changed.
+    fn set_ignored(&mut self, paths: Vec<PathBuf>) -> bool {
+        if paths == self.ignored {
+            return false;
+        }
+        self.ignored_dirs = paths.iter().filter(|p| p.is_dir()).cloned().collect();
+        self.ignored = paths;
+        let selected = self.selected_path();
+        self.entries.retain(|e| !is_ignored(&e.status));
+        let more = self.ignored_entries();
+        self.entries.extend(more);
+        self.rebuild_rows();
+        self.selected = selected.and_then(|p| {
+            self.rows
+                .iter()
+                .position(|r| matches!(r, Row::File(i) if self.entries[*i].status.path == p))
+        });
+        true
+    }
+
+    /// Whether a row is Ignored Files or one of them: no checkbox, no
+    /// Stage button, nothing to roll back.
+    fn row_ignored(&self, row: usize) -> bool {
+        match self.rows.get(row) {
+            Some(Row::Group(g)) => *g == self.ignored_group(),
+            Some(Row::File(i)) => is_ignored(&self.entries[*i].status),
+            None => false,
+        }
     }
 
     /// New status: keeps each file's tick; new changes ticked, new
@@ -256,8 +332,9 @@ impl ChangesList {
         lists.of.retain(|p, _| files.iter().any(|f| f.path == *p));
         let unversioned = lists.names.len();
         let active = lists.active;
-        let entries: Vec<Entry> = files
+        let mut entries: Vec<Entry> = files
             .iter()
+            .filter(|f| !is_ignored(f))
             .map(|f| {
                 let group = if is_unversioned(f) {
                     unversioned
@@ -282,6 +359,7 @@ impl ChangesList {
             })
             .collect();
         drop(lists);
+        entries.extend(self.ignored_entries());
         if entries == self.entries {
             return false;
         }
@@ -325,6 +403,7 @@ impl ChangesList {
                 }
             }
         }
+        entries.extend(self.ignored_entries());
         if entries == self.entries {
             return false;
         }
@@ -342,7 +421,7 @@ impl ChangesList {
             return false;
         }
         self.staging = on;
-        self.entries.clear();
+        self.entries = self.ignored_entries();
         self.selected = None;
         self.rebuild_rows();
         true
@@ -356,7 +435,9 @@ impl ChangesList {
         let mut lists = self.lists.borrow_mut();
         let unversioned = lists.names.len();
         for e in &mut self.entries {
-            e.group = if is_unversioned(&e.status) {
+            e.group = if is_ignored(&e.status) {
+                unversioned + 1
+            } else if is_unversioned(&e.status) {
                 unversioned
             } else {
                 lists.list_of(&e.status.path)
@@ -369,7 +450,7 @@ impl ChangesList {
     fn rebuild_rows(&mut self) {
         let mut rows = Vec::new();
         let lists = self.lists.borrow().names.len();
-        let groups = if self.staging { 4 } else { lists + 1 };
+        let groups = if self.staging { 5 } else { lists + 2 };
         if self.expanded.len() < groups {
             self.expanded.resize(groups, true);
         }
@@ -435,7 +516,7 @@ impl ChangesList {
         }
         let unmerged = matches!(self.rows.get(row), Some(Row::Group(UNMERGED)))
             || matches!(self.rows.get(row), Some(Row::File(i)) if self.entries[*i].group == UNMERGED);
-        if unmerged {
+        if unmerged || self.row_ignored(row) {
             return;
         }
         self.requests.borrow_mut().push(if staged {
@@ -460,7 +541,7 @@ impl ChangesList {
             return self
                 .entries
                 .iter()
-                .filter(|e| e.status.path == p)
+                .filter(|e| e.status.path == p && !is_ignored(&e.status))
                 .map(|e| e.status.clone())
                 .collect();
         }
@@ -492,6 +573,9 @@ impl ChangesList {
     /// Tick or untick a row; a partly ticked file is ticked whole (its
     /// selection cleared, `Request::Included`), as IntelliJ's.
     fn toggle(&mut self, row: usize) {
+        if self.row_ignored(row) {
+            return;
+        }
         let mut included = Vec::new();
         match self.rows.get(row).copied() {
             Some(Row::File(i)) => {
@@ -558,7 +642,9 @@ impl ChangesList {
             Row::Group(g) => {
                 let (n, _) = self.group_state(g);
                 let lists = self.lists.borrow();
-                let title = if self.staging {
+                let title = if g == self.ignored_group() {
+                    "Ignored Files".to_string()
+                } else if self.staging {
                     STAGE_GROUPS[g].to_string()
                 } else if g < lists.names.len() {
                     lists.names[g].clone()
@@ -690,7 +776,10 @@ impl Widget for ChangesList {
                     Row::Group(g) => g == UNMERGED,
                     Row::File(i) => self.entries[i].group == UNMERGED,
                 };
-                if (self.hover == Some(row) || Some(row) == self.selected) && !unmerged {
+                if (self.hover == Some(row) || Some(row) == self.selected)
+                    && !unmerged
+                    && !self.row_ignored(row)
+                {
                     let (_, staged) = self.row_files(row);
                     let btn = self.stage_button(row, b);
                     let icon = if staged {
@@ -701,6 +790,9 @@ impl Widget for ChangesList {
                     cx.text
                         .paint_icon(cx.scene, icon, (btn.x + 1.0, btn.y + 1.0), 16.0, 1.0);
                 }
+            } else if self.row_ignored(row) {
+                // Ignored files are never committed: no checkbox (its
+                // place kept, so names line up).
             } else if on || partial {
                 cx.scene.quad(Quad::fill(r, CHECKED.get()).rounded(3.0));
                 let mark = if on { "✓" } else { "–" };
@@ -735,7 +827,11 @@ impl Widget for ChangesList {
                     .path
                     .file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                let icon = (self.icon_for)(&name);
+                let icon = if self.ignored_dirs.contains(&self.entries[i].status.path) {
+                    oxide_ui::icons::folder().clone()
+                } else {
+                    (self.icon_for)(&name)
+                };
                 cx.text
                     .paint_icon(cx.scene, &icon, (x, y + (ROW - ICON) / 2.0), ICON, 1.0);
                 x += ICON + 6.0;
@@ -803,6 +899,11 @@ impl Widget for ChangesList {
                     }
                     None => (Vec::new(), None),
                 };
+                // Ignored files don't go on changelists.
+                let files: Vec<PathBuf> = files
+                    .into_iter()
+                    .filter(|p| !self.ignored.contains(p))
+                    .collect();
                 self.requests.borrow_mut().push(Request::ListMenu {
                     files,
                     list,
@@ -851,7 +952,9 @@ impl Widget for ChangesList {
                 {
                     let e = &self.entries[i];
                     let p = e.status.path.clone();
-                    self.requests.borrow_mut().push(if self.staging {
+                    self.requests.borrow_mut().push(if is_ignored(&e.status) {
+                        Request::Open(p)
+                    } else if self.staging {
                         Request::StageDiff(p, e.group == STAGED)
                     } else {
                         Request::Diff(p)
@@ -900,7 +1003,9 @@ impl Widget for ChangesList {
             {
                 let e = &self.entries[*i];
                 let p = e.status.path.clone();
-                self.requests.borrow_mut().push(if self.staging {
+                self.requests.borrow_mut().push(if is_ignored(&e.status) {
+                    Request::Open(p)
+                } else if self.staging {
                     Request::StageDiff(p, e.group == STAGED)
                 } else {
                     Request::Diff(p)
@@ -939,6 +1044,8 @@ struct Ids {
     checks: WidgetId,
     /// The Commit button ("Commit All" with nothing staged, D-655).
     commit_button: WidgetId,
+    /// Refresh, Rollback, Show Diff and Show Ignored Files.
+    toolbar: WidgetId,
     /// The window's parts, and what shows instead without a repository.
     parts: [WidgetId; 3],
     empty: WidgetId,
@@ -958,9 +1065,14 @@ pub fn show_repository(tree: &mut WidgetTree, parts: &[WidgetId], empty: WidgetI
     }
 }
 
+/// Show Ignored Files' place on the toolbar.
+const SHOW_IGNORED: usize = 3;
+
 pub struct Commit {
     requests: Requests,
     ids: Rc<RefCell<Option<Ids>>>,
+    /// Show Ignored Files (S15): on, the list's Ignored Files group.
+    show_ignored: Rc<std::cell::Cell<bool>>,
     /// The changelists (D-669), shared with the list.
     pub lists: SharedLists,
 }
@@ -970,7 +1082,50 @@ impl Commit {
         Self {
             requests: Rc::default(),
             ids: Rc::default(),
+            show_ignored: Rc::default(),
             lists: Rc::default(),
+        }
+    }
+
+    /// Show Ignored Files (S15): on or off (the toolbar's toggle shows
+    /// it); off, the ignored files leave the list.
+    pub fn set_show_ignored(&self, tree: &mut WidgetTree, on: bool) {
+        self.show_ignored.set(on);
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        if let Some(r) = tree
+            .get_mut_quiet::<IconBar>(ids.toolbar)
+            .and_then(|b| b.set_on(SHOW_IGNORED, on))
+        {
+            tree.invalidate(r);
+        }
+        if !on {
+            self.set_ignored(tree, Vec::new());
+        }
+    }
+
+    pub fn show_ignored(&self) -> bool {
+        self.show_ignored.get()
+    }
+
+    /// The ignored files to show (Show Ignored Files, S15).
+    pub fn set_ignored(&self, tree: &mut WidgetTree, paths: Vec<PathBuf>) {
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        let paths = if self.show_ignored.get() {
+            paths
+        } else {
+            Vec::new()
+        };
+        if tree
+            .get_mut::<ChangesList>(ids.list)
+            .is_some_and(|l| l.set_ignored(paths))
+        {
+            let f = tree.frame(ids.list);
+            tree.invalidate(f);
+            tree.set_needs_layout();
         }
     }
 
@@ -1073,6 +1228,7 @@ impl Commit {
     pub fn tool_window(&self, root: PathBuf, icon_for: Rc<dyn Fn(&str) -> Icon>) -> ToolWindow {
         let (requests, ids) = (self.requests.clone(), self.ids.clone());
         let lists = self.lists.clone();
+        let show_ignored = self.show_ignored.clone();
         ToolWindow {
             controls: crate::Controls::default(),
             id: "commit".into(),
@@ -1116,33 +1272,40 @@ impl Commit {
                         ..Default::default()
                     }),
                 );
+                // Show Ignored Files (S15) last, a toggle, as IntelliJ's
+                // view option.
                 let buttons = [
                     (Request::Refresh, "Refresh"),
                     (Request::Rollback, "Rollback"),
                     (Request::Diff(PathBuf::new()), "Show Diff"),
+                    (Request::ShowIgnored(true), "Show Ignored Files"),
                 ];
                 let icons = [
                     oxide_ui::icons::refresh(),
                     oxide_ui::icons::vcs_revert(),
                     oxide_ui::icons::vcs_diff(),
+                    oxide_ui::icons::general_show(),
                 ];
                 let rb = requests.clone();
                 let reqs: Vec<Request> = buttons.iter().map(|(r, _)| r.clone()).collect();
-                tree.add_child(
-                    bar,
-                    IconBar::new(
-                        icons
-                            .iter()
-                            .zip(&buttons)
-                            .map(|(i, (_, t))| ((*i).clone(), t.to_string()))
-                            .collect(),
-                    )
-                    .on_click(move |_, i| {
-                        if let Some(r) = reqs.get(i) {
-                            rb.borrow_mut().push(r.clone());
-                        }
-                    }),
-                );
+                let shown = show_ignored.clone();
+                let mut icon_bar = IconBar::new(
+                    icons
+                        .iter()
+                        .zip(&buttons)
+                        .map(|(i, (_, t))| ((*i).clone(), t.to_string()))
+                        .collect(),
+                )
+                .groups(&[3, 1])
+                .on_click(move |_, i| match reqs.get(i) {
+                    Some(Request::ShowIgnored(_)) => {
+                        rb.borrow_mut().push(Request::ShowIgnored(!shown.get()));
+                    }
+                    Some(r) => rb.borrow_mut().push(r.clone()),
+                    None => {}
+                });
+                icon_bar.set_on(SHOW_IGNORED, show_ignored.get());
+                let toolbar = tree.add_child(bar, icon_bar);
                 let list_host = tree.add_child(
                     col,
                     Panel::new(Style {
@@ -1293,6 +1456,7 @@ impl Commit {
                     amend,
                     checks,
                     commit_button,
+                    toolbar,
                     parts: [bar, list_host, bottom],
                     empty,
                 });
@@ -1597,5 +1761,38 @@ mod tests {
         // Untick the Changes group.
         l.toggle(0);
         assert_eq!(l.checked(), [PathBuf::from("/r/new.rs")]);
+    }
+
+    /// Show Ignored Files (S15): a group of their own after the others,
+    /// never ticked, never rolled back, kept through new statuses and the
+    /// staging area's view.
+    #[test]
+    fn ignored_files_are_a_group_never_ticked() {
+        let mut l = ChangesList::new(
+            PathBuf::from("/r"),
+            Rc::default(),
+            Rc::new(|_| oxide_ui::icons::text().clone()),
+            Rc::default(),
+        );
+        l.set_status(&[st("a.rs", StatusKind::Modified)]);
+        assert!(l.set_ignored(vec![PathBuf::from("/r/target")]));
+        assert_eq!(l.rows.len(), 4, "Changes, a.rs, Ignored Files, target");
+        assert_eq!(l.label(2).0, "Ignored Files");
+        assert_eq!(l.label(3).0, "target");
+        l.toggle(2);
+        l.toggle(3);
+        assert_eq!(l.checked(), [PathBuf::from("/r/a.rs")], "not ticked");
+        l.selected = Some(3);
+        assert!(l.for_rollback().is_empty(), "not rolled back");
+        // A new status keeps them; the staging area's view too.
+        l.set_status(&[st("b.rs", StatusKind::Added)]);
+        assert_eq!(l.rows.len(), 4);
+        l.set_staging(true);
+        assert_eq!(l.label(0).0, "Ignored Files");
+        l.set_stage(&[]);
+        assert_eq!(l.rows.len(), 2);
+        // Off: gone.
+        assert!(l.set_ignored(Vec::new()));
+        assert!(l.rows.is_empty());
     }
 }

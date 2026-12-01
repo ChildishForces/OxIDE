@@ -40,7 +40,17 @@ The Commit tool window ({{action:toolwindow.commit}}) sits on the left with the 
 
 Each file has its icon, its name in its status colour and its folder. Tick or untick files to choose what goes into the commit; a group's own box ticks or unticks all of it. Press Enter or double-click a file to see its diff.
 
-The toolbar above the list has **Refresh**, **Rollback** and **Show Diff**.
+The toolbar above the list has **Refresh**, **Rollback** and **Show Diff**, then **Show Ignored Files** (the eye): while it's on, a third group, **Ignored Files**, lists the files and folders Git ignores (a folder ignored whole shows once). They have no checkbox, since they're never committed or rolled back; double-click one to open it. The window remembers the setting.
+
+## Ignoring files
+
+Right-click an unversioned file or folder in the Project view and choose **Git**:
+
+- **Add** puts it in Git's index (it becomes a change to commit);
+- **Add to .gitignore** ignores it in a `.gitignore`: the root's (made if there isn't one yet) or one in a folder between, nearest first. The line is the path from that `.gitignore`'s folder, starting with `/` so it matches only that file, ending with `/` for a folder, with characters `.gitignore` treats specially escaped;
+- **Add to .git/info/exclude** ignores it in this clone only, without changing a file you commit.
+
+Select several to ignore them all at once.
 
 ### Changelists
 
@@ -171,7 +181,7 @@ Turn markers off with **Settings ▸ Version Control ▸ Git ▸ Mark changed li
 
 ## File status colours
 
-File names in the Project view and on editor tabs take their Git status colour: blue for modified, green for added, red for untracked, and a different red for files with conflicts. Turn this off with **Settings ▸ Version Control ▸ Git ▸ Colour file names by their status**.
+File names in the Project view and on editor tabs take their Git status colour: blue for modified, green for added, red for untracked, a different red for files with conflicts, and olive for ignored files (everything in an ignored folder too). Turn this off with **Settings ▸ Version Control ▸ Git ▸ Colour file names by their status**.
 
 ## Pushing, pulling and fetching
 

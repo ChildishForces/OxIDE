@@ -515,6 +515,9 @@ pub struct EditorArea {
     /// Title colours by file (their Git status, D-152), shared by every
     /// group.
     pub colors: Rc<RefCell<std::collections::HashMap<PathBuf, oxide_ui::theme::Paint>>>,
+    /// Git's ignored files and folders (S15): a file in one, without a
+    /// colour of its own, is titled in the ignored colour.
+    pub ignored: Rc<RefCell<Vec<PathBuf>>>,
     /// Files' colours by scope (D-736): their tabs' backgrounds.
     pub tints: Rc<RefCell<std::collections::HashMap<PathBuf, oxide_ui::theme::Paint>>>,
 }
@@ -777,6 +780,7 @@ impl EditorArea {
             table_menus: Rc::default(),
             live: Rc::default(),
             colors: Rc::default(),
+            ignored: Rc::default(),
             tints: Rc::default(),
             closed: Rc::default(),
         }
@@ -1452,7 +1456,13 @@ impl EditorArea {
                     icon: Some(icon),
                     working: d.working,
                     needs_input: d.needs_input,
-                    color: self.colors.borrow().get(&d.path).copied(),
+                    color: self.colors.borrow().get(&d.path).copied().or_else(|| {
+                        self.ignored
+                            .borrow()
+                            .iter()
+                            .any(|i| d.path.starts_with(i))
+                            .then_some(oxide_ui::theme::VCS_IGNORED.into())
+                    }),
                     tooltip: Some(shown_path(&d.path)),
                     fixed: false,
                     pinned: d.pinned,

@@ -1834,6 +1834,7 @@ impl Workbench {
                         oxide_git::StatusKind::Renamed => "renamed",
                         oxide_git::StatusKind::Untracked => "untracked",
                         oxide_git::StatusKind::Conflicted => "conflicted",
+                        oxide_git::StatusKind::Ignored => "ignored",
                     };
                     out.push_str(&format!("{kind}: {}\n", self.rel(p)));
                 }

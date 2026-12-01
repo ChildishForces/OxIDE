@@ -766,6 +766,9 @@ pub struct TreeView {
     /// Name colours by path relative to the root (`src/main.rs`), e.g. a
     /// file's VCS status.
     colors: HashMap<String, crate::theme::Paint>,
+    /// Colours for a folder and everything in it (ignored folders), under
+    /// `colors`.
+    subtree_colors: HashMap<String, crate::theme::Paint>,
     /// Space at the top for a header laid over it (D-223): the rows start
     /// below it and scroll up under it; the search field sits below it.
     inset_top: f32,
@@ -973,6 +976,7 @@ impl TreeView {
             scan_rules: ScanRules::default(),
             root_path: String::new(),
             colors: HashMap::new(),
+            subtree_colors: HashMap::new(),
             inset_top: 0.0,
             inset_bottom: 0.0,
             foot: None,
@@ -1120,6 +1124,39 @@ impl TreeView {
         self.colors = colors;
         self.labels.clear();
         true
+    }
+
+    /// Colour paths and everything under them (`target`: the folder and
+    /// all it holds), where `set_colors` gives no colour of its own.
+    /// Whether anything changed (repaint the view then).
+    pub fn set_subtree_colors(&mut self, colors: HashMap<String, crate::theme::Paint>) -> bool {
+        if colors == self.subtree_colors {
+            return false;
+        }
+        self.subtree_colors = colors;
+        self.labels.clear();
+        true
+    }
+
+    /// A path's colour: its own, else its nearest folder's subtree colour.
+    fn color_of(
+        colors: &HashMap<String, crate::theme::Paint>,
+        subtree_colors: &HashMap<String, crate::theme::Paint>,
+        path: &str,
+    ) -> Option<crate::theme::Paint> {
+        if let Some(c) = colors.get(path) {
+            return Some(*c);
+        }
+        if subtree_colors.is_empty() {
+            return None;
+        }
+        let mut p = path;
+        loop {
+            if let Some(c) = subtree_colors.get(p) {
+                return Some(*c);
+            }
+            p = &p[..p.rfind('/')?];
+        }
     }
 
     /// Mark paths (from the root, `src/main.rs`) as having problems
@@ -2446,11 +2483,10 @@ impl Widget for TreeView {
                     cx.text
                         .shape_line_styled(&text, &spans, theme::UI_TEXT.get(), style, s)
                 } else {
-                    let color = if self.colors.is_empty() {
+                    let color = if self.colors.is_empty() && self.subtree_colors.is_empty() {
                         theme::UI_TEXT.get()
                     } else {
-                        self.colors
-                            .get(&self.tree.path(id))
+                        Self::color_of(&self.colors, &self.subtree_colors, &self.tree.path(id))
                             .map_or(theme::UI_TEXT.get(), |p| p.get())
                     };
                     cx.text.shape_line(&node.name, &[], color, style, s)
@@ -3187,6 +3223,23 @@ impl Widget for TreeView {
 #[cfg(test)]
 #[allow(clippy::single_range_in_vec_init)]
 mod tests {
+
+    /// A path takes its own colour, else its nearest folder's subtree
+    /// colour (ignored folders, S15).
+    #[test]
+    fn subtree_colors_reach_what_a_folder_holds() {
+        use super::*;
+        use crate::theme::{Paint, VCS_IGNORED, VCS_MODIFIED};
+        let own: HashMap<String, Paint> =
+            [("target/keep.rs".to_string(), VCS_MODIFIED.into())].into();
+        let sub: HashMap<String, Paint> = [("target".to_string(), VCS_IGNORED.into())].into();
+        let c = |p| TreeView::color_of(&own, &sub, p);
+        assert_eq!(c("target"), Some(VCS_IGNORED.into()));
+        assert_eq!(c("target/debug/x"), Some(VCS_IGNORED.into()));
+        assert_eq!(c("target/keep.rs"), Some(VCS_MODIFIED.into()));
+        assert_eq!(c("targets"), None);
+        assert_eq!(c("src/main.rs"), None);
+    }
 
     /// Folders from elsewhere (S12: Scratches and Consoles) show after
     /// the root at its level, with absolute paths, found by path, kept

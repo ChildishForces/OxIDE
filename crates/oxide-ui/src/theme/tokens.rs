@@ -332,6 +332,8 @@ tokens! {
     VCS_ADDED = "vcs.added";
     VCS_DELETED = "vcs.deleted";
     VCS_UNTRACKED = "vcs.untracked";
+    /// Ignored files (S15), IntelliJ's olive.
+    VCS_IGNORED = "vcs.ignored";
     VCS_CONFLICTED = "vcs.conflicted";
     /// The Git tool window's error banner.
     VCS_ERROR_BANNER = "vcs.error_banner";

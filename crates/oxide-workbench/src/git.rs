@@ -97,6 +97,8 @@ pub enum Done {
         Result<Vec<oxide_git::Commit>, String>,
     ),
     CommitFiles(String, Vec<(char, PathBuf)>),
+    /// The ignored files and folders (Show Ignored Files, S15).
+    Ignored(Vec<PathBuf>),
     /// The staging area's state (D-655).
     StageStatus(Result<Vec<oxide_git::stage::StageEntry>, String>),
     /// A file's texts for the three-way view (D-656).
@@ -276,6 +278,7 @@ pub fn status_color(kind: StatusKind) -> oxide_ui::theme::Token {
         StatusKind::Deleted => oxide_ui::theme::VCS_DELETED,
         StatusKind::Untracked => oxide_ui::theme::VCS_UNTRACKED,
         StatusKind::Conflicted => oxide_ui::theme::VCS_CONFLICTED,
+        StatusKind::Ignored => oxide_ui::theme::VCS_IGNORED,
     }
 }
 
@@ -382,6 +385,10 @@ pub struct Git {
     /// The staging area is on (D-655): markers show what's staged, and
     /// each status read brings the staged and unstaged state too.
     pub staging: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The ignored files and folders (S15), read with each status: the
+    /// Project view and tabs show them in the ignored colour, and the
+    /// Commit window lists them with Show Ignored Files.
+    pub ignored: Vec<PathBuf>,
     /// Safe Mode (D-750): version control is off, as IntelliJ's: no
     /// repository is read (its config may name programs git runs).
     held: bool,
@@ -405,6 +412,7 @@ impl Git {
             running: Vec::new(),
             project: root.to_path_buf(),
             staging: Default::default(),
+            ignored: Vec::new(),
             held: false,
         }
     }
@@ -506,6 +514,17 @@ impl Git {
                             && done
                                 .send(Done::StageStatus(oxide_git::stage::status(repo.root())))
                                 .is_err()
+                        {
+                            return;
+                        }
+                        // The ignored files (S15): about 40 ms with
+                        // OxIDE's own `target`, git listing an ignored
+                        // folder once, without looking inside.
+                        if done
+                            .send(Done::Ignored(
+                                oxide_git::ignore::ignored(repo.root()).unwrap_or_default(),
+                            ))
+                            .is_err()
                         {
                             return;
                         }
@@ -836,6 +855,7 @@ impl Git {
                     self.status_generation += 1;
                     self.branches = branches.clone();
                 }
+                Done::Ignored(paths) => self.ignored = paths.clone(),
                 Done::Op(title, _) => {
                     if let Some(i) = self.running.iter().position(|t| t == title) {
                         self.running.remove(i);
@@ -851,6 +871,23 @@ impl Git {
             self.refresh();
         }
         done
+    }
+
+    /// The Project tree's ignored files and folders, by path relative to
+    /// `root`: each in the ignored colour, with all it holds (S15).
+    pub fn ignored_colors(&self, root: &Path) -> HashMap<String, oxide_ui::theme::Paint> {
+        self.ignored
+            .iter()
+            .filter_map(|p| {
+                let rel = p.strip_prefix(root).ok()?;
+                let rel = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                Some((rel, oxide_ui::theme::VCS_IGNORED.into()))
+            })
+            .collect()
     }
 
     /// Name colours for the Project tree: by path relative to `root`.

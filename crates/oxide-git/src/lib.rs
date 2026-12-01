@@ -19,6 +19,7 @@ pub mod diff;
 pub mod forge;
 pub mod graph;
 pub mod history;
+pub mod ignore;
 pub mod merge;
 pub mod patch;
 pub mod push;
@@ -49,6 +50,8 @@ pub enum StatusKind {
     Renamed,
     Untracked,
     Conflicted,
+    /// Ignored (S15: the Commit window's Ignored Files, when shown).
+    Ignored,
 }
 
 /// A commit in the log.
