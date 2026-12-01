@@ -9846,6 +9846,18 @@ IntelliJ's rebase dialog, from the log's menu (one commit on the branch, no merg
     - dropping `b`, moving `c` and starting gave `add c`, `add a`, with the fixup folded in and `b.txt` gone.
   - **Live snapshot:** the dialog for three commits.
 
+### D-665 · Cherry-Pick, Revert and Drop Selected Changes
+
+IntelliJ's actions on files selected in a commit's changes (the log or a History tab), on the changes' menu from D-660.
+
+- **Which files:** the files selected in the changes tree, if the right-clicked one is among them, else that one alone. The request carries the tree's id, and the log maps the shown rows to their paths in the commit.
+- **Cherry-Pick and Revert Selected Changes** apply the commit's patch for those files (`diff-tree -p --root --binary`) to the working tree, forward or reversed (`git apply`). The result is local changes, as IntelliJ's. Cherry-Pick is for a commit not on the branch; Revert for one on it.
+- **Drop Selected Changes** rewrites the commit (D-663's rewrite): after picking it, `exec git apply -R --index <patch> && git commit --amend --no-edit`. It asks first, mentions the reflog, and warns if the commit was pushed.
+- **Verified:**
+  - **oxide-git test:** one file's change of a two-file commit reverted, cherry-picked on another branch, and dropped (the commit keeps `b.txt` only).
+  - **Workbench test on a real repository:** Revert and Drop through the menu's handler and question.
+  - **Live snapshot:** the menu, Cherry-Pick greyed out for a commit on the branch.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -587,6 +587,8 @@ enum HistoryEdit {
 enum HistoryThen {
     Undo,
     Drop(Vec<String>),
+    /// Drop Selected Changes: the commit, the files (relative).
+    DropChanges(String, Vec<String>),
     /// On to the message dialog (pushed commits, asked first).
     Message(String, String, HistoryEdit),
 }
@@ -621,6 +623,21 @@ enum GitFileAct {
     /// or Tag… for a file or folder.
     ChooseRevision(PathBuf),
     ChooseRef(PathBuf),
+    /// Cherry-Pick, Revert or Drop Selected Changes (D-665): a commit's
+    /// changes to some files.
+    Selected {
+        act: SelectedAct,
+        commit: String,
+        files: Vec<PathBuf>,
+    },
+}
+
+/// What's done with a commit's selected changes (D-665).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectedAct {
+    CherryPick,
+    Revert,
+    Drop,
 }
 
 /// What a context menu's row does (D-244): an action (the editor's menu,
@@ -16074,7 +16091,14 @@ impl Workbench {
                     parent,
                     path,
                     at,
-                } => self.show_file_menu(tree, commit, parent, path, at),
+                    tree: view,
+                } => {
+                    let files = match view {
+                        Some(v) => self.git_log.selected_files(tree, v, &path),
+                        None => vec![path.clone()],
+                    };
+                    self.show_file_menu(tree, commit, parent, path, files, at);
+                }
                 log::Request::HistorySelect { history, commit } => {
                     self.git.spawn(move |root| {
                         let result = oxide_git::cli::commit_files(root, &commit);
@@ -18775,6 +18799,9 @@ impl Workbench {
             GitFileAct::History(path) => self.show_history(tree, path, None),
             GitFileAct::ChooseRevision(path) => self.compare_with_revision(path),
             GitFileAct::ChooseRef(path) => self.compare_with_branch(tree, path),
+            GitFileAct::Selected { act, commit, files } => {
+                self.selected_changes(tree, act, commit, files)
+            }
             GitFileAct::CompareRef { rev, path } => {
                 if path.is_dir() {
                     let scope = self.repo_rel(&path);
@@ -18791,6 +18818,54 @@ impl Workbench {
         }
     }
 
+    /// Cherry-Pick, Revert or Drop Selected Changes (D-665). Dropping
+    /// rewrites the commit: asked first.
+    fn selected_changes(
+        &mut self,
+        tree: &mut WidgetTree,
+        act: SelectedAct,
+        commit: String,
+        files: Vec<PathBuf>,
+    ) {
+        let rels: Vec<String> = files.iter().filter_map(|f| self.repo_rel(f)).collect();
+        if rels.is_empty() {
+            return;
+        }
+        self.save_everything(tree);
+        let n = rels.len();
+        let what = format!("{n} file{}", if n == 1 { "" } else { "s" });
+        match act {
+            SelectedAct::CherryPick => {
+                self.git.run(
+                    &format!("Cherry-picked the changes to {what}"),
+                    move |root| oxide_git::rewrite::apply_changes(root, &commit, &rels, false),
+                );
+            }
+            SelectedAct::Revert => {
+                self.git
+                    .run(&format!("Reverted the changes to {what}"), move |root| {
+                        oxide_git::rewrite::apply_changes(root, &commit, &rels, true)
+                    });
+            }
+            SelectedAct::Drop => {
+                let mut msg = format!(
+                    "Drop the changes to {what} from {}? The commit is rewritten; git reflog keeps the old one.",
+                    &commit[..commit.len().min(8)]
+                );
+                if self.git_log.pushed(tree, std::slice::from_ref(&commit)) {
+                    msg.push_str("\nIt has been pushed: pushing again will need a force push.");
+                }
+                self.history_ask(
+                    tree,
+                    "Drop Selected Changes",
+                    &msg,
+                    "Drop",
+                    HistoryThen::DropChanges(commit, rels),
+                );
+            }
+        }
+    }
+
     /// A right-click on a commit's file in the log or a History tab
     /// (D-660), as IntelliJ's.
     fn show_file_menu(
@@ -18799,9 +18874,27 @@ impl Workbench {
         commit: String,
         parent: Option<String>,
         path: PathBuf,
+        files: Vec<PathBuf>,
         at: (f32, f32),
     ) {
         use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+        let on = self.git_log.on_branch(tree, &commit);
+        let selected = |a: SelectedAct| {
+            CtxAct::GitFile(GitFileAct::Selected {
+                act: a,
+                commit: commit.clone(),
+                files: files.clone(),
+            })
+        };
+        let extra = [
+            (
+                selected(SelectedAct::CherryPick),
+                "Cherry-Pick Selected Changes",
+                !on,
+            ),
+            (selected(SelectedAct::Revert), "Revert Selected Changes", on),
+            (selected(SelectedAct::Drop), "Drop Selected Changes", on),
+        ];
         let acts = vec![
             CtxAct::GitFile(GitFileAct::Diff {
                 commit: commit.clone(),
@@ -18825,6 +18918,13 @@ impl Workbench {
             MenuEntry::Separator,
             MenuRow::new("Show History", 3).into(),
         ];
+        let mut acts = acts;
+        let mut entries = entries;
+        entries.push(MenuEntry::Separator);
+        for (act, title, enabled) in extra {
+            acts.push(act);
+            entries.push(MenuRow::new(title, acts.len() - 1).enabled(enabled).into());
+        }
         self.show_ctx_menu(tree, entries, acts, at);
     }
 
@@ -19169,6 +19269,12 @@ impl Workbench {
                             &format!("Dropped {n} commit{}", if n == 1 { "" } else { "s" }),
                             move |root| rewrite::drop(root, &ids),
                         );
+                    }
+                    HistoryThen::DropChanges(commit, files) => {
+                        self.save_everything(tree);
+                        self.git.run("Dropped the selected changes", move |root| {
+                            rewrite::drop_changes(root, &commit, &files)
+                        });
                     }
                     HistoryThen::Message(title, message, edit) => {
                         self.history_message(tree, &title, &message, edit);
@@ -23403,6 +23509,71 @@ mod tests {
             tree.get_mut_quiet::<EditorView>(m).unwrap().buffer.text(),
             "fixup! add a"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Revert and Drop Selected Changes (D-665) on a real repository: one
+    /// file's changes of a commit that changed two.
+    #[test]
+    fn selected_changes_from_a_commits_files() {
+        let dir = std::env::temp_dir().join(format!("oxide-selch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "first"]);
+        std::fs::write(dir.join("a.txt"), "A\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "B\n").unwrap();
+        git(&["commit", "-qam", "both"]);
+        let both = git(&["rev-parse", "HEAD"]).trim().to_string();
+        let dir = dir.canonicalize().unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let read = |n: &str| std::fs::read_to_string(dir.join(n)).unwrap();
+        let pump = |wb: &mut Workbench, tree: &mut WidgetTree, until: &dyn Fn() -> bool| {
+            for _ in 0..400 {
+                wb.run_git(tree);
+                wb.run_history_dialog(tree);
+                if until() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("timed out: {:?}", wb.notice)
+        };
+        let a = dir.join("a.txt");
+        wb.selected_changes(
+            &mut tree,
+            SelectedAct::Revert,
+            both.clone(),
+            vec![a.clone()],
+        );
+        pump(&mut wb, &mut tree, &|| read("a.txt") == "a\n");
+        assert_eq!(read("b.txt"), "B\n");
+        git(&["checkout", "--", "."]);
+        // Drop: asked, then the commit keeps b.txt's change alone.
+        wb.selected_changes(&mut tree, SelectedAct::Drop, both.clone(), vec![a.clone()]);
+        let Some(HistoryDialog::Ask(_, choice, _)) = wb.history_dialog.as_ref() else {
+            panic!("asked first");
+        };
+        choice.set(Some(0));
+        let shown = || {
+            oxide_git::cli::git(&dir, &["show", "--name-only", "--format=", "HEAD"])
+                .unwrap_or_default()
+        };
+        pump(&mut wb, &mut tree, &|| shown() == "b.txt");
+        assert_eq!(read("a.txt"), "a\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

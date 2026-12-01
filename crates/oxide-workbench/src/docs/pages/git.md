@@ -283,6 +283,11 @@ Close a History tab with its ×.
 
 Right-click a file in a commit's changes (in the log or a History tab) for **Show Diff**, **Compare with Local** (that version against yours), **Get from Revision** (replace yours with that version) and **Show History**.
 
+The same menu acts on the files you've selected there:
+- **Cherry-Pick Selected Changes** applies the commit's changes to those files to your working tree, for a commit not on your branch;
+- **Revert Selected Changes** takes them back out of your working tree;
+- **Drop Selected Changes** rewrites the commit without them, after asking.
+
 ### Comparing with a revision, branch or tag
 
 - **Compare with Revision…** lists the commits that changed the file or folder.

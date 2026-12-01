@@ -80,6 +80,9 @@ pub enum Step {
     /// message as given (after the last of a run of squashes).
     Squash(String, Option<String>),
     Drop(String),
+    /// Picked, then a patch (a file) taken back out of it and the commit
+    /// amended: Drop Selected Changes.
+    PickWithout(String, PathBuf),
 }
 
 impl Step {
@@ -90,7 +93,8 @@ impl Step {
             | Step::Edit(i)
             | Step::Fixup(i)
             | Step::Squash(i, _)
-            | Step::Drop(i) => i,
+            | Step::Drop(i)
+            | Step::PickWithout(i, _) => i,
         }
     }
 }
@@ -205,6 +209,13 @@ fn todo(steps: &[Step], files: &mut Vec<PathBuf>) -> Result<String, String> {
                 }
             }
             Step::Drop(i) => out.push_str(&format!("drop {i}\n")),
+            Step::PickWithout(i, patch) => {
+                out.push_str(&format!("pick {i}\n"));
+                out.push_str(&format!(
+                    "exec git apply -R --index {} && git commit --amend --no-edit --allow-empty --no-verify\n",
+                    quoted(patch)
+                ));
+            }
         }
     }
     Ok(out)
@@ -252,6 +263,73 @@ pub fn steps_with(
         .into_iter()
         .map(|id| change(&id).unwrap_or(Step::Pick(id)))
         .collect())
+}
+
+/// What commit `id` changed in `files` (relative), as a patch.
+pub fn patch_of(root: &Path, id: &str, files: &[String]) -> Result<String, String> {
+    let mut a = vec![
+        "diff-tree",
+        "-p",
+        "--root",
+        "--binary",
+        "--no-color",
+        id,
+        "--",
+    ];
+    a.extend(files.iter().map(String::as_str));
+    let out = crate::cli::git_raw(root, &a)?;
+    // diff-tree starts with the commit's id: the patch is what follows.
+    Ok(out.split_once('\n').map_or(String::new(), |(first, rest)| {
+        if first.trim() == id {
+            rest.to_string()
+        } else {
+            out.clone()
+        }
+    }))
+}
+
+/// Cherry-Pick Selected Changes (`reverse` false) and Revert Selected
+/// Changes (true): commit `id`'s changes to `files` applied to the working
+/// tree, or taken back out of it, as local changes.
+pub fn apply_changes(
+    root: &Path,
+    id: &str,
+    files: &[String],
+    reverse: bool,
+) -> Result<String, String> {
+    let patch = patch_of(root, id, files)?;
+    if patch.trim().is_empty() {
+        return Err("Those files have no changes in that commit".into());
+    }
+    let f = temp("patch", &patch)?;
+    let fs = f.to_string_lossy().into_owned();
+    let mut a = vec!["apply", "--whitespace=nowarn"];
+    if reverse {
+        a.push("-R");
+    }
+    a.push(&fs);
+    let r = git(root, &a);
+    let _ = std::fs::remove_file(&f);
+    r
+}
+
+/// Drop Selected Changes: commit `id` rewritten without its changes to
+/// `files`.
+pub fn drop_changes(root: &Path, id: &str, files: &[String]) -> Result<String, String> {
+    let patch = patch_of(root, id, files)?;
+    if patch.trim().is_empty() {
+        return Err("Those files have no changes in that commit".into());
+    }
+    let f = temp("patch", &patch)?;
+    let base = oldest_base(root, &[id.to_string()])?;
+    let steps = steps_with(root, base.as_deref(), &|c| {
+        (c == id).then(|| Step::PickWithout(c.to_string(), f.clone()))
+    })?;
+    let r = rewrite(root, base.as_deref(), &steps);
+    if r.is_ok() {
+        let _ = std::fs::remove_file(&f);
+    }
+    r
 }
 
 /// Drop Commits: `ids` taken out of the branch.
@@ -393,6 +471,35 @@ mod tests {
         squash(&dir, &[all[0].clone(), all[2].clone()], "a and d").unwrap();
         assert_eq!(subjects(&dir), ["C!", "a and d"]);
         assert!(dir.join("d.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Selected changes: one file's changes of a commit reverted and
+    /// cherry-picked in the working tree, and dropped from the commit.
+    #[test]
+    fn selected_changes_revert_pick_and_drop() {
+        let (dir, ids) = repo("c");
+        // A commit changing two files.
+        std::fs::write(dir.join("a.txt"), "A\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "B\n").unwrap();
+        git(&dir, &["commit", "-qam", "both"]).unwrap();
+        let both = git(&dir, &["rev-parse", "HEAD"]).unwrap();
+        apply_changes(&dir, &both, &["a.txt".into()], true).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "0\n");
+        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "B\n");
+        git(&dir, &["checkout", "--", "."]).unwrap();
+        // On another branch: a.txt's change alone picked.
+        git(&dir, &["checkout", "-q", "-b", "side", &ids[3]]).unwrap();
+        apply_changes(&dir, &both, &["a.txt".into()], false).unwrap();
+        assert_eq!(git(&dir, &["status", "--porcelain"]).unwrap(), "M a.txt");
+        git(&dir, &["checkout", "-q", "-f", "main"]).unwrap();
+        // Dropped from the commit: it keeps b.txt's change only.
+        drop_changes(&dir, &both, &["a.txt".into()]).unwrap();
+        assert_eq!(
+            git(&dir, &["show", "--name-only", "--format=", "HEAD"]).unwrap(),
+            "b.txt"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "0\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -63,6 +63,8 @@ pub enum Request {
         parent: Option<String>,
         path: PathBuf,
         at: (f32, f32),
+        /// The changes' tree (for the files selected with it; D-665).
+        tree: Option<WidgetId>,
     },
 }
 
@@ -1432,7 +1434,12 @@ struct Changes {
 
 impl Changes {
     /// A right-click on the tree's file `shown` (D-660): its menu.
-    fn menu(&self, shown: &std::path::Path, at: (f32, f32)) -> Option<Request> {
+    fn menu(
+        &self,
+        shown: &std::path::Path,
+        at: (f32, f32),
+        tree: Option<WidgetId>,
+    ) -> Option<Request> {
         let c = self.commit.as_ref()?;
         let path = self.files.get(shown)?;
         Some(Request::FileMenu {
@@ -1440,6 +1447,7 @@ impl Changes {
             parent: c.parents.first().cloned(),
             path: path.clone(),
             at,
+            tree,
         })
     }
 
@@ -1528,9 +1536,9 @@ fn details_pane(
         }
     })
     .on_menu({
-        let (st, rq) = (changes.clone(), requests.clone());
+        let (st, rq, tc) = (changes.clone(), requests.clone(), tree_cell.clone());
         move |_, p, at| {
-            if let Some(r) = st.borrow().menu(&p, at) {
+            if let Some(r) = st.borrow().menu(&p, at, tc.get()) {
                 rq.borrow_mut().push(r);
             }
         }
@@ -2196,6 +2204,55 @@ impl Log {
             message: ids.message,
         };
         show_details(tree, &d, &self.changes, commit, &files);
+    }
+
+    /// The files selected in the changes' tree `view` (D-665), as their
+    /// paths in the commit: the right-clicked `clicked` with them if it's
+    /// one of them, else it alone.
+    pub fn selected_files(
+        &self,
+        tree: &mut WidgetTree,
+        view: WidgetId,
+        clicked: &std::path::Path,
+    ) -> Vec<PathBuf> {
+        let changes = {
+            let main = self.ids.borrow().is_some_and(|i| i.changes_tree == view);
+            if main {
+                Some(self.changes.clone())
+            } else {
+                self.histories
+                    .borrow()
+                    .iter()
+                    .find(|h| h.details.changes_tree == view)
+                    .map(|h| h.changes.clone())
+            }
+        };
+        let Some(changes) = changes else {
+            return vec![clicked.to_path_buf()];
+        };
+        let shown = tree
+            .get_mut_quiet::<oxide_ui::tree::TreeView>(view)
+            .map(|v| v.selected_paths())
+            .unwrap_or_default();
+        let c = changes.borrow();
+        let files: Vec<PathBuf> = shown
+            .iter()
+            .filter_map(|s| c.files.get(s).cloned())
+            .collect();
+        if files.iter().any(|f| f == clicked) {
+            files
+        } else {
+            vec![clicked.to_path_buf()]
+        }
+    }
+
+    /// Whether `id` is on the current branch, as the log shows (D-665).
+    pub fn on_branch(&self, tree: &mut WidgetTree, id: &str) -> bool {
+        let Some(ids) = *self.ids.borrow() else {
+            return false;
+        };
+        tree.get_mut_quiet::<LogView>(ids.view)
+            .is_some_and(|v| v.on_branch.contains(id))
     }
 
     /// `HEAD`'s commit (D-663), for what's on the current branch.
