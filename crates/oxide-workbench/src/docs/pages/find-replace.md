@@ -68,7 +68,9 @@ Choose where to search with the tabs under the search field:
 
 - **In Project:** every file in the project, leaving out excluded folders (such as build output and `.git`).
 - **Directory:** a folder and everything in it. Type its path; it can be inside the project or anywhere else.
-- **Scope:** **Open Files** or **Current File**.
+- **Scope:** **Open Files**, **Current File**, or a scope: **Project Files**, **Project Production Files**, **Project Test Files**, **Changed Files**, or one of your own (see [Scopes and file colours](doc:scopes)).
+
+Right-click a folder in the [Project view](doc:project-view#the-context-menu) and choose **Find in Files…** or **Replace in Files…** to search in it: the popup opens on its Directory tab.
 
 Files you have open are searched as they are in the editor, unsaved changes included. Files over 2 MB, and files that aren't text in UTF-8 or UTF-16, are skipped. A search lists at most 5,000 matches.
 

@@ -71,6 +71,8 @@ pub enum Scope {
     Directory(String),
     OpenFiles,
     CurrentFile,
+    /// A predefined or named scope (D-735): the files it holds.
+    Named(crate::scopes::Matcher),
 }
 
 /// Where in the code a match may be (IntelliJ's search context, D-199).
@@ -184,6 +186,9 @@ struct Shared {
     tab: usize,
     dir: String,
     scope: usize,
+    /// The scopes under Scope after Open Files and Current File: the
+    /// predefined ones and the project's (D-735).
+    named: Vec<crate::scopes::Matcher>,
     replacing: bool,
     replacement: String,
     preserve_case: bool,
@@ -207,6 +212,11 @@ impl Shared {
         let scope = match self.tab {
             1 => Scope::Directory(self.dir.clone()),
             2 if self.scope == 1 => Scope::CurrentFile,
+            2 if self.scope >= 2 => self
+                .named
+                .get(self.scope - 2)
+                .cloned()
+                .map_or(Scope::OpenFiles, Scope::Named),
             2 => Scope::OpenFiles,
             _ => Scope::Project,
         };
@@ -809,6 +819,56 @@ impl FindInFiles {
         self.ui.is_some() || self.job.is_some()
     }
 
+    /// Search in `dir` next time it opens (Find in Files on a folder in
+    /// the Project view, D-733): the Directory tab, that folder.
+    pub fn set_directory(&mut self, dir: &str) {
+        let mut s = self.shared.borrow_mut();
+        s.tab = 1;
+        s.dir = dir.to_string();
+    }
+
+    /// The scopes offered under Scope (D-735), predefined and named, as
+    /// they are now; Open Files and Current File come first, so those
+    /// two are left out here.
+    pub fn set_scopes(&mut self, scopes: Vec<crate::scopes::Matcher>) {
+        let mut s = self.shared.borrow_mut();
+        let was = s
+            .scope
+            .checked_sub(2)
+            .and_then(|i| s.named.get(i))
+            .map(|m| m.name.clone());
+        s.named = scopes
+            .into_iter()
+            .filter(|m| {
+                m.name != crate::scopes::OPEN_FILES && m.name != crate::scopes::CURRENT_FILE
+            })
+            .collect();
+        // The scope chosen before, by name, if it's still there.
+        if let Some(name) = was {
+            s.scope = s
+                .named
+                .iter()
+                .position(|m| m.name == name)
+                .map_or(0, |i| i + 2);
+        }
+    }
+
+    /// Search in scope `name` next time it opens (D-735), if offered.
+    #[cfg(test)]
+    pub fn choose_scope(&mut self, name: &str) {
+        let mut s = self.shared.borrow_mut();
+        if let Some(i) = s.named.iter().position(|m| m.name == name) {
+            s.tab = 2;
+            s.scope = i + 2;
+        }
+    }
+
+    /// The search the popup's controls describe now (tests).
+    #[cfg(test)]
+    pub fn current_for_tests(&self) -> Search {
+        self.shared.borrow().current()
+    }
+
     /// ⌘⇧F / ⌘⇧R: the popup, in a window of its own (ADR 0013) where it
     /// was last, else centred near the top of the IDE's, seeded with
     /// `seed` (the selection).
@@ -1037,7 +1097,10 @@ impl FindInFiles {
         let scope_button = tree.add_child(
             scope_row,
             PopUpButton::new(
-                vec!["Open Files".into(), "Current File".into()],
+                ["Open Files".to_string(), "Current File".to_string()]
+                    .into_iter()
+                    .chain(sh.borrow().named.iter().map(|m| m.name.clone()))
+                    .collect(),
                 sh.borrow().scope,
             )
             .on_change(move |_, i| s10.borrow_mut().scope = i),
@@ -1206,6 +1269,14 @@ pub fn files_for(
             Scope::Project => project().ok_or("Indexing…")?,
             Scope::OpenFiles => open(),
             Scope::CurrentFile => current.iter().cloned().collect(),
+            Scope::Named(m) => project()
+                .ok_or("Indexing…")?
+                .into_iter()
+                .filter(|p| {
+                    p.strip_prefix(root)
+                        .is_ok_and(|r| m.matches(&r.to_string_lossy().replace('\\', "/")))
+                })
+                .collect(),
             Scope::Directory(dir) => {
                 let dir = dir.trim();
                 if dir.is_empty() {
@@ -1976,13 +2047,13 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 /// character); `!` before one excludes what it matches. A name matches if
 /// any included pattern matches it (or there are none) and no excluded
 /// one does. Case-insensitive, as IntelliJ's on macOS.
-struct Mask {
+pub(crate) struct Mask {
     include: Vec<String>,
     exclude: Vec<String>,
 }
 
 impl Mask {
-    fn new(mask: &str) -> Self {
+    pub(crate) fn new(mask: &str) -> Self {
         let (mut include, mut exclude) = (Vec::new(), Vec::new());
         for p in mask.split(',').map(str::trim).filter(|p| !p.is_empty()) {
             match p.strip_prefix('!') {
@@ -1993,7 +2064,7 @@ impl Mask {
         Self { include, exclude }
     }
 
-    fn matches(&self, name: &str) -> bool {
+    pub(crate) fn matches(&self, name: &str) -> bool {
         let name = name.to_lowercase();
         (self.include.is_empty() || self.include.iter().any(|p| glob(p, &name)))
             && !self.exclude.iter().any(|p| glob(p, &name))

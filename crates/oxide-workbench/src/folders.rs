@@ -30,6 +30,22 @@ pub struct Folders {
     pub kinds: Vec<KindOf>,
     /// The user's marks, by path from the root (`a/b`); `None`: unmarked.
     pub marks: BTreeMap<String, Option<FolderKind>>,
+    /// Ignored names (D-732, Settings ▸ Editor ▸ File Types): files and
+    /// folders left out everywhere, `*` and `?` wildcards.
+    pub ignored: Vec<String>,
+}
+
+/// IntelliJ's Ignored Files and Folders, as it ships them (D-732).
+pub const IGNORED_DEFAULT: &str = "*.pyc;*.pyo;*.rbc;*.yarb;*~;.DS_Store;.git;.hg;.svn;CVS;__pycache__;_svn;vssver.scc;vssver2.scc;";
+
+/// The setting's patterns: `;`-separated, blanks dropped.
+pub fn ignored_patterns(setting: &str) -> Vec<String> {
+    setting
+        .split(';')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 impl Folders {
@@ -54,6 +70,7 @@ impl Folders {
                 .collect(),
             kind_of: self.kinds.clone(),
             marks: self.marks.clone(),
+            ignored: self.ignored.clone(),
         }
     }
 
@@ -73,6 +90,7 @@ impl Folders {
                 _ => out.push(format!("!/{path}")),
             }
         }
+        out.extend(self.ignored.iter().map(|p| format!("={p}")));
         out
     }
 
@@ -143,6 +161,7 @@ mod tests {
             names: vec![".git".into(), "target".into(), "*.xcodeproj".into()],
             kinds: vec![by_manifest],
             marks: BTreeMap::new(),
+            ignored: Vec::new(),
         }
     }
 

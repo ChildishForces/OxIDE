@@ -331,14 +331,14 @@
 
 - [ ] Project trust / Safe Mode (§1 Install, first run and updates; Medium)
 - [ ] More project templates and toolchain setup in New Project (§1 Quick start guide; Medium)
-- [ ] Project view behaviour options (§1 Migrating from VS Code / another JetBrains IDE; Medium)
-- [ ] Ignored files and folders by pattern (§1 Performance tuning; Medium)
-- [ ] Named scopes (local or shared) with the scope pattern language (§1 Scopes and file colours; Medium)
+- [x] Project view behaviour options (§1 Migrating from VS Code / another JetBrains IDE; Medium): Options ▸ Behavior, the preview tab already there (D-730)
+- [x] Ignored files and folders by pattern (§1 Performance tuning; Medium): D-732
+- [x] Named scopes (local or shared) with the scope pattern language (§1 Scopes and file colours; Medium): in Find in Files and the Project view's views (D-735), and file colours (D-736)
 - [ ] Toolchain settings and setup (§2 Rust toolchain and standard library; Medium)
 - [ ] Project-level environment variables (§2 Environment variables; Medium)
-- [ ] View options: Open Files with Single Click, Always Select Opened File (autoscroll from source), Open Directories with Single Click (§2 Project tool window; Medium)
-- [ ] Errors highlighted in the project tree (§2 Project tool window; Medium)
-- [ ] Context menu: Find Usages, Find in Files / Replace in Files on a folder, Inspect Code, Refactor, Bookmarks, Reformat Code and Optimize Imports on a file or directory, Compare With / Compare File with Editor, Local History, Reload from Disk, External Tools, Override File Type, Diagrams (§2 Project tool window; Medium)
+- [x] View options: Open Files with Single Click, Always Select Opened File (autoscroll from source), Open Directories with Single Click (§2 Project tool window; Medium): D-730
+- [x] Errors highlighted in the project tree (§2 Project tool window; Medium): D-731
+- [x] Context menu: Find Usages, Find in Files / Replace in Files on a folder, Inspect Code, Refactor, Bookmarks, Reformat Code and Optimize Imports on a file or directory, Compare With / Compare File with Editor, Local History, Reload from Disk, External Tools, Override File Type, Diagrams (§2 Project tool window; Medium): D-733, D-734. Not built: External Tools (S12's item) and Diagrams (no diagrams subsystem); a folder's Local History is S12's
 - [ ] New Rust File attached to its module (§2 Add items to your project; Medium)
 - [ ] New Rust Module (§2 Add items to your project; Medium)
 - [ ] New Cargo Crate (§2 Add items to your project; Medium)

@@ -293,6 +293,14 @@ tokens! {
     FIND_MATCH = "editor.find_match";
 
     // ── Version control ──
+    // ── File colours (D-736), IntelliJ's: rows and tabs of files in a scope ──
+    FILE_COLOR_BLUE = "file_colors.blue";
+    FILE_COLOR_GREEN = "file_colors.green";
+    FILE_COLOR_ORANGE = "file_colors.orange";
+    FILE_COLOR_ROSE = "file_colors.rose";
+    FILE_COLOR_VIOLET = "file_colors.violet";
+    FILE_COLOR_YELLOW = "file_colors.yellow";
+    FILE_COLOR_GRAY = "file_colors.gray";
     VCS_MODIFIED = "vcs.modified";
     VCS_ADDED = "vcs.added";
     VCS_DELETED = "vcs.deleted";

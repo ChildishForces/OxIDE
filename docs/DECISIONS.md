@@ -9936,6 +9936,97 @@ IntelliJ's changelists in the Commit window when the staging area is off, as Int
   - **Workbench test:** `b.txt` moved to a new list "Later" (named through the dialog), and the commit took `a.txt` only; Later made active, and a new change went there ticked; the lists through JSON and back; renamed to "Soon"; deleted, its files back on Changes, active again.
   - **Live snapshot:** the menu on a file, with Set Active and Delete greyed out for the only list.
 
+### D-730 · Project view behaviour options
+
+IntelliJ's Project view **Options ▸ Behavior**: Always Select Opened File, Open Files with Single Click, Open Directories with Single Click and Enable Preview Tab (S13).
+
+- **Kept as settings:** `project_view.autoscroll_from_source`, `project_view.single_click_open`, `project_view.single_click_dirs` (all off, as IntelliJ ships them), on Appearance & Behavior ▸ Appearance ▸ Project View; Enable Preview Tab is the existing `editor.preview_tab`. The header's Options (⋮) has Behavior ▸ with each ticked when on (`ToolMenuAct::Toggle`). IntelliJ keeps these per project; here they're global, as the other view settings are.
+- **Always Select Opened File:** `sync_project_view` (each frame) selects the active editor's file when the active file changes, with the existing Select Opened File. It compares one path, so nothing grows with the project (D-367).
+- **Single-click files:** the tree's existing preview callback opens the file instead when the setting is on and the preview tab is off, the focus put back on the tree.
+- **Single-click folders:** `TreeView::set_single_click_dirs`. The toggle happens on release unless the row was dragged, so folders can still be dragged; the second click of a double-click doesn't undo the first.
+- **Where:** `oxide-workbench/src/project_view.rs` (new; holds everything in this group of entries), `oxide-ui/src/tree.rs`.
+- **Verified:**
+  - Workbench and tree tests (`behavior_options_follow_their_settings`, `a_single_click_opens_a_folder_when_asked`), also under `OXIDE_VERIFY_LAYOUT=panic`.
+  - A live snapshot of Options ▸ Behavior.
+  - `--verify-partial`: editor-spike and ui-spike 0 differing pixels. kit-spike reports 5382 differing pixels in its table story ("table: committed", "sorted by a header", x 1192–1198). That's code this work doesn't touch; I didn't check whether the base shows it too.
+
+### D-731 · Problem files in the Project view
+
+IntelliJ's "problem files": a file with errors and every folder holding it get a red wave under their names.
+
+- **What counts:** Error-severity diagnostics from the language servers' project-wide checks (`analysis.checked`) and the open files' own (newer), as the Problems window's Project scope takes them. Warnings don't count, as in IntelliJ.
+- **Drawn:** `TreeView::set_problems` (paths from the root); the editor's wave shape in `EDITOR_ERROR`, inside the row (no overdraw). Worked out again only when `diagnostics_generation`, the open file count or the setting changes.
+- **Setting:** `project_view.highlight_problems` (on).
+- **Verified:** workbench test (file and both folders marked; a warning-only file not; cleared when fixed). **Live snapshot** (a copy of `fixtures/axum-service`, an error added to `src/models.rs`, rust-analyzer's check done after about 4 minutes from a cold start): `models.rs` and `src` waved; the root isn't marked (by design here; IntelliJ marks the module).
+
+### D-732 · Ignored files and folders by pattern
+
+IntelliJ's Settings ▸ Editor ▸ File Types ▸ Ignored Files and Folders.
+
+- **The setting:** `files.ignored`, a `;`-separated list of names with `*` and `?`, defaulting to IntelliJ's own list (`*.pyc;…;.DS_Store;.git;…`). It's a global setting, as IntelliJ's is.
+- **Applied everywhere through the existing excluded list:** `Folders::ignored` becomes `=pattern` entries in `excluded`. `oxide_index::is_excluded` matches them against a file's or folder's name, and `walk_in` drops ignored files, so search, Go to File, Find in Files' index and the watcher all leave them out. `ScanRules::ignored` keeps them out of the tree.
+- **No second scan at startup:** the app scans the tree before settings are read. The first application prunes the tree in memory (`FileTree::pruned`); a later change reads it again from the disk.
+- **Verified:** workbench test (`.DS_Store` and `*.pyc` gone from the tree and from `walk`; changing the setting brings them back and hides `*.md`); index and tree unit tests.
+
+### D-733 · Project view context menu: Find Usages, Find in Files, Refactor, Bookmarks
+
+IntelliJ's tree menu rows that map onto what OxIDE has.
+
+- **Find Usages of a file or folder:** there's no LSP request for "references to this file", so OxIDE asks every server what renaming it to a probe name would change (`workspace/willRenameFiles`, as moves do, D-248). It adds the languages' own file references (`file_refs`, D-649). Each edited range is a usage, shown in the Find window. For Rust this is RustRover's module usages (`mod` lines and paths); for TypeScript, imports. `poll_move` now leaves other requests' answers in place. Not tested end to end with a server (unit tests have none); the empty case says "No usages of … found".
+- **Find in Files… / Replace in Files…** on a folder open the popup on its Directory tab (`FindInFiles::set_directory`).
+- **Refactor ▸** Rename…, Move… (existing) and Copy… (F5: a copy beside it, named through the existing CopyAs prompt). The top-level Rename/Move/Delete rows stay.
+- **Bookmarks ▸ Add/Remove Bookmark, Show All Bookmarks:** a bookmark on the file or folder itself is `(path, usize::MAX)` (`project_view::WHOLE`) in the existing list, so it's saved, moves with renames and shows in Show All Bookmarks. Choosing a folder bookmark there selects it in the tree. The tree shows a bookmark badge after the name (`TreeView::set_badges`).
+- **Keys on the tree's selection:** F3, ⌥F7, ⌥⌘L, ⌃⌥O, ⇧⌘F and ⇧⌘R act on the selection when the Project view has the focus (`project_tree_action`), as IntelliJ's do.
+- **Verified:** workbench test `the_menu_rows_do_their_work`; a live snapshot of the menu on `src` (the new rows in IntelliJ's order).
+
+### D-734 · Project view context menu: Inspect Code, Reformat, Override File Type, Local History, Reload, Compare
+
+- **Inspect Code…:** this run's base has no Inspect Code (another S13 agent builds it). The row shows the errors and warnings OxIDE already has for the files or folders (servers' checks and open files) in the Problems window's Code Analysis tab (`review_analysis`, D-652). When that agent's Inspect Code lands, this row (`Act::InspectCode`) should call it instead.
+- **Reformat Code / Optimize Imports:** on one file, at once, as the editor's. On folders or several items, IntelliJ's dialog first (`reformat_dialog::FilesDialog`: Include subdirectories, Optimize imports, File mask(s)). Then every file whose extension has a language server is opened in hidden editors (commit checks' `editor_for_check`, D-652), 16 at a time. Each batch waits for its server to settle (at most 20 s), then runs the saving format run (D-593); the batch is closed, and a notice counts the files. Not built: IntelliJ's Rearrange code, Code cleanup and Only VCS changed text.
+- **Override File Type:** a searchable list of Plain text and each language's highlighted kinds of file (`language::file_type_choices`, filled from `contributions()`). The override goes first in `file_ext`, so highlighting, comments, the language server and run markers all follow. Open tabs of the file are saved, closed and opened again. Overrides are kept in the workspace state. Revert File Type Override takes it away.
+- **Local History ▸ Show History** opens the file and its existing history popup. Folders' history is S12's ("History of folders"), so the row is greyed for folders.
+- **Reload from Disk:** the open files under the item are read again (`load_from_disk`), after "Unsaved changes will be lost" if any are modified; a folder's tree is read again too.
+- **Compare With…** (a native file chooser, then a diff of the document against the chosen file), **Compare Files** (two files selected) and **Compare File with Editor**, with the existing diff tab.
+- **Not built:**
+  - **External Tools:** that's S12's own item, and there are no external tools to list yet.
+  - **Diagrams:** a whole subsystem OxIDE doesn't have (IntelliJ Ultimate's UML diagrams).
+- **Verified:** workbench test (rows present per item kind; override to `txt` and back, kept in state; reload, with the confirmation for unsaved edits; Compare Files opens a diff; Inspect Code finds the folder's problems).
+
+### D-735 · Named scopes and the scope language
+
+IntelliJ's scopes: named sets of files, local or shared, written in its scope language and used where IntelliJ uses them.
+
+- **The language** (`scopes.rs`): `file:`, `src:`, `test:` and `lib:` patterns, `&&`, `||`, `!`, parentheses and `$Name`. File patterns are compiled as IntelliJ's `FilePatternPackageSet.convertToRegexp` does (`*` then more is `.*`, a final `*` stays in its folder, `//` is any depth), matched against the path from the root, case-insensitively on macOS and Windows.
+  - OxIDE has no Java packages, so `src:` and `test:` take file patterns too (`test:*/` is every test file): production and tests are told apart by the folder kinds (D-382).
+  - `lib:` holds nothing, since library files aren't in the project; `file[module]:` reads as `file:`.
+  - A `$Name` cycle matches nothing. Errors say what's wrong and where.
+- **Predefined scopes:** Project Files, Project Production Files, Project Test Files, Open Files, Current File and Changed Files (Git's status).
+- **Kept:** shared scopes in `.oxide/scopes.toml` (a team can commit it, as `.oxide/run.toml`), local ones in the workspace state (`Workspace::project_view`).
+- **Settings ▸ Appearance & Behavior ▸ Scopes** (a custom settings page, through a new generic `PageEvent::ShowCustom`):
+  - Add, Copy and Remove; the name and "Share through the project"; the pattern, checked as it's typed (a file count, or the error and where).
+  - The project's files as a tree, with the scope's files tinted, and Include, Include Recursively, Exclude and Exclude Recursively building the pattern from the selection.
+  - It edits a working copy, kept by Apply or OK and dropped by Cancel.
+- **Used by:**
+  - Find in Files' Scope tab lists the scopes after Open Files and Current File (`Scope::Named`).
+  - The Project window's title (Project ▾) offers them after the profiles' views. Choosing one shows a tree of only its files (`FileTree::keeping`), updated as files open, change or appear; Project brings the whole tree back.
+- **Not built:**
+  - Scopes in inspections and refactorings: OxIDE's inspections come from the servers (another agent's Inspect Code may take a scope).
+  - IntelliJ's Scratches and Recently Viewed/Changed scopes: Scratches are S12's.
+- **Verified:** scope language unit tests; workbench tests (Find in Files narrowed by a scope; the Project view's scope view; the Scopes page's Add, live status, Exclude Recursively, a shared scope written to `.oxide/scopes.toml`).
+
+### D-736 · File colours by scope
+
+IntelliJ's Settings ▸ Appearance & Behavior ▸ File Colors.
+
+- **Rows of a scope and a colour,** local or shared (kept with the scopes, D-735). The first row whose scope holds a file gives its colour; the page has Add, Remove, Move Up and Move Down. There's also the page's "Enable file colors", "Use in editor tabs" and "Use in project view" (settings `file_colors.*`, on).
+- **Colours:** IntelliJ's names (Blue, Green, Orange, Rose, Violet, Yellow, Gray) as new theme tokens `file_colors.*` in both themes. IntelliJ also offers custom colours; those aren't built.
+- **Drawn:**
+  - In the tree, as the row's background under the selection: `TreeView::set_tints`, asked only for rows drawn and cached per node.
+  - In the editor tabs, as the pill's background when not selected: `TabItem::tint`.
+  - Worked out again only when scopes, Git status, the open files or the settings change.
+- **Not built:** colours in search results (IntelliJ's Find window rows). IntelliJ's default rows (Non-Project Files, Tests) aren't added; the list starts empty.
+- **Verified:** workbench test (the tab of a file in a coloured scope tinted, another not). **Live snapshot:** with a shared scope "Handlers" (`file:src//*&&!file:src/main.rs`) coloured Blue in `.oxide/scopes.toml`, its files' rows tinted and `main.rs` not; Project ▾ listed Project, the predefined scopes and Handlers, and choosing Handlers showed only `src/routes/*`, `error.rs`, `models.rs`, `state.rs` and `store.rs`.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

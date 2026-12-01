@@ -84,6 +84,7 @@ mod preview_panel;
 mod problems;
 pub mod profile;
 pub mod profiles;
+mod project_view;
 mod project_widget;
 mod push_dialog;
 mod rebase_dialog;
@@ -93,6 +94,8 @@ mod run;
 pub mod run_configs;
 mod run_configs_dialog;
 mod run_widget;
+pub mod scopes;
+mod scopes_page;
 mod search;
 mod semantic;
 mod services;
@@ -750,6 +753,8 @@ enum CtxAct {
     /// Mark Directory as ▸ (D-382): a folder, its new kind (`None`:
     /// unmarked).
     MarkFolder(PathBuf, Option<oxide_ui::tree::FolderKind>),
+    /// The Project view's other rows (S13, D-733).
+    Project(project_view::Act),
 }
 
 /// The consent question on screen (D-379): the server's spec, the
@@ -921,6 +926,8 @@ type DropQueue = Rc<RefCell<Vec<(Vec<PathBuf>, PathBuf)>>>;
 enum ToolMenuAct {
     MoveTo(Anchor),
     Hide,
+    /// A Project view option (D-730): its setting, turned on or off.
+    Toggle(&'static str),
 }
 
 /// An open tool window Options menu: its overlay, the row chosen, the
@@ -1685,6 +1692,8 @@ pub struct Workbench {
     file_clipboard: Option<(Vec<PathBuf>, bool)>,
     /// A rename or move waiting for the language servers (D-248).
     file_move: Option<FileMove>,
+    /// The Project view's options, marks, menu work and scopes (S13).
+    pv: project_view::State,
     /// Tool windows whose header lies over their tree (D-223): the header
     /// and the tree; blurred edges or a hairline (the setting, D-227).
     panel_edges: Vec<(WidgetId, WidgetId)>,
@@ -2713,6 +2722,8 @@ impl Workbench {
         let mut panel_edges = Vec::new();
         let mut tool_controls = Vec::new();
         let mut tool_tab_bars: Vec<(WidgetId, WidgetId)> = Vec::new();
+        // The Project window's title, its switch of views (D-735).
+        let mut project_title: Option<WidgetId> = None;
         let control_clicks: Rc<RefCell<Vec<(usize, usize)>>> = Rc::default();
         let mut to_open = Vec::new();
         for tw in tool_windows {
@@ -2769,6 +2780,9 @@ impl Workbench {
                 Some(title) => {
                     let t = title(tree, &handle);
                     tree.append(header, t);
+                    if tw.id == "project" {
+                        project_title = Some(t);
+                    }
                 }
                 None => {
                     tree.add_child(
@@ -3193,6 +3207,7 @@ impl Workbench {
             accept_confirm: None,
             file_clipboard: None,
             file_move: None,
+            pv: project_view::State::with_title(project_title),
             terminal,
             run,
             git,
@@ -3553,8 +3568,13 @@ impl Workbench {
                 // the window closes (D-647).
                 self.live_templates_page = None;
             }
+            Some(settings_dialog::PageEvent::ShowCustom(path, parent)) => {
+                self.show_custom_page(tree, &path, parent);
+            }
+            Some(settings_dialog::PageEvent::HideCustom) => self.pv.page = None,
             None => {}
         }
+        self.sync_custom_page(tree);
         if let (Some(p), Some(w)) = (&mut self.components_page, &self.waker)
             && let Some(t) = self.settings_dialog.tree(tree)
         {
@@ -3611,6 +3631,8 @@ impl Workbench {
         }
         let Some(outcome) = outcome else { return };
         use settings_dialog::Outcome;
+        // Scopes and file colours (D-735): kept, or their edits dropped.
+        self.custom_pages_closed(tree, outcome != Outcome::Cancel, outcome == Outcome::Apply);
         // Closing drops the page's working copy, and its problem (D-647).
         if outcome != Outcome::Apply {
             *self.live_templates_problem.borrow_mut() = None;
@@ -4147,6 +4169,7 @@ impl Workbench {
             t.settings_changed(&self.settings);
         }
         self.sync_minimap(tree);
+        self.apply_project_view_settings(tree);
     }
 
     /// Save the global settings (the dialog applied, a toggle), reporting
@@ -4535,6 +4558,7 @@ impl Workbench {
                         Some(ToolMenuAct::MoveTo(to)) => {
                             self.move_tool_window(tree, &action, *to, true);
                         }
+                        Some(ToolMenuAct::Toggle(key)) => self.toggle_view_option(tree, key),
                         Some(ToolMenuAct::Hide) => {
                             if let Some((a, _)) = self.find_tool_window(&action) {
                                 self.hide_area(tree, a);
@@ -4563,6 +4587,12 @@ impl Workbench {
             tree.close_overlay(m);
         }
         let mut acts: Vec<ToolMenuAct> = Vec::new();
+        // The Project view's own options first (D-730).
+        let mut entries: Vec<MenuEntry> = if action.as_str() == "toolwindow.project" {
+            self.project_view_options(&mut acts)
+        } else {
+            Vec::new()
+        };
         let mut row = |title: &str, act: ToolMenuAct| {
             acts.push(act);
             MenuRow::new(title, acts.len() - 1)
@@ -4575,7 +4605,7 @@ impl Workbench {
                     .into()
             })
             .collect();
-        let mut entries: Vec<MenuEntry> = vec![MenuRow::submenu("Move To", moves).into()];
+        entries.push(MenuRow::submenu("Move To", moves).into());
         let hide = self
             .tool_controls
             .iter()
@@ -5413,6 +5443,9 @@ impl Workbench {
                 .enabled(self.file_clipboard.is_some())
                 .into(),
         );
+        // Find Usages, Find in Files, Inspect Code, Refactor ▸, Bookmarks
+        // ▸, Reformat Code, Optimize Imports (D-733, D-734).
+        entries.extend(self.project_menu_middle(path, &files, is_root, &mut acts));
         if !is_root {
             entries.push(MenuEntry::Separator);
             acts.push(CtxAct::Rename(path.to_path_buf()));
@@ -5481,6 +5514,11 @@ impl Workbench {
                 );
             }
         }
+        // Override File Type (D-734).
+        if let Some(row) = self.project_menu_file_type(path, &mut acts) {
+            entries.push(MenuEntry::Separator);
+            entries.push(row);
+        }
         entries.push(MenuEntry::Separator);
         entries.push(Self::open_in_rows(path, &mut acts));
         // Git ▸ (D-659), in a repository.
@@ -5502,8 +5540,11 @@ impl Workbench {
             }
             entries.push(MenuRow::submenu("Git", rows).into());
         }
+        // Local History ▸, Reload from Disk, Compare With… (D-734).
+        entries.extend(self.project_menu_tail(path, &files, &mut acts));
         // Mark Directory as ▸ (D-382), for a folder other than the root.
         if path.is_dir() && !is_root {
+            entries.push(MenuEntry::Separator);
             let now = self.folder_kind(path);
             entries.push(Self::mark_rows(path, now, &mut acts));
         }
@@ -5887,6 +5928,7 @@ impl Workbench {
             }
             CtxAct::PasteInto(dir) => self.paste_file(tree, &dir),
             CtxAct::MarkFolder(dir, kind) => self.mark_folder(tree, &dir, kind),
+            CtxAct::Project(a) => self.run_project_act(tree, a),
             CtxAct::CopyAbsolute(p) => oxide_ui::clipboard::set(&p.display().to_string()),
             CtxAct::CopyRelative(p) => {
                 let rel = p.strip_prefix(&self.root_dir).unwrap_or(&p);
@@ -6246,10 +6288,14 @@ impl Workbench {
         let Some(m) = &mut self.file_move else {
             return;
         };
-        for (s, id, edit) in std::mem::take(&mut self.analysis.will_rename_results) {
+        // Its own answers (Find Usages on a file asks too, D-733).
+        let results = std::mem::take(&mut self.analysis.will_rename_results);
+        for (s, id, edit) in results {
             if let Some(i) = m.waiting.iter().position(|&w| w == (s, id)) {
                 m.waiting.remove(i);
                 m.edits.extend(edit);
+            } else {
+                self.analysis.will_rename_results.push((s, id, edit));
             }
         }
         if m.waiting.is_empty() || std::time::Instant::now() >= m.deadline {
@@ -6639,7 +6685,8 @@ impl Workbench {
         let mut lines: Vec<usize> = self
             .bookmarks
             .iter()
-            .filter(|(p, _)| p == path)
+            // Not a bookmark on the file itself (D-733).
+            .filter(|(p, l)| p == path && *l != project_view::WHOLE)
             .map(|(_, l)| *l)
             .collect();
         lines.sort_unstable();
@@ -6729,6 +6776,23 @@ impl Workbench {
         let rows: Vec<list_popup::Row> = marks
             .iter()
             .map(|(p, line)| {
+                // On the file or folder itself (D-733): where it is.
+                if *line == project_view::WHOLE {
+                    return list_popup::Row {
+                        name: p
+                            .file_name()
+                            .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+                        detail: p
+                            .parent()
+                            .map(|d| d.strip_prefix(&self.root_dir).unwrap_or(d))
+                            .map_or_else(String::new, |d| d.display().to_string()),
+                        icon: Some(if p.is_dir() {
+                            oxide_ui::icons::folder().clone()
+                        } else {
+                            self.file_icon(p)
+                        }),
+                    };
+                }
                 let code = open
                     .iter()
                     .find(|(_, q)| q == p)
@@ -6750,7 +6814,10 @@ impl Workbench {
                 }
             })
             .collect();
-        let targets = marks.into_iter().map(|(p, l)| (p, Some(l))).collect();
+        let targets = marks
+            .into_iter()
+            .map(|(p, l)| (p, (l != project_view::WHOLE).then_some(l)))
+            .collect();
         self.show_list(tree, "Bookmarks", rows, 0, targets);
     }
 
@@ -6836,6 +6903,16 @@ impl Workbench {
         for (path, space) in previews {
             if space || self.settings.bool("editor.preview_tab") {
                 self.preview(tree, &path);
+            } else if self.single_click_opens() {
+                // Open Files with Single Click (D-730): the focus stays
+                // in the tree.
+                let focus = tree.focused();
+                if let Err(e) = self.open(tree, &path) {
+                    self.notice = Some(format!("Can't open {}: {e}", path.display()));
+                }
+                if focus.is_some() {
+                    tree.set_focus(focus);
+                }
             }
         }
         let queued: Vec<PathBuf> = self.handle.open_queue.borrow_mut().drain(..).collect();
@@ -6978,7 +7055,10 @@ impl Workbench {
                 let target = targets.get(i).cloned();
                 self.list_popup = None;
                 self.recent_locations_open = false;
-                if let Some((path, line)) = target {
+                // A bookmarked folder (D-733): selected in the tree.
+                if let Some((path, _)) = target.as_ref().filter(|(p, _)| p.is_dir()) {
+                    self.reveal_in_project(tree, path);
+                } else if let Some((path, line)) = target {
                     self.jump(tree, &path, line.map(|l| (l as u32, 0)));
                 }
             }
@@ -14209,9 +14289,10 @@ impl Workbench {
         ws.bookmarks = self
             .bookmarks
             .iter()
-            .filter(|(p, _)| p.is_file())
+            .filter(|(p, l)| p.is_file() || (*l == project_view::WHOLE && p.exists()))
             .cloned()
             .collect();
+        ws.project_view = self.pv.to_json(&self.root_dir);
         ws.branches = self.branch_memory.to_json();
         ws.branches["push"] = self.push_memory.to_json();
         ws.branches["commit_messages"] = serde_json::json!(self.commit_messages);
@@ -14294,6 +14375,7 @@ impl Workbench {
                     .collect()
             })
             .unwrap_or_default();
+        self.pv.load_json(&ws.project_view, &self.root_dir);
         // Folders marked (D-382): read again with them.
         self.folders.set_marks_json(&ws.folders);
         if !self.folders.marks.is_empty() {
@@ -14472,6 +14554,9 @@ impl Workbench {
                 tree.invalidate(f);
             }
         }
+        // A scope's view shows only its files of the new tree (D-735).
+        self.pv.full_tree = None;
+        self.pv.scoped_for = None;
     }
 
     /// Changes on disk from other apps (D-117): swap in the rescanned
@@ -20256,6 +20341,11 @@ impl Workbench {
         if self.message_box_action(tree, action) {
             return true;
         }
+        // The Project view's keys on its selection (D-733): F3, ⌥F7,
+        // ⌥⌘L, ⌃⌥O, ⇧⌘F, ⇧⌘R.
+        if self.project_tree_action(tree, action) {
+            return true;
+        }
         // Lines (D-656): in an editor, or a staging diff's or the three-way
         // view's panes.
         if *action == STAGE_LINES || *action == UNSTAGE_LINES || *action == ROLLBACK_LINES {
@@ -20663,6 +20753,10 @@ impl Workbench {
                 (f.w, f.h)
             });
             let replacing = *action == actions::REPLACE_IN_FILES;
+            // Its Scope list: the predefined scopes and the project's
+            // (D-735), as they are now.
+            let scopes = self.scope_choices(tree);
+            self.find_in_files.set_scopes(scopes);
             self.find_in_files.open(tree, window, seed, replacing);
             return true;
         }
@@ -21826,6 +21920,8 @@ impl WindowDelegate for Workbench {
             cx.open_window(args);
         }
         self.run_open_project(tree, cx);
+        // Compare With…'s file chooser (D-734).
+        self.project_view_cx(cx);
         // Patches (D-667): where to save one, or which to apply.
         if let Some((text, name)) = self.save_patch.take() {
             let (answers, waker) = (self.patch_answers.clone(), cx.waker());
@@ -22143,6 +22239,8 @@ impl WindowDelegate for Workbench {
         step.done("find and tabs");
         self.sync_problems(tree);
         step.done("sync_problems");
+        self.sync_project_view(tree);
+        step.done("project view");
         step.done("sync_problems");
         self.update_status(tree);
         step.done("update_status");

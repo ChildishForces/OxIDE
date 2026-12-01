@@ -366,6 +366,9 @@ pub struct Git {
     waker: Option<Waker>,
     /// Changed files, by absolute path.
     pub status: HashMap<PathBuf, StatusKind>,
+    /// Bumped whenever `status` is read again (scopes of changed files,
+    /// D-735).
+    pub status_generation: u64,
     pub branches: Branches,
     /// The text version each editor's markers were asked for.
     asked: HashMap<WidgetId, u64>,
@@ -392,6 +395,7 @@ impl Git {
             done,
             waker: None,
             status: HashMap::new(),
+            status_generation: 0,
             branches: Branches::default(),
             asked: HashMap::new(),
             hunks: HashMap::new(),
@@ -811,6 +815,7 @@ impl Git {
             match d {
                 Done::Status(Ok(files), branches) => {
                     self.status = files.iter().map(|f| (f.path.clone(), f.kind)).collect();
+                    self.status_generation += 1;
                     self.branches = branches.clone();
                 }
                 Done::Op(title, _) => {

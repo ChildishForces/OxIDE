@@ -224,6 +224,15 @@ ref_remote_text = "#cdb6e9"
 ref_tag = "#55472c"
 ref_tag_text = "#e5cf98"
 
+[file_colors]
+blue = "#24303f"
+green = "#283328"
+orange = "#3b2f26"
+rose = "#3c2a2e"
+violet = "#322a3d"
+yellow = "#39351f"
+gray = "#313337"
+
 [diff]
 added = "#294436"
 modified = "#2b3a50"

@@ -1106,6 +1106,85 @@ impl FileTypeContribution {
 struct FileTypes {
     types: Vec<FileTypeContribution>,
     by_first_line: std::collections::HashMap<std::path::PathBuf, &'static str>,
+    /// Override File Type (D-734): a file treated as having this
+    /// extension, whatever its name says.
+    overrides: std::collections::HashMap<std::path::PathBuf, String>,
+    /// The languages' file types to choose from: a title and the
+    /// extension it stands for.
+    choices: Vec<(String, &'static str)>,
+}
+
+/// Override File Type (D-734), IntelliJ's: `path` treated as a file with
+/// extension `ext` by everything that goes by extensions; `None` reverts.
+pub fn set_file_type_override(path: &Path, ext: Option<String>) {
+    let mut g = FILE_TYPES.write().unwrap_or_else(|e| e.into_inner());
+    let t = g.get_or_insert_with(FileTypes::default);
+    match ext {
+        Some(e) => {
+            t.overrides.insert(path.to_path_buf(), e);
+        }
+        None => {
+            t.overrides.remove(path);
+        }
+    }
+}
+
+/// The extension `path` is overridden to (D-734), if it is.
+pub fn file_type_override(path: &Path) -> Option<String> {
+    let g = FILE_TYPES.read().unwrap_or_else(|e| e.into_inner());
+    g.as_ref()?.overrides.get(path).cloned()
+}
+
+/// Every overridden file (D-734), to keep with the project.
+pub fn file_type_overrides() -> Vec<(std::path::PathBuf, String)> {
+    let g = FILE_TYPES.read().unwrap_or_else(|e| e.into_inner());
+    g.as_ref()
+        .map(|t| {
+            let mut v: Vec<_> = t
+                .overrides
+                .iter()
+                .map(|(p, e)| (p.clone(), e.clone()))
+                .collect();
+            v.sort();
+            v
+        })
+        .unwrap_or_default()
+}
+
+/// The file types Override File Type offers (D-734): each language's
+/// highlighted kinds of file, by title, with the extension each stands
+/// for; sorted by title.
+pub fn file_type_choices() -> Vec<(String, &'static str)> {
+    let g = FILE_TYPES.read().unwrap_or_else(|e| e.into_inner());
+    let mut v = g.as_ref().map(|t| t.choices.clone()).unwrap_or_default();
+    v.sort_by_key(|(t, _)| t.to_lowercase());
+    v
+}
+
+/// The languages' file types to choose from (D-734): a language with one
+/// highlighted kind of file by its name, one with several (C and C++) by
+/// each grammar's own name.
+fn register_choices(name: &'static str, grammars: &[GrammarContribution]) {
+    let kinds: Vec<&GrammarContribution> = grammars
+        .iter()
+        .filter(|g| !g.extensions.is_empty())
+        .collect();
+    let mut g = FILE_TYPES.write().unwrap_or_else(|e| e.into_inner());
+    let t = g.get_or_insert_with(FileTypes::default);
+    for k in &kinds {
+        let title = if kinds.len() == 1 {
+            name.to_string()
+        } else {
+            let n = k.names.first().copied().unwrap_or(k.extensions[0]);
+            let mut c = n.chars();
+            c.next()
+                .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                .unwrap_or_default()
+        };
+        if !t.choices.iter().any(|(_, e)| *e == k.extensions[0]) {
+            t.choices.push((title, k.extensions[0]));
+        }
+    }
 }
 
 static FILE_TYPES: std::sync::RwLock<Option<FileTypes>> = std::sync::RwLock::new(None);
@@ -1135,6 +1214,10 @@ pub fn file_ext(path: &Path) -> Option<String> {
     let name = path.file_name().and_then(|n| n.to_str());
     let g = FILE_TYPES.read().unwrap_or_else(|e| e.into_inner());
     let t = g.as_ref();
+    // Overridden (D-734): over everything.
+    if let Some(e) = t.and_then(|t| t.overrides.get(path)) {
+        return Some(e.clone());
+    }
     if let (Some(t), Some(name)) = (t, name)
         && let Some(f) = t.types.iter().find(|f| f.owns(name))
     {
@@ -1600,6 +1683,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
     let mut all = LanguageContributions::default();
     for l in languages {
         let c = l.contributions();
+        register_choices(l.name(), &c.grammars);
         all.grammars.extend(c.grammars);
         all.highlighters.extend(c.highlighters);
         all.file_icons.extend(c.file_icons);

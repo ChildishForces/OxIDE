@@ -174,6 +174,7 @@ platform_pages![
     "navigation",
     "tool-windows",
     "project-view",
+    "scopes",
     "terminal",
     "problems",
     "git",

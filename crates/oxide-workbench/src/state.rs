@@ -134,6 +134,9 @@ pub struct Workspace {
     /// Tool windows' ids in stripe order (D-383): left stripe top to
     /// bottom, then the right.
     pub stripes: Vec<String>,
+    /// The Project view's (S13): local scopes and file colours, file type
+    /// overrides.
+    pub project_view: Value,
 }
 
 impl Workspace {
@@ -168,6 +171,7 @@ impl Workspace {
             "branches": self.branches,
             "folders": self.folders,
             "stripes": self.stripes,
+            "project_view": self.project_view,
         })
     }
 
@@ -221,6 +225,7 @@ impl Workspace {
             debug: v["debug"].clone(),
             branches: v["branches"].clone(),
             folders: v["folders"].clone(),
+            project_view: v["project_view"].clone(),
             stripes: v["stripes"]
                 .as_array()
                 .map(|a| {
@@ -415,6 +420,7 @@ mod tests {
             branches: json!({ "recent": ["main"] }),
             folders: Value::Null,
             stripes: Vec::new(),
+            project_view: Value::Null,
         };
         let v = ws.to_json(root);
         assert_eq!(Workspace::from_json(&v, root), Some(ws));

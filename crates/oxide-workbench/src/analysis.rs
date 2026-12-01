@@ -775,6 +775,16 @@ impl Analysis {
         let _ = self.server_for(path, waker);
     }
 
+    /// Whether a language server is declared for `path`'s files (it need
+    /// not be running).
+    pub fn serves(&self, path: &Path) -> bool {
+        crate::language::file_ext(path).is_some_and(|ext| {
+            self.specs
+                .iter()
+                .any(|s| s.companion.is_none() && s.extensions.contains(&ext.as_str()))
+        })
+    }
+
     fn server_for(&mut self, path: &Path, waker: &Waker) -> Option<usize> {
         let ext = crate::language::file_ext(path)?;
         let ext = ext.as_str();

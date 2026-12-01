@@ -318,6 +318,8 @@ pub struct EditorArea {
     /// Title colours by file (their Git status, D-152), shared by every
     /// group.
     pub colors: Rc<RefCell<std::collections::HashMap<PathBuf, oxide_ui::theme::Paint>>>,
+    /// Files' colours by scope (D-736): their tabs' backgrounds.
+    pub tints: Rc<RefCell<std::collections::HashMap<PathBuf, oxide_ui::theme::Paint>>>,
 }
 
 fn fill_column() -> Style {
@@ -561,6 +563,7 @@ impl EditorArea {
             table_menus: Rc::default(),
             live: Rc::default(),
             colors: Rc::default(),
+            tints: Rc::default(),
             closed: Rc::default(),
         }
     }
@@ -1064,6 +1067,7 @@ impl EditorArea {
                     fixed: false,
                     pinned: d.pinned,
                     preview: d.previewing,
+                    tint: self.tints.borrow().get(&d.path).copied(),
                 }
             })
             .collect()

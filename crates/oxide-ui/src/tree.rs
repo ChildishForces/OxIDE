@@ -154,9 +154,44 @@ pub struct ScanRules {
     /// The user's marks, by path from the root (`a/b`): a kind, or `None`
     /// to unmark a folder a profile would mark. Over everything else.
     pub marks: std::collections::BTreeMap<String, Option<FolderKind>>,
+    /// Ignored names (D-732, IntelliJ's Ignored Files and Folders): files
+    /// and folders never shown, `*` and `?` wildcards (`*.pyc`).
+    pub ignored: Vec<String>,
+}
+
+/// Whether `name` matches `pattern`: `*` any run of characters, `?` any
+/// one (ignored names, D-732).
+pub fn name_glob(pattern: &str, name: &str) -> bool {
+    let (p, n): (Vec<char>, Vec<char>) = (pattern.chars().collect(), name.chars().collect());
+    let (mut i, mut j, mut star, mut mark) = (0, 0, None, 0);
+    while j < n.len() {
+        if i < p.len() && (p[i] == '?' || p[i] == n[j]) {
+            i += 1;
+            j += 1;
+        } else if i < p.len() && p[i] == '*' {
+            star = Some(i);
+            mark = j;
+            i += 1;
+        } else if let Some(s) = star {
+            i = s + 1;
+            mark += 1;
+            j = mark;
+        } else {
+            return false;
+        }
+    }
+    while i < p.len() && p[i] == '*' {
+        i += 1;
+    }
+    i == p.len()
 }
 
 impl ScanRules {
+    /// Whether a file or folder called `name` is ignored (D-732).
+    pub fn is_ignored(&self, name: &str) -> bool {
+        self.ignored.iter().any(|p| name_glob(p, name))
+    }
+
     /// A folder's kind: marked, else excluded, else a profile's.
     fn kind(&self, rel: &str, name: &str, siblings: &[&str]) -> Option<FolderKind> {
         if let Some(m) = self.marks.get(rel) {
@@ -298,7 +333,9 @@ impl FileTree {
                 let is_dir = e.file_type().is_ok_and(|t| t.is_dir()) && !rules.is_bundle(&name);
                 (name, is_dir)
             })
-            .filter(|(name, is_dir)| !(*is_dir && rules.hidden.iter().any(|h| h == name)))
+            .filter(|(name, is_dir)| {
+                !(*is_dir && rules.hidden.iter().any(|h| h == name)) && !rules.is_ignored(name)
+            })
             .collect();
         children.sort_by(|a, b| {
             b.1.cmp(&a.1)
@@ -351,6 +388,80 @@ impl FileTree {
         }
         self.nodes[id as usize].unloaded = false;
         next
+    }
+
+    /// The tree without the files and folders `drop` names (by name and
+    /// whether a folder), and what's in them (ignored names, D-732):
+    /// ids change, the order stays.
+    pub fn pruned(&self, drop: &dyn Fn(&str, bool) -> bool) -> Self {
+        let keep: Vec<bool> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| i == 0 || !drop(&n.name, n.is_dir))
+            .collect();
+        self.retain_ids(&keep)
+    }
+
+    /// The tree with only the files `keep` takes (by path from the root)
+    /// and the folders holding them (a scope's view of the project,
+    /// D-735). Folders not read (excluded) go.
+    pub fn keeping(&self, keep: &dyn Fn(&str) -> bool) -> Self {
+        let n = self.nodes.len();
+        let mut paths: Vec<String> = vec![String::new(); n];
+        let mut kept = vec![false; n];
+        // Parents come before their children.
+        for i in 1..n {
+            let node = &self.nodes[i];
+            let parent = &paths[node.parent as usize];
+            paths[i] = if parent.is_empty() {
+                node.name.to_string()
+            } else {
+                format!("{parent}/{}", node.name)
+            };
+            kept[i] = !node.is_dir && keep(&paths[i]);
+        }
+        for i in (1..n).rev() {
+            if kept[i] {
+                kept[self.nodes[i].parent as usize] = true;
+            }
+        }
+        kept[0] = true;
+        self.retain_ids(&kept)
+    }
+
+    /// The tree with the nodes `keep` says (by id; a dropped one's
+    /// children go with it).
+    fn retain_ids(&self, keep: &[bool]) -> Self {
+        let mut out = Self {
+            root: self.root.clone(),
+            nodes: vec![Node {
+                children: Vec::new(),
+                ..self.nodes[0].clone()
+            }],
+        };
+        // (old id, new parent id), depth first.
+        let mut stack: Vec<(u32, u32)> = self.nodes[0]
+            .children
+            .iter()
+            .rev()
+            .map(|&c| (c, 0))
+            .collect();
+        while let Some((old, parent)) = stack.pop() {
+            let n = &self.nodes[old as usize];
+            if !keep[old as usize] {
+                continue;
+            }
+            let id = out.nodes.len() as u32;
+            out.nodes.push(Node {
+                parent,
+                children: Vec::new(),
+                ..n.clone()
+            });
+            out.nodes[parent as usize].children.push(id);
+            stack.extend(n.children.iter().rev().map(|&c| (c, id)));
+        }
+        out
     }
 
     /// Read an unloaded folder's contents (an excluded folder, expanded;
@@ -596,6 +707,45 @@ pub struct TreeView {
     /// Checkable (D-436): a box before each row's icon, and the nodes
     /// checked.
     checks: Option<std::collections::HashSet<u32>>,
+    /// Paths (from the root) with problems (D-731): their names get a
+    /// red wave under them, as IntelliJ's problem files and their folders.
+    problems: std::collections::HashSet<String>,
+    /// Small icons after paths' names (a bookmarked file's, D-733).
+    badges: HashMap<String, oxide_render::Icon>,
+    /// Rows' background tints by path (file colours by scope, D-736),
+    /// asked for the rows drawn and cached by node.
+    tint_for: Option<TintFor>,
+    tints: HashMap<u32, Option<oxide_render::Color>>,
+    /// A single click on a folder opens or closes it (IntelliJ's Open
+    /// Directories with Single Click, D-730).
+    single_click_dirs: bool,
+    /// The folder pressed, opened or closed on release if not dragged.
+    toggle_on_up: Option<u32>,
+}
+
+/// A row's background tint by its path from the root and whether it's a
+/// folder (file colours, D-736).
+pub type TintFor = std::rc::Rc<dyn Fn(&str, bool) -> Option<oxide_render::Color>>;
+
+/// IntelliJ's waved underline (its problem files', D-731) from `x0` to
+/// `x1` under baseline `y`, as the editor draws diagnostics.
+fn wave(cx: &mut DrawCx, x0: f32, x1: f32, y: f32) {
+    let mut x = x0;
+    while x < x1 {
+        // A triangle wave, period 4 px, amplitude 1.5 px.
+        let phase = ((x - x0) % 4.0) / 4.0;
+        let dy = if phase < 0.5 {
+            phase * 2.0
+        } else {
+            2.0 - phase * 2.0
+        } * 2.0
+            - 1.0;
+        cx.scene.quad(Quad::fill(
+            Rect::new(x, y + dy * 1.5, 1.5, 1.2),
+            theme::EDITOR_ERROR.get(),
+        ));
+        x += 1.0;
+    }
 }
 
 /// Indent guides (D-229): faint, a little above the panel.
@@ -732,6 +882,12 @@ impl TreeView {
             detail_widths: Vec::new(),
             node_detail_colors: Vec::new(),
             checks: None,
+            problems: Default::default(),
+            badges: HashMap::new(),
+            tint_for: None,
+            tints: HashMap::new(),
+            single_click_dirs: false,
+            toggle_on_up: None,
         };
         view.root_path = shown_path(&view.tree.root);
         view.reset_rows();
@@ -846,6 +1002,44 @@ impl TreeView {
         self.colors = colors;
         self.labels.clear();
         true
+    }
+
+    /// Mark paths (from the root, `src/main.rs`) as having problems
+    /// (D-731): a red wave under their names. Whether anything changed
+    /// (repaint the view then).
+    pub fn set_problems(&mut self, problems: std::collections::HashSet<String>) -> bool {
+        if problems == self.problems {
+            return false;
+        }
+        self.problems = problems;
+        true
+    }
+
+    /// Whether the path (from the root) is marked as having problems.
+    pub fn has_problem(&self, rel: &str) -> bool {
+        self.problems.contains(rel)
+    }
+
+    /// Small icons after paths' names (D-733). Whether anything changed.
+    pub fn set_badges(&mut self, badges: HashMap<String, oxide_render::Icon>) -> bool {
+        if badges == self.badges {
+            return false;
+        }
+        self.badges = badges;
+        true
+    }
+
+    /// Rows' background tints (file colours, D-736): `f` is asked for
+    /// the rows drawn, by path from the root; `None` takes them away.
+    /// Repaint the view after.
+    pub fn set_tints(&mut self, f: Option<TintFor>) {
+        self.tint_for = f;
+        self.tints.clear();
+    }
+
+    /// A single click on a folder opens or closes it (D-730).
+    pub fn set_single_click_dirs(&mut self, on: bool) {
+        self.single_click_dirs = on;
     }
 
     /// Open files with Enter or a double-click: `f` gets the absolute path.
@@ -1266,6 +1460,7 @@ impl TreeView {
     /// folders are expanded, the selected path (else the row index) and
     /// the scroll. Repaint the whole view afterwards.
     pub fn set_tree(&mut self, tree: FileTree) {
+        self.tints.clear();
         // The owner's nodes keep their ids (D-596): by id, as names repeat.
         if self.owner_loads {
             let selected = self.selected_node();
@@ -2109,6 +2304,20 @@ impl Widget for TreeView {
             });
             let lx = x + label_x;
             let ly = y + (row_height() - line.height / s) / 2.0;
+            // Its file colour (D-736), IntelliJ's: the row's background,
+            // under the selection.
+            if let Some(f) = &self.tint_for {
+                let tint = *self
+                    .tints
+                    .entry(id)
+                    .or_insert_with(|| f(&self.tree.path(id), node.is_dir));
+                if let Some(c) = tint {
+                    cx.scene.quad(Quad::fill(
+                        Rect::new(bounds.x, y, bounds.w, row_height()),
+                        c,
+                    ));
+                }
+            }
             // The selection: as wide as the view, or the whole row when it's
             // wider (scrolled sideways with it; D-239). Under the icons and
             // text, which a layer draws after its quads.
@@ -2187,7 +2396,21 @@ impl Widget for TreeView {
                 }
                 None => cx.text.paint_line(cx.scene, line, (lx, ly)),
             }
-            let mut right = indent + label_x + line.width / s + 8.0;
+            // Problems (D-731): IntelliJ's red wave under the name.
+            if !self.problems.is_empty() && id != 0 && self.problems.contains(&self.tree.path(id)) {
+                let y0 = ((ly + line.baseline / s + 2.0) * s).round() / s;
+                wave(cx, lx, lx + line.width / s, y0);
+            }
+            // A badge after the name (a bookmark, D-733).
+            let mut badge_w = 0.0;
+            if !self.badges.is_empty()
+                && let Some(icon) = self.badges.get(&self.tree.path(id))
+            {
+                cx.text
+                    .paint_icon(cx.scene, icon, (lx + line.width / s + 4.0, iy), ICON, 1.0);
+                badge_w = ICON + 4.0;
+            }
+            let mut right = indent + label_x + line.width / s + badge_w + 8.0;
             // A label clipped short of the details: wide enough to scroll
             // it out from under them, the details still showing (D-368).
             if let Some(dl) = details_left.filter(|_| has_details) {
@@ -2378,10 +2601,28 @@ impl Widget for TreeView {
                     cx.set_needs_display_in(self.row_rect(row));
                     return true;
                 }
-                if is_dir
-                    && (*click_count == 2
-                        || (pos.0 >= arrow_x - 4.0 && pos.0 < arrow_x + ICON + 2.0))
-                {
+                let m = cx.modifiers();
+                let on_arrow = pos.0 >= arrow_x - 4.0 && pos.0 < arrow_x + ICON + 2.0;
+                // Open Directories with Single Click (D-730): a plain
+                // click opens or closes it (a double-click's second
+                // doesn't undo it).
+                let single = self.single_click_dirs
+                    && self.on_open_node.is_none()
+                    && !m.super_key()
+                    && !m.shift_key();
+                let single_open = single && is_dir && node != 0 && !on_arrow;
+                if single_open && *click_count == 2 {
+                    // Done by the first click.
+                } else if single_open && self.on_drop.is_some() {
+                    // On release, unless it's dragged.
+                    self.drag = Some(Drag {
+                        node,
+                        start: *pos,
+                        active: false,
+                        target: None,
+                    });
+                    self.toggle_on_up = Some(node);
+                } else if is_dir && ((*click_count == 2 && !single) || on_arrow || single_open) {
                     let expanded = self.is_expanded(row);
                     self.set_expanded(row, !expanded);
                     changed_from = Some(row);
@@ -2397,7 +2638,6 @@ impl Widget for TreeView {
                     });
                 }
                 // Several rows (D-251): ⌘ adds or removes one, ⇧ a range.
-                let m = cx.modifiers();
                 // A file clicked once: previewed, if the owner wants it
                 // (D-587); not when adding to the selection.
                 if self.on_preview.is_some()
@@ -2480,6 +2720,15 @@ impl Widget for TreeView {
                 } else if !d.active && std::mem::take(&mut self.clear_on_up) {
                     // A plain click on a selected row, not dragged: it alone.
                     self.clear_extra();
+                }
+                // A folder clicked once, not dragged (D-730).
+                if let Some(n) = self.toggle_on_up.take()
+                    && !d.active
+                    && let Some(row) = self.rows.iter().position(|&r| r == n)
+                {
+                    let expanded = self.is_expanded(row);
+                    self.set_expanded(row, !expanded);
+                    changed_from = Some(row);
                 }
                 true
             }
@@ -3491,6 +3740,97 @@ mod tests {
         tree.mouse_up(file, winit::event::MouseButton::Left);
         assert_eq!(*opened.borrow(), [root.join("a.rs")]);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Open Directories with Single Click (D-730): a plain click opens and
+    /// closes a folder (on release, so a dragged folder isn't), the
+    /// double-click's second click doesn't undo it; off, a click only
+    /// selects.
+    #[test]
+    fn a_single_click_opens_a_folder_when_asked() {
+        let root = std::env::temp_dir().join(format!("oxide-tree-single-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.rs"), "").unwrap();
+        let view = TreeView::new(FileTree::scan(&root).unwrap()).on_drop(|_, _, _| {});
+        let mut tree = crate::kit::WidgetTree::new();
+        let id = tree.add(view);
+        tree.set_root(id);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((400.0, 300.0), 1.0, &mut text);
+        let at = |tree: &mut crate::kit::WidgetTree| {
+            let v = tree.get_mut_quiet::<TreeView>(id).unwrap();
+            let rect = v.row_rect(1);
+            (rect.x + 80.0, rect.y + rect.h / 2.0)
+        };
+        let rows = |tree: &mut crate::kit::WidgetTree| {
+            tree.get_mut_quiet::<TreeView>(id).unwrap().row_count()
+        };
+        let src = at(&mut tree);
+        tree.mouse_down(src, winit::event::MouseButton::Left, 1);
+        tree.mouse_up(src, winit::event::MouseButton::Left);
+        assert_eq!(rows(&mut tree), 2, "off: selected, still closed");
+        tree.get_mut::<TreeView>(id)
+            .unwrap()
+            .set_single_click_dirs(true);
+        tree.mouse_down(src, winit::event::MouseButton::Left, 1);
+        tree.mouse_up(src, winit::event::MouseButton::Left);
+        assert_eq!(rows(&mut tree), 3, "opened");
+        tree.mouse_down(src, winit::event::MouseButton::Left, 2);
+        tree.mouse_up(src, winit::event::MouseButton::Left);
+        assert_eq!(
+            rows(&mut tree),
+            3,
+            "a double-click's second click leaves it"
+        );
+        tree.mouse_down(src, winit::event::MouseButton::Left, 1);
+        tree.mouse_up(src, winit::event::MouseButton::Left);
+        assert_eq!(rows(&mut tree), 2, "closed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Ignored names (D-732) leave files and folders out of a scan and of
+    /// a tree already read; a scope's view (D-735) keeps only its files
+    /// and the folders holding them.
+    #[test]
+    fn trees_lose_ignored_names_and_keep_a_scopes_files() {
+        assert!(name_glob("*.pyc", "a.pyc") && name_glob("vssver?.scc", "vssver2.scc"));
+        assert!(!name_glob("*.pyc", "a.py"));
+        let v = sample();
+        let pruned = v.tree.pruned(&|n, _| n == "a" || n == "z.rs");
+        let names: Vec<&str> = pruned.nodes.iter().map(|n| &*n.name).collect();
+        assert_eq!(names, ["root", "b", "f.rs"]);
+        assert_eq!(pruned.nodes[0].children, [1, 2]);
+        let kept = v.tree.keeping(&|rel| rel == "a/y.rs");
+        let paths: Vec<String> = (1..kept.nodes.len() as u32).map(|n| kept.path(n)).collect();
+        assert_eq!(paths, ["a", "a/y.rs"]);
+        let root = std::env::temp_dir().join(format!("oxide-tree-ignored-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("__pycache__")).unwrap();
+        std::fs::write(root.join("keep.txt"), "").unwrap();
+        std::fs::write(root.join("x.pyc"), "").unwrap();
+        let rules = ScanRules {
+            ignored: vec!["*.pyc".into(), "__pycache__".into()],
+            ..Default::default()
+        };
+        let t = FileTree::scan_rules(&root, &rules).unwrap();
+        let names: Vec<&str> = t.nodes.iter().skip(1).map(|n| &*n.name).collect();
+        assert_eq!(names, ["keep.txt"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Problem marks and badges (D-731, D-733) say whether they changed.
+    #[test]
+    fn problem_marks_and_badges_report_changes() {
+        let mut v = sample();
+        let set: std::collections::HashSet<String> = ["a".to_string(), "a/x.rs".into()].into();
+        assert!(v.set_problems(set.clone()));
+        assert!(!v.set_problems(set));
+        assert!(v.has_problem("a/x.rs") && !v.has_problem("b"));
+        let badges: HashMap<String, oxide_render::Icon> =
+            [("f.rs".to_string(), crate::icons::bookmark().clone())].into();
+        assert!(v.set_badges(badges.clone()));
+        assert!(!v.set_badges(badges));
     }
 
     #[test]

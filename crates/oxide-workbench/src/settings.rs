@@ -866,6 +866,66 @@ pub fn platform() -> Vec<SettingDef> {
             false,
         )
         .help("A file clicked once in the Project view opens in a preview tab (its title in italics), which the next one replaces, until you edit it, pin it or open it with a double-click. Space previews a file however this is set."),
+        // The Project view's behaviour (D-730), its Options ▸ Behavior.
+        SettingDef::bool(
+            "project_view.autoscroll_from_source",
+            "Always select opened file",
+            "Appearance & Behavior/Appearance",
+            false,
+        )
+        .section("Project View")
+        .help("The Project view selects the file of the editor you switch to, opening its folders."),
+        SettingDef::bool(
+            "project_view.single_click_open",
+            "Open files with single click",
+            "Appearance & Behavior/Appearance",
+            false,
+        )
+        .section("Project View")
+        .help("A file clicked once in the Project view opens in the editor (in the preview tab, if it's on), the focus staying in the tree."),
+        SettingDef::bool(
+            "project_view.single_click_dirs",
+            "Open directories with single click",
+            "Appearance & Behavior/Appearance",
+            false,
+        )
+        .section("Project View")
+        .help("A folder clicked once in the Project view opens or closes."),
+        SettingDef::bool(
+            "project_view.highlight_problems",
+            "Highlight problematic files",
+            "Appearance & Behavior/Appearance",
+            true,
+        )
+        .section("Project View")
+        .help("Files with errors, and the folders holding them, get a red wave under their names in the Project view."),
+        // IntelliJ's Editor ▸ File Types ▸ Ignored Files and Folders (D-732).
+        SettingDef::text(
+            "files.ignored",
+            "Ignored files and folders",
+            "Editor/File Types",
+            crate::folders::IGNORED_DEFAULT,
+        )
+        .help("Names of files and folders left out everywhere (the Project view, search, Find in Files, Go to File, watching for changes), separated by semicolons. * matches any run of characters, ? any one."),
+        // File colours (D-736), on the File Colors page.
+        SettingDef::bool(
+            "file_colors.enabled",
+            "Enable file colors",
+            crate::settings_dialog::FILE_COLORS_PAGE,
+            true,
+        ),
+        SettingDef::bool(
+            "file_colors.tabs",
+            "Use in editor tabs",
+            crate::settings_dialog::FILE_COLORS_PAGE,
+            true,
+        ),
+        SettingDef::bool(
+            "file_colors.project_view",
+            "Use in project view",
+            crate::settings_dialog::FILE_COLORS_PAGE,
+            true,
+        ),
         // Auto Import (D-601), IntelliJ's Editor ▸ General ▸ Auto Import.
         SettingDef::bool(
             "editor.auto_import.on_the_fly",

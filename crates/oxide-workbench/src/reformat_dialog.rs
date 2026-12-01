@@ -130,3 +130,142 @@ impl ReformatDialog {
         self.choice.set(Some(button));
     }
 }
+
+/// What Reformat Code or Optimize Imports on folders asks (D-734).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FilesChoice {
+    pub subdirectories: bool,
+    pub optimize_imports: bool,
+    /// File masks (`*.rs, !*_test.rs`), if on.
+    pub mask: Option<String>,
+}
+
+#[derive(Default)]
+struct FilesHandles {
+    subdirectories: Option<State<bool>>,
+    imports: Option<State<bool>>,
+    mask_on: Option<State<bool>>,
+    mask: Option<State<String>>,
+}
+
+#[derive(Clone)]
+struct FilesForm {
+    what: String,
+    reformat: bool,
+    dirs: bool,
+    handles: Rc<RefCell<FilesHandles>>,
+}
+
+impl PartialEq for FilesForm {
+    fn eq(&self, o: &Self) -> bool {
+        self.what == o.what && Rc::ptr_eq(&self.handles, &o.handles)
+    }
+}
+
+impl Component for FilesForm {
+    fn body(&self, cx: &mut ViewCx) -> impl View {
+        let subdirectories = cx.state(|| true);
+        let imports = cx.state(|| false);
+        let mask_on = cx.state(|| false);
+        let mask = cx.state(String::new);
+        {
+            let mut h = self.handles.borrow_mut();
+            h.subdirectories = Some(subdirectories);
+            h.imports = Some(imports);
+            h.mask_on = Some(mask_on);
+            h.mask = Some(mask);
+        }
+        let verb = if self.reformat {
+            "Reformat code in"
+        } else {
+            "Optimize imports in"
+        };
+        vstack![
+            label(format!("{verb} {}", self.what))
+                .size(12.0)
+                .secondary(),
+            self.dirs
+                .then(|| toggle("Include subdirectories", subdirectories)),
+            self.reformat.then(|| toggle("Optimize imports", imports)),
+            toggle("File mask(s)", mask_on),
+            mask_on
+                .get()
+                .then(|| oxide_ui::kit::view::text_field("*.rs, !*_test.rs", mask)),
+        ]
+        .spacing(8.0)
+        .padding(4.0)
+        .frame(Some(380.0), None)
+    }
+}
+
+/// Reformat Code / Optimize Imports on folders (D-734), IntelliJ's dialog
+/// for a directory: subfolders, imports too, a file mask.
+pub struct FilesDialog {
+    pub overlay: WidgetId,
+    choice: Rc<Cell<Option<usize>>>,
+    handles: Rc<RefCell<FilesHandles>>,
+    /// Reformat Code (else Optimize Imports).
+    pub reformat: bool,
+}
+
+impl FilesDialog {
+    /// Show it for `what` ("directory src"); `dirs`: folders among them.
+    pub fn show(tree: &mut WidgetTree, reformat: bool, what: &str, dirs: bool) -> Self {
+        let handles: Rc<RefCell<FilesHandles>> = Rc::default();
+        let form = FilesForm {
+            what: what.to_string(),
+            reformat,
+            dirs,
+            handles: handles.clone(),
+        };
+        let title = if reformat {
+            "Reformat Code"
+        } else {
+            "Optimize Imports"
+        };
+        let (overlay, choice) = Dialog::show_with(
+            tree,
+            title,
+            &[],
+            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
+                oxide_ui::kit::view::hosting(tree, body, form);
+            })),
+            &["Run", "Cancel"],
+            0,
+            1,
+        );
+        Self {
+            overlay,
+            choice,
+            handles,
+            reformat,
+        }
+    }
+
+    /// Each frame: the answer once given (`Some(None)`: cancelled).
+    pub fn sync(&mut self, tree: &mut WidgetTree) -> Option<Option<FilesChoice>> {
+        let c = self.choice.take()?;
+        tree.close_overlay(self.overlay);
+        if c != 0 {
+            return Some(None);
+        }
+        Some(Some(self.answer()))
+    }
+
+    pub fn answer(&self) -> FilesChoice {
+        let h = self.handles.borrow();
+        let get = |s: &Option<State<bool>>| s.as_ref().is_some_and(|s| s.get());
+        FilesChoice {
+            subdirectories: get(&h.subdirectories),
+            optimize_imports: get(&h.imports),
+            mask: get(&h.mask_on)
+                .then(|| h.mask.as_ref().map(|m| m.get()))
+                .flatten(),
+        }
+    }
+
+    /// Run as if chosen (tests).
+    pub fn choose_for_tests(&self, button: usize) {
+        self.choice.set(Some(button));
+    }
+}

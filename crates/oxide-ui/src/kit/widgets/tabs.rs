@@ -91,6 +91,9 @@ pub struct TabItem {
     /// A preview, reused for the next file opened the same way until it's
     /// edited or kept (D-587): its title in italics.
     pub preview: bool,
+    /// Its file's colour (D-736, IntelliJ's file colours by scope): the
+    /// tab's background when it isn't selected.
+    pub tint: Option<crate::theme::Paint>,
 }
 
 /// Called with the tab index.
@@ -1184,7 +1187,12 @@ impl Widget for TabBar {
                         .border(1.0, border.get()),
                 );
             } else if self.hover == Some(i) {
+                if let Some(t) = self.tabs[i].tint {
+                    cx.scene.quad(Quad::fill(pill, t.get()).rounded(RADIUS));
+                }
                 cx.scene.quad(Quad::fill(pill, HOVER.get()).rounded(RADIUS));
+            } else if let Some(t) = self.tabs[i].tint {
+                cx.scene.quad(Quad::fill(pill, t.get()).rounded(RADIUS));
             }
             let mut x = r.x + self.pad();
             if let Some(icon) = &self.tabs[i].icon {

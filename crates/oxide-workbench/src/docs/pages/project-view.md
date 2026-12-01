@@ -3,7 +3,7 @@ id: project-view
 title: The Project view
 group: Tool windows
 order: 41
-summary: The Project tool window's file tree: opening files, file icons and Git colours, folder kinds such as sources, tests and excluded, creating, renaming, moving, copying and deleting files, and its context menu.
+summary: The Project tool window's file tree: opening files (with a single click if you like), following the editor, file icons, Git colours and problem files, folder kinds such as sources, tests and excluded, ignored files, creating, renaming, moving, copying and deleting files, views of a scope, and its context menu.
 ---
 The Project tool window shows your project's files and folders as a tree. It opens on the left when you open a project; toggle it with {{action:toolwindow.project}}.
 
@@ -11,11 +11,12 @@ The Project tool window shows your project's files and folders as a tree. It ope
 
 - Press Enter or double-click a file to open it in the editor. If it's already open, its tab is selected.
 - Press Space to preview the selected file in the editor's preview tab without leaving the tree. With **Settings ▸ Editor ▸ General ▸ Enable preview tab** on, clicking a file once previews it too (see [Editor tabs](doc:editor#editor-tabs)).
-- Press Enter or double-click a folder to open or close it; the Right and Left arrows do the same.
+- With **Open Files with Single Click** on (see [Options](#options)), clicking a file once opens it, and the focus stays in the tree.
+- Press Enter or double-click a folder to open or close it; the Right and Left arrows do the same. With **Open Directories with Single Click** on, one click does it.
 - Start typing to search the tree (speed search): the matching rows are highlighted and the Up and Down arrows jump between matches. Escape closes the search.
 - {{action:tree.expandAll}} and {{action:tree.collapseAll}} open and close every folder (Expand All leaves excluded folders closed).
 
-Hidden folders such as `.git`, `.hg`, `.svn` and `.idea` aren't shown. The tree updates by itself when files change on disk, whether you change them in OxIDE, in the terminal or in another app.
+Hidden folders such as `.git`, `.hg`, `.svn` and `.idea` aren't shown, nor are [ignored files and folders](#ignored-files-and-folders). The tree updates by itself when files change on disk, whether you change them in OxIDE, in the terminal or in another app.
 
 ## The header's buttons
 
@@ -27,20 +28,41 @@ Hover over the Project window to show its header's buttons:
 | Select Opened File | Selects the file you're editing in the tree, opening its folders |
 | Expand All | Opens every folder |
 | Collapse All | Closes every folder |
-| Options (⋮) | Move To ▸ another place, or Hide |
+| Options (⋮) | Behavior ▸ (see [Options](#options)), Move To ▸ another place, or Hide |
 | Hide (—) | Hides the Project window |
 
 When the window is narrow, Select Opened File, Expand All and Collapse All drop out of the header first, then New….
 
+## Options
+
+The header's **Options** (⋮) ▸ **Behavior** has the Project view's behaviour toggles, as IntelliJ's; each is ticked when on and is kept as a setting (**Settings ▸ Appearance & Behavior ▸ Appearance ▸ Project View**):
+
+| Option | What it does |
+|---|---|
+| Always Select Opened File | The tree selects the file of the editor you switch to, opening its folders (IntelliJ's autoscroll from source) |
+| Open Files with Single Click | Clicking a file once opens it (in the preview tab, if that's on), the focus staying in the tree |
+| Open Directories with Single Click | Clicking a folder once opens or closes it |
+| Enable Preview Tab | A file clicked once shows in the preview tab (**Settings ▸ Editor ▸ General ▸ Enable preview tab**) |
+
 ## Views of the project
 
-A language's profile can add other views of your project beside the files. When it does, the window's title becomes a menu (**Project ▾**): choose a view from it to switch. With only the files to show, the title is a plain "Project".
+The window's title is a menu (**Project ▾**): choose what the tree shows from it.
+
+- **Project**: all the project's files.
+- **A scope**: only the files in it, and the folders that hold them: **Project Files**, **Project Production Files**, **Project Test Files**, **Open Files**, **Changed Files**, then your own scopes (see [Scopes and file colours](doc:scopes)). The view follows as files open, change or appear.
+- A language's profile can add other views of your project (such as a build tool's own), listed after Project.
 
 ## File icons and colours
 
 Each file has its type's icon: languages and profiles supply icons for their own files (source files, a build tool's project files), and other files get a generic icon for their kind.
 
 In a Git repository, file names are coloured by their status, as in IntelliJ: modified files blue, new files green, untracked files red, and files with merge conflicts in their own red. Turn this off with **Settings ▸ Version Control ▸ Git ▸ Colour file names by their status**.
+
+**Problem files:** a file with errors gets a red wave under its name, as in IntelliJ, and so do the folders that hold it, up to the project's: you can see where the errors are without opening anything. The errors are those the language servers report for the whole project (their checks) and for the files you have open. Turn this off with **Settings ▸ Appearance & Behavior ▸ Appearance ▸ Highlight problematic files**.
+
+**File colours:** files in a scope you've given a colour have that colour as their row's background (see [File colours](doc:scopes#file-colours)).
+
+**Bookmarks:** a file or folder you've bookmarked has a bookmark after its name (see [the context menu](#the-context-menu)).
 
 ## Folder kinds: sources, tests and excluded
 
@@ -62,6 +84,12 @@ The active language profiles mark folders for you, from your project's layout: t
 ### Marking a folder
 
 Right-click a folder and choose **Mark Directory as ▸**, then a kind. To undo, choose **Unmark as …** (or **Cancel Exclusion** for an excluded folder) from the same menu. Marking a folder back to what its profile says drops your mark. Your marks are saved per project and applied when you open it again.
+
+## Ignored files and folders
+
+Files and folders whose names match **Settings ▸ Editor ▸ File Types ▸ Ignored files and folders** are left out everywhere: the Project view, [Search Everywhere](doc:search-everywhere), Go to File, [Find in Files](doc:find-replace) and watching for changes. Unlike excluded folders, they don't show in the tree at all.
+
+The setting is a list of names separated by semicolons, where `*` matches any run of characters and `?` any one. It starts as IntelliJ's: `*.pyc;*.pyo;*.rbc;*.yarb;*~;.DS_Store;.git;.hg;.svn;CVS;__pycache__;_svn;vssver.scc;vssver2.scc;`. Change it and the tree is read again.
 
 ## Creating files and folders
 
@@ -110,17 +138,32 @@ Right-click a file or folder to select it and open its menu:
 | New ▸ File / Directory | Creates a file or folder there |
 | Cut, Copy, Paste | Moves or copies files (see above) |
 | Copy Path/Reference… ▸ | Copies the Absolute Path, the Path From Project Root, or the File Name |
+| Find Usages | Finds what refers to the file or folder, in the Find window: the places the language servers would change if it were renamed (a module's declaration and paths, an import) and the languages' own references to files. See [Finding usages](#finding-usages-of-a-file) |
+| Find in Files…, Replace in Files… | [Find in Files](doc:find-replace) or Replace in Files in that folder (folders only) |
+| Inspect Code… | The errors and warnings in the files, or in everything in the folders, in the [Problems](doc:problems) window's Code Analysis tab |
+| Refactor ▸ Rename…, Move…, Copy… | Renames it, moves it, or copies it beside itself under a name you give |
+| Bookmarks ▸ Add Bookmark, Remove Bookmark | Bookmarks the file or folder itself, shown with a bookmark in the tree and listed by **Show All Bookmarks** ({{keys:ide.showBookmarks}}), where choosing it opens the file or selects the folder |
+| Reformat Code, Optimize Imports | On a file, at once, as in the editor. On a folder (or several items), a dialog first: **Include subdirectories**, **Optimize imports** too, and **File mask(s)** such as `*.rs, !*_test.rs`. Each file whose language has a server is reformatted and saved, a batch at a time |
 | Rename… | Renames the file or folder |
 | Move… | Moves them to another folder, asking which |
 | Delete… | Moves it to the Trash, after asking |
+| Override File Type | Treats the file as another type (Plain text or a language's), for highlighting, its language server and the rest; **Revert File Type Override** puts it back. Remembered with the project |
 | Run '…', Debug '…' | Runs or debugs the file's program, for a file with one (a ▶ that isn't a test, such as a program's entry point), as its ▶ would: a temporary configuration, selected in the title bar. See [Run configurations](doc:run-configurations) |
 | Run '…', Debug '…' (tests) | Runs or debugs the tests in the file, for a file with tests, or in the folder, where the project's tooling knows how (for example a Rust package's `tests` folder or the project's own folder), or in all the selected files with tests when several are selected. {{action:run.runContext}} with them selected does the same. See [Tests](doc:tests) |
 | Open In ▸ Finder | Shows it in the Finder (the file manager on other systems) |
 | Open In ▸ Terminal | Opens a new [terminal](doc:terminal) session in that folder |
+| Local History ▸ Show History | The file's [Local History](doc:local-history) (files only) |
+| Reload from Disk | Reads the open files there again from the disk, asking first if you've unsaved changes; a folder's tree is read again too |
+| Compare With… | Compares the file with another you choose, in a diff (**Compare Files** when two files are selected) |
+| Compare File with Editor | Compares the file with the one you're editing |
 | Mark Directory as ▸ | Sets a folder's kind (folders only) |
 
 The project's own folder has no Cut, Copy, Rename, Move, Delete or Mark Directory as.
 
+### Finding usages of a file
+
+**Find Usages** on a file or folder lists what names it, as IntelliJ's: where a language's code refers to a file as a module or an import, the places its language server would change if the file were renamed, and paths to it in the language's own file references. The results open in the Find window. Files whose languages have no server only find their language's file references.
+
 ## Finding the file you're editing
 
-Click **Select Opened File** in the header to reveal the active editor's file in the tree. See also [breadcrumbs](doc:navigation#breadcrumbs), which show the file's path in the status bar.
+Click **Select Opened File** in the header to reveal the active editor's file in the tree, or turn on **Options ▸ Behavior ▸ Always Select Opened File** to have the tree follow the editor. See also [breadcrumbs](doc:navigation#breadcrumbs), which show the file's path in the status bar.

@@ -205,6 +205,11 @@ impl PopUpButton {
         self.selected.get()
     }
 
+    /// Its options' titles.
+    pub fn options(&self) -> &[String] {
+        &self.options
+    }
+
     /// The chosen option's title (what it shows).
     pub fn selected_title(&self) -> &str {
         self.title()

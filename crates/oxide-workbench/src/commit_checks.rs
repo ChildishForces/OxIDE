@@ -308,7 +308,11 @@ impl Workbench {
     }
 
     /// The editor showing `path`, or a hidden one opened for the checks.
-    fn editor_for_check(&mut self, tree: &mut WidgetTree, path: &Path) -> Option<WidgetId> {
+    pub(crate) fn editor_for_check(
+        &mut self,
+        tree: &mut WidgetTree,
+        path: &Path,
+    ) -> Option<WidgetId> {
         if let Some((e, _)) = self.all_docs().into_iter().find(|(_, p)| p == path) {
             return Some(e);
         }
