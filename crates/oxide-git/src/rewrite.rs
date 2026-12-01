@@ -150,6 +150,34 @@ pub fn rebase_commits(
     Ok((base, commits))
 }
 
+/// Rebase… interactively (S15): the commits on the current branch after
+/// `upstream` (`upstream..HEAD`), oldest first, with `upstream` as the
+/// base they're rebased onto.
+pub fn commits_after(
+    root: &Path,
+    upstream: &str,
+) -> Result<(Option<String>, Vec<crate::Commit>), String> {
+    let range = format!("{upstream}..HEAD");
+    let merges = git(root, &["rev-list", "--merges", &range])?;
+    if !merges.trim().is_empty() {
+        return Err("There are merge commits in the way; rewriting would flatten them".into());
+    }
+    let format = format!(
+        "--format=%H{f}%P{f}%an{f}%ae{f}%at{f}%ai{f}%B{r}",
+        f = crate::cli::FIELD,
+        r = crate::cli::RECORD
+    );
+    let mut commits = crate::cli::parse_log(&crate::cli::git_raw(
+        root,
+        &["log", &format, "--reverse", &range],
+    )?);
+    commits.retain(|c| !c.id.is_empty());
+    if commits.is_empty() {
+        return Err(format!("Nothing to rebase: no commits after {upstream}"));
+    }
+    Ok((Some(upstream.to_string()), commits))
+}
+
 /// The parent of `id` (`None`: it's a root commit).
 pub fn parent(root: &Path, id: &str) -> Option<String> {
     git(root, &["rev-parse", "--verify", "-q", &format!("{id}^")])
@@ -225,6 +253,16 @@ fn todo(steps: &[Step], files: &mut Vec<PathBuf>) -> Result<String, String> {
 /// one of them, oldest first). Local changes are stashed around it; a
 /// conflict stops it, to be continued or aborted as any rebase.
 pub fn rewrite(root: &Path, base: Option<&str>, steps: &[Step]) -> Result<String, String> {
+    rewrite_onto(root, None, base, steps)
+}
+
+/// [`rewrite`], the commits going onto `onto` (`--onto`) when given.
+pub fn rewrite_onto(
+    root: &Path,
+    onto: Option<&str>,
+    base: Option<&str>,
+    steps: &[Step],
+) -> Result<String, String> {
     let mut messages = Vec::new();
     let todo = temp("todo", &todo(steps, &mut messages)?)?;
     let seq = format!("sequence.editor=cp {}", quoted(&todo));
@@ -237,6 +275,9 @@ pub fn rewrite(root: &Path, base: Option<&str>, steps: &[Step]) -> Result<String
         "-i",
         "--autostash",
     ];
+    if let Some(o) = onto {
+        a.extend(["--onto", o]);
+    }
     match base {
         Some(b) => a.push(b),
         None => a.push("--root"),

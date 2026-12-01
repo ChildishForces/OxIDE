@@ -337,6 +337,9 @@ pub struct RebaseDialog {
     list: Rc<Cell<Option<WidgetId>>>,
     reword: Option<(MessageDialog, usize)>,
     pub base: Option<String>,
+    /// Rebase… with `--onto` (S15): the commits after `base` go onto
+    /// this instead.
+    pub onto: Option<String>,
 }
 
 impl RebaseDialog {
@@ -430,6 +433,7 @@ impl RebaseDialog {
             list,
             reword: None,
             base,
+            onto: None,
         }
     }
 

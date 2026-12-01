@@ -255,6 +255,73 @@ pub fn pull_from(root: &Path, remote_branch: &str, rebase: bool) -> Result<Strin
     })
 }
 
+/// The Pull dialog (S15): `branch` of `remote` into the current branch,
+/// with the options chosen (`--rebase`, `--ff-only`, `--no-ff`,
+/// `--squash`, `--no-commit`, `--no-verify`); local changes saved around
+/// it. A merge's message is git's own (no editor).
+pub fn pull_with(
+    root: &Path,
+    remote: &str,
+    branch: &str,
+    flags: &[String],
+) -> Result<String, String> {
+    let mut a: Vec<&str> = vec!["-c", "core.editor=true", "pull"];
+    if !flags.iter().any(|f| f == "--rebase") {
+        a.push("--no-rebase");
+        a.push("--no-edit");
+    }
+    a.extend(flags.iter().map(String::as_str));
+    a.extend(["--", remote, branch]);
+    preserving(root, "Local changes saved before update", || git(root, &a))
+}
+
+/// The Merge dialog (S15): `rev` (a branch, local or `origin/x`, or a
+/// tag) into the current branch with the options chosen (`--no-ff`,
+/// `--ff-only`, `--squash`, `--no-commit`, `--no-verify`,
+/// `--allow-unrelated-histories`), and `message` as the merge commit's
+/// (`-m`) when given.
+pub fn merge_with(
+    root: &Path,
+    rev: &str,
+    flags: &[String],
+    message: Option<&str>,
+) -> Result<String, String> {
+    let mut a: Vec<&str> = vec!["-c", "core.editor=true", "merge"];
+    a.extend(flags.iter().map(String::as_str));
+    match message {
+        Some(m) => a.extend(["-m", m]),
+        None => a.push("--no-edit"),
+    }
+    a.push(rev);
+    preserving(root, "Local changes saved before merge", || git(root, &a))
+}
+
+/// The Rebase dialog (S15): the current branch (or `branch`) onto
+/// `upstream` (`None` with `--root`), or with `onto` its commits after
+/// `upstream` onto `onto` (`--onto`), with the options chosen
+/// (`--rebase-merges`, `--keep-empty`, `--root`, `--update-refs`,
+/// `--autosquash`). Never interactive here: that's OxIDE's own (D-663).
+pub fn rebase_with(
+    root: &Path,
+    upstream: Option<&str>,
+    onto: Option<&str>,
+    branch: Option<&str>,
+    flags: &[String],
+) -> Result<String, String> {
+    let mut a: Vec<&str> = vec!["-c", "core.editor=true", "rebase"];
+    a.extend(flags.iter().map(String::as_str));
+    if let Some(o) = onto {
+        a.extend(["--onto", o]);
+    }
+    if let Some(u) = upstream {
+        a.push(u);
+    }
+    if let Some(b) = branch {
+        a.push(b);
+    }
+    preserving(root, "Local changes saved before rebase", || git(root, &a))
+}
+
 /// Update a local branch that isn't current: fetch its remote, then
 /// fast-forward it to what it tracks.
 pub fn update_branch(root: &Path, name: &str) -> Result<String, String> {
@@ -446,6 +513,58 @@ mod tests {
 
     fn head(w: &Path) -> String {
         git(w, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap()
+    }
+
+    /// The Pull, Merge and Rebase dialogs' operations (S15) with options.
+    #[test]
+    fn pull_merge_and_rebase_with_options() {
+        let w = repo("opts");
+        let up = w.parent().unwrap().join("up");
+        let commit = |d: &Path, f: &str, m: &str| {
+            std::fs::write(d.join(f), format!("{m}\n")).unwrap();
+            git(d, &["add", "."]).unwrap();
+            git(d, &["commit", "-qm", m]).unwrap();
+        };
+        let count = |d: &Path, r: &str| git(d, &["rev-list", "--count", r]).unwrap();
+        // Upstream moves on; a local commit too: --ff-only refuses, and
+        // --rebase replays the local one on top (no merge commit).
+        commit(&up, "u.txt", "upstream");
+        commit(&w, "l.txt", "local");
+        let flags = |f: &[&str]| f.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(pull_with(&w, "origin", "main", &flags(&["--ff-only"])).is_err());
+        pull_with(&w, "origin", "main", &flags(&["--rebase"])).unwrap();
+        assert_eq!(count(&w, "HEAD"), "3", "one, upstream, local");
+        assert_eq!(git(&w, &["rev-list", "--merges", "HEAD"]).unwrap(), "");
+        // Merge --no-ff with a message: a merge commit with it.
+        git(&w, &["switch", "-q", "-c", "side"]).unwrap();
+        commit(&w, "s.txt", "side");
+        git(&w, &["switch", "-q", "main"]).unwrap();
+        merge_with(&w, "side", &flags(&["--no-ff"]), Some("Merge side in")).unwrap();
+        assert_eq!(
+            git(&w, &["log", "-1", "--format=%s"]).unwrap(),
+            "Merge side in"
+        );
+        // --squash: the changes staged, nothing committed.
+        git(&w, &["switch", "-q", "-c", "sq", "HEAD~1"]).unwrap();
+        commit(&w, "q.txt", "sq");
+        git(&w, &["switch", "-q", "main"]).unwrap();
+        let before = count(&w, "HEAD");
+        merge_with(&w, "sq", &flags(&["--squash"]), None).unwrap();
+        assert_eq!(count(&w, "HEAD"), before);
+        assert_eq!(
+            git(&w, &["diff", "--cached", "--name-only"]).unwrap(),
+            "q.txt"
+        );
+        git(&w, &["reset", "-q", "--hard"]).unwrap();
+        // Rebase another branch (sq) onto main, --onto: only its own
+        // commit moves.
+        rebase_with(&w, Some("side"), Some("main"), Some("sq"), &[]).unwrap();
+        assert_eq!(head(&w), "sq");
+        assert_eq!(
+            git(&w, &["rev-parse", "HEAD~1"]).unwrap(),
+            git(&w, &["rev-parse", "main"]).unwrap()
+        );
+        let _ = std::fs::remove_dir_all(w.parent().unwrap());
     }
 
     #[test]

@@ -64,6 +64,7 @@ mod gear;
 mod git;
 mod git_branches;
 mod git_console;
+mod git_op_dialog;
 mod git_worktrees;
 mod hierarchy;
 pub mod hierarchy_query;
@@ -252,6 +253,9 @@ pub mod workbench_actions {
     /// Git ▸ Fetch, Pull, Push… (IntelliJ's ⌘⇧K; D-152).
     pub const GIT_FETCH: Action = Action::new("git.fetch");
     pub const GIT_PULL: Action = Action::new("git.pull");
+    /// Git ▸ Merge… and Rebase… (S15): IntelliJ's dialogs, as Pull's.
+    pub const GIT_MERGE: Action = Action::new("git.merge");
+    pub const GIT_REBASE: Action = Action::new("git.rebase");
     pub const GIT_PUSH: Action = Action::new("git.push");
     /// Git ▸ Manage Remotes… (S15): the Git Remotes dialog.
     pub const GIT_MANAGE_REMOTES: Action = Action::new("git.manageRemotes");
@@ -2050,6 +2054,10 @@ pub struct Workbench {
     version_pairs: Vec<(PathBuf, String, String)>,
     /// A history operation's dialog open (D-663).
     history_dialog: Option<HistoryDialog>,
+    /// Git ▸ Pull…, Merge… or Rebase… (S15), open.
+    op_dialog: Option<git_op_dialog::OpDialog>,
+    /// Rebase…'s `--onto` for the interactive rebase it opened.
+    rebase_onto: Option<String>,
     /// A changelist's name being asked (D-669).
     list_dialog: Option<(history_dialogs::TextDialog, ListName)>,
     /// Stash Changes or Unstash Changes open (D-666).
@@ -2705,7 +2713,9 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (GIT_APPLY_PATCH, "Apply Patch…"),
         (GIT_APPLY_PATCH_CLIPBOARD, "Apply Patch from Clipboard"),
         (GIT_FETCH, "Fetch"),
-        (GIT_PULL, "Pull"),
+        (GIT_PULL, "Pull…"),
+        (GIT_MERGE, "Merge…"),
+        (GIT_REBASE, "Rebase…"),
         (GIT_MANAGE_REMOTES, "Manage Remotes…"),
         (GIT_ANNOTATE, "Annotate with Git Blame"),
         (GIT_RESOLVE, "Resolve Conflicts…"),
@@ -3683,6 +3693,8 @@ impl Workbench {
             list_dialog: None,
             stash_dialog: None,
             remotes_dialog: None,
+            op_dialog: None,
+            rebase_onto: None,
             push_define: None,
             save_patch: None,
             shelf_store,
@@ -17061,6 +17073,8 @@ impl Workbench {
                             MenuItem::Separator,
                             MenuItem::Action(GIT_FETCH),
                             MenuItem::Action(GIT_PULL),
+                            MenuItem::Action(GIT_MERGE),
+                            MenuItem::Action(GIT_REBASE),
                             MenuItem::Action(GIT_PUSH),
                             MenuItem::Separator,
                             MenuItem::Action(GIT_MANAGE_REMOTES),
@@ -18201,10 +18215,15 @@ impl Workbench {
                             .current
                             .clone()
                             .unwrap_or_else(|| "HEAD".into());
-                        let d = rebase_dialog::RebaseDialog::show(tree, &branch, base, &commits);
+                        let mut d =
+                            rebase_dialog::RebaseDialog::show(tree, &branch, base, &commits);
+                        d.onto = self.rebase_onto.take();
                         self.history_dialog = Some(HistoryDialog::Rebase(d));
                     }
-                    Err(e) => self.notice = Some(format!("Can't rebase: {}", first_line(&e))),
+                    Err(e) => {
+                        self.rebase_onto = None;
+                        self.notice = Some(format!("Can't rebase: {}", first_line(&e)))
+                    }
                 },
                 git::Done::History { id, result } => match result {
                     Ok(commits) => self.git_log.set_history(tree, id, commits),
@@ -18290,6 +18309,7 @@ impl Workbench {
         self.run_commit(tree);
         self.run_commit_box(tree);
         self.run_remotes_dialog(tree);
+        self.run_op_dialog(tree);
         // The Log asks once it's built (the window opened).
         if self.git_log.built() && !self.log_asked {
             self.log_asked = true;
@@ -20204,9 +20224,7 @@ impl Workbench {
                 self.perform_action_without_cx(tree, &GIT_FETCH);
             }
             Outcome::Run(act) => match act {
-                Act::UpdateProject => {
-                    self.perform_action_without_cx(tree, &GIT_PULL);
-                }
+                Act::UpdateProject => self.update_current(),
                 Act::Commit => {
                     self.perform_action_without_cx(tree, &GIT_COMMIT);
                 }
@@ -20298,9 +20316,7 @@ impl Workbench {
                         ops::pull_from(root, &name, rebase)
                     });
                 }
-                Op::Update { current: true, .. } => {
-                    self.perform_action_without_cx(tree, &GIT_PULL);
-                }
+                Op::Update { current: true, .. } => self.update_current(),
                 Op::Update { name, .. } => {
                     self.git.run(&format!("Update {name}"), move |root| {
                         ops::update_branch(root, &name)
@@ -21566,6 +21582,169 @@ impl Workbench {
         self.show_ctx_menu(tree, entries, acts, at);
     }
 
+    /// Update the current branch from its upstream, as git's
+    /// configuration says (the branch widget's and branches' Update).
+    fn update_current(&mut self) {
+        self.git.run("Update", oxide_git::cli::pull);
+    }
+
+    /// What Pull…, Merge… or Rebase… start with (S15): the branches, the
+    /// remotes and theirs, and the current branch's upstream chosen.
+    fn op_setup(&self, kind: git_op_dialog::OpKind) -> git_op_dialog::OpSetup {
+        let b = &self.git.branches;
+        let current = b.current.clone().unwrap_or_else(|| "HEAD".into());
+        let upstream = b.current_ref().and_then(|r| r.upstream.clone());
+        let remote_branches: Vec<String> = b
+            .remote
+            .iter()
+            .filter(|r| !r.ends_with("/HEAD"))
+            .cloned()
+            .collect();
+        let mut remotes: Vec<(String, Vec<String>)> = Vec::new();
+        for r in &remote_branches {
+            let Some((remote, branch)) = r.split_once('/') else {
+                continue;
+            };
+            match remotes.iter_mut().find(|(n, _)| n == remote) {
+                Some((_, v)) => v.push(branch.to_string()),
+                None => remotes.push((remote.to_string(), vec![branch.to_string()])),
+            }
+        }
+        let local: Vec<String> = b.local.clone();
+        let branches: Vec<String> = local
+            .iter()
+            .filter(|l| kind != git_op_dialog::OpKind::Merge || **l != current)
+            .chain(remote_branches.iter())
+            .cloned()
+            .collect();
+        let (remote, target) = match (kind, &upstream) {
+            (git_op_dialog::OpKind::Pull, Some(u)) => u
+                .split_once('/')
+                .map(|(r, b)| (r.to_string(), b.to_string()))
+                .unwrap_or_default(),
+            (git_op_dialog::OpKind::Pull, None) => {
+                let r = remotes
+                    .iter()
+                    .find(|(n, _)| n == "origin")
+                    .or(remotes.first());
+                let name = r.map(|(n, _)| n.clone()).unwrap_or_default();
+                let branch = r
+                    .and_then(|(_, v)| v.iter().find(|x| **x == current).or(v.first()))
+                    .cloned()
+                    .unwrap_or_default();
+                (name, branch)
+            }
+            (_, Some(u)) => (String::new(), u.clone()),
+            (_, None) => (
+                String::new(),
+                branches
+                    .iter()
+                    .find(|x| **x != current)
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+        };
+        git_op_dialog::OpSetup {
+            current,
+            remotes,
+            branches,
+            local,
+            remote,
+            target,
+        }
+    }
+
+    fn show_op_dialog(&mut self, tree: &mut WidgetTree, kind: git_op_dialog::OpKind) {
+        if self.op_dialog.is_some() {
+            return;
+        }
+        let setup = self.op_setup(kind);
+        if kind == git_op_dialog::OpKind::Pull && setup.remotes.is_empty() {
+            self.notice =
+                Some("No remotes to pull from: add one with Git ▸ Manage Remotes…".into());
+            return;
+        }
+        self.op_dialog = Some(git_op_dialog::OpDialog::show(tree, kind, setup));
+    }
+
+    /// Pull…, Merge… or Rebase…, answered: run it off the UI thread, local
+    /// changes saved around it; Rebase's interactive mode opens OxIDE's
+    /// interactive rebase on the commits it would move.
+    fn run_op_dialog(&mut self, tree: &mut WidgetTree) {
+        let Some(d) = self.op_dialog.as_mut() else {
+            return;
+        };
+        let Some(answer) = d.sync(tree) else { return };
+        self.op_dialog = None;
+        let Some(r) = answer else { return };
+        self.save_everything(tree);
+        self.run_op_request(r);
+    }
+
+    fn run_op_request(&mut self, r: git_op_dialog::OpRequest) {
+        use git_op_dialog::OpKind;
+        use oxide_git::branch_ops as ops;
+        let cur = self
+            .git
+            .branches
+            .current
+            .clone()
+            .unwrap_or_else(|| "HEAD".into());
+        match r.kind {
+            OpKind::Pull => {
+                if r.target.is_empty() {
+                    self.notice = Some("Choose a branch to pull".into());
+                    return;
+                }
+                let title = format!("Pull {}/{} into {cur}", r.remote, r.target);
+                self.git.run(&title, move |root| {
+                    ops::pull_with(root, &r.remote, &r.target, &r.flags)
+                });
+            }
+            OpKind::Merge => {
+                if r.target.is_empty() {
+                    self.notice = Some("Choose a branch to merge".into());
+                    return;
+                }
+                self.branch_memory.push_recent(&r.target);
+                let title = format!("Merge {} into {cur}", r.target);
+                self.git.run(&title, move |root| {
+                    ops::merge_with(root, &r.target, &r.flags, r.message.as_deref())
+                });
+            }
+            OpKind::Rebase if r.interactive => {
+                let upstream = r.target.clone();
+                self.rebase_onto = r.onto.clone();
+                self.git.spawn(move |root| {
+                    git::Done::RebaseCommits(oxide_git::rewrite::commits_after(root, &upstream))
+                });
+            }
+            OpKind::Rebase => {
+                let upstream = (!r.target.is_empty()).then_some(r.target.clone());
+                if upstream.is_none() && !r.flags.iter().any(|f| f == git_op_dialog::ROOT) {
+                    self.notice = Some("Choose a branch to rebase onto".into());
+                    return;
+                }
+                let what = r.branch.clone().unwrap_or(cur);
+                let to = r.onto.clone().or(upstream.clone()).unwrap_or_default();
+                let title = if to.is_empty() {
+                    format!("Rebase {what}")
+                } else {
+                    format!("Rebase {what} onto {to}")
+                };
+                self.git.run(&title, move |root| {
+                    ops::rebase_with(
+                        root,
+                        upstream.as_deref(),
+                        r.onto.as_deref(),
+                        r.branch.as_deref(),
+                        &r.flags,
+                    )
+                });
+            }
+        }
+    }
+
     /// Git ▸ Manage Remotes… (S15): what the dialog asks, each change run
     /// off the UI thread and answered with the remotes again.
     fn run_remotes_dialog(&mut self, tree: &mut WidgetTree) {
@@ -21882,11 +22061,11 @@ impl Workbench {
                     Err(e) => self.notice = Some(e),
                     Ok(None) => self.history_dialog = None,
                     Ok(Some(steps)) => {
-                        let base = r.base.clone();
+                        let (base, onto) = (r.base.clone(), r.onto.clone());
                         self.history_dialog = None;
                         self.save_everything(tree);
                         self.git.run("Rebased", move |root| {
-                            rewrite::rewrite(root, base.as_deref(), &steps)
+                            rewrite::rewrite_onto(root, onto.as_deref(), base.as_deref(), &steps)
                         });
                     }
                 }
@@ -23531,8 +23710,15 @@ impl Workbench {
             self.show_branches(tree, anchor);
         } else if *action == GIT_FETCH {
             self.git.run("Fetch", oxide_git::cli::fetch);
-        } else if *action == GIT_PULL {
-            self.git.run("Pull", oxide_git::cli::pull);
+        } else if *action == GIT_PULL || *action == GIT_MERGE || *action == GIT_REBASE {
+            let kind = if *action == GIT_PULL {
+                git_op_dialog::OpKind::Pull
+            } else if *action == GIT_MERGE {
+                git_op_dialog::OpKind::Merge
+            } else {
+                git_op_dialog::OpKind::Rebase
+            };
+            self.show_op_dialog(tree, kind);
         } else if *action == GIT_PUSH {
             self.start_push(None, None, false);
         } else if *action == GIT_MANAGE_REMOTES {
@@ -24400,6 +24586,8 @@ impl WindowDelegate for Workbench {
                 && [
                     GIT_FETCH,
                     GIT_PULL,
+                    GIT_MERGE,
+                    GIT_REBASE,
                     GIT_PUSH,
                     GIT_COMMIT,
                     GIT_BRANCHES,
@@ -26848,6 +27036,108 @@ mod tests {
             std::fs::read_to_string(dir.join("b.txt")).unwrap() == "b1\n"
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Git ▸ Pull…, Merge… and Rebase… (S15) on a clone: what they start
+    /// with, options from Modify options, and what they do.
+    #[test]
+    fn pull_merge_and_rebase_dialogs() {
+        let base = std::env::temp_dir().join(format!("oxide-opdlg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let up = base.join("up");
+        std::fs::create_dir_all(&up).unwrap();
+        let g = |d: &Path, a: &[&str]| oxide_git::cli::git(d, a).unwrap();
+        let commit = |d: &Path, f: &str, m: &str| {
+            std::fs::write(d.join(f), format!("{m}\n")).unwrap();
+            g(d, &["add", "."]);
+            g(d, &["commit", "-qm", m]);
+        };
+        g(&up, &["init", "-q", "-b", "main"]);
+        g(&up, &["config", "user.email", "t@t"]);
+        g(&up, &["config", "user.name", "T"]);
+        commit(&up, "a.txt", "one");
+        g(&base, &["clone", "-q", "up", "work"]);
+        let dir = base.join("work").canonicalize().unwrap();
+        g(&dir, &["config", "user.email", "t@t"]);
+        g(&dir, &["config", "user.name", "T"]);
+        commit(&up, "u.txt", "upstream");
+        g(&dir, &["fetch", "-q"]);
+        commit(&dir, "l.txt", "local");
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        // The reader doesn't run in tests: the branches read here.
+        let refresh = |wb: &mut Workbench| {
+            wb.git.branches = wb.git.repo.as_ref().unwrap().branches().unwrap();
+        };
+        refresh(&mut wb);
+        let wait = |wb: &mut Workbench, tree: &mut WidgetTree, done: &dyn Fn() -> bool| {
+            for _ in 0..500 {
+                wb.run_git(tree);
+                if done() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("timed out");
+        };
+        // Pull…: origin/main chosen (the upstream); --rebase from the menu.
+        wb.perform_action_without_cx(&mut tree, &GIT_PULL);
+        oxide_ui::kit::view::flush(&mut tree);
+        let d = wb.op_dialog.as_ref().expect("Pull open");
+        let r = d.request_for_tests();
+        assert_eq!((r.remote.as_str(), r.target.as_str()), ("origin", "main"));
+        d.choose_for_tests("--rebase");
+        d.confirm_for_tests();
+        wb.run_git(&mut tree);
+        assert!(wb.op_dialog.is_none());
+        let count = |d: &Path| g(d, &["rev-list", "--count", "HEAD"]);
+        wait(&mut wb, &mut tree, &|| count(&dir) == "3");
+        assert_eq!(g(&dir, &["rev-list", "--merges", "HEAD"]), "", "rebased");
+        // Merge…: a side branch, --no-ff with a message (-m's field).
+        g(&dir, &["switch", "-q", "-c", "side"]);
+        commit(&dir, "s.txt", "side");
+        g(&dir, &["switch", "-q", "main"]);
+        refresh(&mut wb);
+        wb.perform_action_without_cx(&mut tree, &GIT_MERGE);
+        oxide_ui::kit::view::flush(&mut tree);
+        let d = wb.op_dialog.as_ref().expect("Merge open");
+        d.set_for_tests("target", "side");
+        d.choose_for_tests("--no-ff");
+        d.choose_for_tests(git_op_dialog::MESSAGE);
+        d.set_for_tests("message", "Side, merged");
+        d.confirm_for_tests();
+        wb.run_git(&mut tree);
+        wait(&mut wb, &mut tree, &|| {
+            g(&dir, &["log", "-1", "--format=%s"]) == "Side, merged"
+        });
+        // Rebase… interactively onto origin/main: OxIDE's own dialog, on
+        // the commits after it (two new ones: no merge in the way).
+        g(&dir, &["reset", "-q", "--hard", "origin/main"]);
+        commit(&dir, "r1.txt", "r1");
+        commit(&dir, "r2.txt", "r2");
+        refresh(&mut wb);
+        wb.perform_action_without_cx(&mut tree, &GIT_REBASE);
+        oxide_ui::kit::view::flush(&mut tree);
+        let d = wb.op_dialog.as_ref().expect("Rebase open");
+        d.set_for_tests("target", "origin/main");
+        d.choose_for_tests(git_op_dialog::INTERACTIVE);
+        d.confirm_for_tests();
+        wb.run_git(&mut tree);
+        let opened = |wb: &Workbench| matches!(wb.history_dialog, Some(HistoryDialog::Rebase(_)));
+        for _ in 0..500 {
+            if opened(&wb) {
+                break;
+            }
+            wb.run_git(&mut tree);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(opened(&wb), "the interactive rebase");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Git ▸ Manage Remotes… (S15) on a real repository, a bare one as

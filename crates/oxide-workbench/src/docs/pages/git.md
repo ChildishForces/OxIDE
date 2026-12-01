@@ -17,7 +17,10 @@ Most commands are in the **Git** menu:
 | {{action:git.resolveConflicts}} | Opens the merge tool for a file with conflicts |
 | {{action:git.branches}} | Opens the Branches popup |
 | {{action:git.fetch}} | Fetches from every remote |
-| {{action:git.pull}} | Updates the current branch from its upstream |
+| {{action:git.pull}} | Opens the Pull dialog: a remote branch into the current one |
+| {{action:git.merge}} | Opens the Merge dialog: a branch into the current one |
+| {{action:git.rebase}} | Opens the Rebase dialog: the current branch onto another |
+| {{action:git.manageRemotes}} | Opens Git Remotes, to add, edit or remove remotes |
 | {{action:git.push}} | Opens the Push dialog for the current branch |
 | {{action:git.init}} | Makes the project folder a Git repository |
 
@@ -186,12 +189,28 @@ File names in the Project view and on editor tabs take their Git status colour: 
 ## Pushing, pulling and fetching
 
 - {{action:git.push}} opens **Push Commits**, to review what goes before it goes (see [Pushing](#pushing)).
-- {{action:git.pull}} updates the current branch from its upstream, merging or rebasing as your Git configuration says.
+- {{action:git.pull}} opens the **Pull** dialog (see [Pulling, merging and rebasing](#pulling-merging-and-rebasing)). The branch widget's and the Branches popup's **Update** update the current branch from its upstream, merging or rebasing as your Git configuration says.
 - {{action:git.fetch}} fetches from every remote and prunes branches deleted there.
 
 While an operation runs, it shows among the background tasks at the right of the status bar; its result (or git's error) shows in the status bar when it ends. To fetch every time the project opens, turn on **Settings ▸ Version Control ▸ Git ▸ Fetch when the project opens**.
 
 If `git` isn't on your path, set **Settings ▸ Version Control ▸ Git ▸ Path to Git executable**.
+
+## Pulling, merging and rebasing
+
+{{action:git.pull}}, {{action:git.merge}} and {{action:git.rebase}} open dialogs that say what goes where:
+
+- **Pull to main**: a remote and one of its branches, the current branch's upstream at first;
+- **Merge into main**: a branch, local or remote;
+- **Rebase main onto**: a branch (the upstream at first).
+
+**Modify options** at the top right lists Git's options for it, each with what it does and its flag; choose one and it shows as a chip under the fields, which its × removes. Options that can't be used together replace each other.
+
+- **Pull**: `--rebase` (rebase on top of what arrives instead of merging), `--ff-only`, `--no-ff`, `--squash`, `--no-commit`, `--no-verify`.
+- **Merge**: `--no-ff`, `--ff-only`, `--squash`, `-m` (a field for the merge commit's message), `--no-commit`, `--no-verify`, `--allow-unrelated-histories`.
+- **Rebase**: `--onto` (two fields: the new base, and the old one whose later commits move), `--interactive` (opens the interactive rebase dialog (as **Interactively Rebase from Here…** in [the log](#the-log)) on the commits after the branch, to pick, reword, squash, reorder or drop them first), `--rebase-merges`, `--keep-empty`, `--root` (every commit, no upstream), `--update-refs`, `--autosquash`, and **Select another branch to rebase** (a field for it: that branch is checked out and rebased).
+
+Local changes are stashed before and put back after, as when switching branches. A conflict stops the operation, to resolve in the merge tool and continue or abort from the branch widget.
 
 ## Remotes
 
