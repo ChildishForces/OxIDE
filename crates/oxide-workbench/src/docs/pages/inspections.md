@@ -102,3 +102,6 @@ Some inspections are **cleanup** inspections: their fixes are safe to apply with
 - **Cleanup** in the Commit window's Commit Options does it to the files being committed (see [Git](doc:git)).
 
 A fix is chosen per problem as **Fix all** chooses it: the problem's only fix, else the one its language server prefers, else the one most of the problems share. Fixes that would overlap are left for another run.
+## Spelling
+
+The **Proofreading ▸ Typo** inspection is OxIDE's spellchecker: it marks misspelled words in comments, strings, declared names, documents and commit messages. See [Spelling](doc:spelling).

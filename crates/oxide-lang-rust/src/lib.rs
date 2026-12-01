@@ -1158,3 +1158,6 @@ mod intention_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod spelling_tests;

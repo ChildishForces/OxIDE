@@ -352,7 +352,7 @@
 - [ ] Crate name and version completion from crates.io (§3 Cargo.toml; Medium)
 - [ ] Crate version hints (§3 Cargo.toml; Medium)
 - [ ] Cargo.toml inspections (§3 Cargo.toml; Medium)
-- [ ] Spellchecking (§3 Natural languages; Medium)
+- [x] Spellchecking (§3 Natural languages; Medium) (D-725 to D-727)
 - [ ] Project security (Safe Mode) (§5 JavaScript; Medium)
 
 ### S14. Debugger depth

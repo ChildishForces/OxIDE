@@ -1184,6 +1184,27 @@ pub fn platform() -> Vec<SettingDef> {
         .section("Commit Checks")
         .help("Analyze code and Check TODO run after the commit: failed checks will not prevent a commit.")
         .per_project(),
+        // Spelling (D-725): the Typo inspection's options, IntelliJ's,
+        // and the project's words; edited on Settings ▸ Editor ▸ Natural
+        // Languages ▸ Spelling.
+        SettingDef::bool(crate::spell::CODE_KEY, "Process code", crate::spell::PAGE, true)
+            .help("Checks declared names: functions, types, fields, parameters."),
+        SettingDef::bool(
+            crate::spell::LITERALS_KEY,
+            "Process literals",
+            crate::spell::PAGE,
+            true,
+        )
+        .help("Checks string literals."),
+        SettingDef::bool(
+            crate::spell::COMMENTS_KEY,
+            "Process comments",
+            crate::spell::PAGE,
+            true,
+        )
+        .help("Checks comments."),
+        SettingDef::text(crate::spell::PROJECT_KEY, "Project words", crate::spell::PAGE, "")
+            .per_project(),
         // The inspection profile in use and Project Default (D-710),
         // edited on Settings ▸ Editor ▸ Inspections.
         SettingDef::text(

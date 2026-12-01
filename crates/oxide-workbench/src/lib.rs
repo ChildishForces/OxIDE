@@ -105,6 +105,8 @@ pub mod settings;
 mod settings_dialog;
 pub mod shader_pane;
 pub mod sounds;
+pub mod spell;
+mod spelling_page;
 mod stage3;
 mod staging;
 mod stash_dialogs;
@@ -1577,7 +1579,7 @@ pub struct Workbench {
     message_history: status::Choices<String>,
     /// The message before the history's preview, to go back to.
     message_before_preview: Option<String>,
-    message_fixes: status::Choices<commit_message::Fix>,
+    message_fixes: status::Choices<commit_box::MessageFix>,
     message_completion: status::Choices<String>,
     /// The history's selection shown in the box.
     message_previewed: Option<String>,
@@ -1609,6 +1611,13 @@ pub struct Workbench {
     inspections_dirty: bool,
     /// The project file's text as last read or written, and its time.
     inspections_file: Option<(Option<std::time::SystemTime>, String)>,
+    /// Spellchecking (D-725): its words, options and grammars, shared
+    /// with its pass; the project's dictionary file as last read or
+    /// written; Settings ▸ Editor ▸ Natural Languages ▸ Spelling while it
+    /// shows.
+    spelling: spell::Spelling,
+    dictionary_file: Option<(Option<std::time::SystemTime>, String)>,
+    spelling_page: Option<spelling_page::SpellingPage>,
     local_runner: local_inspections::LocalRunner,
     /// Inspect Code and Code Cleanup (D-712, D-713): the run under way,
     /// the scope dialog, Run Inspection by Name's popup (its overlay,
@@ -3194,6 +3203,12 @@ impl Workbench {
             inspection_store: Default::default(),
             inspections_dirty: true,
             inspections_file: None,
+            spelling: {
+                spell::warm();
+                spell::Spelling::new()
+            },
+            dictionary_file: None,
+            spelling_page: None,
             local_runner: Default::default(),
             inspect_run: None,
             inspect_dialog: None,
@@ -3415,6 +3430,9 @@ impl Workbench {
     /// Grammars contributed by languages (D-077, ADR 0006).
     pub fn set_grammars(&mut self, grammars: Vec<GrammarContribution>) {
         self.syntax = Syntax::new(grammars);
+        // Spelling finds comments and strings with them (D-725).
+        let (find, languages) = self.syntax.grammar_finder();
+        self.spelling.set_grammars(find, languages);
     }
 
     /// Language servers contributed by languages and tuned by profiles
@@ -3614,6 +3632,15 @@ impl Workbench {
                 }
             }
             Some(settings_dialog::PageEvent::HideInspections) => self.inspections_page = None,
+            Some(settings_dialog::PageEvent::ShowSpelling(parent)) => {
+                if let (Some(draft), Some(t)) = (
+                    self.settings_dialog.draft(),
+                    self.settings_dialog.tree(tree),
+                ) {
+                    self.spelling_page = Some(spelling_page::SpellingPage::build(t, parent, draft));
+                }
+            }
+            Some(settings_dialog::PageEvent::HideSpelling) => self.spelling_page = None,
             Some(settings_dialog::PageEvent::HideLiveTemplates) => {
                 // Its working copy's problem stays until it's applied or
                 // the window closes (D-647).
@@ -3636,6 +3663,11 @@ impl Workbench {
             p.sync(t);
         }
         if let Some(p) = &mut self.live_templates_page
+            && let Some(t) = self.settings_dialog.tree(tree)
+        {
+            p.sync(t);
+        }
+        if let Some(p) = &mut self.spelling_page
             && let Some(t) = self.settings_dialog.tree(tree)
         {
             p.sync(t);
@@ -3709,6 +3741,7 @@ impl Workbench {
         self.color_scheme_page = None;
         self.live_templates_page = None;
         self.inspections_page = None;
+        self.spelling_page = None;
         self.settings_dialog.close(tree);
         if self.persist {
             self.save_state(tree);
@@ -20281,6 +20314,8 @@ impl Workbench {
     /// passes, with the platform's.
     pub fn set_inspections(&mut self, mut list: Vec<inspections::InspectionContribution>) {
         list.extend(inspections::builtin());
+        // The Typo inspection (D-725).
+        list.push(self.spelling.contribution());
         self.language_inspections = list;
         self.inspections_dirty = true;
     }
@@ -20290,6 +20325,11 @@ impl Workbench {
     /// every file's problems shown again, and inspected again.
     fn apply_inspections(&mut self, tree: &mut WidgetTree) {
         self.sync_inspections_file();
+        // Spelling's options and words (D-725): the files checked again.
+        self.sync_dictionary_file();
+        if self.spelling.apply(&self.settings) {
+            self.local_runner.again();
+        }
         let store = inspections::Store::from_settings(&self.settings);
         if store == self.inspection_store && !self.inspections_dirty {
             return;
@@ -20356,9 +20396,93 @@ impl Workbench {
         }
     }
 
+    /// `.oxide/dictionary.txt`, the project's words (D-726), one a line:
+    /// read into the settings when it changed on disk, written when the
+    /// settings' copy changed.
+    fn sync_dictionary_file(&mut self) {
+        let path = self.root_dir.join(spell::PROJECT_FILE);
+        let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let scope = settings::Scope::Project;
+        let changed_on_disk = match &self.dictionary_file {
+            None => true,
+            Some((s, _)) => *s != stamp,
+        };
+        if changed_on_disk {
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            if stamp.is_some() || self.dictionary_file.is_some() {
+                let words: Vec<String> = spell::project_words(&text).collect();
+                let value = (!words.is_empty()).then(|| serde_json::Value::from(words.join("\n")));
+                self.settings.set(spell::PROJECT_KEY, value, scope);
+            }
+            self.dictionary_file = Some((stamp, text));
+            return;
+        }
+        let words: Vec<String> =
+            spell::project_words(&self.settings.text(spell::PROJECT_KEY)).collect();
+        let text = if words.is_empty() {
+            String::new()
+        } else {
+            words.join("\n") + "\n"
+        };
+        let same = self
+            .dictionary_file
+            .as_ref()
+            .is_some_and(|(_, t)| spell::project_words(t).collect::<Vec<_>>() == words);
+        if same || (words.is_empty() && stamp.is_none()) {
+            return;
+        }
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if std::fs::write(&path, &text).is_ok() {
+            let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            self.dictionary_file = Some((stamp, text));
+        }
+    }
+
+    /// Words saved from Typo's fixes (D-726): into the application's
+    /// list or the project's, saved and applied.
+    fn save_spelling_words(&mut self, tree: &mut WidgetTree) {
+        let saves = self.spelling.take_saves();
+        if saves.is_empty() {
+            return;
+        }
+        for (word, project) in saves {
+            if project {
+                let mut words: Vec<String> =
+                    spell::project_words(&self.settings.text(spell::PROJECT_KEY)).collect();
+                if !words.contains(&word) {
+                    words.push(word);
+                    words.sort();
+                }
+                self.settings.set(
+                    spell::PROJECT_KEY,
+                    Some(serde_json::Value::from(words.join("\n"))),
+                    settings::Scope::Project,
+                );
+            } else {
+                let mut words: Vec<serde_json::Value> = self
+                    .settings
+                    .global_value(spell::WORDS_KEY)
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                if !words.iter().any(|w| w.as_str() == Some(word.as_str())) {
+                    words.push(serde_json::Value::from(word));
+                    words.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+                }
+                self.settings
+                    .set_global_value(spell::WORDS_KEY, Some(serde_json::Value::Array(words)));
+            }
+        }
+        self.save_settings();
+        self.apply_settings(tree);
+    }
+
     /// OxIDE's own inspections on open files (D-710): started once their
     /// text rests, and shown when they finish.
     fn run_local_inspections(&mut self, tree: &mut WidgetTree) {
+        self.save_spelling_words(tree);
         let mut docs = self.all_docs();
         // Inspect Code's hidden editors (D-712).
         docs.extend(self.inspection_docs());
@@ -25007,6 +25131,62 @@ mod tests {
                 && out(&["branch", "--show-current"]).trim().is_empty()
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Typos in the commit message (D-727): marked in the Typo look, ⌥⏎
+    /// changes one or saves it to the project's dictionary.
+    #[test]
+    fn the_commit_message_s_typos_and_their_fixes() {
+        let (mut tree, mut wb, _dir) = bench();
+        wb.set_inspections(Vec::new());
+        wb.apply_inspections(&mut tree);
+        spell::bundled();
+        let mut text = oxide_render::TextSystem::new();
+        wb.perform_action_without_cx(&mut tree, &GIT_COMMIT);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        let id = wb.commit.message().expect("the message box");
+        wb.commit.set_message(&mut tree, "Fix teh frobnicator");
+        wb.run_commit_box(&mut tree);
+        let marks = |tree: &mut WidgetTree| -> Vec<(String, oxide_editor::Look)> {
+            tree.get_mut_quiet::<EditorView>(id)
+                .map(|e| {
+                    e.extra_diagnostics()
+                        .iter()
+                        .map(|d| (d.message.clone(), d.look))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            marks(&mut tree),
+            [
+                ("Typo: In word 'teh'".to_string(), oxide_editor::Look::Typo),
+                (
+                    "Typo: In word 'frobnicator'".to_string(),
+                    oxide_editor::Look::Typo
+                )
+            ]
+        );
+        tree.set_focus(Some(id));
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(id) {
+            e.buffer.set_caret(5, false);
+        }
+        assert!(wb.perform_action_without_cx(&mut tree, &actions::SHOW_INTENTION_ACTIONS));
+        assert!(wb.message_fixes.is_open());
+        wb.message_fixes.choose_for_tests(0);
+        wb.run_commit_box(&mut tree);
+        let message = tree
+            .get_mut_quiet::<EditorView>(id)
+            .map(|e| e.buffer.text())
+            .unwrap_or_default();
+        assert_eq!(message, "Fix the frobnicator");
+        // Saved to the project's dictionary: no longer a typo.
+        wb.spelling.save("frobnicator", true);
+        wb.run_local_inspections(&mut tree);
+        wb.message_seen = (u64::MAX, u64::MAX);
+        wb.run_commit_box(&mut tree);
+        assert!(marks(&mut tree).is_empty());
+        assert_eq!(wb.settings.text(spell::PROJECT_KEY), "frobnicator");
     }
 
     /// The commit message box (D-651): its history (newest first, 25 at
