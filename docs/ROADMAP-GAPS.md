@@ -248,7 +248,7 @@
 - [x] **Interactive rebase** (§4 Merge, rebase and cherry-pick; High)
 - [x] **Cherry-pick from the log** (§4 Merge, rebase and cherry-pick; High)
 - [x] Cherry-Pick Selected Changes (§4 Merge, rebase and cherry-pick; Medium)
-- [ ] Changelists (§4 Changelists; Medium)
+- [x] Changelists (§4 Changelists; Medium)
 - [x] **Stash UI** (§4 Shelve and stash; High)
 - [x] Shelf (§4 Shelve and stash; Medium)
 - [x] Create Patch (§4 Patches; Medium)

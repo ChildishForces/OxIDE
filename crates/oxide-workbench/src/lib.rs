@@ -622,6 +622,23 @@ enum HistoryThen {
     Message(String, String, HistoryEdit),
 }
 
+/// A changelists menu row (D-669).
+#[derive(Clone, Debug, PartialEq)]
+enum ListAct {
+    Move(Vec<PathBuf>, usize),
+    /// New Changelist…, with these files moved to it.
+    New(Vec<PathBuf>),
+    SetActive(usize),
+    Rename(usize),
+    Delete(usize),
+}
+
+/// What a changelist name is for (D-669).
+enum ListName {
+    New(Vec<PathBuf>),
+    Rename(usize),
+}
+
 /// What a Git file menu row does (D-660).
 #[derive(Clone, Debug, PartialEq)]
 enum GitFileAct {
@@ -694,6 +711,8 @@ enum CtxAct {
     ShowHistory(PathBuf),
     /// A Git file action (D-660).
     GitFile(GitFileAct),
+    /// A changelist's (D-669).
+    Changelist(ListAct),
     /// A blame annotation's menu (D-662): the editor, the line, the row.
     Blame(WidgetId, usize, BlameAct),
     CopyRelative(PathBuf),
@@ -1756,6 +1775,8 @@ pub struct Workbench {
     version_pairs: Vec<(PathBuf, String, String)>,
     /// A history operation's dialog open (D-663).
     history_dialog: Option<HistoryDialog>,
+    /// A changelist's name being asked (D-669).
+    list_dialog: Option<(history_dialogs::TextDialog, ListName)>,
     /// Stash Changes or Unstash Changes open (D-666).
     stash_dialog: Option<StashDialogs>,
     /// Patches (D-667): one to save (its text, the name suggested), a
@@ -3211,6 +3232,7 @@ impl Workbench {
             index_written: std::collections::HashMap::new(),
             version_pairs: Vec::new(),
             history_dialog: None,
+            list_dialog: None,
             stash_dialog: None,
             save_patch: None,
             shelf_store,
@@ -5877,6 +5899,7 @@ impl Workbench {
             }
             CtxAct::ShowHistory(p) => self.show_history(tree, p, None),
             CtxAct::GitFile(a) => self.git_file_act(tree, a),
+            CtxAct::Changelist(a) => self.list_act(tree, a),
             CtxAct::Blame(editor, line, a) => self.blame_act(tree, editor, line, a),
             CtxAct::Reveal(p) => {
                 oxide_ui::reveal_in_file_manager(&p);
@@ -14192,6 +14215,7 @@ impl Workbench {
         ws.branches = self.branch_memory.to_json();
         ws.branches["push"] = self.push_memory.to_json();
         ws.branches["commit_messages"] = serde_json::json!(self.commit_messages);
+        ws.branches["changelists"] = self.commit.lists.borrow().to_json();
         ws.folders = self.folders.marks_json();
         ws.stripes = self.stripe_order(tree);
         // Where Find in Files' and Settings' windows were (ADR 0013,
@@ -14258,6 +14282,10 @@ impl Workbench {
         self.bookmarks = ws.bookmarks.clone();
         self.branch_memory = branches::model::Memory::from_json(&ws.branches);
         self.push_memory = PushMemory::from_json(&ws.branches["push"]);
+        if ws.branches.get("changelists").is_some() {
+            *self.commit.lists.borrow_mut() =
+                commit::Changelists::from_json(&ws.branches["changelists"]);
+        }
         self.commit_messages = ws.branches["commit_messages"]
             .as_array()
             .map(|a| {
@@ -16712,6 +16740,9 @@ impl Workbench {
                     if self.git.status.get(&p) == Some(&oxide_git::StatusKind::Conflicted) =>
                 {
                     self.show_merge(tree, &p);
+                }
+                commit::Request::ListMenu { files, list, at } => {
+                    self.show_changelist_menu(tree, files, list, at)
                 }
                 commit::Request::Diff(p) => {
                     // The changed files, to move through (D-661).
@@ -19349,6 +19380,112 @@ impl Workbench {
         self.stash_dialog = Some(StashDialogs::Unshelve(d, shelves));
     }
 
+    /// The Commit window's right-click (D-669): IntelliJ's changelist
+    /// actions.
+    fn show_changelist_menu(
+        &mut self,
+        tree: &mut WidgetTree,
+        files: Vec<PathBuf>,
+        list: Option<usize>,
+        at: (f32, f32),
+    ) {
+        use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+        let lists = self.commit.lists.borrow().clone();
+        let mut acts = Vec::new();
+        let mut entries: Vec<MenuEntry> = Vec::new();
+        if !files.is_empty() {
+            let mut sub = Vec::new();
+            for (i, name) in lists.names.iter().enumerate() {
+                if Some(i) == list {
+                    continue;
+                }
+                acts.push(CtxAct::Changelist(ListAct::Move(files.clone(), i)));
+                sub.push(MenuRow::new(name, acts.len() - 1).into());
+            }
+            if !sub.is_empty() {
+                sub.push(MenuEntry::Separator);
+            }
+            acts.push(CtxAct::Changelist(ListAct::New(files.clone())));
+            sub.push(MenuRow::new("New Changelist…", acts.len() - 1).into());
+            entries.push(MenuRow::submenu("Move to Another Changelist", sub).into());
+            entries.push(MenuEntry::Separator);
+        }
+        acts.push(CtxAct::Changelist(ListAct::New(Vec::new())));
+        entries.push(MenuRow::new("New Changelist…", acts.len() - 1).into());
+        if let Some(i) = list {
+            acts.push(CtxAct::Changelist(ListAct::SetActive(i)));
+            entries.push(
+                MenuRow::new("Set Active Changelist", acts.len() - 1)
+                    .enabled(i != lists.active)
+                    .into(),
+            );
+            acts.push(CtxAct::Changelist(ListAct::Rename(i)));
+            entries.push(MenuRow::new("Rename Changelist…", acts.len() - 1).into());
+            acts.push(CtxAct::Changelist(ListAct::Delete(i)));
+            entries.push(
+                MenuRow::new("Delete Changelist", acts.len() - 1)
+                    .enabled(lists.names.len() > 1)
+                    .into(),
+            );
+        }
+        self.show_ctx_menu(tree, entries, acts, at);
+    }
+
+    /// A changelist action chosen (D-669).
+    fn list_act(&mut self, tree: &mut WidgetTree, a: ListAct) {
+        match a {
+            ListAct::Move(files, to) => self.commit.move_to(tree, &files, to),
+            ListAct::New(files) => {
+                let d = history_dialogs::TextDialog::show(
+                    tree,
+                    "New Changelist",
+                    "Name:",
+                    "",
+                    Some(("Set active", false)),
+                    "OK",
+                );
+                self.list_dialog = Some((d, ListName::New(files)));
+            }
+            ListAct::SetActive(i) => self.commit.set_active(tree, i),
+            ListAct::Rename(i) => {
+                let name = self
+                    .commit
+                    .lists
+                    .borrow()
+                    .names
+                    .get(i)
+                    .cloned()
+                    .unwrap_or_default();
+                let d = history_dialogs::TextDialog::show(
+                    tree,
+                    "Rename Changelist",
+                    "Name:",
+                    &name,
+                    None,
+                    "Rename",
+                );
+                self.list_dialog = Some((d, ListName::Rename(i)));
+            }
+            ListAct::Delete(i) => self.commit.delete_list(tree, i),
+        }
+    }
+
+    /// The changelist name dialog each frame (D-669).
+    fn run_list_dialog(&mut self, tree: &mut WidgetTree) {
+        let Some((d, _)) = self.list_dialog.as_mut() else {
+            return;
+        };
+        let Some(answer) = d.sync(tree) else { return };
+        let Some((_, what)) = self.list_dialog.take() else {
+            return;
+        };
+        let Some((name, on)) = answer else { return };
+        match what {
+            ListName::New(files) => self.commit.new_list(tree, &name, &files, on),
+            ListName::Rename(i) => self.commit.rename_list(tree, i, &name),
+        }
+    }
+
     /// The stash's dialogs each frame (D-666).
     fn run_stash_dialog(&mut self, tree: &mut WidgetTree) {
         use oxide_git::stash;
@@ -21818,6 +21955,7 @@ impl WindowDelegate for Workbench {
         self.run_branches_popup(tree);
         self.run_branch_dialogs(tree);
         self.run_history_dialog(tree);
+        self.run_list_dialog(tree);
         self.run_stash_dialog(tree);
         self.run_reformat_dialog(tree);
         self.run_commits_popup(tree);
@@ -23949,6 +24087,76 @@ mod tests {
             tree.get_mut_quiet::<EditorView>(m).unwrap().buffer.text(),
             "fixup! add a"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Changelists (D-669): files moved to a new list (unticked, it's not
+    /// active), the commit taking the active list's; another made active,
+    /// new changes going there; renamed; deleted, its files back; kept
+    /// through the workspace's JSON.
+    #[test]
+    fn changelists_group_and_move_changes() {
+        let dir = std::env::temp_dir().join(format!("oxide-lists-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let tw = Action::new("toolwindow.commit");
+        wb.show_tool_window(&mut tree, &tw, true);
+        let st = |n: &str| oxide_git::FileStatus {
+            path: dir.join(n),
+            kind: oxide_git::StatusKind::Modified,
+        };
+        wb.commit.set_status(&mut tree, &[st("a.txt"), st("b.txt")]);
+        assert_eq!(
+            wb.commit.groups_for_tests(&mut tree),
+            [("Changes".to_string(), 2)]
+        );
+        // New Changelist with b.txt: asked for a name.
+        wb.list_act(&mut tree, ListAct::New(vec![dir.join("b.txt")]));
+        oxide_ui::kit::view::flush(&mut tree);
+        wb.list_dialog.as_ref().unwrap().0.answer_for_tests("Later");
+        wb.run_list_dialog(&mut tree);
+        assert_eq!(
+            wb.commit.groups_for_tests(&mut tree),
+            [("Changes".to_string(), 1), ("Later".to_string(), 1)]
+        );
+        let (files, _, _) = wb.commit.commit_input(&mut tree).unwrap();
+        assert_eq!(files, [dir.join("a.txt")], "the active list's");
+        // Later active: a new change goes there, ticked.
+        wb.list_act(&mut tree, ListAct::SetActive(1));
+        wb.commit
+            .set_status(&mut tree, &[st("a.txt"), st("b.txt"), st("c.txt")]);
+        assert_eq!(
+            wb.commit.groups_for_tests(&mut tree),
+            [("Changes".to_string(), 1), ("Later".to_string(), 2)]
+        );
+        let (files, _, _) = wb.commit.commit_input(&mut tree).unwrap();
+        assert!(files.contains(&dir.join("c.txt")));
+        // Through the workspace's JSON.
+        let json = wb.commit.lists.borrow().to_json();
+        assert_eq!(
+            commit::Changelists::from_json(&json),
+            *wb.commit.lists.borrow()
+        );
+        // Renamed, then deleted: its files back on Changes, active again.
+        wb.list_act(&mut tree, ListAct::Rename(1));
+        oxide_ui::kit::view::flush(&mut tree);
+        wb.list_dialog.as_ref().unwrap().0.answer_for_tests("Soon");
+        wb.run_list_dialog(&mut tree);
+        assert_eq!(wb.commit.groups_for_tests(&mut tree)[1].0, "Soon");
+        wb.list_act(&mut tree, ListAct::Delete(1));
+        assert_eq!(
+            wb.commit.groups_for_tests(&mut tree),
+            [("Changes".to_string(), 3)]
+        );
+        assert_eq!(wb.commit.lists.borrow().active, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

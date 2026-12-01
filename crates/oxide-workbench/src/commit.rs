@@ -45,7 +45,83 @@ pub enum Request {
     Stage(Vec<PathBuf>),
     Unstage(Vec<PathBuf>),
     StageDiff(PathBuf, bool),
+    /// A right-click (D-669): the files of the row (or the selection), the
+    /// changelist it's on or in, and where.
+    ListMenu {
+        files: Vec<PathBuf>,
+        list: Option<usize>,
+        at: (f32, f32),
+    },
 }
+
+/// Changelists (D-669), IntelliJ's: named groups of local changes; new
+/// changes go to the active one, and a commit takes the ticked files
+/// (the active list's, at first).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Changelists {
+    pub names: Vec<String>,
+    pub active: usize,
+    /// Each changed file's list (absolute paths).
+    pub of: std::collections::HashMap<PathBuf, usize>,
+}
+
+impl Default for Changelists {
+    fn default() -> Self {
+        Self {
+            names: vec!["Changes".into()],
+            active: 0,
+            of: Default::default(),
+        }
+    }
+}
+
+impl Changelists {
+    /// The list `path` is on: its own, else the active one.
+    fn list_of(&mut self, path: &std::path::Path) -> usize {
+        let active = self.active;
+        *self.of.entry(path.to_path_buf()).or_insert(active)
+    }
+
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "names": self.names,
+            "active": self.active,
+            "of": self.of.iter().map(|(p, i)| (p.to_string_lossy().into_owned(), *i)).collect::<std::collections::HashMap<_, _>>(),
+        })
+    }
+
+    pub fn from_json(v: &serde_json::Value) -> Self {
+        let names: Vec<String> = v["names"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|n| n.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if names.is_empty() {
+            return Self::default();
+        }
+        let n = names.len();
+        let of = v["of"]
+            .as_object()
+            .map(|o| {
+                o.iter()
+                    .filter_map(|(p, i)| {
+                        Some((PathBuf::from(p), (i.as_u64()? as usize).min(n - 1)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            active: (v["active"].as_u64().unwrap_or(0) as usize).min(n - 1),
+            names,
+            of,
+        }
+    }
+}
+
+pub type SharedLists = Rc<RefCell<Changelists>>;
 
 /// What the checks row says (D-652): running checks, or what they
 /// found, with links (Commit Anyway, Show details, Cancel…).
@@ -129,7 +205,10 @@ enum Row {
 pub struct ChangesList {
     root: PathBuf,
     entries: Vec<Entry>,
-    expanded: [bool; 4],
+    /// Each group open (the changelists' then Unversioned Files; or the
+    /// staging area's four).
+    expanded: Vec<bool>,
+    lists: SharedLists,
     /// The staging area's view (D-655): its groups, no checkboxes, and a
     /// Stage (+) or Unstage (−) button on the row under the mouse.
     staging: bool,
@@ -146,11 +225,17 @@ fn is_unversioned(s: &FileStatus) -> bool {
 }
 
 impl ChangesList {
-    fn new(root: PathBuf, requests: Requests, icon_for: Rc<dyn Fn(&str) -> Icon>) -> Self {
+    fn new(
+        root: PathBuf,
+        requests: Requests,
+        icon_for: Rc<dyn Fn(&str) -> Icon>,
+        lists: SharedLists,
+    ) -> Self {
         let mut l = Self {
             root,
             entries: Vec::new(),
-            expanded: [true; 4],
+            expanded: vec![true; 4],
+            lists,
             staging: false,
             hover: None,
             rows: Vec::new(),
@@ -166,23 +251,37 @@ impl ChangesList {
     /// New status: keeps each file's tick; new changes ticked, new
     /// unversioned files not (IntelliJ's defaults).
     fn set_status(&mut self, files: &[FileStatus]) -> bool {
+        let mut lists = self.lists.borrow_mut();
+        // Files no longer changed leave their lists (D-669).
+        lists.of.retain(|p, _| files.iter().any(|f| f.path == *p));
+        let unversioned = lists.names.len();
+        let active = lists.active;
         let entries: Vec<Entry> = files
             .iter()
-            .map(|f| Entry {
-                checked: self
-                    .entries
-                    .iter()
-                    .find(|e| e.status.path == f.path)
-                    .map_or(!is_unversioned(f), |e| e.checked),
-                partial: self
-                    .entries
-                    .iter()
-                    .find(|e| e.status.path == f.path)
-                    .is_some_and(|e| e.partial),
-                group: usize::from(is_unversioned(f)),
-                status: f.clone(),
+            .map(|f| {
+                let group = if is_unversioned(f) {
+                    unversioned
+                } else {
+                    lists.list_of(&f.path)
+                };
+                Entry {
+                    // New: ticked on the active list (IntelliJ's defaults).
+                    checked: self
+                        .entries
+                        .iter()
+                        .find(|e| e.status.path == f.path)
+                        .map_or(!is_unversioned(f) && group == active, |e| e.checked),
+                    partial: self
+                        .entries
+                        .iter()
+                        .find(|e| e.status.path == f.path)
+                        .is_some_and(|e| e.partial),
+                    group,
+                    status: f.clone(),
+                }
             })
             .collect();
+        drop(lists);
         if entries == self.entries {
             return false;
         }
@@ -249,14 +348,38 @@ impl ChangesList {
         true
     }
 
+    /// The changelists changed (D-669): each file to its list again.
+    fn regroup(&mut self) {
+        if self.staging {
+            return;
+        }
+        let mut lists = self.lists.borrow_mut();
+        let unversioned = lists.names.len();
+        for e in &mut self.entries {
+            e.group = if is_unversioned(&e.status) {
+                unversioned
+            } else {
+                lists.list_of(&e.status.path)
+            };
+        }
+        drop(lists);
+        self.rebuild_rows();
+    }
+
     fn rebuild_rows(&mut self) {
         let mut rows = Vec::new();
-        let groups = if self.staging { 4 } else { 2 };
+        let lists = self.lists.borrow().names.len();
+        let groups = if self.staging { 4 } else { lists + 1 };
+        if self.expanded.len() < groups {
+            self.expanded.resize(groups, true);
+        }
         for g in 0..groups {
             let members: Vec<usize> = (0..self.entries.len())
                 .filter(|&i| self.entries[i].group == g)
                 .collect();
-            if members.is_empty() && (g > 0 || self.staging) {
+            // Changelists show even when empty, as IntelliJ's; the
+            // other groups only with files.
+            if members.is_empty() && (g >= lists || self.staging) {
                 continue;
             }
             rows.push(Row::Group(g));
@@ -434,16 +557,22 @@ impl ChangesList {
         match self.rows[row] {
             Row::Group(g) => {
                 let (n, _) = self.group_state(g);
+                let lists = self.lists.borrow();
                 let title = if self.staging {
-                    STAGE_GROUPS[g]
-                } else if g == 0 {
-                    "Changes"
+                    STAGE_GROUPS[g].to_string()
+                } else if g < lists.names.len() {
+                    lists.names[g].clone()
                 } else {
-                    "Unversioned Files"
+                    "Unversioned Files".to_string()
                 };
+                let active = !self.staging && lists.names.len() > 1 && g == lists.active;
                 (
-                    title.to_string(),
-                    format!("{n} file{}", if n == 1 { "" } else { "s" }),
+                    title,
+                    format!(
+                        "{n} file{}{}",
+                        if n == 1 { "" } else { "s" },
+                        if active { " · active" } else { "" }
+                    ),
                     theme::UI_TEXT.get(),
                 )
             }
@@ -647,6 +776,41 @@ impl Widget for ChangesList {
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         let b = cx.bounds();
         match event {
+            // A right-click (D-669): the changelists' menu, for the row's
+            // files (the selection's, if it's in it).
+            Event::MouseDown { pos, button, .. }
+                if !self.staging
+                    && (*button == winit::event::MouseButton::Right
+                        || (cfg!(target_os = "macos") && cx.modifiers().control_key())) =>
+            {
+                let me = cx.id();
+                cx.focus(me);
+                let row = self.row_at(pos.1, b);
+                if let Some(r) = row {
+                    self.selected = Some(r);
+                }
+                let lists = self.lists.borrow().names.len();
+                let (files, list) = match row.and_then(|r| self.rows.get(r)).copied() {
+                    Some(Row::File(i)) => {
+                        let g = self.entries[i].group;
+                        (
+                            vec![self.entries[i].status.path.clone()],
+                            (g < lists).then_some(g),
+                        )
+                    }
+                    Some(Row::Group(g)) => {
+                        (self.row_files(row.unwrap_or(0)).0, (g < lists).then_some(g))
+                    }
+                    None => (Vec::new(), None),
+                };
+                self.requests.borrow_mut().push(Request::ListMenu {
+                    files,
+                    list,
+                    at: *pos,
+                });
+                cx.set_needs_display();
+                true
+            }
             Event::MouseDown {
                 pos, click_count, ..
             } => {
@@ -797,6 +961,8 @@ pub fn show_repository(tree: &mut WidgetTree, parts: &[WidgetId], empty: WidgetI
 pub struct Commit {
     requests: Requests,
     ids: Rc<RefCell<Option<Ids>>>,
+    /// The changelists (D-669), shared with the list.
+    pub lists: SharedLists,
 }
 
 impl Commit {
@@ -804,12 +970,109 @@ impl Commit {
         Self {
             requests: Rc::default(),
             ids: Rc::default(),
+            lists: Rc::default(),
         }
+    }
+
+    /// The changelists changed (D-669): the list shows them.
+    pub fn lists_changed(&self, tree: &mut WidgetTree) {
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        if let Some(l) = tree.get_mut::<ChangesList>(ids.list) {
+            l.regroup();
+            l.shaped.iter_mut().for_each(|s| *s = None);
+        }
+        let f = tree.frame(ids.list);
+        tree.invalidate(f);
+        tree.set_needs_layout();
+    }
+
+    /// New Changelist (D-669): `files` moved to it; active if `active`.
+    pub fn new_list(&self, tree: &mut WidgetTree, name: &str, files: &[PathBuf], active: bool) {
+        let i = {
+            let mut l = self.lists.borrow_mut();
+            l.names.push(name.to_string());
+            let i = l.names.len() - 1;
+            if active {
+                l.active = i;
+            }
+            i
+        };
+        // Its files moved as Move does: ticked only on the active list.
+        self.move_to(tree, files, i);
+    }
+
+    /// Move to Another Changelist: `files` to list `to`, ticked if it's
+    /// the active one.
+    pub fn move_to(&self, tree: &mut WidgetTree, files: &[PathBuf], to: usize) {
+        let active = {
+            let mut l = self.lists.borrow_mut();
+            for f in files {
+                l.of.insert(f.clone(), to);
+            }
+            l.active
+        };
+        if let Some(ids) = *self.ids.borrow()
+            && let Some(list) = tree.get_mut::<ChangesList>(ids.list)
+        {
+            for e in &mut list.entries {
+                if files.contains(&e.status.path) {
+                    e.checked = to == active;
+                }
+            }
+        }
+        self.lists_changed(tree);
+    }
+
+    /// Set Active Changelist.
+    pub fn set_active(&self, tree: &mut WidgetTree, i: usize) {
+        {
+            let mut l = self.lists.borrow_mut();
+            if i < l.names.len() {
+                l.active = i;
+            }
+        }
+        self.lists_changed(tree);
+    }
+
+    pub fn rename_list(&self, tree: &mut WidgetTree, i: usize, name: &str) {
+        if let Some(n) = self.lists.borrow_mut().names.get_mut(i) {
+            *n = name.to_string();
+        }
+        self.lists_changed(tree);
+    }
+
+    /// Delete Changelist: its files go to the first list (or, deleting
+    /// that, the next); the active one goes there too if it was this.
+    pub fn delete_list(&self, tree: &mut WidgetTree, i: usize) {
+        {
+            let mut l = self.lists.borrow_mut();
+            if l.names.len() < 2 || i >= l.names.len() {
+                return;
+            }
+            l.names.remove(i);
+            let to = 0;
+            for v in l.of.values_mut() {
+                if *v == i {
+                    *v = to;
+                } else if *v > i {
+                    *v -= 1;
+                }
+            }
+            if l.active == i {
+                l.active = to;
+            } else if l.active > i {
+                l.active -= 1;
+            }
+        }
+        self.lists_changed(tree);
     }
 
     /// The Commit tool window (left, ⌘0).
     pub fn tool_window(&self, root: PathBuf, icon_for: Rc<dyn Fn(&str) -> Icon>) -> ToolWindow {
         let (requests, ids) = (self.requests.clone(), self.ids.clone());
+        let lists = self.lists.clone();
         ToolWindow {
             controls: crate::Controls::default(),
             id: "commit".into(),
@@ -895,7 +1158,12 @@ impl Commit {
                 let (_, doc) = scroll_view(tree, list_host, Style::default());
                 let list = tree.add_child(
                     doc,
-                    ChangesList::new(root.clone(), requests.clone(), icon_for.clone()),
+                    ChangesList::new(
+                        root.clone(),
+                        requests.clone(),
+                        icon_for.clone(),
+                        lists.clone(),
+                    ),
                 );
                 let pad = LengthPercentage::length(8.0);
                 let bottom = tree.add_child(
@@ -1310,6 +1578,7 @@ mod tests {
             PathBuf::from("/r"),
             Rc::default(),
             Rc::new(|_| oxide_ui::icons::text().clone()),
+            Rc::default(),
         );
         l.set_status(&[
             st("a.rs", StatusKind::Modified),

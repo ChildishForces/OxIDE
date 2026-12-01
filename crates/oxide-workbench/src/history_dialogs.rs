@@ -196,3 +196,109 @@ impl ResetDialog {
         self.choice.set(Some(0));
     }
 }
+
+#[derive(Clone)]
+struct TextForm {
+    prompt: String,
+    initial: String,
+    toggle: Option<(String, bool)>,
+    text: Rc<RefCell<Option<State<String>>>>,
+    on: Rc<RefCell<Option<State<bool>>>>,
+}
+
+impl PartialEq for TextForm {
+    fn eq(&self, o: &Self) -> bool {
+        Rc::ptr_eq(&self.text, &o.text)
+    }
+}
+
+impl Component for TextForm {
+    fn body(&self, cx: &mut ViewCx) -> impl View {
+        let text = cx.state(|| self.initial.clone());
+        let on = cx.state(|| self.toggle.as_ref().is_some_and(|t| t.1));
+        *self.text.borrow_mut() = Some(text);
+        *self.on.borrow_mut() = Some(on);
+        vstack![
+            label(self.prompt.clone()).size(12.0).secondary(),
+            oxide_ui::kit::view::text_field("", text).width(392.0),
+            self.toggle
+                .as_ref()
+                .map(|(t, _)| oxide_ui::kit::view::toggle(t.clone(), on)),
+        ]
+        .spacing(8.0)
+        .padding(4.0)
+        .frame(Some(400.0), None)
+    }
+}
+
+/// A name asked for (D-669: a changelist's), with an option to tick.
+pub struct TextDialog {
+    pub overlay: WidgetId,
+    choice: Rc<Cell<Option<usize>>>,
+    form: TextForm,
+}
+
+impl TextDialog {
+    /// `title`, the field's `prompt` and starting text, an option (its
+    /// title and whether it starts ticked), and the button that accepts.
+    pub fn show(
+        tree: &mut WidgetTree,
+        title: &str,
+        prompt: &str,
+        initial: &str,
+        toggle: Option<(&str, bool)>,
+        ok: &str,
+    ) -> Self {
+        let form = TextForm {
+            prompt: prompt.to_string(),
+            initial: initial.to_string(),
+            toggle: toggle.map(|(t, on)| (t.to_string(), on)),
+            text: Rc::default(),
+            on: Rc::default(),
+        };
+        let f = form.clone();
+        let (overlay, choice) = Dialog::show_with(
+            tree,
+            title,
+            &[],
+            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
+                oxide_ui::kit::view::hosting(tree, body, f);
+            })),
+            &[ok, "Cancel"],
+            0,
+            1,
+        );
+        Self {
+            overlay,
+            choice,
+            form,
+        }
+    }
+
+    fn text(&self) -> String {
+        self.form.text.borrow().map(|t| t.get()).unwrap_or_default()
+    }
+
+    /// The text and the option once accepted (`Some(None)`: cancelled); OK
+    /// only with some text.
+    pub fn sync(&mut self, tree: &mut WidgetTree) -> Option<Option<(String, bool)>> {
+        let empty = self.text().trim().is_empty();
+        Dialog::set_default_enabled(tree, self.overlay, !empty);
+        let c = self.choice.take()?;
+        if c == 0 && empty {
+            return None;
+        }
+        tree.close_overlay(self.overlay);
+        let on = self.form.on.borrow().is_some_and(|o| o.get());
+        Some((c == 0).then(|| (self.text().trim().to_string(), on)))
+    }
+
+    /// `text` typed and OK pressed (tests).
+    #[cfg(test)]
+    pub fn answer_for_tests(&self, text: &str) {
+        if let Some(t) = *self.form.text.borrow() {
+            t.set(text.to_string());
+        }
+        self.choice.set(Some(0));
+    }
+}

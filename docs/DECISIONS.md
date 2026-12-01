@@ -9911,6 +9911,31 @@ IntelliJ's shelf: changes put aside apart from Git's stash, under a message.
   - **oxide-git test:** shelve a change and a new file, the tree clean; listed with its message and files; a shelved text; unshelve restored both and removed the shelf.
   - **Workbench test on a real repository, through the dialogs:** shelved with a message; Unshelve listed `a.txt` and brought it back; shelved again, then deleted after asking.
 
+### D-669 · Changelists
+
+IntelliJ's changelists in the Commit window when the staging area is off, as IntelliJ has them.
+
+- **The model:** `commit::Changelists` holds the lists' names, the active one, and each changed file's list. It lives in `Commit`, shared with the list widget, and is saved in the workspace (`branches.changelists`).
+- **Behaviour:**
+  - A file not yet on a list goes to the active one.
+  - New changes start ticked only on the active list, so a commit takes it by default.
+  - Changelists show even when empty. Unversioned files stay a group of their own.
+  - The active list says "active" beside its count when there's more than one; IntelliJ shows it in bold.
+- **The right-click menu:**
+  - Move to Another Changelist, a submenu of the other lists plus New Changelist…, for the row's file or a list's files.
+  - New Changelist…, with a name and Set active.
+  - Set Active Changelist, Rename Changelist… and Delete Changelist. Deleting moves its files to the first list, which also becomes active if the deleted one was; the last list can't be deleted.
+  - Moving unticks the files unless they go to the active list.
+  - A small `TextDialog` asks for names.
+- **Not built:**
+  - Changelists of parts of files (IntelliJ's line-level changelists).
+  - A changelist's comment.
+  - Drag and drop between lists.
+  - The Commit window's Shelf tab (D-668 is a dialog).
+- **Verified:**
+  - **Workbench test:** `b.txt` moved to a new list "Later" (named through the dialog), and the commit took `a.txt` only; Later made active, and a new change went there ticked; the lists through JSON and back; renamed to "Soon"; deleted, its files back on Changes, active again.
+  - **Live snapshot:** the menu on a file, with Set Active and Delete greyed out for the only list.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

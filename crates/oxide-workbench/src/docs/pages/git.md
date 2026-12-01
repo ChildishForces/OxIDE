@@ -42,6 +42,16 @@ Each file has its icon, its name in its status colour and its folder. Tick or un
 
 The toolbar above the list has **Refresh**, **Rollback** and **Show Diff**.
 
+### Changelists
+
+Without the staging area, changes can be split into changelists: named groups such as "Changes" (the first) and any you add. New changes go to the **active** list, marked "active" when there's more than one, and its files start ticked, so a commit takes the active list by default. Right-click a file or list for:
+
+- **Move to Another Changelist**: the file, or the selected files, to another list or a new one. Files moved to a list that isn't active are unticked.
+- **New Changelist…**: a new list, made active if you tick **Set active**.
+- **Set Active Changelist**, **Rename Changelist…** and **Delete Changelist**. Deleting a list moves its files to the first list.
+
+The lists are remembered with the project.
+
 ### Committing
 
 1. Tick the files to commit.
