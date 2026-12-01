@@ -9792,6 +9792,35 @@ S8's last piece: blame's extras, as IntelliJ's annotations.
   - **Pixel check:** `editor-spike --verify-partial` showed 0 differing pixels.
 - **Flaky test:** once, in a full workspace run, D-653's `partial_commits_leave_out_whats_unticked` failed at its `git status` check. It passed alone three times and in two full workbench runs. It's a timing race in that test, left as it is for now.
 
+### D-663 · The log rewrites history: cherry-pick, revert, undo, reset, reword, fixup, drop, squash
+
+S9's first piece: the log menu's items that change history, in IntelliJ's order and enablement.
+
+- **What's on the branch:** the log knows `HEAD`'s commit and the loaded commits it reaches. Rewriting items need the selected commits to be on the current branch. Cherry-Pick needs them not to be. Undo Commit needs `HEAD` itself. Merge commits disable the rewriting items.
+- **Pushed commits:** "pushed" means reachable from a remote ref in the loaded log. Rewriting them (Edit Message, Squash, Undo) asks first and warns that pushing again will need a force push; Drop adds the same note to its question.
+- **`oxide_git::rewrite`:**
+  - Cherry-pick, revert (`--no-edit`), undo (`reset --soft HEAD~1`), reset (soft, mixed, hard, keep).
+  - Rewrites go through `rebase -i --autostash` whose todo OxIDE writes itself: `sequence.editor` is `cp` of the todo, and `core.editor=true`.
+  - Messages go in with `exec git commit --amend --only -F file`, so no editor opens. Squash is `fixup` lines then that `exec`.
+  - `HEAD`'s message is amended directly.
+  - Merges in the way are refused, since a rebase would flatten them.
+  - A stopped rebase continues or aborts through the existing operation UI (D-319). Its message files are kept until it succeeds.
+- **Dialogs** (`history_dialogs.rs`):
+  - a message dialog: a plain multi-line editor, OK only with a message;
+  - Reset's mode, from a picker with a sentence saying what each mode does;
+  - questions before Drop and before rewriting pushed commits. Each mentions the reflog.
+- **Fixup… and Squash Into…** prefill the Commit window with `fixup! subject` or `squash! subject` and focus it, as IntelliJ's do. The squashing happens in an interactive rebase, which is S9's next piece.
+- **`--no-optional-locks` on OxIDE's own git runs.** IntelliJ's status doesn't take the index lock either. It found no failure here, but it keeps OxIDE's background reads from racing a rebase's own commits for `index.lock`.
+- **A bug the workbench test found:** the message dialog read its text after closing, when its editor was already gone, so every message was empty and git refused the commit. It now reads first.
+- **Not yet:**
+  - Interactively Rebase from Here, Create Patch and the "Selected Changes" variants of Revert, Cherry-Pick and Drop. They're S9's next pieces.
+  - Push All up to Here and Show Repository at Revision aren't on S9's list.
+- **Verified:**
+  - **oxide-git tests:** drop, reword (`HEAD` and earlier), squash with a message, local changes kept, cherry-pick, revert, undo, reset.
+  - **Log test:** enablement on and off the branch, for `HEAD`, and for two commits.
+  - **Workbench test on a real repository, through the dialogs:** Edit Message, Squash Commits, Drop (asked first), Undo (changes staged), Reset hard, Cherry-Pick, Revert, Fixup's message.
+  - **Live snapshots:** the menu for a commit on the branch, and the Reset dialog.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

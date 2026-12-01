@@ -22,6 +22,7 @@ pub mod history;
 pub mod merge;
 pub mod push;
 pub mod refs;
+pub mod rewrite;
 pub mod stage;
 pub mod worktree;
 

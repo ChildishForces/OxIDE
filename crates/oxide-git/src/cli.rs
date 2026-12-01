@@ -14,7 +14,9 @@ use crate::{FileStatus, StatusKind};
 pub fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new(git_path())
         // No colour codes or pager in what we show.
-        .args(["-c", "color.ui=false", "--no-pager"])
+        // Never the index's optional lock (a status refreshing it): a
+        // rebase's own commits mustn't find it taken (D-663).
+        .args(["--no-optional-locks", "-c", "color.ui=false", "--no-pager"])
         .args(args)
         .current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -51,7 +53,9 @@ pub(crate) fn git_raw(root: &Path, args: &[&str]) -> Result<String, String> {
 /// read after every status, which would bury what was asked for.
 pub(crate) fn git_unlogged(root: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new(git_path())
-        .args(["-c", "color.ui=false", "--no-pager"])
+        // Never the index's optional lock (a status refreshing it): a
+        // rebase's own commits mustn't find it taken (D-663).
+        .args(["--no-optional-locks", "-c", "color.ui=false", "--no-pager"])
         .args(args)
         .current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")

@@ -246,20 +246,20 @@
 **Needs:** S8, for the log's context menu.
 
 - [ ] **Interactive rebase** (§4 Merge, rebase and cherry-pick; High)
-- [ ] **Cherry-pick from the log** (§4 Merge, rebase and cherry-pick; High)
+- [x] **Cherry-pick from the log** (§4 Merge, rebase and cherry-pick; High)
 - [ ] Cherry-Pick Selected Changes (§4 Merge, rebase and cherry-pick; Medium)
 - [ ] Changelists (§4 Changelists; Medium)
 - [ ] **Stash UI** (§4 Shelve and stash; High)
 - [ ] Shelf (§4 Shelve and stash; Medium)
 - [ ] Create Patch (§4 Patches; Medium)
 - [ ] Apply Patch (§4 Patches; Medium)
-- [ ] **Undo Commit** (§4 Undoing changes; High)
+- [x] **Undo Commit** (§4 Undoing changes; High)
 - [ ] **Revert Commit and Revert Selected Changes** (§4 Undoing changes; High)
 - [ ] Drop Commit and Drop Selected Changes (§4 Undoing changes; Medium)
-- [ ] **Reset Current Branch to Here** (§4 Undoing changes; High)
-- [ ] Edit Commit Message (§4 Editing history; Medium)
-- [ ] Fixup / Squash Into an earlier commit (§4 Editing history; Medium)
-- [ ] Squash Commits (§4 Editing history; Medium)
+- [x] **Reset Current Branch to Here** (§4 Undoing changes; High)
+- [x] Edit Commit Message (§4 Editing history; Medium)
+- [x] Fixup / Squash Into an earlier commit (§4 Editing history; Medium)
+- [x] Squash Commits (§4 Editing history; Medium)
 
 ### S10. Markdown
 

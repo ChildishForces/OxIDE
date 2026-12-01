@@ -82,6 +82,32 @@ pub enum CommitOp {
     },
     NewBranch(String),
     NewTag(String),
+    /// Cherry-Pick (D-663): oldest first.
+    CherryPick(Vec<String>),
+    /// Revert Commit: newest first.
+    Revert(Vec<String>),
+    /// Undo Commit: `HEAD`'s.
+    Undo(String),
+    /// Reset Current Branch to Here…
+    Reset(String),
+    /// Edit Commit Message…, with its message now.
+    EditMessage {
+        id: String,
+        message: String,
+    },
+    /// Fixup… and Squash Into…: a commit of what's staged, to squash into
+    /// this one (its subject).
+    FixupInto {
+        subject: String,
+        squash: bool,
+    },
+    /// Drop Commits.
+    Drop(Vec<String>),
+    /// Squash Commits…: oldest first, their messages joined.
+    Squash {
+        ids: Vec<String>,
+        message: String,
+    },
 }
 
 /// A row of a commit's menu.
@@ -91,6 +117,8 @@ enum MenuChoice {
     /// Go to Parent Commit, Go to Child Commit.
     Parent,
     Child,
+    /// A greyed row.
+    Disabled,
 }
 
 type CommitMenu = (
@@ -334,6 +362,10 @@ pub struct LogView {
     selected: Option<usize>,
     /// The other commits selected (⌘-click, ⇧-click; D-658), by id.
     marked: Vec<String>,
+    /// `HEAD`'s commit and the loaded commits it reaches (D-663: what's
+    /// on the current branch).
+    head_id: Option<String>,
+    on_branch: std::collections::HashSet<String>,
     /// The commit menu open.
     menu: Option<CommitMenu>,
     shaped: HashMap<usize, (f32, ShapedLine, ShapedLine, ShapedLine)>,
@@ -354,6 +386,8 @@ impl LogView {
             head: None,
             selected: None,
             marked: Vec::new(),
+            head_id: None,
+            on_branch: Default::default(),
             menu: None,
             shaped: HashMap::new(),
             requests,
@@ -375,8 +409,37 @@ impl LogView {
         }
         self.all_refs = refs;
         self.head = head;
+        // What's on the branch, again for the new history.
+        self.on_branch.clear();
+        let h = self.head_id.take();
+        self.set_head_id(h);
         self.refilter();
         true
+    }
+
+    /// Whether any of `ids` is on a remote branch (pushed), as far as the
+    /// loaded history shows.
+    fn pushed(&self, ids: &[String]) -> bool {
+        let by_id: HashMap<&str, &Commit> = self.all.iter().map(|c| (c.id.as_str(), c)).collect();
+        let mut seen = std::collections::HashSet::new();
+        let mut stack: Vec<String> = self
+            .all_refs
+            .iter()
+            .filter(|r| r.kind == RefKind::Remote)
+            .map(|r| r.commit.clone())
+            .collect();
+        while let Some(id) = stack.pop() {
+            if ids.contains(&id) {
+                return true;
+            }
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            if let Some(c) = by_id.get(id.as_str()) {
+                stack.extend(c.parents.iter().cloned());
+            }
+        }
+        false
     }
 
     /// Filtered again (after the log or the filter changed): the
@@ -512,6 +575,63 @@ impl LogView {
                 new: ids[0].clone(),
             })
         });
+        // What changes history (D-663): only on the current branch.
+        let commits: Vec<&Commit> = rows.iter().map(|i| &self.commits[*i]).collect();
+        let all_on = !commits.is_empty() && commits.iter().all(|c| self.on_branch.contains(&c.id));
+        let none_on = commits.iter().all(|c| !self.on_branch.contains(&c.id));
+        let no_merges = commits.iter().all(|c| c.parents.len() <= 1);
+        let oldest_first: Vec<String> = ids.iter().rev().cloned().collect();
+        let mine = |c: Option<MenuChoice>, ok: bool| c.filter(|_| ok);
+        let pick = mine(
+            Some(MenuChoice::Op(CommitOp::CherryPick(oldest_first.clone()))),
+            !ids.is_empty() && none_on && no_merges,
+        );
+        let revert = mine(
+            Some(MenuChoice::Op(CommitOp::Revert(ids.clone()))),
+            all_on && no_merges,
+        );
+        let is_head = one.is_some() && one == self.head_id;
+        let undo = mine(
+            one.clone().map(|id| MenuChoice::Op(CommitOp::Undo(id))),
+            is_head && no_merges,
+        );
+        let reset = mine(op(CommitOp::Reset), all_on);
+        let edit = mine(
+            commits.first().map(|c| {
+                MenuChoice::Op(CommitOp::EditMessage {
+                    id: c.id.clone(),
+                    message: c.message.trim_end().to_string(),
+                })
+            }),
+            all_on && one.is_some() && no_merges,
+        );
+        let into = |squash: bool| {
+            mine(
+                commits.first().map(|c| {
+                    MenuChoice::Op(CommitOp::FixupInto {
+                        subject: c.summary.clone(),
+                        squash,
+                    })
+                }),
+                all_on && one.is_some() && no_merges,
+            )
+        };
+        let drop = mine(
+            Some(MenuChoice::Op(CommitOp::Drop(oldest_first.clone()))),
+            all_on && no_merges,
+        );
+        let squash = mine(
+            Some(MenuChoice::Op(CommitOp::Squash {
+                ids: oldest_first.clone(),
+                message: commits
+                    .iter()
+                    .rev()
+                    .map(|c| c.message.trim_end())
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            })),
+            all_on && ids.len() >= 2 && no_merges,
+        );
         let child = one
             .as_ref()
             .and_then(|id| self.child_of(id))
@@ -520,17 +640,26 @@ impl LogView {
             .as_ref()
             .and_then(|id| self.parent_of(id))
             .map(|_| MenuChoice::Parent);
-        // Oldest first, as IntelliJ copies them.
-        let oldest_first: Vec<String> = ids.iter().rev().cloned().collect();
         let rows: Vec<Option<(&str, Option<MenuChoice>)>> = vec![
             Some((
                 "Copy Revision Number",
                 Some(MenuChoice::Op(CommitOp::CopyRevision(oldest_first))),
             )),
             None,
+            Some(("Cherry-Pick", pick)),
             Some(("Checkout Revision", op(CommitOp::Checkout))),
             Some(("Compare with Local", op(CommitOp::CompareWithLocal))),
             Some(("Compare Versions", versions)),
+            None,
+            Some(("Reset Current Branch to Here\u{2026}", reset)),
+            Some(("Revert Commit", revert)),
+            Some(("Undo Commit\u{2026}", undo)),
+            None,
+            Some(("Edit Commit Message\u{2026}", edit)),
+            Some(("Fixup\u{2026}", into(false))),
+            Some(("Squash Into\u{2026}", into(true))),
+            Some(("Drop Commits", drop)),
+            Some(("Squash Commits\u{2026}", squash)),
             None,
             Some(("New Branch\u{2026}", op(CommitOp::NewBranch))),
             Some(("New Tag\u{2026}", op(CommitOp::NewTag))),
@@ -547,7 +676,7 @@ impl LogView {
                     entries.push(MenuEntry::from(
                         MenuRow::new(title, choices.len()).enabled(choice.is_some()),
                     ));
-                    choices.push(choice.unwrap_or(MenuChoice::Parent));
+                    choices.push(choice.unwrap_or(MenuChoice::Disabled));
                 }
             }
         }
@@ -563,6 +692,27 @@ impl LogView {
             },
         );
         self.menu = Some((menu, chosen, choices));
+    }
+
+    /// `HEAD`'s commit (D-663): the loaded commits it reaches are on the
+    /// current branch.
+    fn set_head_id(&mut self, head: Option<String>) {
+        if head == self.head_id && !self.on_branch.is_empty() {
+            return;
+        }
+        let by_id: HashMap<&str, &Commit> = self.all.iter().map(|c| (c.id.as_str(), c)).collect();
+        let mut seen = std::collections::HashSet::new();
+        let mut stack: Vec<String> = head.iter().cloned().collect();
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            if let Some(c) = by_id.get(id.as_str()) {
+                stack.extend(c.parents.iter().cloned());
+            }
+        }
+        self.on_branch = seen;
+        self.head_id = head;
     }
 
     /// The row of `id`'s first parent, if it shows.
@@ -1504,6 +1654,7 @@ fn sync_commit_menu(tree: &mut WidgetTree, view: WidgetId, requests: &Requests) 
     };
     match choices.get(i).cloned() {
         Some(MenuChoice::Op(op)) => requests.borrow_mut().push(Request::Commit(op)),
+        Some(MenuChoice::Disabled) => {}
         Some(c) => {
             if let Some(id) = to(tree, c == MenuChoice::Parent) {
                 select_in(tree, view, requests, &id);
@@ -2041,6 +2192,25 @@ impl Log {
             message: ids.message,
         };
         show_details(tree, &d, &self.changes, commit, &files);
+    }
+
+    /// `HEAD`'s commit (D-663), for what's on the current branch.
+    pub fn set_head_commit(&self, tree: &mut WidgetTree, head: Option<String>) {
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        if let Some(v) = tree.get_mut_quiet::<LogView>(ids.view) {
+            v.set_head_id(head);
+        }
+    }
+
+    /// Whether any of `ids` has been pushed, as the log shows (D-663).
+    pub fn pushed(&self, tree: &mut WidgetTree, ids: &[String]) -> bool {
+        let Some(ids_) = *self.ids.borrow() else {
+            return false;
+        };
+        tree.get_mut_quiet::<LogView>(ids_.view)
+            .is_some_and(|v| v.pushed(ids))
     }
 
     /// Select commit `id` (an annotation clicked), if it's loaded.
@@ -2699,6 +2869,18 @@ impl Log {
         self.ids.borrow().map(|i| i.view)
     }
 
+    /// Whether each row of the open commit menu can be chosen (tests).
+    #[cfg(test)]
+    pub fn menu_enabled_for_tests(&self, tree: &mut WidgetTree) -> Vec<bool> {
+        let Some(ids) = *self.ids.borrow() else {
+            return Vec::new();
+        };
+        tree.get_mut_quiet::<LogView>(ids.view)
+            .and_then(|v| v.menu.as_ref())
+            .map(|(_, _, c)| c.iter().map(|c| *c != MenuChoice::Disabled).collect())
+            .unwrap_or_default()
+    }
+
     /// Choose row `row` of the open commit menu (tests).
     #[cfg(test)]
     pub fn choose_for_tests(&self, tree: &mut WidgetTree, title_row: usize) {
@@ -2882,7 +3064,7 @@ mod tests {
         // Compare Versions: the older first.
         click(&mut tree, 0, none, MouseButton::Right);
         assert_eq!(log.selection_for_tests(&mut tree), ["c3", "c1"]);
-        log.choose_for_tests(&mut tree, 3);
+        log.choose_for_tests(&mut tree, 4);
         log.take();
         log.sync(&mut tree);
         assert_eq!(
@@ -2903,7 +3085,7 @@ mod tests {
         // Parent Commit, then Copy Revision Number.
         click(&mut tree, 1, none, MouseButton::Right);
         assert_eq!(log.selection_for_tests(&mut tree), ["c2"]);
-        log.choose_for_tests(&mut tree, 7);
+        log.choose_for_tests(&mut tree, 16);
         log.sync(&mut tree);
         assert_eq!(log.selection_for_tests(&mut tree), ["c1"]);
         click(&mut tree, 2, none, MouseButton::Right);
@@ -2914,6 +3096,32 @@ mod tests {
             log.take(),
             [Request::Commit(CommitOp::CopyRevision(vec!["c1".into()]))]
         );
+        // On the branch (D-663): HEAD is c3. History rows for c2: Revert,
+        // Reset, Edit, Fixup, Squash Into, Drop; not Cherry-Pick or Undo.
+        log.set_head_commit(&mut tree, Some("c3".into()));
+        click(&mut tree, 1, none, MouseButton::Right);
+        // Copy, Pick, Checkout, Local, Versions, Reset, Revert, Undo, Edit,
+        // Fixup, Squash Into, Drop, Squash, Branch, Tag, Child, Parent.
+        assert_eq!(
+            log.menu_enabled_for_tests(&mut tree),
+            [
+                true, false, true, true, false, true, true, false, true, true, true, true, false,
+                true, true, true, true
+            ]
+        );
+        // HEAD itself: Undo too; two selected: Squash Commits.
+        click(&mut tree, 0, none, MouseButton::Right);
+        assert!(log.menu_enabled_for_tests(&mut tree)[7]);
+        click(&mut tree, 1, ModifiersState::SUPER, MouseButton::Left);
+        click(&mut tree, 1, none, MouseButton::Right);
+        let on = log.menu_enabled_for_tests(&mut tree);
+        assert!(on[12] && !on[8], "squash two, not edit one");
+        // Off the branch: only Cherry-Pick of the history rows.
+        log.set_head_commit(&mut tree, None);
+        click(&mut tree, 2, none, MouseButton::Left);
+        click(&mut tree, 2, none, MouseButton::Right);
+        let on = log.menu_enabled_for_tests(&mut tree);
+        assert!(on[1] && !on[6] && !on[11]);
     }
 
     /// The branches pane (D-434): a hairline under "Branch or tag" only

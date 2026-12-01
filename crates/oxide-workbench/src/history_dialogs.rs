@@ -1,0 +1,198 @@
+//! The log's history dialogs (D-663), as IntelliJ's: a commit message to
+//! edit (Edit Commit Message, Squash Commits), and Reset Current Branch
+//! to Here's mode.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use oxide_editor::EditorView;
+use oxide_git::rewrite::ResetMode;
+use oxide_ui::kit::taffy::{Dimension, Style};
+use oxide_ui::kit::view::{Component, State, View, ViewCx, ViewExt, label, picker};
+use oxide_ui::kit::widgets::{Dialog, Panel};
+use oxide_ui::kit::{WidgetId, WidgetTree};
+use oxide_ui::vstack;
+
+/// A commit message to edit, in a dialog.
+pub struct MessageDialog {
+    pub overlay: WidgetId,
+    choice: Rc<Cell<Option<usize>>>,
+    editor: Rc<Cell<Option<WidgetId>>>,
+}
+
+impl MessageDialog {
+    /// `title`, the message to start from, and the button that accepts.
+    pub fn show(tree: &mut WidgetTree, title: &str, initial: &str, ok: &str) -> Self {
+        let editor: Rc<Cell<Option<WidgetId>>> = Rc::default();
+        let (e, text) = (editor.clone(), initial.to_string());
+        let (overlay, choice) = Dialog::show_with(
+            tree,
+            title,
+            &[],
+            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
+                let frame = tree.add_child(
+                    body,
+                    Panel::new(Style {
+                        size: oxide_ui::kit::taffy::Size {
+                            width: Dimension::length(520.0),
+                            height: Dimension::length(180.0),
+                        },
+                        ..Default::default()
+                    })
+                    .focus_frame(),
+                );
+                let view =
+                    EditorView::new(&text, None, Box::new(|_| Vec::new())).plain("Commit Message");
+                let id = tree.add_child(frame, view);
+                tree.set_focus(Some(id));
+                e.set(Some(id));
+            })),
+            &[ok, "Cancel"],
+            0,
+            1,
+        );
+        Self {
+            overlay,
+            choice,
+            editor,
+        }
+    }
+
+    fn text(&self, tree: &mut WidgetTree) -> String {
+        self.editor
+            .get()
+            .and_then(|e| tree.get_mut_quiet::<EditorView>(e))
+            .map(|e| e.buffer.text())
+            .unwrap_or_default()
+    }
+
+    /// Each frame: the message once accepted (`Some(None)`: cancelled). OK
+    /// only while there's a message.
+    pub fn sync(&mut self, tree: &mut WidgetTree) -> Option<Option<String>> {
+        let empty = self.text(tree).trim().is_empty();
+        Dialog::set_default_enabled(tree, self.overlay, !empty);
+        let c = self.choice.take()?;
+        if c == 0 && empty {
+            return None;
+        }
+        // Read before closing: the editor goes with the dialog.
+        let text = self.text(tree).trim_end().to_string();
+        tree.close_overlay(self.overlay);
+        Some((c == 0).then_some(text))
+    }
+
+    /// `text` typed and the button pressed (tests).
+    #[cfg(test)]
+    pub fn answer_for_tests(&self, tree: &mut WidgetTree, text: &str) {
+        if let Some(e) = self
+            .editor
+            .get()
+            .and_then(|e| tree.get_mut_quiet::<EditorView>(e))
+        {
+            let all = 0..e.buffer.len_chars();
+            e.buffer.apply_edits(vec![(all, text.to_string())], 0);
+        }
+        self.choice.set(Some(0));
+    }
+}
+
+#[derive(Clone)]
+struct ResetForm {
+    mode: Rc<RefCell<Option<State<String>>>>,
+}
+
+impl PartialEq for ResetForm {
+    fn eq(&self, o: &Self) -> bool {
+        Rc::ptr_eq(&self.mode, &o.mode)
+    }
+}
+
+fn explain(mode: &str) -> &'static str {
+    match mode {
+        "soft" => "Files won't change; the commits' changes stay, staged.",
+        "hard" => "Files go back to that commit; changes since it, and local ones, are lost.",
+        "keep" => "Files go back to that commit; local changes are kept (refused if they'd clash).",
+        _ => "Files won't change; the commits' changes stay, not staged.",
+    }
+}
+
+impl Component for ResetForm {
+    fn body(&self, cx: &mut ViewCx) -> impl View {
+        let mode = cx.state(|| "mixed".to_string());
+        *self.mode.borrow_mut() = Some(mode);
+        let options = [
+            ("soft", "Soft"),
+            ("mixed", "Mixed"),
+            ("hard", "Hard"),
+            ("keep", "Keep"),
+        ]
+        .iter()
+        .map(|(v, t)| (v.to_string(), t.to_string()))
+        .collect();
+        vstack![
+            label("Reset mode:").size(12.0).secondary(),
+            picker(options, mode),
+            label(explain(&mode.get())).size(12.0).secondary(),
+        ]
+        .spacing(8.0)
+        .padding(4.0)
+        .frame(Some(440.0), None)
+    }
+}
+
+/// Reset Current Branch to Here: which mode.
+pub struct ResetDialog {
+    pub overlay: WidgetId,
+    choice: Rc<Cell<Option<usize>>>,
+    mode: Rc<RefCell<Option<State<String>>>>,
+}
+
+impl ResetDialog {
+    /// For the current branch `branch` to `short` (a commit's short hash).
+    pub fn show(tree: &mut WidgetTree, branch: &str, short: &str) -> Self {
+        let mode: Rc<RefCell<Option<State<String>>>> = Rc::default();
+        let form = ResetForm { mode: mode.clone() };
+        let title = format!("Reset {branch} to {short}");
+        let (overlay, choice) = Dialog::show_with(
+            tree,
+            &title,
+            &["The reflog keeps the commits: git reflog finds them again."],
+            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
+                oxide_ui::kit::view::hosting(tree, body, form);
+            })),
+            &["Reset", "Cancel"],
+            0,
+            1,
+        );
+        Self {
+            overlay,
+            choice,
+            mode,
+        }
+    }
+
+    /// Each frame: the mode once chosen (`Some(None)`: cancelled).
+    pub fn sync(&mut self, tree: &mut WidgetTree) -> Option<Option<ResetMode>> {
+        let c = self.choice.take()?;
+        tree.close_overlay(self.overlay);
+        if c != 0 {
+            return Some(None);
+        }
+        let m = self.mode.borrow().map(|m| m.get()).unwrap_or_default();
+        Some(Some(match m.as_str() {
+            "soft" => ResetMode::Soft,
+            "hard" => ResetMode::Hard,
+            "keep" => ResetMode::Keep,
+            _ => ResetMode::Mixed,
+        }))
+    }
+
+    /// `mode` chosen and Reset pressed (tests).
+    #[cfg(test)]
+    pub fn answer_for_tests(&self, mode: &str) {
+        if let Some(m) = *self.mode.borrow() {
+            m.set(mode.to_string());
+        }
+        self.choice.set(Some(0));
+    }
+}

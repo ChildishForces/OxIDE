@@ -249,6 +249,23 @@ Select a commit to see its changed files and, below them, its message, author an
 
 An item that needs one commit, or two, is greyed out when a different number is selected.
 
+The menu also changes history:
+
+- **Cherry-Pick**: applies the selected commits to the current branch, for commits that aren't on it.
+- **Reset Current Branch to Here…**: moves the branch to that commit. Choose how:
+  - **Soft** keeps the changes since then, staged;
+  - **Mixed** keeps them, not staged;
+  - **Hard** throws them away, with your local changes;
+  - **Keep** throws them away but keeps your local changes.
+- **Revert Commit**: a new commit undoing each selected one.
+- **Undo Commit…**: the last commit undone, its changes kept staged.
+- **Edit Commit Message…**: rewrites the commit's message.
+- **Fixup…** and **Squash Into…**: open the Commit window with a `fixup!` or `squash!` message for that commit. Commit what's staged with it, and an interactive rebase folds it in.
+- **Drop Commits**: takes the selected commits out of the branch, after asking.
+- **Squash Commits…**: makes the selected commits one, with the message you edit.
+
+These work on commits of the current branch. Your local changes are set aside and put back around a rewrite. If a commit has already been pushed, you're warned that pushing again will need a force push. Rewritten or dropped commits aren't lost: `git reflog` still lists them. If a rewrite stops at a conflict, continue or abort it from the Branches popup, as any rebase.
+
 ### History
 
 **Show History** opens a **History** tab in the Git tool window for a file or folder: the commits that changed it, newest first. It's in the **Git** menu, the editor's **Git** submenu (for the file you're editing) and the Project view's **Git** submenu. A file's history follows it through renames. Select a commit to see its change to the file, or for a folder its changes there, with the commit's message. Double-click a change to see its diff. Right-click a commit for the same menu as in the log.

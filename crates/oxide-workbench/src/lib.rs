@@ -60,6 +60,7 @@ mod git_worktrees;
 mod hierarchy;
 pub mod hierarchy_query;
 mod history;
+mod history_dialogs;
 mod hover;
 mod import_dialog;
 mod intentions;
@@ -563,6 +564,29 @@ enum BlameAct {
     ShowDiff,
     SelectInLog,
     Close,
+}
+
+/// A history operation waiting on a dialog (D-663).
+enum HistoryDialog {
+    /// Edit Commit Message (`Some(id)`) or Squash Commits (the ids).
+    Message(history_dialogs::MessageDialog, HistoryEdit),
+    Reset(history_dialogs::ResetDialog, String),
+    /// A question first: what to do on the first button.
+    Ask(WidgetId, Rc<std::cell::Cell<Option<usize>>>, HistoryThen),
+}
+
+/// What a message dialog's message is for.
+enum HistoryEdit {
+    Reword(String),
+    Squash(Vec<String>),
+}
+
+/// What a history question leads to.
+enum HistoryThen {
+    Undo,
+    Drop(Vec<String>),
+    /// On to the message dialog (pushed commits, asked first).
+    Message(String, String, HistoryEdit),
 }
 
 /// What a Git file menu row does (D-660).
@@ -1682,6 +1706,8 @@ pub struct Workbench {
     /// Compare Versions' file diffs asked for (D-658): the file, the newer
     /// commit and the older, to title the diff by both.
     version_pairs: Vec<(PathBuf, String, String)>,
+    /// A history operation's dialog open (D-663).
+    history_dialog: Option<HistoryDialog>,
     /// A diff of one of several files asked for (D-661): the files, which,
     /// and the diff it replaces.
     pending_chain: Option<(Rc<Vec<diff::DiffSource>>, usize, Option<WidgetId>)>,
@@ -3112,6 +3138,7 @@ impl Workbench {
             threeways: Vec::new(),
             index_written: std::collections::HashMap::new(),
             version_pairs: Vec::new(),
+            history_dialog: None,
             pending_chain: None,
 
             resolution: None,
@@ -15720,6 +15747,8 @@ impl Workbench {
                 git::Done::Log(Ok((commits, refs))) => {
                     let head = self.git.branches.current.clone();
                     self.git_log.set_log(tree, commits, refs, head);
+                    let id = self.git.branches.head_commit.clone();
+                    self.git_log.set_head_commit(tree, id);
                 }
                 git::Done::Log(Err(e)) => self.notice = Some(format!("Git log: {e}")),
                 git::Done::LogQuery(q, found) => match found {
@@ -18902,6 +18931,215 @@ impl Workbench {
                 let b = self.git.branches.clone();
                 self.name_dialog = Some(NameDialog::show(tree, NameKind::Tag { at: id }, &b));
             }
+            op => self.history_op(tree, op),
+        }
+    }
+
+    /// The log menu's history operations (D-663), as IntelliJ's: what
+    /// rewrites pushed commits, or drops or undoes them, asks first.
+    fn history_op(&mut self, tree: &mut WidgetTree, op: log::CommitOp) {
+        use log::CommitOp;
+        use oxide_git::rewrite;
+        let pushed_note = "They've been pushed: pushing again will need a force push.";
+        match op {
+            CommitOp::CherryPick(ids) => {
+                self.save_everything(tree);
+                let n = ids.len();
+                self.git.run(
+                    &format!("Cherry-picked {n} commit{}", if n == 1 { "" } else { "s" }),
+                    move |root| rewrite::cherry_pick(root, &ids),
+                );
+            }
+            CommitOp::Revert(ids) => {
+                self.save_everything(tree);
+                let n = ids.len();
+                self.git.run(
+                    &format!("Reverted {n} commit{}", if n == 1 { "" } else { "s" }),
+                    move |root| rewrite::revert(root, &ids),
+                );
+            }
+            CommitOp::Undo(id) => {
+                let pushed = self.git_log.pushed(tree, std::slice::from_ref(&id));
+                if pushed {
+                    self.history_ask(
+                        tree,
+                        "Undo Commit",
+                        &format!("The commit has been pushed. {pushed_note}\nUndo it anyway? Its changes stay, staged."),
+                        "Undo",
+                        HistoryThen::Undo,
+                    );
+                } else {
+                    self.git.run("Undid the last commit", rewrite::undo_commit);
+                }
+            }
+            CommitOp::Reset(id) => {
+                let branch = self
+                    .git
+                    .branches
+                    .current
+                    .clone()
+                    .unwrap_or_else(|| "HEAD".into());
+                let d = history_dialogs::ResetDialog::show(tree, &branch, &id[..id.len().min(8)]);
+                self.history_dialog = Some(HistoryDialog::Reset(d, id));
+            }
+            CommitOp::EditMessage { id, message } => {
+                let edit = HistoryEdit::Reword(id.clone());
+                if self.git_log.pushed(tree, std::slice::from_ref(&id)) {
+                    self.history_ask(
+                        tree,
+                        "Edit Commit Message",
+                        &format!("The commit has been pushed. {pushed_note}"),
+                        "Edit Anyway",
+                        HistoryThen::Message("Edit Commit Message".into(), message, edit),
+                    );
+                } else {
+                    self.history_message(tree, "Edit Commit Message", &message, edit);
+                }
+            }
+            CommitOp::FixupInto { subject, squash } => {
+                // A commit of what's staged, to squash into it later (an
+                // interactive rebase squashes it there).
+                let word = if squash { "squash!" } else { "fixup!" };
+                let tw = Action::new("toolwindow.commit");
+                self.show_tool_window(tree, &tw, true);
+                self.commit.set_message(tree, &format!("{word} {subject}"));
+                if let Some(m) = self.commit.message() {
+                    tree.set_focus(Some(m));
+                }
+            }
+            CommitOp::Drop(ids) => {
+                let n = ids.len();
+                let mut msg = format!(
+                    "Drop {n} commit{} from the branch? The reflog keeps {}: git reflog finds {} again.",
+                    if n == 1 { "" } else { "s" },
+                    if n == 1 { "it" } else { "them" },
+                    if n == 1 { "it" } else { "them" },
+                );
+                if self.git_log.pushed(tree, &ids) {
+                    msg.push_str(&format!("\n{pushed_note}"));
+                }
+                self.history_ask(tree, "Drop Commits", &msg, "Drop", HistoryThen::Drop(ids));
+            }
+            CommitOp::Squash { ids, message } => {
+                let edit = HistoryEdit::Squash(ids.clone());
+                if self.git_log.pushed(tree, &ids) {
+                    self.history_ask(
+                        tree,
+                        "Squash Commits",
+                        &format!("Some of them have been pushed. {pushed_note}"),
+                        "Squash Anyway",
+                        HistoryThen::Message("Squash Commits".into(), message, edit),
+                    );
+                } else {
+                    self.history_message(tree, "Squash Commits", &message, edit);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn history_ask(
+        &mut self,
+        tree: &mut WidgetTree,
+        title: &str,
+        message: &str,
+        ok: &str,
+        then: HistoryThen,
+    ) {
+        let lines: Vec<&str> = message.lines().collect();
+        let (overlay, choice) =
+            oxide_ui::kit::widgets::Dialog::show(tree, title, &lines, &[ok, "Cancel"], 0, 1);
+        self.history_dialog = Some(HistoryDialog::Ask(overlay, choice, then));
+    }
+
+    fn history_message(
+        &mut self,
+        tree: &mut WidgetTree,
+        title: &str,
+        message: &str,
+        edit: HistoryEdit,
+    ) {
+        let ok = match edit {
+            HistoryEdit::Reword(_) => "OK",
+            HistoryEdit::Squash(_) => "Squash",
+        };
+        let d = history_dialogs::MessageDialog::show(tree, title, message, ok);
+        self.history_dialog = Some(HistoryDialog::Message(d, edit));
+    }
+
+    /// The history operation's dialog each frame (D-663): on its answer,
+    /// the operation, off the UI thread.
+    fn run_history_dialog(&mut self, tree: &mut WidgetTree) {
+        use oxide_git::rewrite;
+        let Some(d) = self.history_dialog.as_mut() else {
+            return;
+        };
+        match d {
+            HistoryDialog::Message(m, _) => {
+                let Some(answer) = m.sync(tree) else { return };
+                let Some(HistoryDialog::Message(_, edit)) = self.history_dialog.take() else {
+                    return;
+                };
+                let Some(message) = answer else { return };
+                self.save_everything(tree);
+                match edit {
+                    HistoryEdit::Reword(id) => {
+                        self.git.run("Edited the commit message", move |root| {
+                            rewrite::reword(root, &id, &message)
+                        })
+                    }
+                    HistoryEdit::Squash(ids) => {
+                        let n = ids.len();
+                        self.git.run(&format!("Squashed {n} commits"), move |root| {
+                            rewrite::squash(root, &ids, &message)
+                        });
+                    }
+                }
+            }
+            HistoryDialog::Reset(r, _) => {
+                let Some(answer) = r.sync(tree) else { return };
+                let Some(HistoryDialog::Reset(_, id)) = self.history_dialog.take() else {
+                    return;
+                };
+                let Some(mode) = answer else { return };
+                self.save_everything(tree);
+                let short = id[..id.len().min(8)].to_string();
+                self.git.run(&format!("Reset to {short}"), move |root| {
+                    rewrite::reset(root, &id, mode)
+                });
+            }
+            HistoryDialog::Ask(overlay, choice, _) => {
+                let Some(c) = choice.take() else {
+                    if !tree.contains(*overlay) {
+                        self.history_dialog = None;
+                    }
+                    return;
+                };
+                let overlay = *overlay;
+                tree.close_overlay(overlay);
+                let Some(HistoryDialog::Ask(_, _, then)) = self.history_dialog.take() else {
+                    return;
+                };
+                if c != 0 {
+                    return;
+                }
+                match then {
+                    HistoryThen::Undo => {
+                        self.git.run("Undid the last commit", rewrite::undo_commit);
+                    }
+                    HistoryThen::Drop(ids) => {
+                        self.save_everything(tree);
+                        let n = ids.len();
+                        self.git.run(
+                            &format!("Dropped {n} commit{}", if n == 1 { "" } else { "s" }),
+                            move |root| rewrite::drop(root, &ids),
+                        );
+                    }
+                    HistoryThen::Message(title, message, edit) => {
+                        self.history_message(tree, &title, &message, edit);
+                    }
+                }
+            }
         }
     }
 
@@ -20999,6 +21237,7 @@ impl WindowDelegate for Workbench {
         self.run_profiles(tree);
         self.run_branches_popup(tree);
         self.run_branch_dialogs(tree);
+        self.run_history_dialog(tree);
         self.run_reformat_dialog(tree);
         self.run_commits_popup(tree);
         step.done("run_title_widget");
@@ -23007,6 +23246,128 @@ mod tests {
             wb.git_log.history_commits_for_tests(tree, h) == ["change", "add"]
         });
         assert_eq!(wb.git_log.history_ids_for_tests().len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The log menu's history operations (D-663) on a real repository,
+    /// through their dialogs: Edit Commit Message, Squash Commits, Drop
+    /// (asked first), Reset (its mode), Undo, Cherry-Pick, Revert, and
+    /// Fixup's message.
+    #[test]
+    fn the_log_rewrites_history_through_its_dialogs() {
+        use log::CommitOp;
+        let dir = std::env::temp_dir().join(format!("oxide-rewrite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        let mut ids = Vec::new();
+        for n in ["a", "b", "c", "d"] {
+            std::fs::write(dir.join(format!("{n}.txt")), "x\n").unwrap();
+            git(&["add", "."]);
+            git(&["commit", "-qm", &format!("add {n}")]);
+            ids.push(git(&["rev-parse", "HEAD"]).trim().to_string());
+        }
+        let dir = dir.canonicalize().unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let out = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap_or_default();
+        let subjects = || out(&["log", "--format=%s"]);
+        let pump = |wb: &mut Workbench, tree: &mut WidgetTree, until: &dyn Fn() -> bool| {
+            for _ in 0..400 {
+                wb.run_git(tree);
+                wb.run_history_dialog(tree);
+                if until() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("timed out: {} {:?}", subjects(), wb.notice)
+        };
+        oxide_ui::kit::view::flush(&mut tree);
+        // Edit Commit Message of `add b`.
+        wb.commit_op(
+            &mut tree,
+            CommitOp::EditMessage {
+                id: ids[1].clone(),
+                message: "add b".into(),
+            },
+        );
+        let Some(HistoryDialog::Message(m, _)) = wb.history_dialog.as_ref() else {
+            panic!("a message dialog");
+        };
+        m.answer_for_tests(&mut tree, "B!");
+        pump(&mut wb, &mut tree, &|| {
+            subjects() == "add d\nadd c\nB!\nadd a"
+        });
+        // Squash Commits: c and d, one message.
+        let c = out(&["rev-parse", "HEAD~1"]).trim().to_string();
+        let d = out(&["rev-parse", "HEAD"]).trim().to_string();
+        wb.commit_op(
+            &mut tree,
+            CommitOp::Squash {
+                ids: vec![c, d],
+                message: "add c\n\nadd d".into(),
+            },
+        );
+        let Some(HistoryDialog::Message(m, _)) = wb.history_dialog.as_ref() else {
+            panic!("a message dialog");
+        };
+        m.answer_for_tests(&mut tree, "c and d");
+        pump(&mut wb, &mut tree, &|| subjects() == "c and d\nB!\nadd a");
+        // Drop B!: asked first.
+        let b = out(&["rev-parse", "HEAD~1"]).trim().to_string();
+        wb.commit_op(&mut tree, CommitOp::Drop(vec![b]));
+        let Some(HistoryDialog::Ask(_, choice, _)) = wb.history_dialog.as_ref() else {
+            panic!("asked first");
+        };
+        choice.set(Some(0));
+        pump(&mut wb, &mut tree, &|| subjects() == "c and d\nadd a");
+        assert!(!dir.join("b.txt").exists());
+        // Undo Commit: its changes staged.
+        let head = out(&["rev-parse", "HEAD"]).trim().to_string();
+        wb.commit_op(&mut tree, CommitOp::Undo(head.clone()));
+        pump(&mut wb, &mut tree, &|| subjects() == "add a");
+        assert!(out(&["diff", "--cached", "--name-only"]).contains("c.txt"));
+        git(&["commit", "-qm", "again"]);
+        // Reset Current Branch to Here, hard, to `add a`.
+        wb.commit_op(&mut tree, CommitOp::Reset(ids[0].clone()));
+        let Some(HistoryDialog::Reset(r, _)) = wb.history_dialog.as_ref() else {
+            panic!("the reset dialog");
+        };
+        oxide_ui::kit::view::flush(&mut tree);
+        r.answer_for_tests("hard");
+        pump(&mut wb, &mut tree, &|| subjects() == "add a");
+        assert!(!dir.join("c.txt").exists());
+        // Cherry-Pick the old `add d`, then Revert it.
+        wb.commit_op(&mut tree, CommitOp::CherryPick(vec![ids[3].clone()]));
+        pump(&mut wb, &mut tree, &|| subjects() == "add d\nadd a");
+        let picked = out(&["rev-parse", "HEAD"]).trim().to_string();
+        wb.commit_op(&mut tree, CommitOp::Revert(vec![picked]));
+        pump(&mut wb, &mut tree, &|| {
+            subjects().starts_with("Revert \"add d\"")
+        });
+        // Fixup…: the Commit window's message.
+        wb.commit_op(
+            &mut tree,
+            CommitOp::FixupInto {
+                subject: "add a".into(),
+                squash: false,
+            },
+        );
+        let m = wb.commit.message().unwrap();
+        assert_eq!(
+            tree.get_mut_quiet::<EditorView>(m).unwrap().buffer.text(),
+            "fixup! add a"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
