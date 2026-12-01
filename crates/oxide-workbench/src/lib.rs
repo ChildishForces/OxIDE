@@ -102,6 +102,7 @@ pub mod shader_pane;
 pub mod sounds;
 mod stage3;
 mod staging;
+mod stash_dialogs;
 pub mod state;
 mod status;
 mod stripe;
@@ -197,6 +198,9 @@ pub mod workbench_actions {
     /// Compare with Revision… and Compare with Branch or Tag… (D-660).
     pub const GIT_COMPARE_REVISION: Action = Action::new("git.compareWithRevision");
     pub const GIT_COMPARE_BRANCH: Action = Action::new("git.compareWithBranch");
+    /// Stash Changes… and Unstash Changes… (D-666).
+    pub const GIT_STASH: Action = Action::new("git.stash");
+    pub const GIT_UNSTASH: Action = Action::new("git.unstash");
     /// In a diff: the next and previous difference (F7, ⇧F7; D-297).
     pub const DIFF_NEXT: Action = Action::new("diff.next");
     pub const DIFF_PREV: Action = Action::new("diff.previous");
@@ -565,6 +569,12 @@ enum BlameAct {
     ShowDiff,
     SelectInLog,
     Close,
+}
+
+/// The stash's dialogs (D-666).
+enum StashDialogs {
+    Stash(stash_dialogs::StashDialog),
+    Unstash(stash_dialogs::UnstashDialog),
 }
 
 /// A history operation waiting on a dialog (D-663).
@@ -1727,6 +1737,8 @@ pub struct Workbench {
     version_pairs: Vec<(PathBuf, String, String)>,
     /// A history operation's dialog open (D-663).
     history_dialog: Option<HistoryDialog>,
+    /// Stash Changes or Unstash Changes open (D-666).
+    stash_dialog: Option<StashDialogs>,
     /// A diff of one of several files asked for (D-661): the files, which,
     /// and the diff it replaces.
     pending_chain: Option<(Rc<Vec<diff::DiffSource>>, usize, Option<WidgetId>)>,
@@ -2289,6 +2301,8 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (GIT_SHOW_HISTORY_SELECTION, "Show History for Selection"),
         (GIT_COMPARE_REVISION, "Compare with Revision…"),
         (GIT_COMPARE_BRANCH, "Compare with Branch or Tag…"),
+        (GIT_STASH, "Stash Changes…"),
+        (GIT_UNSTASH, "Unstash Changes…"),
         (GIT_FETCH, "Fetch"),
         (GIT_PULL, "Pull"),
         (GIT_ANNOTATE, "Annotate with Git Blame"),
@@ -3158,6 +3172,7 @@ impl Workbench {
             index_written: std::collections::HashMap::new(),
             version_pairs: Vec::new(),
             history_dialog: None,
+            stash_dialog: None,
             pending_chain: None,
 
             resolution: None,
@@ -14923,6 +14938,10 @@ impl Workbench {
                             MenuItem::Action(GIT_SHOW_HISTORY_SELECTION),
                             MenuItem::Action(GIT_COMPARE_REVISION),
                             MenuItem::Action(GIT_COMPARE_BRANCH),
+                            MenuItem::Separator,
+                            MenuItem::Action(GIT_STASH),
+                            MenuItem::Action(GIT_UNSTASH),
+                            MenuItem::Separator,
                             MenuItem::Action(GIT_ANNOTATE),
                             MenuItem::Action(GIT_RESOLVE),
                             MenuItem::Action(GIT_BRANCHES),
@@ -15957,6 +15976,29 @@ impl Workbench {
                 },
                 git::Done::GotRevision { path, rev, text } => {
                     self.got_revision(tree, path, rev, text)
+                }
+                git::Done::StashList(result) => match result {
+                    Ok(list) => match self.stash_dialog.as_mut() {
+                        Some(StashDialogs::Unstash(d)) => d.set_stashes(tree, list),
+                        _ if list.is_empty() => self.notice = Some("No stashes".into()),
+                        _ => {
+                            let root = self
+                                .git
+                                .repo
+                                .as_ref()
+                                .map_or_else(|| self.root_dir.clone(), |r| r.root().to_path_buf());
+                            let d = stash_dialogs::UnstashDialog::show(tree, root, list);
+                            self.stash_dialog = Some(StashDialogs::Unstash(d));
+                        }
+                    },
+                    Err(e) => self.notice = Some(format!("Can't list stashes: {}", first_line(&e))),
+                },
+                git::Done::StashFiles { name, result } => {
+                    if let (Ok(files), Some(StashDialogs::Unstash(d))) =
+                        (result, self.stash_dialog.as_mut())
+                    {
+                        d.set_files(tree, &name, files);
+                    }
                 }
                 git::Done::RebaseCommits(result) => match result {
                     Ok((base, commits)) => {
@@ -19158,6 +19200,82 @@ impl Workbench {
         }
     }
 
+    /// The stash's dialogs each frame (D-666).
+    fn run_stash_dialog(&mut self, tree: &mut WidgetTree) {
+        use oxide_git::stash;
+        use stash_dialogs::UnstashAsk;
+        match self.stash_dialog.as_mut() {
+            None => {}
+            Some(StashDialogs::Stash(d)) => {
+                let Some(answer) = d.sync(tree) else { return };
+                self.stash_dialog = None;
+                if let Some((message, keep)) = answer {
+                    self.save_everything(tree);
+                    self.git.run("Stashed the changes", move |root| {
+                        stash::push(root, &message, keep, false)
+                    });
+                }
+            }
+            Some(StashDialogs::Unstash(d)) => {
+                for ask in d.sync(tree) {
+                    match ask {
+                        UnstashAsk::Files(name) => self.git.spawn(move |root| {
+                            let result = stash::files(root, &name);
+                            git::Done::StashFiles { name, result }
+                        }),
+                        UnstashAsk::View(id, path) => {
+                            // Untracked files are the stash's third parent.
+                            let (old, new) = (format!("{id}^1"), id.clone());
+                            self.git.pair(&path, Some(old), &new);
+                        }
+                        UnstashAsk::Apply {
+                            name,
+                            pop,
+                            index,
+                            branch,
+                        } => {
+                            self.save_everything(tree);
+                            match branch {
+                                Some(b) => {
+                                    self.git.run(&format!("Unstashed as {b}"), move |root| {
+                                        stash::branch(root, &b, &name)
+                                    })
+                                }
+                                None => {
+                                    let title = if pop {
+                                        "Popped the stash"
+                                    } else {
+                                        "Applied the stash"
+                                    };
+                                    self.git.run(title, move |root| {
+                                        stash::apply(root, &name, pop, index)
+                                    });
+                                }
+                            }
+                        }
+                        UnstashAsk::Drop(name) => {
+                            // Dropped, then the list again, in one go.
+                            self.notice = Some(format!("Dropped {name}"));
+                            self.git.spawn(move |root| {
+                                let r = stash::drop(root, &name).and_then(|_| stash::list(root));
+                                git::Done::StashList(r)
+                            });
+                        }
+                        UnstashAsk::Clear => {
+                            self.git.run("Cleared the stashes", stash::clear);
+                            self.stash_dialog = None;
+                            return;
+                        }
+                        UnstashAsk::Close => {
+                            self.stash_dialog = None;
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn history_ask(
         &mut self,
         tree: &mut WidgetTree,
@@ -20300,6 +20418,22 @@ impl Workbench {
             self.git.init();
         } else if *action == GIT_ANNOTATE {
             self.toggle_annotate(tree);
+        } else if *action == GIT_STASH {
+            if self.git.repo.is_none() {
+                self.notice = Some("Not in a Git repository".into());
+            } else {
+                let branch = self
+                    .git
+                    .branches
+                    .current
+                    .clone()
+                    .unwrap_or_else(|| "HEAD".into());
+                let d = stash_dialogs::StashDialog::show(tree, &branch);
+                self.stash_dialog = Some(StashDialogs::Stash(d));
+            }
+        } else if *action == GIT_UNSTASH {
+            self.git
+                .spawn(|root| git::Done::StashList(oxide_git::stash::list(root)));
         } else if *action == GIT_COMPARE_REVISION || *action == GIT_COMPARE_BRANCH {
             match self.editors.active().map(|d| d.path.clone()) {
                 Some(p) if *action == GIT_COMPARE_REVISION => self.compare_with_revision(p),
@@ -21379,6 +21513,7 @@ impl WindowDelegate for Workbench {
         self.run_branches_popup(tree);
         self.run_branch_dialogs(tree);
         self.run_history_dialog(tree);
+        self.run_stash_dialog(tree);
         self.run_reformat_dialog(tree);
         self.run_commits_popup(tree);
         step.done("run_title_widget");
@@ -23509,6 +23644,111 @@ mod tests {
             tree.get_mut_quiet::<EditorView>(m).unwrap().buffer.text(),
             "fixup! add a"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Stash and Unstash (D-666) on a real repository, through the
+    /// dialogs: stash with a message, its files listed, pop it; two
+    /// stashes, one dropped (asked), then cleared.
+    #[test]
+    fn stash_and_unstash_through_the_dialogs() {
+        let dir = std::env::temp_dir().join(format!("oxide-stashui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "first"]);
+        std::fs::write(dir.join("a.txt"), "A\n").unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let out = |a: &[&str]| oxide_git::cli::git(&dir, a).unwrap_or_default();
+        let pump =
+            |wb: &mut Workbench, tree: &mut WidgetTree, until: &dyn Fn(&Workbench) -> bool| {
+                for _ in 0..400 {
+                    wb.run_git(tree);
+                    oxide_ui::kit::view::flush(tree);
+                    wb.run_stash_dialog(tree);
+                    if until(wb) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("timed out: {:?}", wb.notice)
+            };
+        perform(&mut wb, &mut tree, &GIT_STASH);
+        oxide_ui::kit::view::flush(&mut tree);
+        let Some(StashDialogs::Stash(d)) = wb.stash_dialog.as_ref() else {
+            panic!("the stash dialog");
+        };
+        d.answer_for_tests("work in progress", false);
+        pump(&mut wb, &mut tree, &|_| {
+            out(&["stash", "list"]).contains("work in progress")
+        });
+        assert_eq!(out(&["status", "--porcelain"]), "");
+        // Unstash: the stash and its file; Pop.
+        perform(&mut wb, &mut tree, &GIT_UNSTASH);
+        pump(
+            &mut wb,
+            &mut tree,
+            &|wb| matches!(&wb.stash_dialog, Some(StashDialogs::Unstash(d)) if !d.files_for_tests().is_empty()),
+        );
+        let Some(StashDialogs::Unstash(d)) = wb.stash_dialog.as_ref() else {
+            unreachable!()
+        };
+        let root = wb.git.repo.as_ref().unwrap().root().to_path_buf();
+        assert_eq!(d.files_for_tests(), [('M', root.join("a.txt"))]);
+        d.set_pop_for_tests(true);
+        d.press_for_tests(0);
+        pump(&mut wb, &mut tree, &|_| out(&["stash", "list"]).is_empty());
+        assert_eq!(out(&["status", "--porcelain"]), "M a.txt");
+        assert!(wb.stash_dialog.is_none());
+        // Two stashes: drop one (asked), then clear.
+        git(&["stash", "push", "-m", "one"]);
+        std::fs::write(dir.join("a.txt"), "B\n").unwrap();
+        git(&["stash", "push", "-m", "two"]);
+        perform(&mut wb, &mut tree, &GIT_UNSTASH);
+        pump(&mut wb, &mut tree, &|wb| {
+            matches!(wb.stash_dialog, Some(StashDialogs::Unstash(_)))
+        });
+        let Some(StashDialogs::Unstash(d)) = wb.stash_dialog.as_mut() else {
+            unreachable!()
+        };
+        assert_eq!(d.stash_count_for_tests(), 2);
+        d.press_for_tests(1);
+        wb.run_stash_dialog(&mut tree);
+        let Some(StashDialogs::Unstash(d)) = wb.stash_dialog.as_ref() else {
+            unreachable!()
+        };
+        d.confirm_for_tests();
+        pump(
+            &mut wb,
+            &mut tree,
+            &|wb| matches!(&wb.stash_dialog, Some(StashDialogs::Unstash(d)) if d.stash_count_for_tests() == 1),
+        );
+        assert!(
+            out(&["stash", "list"]).contains("one") && !out(&["stash", "list"]).contains("two")
+        );
+        let Some(StashDialogs::Unstash(d)) = wb.stash_dialog.as_ref() else {
+            unreachable!()
+        };
+        d.press_for_tests(2);
+        wb.run_stash_dialog(&mut tree);
+        let Some(StashDialogs::Unstash(d)) = wb.stash_dialog.as_ref() else {
+            unreachable!()
+        };
+        d.confirm_for_tests();
+        pump(&mut wb, &mut tree, &|_| out(&["stash", "list"]).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

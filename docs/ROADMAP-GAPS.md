@@ -249,7 +249,7 @@
 - [x] **Cherry-pick from the log** (§4 Merge, rebase and cherry-pick; High)
 - [x] Cherry-Pick Selected Changes (§4 Merge, rebase and cherry-pick; Medium)
 - [ ] Changelists (§4 Changelists; Medium)
-- [ ] **Stash UI** (§4 Shelve and stash; High)
+- [x] **Stash UI** (§4 Shelve and stash; High)
 - [ ] Shelf (§4 Shelve and stash; Medium)
 - [ ] Create Patch (§4 Patches; Medium)
 - [ ] Apply Patch (§4 Patches; Medium)

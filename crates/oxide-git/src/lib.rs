@@ -24,6 +24,7 @@ pub mod push;
 pub mod refs;
 pub mod rewrite;
 pub mod stage;
+pub mod stash;
 pub mod worktree;
 
 use std::path::{Path, PathBuf};

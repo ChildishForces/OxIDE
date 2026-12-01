@@ -132,6 +132,13 @@ pub enum Done {
     /// Interactively Rebase from Here's commits (D-664): the base and the
     /// commits, oldest first.
     RebaseCommits(Result<(Option<String>, Vec<oxide_git::Commit>), String>),
+    /// The stashes (D-666), for Unstash Changes.
+    StashList(Result<Vec<oxide_git::stash::Stash>, String>),
+    /// A stash's files (D-666).
+    StashFiles {
+        name: String,
+        result: Result<Vec<(char, PathBuf)>, String>,
+    },
     /// A History tab's commits (D-659), each with the file's name there.
     History {
         id: u32,

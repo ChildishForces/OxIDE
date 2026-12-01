@@ -9858,6 +9858,22 @@ IntelliJ's actions on files selected in a commit's changes (the log or a History
   - **Workbench test on a real repository:** Revert and Drop through the menu's handler and question.
   - **Live snapshot:** the menu, Cherry-Pick greyed out for a commit on the branch.
 
+### D-666 · Stash Changes and Unstash Changes
+
+IntelliJ's Git ▸ Stash Changes… and Unstash Changes… dialogs.
+
+- **`oxide_git::stash`:** list (name, commit, time, message), push (message, `--keep-index`), apply or pop (`--index`), drop, clear, branch, and a stash's files. Untracked files come from the stash's third parent.
+- **Stash Changes…:** the current branch, a message and Keep index, as IntelliJ's dialog. Untracked files aren't stashed, as in IntelliJ.
+- **Unstash Changes…:**
+  - the stashes, the first selected, and the selected stash's files, loaded off the UI thread; double-click a file for its diff (the stash against its first parent);
+  - Pop stash, Reinstate index and As new branch;
+  - Apply Stash, Drop and Clear. Drop and Clear ask first, and after a Drop the list is read again in the same job.
+- **Not built:** IntelliJ can also show stashes as a node in the Commit window, with "Use git stash" instead of shelves. It has a View button for a stash's whole diff; here each file's diff opens from the list.
+- **Verified:**
+  - **oxide-git test:** push with untracked files, list, files, apply with the index, pop, drop, branch, clear.
+  - **Workbench test on a real repository, through the dialogs:** stashed with a message; Unstash listed its file; Pop restored it and removed the stash; two stashes, one dropped after asking, then cleared.
+  - **Live snapshot:** two stashes, the first selected, its `README.md`. The first snapshot showed no selection and no headings, which led to those fixes.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

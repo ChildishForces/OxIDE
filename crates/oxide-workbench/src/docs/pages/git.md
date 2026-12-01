@@ -187,6 +187,15 @@ If the remote has moved on, **Push Rejected** offers **Merge** or **Rebase** (yo
 
 **Commit and Push…** commits, then opens the Push dialog. **Show Push dialog for Commit and Push** turned off pushes straight away; **Show Push dialog only when committing to protected branches** shows it for those only.
 
+## Stashing changes
+
+**Stash Changes…** (Git menu) puts your local changes aside, with an optional message. **Keep index** leaves what's staged in place as well.
+
+**Unstash Changes…** lists the stashes, newest first, and the selected one's changed files. Double-click a file to see its change.
+- **Apply Stash** brings the stash back. Tick **Pop stash** to remove it as it's applied, and **Reinstate index** to stage again what was staged.
+- **As new branch:** a name here unstashes onto a new branch, made at the commit the stash was taken on.
+- **Drop** removes the selected stash, and **Clear** removes them all. Both ask first.
+
 ## The branch widget
 
 The title bar's left side shows the current branch with a branch icon (or a commit's icon and its short hash when `HEAD` is detached). During a rebase, merge or similar operation that stopped part way, it says so ("Rebasing main"). Arrows show when the branch is behind its upstream (incoming commits) or ahead of it (outgoing commits). Hover over it to see the branch, what it tracks and the counts.
