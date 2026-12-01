@@ -155,6 +155,126 @@ fn completion_entries(
     (entries, selected)
 }
 
+/// A profile's completion answer: editor, version, caret, items.
+type SourceDone = (
+    WidgetId,
+    u64,
+    usize,
+    Option<Vec<crate::profile::SourceItem>>,
+);
+
+impl Analysis {
+    /// Ask the profiles' completion for `editor`'s caret, if one serves
+    /// its file (D-720), on a worker. Returns whether one was asked.
+    fn ask_completion_source(&mut self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
+        self.source_asked = None;
+        self.held_lookup = None;
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return false;
+        };
+        let Some(path) = e.path.clone() else {
+            return false;
+        };
+        let Some(source) = self
+            .completion_sources
+            .iter()
+            .find(|s| crate::profile::file_is(&s.names, &s.extensions, &path))
+            .cloned()
+        else {
+            return false;
+        };
+        let (version, caret) = (e.buffer.version(), e.buffer.caret());
+        let text = e.buffer.text();
+        let byte = e.buffer.rope().char_to_byte(caret);
+        let tx = self.source_done.0.clone();
+        let waker = self.waker.clone();
+        let work = move || {
+            let items = (source.complete)(&path, &text, byte);
+            let _ = tx.send((editor, version, caret, items));
+            if let Some(w) = waker {
+                w.wake();
+            }
+        };
+        if self.waker.is_some() {
+            std::thread::spawn(work);
+        } else {
+            work();
+        }
+        self.source_asked = Some((editor, version, caret, None));
+        true
+    }
+
+    /// A profile's completion answered: its items shown, else the server's
+    /// held lookup.
+    fn poll_completion_sources(&mut self, tree: &mut WidgetTree) {
+        while let Ok((editor, version, caret, items)) = self.source_done.1.try_recv() {
+            let Some((e, v, c, None)) = self.source_asked else {
+                continue;
+            };
+            if (e, v, c) != (editor, version, caret) {
+                continue;
+            }
+            let Some(view) = tree.get_mut_quiet::<EditorView>(editor) else {
+                continue;
+            };
+            if view.buffer.version() != version || view.buffer.caret() != caret {
+                continue;
+            }
+            let items = items.unwrap_or_default();
+            if items.is_empty() {
+                self.source_asked = Some((e, v, c, Some(false)));
+                if let Some((he, start, entries, selected, language)) = self.held_lookup.take()
+                    && he == editor
+                {
+                    self.completion.language = language;
+                    self.completion
+                        .present(tree, editor, start, entries, selected);
+                }
+                continue;
+            }
+            self.source_asked = Some((e, v, c, Some(true)));
+            self.held_lookup = None;
+            let b = &view.buffer;
+            let rope = b.rope().clone();
+            let pos = |byte: usize| {
+                let (line, character) =
+                    b.utf16_position(rope.byte_to_char(byte.min(rope.len_bytes())));
+                oxide_lsp::Position { line, character }
+            };
+            let start_byte = items.iter().map(|i| i.replace.start).min().unwrap_or(0);
+            let start = rope
+                .byte_to_char(start_byte.min(rope.len_bytes()))
+                .min(caret);
+            let lsp: Vec<oxide_lsp::CompletionItem> = items
+                .into_iter()
+                .map(|i| oxide_lsp::CompletionItem {
+                    filter_text: i.label.clone(),
+                    sort_text: i.sort.clone(),
+                    detail: (!i.detail.is_empty()).then(|| i.detail.clone()),
+                    kind: i.kind,
+                    insert: i.insert.clone(),
+                    replace: Some(oxide_lsp::Range {
+                        start: pos(i.replace.start),
+                        end: pos(i.replace.end),
+                    }),
+                    snippet: false,
+                    additional: Vec::new(),
+                    documentation: i.documentation.clone(),
+                    label_detail: None,
+                    preselect: i.preselect,
+                    resolve: None,
+                    label: i.label,
+                })
+                .collect();
+            let prefix: String = rope.slice(start..caret).to_string();
+            let (entries, selected) = completion_entries(b, lsp, &prefix, start..caret);
+            self.completion.language = String::new();
+            self.completion
+                .present(tree, editor, start, entries, selected);
+        }
+    }
+}
+
 /// A semantic token's look: its capture's style, always with a colour (a
 /// token is the server's word on what the text is, so it replaces the
 /// grammar's colour), struck through if deprecated (LSP's standard
@@ -524,6 +644,24 @@ pub struct Analysis {
     /// Typing opens completion (D-590); off, only ⌃Space does (and typing
     /// refines a lookup already open).
     pub auto_completion: bool,
+    /// Profiles' completion in their files (D-720), what they answered
+    /// (editor, version, caret, items), the request asked of them and
+    /// whether it took over (`None`: not answered yet), and the server's
+    /// lookup held meanwhile (editor, start, rows, selected, language).
+    pub completion_sources: Vec<crate::profile::CompletionSource>,
+    source_done: (
+        std::sync::mpsc::Sender<SourceDone>,
+        std::sync::mpsc::Receiver<SourceDone>,
+    ),
+    source_asked: Option<(WidgetId, u64, usize, Option<bool>)>,
+    #[allow(clippy::type_complexity)]
+    held_lookup: Option<(
+        WidgetId,
+        usize,
+        Vec<crate::completion::Entry>,
+        usize,
+        String,
+    )>,
     /// Files outside it are served by an existing server (D-082).
     pub project_root: Option<PathBuf>,
     /// Why servers couldn't start (`LanguageServer::init_for`, D-408),
@@ -736,6 +874,10 @@ impl Analysis {
             waker: None,
             inlay_hints: true,
             auto_completion: true,
+            completion_sources: Vec::new(),
+            source_done: std::sync::mpsc::channel(),
+            source_asked: None,
+            held_lookup: None,
             project_root: None,
             notices: Vec::new(),
             servers: Vec::new(),
@@ -1240,6 +1382,8 @@ impl Analysis {
                 self.resolving = Some((doc.server, id, editor, version, start));
             }
         }
+        // Profiles' completion answered (D-720).
+        self.poll_completion_sources(tree);
         // Completion for the active editor (as you type, or ⌃Space).
         let Some(active) = active else { return };
         let explicit = std::mem::take(&mut self.complete_now);
@@ -1256,6 +1400,7 @@ impl Analysis {
         if !typed {
             return;
         }
+        let sourced = self.ask_completion_source(tree, active);
         let Some(doc) = self.docs.get(&self.primary(active)) else {
             return;
         };
@@ -1278,6 +1423,8 @@ impl Analysis {
             None if before(1) == "." => (caret, Some('.')),
             None if before(2) == "::" => (caret, Some(':')),
             None if explicit => (caret, None),
+            // A profile's completion may still answer (D-720).
+            None if sourced => return,
             None => {
                 self.completion.close(tree);
                 return;
@@ -2874,7 +3021,23 @@ impl Analysis {
                 let prefix: String = editor.buffer.rope().slice(start..caret).to_string();
                 let (entries, selected) =
                     completion_entries(&editor.buffer, items, &prefix, start..caret);
-                self.completion.language = self.specs[self.servers[s].spec].language_id.to_string();
+                let language = self.specs[self.servers[s].spec].language_id.to_string();
+                // A profile's completion asked for the same: it goes
+                // first (D-720); held until it says whether it answers.
+                if let Some((e, v, c, took)) = self.source_asked
+                    && (e, v, c) == (editor_id, version, caret)
+                {
+                    match took {
+                        Some(true) => return,
+                        None => {
+                            self.held_lookup =
+                                Some((editor_id, start, entries, selected, language));
+                            return;
+                        }
+                        Some(false) => {}
+                    }
+                }
+                self.completion.language = language;
                 self.completion
                     .present(tree, editor_id, start, entries, selected);
             }

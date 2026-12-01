@@ -9988,6 +9988,37 @@ IntelliJ's changelists in the Commit window when the staging area is off, as Int
 - **Not as hoped:** one Inspect Code run found 2 problems rather than 3 (Clippy's lint missing after the save-triggered check, with the shared `CARGO_TARGET_DIR` this shell had set); the next runs, with a target folder of their own, found all 3. A run waits for rust-analyzer to go idle after the check, so a check that reports late is a risk, as for D-652's Analyze code.
 - **Not checked live:** the Settings page (covered by its test) and Code Cleanup on a server's fixes (the workbench test covers local fixes; Clippy's suggestions go through the same Fix All path checked above).
 
+### D-720 · crates.io for Cargo.toml, and the platform's hooks for a profile's completion, hints and Go to Declaration
+
+- **What:**
+  - **crates.io** (`tooling/rust/crates_io.rs`): a crate's versions, yanked flags and features (declared ones and optional dependencies not named only by `dep:`) from the sparse index (`index.crates.io`, its `se/rd/serde` paths), and crate names from the API's search (`crates.io/api/v1/crates?q=…&per_page=20`). Fetched with `curl` on a worker, as server downloads are (D-463: Rust's HTTP clients need a C TLS library, which needs a decision), under a generic User-Agent naming no one ("OxIDE (Cargo.toml completion; …)"), the API at most once a second (crates.io's crawler policy). Answers are kept in memory and in the data folder (`cache/crates-io/index`, `…/search`) for an hour, failures retried after a minute. A lookup of something not there yet starts its fetch, says it's pending, and wakes whoever asked when it comes (`LocalRequest::wake` for inspections and hints; completion waits up to 4 s on its worker). The fetch is injectable: tests never touch the network.
+  - **Cargo's version requirements** (`tooling/rust/semver.rs`): caret (the default), tilde, exact, comparisons, wildcards and comma-separated sets, pre-releases only matching requirements naming one, as the `semver` crate reads them. A hundred lines rather than a dependency.
+  - **A manifest reader** (`tooling/rust/manifest.rs`): dependencies in every form Cargo takes (a bare version, an inline table, dotted keys, `[dependencies.name]`, `[target.….dependencies]`, `[workspace.dependencies]`), `[features]` and Cargo.lock's pins, with every name's and value's place, forgiving of a line being typed (a key without `=` yet is an entry; an unclosed string runs to its line's end).
+  - **Platform hooks** (oxide-workbench, naming no tool): `profile::Contributions::completions` (`CompletionSource`: asked on a worker beside the language server for files it serves; where it answers, its items replace the server's lookup, which is held until it says; `None` lets the server's show), `Contributions::definitions` (`DefinitionSource`: Go to Declaration asked of it first, on a worker; `None` falls back to the server), and `InspectionContribution::hints` (D-710's local passes also give inlay hints, shown as the editor's `set_extra_inlays`, beside the server's and kept apart from them).
+- **Why curl:** the workspace's precedent (D-463, components); no new dependency.
+- **Bug found on the way:** hints at a line's end moved to the next line when Enter was pressed there (a marker grows over text typed at it) and stayed, because the new hints were taken as unchanged by their start alone; both ends are compared now.
+
+### D-721 · Cargo.toml completion and Go to Declaration
+
+- **What:** RustRover's (toml-files.html), in `tooling/rust/cargo_toml.rs`:
+  - **Crate names** in dependency tables, from the search, each with its newest stable version and description; on a new line, `name = "version"` is written.
+  - **Versions** in a dependency's version string, newest first, yanked last, the newest preselected.
+  - **A dependency's features** of the version its requirement picks (the newest when none fits), or a path dependency's own manifest's; listed ones left out.
+  - **Paths** in `path = "…"`: folders under the one typed, crates first, `..` offered.
+  - **`[features]` values:** the package's other features, `dep:` for optional dependencies, `name/` for dependencies, and after `name/` that dependency's features.
+  - **Go to Declaration** (⌘B, ⌘-click): a path dependency to its Cargo.toml, a registry one to the Cargo.toml of the version Cargo.lock locks in Cargo's downloaded sources (`$CARGO_HOME/registry/src/*/name-version`), a feature to its line here or in the dependency's manifest, `dep:name` and an optional dependency to its entry.
+- **Live** (copy of axum-service, `--snapshot`): ⌃Space inside `rand = "0.7"` after `0.` listed `0.10.4`, `0.10.3` … with pre-releases below their release; typing `serde_y` on a new line listed `serde_yaml`, `serde_yaml_with_quirks`, `serde_yaml_ng` … with versions and the description beside.
+- **Not verified live:** Go to Declaration and feature/path completion (tests cover them: a path dependency, its feature, `core/fast`, an own feature).
+
+### D-722 · Cargo.toml version hints and inspections
+
+- **What:** in `tooling/rust/cargo_toml.rs`, through D-710's `InspectionContribution` (a local pass) in the Rust profile:
+  - **Version hints** after each crates.io dependency: the version Cargo.lock locks (of its pins, the newest the requirement allows), with `(latest X)` when crates.io's newest stable is newer; `latest X` when nothing is locked.
+  - **Inspections** (Rust ▸ Cargo.toml), each with its fix: **Unknown crate** (Error; "Change to '…'" for the closest names the search finds, else its first three), **No matching version** (Error: no published version meets the requirement, or it doesn't parse; "Change to" the newest), **Outdated dependency** (Weak warning: the requirement doesn't allow the newest stable version and its own best is older; "Update to"), **Unknown feature** (Error: a dependency's feature its picked version lacks; a `[features]` value naming no feature, optional dependency or dependency; "Change to" the closest), **Cyclic features** (Error, on the feature starting the cycle, "a → b → a"; "Remove 'a' from 'b'" removes the step back with its comma), **Unused dependency** (Weak warning: no `.rs` file of the package, other packages and `target` left out, has the name as a word, and no feature names it; `-sys`, `derive`, `macro` and `_impl` crates aren't checked; "Remove dependency" removes its line or table).
+  - Crates not fetched yet are skipped and the file looked at again when they come.
+- **Live:** on the copy with `serdo = "1"`, `rand = "0.7"`, `hashbrown = { version = "0.15", features = ["serdee"] }` and features `a = ["b"]`, `b = ["a"]`: hints `0.8.9`, `1.54.1`, `1.0.229` … and `latest 0.10.4`; `0.7` and `0.15` marked outdated, `serdee` unknown, `a` and `b` cyclic, `rand` and `hashbrown` unused (weak), and `serdo` (a real crate, newest 0.1.9) flagged for `"1"` matching no version and for being unused; ⌥⏎ on `0.7` listed **Update to 0.10.4** with D-710's options, and choosing it wrote `rand = "0.10.4"`.
+- **Differs from RustRover:** its unused-dependency check uses its own name resolution; OxIDE's is textual, hence the crates it leaves out. Not built: the docs.rs gutter icon (a Low gap, not S13's).
+
 ### D-725 · Spellchecking: the dictionary, what's checked, the Typo inspection
 
 - **What:** S13's spellchecker, IntelliJ's, in the platform (`oxide-workbench/src/spell/`; it names no language):

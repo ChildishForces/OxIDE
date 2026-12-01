@@ -25,7 +25,13 @@ const MAX_BYTES: usize = 4 << 20;
 
 /// A finished run: the editor, the text version and generation it was for,
 /// the file, and what each source found.
-type Done = (WidgetId, u64, u64, Vec<(&'static str, Vec<Found>)>);
+type Done = (
+    WidgetId,
+    u64,
+    u64,
+    Vec<(&'static str, Vec<Found>)>,
+    Vec<(usize, String)>,
+);
 
 /// What a run found, to show: the editor and each source's problems.
 pub type Shown = (WidgetId, Vec<(&'static str, Vec<oxide_lsp::Diagnostic>)>);
@@ -57,6 +63,9 @@ pub struct LocalRunner {
     sources: HashMap<WidgetId, Vec<&'static str>>,
     /// Wakes the UI when a contributor asks for another look.
     wake: Arc<Mutex<Option<oxide_ui::Waker>>>,
+    /// The passes' inlay hints for each editor that got new ones (D-720),
+    /// for the workbench to take.
+    pub hints: Vec<(WidgetId, Vec<oxide_editor::Inlay>)>,
 }
 
 impl Default for LocalRunner {
@@ -72,6 +81,7 @@ impl Default for LocalRunner {
             fixes: HashMap::new(),
             sources: HashMap::new(),
             wake: Arc::default(),
+            hints: Vec::new(),
         }
     }
 }
@@ -94,6 +104,14 @@ impl LocalRunner {
                 w.wake();
             }
         })
+    }
+
+    fn hint_passes(&self, path: &Path) -> Vec<crate::inspections::LocalHints> {
+        self.contributions
+            .iter()
+            .filter(|c| c.applies(path))
+            .filter_map(|c| c.hints.clone())
+            .collect()
     }
 
     fn passes(&self, path: &Path) -> Vec<(&'static str, crate::inspections::LocalInspect)> {
@@ -123,13 +141,18 @@ impl LocalRunner {
         }
         let generation = self.generation.load(Ordering::Relaxed);
         let mut due: Option<Instant> = None;
-        if !self.contributions.iter().any(|c| c.local.is_some()) {
+        if !self
+            .contributions
+            .iter()
+            .any(|c| c.local.is_some() || c.hints.is_some())
+        {
             return (Vec::new(), None);
         }
         let now = Instant::now();
         for (editor, path) in docs {
             let passes = self.passes(path);
-            if passes.is_empty() {
+            let hint_passes = self.hint_passes(path);
+            if passes.is_empty() && hint_passes.is_empty() {
                 continue;
             }
             let Some(e) = tree.get_mut_quiet::<oxide_editor::EditorView>(*editor) else {
@@ -183,7 +206,8 @@ impl LocalRunner {
                             (*source, f)
                         })
                         .collect();
-                    let _ = tx.send((editor, version, generation, found));
+                    let hints = hint_passes.iter().flat_map(|h| h(&req)).collect();
+                    let _ = tx.send((editor, version, generation, found, hints));
                     if let Some(w) = waker {
                         w.wake();
                     }
@@ -195,7 +219,7 @@ impl LocalRunner {
         self.resting.retain(|e, _| docs.iter().any(|(d, _)| d == e));
         self.fixes.retain(|e, _| docs.iter().any(|(d, _)| d == e));
         let mut out = Vec::new();
-        while let Ok((editor, version, _, found)) = self.rx.try_recv() {
+        while let Ok((editor, version, _, found, hints)) = self.rx.try_recv() {
             let Some(e) = tree.get_mut_quiet::<oxide_editor::EditorView>(editor) else {
                 continue;
             };
@@ -203,6 +227,28 @@ impl LocalRunner {
                 continue;
             }
             let rope = e.buffer.rope().clone();
+            if !self
+                .hint_passes(
+                    &docs
+                        .iter()
+                        .find(|(d, _)| *d == editor)
+                        .map(|(_, p)| p.clone())
+                        .unwrap_or_default(),
+                )
+                .is_empty()
+            {
+                let inlays = hints
+                    .into_iter()
+                    .map(|(byte, label)| oxide_editor::Inlay {
+                        at: rope.byte_to_char(byte.min(rope.len_bytes())),
+                        label,
+                        before_next: false,
+                        pad_left: true,
+                        pad_right: false,
+                    })
+                    .collect();
+                self.hints.push((editor, inlays));
+            }
             let pos = |byte: usize| {
                 let (line, character) = e
                     .buffer

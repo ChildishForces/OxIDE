@@ -866,6 +866,9 @@ pub struct EditorView {
     /// Inlay hints (D-101), each held by a buffer marker so it follows
     /// edits until fresh ones arrive.
     inlays: Vec<(usize, Inlay)>,
+    /// Hints from elsewhere than the language server (D-720: a manifest's
+    /// versions), each held by a marker too, shown with its.
+    extra_inlays: Vec<(usize, Inlay)>,
     /// `inlays_by_line`, for the text version it was made for: drawing
     /// looks up each row's hints there, not by placing every hint for
     /// every row (D-204).
@@ -2347,6 +2350,7 @@ impl EditorView {
             hover_word: None,
             hover_asked: None,
             inlays: Vec::new(),
+            extra_inlays: Vec::new(),
             inlay_index: Default::default(),
             inlay_extra: 0,
             search: Vec::new(),
@@ -2472,15 +2476,64 @@ impl EditorView {
     /// Replace the inlay hints. Returns the rows to repaint (those whose
     /// hints changed).
     pub fn set_inlays(&mut self, inlays: Vec<Inlay>) -> Vec<Rect> {
+        self.replace_inlays(false, inlays)
+    }
+
+    /// Replace the hints from elsewhere than the language server (D-720),
+    /// shown with its. Returns the rows to repaint, as `set_inlays`.
+    pub fn set_extra_inlays(&mut self, inlays: Vec<Inlay>) -> Vec<Rect> {
+        let same = self.extra_inlays.len() == inlays.len()
+            && self.extra_inlays.iter().zip(&inlays).all(|((m, a), b)| {
+                a.label == b.label
+                    && self
+                        .buffer
+                        .marker(*m)
+                        .is_some_and(|r| r.start == b.at && r.end == b.at)
+            });
+        if same {
+            return Vec::new();
+        }
+        self.replace_inlays(true, inlays)
+    }
+
+    /// The hints from elsewhere, where they are now (chars) and their
+    /// labels.
+    pub fn extra_inlays(&self) -> Vec<(usize, String)> {
+        self.extra_inlays
+            .iter()
+            .filter_map(|(m, i)| Some((self.buffer.marker(*m)?.start, i.label.clone())))
+            .collect()
+    }
+
+    /// Where the hints from elsewhere show now (chars: after text typed
+    /// at their place).
+    pub fn extra_inlays_end(&self) -> Vec<usize> {
+        self.extra_inlays
+            .iter()
+            .filter_map(|(m, _)| Some(self.buffer.marker(*m)?.end))
+            .collect()
+    }
+
+    fn replace_inlays(&mut self, extra: bool, inlays: Vec<Inlay>) -> Vec<Rect> {
         let before = self.inlays_by_line();
-        for (id, _) in self.inlays.drain(..) {
+        let list = if extra {
+            &mut self.extra_inlays
+        } else {
+            &mut self.inlays
+        };
+        for (id, _) in list.drain(..) {
             self.buffer.remove_marker(id);
         }
         let len = self.buffer.len_chars();
         for i in inlays {
             let at = i.at.min(len);
             let id = self.buffer.add_marker(at..at);
-            self.inlays.push((id, i));
+            let list = if extra {
+                &mut self.extra_inlays
+            } else {
+                &mut self.inlays
+            };
+            list.push((id, i));
         }
         let after = self.inlays_by_line();
         self.inlay_index.replace(None);
@@ -2509,7 +2562,7 @@ impl EditorView {
     fn inlays_by_line(&self) -> InlaysByLine {
         let mut out: HashMap<usize, Vec<inlay::Insert>> = HashMap::new();
         let len = self.buffer.len_chars();
-        for (id, i) in &self.inlays {
+        for (id, i) in self.inlays.iter().chain(&self.extra_inlays) {
             let Some(m) = self.buffer.marker(*id) else {
                 continue;
             };
@@ -2526,7 +2579,7 @@ impl EditorView {
     fn display(&self, line: usize) -> inlay::Display {
         let text = self.buffer.line(line);
         let tabs = text.contains('\t');
-        if self.inlays.is_empty() && !tabs {
+        if self.inlays.is_empty() && self.extra_inlays.is_empty() && !tabs {
             return inlay::Display::default();
         }
         let version = self.buffer.version();

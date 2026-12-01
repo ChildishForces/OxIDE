@@ -64,6 +64,41 @@ A lint shows at the level the compiler or Clippy reports (your `#![deny(…)]` m
 
 {{action:editor.showIntentionActions}} on a lint's problem offers **Suppress for statement**, **Suppress for function** (or impl, trait, item) and **Suppress for module**: `#[allow(lint)]` above the statement or item, or `#![allow(lint)]` after the file's leading comments and inner attributes. Any problem, a lint or not, can also be suppressed with a `// noinspection` comment.
 
+## Cargo.toml and crates.io
+
+In a `Cargo.toml`, OxIDE knows your dependencies the way RustRover does. It asks crates.io (the sparse index for versions and features, the crates.io search for names) in the background, and keeps the answers for an hour in OxIDE's data folder, so the first lookup of a crate can take a moment.
+
+### Completion
+
+Completion ({{action:editor.completeCode}}, or as you type) offers:
+
+- **Crate names** in `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, `[target.….dependencies]` and `[workspace.dependencies]`: the crates crates.io finds for what you've typed, with their newest version and description. On a new line, picking one writes `name = "version"`.
+- **Versions** inside a dependency's version string: newest first, yanked versions last.
+- **Features** inside a dependency's `features = [...]`: those of the version its requirement picks (or, for a path dependency, those its own manifest declares), leaving out the ones already listed.
+- **Paths** inside `path = "…"`: folders, the ones holding a crate first.
+- **Feature values** in `[features]`: the package's other features, `dep:name` for optional dependencies and `name/` for a dependency's features (then that dependency's features after the `/`).
+
+### Version hints
+
+Beside each crates.io dependency, a hint shows the version Cargo.lock locks, such as `1.0.229`, followed by `(latest 1.0.230)` when crates.io has a newer one. A dependency not in Cargo.lock yet shows `latest …`.
+
+### Inspections
+
+These are inspections under **Rust ▸ Cargo.toml** in **Settings ▸ Editor ▸ Inspections**, each with a fix at {{action:editor.showIntentionActions}}:
+
+| Inspection | Severity | Finds | Fix |
+|---|---|---|---|
+| **Unknown crate** | Error | A dependency crates.io has no crate of that name for | **Change to '…'**, for the closest names the search finds |
+| **No matching version** | Error | A version requirement no published version meets, or one Cargo can't read | **Change to** the newest version |
+| **Outdated dependency** | Weak warning | A requirement that doesn't allow the newest version | **Update to** the newest version |
+| **Unknown feature** | Error | A feature the dependency's version doesn't have, or a `[features]` value naming no feature, optional dependency (`dep:`) or dependency (`name/`) | **Change to '…'**, the closest names |
+| **Cyclic features** | Error | Features that turn each other on in a cycle | **Remove '…' from '…'**, the step that closes it |
+| **Unused dependency** | Weak warning | A dependency no Rust file of the package names (`-sys`, derive and macro crates aren't checked) | **Remove dependency** |
+
+### Go to Declaration
+
+{{action:editor.gotoDeclaration}} (or ⌘-click) on a path dependency opens its `Cargo.toml`; on a crates.io dependency, the `Cargo.toml` of the version Cargo.lock locks, in Cargo's downloaded sources; on a feature (in a dependency's `features`, or in `[features]`), the line declaring it, here or in the dependency's manifest.
+
 ## Clippy on save: the external linter
 
 After every save, autosaves included, rust-analyzer runs the **external linter**, `cargo clippy`, over the workspace. Its warnings and errors appear in the editor and in the [Problems](doc:problems) tool window, and they stay attached to the right code while you keep editing. The check's progress shows among the background tasks.
