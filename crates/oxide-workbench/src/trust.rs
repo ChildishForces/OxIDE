@@ -10,8 +10,9 @@
 //!
 //! What's trusted: projects trusted one by one, kept in the data folder's
 //! `trusted.json`, and Trusted Locations (folders whose projects are all
-//! trusted), the global setting `trust.locations` (Settings ▸ Appearance &
-//! Behavior ▸ Trusted Locations). A linked Git worktree
+//! trusted), the global setting `trust.locations` (Settings ▸ Build,
+//! Execution, Deployment ▸ Trusted Locations, a list of folders since
+//! D-782). A linked Git worktree
 //! of a trusted repository is trusted (agents' worktrees, Git ▸ New
 //! Worktree).
 
@@ -155,40 +156,45 @@ fn write_in(f: &Path, t: &Trusted) -> std::io::Result<()> {
     std::fs::rename(tmp, f)
 }
 
-/// The setting holding the Trusted Locations: folders separated by `;`.
+/// The setting holding the Trusted Locations: a list of folders (D-782;
+/// before it, text with `;` between them, which the list reads as its
+/// parts: `settings::list_items`).
 pub const LOCATIONS: &str = "trust.locations";
 
-/// The Trusted Locations in the setting's text (`~` is the home folder).
-pub fn parse_locations(text: &str) -> Vec<PathBuf> {
-    text.split([';', '\n'])
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .map(|p| match p.strip_prefix('~') {
-            Some(rest) => std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .unwrap_or_default()
-                .join(rest.trim_start_matches('/')),
-            None => PathBuf::from(p),
-        })
-        .collect()
+/// A Trusted Location as the setting holds it, as a path: `~` and `~/…`
+/// are under the home folder.
+pub fn expand(item: &str) -> PathBuf {
+    let home = || {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default()
+    };
+    match item {
+        "~" => home(),
+        _ => match item.strip_prefix("~/") {
+            Some(rest) => home().join(rest.trim_start_matches('/')),
+            None => PathBuf::from(item),
+        },
+    }
 }
 
-/// The setting's text with `folder` added (as `~/…` under the home
+/// The Trusted Locations in the setting's items.
+pub fn locations(items: &[String]) -> Vec<PathBuf> {
+    items.iter().map(|i| expand(i)).collect()
+}
+
+/// The setting's items with `folder` added (as `~/…` under the home
 /// folder), unless a location there covers it already.
-pub fn add_location(text: &str, folder: &Path) -> String {
+pub fn add_location(items: &[String], folder: &Path) -> Vec<String> {
     let folder = normal(folder);
-    if parse_locations(text)
+    let mut out = items.to_vec();
+    if !locations(items)
         .iter()
         .any(|l| folder.starts_with(normal(l)))
     {
-        return text.to_string();
+        out.push(display(&folder));
     }
-    let shown = display(&folder);
-    if text.trim().is_empty() {
-        shown
-    } else {
-        format!("{};{shown}", text.trim().trim_end_matches(';'))
-    }
+    out
 }
 
 /// What's trusted now: the projects, and the Trusted Locations from the
@@ -200,7 +206,7 @@ pub fn load() -> Trusted {
     {
         let mut s = crate::settings::Settings::new(crate::settings::platform());
         s.load(&dir.join("settings.toml"));
-        t.locations = parse_locations(&s.text(LOCATIONS));
+        t.locations = locations(&s.list(LOCATIONS));
     }
     t
 }
@@ -299,7 +305,7 @@ mod tests {
         // A trusted project's subfolder is another project.
         assert!(!t.trusts(&b.join("sub")));
         let mut t = read_in(&f);
-        t.locations = parse_locations(&add_location("", &dev));
+        t.locations = locations(&add_location(&[], &dev));
         assert!(t.trusts(&a));
         std::fs::create_dir_all(dev.join("new/deep")).unwrap();
         assert!(t.trusts(&dev.join("new/deep")));
@@ -427,15 +433,75 @@ mod tests {
     #[test]
     fn locations_read_and_add() {
         let home = PathBuf::from(std::env::var("HOME").unwrap());
+        let items = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
-            parse_locations("~/dev; /opt/x ;;"),
-            vec![home.join("dev"), PathBuf::from("/opt/x")]
+            locations(&items(&["~/dev", "/opt/x", "~"])),
+            vec![home.join("dev"), PathBuf::from("/opt/x"), home.clone()]
         );
+        // `~name` isn't the home folder's.
+        assert_eq!(expand("~other/x"), PathBuf::from("~other/x"));
         let d = tmp("loc");
-        let text = add_location("/opt/x", &d);
-        assert_eq!(text, format!("/opt/x;{}", display(&d)));
+        let list = add_location(&items(&["/opt/x"]), &d);
+        assert_eq!(list, items(&["/opt/x", &display(&normal(&d))]));
         // Covered already: unchanged.
-        assert_eq!(add_location(&text, &d.join("sub")), text);
+        assert_eq!(add_location(&list, &d.join("sub")), list);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The setting as written before D-782 (`;` between folders) is read
+    /// as a list, and trust honours what the list holds.
+    #[test]
+    fn the_old_text_is_read_as_a_list_and_trusted() {
+        let d = tmp("old-text");
+        let (dev, work) = (d.join("dev"), d.join("work"));
+        std::fs::create_dir_all(dev.join("a")).unwrap();
+        std::fs::create_dir_all(work.join("b")).unwrap();
+        std::fs::create_dir_all(d.join("other/c")).unwrap();
+        let file = d.join("settings.toml");
+        std::fs::write(
+            &file,
+            format!(
+                "[trust]\nlocations = \"{}; {} ;;\"\n",
+                dev.display(),
+                work.display()
+            ),
+        )
+        .unwrap();
+        let mut s = crate::settings::Settings::new(crate::settings::platform());
+        s.load(&file);
+        let list = s.list(LOCATIONS);
+        assert_eq!(
+            list,
+            vec![dev.display().to_string(), work.display().to_string()]
+        );
+        let t = Trusted {
+            projects: Vec::new(),
+            locations: locations(&list),
+        };
+        assert!(t.trusts(&dev.join("a")));
+        assert!(t.trusts(&work.join("b")));
+        assert!(!t.trusts(&d.join("other/c")));
+        // Saved again, it's an array.
+        s.set(
+            LOCATIONS,
+            Some(serde_json::json!([dev.display().to_string()])),
+            crate::settings::Scope::Global,
+        );
+        s.save().unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            text.contains(&format!("locations = [\"{}\"]", dev.display())),
+            "{text}"
+        );
+        let mut again = crate::settings::Settings::new(crate::settings::platform());
+        again.load(&file);
+        assert_eq!(again.list(LOCATIONS), vec![dev.display().to_string()]);
+        let t = Trusted {
+            projects: Vec::new(),
+            locations: locations(&again.list(LOCATIONS)),
+        };
+        assert!(t.trusts(&dev.join("a")));
+        assert!(!t.trusts(&work.join("b")), "removed from the list");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

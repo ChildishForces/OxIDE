@@ -9,9 +9,10 @@ use oxide_ui::icons;
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Size, Style};
 use oxide_ui::kit::widgets::{
     Button, ButtonSize, ColorPicker, ColorWell, ContextMenu, DocPopup, FadeIn, Hairline, IconBar,
-    Label, Link, ListView, MemoryTable, MenuEntry, MenuRow, NavItem, Panel, PopUpButton, PopupItem,
-    PopupList, ProgressBar, Prose, RadioGroup, SearchField, SegmentedControl, Shimmer, Slider,
-    Spinner, TabBar, TabItem, TableView, TextField, Toggle, Tooltip, scroll_view, split_view,
+    Label, Link, ListEditor, ListItems, ListView, MemoryTable, MenuEntry, MenuRow, NavItem, Panel,
+    PopUpButton, PopupItem, PopupList, ProgressBar, Prose, RadioGroup, SearchField,
+    SegmentedControl, Shimmer, Slider, Spinner, TabBar, TabItem, TableView, TextField, Toggle,
+    Tooltip, scroll_view, split_view,
 };
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
@@ -478,6 +479,31 @@ pub fn stories() -> Vec<Story> {
                 "Select on click and act on Enter or a double-click.",
             ],
             donts: &["Lay out a long list from widgets one per row."],
+        },
+        Story {
+            group: "Collections",
+            name: "List editor",
+            icon: icons::general_add,
+            lead: "A list of values to add to, remove from and edit, as IntelliJ's lists with + and −: folders (+ asks with the system's panel) or free text (+ adds a row to type in). Rows are edited in place; ⌘N adds, ⌫ removes, Enter edits.",
+            api: "kit::widgets::ListEditor, kit::view::list_editor",
+            refs: &["D-782"],
+            knobs: &[
+                Knob::Choice("Items", &["Folders", "Text"], 0),
+                Knob::Choice("Rows", &["None", "Three", "Eight"], 1),
+                Knob::Toggle("Reorderable", false),
+            ],
+            play: Some(play_list_editor),
+            code: code_list_editor,
+            gallery: Some(list_editors),
+            dos: &[
+                "Use it for a setting that holds several values: folders, patterns, arguments.",
+                "Say in the empty text what the list holds (\"No trusted locations\").",
+                "Turn on Move Up and Down only when the order matters.",
+            ],
+            donts: &[
+                "Pack several values into one text field with separators.",
+                "Use it for a long, fixed list to choose from: use a list or a table.",
+            ],
         },
         Story {
             group: "Collections",
@@ -1823,6 +1849,105 @@ fn lists(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
         ListView::new(10_000, |i| format!("Row {i}"))
             .on_select(move |_, i| log(&r1, format!("List: row {i}"))),
     );
+}
+
+// ── List editor ────────────────────────────────────────────────────────
+
+fn list_editor_rows(k: &Knobs) -> Vec<String> {
+    let folders = k.pick("Items") == 0;
+    let all: &[&str] = if folders {
+        &[
+            "~/Development",
+            "~/work/clients",
+            "/opt/projects",
+            "~/src/github.com",
+            "~/Desktop/scratch",
+            "/Volumes/External/archive",
+            "~/Documents/notes",
+            "~/tmp",
+        ]
+    } else {
+        &[
+            "--verbose",
+            "--color=always",
+            "--jobs=8",
+            "--offline",
+            "--locked",
+            "--frozen",
+            "--all-features",
+            "--release",
+        ]
+    };
+    let n = [0, 3, 8][k.pick("Rows")];
+    all[..n].iter().map(|s| s.to_string()).collect()
+}
+
+fn play_list_editor(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let holder = tree.add_child(at, Panel::new(wide(440.0)));
+    let r = cx.requests.clone();
+    let kind = if k.pick("Items") == 0 {
+        ListItems::Folders
+    } else {
+        ListItems::Text
+    };
+    let mut l = ListEditor::new(list_editor_rows(k), kind)
+        .labeled("Trusted locations")
+        .empty_text(if kind == ListItems::Folders {
+            "No trusted locations"
+        } else {
+            "No arguments"
+        })
+        .on_change(move |v| log(&r, format!("List editor: {}", v.join(", "))));
+    if k.on("Reorderable") {
+        l = l.reorderable();
+    }
+    if k.pick("Rows") > 0 {
+        l.select_rows(&[1]);
+    }
+    tree.add_child(holder, l);
+}
+
+fn code_list_editor(k: &Knobs) -> String {
+    let kind = if k.pick("Items") == 0 {
+        "Folders"
+    } else {
+        "Text"
+    };
+    let reorder = if k.on("Reorderable") {
+        "\n    .reorderable()"
+    } else {
+        ""
+    };
+    format!(
+        "// In a declarative view, bound to a State<Vec<String>>:\nlist_editor(items, ListItems::{kind})\n    .label(\"Trusted locations\")\n    .empty_text(\"No trusted locations\")\n\n// Imperatively:\nListEditor::new(items, ListItems::{kind}){reorder}\n    .on_change(|items| {{ /* save them */ }})"
+    )
+}
+
+fn list_editors(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
+    let b = section(tree, doc, "Empty, and focused with rows selected");
+    for (rows, empty) in [
+        (Vec::new(), "No trusted locations"),
+        (
+            vec![
+                "~/Development".to_string(),
+                "~/work".to_string(),
+                "/opt/projects".to_string(),
+            ],
+            "",
+        ),
+    ] {
+        let holder = tree.add_child(b, Panel::new(wide(320.0)));
+        let r = cx.requests.clone();
+        let has_rows = !rows.is_empty();
+        let mut l = ListEditor::new(rows, ListItems::Folders)
+            .empty_text(empty)
+            .min_rows(3)
+            .on_change(move |v| log(&r, format!("List editor: {}", v.join(", "))));
+        if has_rows {
+            l.select_rows(&[0, 2]);
+        }
+        tree.add_child(holder, l);
+    }
 }
 
 // ── Table ──────────────────────────────────────────────────────────────

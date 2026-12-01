@@ -1165,6 +1165,124 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
             }),
         ));
     }
+    // A list editor (D-782): selection, hover, rows added, removed and
+    // edited (the list growing and shrinking under the table).
+    {
+        use oxide_ui::kit::actions;
+        use oxide_ui::kit::widgets::{ListEditor, ListItems};
+        use std::cell::Cell;
+        let list: Rc<Cell<Option<WidgetId>>> = Rc::default();
+        let le = list.clone();
+        steps.push((
+            "list editor: added",
+            Box::new(move |t: &mut WidgetTree| {
+                let doc = t.children(detail_scroll)[0];
+                let holder = t.add_child(
+                    doc,
+                    Panel::new(Style {
+                        size: oxide_ui::kit::taffy::Size {
+                            width: oxide_ui::kit::taffy::Dimension::length(360.0),
+                            height: oxide_ui::kit::taffy::Dimension::auto(),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                t.detach(holder);
+                t.insert_at(doc, 0, holder);
+                let rows = ["~/Development", "~/work", "/opt/projects", "~/src"];
+                let id = t.add_child(
+                    holder,
+                    ListEditor::new(rows.map(String::from).to_vec(), ListItems::Folders)
+                        .min_rows(3),
+                );
+                le.set(Some(id));
+            }),
+        ));
+        let at = |row: Option<usize>, x: f32, shift: bool| {
+            let le = list.clone();
+            Box::new(move |t: &mut WidgetTree| {
+                let id = le.get().unwrap();
+                let f = t.frame(id);
+                // Rows start under the 28 px toolbar and its line.
+                let y = match row {
+                    Some(r) => f.y + 30.0 + 24.0 * r as f32 + 12.0,
+                    None => f.y + 14.0,
+                };
+                t.set_modifiers(if shift {
+                    winit::keyboard::ModifiersState::SHIFT
+                } else {
+                    winit::keyboard::ModifiersState::empty()
+                });
+                t.mouse_down((f.x + x, y), MouseButton::Left, 1);
+                t.mouse_up((f.x + x, y), MouseButton::Left);
+                t.set_modifiers(winit::keyboard::ModifiersState::empty());
+            }) as Box<dyn Fn(&mut WidgetTree)>
+        };
+        let act = |a: oxide_ui::kit::Action| {
+            let le = list.clone();
+            Box::new(move |t: &mut WidgetTree| {
+                t.set_focus(le.get());
+                t.perform_action(&a);
+            }) as Box<dyn Fn(&mut WidgetTree)>
+        };
+        steps.push(("list editor: a row clicked", at(Some(1), 60.0, false)));
+        steps.push(("list editor: down one row", act(actions::MOVE_DOWN)));
+        steps.push(("list editor: range", at(Some(0), 60.0, true)));
+        let le = list.clone();
+        steps.push((
+            "list editor: hover over +",
+            Box::new(move |t: &mut WidgetTree| {
+                let f = t.frame(le.get().unwrap());
+                t.mouse_moved((f.x + 12.0, f.y + 14.0));
+            }),
+        ));
+        let le = list.clone();
+        steps.push((
+            "list editor: hover over a row",
+            Box::new(move |t: &mut WidgetTree| {
+                let f = t.frame(le.get().unwrap());
+                t.mouse_moved((f.x + 60.0, f.y + 30.0 + 24.0 * 3.0 + 12.0));
+            }),
+        ));
+        steps.push((
+            "list editor: removed by −",
+            at(None, 4.0 + 24.0 + 6.0, false),
+        ));
+        let le = list.clone();
+        steps.push((
+            "list editor: a folder added",
+            Box::new(move |t: &mut WidgetTree| {
+                t.set_focus(le.get());
+                oxide_ui::kit::answer_next_folder_choice(Some("/opt/new".into()));
+                t.perform_action(&actions::GENERATE);
+                t.update(0.0);
+            }),
+        ));
+        steps.push(("list editor: editing", act(actions::INSERT_NEWLINE)));
+        steps.push((
+            "list editor: typed",
+            Box::new(move |t: &mut WidgetTree| {
+                t.key_event(&Event::Ime(winit::event::Ime::Commit(
+                    "/opt/renamed".into(),
+                )));
+            }),
+        ));
+        let le = list.clone();
+        steps.push((
+            "list editor: edit kept",
+            Box::new(move |t: &mut WidgetTree| {
+                t.perform_action(&actions::INSERT_NEWLINE);
+                t.update(0.0);
+                let _ = le.get();
+            }),
+        ));
+        steps.push(("list editor: all removed", act(actions::SELECT_ALL)));
+        steps.push(("list editor: empty", act(actions::DELETE_BACKWARD)));
+        steps.push((
+            "list editor: focus lost",
+            Box::new(move |t: &mut WidgetTree| t.set_focus(Some(field))),
+        ));
+    }
 
     let to_px = |r: oxide_render::Rect, round: bool| {
         let f = |v: f32, up: bool| {

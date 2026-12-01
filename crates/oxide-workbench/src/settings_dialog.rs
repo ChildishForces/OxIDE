@@ -24,8 +24,8 @@ use oxide_ui::kit::taffy::{
     Style,
 };
 use oxide_ui::kit::view::{
-    self, AnyView, Component, Hosted, State, ViewCx, ViewExt, embed, label, picker, text_field,
-    toggle,
+    self, AnyView, Component, Hosted, State, ViewCx, ViewExt, embed, label, list_editor, picker,
+    text_field, toggle,
 };
 use oxide_ui::kit::widgets::{
     Axis, Button, Hairline, Label, Panel, SearchField, Side, SplitOptions, scroll_view, split,
@@ -406,7 +406,7 @@ fn sections(defs: &[SettingDef], path: &str) -> Vec<(&'static str, Vec<SettingDe
 fn label_width(defs: &[SettingDef]) -> f32 {
     let longest = defs
         .iter()
-        .filter(|d| d.kind != Kind::Bool)
+        .filter(|d| d.kind != Kind::Bool && !matches!(d.kind, Kind::List(_)))
         .map(|d| d.title.chars().count() + 1)
         .max()
         .unwrap_or(0);
@@ -454,6 +454,7 @@ impl Component for Row {
         let current = value_in(&self.draft.0.borrow(), d.key, self.scope);
         let on: State<bool> = cx.state(|| current.as_bool().unwrap_or(false));
         let text: State<String> = cx.state(|| as_text(&current));
+        let list: State<Vec<String>> = cx.state(|| crate::settings::list_items(&current));
         // The control's value into the draft, in the page's scope.
         // Read-only text and buttons (D-754): nothing stored.
         match &d.kind {
@@ -507,6 +508,7 @@ impl Component for Row {
             Kind::Bool => Some(Value::Bool(on.get())),
             Kind::Int { .. } => text.get().trim().parse::<i64>().ok().map(Value::from),
             Kind::Text | Kind::Choice(_) | Kind::Computed(_) => Some(Value::from(text.get())),
+            Kind::List(_) => Some(Value::from(list.get())),
             Kind::Info(_) | Kind::Button(_) => None,
         };
         let invalid = value.is_none();
@@ -527,6 +529,18 @@ impl Component for Row {
                 help.map(|h| oxide_ui::hstack![label("").width(24.0), h]),
             ]
             .spacing(2.0)
+            .alignment(view::Alignment::Stretch)
+            .boxed(),
+            // A list (D-782): its title over it, the help under it, as
+            // IntelliJ's Trusted Locations.
+            Kind::List(items) => oxide_ui::vstack![
+                label(format!("{}:", d.title)).color(TEXT),
+                list_editor(list, *items)
+                    .label(d.title)
+                    .empty_text(format!("No {}", d.title.to_lowercase())),
+                help,
+            ]
+            .spacing(6.0)
             .alignment(view::Alignment::Stretch)
             .boxed(),
             kind => {
@@ -2881,5 +2895,97 @@ mod tests {
         let win = dlg.window().unwrap();
         main.close_window(win);
         assert_eq!(dlg.poll(&mut main).0, Some(Outcome::Cancel));
+    }
+
+    /// The Trusted Locations page (D-782): found by the search, its list
+    /// showing the old text's folders, and +, − and edits reaching the
+    /// draft as an array.
+    #[test]
+    fn trusted_locations_are_a_list() {
+        use oxide_ui::kit::widgets::ListEditor;
+        let mut main = WidgetTree::new();
+        let root = main.add(Panel::new(Style::default()));
+        main.set_root(root);
+        let mut settings = Settings::new(defs());
+        // As written before D-782.
+        assert!(settings.set(
+            crate::trust::LOCATIONS,
+            Some(Value::from("~/dev; /opt/x")),
+            Scope::Global,
+        ));
+        assert_eq!(
+            settings.get(crate::trust::LOCATIONS),
+            serde_json::json!(["~/dev", "/opt/x"])
+        );
+        let mut dlg = SettingsDialog::default();
+        dlg.show(&mut main, &settings, true);
+        let win = dlg.window().unwrap();
+        dlg.poll(&mut main);
+        let search = dlg.open.as_ref().unwrap().search;
+        main.window_tree(win)
+            .unwrap()
+            .get_mut::<SearchField>(search)
+            .unwrap()
+            .set_text("trusted locations");
+        dlg.poll(&mut main);
+        assert_eq!(
+            dlg.open.as_ref().unwrap().current,
+            "Build, Execution, Deployment/Trusted Locations"
+        );
+        let t = main.window_tree(win).unwrap();
+        view::flush(t);
+        let mut text_system = oxide_render::TextSystem::new();
+        t.layout((980.0, 720.0), 1.0, &mut text_system);
+        let mut stack: Vec<WidgetId> = t.root().into_iter().collect();
+        let mut found = None;
+        while let Some(id) = stack.pop() {
+            if t.get_mut_quiet::<ListEditor>(id).is_some() {
+                found = Some(id);
+            }
+            stack.extend(t.children(id).iter().copied());
+        }
+        let list = found.expect("the list");
+        assert_eq!(
+            t.get_mut_quiet::<ListEditor>(list).unwrap().items(),
+            ["~/dev", "/opt/x"]
+        );
+        assert!(t.frame(list).h > 100.0, "laid out: {:?}", t.frame(list));
+        let draft = || {
+            dlg.draft()
+                .unwrap()
+                .borrow()
+                .get_in(crate::trust::LOCATIONS, Scope::Global)
+        };
+        // +: the folder panel's answer, added as `~/…`.
+        let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+        t.set_focus(Some(list));
+        oxide_ui::kit::answer_next_folder_choice(Some(home.join("work")));
+        t.perform_action(&actions::GENERATE);
+        t.update(0.0);
+        view::flush(t);
+        assert_eq!(
+            draft(),
+            Some(serde_json::json!(["~/dev", "/opt/x", "~/work"]))
+        );
+        // −: the selected row (the one just added), then the first.
+        t.perform_action(&actions::DELETE_BACKWARD);
+        t.perform_action(&actions::MOVE_TO_BEGINNING_OF_DOCUMENT);
+        t.perform_action(&actions::DELETE_BACKWARD);
+        view::flush(t);
+        assert_eq!(draft(), Some(serde_json::json!(["/opt/x"])));
+        // Edited in place.
+        t.perform_action(&actions::INSERT_NEWLINE);
+        t.key_event(&oxide_ui::kit::Event::Ime(winit::event::Ime::Commit(
+            "~/src".into(),
+        )));
+        t.perform_action(&actions::INSERT_NEWLINE);
+        t.update(0.0);
+        view::flush(t);
+        assert_eq!(draft(), Some(serde_json::json!(["~/src"])));
+        // All gone: back to the default (nothing stored).
+        t.perform_action(&actions::DELETE_BACKWARD);
+        view::flush(t);
+        assert_eq!(draft(), None);
+        dlg.close(&mut main);
     }
 }

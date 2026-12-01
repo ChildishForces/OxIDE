@@ -35,7 +35,20 @@ Type in the search field at the top of the sidebar. The tree keeps only the page
 
 ## Changing a setting
 
-Each setting is a checkbox, a number field, a text field or a pop-up menu, with a line of help under it where it needs one. A number outside its allowed range is marked with the range it must be in, and isn't used until you correct it.
+Each setting is a checkbox, a number field, a text field, a pop-up menu or a list, with a line of help under it where it needs one. A number outside its allowed range is marked with the range it must be in, and isn't used until you correct it.
+
+### Lists
+
+A setting that holds several values (folders, for example) is a list, with a toolbar over its rows:
+
+| To | Do this |
+|---|---|
+| Add a row | Click **+** or press {{keys:editor.generate}}. A list of folders asks for one in the system's folder panel and shows it as `~/…` under your home folder; a list of text adds an empty row to type in. A row that's already there is selected instead. |
+| Remove rows | Select them and click **−**, or press Delete (⌫ or ⌦). |
+| Change a row | Double-click it, select it and click **Edit**, or press Enter. Type, then press Enter to keep it, or Escape to leave it as it was. In a list of folders, this is how you type a path, such as `~/Development`. |
+| Select | Click a row, {{keys:moveUp}} and {{keys:moveDown}}; ⌘-click adds a row to the selection or takes it away, ⇧-click and Shift with the arrow keys select a range, and {{keys:selectAll}} selects every row. |
+
+In `settings.toml`, a list is an array: `locations = ["~/Development", "~/work"]`.
 
 Some choices are found on your computer when the page opens (installed toolchains, for example). A value that's no longer found is kept and shown as "⚠ Not found: …" so you can see what it was.
 
@@ -111,7 +124,7 @@ A few settings have a menu command or action as well, which changes the same set
 
 - **Appearance & Behavior ▸ System Settings ▸ Reopen projects on startup** (on by default): opened with no folder, OxIDE reopens the projects that were open when it last quit, else the last project. Turn it off to see the welcome screen with your recent projects instead.
 - **Appearance & Behavior ▸ System Settings ▸ Open project in** (Ask by default): where a project you open from a project's window goes. **New window** keeps both open; **This window** closes the open project (saved) and opens the new one in its place. See [Opening projects](doc:getting-started).
-- **Appearance & Behavior ▸ Trusted Locations**: folders whose projects open trusted. See [Project security and Safe Mode](doc:project-security#trusted-locations).
+- **Build, Execution, Deployment ▸ Trusted Locations**: folders whose projects open trusted. See [Project security and Safe Mode](doc:project-security#trusted-locations).
 - **Build, Execution, Deployment ▸ Environment Variables** (per project): variables for everything OxIDE runs for the project. See [Run configurations](doc:run-configurations#the-projects-environment-variables).
 - **Keymap**: your keyboard shortcuts. See [Keymap](doc:keymap).
 - **Editor ▸ Live Templates**: the abbreviations that expand with Tab, and your own. See [Live templates](doc:live-templates#making-and-changing-templates).

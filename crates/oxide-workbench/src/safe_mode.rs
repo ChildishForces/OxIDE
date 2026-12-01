@@ -562,10 +562,10 @@ impl Workbench {
     pub(crate) fn trust_project(&mut self, tree: &mut WidgetTree, folder: bool) {
         let remembered = if folder && let Some(p) = self.root_dir.parent() {
             // A Trusted Location, in the global settings.
-            let text = trust::add_location(&self.settings.text(trust::LOCATIONS), p);
+            let list = trust::add_location(&self.settings.list(trust::LOCATIONS), p);
             self.settings.set(
                 trust::LOCATIONS,
-                Some(serde_json::Value::String(text)),
+                Some(serde_json::Value::from(list)),
                 crate::settings::Scope::Global,
             );
             self.save_settings();

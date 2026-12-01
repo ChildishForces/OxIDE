@@ -88,9 +88,18 @@ pub fn settings(defs: &[SettingDef]) -> DocPage {
                     body += &format!(" One of {values}.");
                 }
                 Kind::Int { min, max } => body += &format!(" From {min} to {max}."),
+                Kind::List(oxide_ui::kit::widgets::ListItems::Folders) => {
+                    body += " A list of folders (an array of paths; `~` is the home folder).";
+                }
+                Kind::List(oxide_ui::kit::widgets::ListItems::Text) => {
+                    body += " A list (an array of strings).";
+                }
                 _ => {}
             }
-            if !d.default.is_null() && d.default != serde_json::json!("") {
+            if !d.default.is_null()
+                && d.default != serde_json::json!("")
+                && d.default != serde_json::json!([])
+            {
                 body += &format!(" Default: `{}`.", d.default);
             }
             if d.project {
