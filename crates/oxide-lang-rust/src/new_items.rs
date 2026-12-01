@@ -92,68 +92,101 @@ fn module_name(file: &Path) -> Option<String> {
 
 /// `text` with `mod name;` (`pub mod` if `public`) declared, as
 /// intellij-rust's `AttachFileToModuleFix`: after the last top-level
-/// `mod …;`, else after the file's inner attributes and doc comments; or
-/// `None` if it's declared already.
+/// `mod …;`, else after the file's header (its inner attributes and the
+/// comments before and between them: a licence, `//!` docs); or `None` if
+/// a module of that name is there already (`mod name;` or `mod name { … }`).
+/// Read with the Rust grammar (D-760), so an attribute over several lines
+/// or a `mod` inside an item is what it is.
 pub fn declare_mod(text: &str, name: &str, public: bool) -> Option<String> {
-    let decl_name = |l: &str| -> Option<String> {
-        // A comment after it isn't part of it.
-        let l = l.split("//").next().unwrap_or("").trim_end();
-        if l.starts_with(char::is_whitespace) {
-            return None;
-        }
-        let rest = if let Some(r) = l.strip_prefix("pub(") {
-            r.split_once(')')?.1.trim_start()
-        } else {
-            l.strip_prefix("pub ").unwrap_or(l)
-        };
-        let rest = rest.strip_prefix("mod ")?;
-        let n = rest.strip_suffix(';')?.trim();
-        is_ident(n).then(|| n.to_string())
+    let mut parser = oxide_syntax::tree_sitter::Parser::new();
+    parser.set_language(&crate::LANGUAGE.into()).ok()?;
+    let tree = parser.parse(text, None)?;
+    let root = tree.root_node();
+    let bare = |n: &str| n.strip_prefix("r#").unwrap_or(n).to_string();
+    let mut cursor = root.walk();
+    let items: Vec<_> = root.named_children(&mut cursor).collect();
+    let mod_name = |n: &oxide_syntax::tree_sitter::Node| {
+        n.child_by_field_name("name")
+            .and_then(|i| i.utf8_text(text.as_bytes()).ok())
+            .map(bare)
     };
-    let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    if lines.iter().any(|l| decl_name(l).as_deref() == Some(name)) {
+    let mods: Vec<_> = items.iter().filter(|n| n.kind() == "mod_item").collect();
+    if mods.iter().any(|m| mod_name(m) == Some(bare(name))) {
         return None;
     }
-    let line = format!("{}mod {name};\n", if public { "pub " } else { "" });
-    let at = match lines.iter().rposition(|l| decl_name(l).is_some()) {
-        Some(i) => i + 1,
-        None => {
-            // Past the inner attributes, doc comments and blank lines at
-            // the top.
-            let top = lines
-                .iter()
-                .take_while(|l| {
-                    let t = l.trim_start();
-                    t.starts_with("//!") || t.starts_with("#![") || t.trim().is_empty()
-                })
-                .count();
-            // Back over the blank lines ending that run.
-            let mut at = top;
-            while at > 0 && lines[at - 1].trim().is_empty() {
-                at -= 1;
-            }
-            at
+    // The start of each line, and of the line after `row`.
+    let line_starts: Vec<usize> = std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
+    let after_row = |row: usize| line_starts.get(row + 1).copied().unwrap_or(text.len());
+    // A node's last row (a line comment's token may end past its newline).
+    let last_row = |n: &oxide_syntax::tree_sitter::Node| {
+        let e = n.end_position();
+        if e.column == 0 && e.row > n.start_position().row {
+            e.row - 1
+        } else {
+            e.row
         }
     };
+    let decls: Vec<_> = mods
+        .iter()
+        .filter(|m| m.child_by_field_name("body").is_none())
+        .collect();
+    let (at, first) = match decls.last() {
+        Some(last) => (after_row(last_row(last)), false),
+        None => {
+            // The header: inner attributes and comments from the top, but
+            // not a plain comment right above the first item (that's the
+            // item's).
+            let is_header = |n: &oxide_syntax::tree_sitter::Node| {
+                matches!(
+                    n.kind(),
+                    "inner_attribute_item" | "line_comment" | "block_comment"
+                )
+            };
+            let mut end = items.iter().take_while(|n| is_header(n)).count();
+            while end > 0 {
+                let n = items[end - 1];
+                let next = items.get(end);
+                let inner_doc = n.kind() == "line_comment"
+                    && n.utf8_text(text.as_bytes())
+                        .is_ok_and(|t| t.starts_with("//!"));
+                let block_doc = n.kind() == "block_comment"
+                    && n.utf8_text(text.as_bytes())
+                        .is_ok_and(|t| t.starts_with("/*!"));
+                let touches_item = next
+                    .is_some_and(|x| !is_header(x) && x.start_position().row <= last_row(&n) + 1);
+                if n.kind() != "inner_attribute_item" && !inner_doc && !block_doc && touches_item {
+                    end -= 1;
+                } else {
+                    break;
+                }
+            }
+            let at = if end == 0 {
+                0
+            } else {
+                after_row(last_row(&items[end - 1]))
+            };
+            (at, true)
+        }
+    };
+    let line = format!("{}mod {name};\n", if public { "pub " } else { "" });
+    let (head, tail) = text.split_at(at);
     let mut out = String::with_capacity(text.len() + line.len() + 2);
-    for l in &lines[..at] {
-        out.push_str(l);
-    }
-    if at > 0 && !out.ends_with('\n') {
+    out.push_str(head);
+    if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
     }
-    // A blank line between the header and a new first declaration.
-    let first = !lines.iter().any(|l| decl_name(l).is_some());
-    if first && at > 0 {
+    // A blank line between the header and a new first declaration, and
+    // between it and what follows.
+    if first && !out.is_empty() && !out.ends_with("\n\n") {
         out.push('\n');
     }
     out.push_str(&line);
-    if first && at < lines.len() && !lines[at].trim().is_empty() {
+    if first && !tail.is_empty() && !tail.starts_with('\n') && !tail.starts_with("\r\n") {
         out.push('\n');
     }
-    for l in &lines[at..] {
-        out.push_str(l);
-    }
+    out.push_str(tail);
     Some(out)
 }
 
@@ -331,6 +364,64 @@ mod tests {
         );
         assert_eq!(declare_mod("pub mod c;\n", "c", false), None);
         assert_eq!(declare_mod("mod a; // x\n", "a", false), None);
+    }
+
+    /// The review's cases (D-760): an inner attribute over several lines,
+    /// a `//` licence header, and a module already inline.
+    #[test]
+    fn declarations_read_with_the_grammar() {
+        // After the whole attribute, not inside it.
+        assert_eq!(
+            declare_mod(
+                "#![cfg_attr(\n    not(test),\n    no_std\n)]\n\nfn f() {}\n",
+                "c",
+                false
+            )
+            .unwrap(),
+            "#![cfg_attr(\n    not(test),\n    no_std\n)]\n\nmod c;\n\nfn f() {}\n"
+        );
+        // Below a licence header.
+        assert_eq!(
+            declare_mod(
+                "// Copyright 2026 Someone.\n// Licensed under MIT.\n\nuse std::io;\n",
+                "c",
+                false
+            )
+            .unwrap(),
+            "// Copyright 2026 Someone.\n// Licensed under MIT.\n\nmod c;\n\nuse std::io;\n"
+        );
+        // A licence, docs and attributes together.
+        assert_eq!(
+            declare_mod(
+                "// SPDX-License-Identifier: MIT\n\n//! Docs.\n#![allow(\n    dead_code,\n)]\nuse std::io;\n",
+                "c",
+                true
+            )
+            .unwrap(),
+            "// SPDX-License-Identifier: MIT\n\n//! Docs.\n#![allow(\n    dead_code,\n)]\n\npub mod c;\n\nuse std::io;\n"
+        );
+        // A comment on the first item stays on it.
+        assert_eq!(
+            declare_mod("// The entry point.\nfn main() {}\n", "c", false).unwrap(),
+            "mod c;\n\n// The entry point.\nfn main() {}\n"
+        );
+        // Declared inline already: not again.
+        assert_eq!(declare_mod("mod c {\n    fn f() {}\n}\n", "c", false), None);
+        assert_eq!(
+            declare_mod("#[cfg(test)]\nmod tests {}\n", "tests", false),
+            None
+        );
+        assert_eq!(declare_mod("pub(crate) mod r#c;\n", "c", false), None);
+        // An inline module isn't where declarations go.
+        assert_eq!(
+            declare_mod("mod a;\n\n#[cfg(test)]\nmod tests {}\n", "b", false).unwrap(),
+            "mod a;\nmod b;\n\n#[cfg(test)]\nmod tests {}\n"
+        );
+        // A declaration with a comment after it, and one over two lines.
+        assert_eq!(
+            declare_mod("mod a; // x\npub mod\n    b;\nfn f() {}\n", "c", false).unwrap(),
+            "mod a; // x\npub mod\n    b;\nmod c;\nfn f() {}\n"
+        );
     }
 
     #[test]
