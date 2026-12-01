@@ -339,13 +339,13 @@ The Project view's **New** menu (right-click a folder, or the header's +) has Ru
 
 - **Rust File** makes `name.rs` in the folder and declares it in the folder's module: **Attach to module** adds `mod name;`, **Attach to module as public** adds `pub mod name;`, and **Don't attach to module** leaves it out. A path makes the modules between: `net/http/client` makes `net/mod.rs` and `net/http/mod.rs` where there are none, each declared in the one above. `name/mod` makes a folder's `mod.rs`.
 - **Rust Module** makes a module: **Public file module** and **Private file module** make `name.rs`, **Public directory module with mod.rs** and **Private directory module with mod.rs** make `name/mod.rs`, declared `pub mod name;` or `mod name;`.
-- **Cargo Crate** (while the Rust profile is active) makes a **Binary** or **Library** crate in the folder, written as `cargo new` would, and adds it to the workspace's `members` unless a pattern there (or `exclude`) covers it already. It inherits the workspace's edition when the workspace sets one.
+- **Cargo Crate** (while the Rust profile is active) makes a **Binary** or **Library** crate in the folder, written as `cargo new` would, and adds it to the workspace's `members` unless a pattern there (or `exclude`) covers it already, keeping the manifest's layout and comments. It inherits the workspace's edition when the workspace sets one.
 
-The folder's module is the module file there: `mod.rs`, `lib.rs` or `main.rs`, or the file of the folder's name beside it (`net.rs` for `net/`). The declaration goes after the module's last `mod` line, or after its doc comments and inner attributes. A file whose module can't be found is made but not declared.
+The folder's module is the module file there: `mod.rs`, `lib.rs` or `main.rs`, or the file of the folder's name beside it (`net.rs` for `net/`). The declaration goes after the module's last `mod` declaration, or after its header: a licence comment, doc comments and inner attributes, however many lines each takes. A module of that name already there, inline (`mod net { … }`) too, isn't declared again. A file whose module can't be found is made but not declared.
 
 ## Rust toolchain
 
-**Settings ▸ Languages & Frameworks ▸ Rust ▸ Toolchain** shows the toolchain the project uses, as RustRover's Rust page does:
+**Settings ▸ Languages & Frameworks ▸ Rust ▸ Toolchain** shows the toolchain the project uses, as RustRover's Rust page does. It's there while the Cargo profile is on: finding the toolchain runs `rustc` and `rustup` in the project, which its `rust-toolchain.toml` chooses, so a project open in [Safe Mode](doc:project-security#safe-mode) doesn't show it until you trust it.
 
 - **Toolchain**: rustup's own choice (the project's `rust-toolchain.toml`, else rustup's default), or one of the toolchains rustup has installed. A chosen one is the project's: Cargo, rustc and rust-analyzer run with it (`RUSTUP_TOOLCHAIN`), for syncs, builds, runs, tests and debugging.
 - **Toolchain version** and **Toolchain location**: `rustc --version`, and where its `cargo` is; "N/A" when there's none.

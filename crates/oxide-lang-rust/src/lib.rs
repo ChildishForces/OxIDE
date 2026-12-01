@@ -219,55 +219,9 @@ impl Language for Rust {
             }],
             // Its settings page (D-160).
             settings: vec![
-                // The toolchain (D-754), RustRover's Settings ▸ Rust:
-                // which one, what it is, where the standard library is.
-                SettingDef::choice_with(
-                    crate::tooling::rust::toolchain::SETTING,
-                    "Toolchain",
-                    PAGE,
-                    crate::tooling::rust::toolchain::choices,
-                    "",
-                )
-                .help("rustup's toolchain for the project: Cargo, rustc and rust-analyzer run with it (`RUSTUP_TOOLCHAIN`).")
-                .section("Toolchain")
-                .per_project(),
-                SettingDef::info(
-                    "rust.toolchain.version",
-                    "Toolchain version",
-                    PAGE,
-                    crate::tooling::rust::toolchain::version_line,
-                )
-                .section("Toolchain"),
-                SettingDef::info(
-                    "rust.toolchain.location",
-                    "Toolchain location",
-                    PAGE,
-                    crate::tooling::rust::toolchain::location_line,
-                )
-                .section("Toolchain"),
-                SettingDef::info(
-                    "rust.toolchain.stdlib",
-                    "Standard library",
-                    PAGE,
-                    crate::tooling::rust::toolchain::stdlib_line,
-                )
-                .section("Toolchain"),
-                SettingDef::button(
-                    "rust.toolchain.install",
-                    "Install Rustup",
-                    PAGE,
-                    crate::tooling::rust::toolchain::INSTALL_RUSTUP,
-                )
-                .help("Downloads rustup from rustup.rs and installs the stable toolchain, as `curl https://sh.rustup.rs | sh -s -- -y` does; its output is in the Build window.")
-                .section("Toolchain"),
-                SettingDef::button(
-                    "rust.toolchain.stdlib_download",
-                    "Download via Rustup",
-                    PAGE,
-                    crate::tooling::rust::toolchain::DOWNLOAD_STDLIB,
-                )
-                .help("Installs the standard library's sources for the toolchain (`rustup component add rust-src`).")
-                .section("Toolchain"),
+                // The toolchain's (D-754) are the Cargo profile's (D-758):
+                // finding it runs rustc and rustup in the project, which
+                // its `rust-toolchain.toml` chooses.
                 SettingDef::text(
                     "rust.server.path",
                     "rust-analyzer executable",
@@ -369,7 +323,7 @@ impl Language for Rust {
 }
 
 /// The Rust page in Settings (Languages & Frameworks).
-const PAGE: &str = "Languages & Frameworks/Rust";
+pub(crate) const PAGE: &str = "Languages & Frameworks/Rust";
 /// RustRover's Debugger ▸ Rust page (D-635).
 const DEBUGGER_PAGE: &str = "Build, Execution, Deployment/Debugger/Rust";
 

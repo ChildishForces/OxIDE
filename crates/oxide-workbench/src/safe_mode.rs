@@ -22,7 +22,7 @@ use oxide_ui::kit::{
 use oxide_ui::theme;
 
 use crate::profile::{Notice, NoticeLink};
-use crate::{Workbench, builds, debug, profile, trust};
+use crate::{Workbench, builds, profile, trust};
 
 /// Trust the project (the banner's link, the title bar's Safe Mode, Find
 /// Action's "Trust Project…").
@@ -37,7 +37,12 @@ pub(crate) enum Held {
         crate::run::StartOptions,
     ),
     Build(Box<builds::BuildCommand>, builds::Purpose),
-    Debug(Box<(profile::DebugPlan, debug::AdapterSpec)>),
+    /// A configuration launched (run, or debugged if `true`), by name,
+    /// with its steps before launch (D-757).
+    Launch(String, bool),
+    /// A configuration to debug, by name: its plan is made once trusted
+    /// (making it may run the project's tools, D-757).
+    Debug(String),
     /// An action of version control's.
     Action(Action),
     /// A coding agent's session (its process starts once trusted).
@@ -50,7 +55,10 @@ impl Held {
         match self {
             Held::Run(c, ..) => format!("running \u{201c}{}\u{201d}", c.name),
             Held::Build(b, _) => format!("the build \u{201c}{}\u{201d}", b.title),
-            Held::Debug(d) => format!("debugging \u{201c}{}\u{201d}", d.0.name),
+            Held::Debug(name) | Held::Launch(name, true) => {
+                format!("debugging \u{201c}{name}\u{201d}")
+            }
+            Held::Launch(name, false) => format!("running \u{201c}{name}\u{201d}"),
             Held::Action(_) => "version control".into(),
             Held::Agents => "starting a coding agent".into(),
         }
@@ -65,6 +73,16 @@ pub(crate) fn held_action(a: &Action) -> bool {
         || id.starts_with("vcs.")
         || id == "toolwindow.git"
         || id == "toolwindow.commit"
+}
+
+/// Whether a link in a project's document opens in Safe Mode (D-757): a
+/// web page or a mail address; not `file:` and other schemes, which the
+/// system hands to whatever opens them (the project's own app or script).
+pub(crate) fn opens_in_safe_mode(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    ["http://", "https://", "mailto:"]
+        .iter()
+        .any(|p| lower.starts_with(p))
 }
 
 /// Why the trust question is shown.
@@ -543,6 +561,8 @@ impl Workbench {
         if let Some(b) = self.safe.button {
             tree.set_hidden(b, true);
         }
+        // The run configurations the project suggests, asked now (D-757).
+        self.run_detect_started = false;
         // The project's chosen profiles, now (their tasks start).
         self.profile_state.applied = None;
         self.run_profiles(tree);
@@ -553,13 +573,10 @@ impl Workbench {
             match h {
                 Held::Run(c, t, o) => self.run.start_with(*c, t, o),
                 Held::Build(b, p) => self.start_build_now(*b, p),
-                Held::Debug(d) => {
-                    let (plan, spec) = *d;
-                    if let Some(w) = self.waker.clone() {
-                        if let Some(f) = &plan.hosted_by {
-                            self.analysis.ensure_server(f, &w);
-                        }
-                        self.debug.start(plan, spec, &w);
+                Held::Debug(name) => self.debug_now(tree, &name),
+                Held::Launch(name, debug) => {
+                    if self.launch_top(&name, debug, false) && debug {
+                        self.debug_now(tree, &name);
                     }
                 }
                 Held::Action(a) => {
@@ -730,5 +747,20 @@ impl Workbench {
             }
             tree.set_needs_layout();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_web_links_open_in_safe_mode() {
+        use super::opens_in_safe_mode as opens;
+        assert!(opens("https://example.com/a"));
+        assert!(opens("HTTP://example.com"));
+        assert!(opens("mailto:a@example.com"));
+        assert!(!opens("file:///tmp/p/run.command"));
+        assert!(!opens("vscode://x"));
+        assert!(!opens("/Applications/Calculator.app"));
+        assert!(!opens("javascript:alert(1)"));
     }
 }

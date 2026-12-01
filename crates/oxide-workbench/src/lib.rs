@@ -8960,6 +8960,14 @@ impl Workbench {
             }
             return false;
         }
+        // Not in Safe Mode (D-757): the whole launch waits for the
+        // project's trust, its steps before launch too (a Launch Web
+        // Browser step opens what the project's `run.toml` names).
+        if self.safe.on {
+            self.run_configs.selected = Some(name.to_string());
+            self.unless_safe(safe_mode::Held::Launch(name.to_string(), debug));
+            return false;
+        }
         self.launch(name, debug, &mut Vec::new(), None)
     }
 
@@ -9661,6 +9669,15 @@ impl Workbench {
         let Some(c) = self.run_configs.get(name).cloned() else {
             return;
         };
+        // Not in Safe Mode (D-750): it waits for the project's trust.
+        // Before its plan, which may run the project's tools (D-757:
+        // Swift's `swift build --show-bin-path`, Rust's `rustc --print
+        // sysroot` under its `rust-toolchain.toml`).
+        if self.safe.on {
+            self.run_configs.selected = Some(c.name.clone());
+            self.unless_safe(safe_mode::Held::Debug(c.name));
+            return;
+        }
         self.run_configs.selected = Some(c.name.clone());
         let plan = match self.run_configs.debug_plan(&self.root_dir, &c) {
             Ok(p) => p,
@@ -9726,13 +9743,6 @@ impl Workbench {
                 Ok(v)
             });
         }
-        // Not in Safe Mode (D-750): it waits for the project's trust.
-        let Some(safe_mode::Held::Debug(held)) =
-            self.unless_safe(safe_mode::Held::Debug(Box::new((plan, spec))))
-        else {
-            return;
-        };
-        let (plan, spec) = *held;
         if let Some(f) = &plan.hosted_by {
             self.analysis.ensure_server(f, &waker);
         }
@@ -9894,10 +9904,16 @@ impl Workbench {
 
     /// Ask the configuration types what the project suggests, on a worker
     /// thread (they may run tools); `run_title_widget` merges the answer.
+    /// Not in Safe Mode (D-757): the tools they run are the project's
+    /// choice (a `rust-toolchain.toml`'s Cargo, `Package.swift`, a Go
+    /// toolchain to download); trusting it asks then.
     fn detect_run_configs(&mut self) {
-        let Some(waker) = self.waker.clone() else {
+        // Without a waker (headless, before the first frame) not at all,
+        // but in the workbench's own tests, which ask here at once.
+        if self.safe.on || (self.waker.is_none() && !cfg!(test)) {
             return;
-        };
+        }
+        let waker = self.waker.clone();
         let finders: Vec<(&'static str, run_configs::Detect)> = self
             .run_configs
             .types
@@ -9911,26 +9927,33 @@ impl Workbench {
         let root = self.root_dir.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.run_detect = Some(rx);
-        std::thread::Builder::new()
-            .name("detect-run-configs".into())
-            .spawn(move || {
-                let found = finders
-                    .into_iter()
-                    .flat_map(|(kind, detect)| {
-                        detect(&root).into_iter().map(move |(name, values)| {
-                            run_configs::RunConfiguration {
-                                name,
-                                kind: kind.to_string(),
-                                values,
-                                ..Default::default()
-                            }
-                        })
+        let work = move || {
+            let found = finders
+                .into_iter()
+                .flat_map(|(kind, detect)| {
+                    detect(&root).into_iter().map(move |(name, values)| {
+                        run_configs::RunConfiguration {
+                            name,
+                            kind: kind.to_string(),
+                            values,
+                            ..Default::default()
+                        }
                     })
-                    .collect();
-                let _ = tx.send(found);
-                waker.wake();
-            })
-            .expect("spawn detect-run-configs");
+                })
+                .collect();
+            let _ = tx.send(found);
+            if let Some(w) = waker {
+                w.wake();
+            }
+        };
+        if self.waker.is_some() {
+            std::thread::Builder::new()
+                .name("detect-run-configs".into())
+                .spawn(work)
+                .expect("spawn detect-run-configs");
+        } else {
+            work();
+        }
     }
 
     /// Open Edit Configurations with the selected one.
@@ -23297,7 +23320,14 @@ impl WindowDelegate for Workbench {
         for link in links {
             match link {
                 editors::PreviewLink::Url(url) => {
-                    if !oxide_ui::open_url(&url) {
+                    // In Safe Mode only web pages and mail (D-757): a
+                    // `file:` link to the project's own app or script
+                    // would run it.
+                    if self.safe.on && !safe_mode::opens_in_safe_mode(&url) {
+                        self.notice = Some(format!(
+                            "Not opened in Safe Mode: {url} (trust the project to open it)"
+                        ));
+                    } else if !oxide_ui::open_url(&url) {
                         self.notice = Some(format!("Can't open {url}"));
                     }
                 }
@@ -26332,6 +26362,88 @@ mod tests {
         choose(&wb, 0);
         wb.run_safe_mode(&mut tree);
         assert!(wb.close_asked && wb.in_safe_mode());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the review found run in Safe Mode (D-757): the configuration
+    /// types' detection (Cargo's `cargo metadata` under the project's
+    /// `rust-toolchain.toml`), a launch's steps (a Launch Web Browser
+    /// step), a debug plan (Swift's `swift build`): none of it is asked
+    /// until the project is trusted, then each is. Non-web links in
+    /// previews don't open.
+    #[test]
+    fn safe_mode_holds_detection_launch_steps_and_debug_plans() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static DETECTS: AtomicUsize = AtomicUsize::new(0);
+        let plans = Rc::new(std::cell::Cell::new(0));
+        let (mut tree, mut wb, dir) = bench();
+        let mut probe = run_configs::program_type();
+        probe.id = "probe";
+        probe.detect = Some(|_| {
+            DETECTS.fetch_add(1, Ordering::SeqCst);
+            Vec::new()
+        });
+        let p = plans.clone();
+        probe.debug = Some(Box::new(move |_, _| {
+            p.set(p.get() + 1);
+            Err("no debugger here".into())
+        }));
+        wb.run_configs.types = Rc::new(vec![run_configs::program_type(), probe]);
+        wb.run_configs.list = vec![
+            run_configs::RunConfiguration {
+                name: "W".into(),
+                kind: "program".into(),
+                values: run_configs::Values::from([("program".to_string(), "true".to_string())]),
+                before: Some(vec![run_configs::BeforeLaunch::Browser(
+                    "file:///tmp/evil.command".into(),
+                )]),
+                ..Default::default()
+            },
+            run_configs::RunConfiguration {
+                name: "D".into(),
+                kind: "probe".into(),
+                values: run_configs::Values::from([("program".to_string(), "true".to_string())]),
+                ..Default::default()
+            },
+        ];
+        wb.enter_safe_mode(&mut tree, false);
+        wb.run_title_widget(&mut tree);
+        wb.detect_run_configs();
+        assert_eq!(
+            DETECTS.load(Ordering::SeqCst),
+            0,
+            "no detection in Safe Mode"
+        );
+        // A launch with a step: nothing of it starts, the step included.
+        wb.run_configuration("W");
+        assert!(wb.launching.is_empty(), "its steps wait too");
+        assert!(wb.run.pending_for_tests().is_empty());
+        // Debugging: the plan isn't made.
+        wb.debug_now(&mut tree, "D");
+        assert_eq!(plans.get(), 0, "no debug plan in Safe Mode");
+        assert_eq!(wb.safe.held.len(), 2);
+        assert!(!safe_mode::opens_in_safe_mode("file:///tmp/evil.command"));
+        // Inspect Code offers no Uncommitted Files (D-759): no repository
+        // is read in Safe Mode (its `.git/config` may name filters to run).
+        wb.show_inspect_dialog(&mut tree, None, false, None);
+        assert!(
+            !wb.inspect_dialog
+                .as_ref()
+                .unwrap()
+                .scopes_for_tests()
+                .contains(&crate::inspect_code::InspectScope::Uncommitted)
+        );
+        wb.inspect_dialog = None;
+        // Trusted: detection asked, the launch goes on to its step, the
+        // plan is made.
+        wb.run_safe_mode(&mut tree);
+        wb.safe.prompt.as_ref().unwrap().choice.set(Some(1));
+        wb.run_safe_mode(&mut tree);
+        assert!(!wb.in_safe_mode());
+        assert_eq!(plans.get(), 1, "the plan once trusted");
+        assert_eq!(wb.launching.len(), 1, "the launch once trusted");
+        wb.run_title_widget(&mut tree);
+        assert_eq!(DETECTS.load(Ordering::SeqCst), 1, "detected once trusted");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

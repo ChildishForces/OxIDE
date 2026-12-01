@@ -20,6 +20,9 @@ oxide-text.workspace = true
 oxide-lsp.workspace = true
 ropey.workspace = true
 serde_json = "1"
+# Cargo.toml edited keeping its layout and comments (D-761): pure Rust,
+# in the lock already (proc-macro-crate's).
+toml_edit = "0.25"
 # The Rust grammar (C, MIT; D-072/D-077): tree-sitter-rust 0.24.2,
 # patched and vendored in `grammar/` (D-483), built by `build.rs`.
 tree-sitter-language = "0.1"

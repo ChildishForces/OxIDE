@@ -30,34 +30,82 @@ pub struct Trusted {
 
 impl Trusted {
     /// Is the project at `root` trusted: itself, inside a trusted
-    /// location, or a linked worktree of a trusted repository?
+    /// location, or a linked worktree of a trusted repository? A folder
+    /// that can't be resolved (canonicalised) isn't (D-756).
     pub fn trusts(&self, root: &Path) -> bool {
-        let root = normal(root);
+        let Ok(root) = root.canonicalize() else {
+            return false;
+        };
         let direct = |r: &Path| {
             self.projects.iter().any(|p| normal(p) == r)
                 || self.locations.iter().any(|l| r.starts_with(normal(l)))
         };
-        direct(&root) || main_worktree(&root).is_some_and(|m| direct(&normal(&m)))
+        direct(&root) || main_worktree(&root).is_some_and(|m| direct(&m))
     }
 }
 
-/// A path as compared: canonical where it exists (`/tmp` is
-/// `/private/tmp` on macOS), else as given.
+/// A trusted path as compared: canonical where it exists (`/tmp` is
+/// `/private/tmp` on macOS), else as given with `.` and `..` resolved by
+/// their text, so `a/b/..` never covers more than `a`.
 fn normal(p: &Path) -> PathBuf {
-    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+    p.canonicalize().unwrap_or_else(|_| lexical(p))
+}
+
+/// `p` with `.` and `..` resolved by their text.
+fn lexical(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// The main working tree of the repository `root` is a linked worktree
-/// of (its `.git` a file naming `…/.git/worktrees/<name>`), read from
-/// the files, running nothing.
+/// of, read from the files as git writes them, running nothing (D-756).
+/// Only a real one counts, and anything else is `None`:
+/// - `root/.git` is a file whose `gitdir:` resolves (canonically) to
+///   `<main>/.git/worktrees/<name>`, `<main>/.git` a real folder;
+/// - that folder's `commondir`, if any, resolves to `<main>/.git`;
+/// - its `gitdir` file (git's link back) resolves to `root/.git`, so a
+///   project can't name another repository's worktree as its own.
 pub fn main_worktree(root: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(root.join(".git")).ok()?;
+    let root = root.canonicalize().ok()?;
+    let dot_git = root.join(".git");
+    if !std::fs::symlink_metadata(&dot_git).ok()?.is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&dot_git).ok()?;
     let gitdir = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
-    let gitdir = root.join(gitdir);
-    // `commondir` names the repository's own `.git`, relative to it.
-    let common = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
-    let common = normal(&gitdir.join(common.trim()));
-    (common.file_name()? == ".git").then(|| common.parent().map(Path::to_path_buf))?
+    let gitdir = root.join(gitdir).canonicalize().ok()?;
+    if !gitdir.is_dir() {
+        return None;
+    }
+    let worktrees = gitdir.parent()?;
+    let common = worktrees.parent()?;
+    if worktrees.file_name()? != "worktrees"
+        || common.file_name()? != ".git"
+        || !std::fs::symlink_metadata(common).ok()?.is_dir()
+    {
+        return None;
+    }
+    if let Ok(c) = std::fs::read_to_string(gitdir.join("commondir"))
+        && gitdir.join(c.trim()).canonicalize().ok()? != common
+    {
+        return None;
+    }
+    let back = std::fs::read_to_string(gitdir.join("gitdir")).ok()?;
+    let back = gitdir.join(back.trim()).canonicalize().ok()?;
+    if back != dot_git {
+        return None;
+    }
+    common.parent().map(Path::to_path_buf)
 }
 
 fn file() -> Option<PathBuf> {
@@ -253,25 +301,126 @@ mod tests {
         let mut t = read_in(&f);
         t.locations = parse_locations(&add_location("", &dev));
         assert!(t.trusts(&a));
+        std::fs::create_dir_all(dev.join("new/deep")).unwrap();
         assert!(t.trusts(&dev.join("new/deep")));
         // A linked worktree of `b`, as git writes it.
         let wt = d.join("wt");
         let admin = b.join(".git/worktrees/wt");
         std::fs::create_dir_all(&admin).unwrap();
         std::fs::create_dir_all(&wt).unwrap();
-        std::fs::write(admin.join("commondir"), "../..\n").unwrap();
-        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+        link_worktree(&admin, &wt);
         assert_eq!(main_worktree(&wt), Some(b.clone()));
         assert!(t.trusts(&wt));
         // A worktree of an untrusted repository isn't.
         let c = d.join("c");
         let admin = c.join(".git/worktrees/wt2");
         std::fs::create_dir_all(&admin).unwrap();
-        std::fs::write(admin.join("commondir"), "../..\n").unwrap();
         let wt2 = d.join("wt2");
         std::fs::create_dir_all(&wt2).unwrap();
-        std::fs::write(wt2.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+        link_worktree(&admin, &wt2);
         assert!(!t.trusts(&wt2));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A linked worktree as `git worktree add` writes it: the admin
+    /// folder's `commondir` and `gitdir` (back to the worktree's `.git`),
+    /// and the worktree's `.git` file naming the admin folder.
+    fn link_worktree(admin: &Path, wt: &Path) {
+        std::fs::create_dir_all(admin).unwrap();
+        std::fs::write(admin.join("commondir"), "../..\n").unwrap();
+        std::fs::write(
+            admin.join("gitdir"),
+            format!("{}\n", wt.join(".git").display()),
+        )
+        .unwrap();
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+    }
+
+    /// A project can't make itself trusted with a `.git` file (D-756): not
+    /// by a `commondir` naming a trusted repository from a folder of its
+    /// own, not by `..` past a trusted folder to one that doesn't exist,
+    /// not by naming a trusted repository's real worktree (its `gitdir`
+    /// points back at that worktree, not here), and not by a symlinked
+    /// admin folder.
+    #[test]
+    fn spoofed_worktrees_are_not_trusted() {
+        let d = tmp("spoof");
+        let trusted = d.join("trusted");
+        std::fs::create_dir_all(trusted.join(".git/objects")).unwrap();
+        let t = Trusted {
+            projects: vec![trusted.clone()],
+            locations: vec![d.join("dev")],
+        };
+        // The reviewer's spoof: `.git` = `gitdir: meta`, `meta/commondir`
+        // = the trusted repository's `.git`.
+        let evil = d.join("evil");
+        std::fs::create_dir_all(evil.join("meta")).unwrap();
+        std::fs::write(evil.join(".git"), "gitdir: meta\n").unwrap();
+        std::fs::write(
+            evil.join("meta/commondir"),
+            format!("{}\n", trusted.join(".git").display()),
+        )
+        .unwrap();
+        std::fs::write(
+            evil.join("meta/gitdir"),
+            format!("{}\n", evil.join(".git").display()),
+        )
+        .unwrap();
+        assert_eq!(main_worktree(&evil), None);
+        assert!(!t.trusts(&evil));
+        // An admin folder of its own, laid out as `<x>/.git/worktrees/w`,
+        // whose `commondir` names the trusted repository.
+        let evil2 = d.join("evil2");
+        let admin = evil2.join("x/.git/worktrees/w");
+        link_worktree(&admin, &evil2);
+        std::fs::write(
+            admin.join("commondir"),
+            format!("{}\n", trusted.join(".git").display()),
+        )
+        .unwrap();
+        assert_eq!(main_worktree(&evil2), None);
+        assert!(!t.trusts(&evil2));
+        // `..` from inside a trusted location to somewhere that doesn't
+        // exist: as text it starts with the location; it isn't trusted.
+        let evil3 = d.join("evil3");
+        std::fs::create_dir_all(&evil3).unwrap();
+        std::fs::write(
+            evil3.join(".git"),
+            format!(
+                "gitdir: {}/dev/p/../../nowhere/.git/worktrees/w\n",
+                d.display()
+            ),
+        )
+        .unwrap();
+        assert_eq!(main_worktree(&evil3), None);
+        assert!(!t.trusts(&evil3));
+        // A location's `..` is resolved by its text, not compared as text.
+        assert_eq!(lexical(&d.join("dev/p/../../x")), d.join("x"));
+        // The trusted repository's real worktree, claimed by another
+        // folder: git's link back names the real one.
+        let real = d.join("real-wt");
+        std::fs::create_dir_all(&real).unwrap();
+        let admin = trusted.join(".git/worktrees/real-wt");
+        link_worktree(&admin, &real);
+        assert_eq!(main_worktree(&real), Some(trusted.clone()));
+        let claim = d.join("claim");
+        std::fs::create_dir_all(&claim).unwrap();
+        std::fs::write(claim.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+        assert_eq!(main_worktree(&claim), None);
+        assert!(!t.trusts(&claim));
+        // A `.git` folder is a repository, not a worktree.
+        assert_eq!(main_worktree(&trusted), None);
+        // A missing project folder isn't trusted, even inside a location.
+        assert!(!t.trusts(&d.join("dev/missing")));
+        #[cfg(unix)]
+        {
+            // A symlinked `.git` (to a trusted worktree's file) is refused.
+            let evil4 = d.join("evil4");
+            std::fs::create_dir_all(&evil4).unwrap();
+            std::os::unix::fs::symlink(real.join(".git"), evil4.join(".git")).unwrap();
+            assert_eq!(main_worktree(&evil4), None);
+            assert!(!t.trusts(&evil4));
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

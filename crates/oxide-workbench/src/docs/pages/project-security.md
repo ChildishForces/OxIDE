@@ -17,7 +17,7 @@ The question has three answers:
 
 **Trust all projects in '…' folder** trusts the folder the project is in, and every project in it, as a [trusted location](#trusted-locations).
 
-A project you create with **New Project** is trusted. So is a Git worktree of a trusted repository (a coding agent's worktree, say).
+A project you create with **New Project** is trusted. So is a Git worktree of a trusted repository (a coding agent's worktree, say): one Git made, whose repository's worktree list names it back. A `.git` file that only claims to be one isn't trusted.
 
 ## Safe Mode
 
@@ -25,9 +25,13 @@ In Safe Mode OxIDE is an editor: you can open, read, search and edit files, with
 
 - the profiles: no sync, no build tool, no tool window of theirs, none of their checks;
 - language servers, so no completion, errors, navigation or formatting from them;
-- run configurations, tests, builds and debugging;
+- run configurations, tests, builds and debugging, with their steps before launch (opening a web browser, say); the configurations a project suggests aren't looked for either, as finding them runs its build tools;
+- the profiles' settings, such as a toolchain's version and location, which run the toolchain the project chooses;
 - version control, entirely (Git reads the repository's own settings, which may name programs);
-- coding agents (they read the project's own settings and servers).
+- coding agents (they read the project's own settings and servers);
+- links in a document's preview other than web pages and mail: a `file:` link could open the project's own app or script.
+
+The **Terminal** isn't held, as in IntelliJ: it's your shell, started in the project's folder, so what your shell's setup does there (direnv, a prompt that shows Git's status) still happens.
 
 Running, building or debugging something, or anything of version control, asks **Trust Project?** first: **Trust Project** trusts it and then does what you asked; **Cancel** doesn't.
 

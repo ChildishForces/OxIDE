@@ -127,6 +127,59 @@ impl LanguageProfile for RustProfile {
             settings: linter::settings()
                 .into_iter()
                 .chain([
+                // The toolchain (D-754), RustRover's Settings ▸ Rust:
+                // which one, what it is, where the standard library is. The
+                // profile's, not the language's (D-758): finding it runs
+                // rustc and rustup in the project (its `rust-toolchain.toml`
+                // chooses which), so never while the profile is off (Safe
+                // Mode, a project without Cargo).
+                SettingDef::choice_with(
+                    toolchain::SETTING,
+                    "Toolchain",
+                    crate::PAGE,
+                    toolchain::choices,
+                    "",
+                )
+                .help("rustup's toolchain for the project: Cargo, rustc and rust-analyzer run with it (`RUSTUP_TOOLCHAIN`).")
+                .section("Toolchain")
+                .per_project(),
+                SettingDef::info(
+                    "rust.toolchain.version",
+                    "Toolchain version",
+                    crate::PAGE,
+                    toolchain::version_line,
+                )
+                .section("Toolchain"),
+                SettingDef::info(
+                    "rust.toolchain.location",
+                    "Toolchain location",
+                    crate::PAGE,
+                    toolchain::location_line,
+                )
+                .section("Toolchain"),
+                SettingDef::info(
+                    "rust.toolchain.stdlib",
+                    "Standard library",
+                    crate::PAGE,
+                    toolchain::stdlib_line,
+                )
+                .section("Toolchain"),
+                SettingDef::button(
+                    "rust.toolchain.install",
+                    "Install Rustup",
+                    crate::PAGE,
+                    toolchain::INSTALL_RUSTUP,
+                )
+                .help("Downloads rustup from rustup.rs and installs the stable toolchain, as `curl https://sh.rustup.rs | sh -s -- -y` does; its output is in the Build window.")
+                .section("Toolchain"),
+                SettingDef::button(
+                    "rust.toolchain.stdlib_download",
+                    "Download via Rustup",
+                    crate::PAGE,
+                    toolchain::DOWNLOAD_STDLIB,
+                )
+                .help("Installs the standard library's sources for the toolchain (`rustup component add rust-src`).")
+                .section("Toolchain"),
                 // Commit Options' Run rustfmt (D-652), intellij-rust's
                 // `RsVcsConfiguration.rustFmt`: off to start.
                 SettingDef::bool(

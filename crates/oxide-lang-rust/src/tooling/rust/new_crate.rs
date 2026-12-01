@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use oxide_workbench::language::NewItem;
+use toml_edit::{Array, DocumentMut, Item, TableLike, Value};
 
 pub fn item() -> NewItem {
     NewItem {
@@ -30,7 +31,10 @@ fn valid(name: &str) -> bool {
 /// `Cargo.toml` with a `[workspace]` table.
 pub fn workspace_manifest(dir: &Path) -> Option<PathBuf> {
     dir.ancestors().map(|d| d.join("Cargo.toml")).find(|m| {
-        std::fs::read_to_string(m).is_ok_and(|t| t.lines().any(|l| l.trim() == "[workspace]"))
+        std::fs::read_to_string(m)
+            .ok()
+            .and_then(|t| t.parse::<DocumentMut>().ok())
+            .is_some_and(|d| d.get("workspace").is_some_and(Item::is_table_like))
     })
 }
 
@@ -44,97 +48,120 @@ fn covers(pattern: &str, rel: &str) -> bool {
         })
 }
 
-/// The strings of a top-level array `key = [...]` in the `[workspace]`
-/// table of `text`, and the array's byte range (brackets included).
-fn array(text: &str, key: &str) -> Option<(Vec<String>, std::ops::Range<usize>)> {
-    let ws = text.find("[workspace]")?;
-    let rest = &text[ws + "[workspace]".len()..];
-    // The table ends at the next header.
-    let end = rest
-        .match_indices("\n[")
-        .next()
-        .map_or(rest.len(), |(i, _)| i);
-    let table = &rest[..end];
-    let mut at = 0;
-    for line in table.split_inclusive('\n') {
-        let t = line.trim_start();
-        if let Some(after) = t.strip_prefix(key)
-            && after.trim_start().starts_with('=')
-        {
-            let open = at + line.find('[')?;
-            let close = open + table[open..].find(']')?;
-            let inner = &table[open + 1..close];
-            let items = inner
-                .split(',')
-                .map(|s| s.trim().trim_matches('"').to_string())
-                .filter(|s| !s.is_empty() && !s.starts_with('#'))
-                .collect();
-            let base = ws + "[workspace]".len();
-            return Some((items, base + open..base + close + 1));
-        }
-        at += line.len();
-    }
-    None
+/// The strings of the workspace's array `key`.
+fn strings(ws: &dyn TableLike, key: &str) -> Vec<String> {
+    ws.get(key)
+        .and_then(Item::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// `text` (a workspace manifest) with `rel` among its members, or
-/// `None` if they cover it already (or exclude it).
+/// `None` if they cover it already (or exclude it), or it isn't one.
+/// Edited with `toml_edit` (D-761), keeping the file's own layout and
+/// comments: one line or one member a line as the array is.
 pub fn add_member(text: &str, rel: &str) -> Option<String> {
-    if array(text, "exclude").is_some_and(|(e, _)| e.iter().any(|p| covers(p, rel))) {
+    let mut doc = text.parse::<DocumentMut>().ok()?;
+    let ws = doc.get_mut("workspace")?.as_table_like_mut()?;
+    if strings(ws, "exclude").iter().any(|p| covers(p, rel)) {
         return None;
     }
-    match array(text, "members") {
-        Some((members, _)) if members.iter().any(|m| covers(m, rel)) => None,
-        Some((members, range)) => {
-            let arr = &text[range.clone()];
-            let new = if arr.contains('\n') {
-                // One a line: before the closing bracket's line.
-                let close = arr.rfind(']').unwrap_or(arr.len());
-                let body = arr[..close].trim_end();
-                let indent = arr
-                    .lines()
-                    .nth(1)
-                    .map(|l| &l[..l.len() - l.trim_start().len()])
-                    .unwrap_or("    ");
-                let comma = if body.ends_with(',') || body.ends_with('[') {
-                    ""
-                } else {
-                    ","
-                };
-                format!("{body}{comma}\n{indent}\"{rel}\",\n]")
-            } else if members.is_empty() {
-                format!("[\"{rel}\"]")
-            } else {
-                let body = arr[..arr.len() - 1].trim_end().trim_end_matches(',');
-                format!("{body}, \"{rel}\"]")
-            };
-            Some(format!(
-                "{}{new}{}",
-                &text[..range.start],
-                &text[range.end..]
-            ))
+    if strings(ws, "members").iter().any(|m| covers(m, rel)) {
+        return None;
+    }
+    match ws.get_mut("members").and_then(Item::as_array_mut) {
+        Some(arr) if arr.is_empty() => {
+            arr.push(rel);
+            arr.set_trailing("");
+            arr.set_trailing_comma(false);
         }
+        Some(arr) => push_member(arr, rel),
         None => {
-            let at = text.find("[workspace]")? + "[workspace]".len();
-            Some(format!(
-                "{}\nmembers = [\"{rel}\"]{}",
-                &text[..at],
-                &text[at..]
-            ))
+            if ws.contains_key("members") {
+                // Not an array: left as it is.
+                return None;
+            }
+            let mut arr = Array::new();
+            arr.push(rel);
+            ws.insert("members", Item::Value(Value::Array(arr)));
         }
     }
+    Some(doc.to_string())
+}
+
+/// Add `rel` to a non-empty `members` in its style.
+fn push_member(arr: &mut Array, rel: &str) {
+    let prefix = |v: &Value| {
+        v.decor()
+            .prefix()
+            .and_then(|p| p.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let suffix = |v: &Value| {
+        v.decor()
+            .suffix()
+            .and_then(|p| p.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let multiline = arr.iter().any(|v| prefix(v).contains('\n'))
+        || arr.trailing().as_str().is_some_and(|t| t.contains('\n'));
+    let last = arr.len() - 1;
+    if !multiline {
+        // One line: `["a", "b"]` gets `, "c"`.
+        let mut v = Value::from(rel);
+        v.decor_mut().set_prefix(" ");
+        let s = suffix(arr.get(last).expect("not empty"));
+        if let Some(l) = arr.get_mut(last) {
+            l.decor_mut().set_suffix("");
+        }
+        v.decor_mut().set_suffix(s);
+        arr.push_formatted(v);
+        return;
+    }
+    // One a line: the members' indent, and what came after the last one
+    // (a comment, then the closing bracket's line) after the new one.
+    let indent = arr
+        .iter()
+        .map(prefix)
+        .find_map(|p| p.rfind('\n').map(|i| p[i + 1..].to_string()))
+        .unwrap_or_else(|| "    ".into());
+    let mut carry = String::new();
+    if let Some(l) = arr.get_mut(last) {
+        let s = suffix(l);
+        if s.contains('#') || s.contains('\n') {
+            // A comment after the last member (before any comma) stays on
+            // its line, after the comma.
+            carry.push_str(&s);
+            l.decor_mut().set_suffix("");
+        }
+    }
+    carry.push_str(arr.trailing().as_str().unwrap_or(""));
+    let (head, close) = match carry.rfind('\n') {
+        Some(i) => (carry[..=i].to_string(), carry[i + 1..].to_string()),
+        None => (format!("{carry}\n"), String::new()),
+    };
+    let mut v = Value::from(rel);
+    v.decor_mut().set_prefix(format!("{head}{indent}"));
+    v.decor_mut().set_suffix("");
+    arr.push_formatted(v);
+    arr.set_trailing_comma(true);
+    arr.set_trailing(format!("\n{close}"));
 }
 
 /// Whether the workspace sets an edition its members inherit.
 fn workspace_edition(text: &str) -> bool {
-    let Some(i) = text.find("[workspace.package]") else {
-        return false;
-    };
-    let rest = &text[i + 1..];
-    let end = rest.find("\n[").unwrap_or(rest.len());
-    rest[..end]
-        .lines()
-        .any(|l| l.trim_start().starts_with("edition"))
+    text.parse::<DocumentMut>().is_ok_and(|d| {
+        d.get("workspace")
+            .and_then(|w| w.get("package"))
+            .and_then(|p| p.get("edition"))
+            .is_some()
+    })
 }
 
 /// Make crate `name` in `dir`: a binary (kind 0) or a library (1); the
@@ -232,6 +259,48 @@ mod tests {
             ),
             None
         );
+        // The review's (D-761): a comment after the last member, a `]`
+        // in a comment, a comment on the header.
+        assert_eq!(
+            add_member("[workspace]\nmembers = [\n    \"a\" # the app\n]\n", "c").unwrap(),
+            "[workspace]\nmembers = [\n    \"a\", # the app\n    \"c\",\n]\n"
+        );
+        assert_eq!(
+            add_member("[workspace]\nmembers = [\n    \"a\", # the app\n]\n", "c").unwrap(),
+            "[workspace]\nmembers = [\n    \"a\", # the app\n    \"c\",\n]\n"
+        );
+        assert_eq!(
+            add_member(
+                "[workspace]\nmembers = [\n    \"a\", # see [x]\n    \"b\",\n]\n",
+                "c"
+            )
+            .unwrap(),
+            "[workspace]\nmembers = [\n    \"a\", # see [x]\n    \"b\",\n    \"c\",\n]\n"
+        );
+        assert_eq!(
+            add_member("[workspace] # root\nmembers = [\"a\"] # all\n", "c").unwrap(),
+            "[workspace] # root\nmembers = [\"a\", \"c\"] # all\n"
+        );
+        assert_eq!(
+            add_member("[workspace] # root\nresolver = \"2\"\n", "c").unwrap(),
+            "[workspace] # root\nresolver = \"2\"\nmembers = [\"c\"]\n"
+        );
+        // Whatever it writes parses, with the member added.
+        for text in [
+            "[workspace]\nmembers = [ # list\n  \"a\" , # x ]\n  # \"old\",\n]\n",
+            "[workspace]\nmembers = [\"a\" # x\n]\n",
+            "[workspace]\nmembers = [\n\t\"a\"\n\t]\n",
+        ] {
+            let out = add_member(text, "z").unwrap();
+            let d: DocumentMut = out.parse().unwrap_or_else(|e| panic!("{out}: {e}"));
+            assert_eq!(
+                strings(d["workspace"].as_table_like().unwrap(), "members"),
+                ["a", "z"],
+                "{out}"
+            );
+        }
+        // Not a workspace: nothing.
+        assert_eq!(add_member("[package]\nname = \"p\"\n", "c"), None);
         // Another table's `members` isn't the workspace's.
         assert_eq!(
             add_member("[workspace]\n\n[x]\nmembers = [\"q\"]\n", "c").unwrap(),

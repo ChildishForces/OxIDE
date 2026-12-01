@@ -158,12 +158,14 @@ pub fn is_test_path(rel: &Path) -> bool {
 }
 
 /// The scope's files (absolute), found off the UI thread: those `wanted`
-/// keeps (a language inspects them).
+/// keeps (a language inspects them). `uncommitted`: the version control's
+/// changed files (the workbench's `Git::status`), for Uncommitted Files.
 pub fn scope_files(
     root: &Path,
     excluded: &[String],
     scope: &InspectScope,
     tests: bool,
+    uncommitted: &[PathBuf],
     wanted: &dyn Fn(&Path) -> bool,
 ) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = match scope {
@@ -195,15 +197,9 @@ pub fn scope_files(
             .filter(|r| m.matches(&r.replace('\\', "/")))
             .map(|r| root.join(r))
             .collect(),
-        InspectScope::Uncommitted => oxide_git::Repo::discover(root)
-            .and_then(|r| r.status().ok())
-            .map(|s| {
-                s.into_iter()
-                    .filter(|f| f.kind != oxide_git::StatusKind::Deleted)
-                    .map(|f| f.path)
-                    .collect()
-            })
-            .unwrap_or_default(),
+        // The version control's changed files, as it read them (D-759):
+        // never read here, past `Git::hold` (Safe Mode).
+        InspectScope::Uncommitted => uncommitted.to_vec(),
     };
     files.retain(|p| {
         p.is_file()
@@ -299,6 +295,7 @@ impl ScopeDialog {
         last: Option<&InspectRequest>,
         preset: Option<InspectScope>,
         named: Vec<crate::scopes::Matcher>,
+        vcs: bool,
     ) -> Self {
         let mut scopes: Vec<(String, InspectScope)> = Vec::new();
         // The Project view's file or folder (D-737), first and chosen.
@@ -306,7 +303,11 @@ impl ScopeDialog {
             scopes.push(("selection".into(), p.clone()));
         }
         scopes.push(("project".into(), InspectScope::Project));
-        scopes.push(("uncommitted".into(), InspectScope::Uncommitted));
+        // Only with version control on: not in Safe Mode, where no
+        // repository is read (D-759).
+        if vcs {
+            scopes.push(("uncommitted".into(), InspectScope::Uncommitted));
+        }
         if let Some(f) = active {
             scopes.push(("file".into(), InspectScope::File(f.to_path_buf())));
             if let Some(d) = f.parent().filter(|d| d.starts_with(root)) {
@@ -451,6 +452,7 @@ impl Workbench {
             self.last_inspect.as_ref(),
             preset,
             named,
+            self.git.repo.is_some(),
         ));
     }
 
@@ -562,8 +564,20 @@ impl Workbench {
         let tests = req.tests;
         let wanted = self.inspected_kinds();
         let waker = self.waker.clone();
+        let uncommitted: Vec<PathBuf> = if scope == InspectScope::Uncommitted {
+            self.git
+                .status
+                .iter()
+                .filter(|(_, k)| **k != oxide_git::StatusKind::Deleted)
+                .map(|(p, _)| p.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let work = move || {
-            let files = scope_files(&root, &excluded, &scope, tests, &|p| wanted(p));
+            let files = scope_files(&root, &excluded, &scope, tests, &uncommitted, &|p| {
+                wanted(p)
+            });
             let _ = tx.send(files);
             if let Some(w) = waker {
                 w.wake();
@@ -1100,6 +1114,7 @@ mod tests {
                 &excluded,
                 &InspectScope::Project,
                 true,
+                &[],
                 &rs
             )),
             ["c.rs", "src/a.rs", "tests/t.rs"]
@@ -1110,6 +1125,7 @@ mod tests {
                 &excluded,
                 &InspectScope::Project,
                 false,
+                &[],
                 &rs
             )),
             ["c.rs", "src/a.rs"]
@@ -1120,6 +1136,7 @@ mod tests {
                 &excluded,
                 &InspectScope::Directory(dir.join("src")),
                 true,
+                &[],
                 &rs
             )),
             ["src/a.rs"]
@@ -1134,11 +1151,11 @@ mod tests {
         let chosen =
             InspectScope::Selection(vec![dir.join("src"), dir.join("tests"), dir.join("c.rs")]);
         assert_eq!(
-            rel(scope_files(&dir, &excluded, &chosen, true, &any)),
+            rel(scope_files(&dir, &excluded, &chosen, true, &[], &any)),
             ["c.rs", "src/a.rs", "src/b.txt", "tests/t.rs"]
         );
         assert_eq!(
-            rel(scope_files(&dir, &excluded, &chosen, false, &any)),
+            rel(scope_files(&dir, &excluded, &chosen, false, &[], &any)),
             ["c.rs", "src/a.rs", "src/b.txt"]
         );
         let _ = std::fs::remove_dir_all(&dir);
