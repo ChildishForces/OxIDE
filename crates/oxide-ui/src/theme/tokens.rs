@@ -259,6 +259,14 @@ tokens! {
     /// Error underlines and their marks on the scrollbar.
     EDITOR_ERROR = "editor.error";
     EDITOR_ERROR_STRIPE = "editor.error_stripe";
+    /// The other severities' underlines (D-710), IntelliJ's: a warning's
+    /// and its scrollbar mark, a weak warning's, a typo's and a grammar
+    /// error's.
+    EDITOR_WARNING = "editor.warning";
+    EDITOR_WARNING_STRIPE = "editor.warning_stripe";
+    EDITOR_WEAK_WARNING = "editor.weak_warning";
+    EDITOR_TYPO = "editor.typo";
+    EDITOR_GRAMMAR = "editor.grammar";
     /// A runtime error's underline and mark (D-629: a failed test's line),
     /// IntelliJ's `RUNTIME_ERROR`.
     EDITOR_RUNTIME_ERROR = "editor.runtime_error";

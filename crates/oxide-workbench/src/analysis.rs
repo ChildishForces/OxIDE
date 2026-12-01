@@ -369,6 +369,65 @@ pub(crate) fn char_at_utf16(text: &ropey::Rope, at: oxide_lsp::Position) -> usiz
 /// Where a diagnostic's wavy underline goes: its line, and the byte
 /// range in that line from its start to its end (or the line's end, if it
 /// ends on another line), at least one character.
+/// Problems through the inspection profile (D-710): those whose
+/// inspection is off or suppressed dropped, the others at their profile's
+/// severity; and the editor's underlines for those shown.
+pub fn resolve(
+    resolver: &crate::inspections::Resolver,
+    path: &std::path::Path,
+    rope: &ropey::Rope,
+    all: Vec<oxide_lsp::Diagnostic>,
+) -> (Vec<oxide_lsp::Diagnostic>, Vec<EditorDiagnostic>) {
+    // Suppression comments are looked for only when the file has one.
+    let text = rope
+        .chunks()
+        .any(|c| c.contains("noinspection"))
+        .then(|| rope.to_string());
+    let mut kept = Vec::with_capacity(all.len());
+    let mut converted = Vec::new();
+    for mut d in all {
+        let Some(level) = resolver.level(path, &d) else {
+            continue;
+        };
+        if let Some(text) = &text
+            && let Some(id) = resolver.id_of(path, &d)
+        {
+            let line = (d.range.start.line as usize).min(rope.len_lines().saturating_sub(1));
+            let offset = rope.line_to_byte(line);
+            if resolver.suppressed(path, text, offset, &id) {
+                continue;
+            }
+        }
+        // Hints stay hints (fixes at the caret, not shown) unless the
+        // profile shows them.
+        let shown = level.shown()
+            && !(d.severity == Severity::Hint && level == crate::inspections::Level::Information);
+        d.severity = level.lsp();
+        if shown {
+            let (line, start, end) = underline(rope, &d.range);
+            converted.push(EditorDiagnostic {
+                runtime: false,
+                look: resolver.look(&level),
+                line,
+                start,
+                end,
+                message: d.message.clone(),
+                error: d.severity == Severity::Error,
+            });
+        }
+        kept.push(d);
+    }
+    (kept, converted)
+}
+
+/// Fix All's requests (D-710): (server, request, problem) still out.
+struct FixAllAsk {
+    editor: WidgetId,
+    version: u64,
+    asks: Vec<(usize, RequestId, usize)>,
+    got: Vec<Vec<CodeAction>>,
+}
+
 fn underline(rope: &ropey::Rope, range: &oxide_lsp::Range) -> (usize, usize, usize) {
     let line = (range.start.line as usize).min(rope.len_lines().saturating_sub(1));
     let text = rope.line(line);
@@ -450,6 +509,9 @@ const LONG_WORK: Duration = Duration::from_secs(1);
 type PendingCompletion = (usize, RequestId, WidgetId, usize, usize, u64);
 
 pub struct Analysis {
+    /// Inspection profiles' say over problems (D-710): which show, at
+    /// what severity, and which are suppressed.
+    pub resolver: std::rc::Rc<crate::inspections::Resolver>,
     specs: Vec<LanguageServer>,
     /// Pushed diagnostics waiting to be shown (`PUSHED_EVERY`): server
     /// and event; when some were last shown; a wake-up is coming.
@@ -540,6 +602,10 @@ pub struct Analysis {
     pub bulb_result: Option<(WidgetId, u64, usize, Vec<CodeAction>)>,
     /// Its answer, for the text and caret on screen.
     pub actions_result: Option<(WidgetId, Vec<CodeAction>)>,
+    /// Fix All (D-710): the quick fixes asked for each problem, and what
+    /// came back (per problem, for the version asked).
+    fix_all_pending: Option<FixAllAsk>,
+    pub fix_all_result: Option<(WidgetId, u64, Vec<Vec<CodeAction>>)>,
     /// A code action being resolved: server, id, editor, version.
     action_resolving: Option<(usize, RequestId, WidgetId, u64)>,
     /// The resolved action, if nothing changed meanwhile.
@@ -717,6 +783,8 @@ impl Analysis {
             bulb_pending: None,
             bulb_result: None,
             actions_result: None,
+            fix_all_pending: None,
+            fix_all_result: None,
             action_resolving: None,
             action_resolved: None,
             preview_resolving: None,
@@ -741,6 +809,7 @@ impl Analysis {
             download_failed: Default::default(),
             local: HashMap::new(),
             inspected: HashMap::new(),
+            resolver: Default::default(),
             missing_companions: Default::default(),
             commands_pending: Vec::new(),
             applied_edits: Vec::new(),
@@ -1414,21 +1483,8 @@ impl Analysis {
         self.diagnostics_generation += 1;
         // Where each shows: one line lookup each (D-206).
         let rope = editor.buffer.rope().clone();
-        let converted = all
-            .iter()
-            .filter(|d| matches!(d.severity, Severity::Error | Severity::Warning))
-            .map(|d| {
-                let (line, start, end) = underline(&rope, &d.range);
-                EditorDiagnostic {
-                    runtime: false,
-                    line,
-                    start,
-                    end,
-                    message: d.message.clone(),
-                    error: d.severity == Severity::Error,
-                }
-            })
-            .collect::<Vec<_>>();
+        let path = editor.path.clone().unwrap_or_default();
+        let (all, converted) = resolve(&self.resolver, &path, &rope, all);
         self.marks.push((id, mark_rows(&rope, &all)));
         doc.diagnostics = all;
         let others: Vec<WidgetId> = self
@@ -1626,6 +1682,71 @@ impl Analysis {
             version: e.buffer.version(),
             caret: e.buffer.caret(),
         });
+        true
+    }
+
+    /// Fix All (D-710): ask the editor's server for the quick fixes of
+    /// each of `problems` (one request each, the problem its context);
+    /// the answers land in `fix_all_result`. False if no server serves it.
+    pub fn fix_all(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        problems: &[oxide_lsp::Diagnostic],
+    ) -> bool {
+        let Some(doc) = self.docs.get(&self.primary(editor)) else {
+            return false;
+        };
+        let Some(c) = self.servers[doc.server].client.as_ref() else {
+            return false;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return false;
+        };
+        let asks = problems
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                let range = (
+                    (d.range.start.line, d.range.start.character),
+                    (d.range.end.line, d.range.end.character),
+                );
+                (
+                    doc.server,
+                    c.code_actions(&doc.uri, range, std::slice::from_ref(d)),
+                    i,
+                )
+            })
+            .collect();
+        self.fix_all_pending = Some(FixAllAsk {
+            editor,
+            version: e.buffer.version(),
+            asks,
+            got: vec![Vec::new(); problems.len()],
+        });
+        true
+    }
+
+    /// A Fix All request answered (or failed: no fixes).
+    fn fix_all_answered(&mut self, s: usize, id: RequestId, actions: Vec<CodeAction>) -> bool {
+        let Some(f) = self.fix_all_pending.as_mut() else {
+            return false;
+        };
+        let Some(k) = f.asks.iter().position(|a| (a.0, a.1) == (s, id)) else {
+            return false;
+        };
+        let (_, _, i) = f.asks.remove(k);
+        f.got[i] = actions
+            .into_iter()
+            .map(|mut a| {
+                a.server = s;
+                a
+            })
+            .collect();
+        if f.asks.is_empty() {
+            let f = self.fix_all_pending.take().expect("there");
+            self.fix_all_result = Some((f.editor, f.version, f.got));
+        }
         true
     }
 
@@ -2995,6 +3116,14 @@ impl Analysis {
                 let found = current.then(|| imports_action(actions, title)).flatten();
                 self.imports_result = Some((editor, found));
             }
+            LspEvent::CodeActions { id, actions }
+                if self
+                    .fix_all_pending
+                    .as_ref()
+                    .is_some_and(|f| f.asks.iter().any(|a| (a.0, a.1) == (s, id))) =>
+            {
+                self.fix_all_answered(s, id, actions);
+            }
             LspEvent::CodeActions { id, actions } => self.actions_answered(tree, s, id, actions),
             LspEvent::ApplyEdit { edit } => self.applied_edits.push(edit),
             LspEvent::RenameAt { uri, at } => self.rename_at = Some((uri, at)),
@@ -3229,6 +3358,7 @@ impl Analysis {
                     self.goto_result = None;
                 }
                 // A failed request: as if that server had no actions.
+                self.fix_all_answered(s, id, Vec::new());
                 let asked = |a: &Option<ActionsAsk>| a.as_ref().is_some_and(|a| a.is(s, id));
                 if asked(&self.actions_pending) || asked(&self.bulb_pending) {
                     self.actions_answered(tree, s, id, Vec::new());
@@ -3529,21 +3659,9 @@ impl Analysis {
             return;
         };
         let rope = editor.buffer.rope().clone();
-        let converted: Vec<EditorDiagnostic> = self.inspected[&id]
-            .iter()
-            .filter(|d| matches!(d.severity, Severity::Error | Severity::Warning))
-            .map(|d| {
-                let (line, start, end) = underline(&rope, &d.range);
-                EditorDiagnostic {
-                    runtime: false,
-                    line,
-                    start,
-                    end,
-                    message: d.message.clone(),
-                    error: d.severity == Severity::Error,
-                }
-            })
-            .collect();
+        let path = editor.path.clone().unwrap_or_default();
+        let (kept, converted) = resolve(&self.resolver, &path, &rope, self.inspected[&id].clone());
+        self.inspected.insert(id, kept);
         let views: Vec<WidgetId> = std::iter::once(id)
             .chain(
                 self.aliases
@@ -3558,6 +3676,23 @@ impl Analysis {
                     tree.invalidate(r);
                 }
             }
+        }
+    }
+
+    /// Every document's problems shown again (D-710): the inspection
+    /// profile changed.
+    pub fn reresolve(&mut self, tree: &mut WidgetTree) {
+        let docs: Vec<WidgetId> = self.docs.keys().copied().collect();
+        for id in docs {
+            self.show_diagnostics(tree, id);
+        }
+        let local: Vec<(WidgetId, &'static str, Vec<oxide_lsp::Diagnostic>)> = self
+            .local
+            .iter()
+            .filter_map(|(id, s)| s.first().map(|(n, f)| (*id, *n, f.clone())))
+            .collect();
+        for (id, source, found) in local {
+            self.set_local(tree, id, source, found);
         }
     }
 

@@ -213,6 +213,7 @@ impl Completion {
                 icon: None,
                 hint: String::new(),
                 inline: Vec::new(),
+                submenu: false,
             })
             .collect();
         let Some(editor) = tree.get_mut_quiet::<EditorView>(editor_id) else {

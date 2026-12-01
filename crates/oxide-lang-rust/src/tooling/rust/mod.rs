@@ -10,8 +10,10 @@
 //! - Clippy on save, as rust-analyzer settings (D-125).
 
 mod cargo_options;
+mod clippy;
 mod features;
 mod fmt;
+pub mod linter;
 mod window;
 
 use std::path::{Path, PathBuf};
@@ -101,7 +103,9 @@ impl LanguageProfile for RustProfile {
             server_settings: Vec::new(),
             // The Cargo page in Settings (D-160): on-save checks configure
             // rust-analyzer; syncing configures the sync task.
-            settings: vec![
+            settings: linter::settings()
+                .into_iter()
+                .chain([
                 // Commit Options' Run rustfmt (D-652), intellij-rust's
                 // `RsVcsConfiguration.rustFmt`: off to start.
                 SettingDef::bool(
@@ -112,17 +116,6 @@ impl LanguageProfile for RustProfile {
                 )
                 .section("Commit Checks")
                 .help("Formats the Rust files being committed with rustfmt before the commit.")
-                .per_project(),
-                SettingDef::bool("cargo.check_on_save", "Check on save", PAGE, true)
-                    .help("Runs the check command after every save, autosaves included.")
-                    .per_project(),
-                SettingDef::choice(
-                    "cargo.check_command",
-                    "Check command",
-                    PAGE,
-                    &[("clippy", "cargo clippy"), ("check", "cargo check")],
-                    "clippy",
-                )
                 .per_project(),
                 SettingDef::bool(
                     "cargo.sync_on_change",
@@ -164,7 +157,8 @@ impl LanguageProfile for RustProfile {
                     .help("The target triple to analyse for (`aarch64-apple-ios`, `wasm32-unknown-unknown`); empty: this machine's.")
                     .section("Features and Target")
                     .per_project(),
-            ],
+            ])
+            .collect(),
             server_config: vec![ServerConfig {
                 language: "rust",
                 apply: configure,
@@ -250,6 +244,8 @@ impl LanguageProfile for RustProfile {
             // Features' checkboxes and the target switcher (D-602).
             gutter_toggles: vec![features::toggles(features_view.clone())],
             status_choices: vec![
+                // The external linter (D-711).
+                linter::status_choice(),
                 profile_choice(root.to_path_buf()),
                 features::target_choice(features_view),
             ],
@@ -289,6 +285,8 @@ impl LanguageProfile for RustProfile {
             tests_in: Some(crate::run::tests_in),
             // Run rustfmt before a commit (D-652).
             commit_checks: vec![fmt::commit_check()],
+            // Clippy's lints as inspections (D-710).
+            inspections: vec![clippy::contribution()],
         }
     }
 }
@@ -674,9 +672,11 @@ fn configure(s: &Settings, server: &mut oxide_workbench::language::LanguageServe
     let target = target.trim();
     oxide_workbench::language::merge(
         &mut server.settings,
+        &linter::Linter::from_settings(s).server_settings(),
+    );
+    oxide_workbench::language::merge(
+        &mut server.settings,
         &json!({
-            "checkOnSave": s.bool("cargo.check_on_save"),
-            "check": { "command": s.text("cargo.check_command") },
             "cargo": {
                 "features": features,
                 "noDefaultFeatures": s.bool("cargo.no_default_features"),
@@ -700,6 +700,8 @@ struct CargoSync {
     /// The linter's builds asked for (D-619), and the profile chosen.
     builds: Vec<oxide_workbench::builds::BuildCommand>,
     profile: String,
+    /// The external linter's settings (D-711).
+    linter: linter::Linter,
 }
 
 impl CargoSync {
@@ -713,6 +715,7 @@ impl CargoSync {
             cancel: Default::default(),
             builds: Vec::new(),
             profile: String::new(),
+            linter: Default::default(),
         }
     }
 
@@ -948,6 +951,7 @@ impl BackgroundTask for CargoSync {
         self.sync_on_change = settings.bool("cargo.sync_on_change");
         // The profile switcher (D-616) for the configurations' commands.
         self.profile = settings.text("cargo.profile");
+        self.linter = linter::Linter::from_settings(settings);
         crate::run::set_profile(&self.root, &self.profile);
         // The test runner (D-626).
         crate::run::set_test_runner(&self.root, settings.text("cargo.test_runner") == "nextest");
@@ -969,8 +973,11 @@ impl BackgroundTask for CargoSync {
             return true;
         }
         if *action == LINT {
-            self.builds
-                .push(crate::run::lint_build(&self.root, &self.profile));
+            self.builds.push(crate::run::lint_build(
+                &self.root,
+                &self.profile,
+                &self.linter,
+            ));
             waker.wake();
             return true;
         }

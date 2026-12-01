@@ -46,6 +46,9 @@ icon!(apply_change_left, "applyChangeLeft.svg");
 // The Problems window's severities (D-309).
 icon!(problem_error, "problemError.svg");
 icon!(problem_warning, "problemWarning.svg");
+// Weak warnings and typos (D-710): OxIDE's own, in the same shapes.
+icon!(problem_weak_warning, "problemWeakWarning.svg");
+icon!(problem_typo, "problemTypo.svg");
 // The branch widget and its popup (D-317): IntelliJ's expui `vcs/commit`,
 // `changesUpdate@12x12`, `changesPush@12x12`, `general/history`,
 // `status/warning`, `actions/checked`; OpenIDEA's `currentBranch`,

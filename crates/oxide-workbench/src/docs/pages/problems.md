@@ -13,7 +13,7 @@ Problems are the diagnostics your project's language servers report: compiler er
 
 The same problems are underlined with a wavy line in the editor and marked on the editor's scrollbar. Hover over an underline to read the message.
 
-The Problems window lists errors and warnings only, not hints or informational messages.
+The Problems window lists errors, warnings and weak warnings (typos among them), not hints. Which problems show, and at what severity, is up to the project's inspection profile; see [Inspections](doc:inspections).
 
 ## File and Project Errors
 

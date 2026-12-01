@@ -5206,6 +5206,7 @@ dependencies = [
  "oxide-editor",
  "oxide-lang-markdown",
  "oxide-lang-sql",
+ "oxide-lsp",
  "oxide-render",
  "oxide-syntax",
  "oxide-text",

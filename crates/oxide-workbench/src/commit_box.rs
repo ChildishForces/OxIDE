@@ -450,6 +450,7 @@ impl Workbench {
                 message: p.message,
                 error: false,
                 runtime: false,
+                look: Default::default(),
             })
             .collect();
         let mut rects = e.set_extra_diagnostics(marks);

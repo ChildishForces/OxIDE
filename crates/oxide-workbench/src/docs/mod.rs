@@ -176,6 +176,7 @@ platform_pages![
     "project-view",
     "terminal",
     "problems",
+    "inspections",
     "git",
     "run-configurations",
     "tests",

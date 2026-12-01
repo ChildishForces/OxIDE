@@ -87,6 +87,9 @@ pub struct LanguageContributions {
     pub hierarchy: Vec<HierarchyContribution>,
     /// OxIDE's own ⌥Enter intentions (D-505).
     pub intentions: Vec<IntentionContribution>,
+    /// Its inspections (D-710): the catalogue, how its server's problems
+    /// map to them, suppressing them, and passes OxIDE runs itself.
+    pub inspections: Vec<crate::inspections::InspectionContribution>,
     /// Settings it declares, and how they configure its server (D-160).
     pub settings: Vec<crate::settings::SettingDef>,
     pub server_config: Vec<ServerConfig>,
@@ -1608,6 +1611,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.runnables.extend(c.runnables);
         all.hierarchy.extend(c.hierarchy);
         all.intentions.extend(c.intentions);
+        all.inspections.extend(c.inspections);
         all.symbol_icons.extend(c.symbol_icons);
         all.settings.extend(c.settings);
         all.server_config.extend(c.server_config);

@@ -69,6 +69,8 @@ pub type Place = (PathBuf, u32, u32);
 #[derive(Clone, Debug, PartialEq)]
 struct Problem {
     error: bool,
+    /// A weak warning or a typo (D-710): listed with the warnings.
+    weak: bool,
     message: String,
     line: u32,
     col: u32,
@@ -736,11 +738,15 @@ fn content(tree: &mut WidgetTree, view: Rc<View>, wb: crate::WorkbenchHandle) ->
 fn problems(diagnostics: &[Diagnostic]) -> Vec<Problem> {
     let mut shown: Vec<&Diagnostic> = diagnostics
         .iter()
-        .filter(|d| matches!(d.severity, Severity::Error | Severity::Warning))
+        .filter(|d| d.severity != Severity::Hint)
         .collect();
     shown.sort_by_key(|d| {
         (
-            d.severity != Severity::Error,
+            match d.severity {
+                Severity::Error => 0,
+                Severity::Warning => 1,
+                _ => 2,
+            },
             d.range.start.line,
             d.range.start.character,
         )
@@ -749,6 +755,7 @@ fn problems(diagnostics: &[Diagnostic]) -> Vec<Problem> {
         .into_iter()
         .map(|d| Problem {
             error: d.severity == Severity::Error,
+            weak: d.severity == Severity::Information,
             // The first line: rust-analyzer adds notes below it.
             message: d.message.lines().next().unwrap_or("").to_string(),
             line: d.range.start.line,
@@ -781,15 +788,25 @@ struct Rows {
     targets: Vec<Option<(PathBuf, u32, u32)>>,
 }
 
-/// "2 errors, 1 warning".
+/// "2 errors, 1 warning" (and weak warnings, D-710).
 fn counts(problems: &[&Problem]) -> String {
     let errors = problems.iter().filter(|p| p.error).count();
-    let warnings = problems.len() - errors;
+    let weak = problems.iter().filter(|p| p.weak).count();
+    let warnings = problems.len() - errors - weak;
     let n = |k: usize, what: &str| format!("{k} {what}{}", if k == 1 { "" } else { "s" });
-    match (errors, warnings) {
-        (e, 0) => n(e, "error"),
-        (0, w) => n(w, "warning"),
-        (e, w) => format!("{}, {}", n(e, "error"), n(w, "warning")),
+    let parts: Vec<String> = [
+        (errors, "error"),
+        (warnings, "warning"),
+        (weak, "weak warning"),
+    ]
+    .into_iter()
+    .filter(|(k, _)| *k > 0)
+    .map(|(k, w)| n(k, w))
+    .collect();
+    if parts.is_empty() {
+        n(0, "error")
+    } else {
+        parts.join(", ")
     }
 }
 
@@ -928,7 +945,11 @@ fn add_files(
             let pid = r.nodes.len() as u32;
             r.nodes[id as usize].children.push(pid);
             r.nodes.push(node(&p.message, id, depth + 1, false));
-            r.icons.push(Some(severity_icon(p.error)));
+            r.icons.push(Some(if p.weak {
+                oxide_ui::icons::problem_weak_warning().clone()
+            } else {
+                severity_icon(p.error)
+            }));
             r.details
                 .push(Some(vec![format!(":{}:{}", p.line + 1, p.col + 1)]));
             r.spans.push(hit(&p.message));

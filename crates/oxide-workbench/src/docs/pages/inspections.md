@@ -1,0 +1,65 @@
+---
+id: inspections
+title: Inspections
+group: Tool windows
+order: 44
+summary: Inspections and inspection profiles: turning inspections on and off, their severities and your own, suppressing a problem, fixing all of a kind in a file, and sharing the project's profile.
+---
+Every problem OxIDE shows comes from an **inspection**: a check with a name, a group and a severity. Most come from your project's language servers (a compiler error, an unused variable, a linter's warning); others OxIDE runs itself. Inspections are set in **inspection profiles**, as in IntelliJ.
+
+## Inspection profiles
+
+Open **Settings ▸ Editor ▸ Inspections** ({{action:ide.settings}}). At the top, **Profile** chooses the profile the project uses:
+
+- **Project Default (Project)** is stored with the project, in `.oxide/inspections.toml`. Commit it to share it with everyone who works on the project.
+- **Default (IDE)**, and any profile you make, are stored with your own settings and can be used in any project.
+
+Beside it:
+
+| Button | What it does |
+|---|---|
+| **Duplicate** | Makes an IDE profile copied from this one, and uses it |
+| **Delete** | Deletes this IDE profile (not Default or Project Default) |
+| **Export…** | Saves the profile to a TOML file |
+| **Import…** | Adds a profile from such a file, as an IDE profile |
+| **Restore Defaults** | Puts every inspection in this profile back as it was |
+| **Name** | Renames the profile (not Default or Project Default) |
+
+## Turning inspections on and off
+
+The list shows every inspection your languages and tools declare, by group (a language, then its compiler, its language server, its linter and their own groups). Each language's page says what it lists. Click a group to open or close it, and type in **Search inspections** to find one by its name, group or id.
+
+Each has a checkbox: clear it and its problems no longer show anywhere (the editor, the Problems window, commit checks). A group's checkbox turns everything in it on or off; a dash means some are on.
+
+A language's tooling may pass the profile on to its own tools, so that a linter's output agrees with it: see the language's page.
+
+## Severities
+
+Select an inspection to see what it finds and choose its **Severity**:
+
+| Severity | How it shows |
+|---|---|
+| **Error** | A red wavy underline and a red mark on the scrollbar |
+| **Warning** | A yellow wavy underline and a yellow mark |
+| **Weak Warning** | A grey wavy underline, no mark |
+| **Server Problem** | As a warning |
+| **Grammar Error** | A blue-green wavy underline |
+| **Typo** | A green wavy underline |
+| **No highlighting (fix available)** | Not shown, but its fixes are still offered at the caret |
+
+Inspections whose tool chooses the level (a compiler's lints, which the code itself can make errors) show as their tool reports them until you choose a severity.
+
+**Edit Severities…** lists your own severities: each has a name, a colour (`#RRGGBB`), an effect (underwaved, underscored, bold underscored, dotted, bold dotted, or none) and whether it marks the scrollbar. Choose one for any inspection.
+
+## Suppressing a problem and other options
+
+Put the caret on a problem and press {{action:editor.showIntentionActions}}. A quick fix for it has a ▸ at its end; press → (or click the ▸) for the problem's options. A problem without a fix gets a row of its own, **'Name' inspection options**:
+
+- **Fix all 'Name' problems in file** applies a fix to every problem of that inspection in the file, as one change.
+- **Suppress for statement**, **function**, **module**… add the language's own suppression where it has one (an attribute on the statement, the function or the module, say).
+- **Suppress for statement with comment** (and function, module, file) adds a `noinspection` comment on the line above: `// noinspection inactive-code`. A comment at the very top of a file suppresses the inspection in the whole file; `noinspection ALL` suppresses everything.
+- **Disable inspection** clears its checkbox in the current profile.
+- **Disable highlighting, keep fix** sets its severity to No highlighting (fix available).
+- **Edit inspection profile setting** opens Settings ▸ Editor ▸ Inspections at it.
+
+Press ← to go back to the list.

@@ -418,6 +418,47 @@ impl Settings {
         self.version += 1;
     }
 
+    /// A table of the global file's that no setting declares (the
+    /// inspection profiles, D-710): its keys nested again; `Null` when
+    /// there's none.
+    pub fn global_value(&self, key: &str) -> Value {
+        let under = format!("{key}.");
+        let found: BTreeMap<String, Value> = self
+            .unknown
+            .iter()
+            .chain(&self.global)
+            .filter_map(|(k, v)| {
+                if k == key {
+                    return Some((String::new(), v.clone()));
+                }
+                k.strip_prefix(&under).map(|r| (r.to_string(), v.clone()))
+            })
+            .collect();
+        match found.get("") {
+            Some(v) => v.clone(),
+            None if found.is_empty() => Value::Null,
+            None => nest(&found),
+        }
+    }
+
+    /// Replace it (`None`: remove it).
+    pub fn set_global_value(&mut self, key: &str, value: Option<Value>) {
+        let under = format!("{key}.");
+        let before = self.global_value(key);
+        self.unknown
+            .retain(|k, _| k != key && !k.starts_with(&under));
+        self.global
+            .retain(|k, _| k != key && !k.starts_with(&under));
+        if let Some(v) = &value {
+            let mut flat = BTreeMap::new();
+            flatten(key, v, &mut flat);
+            self.global.extend(flat);
+        }
+        if before != value.unwrap_or(Value::Null) {
+            self.version += 1;
+        }
+    }
+
     /// The user's live templates and changes to the built-in ones
     /// (D-627; `live_templates::from_json` reads them).
     pub fn live_templates(&self) -> Value {
@@ -1134,6 +1175,22 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .section("Commit Checks")
         .help("Analyze code and Check TODO run after the commit: failed checks will not prevent a commit.")
+        .per_project(),
+        // The inspection profile in use and Project Default (D-710),
+        // edited on Settings ▸ Editor ▸ Inspections.
+        SettingDef::text(
+            crate::inspections::CURRENT_KEY,
+            "Inspection profile",
+            crate::inspections::PAGE,
+            "",
+        )
+        .per_project(),
+        SettingDef::text(
+            crate::inspections::PROJECT_KEY,
+            "Project Default",
+            crate::inspections::PAGE,
+            "",
+        )
         .per_project(),
         // The commit message (D-651), IntelliJ's Version Control ▸
         // Commit: its inspections (off to start, as IntelliJ's), its right

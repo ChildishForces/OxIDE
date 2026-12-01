@@ -19,6 +19,7 @@ pub mod tooling;
 
 pub mod hierarchy;
 pub mod highlight;
+pub mod inspections;
 pub mod live_templates;
 pub mod refactor;
 pub mod requests;
@@ -199,6 +200,8 @@ impl Language for Rust {
             // rust-analyzer's assists are its ⌥Enter intentions (D-504);
             // OxIDE's Surround With and Unwrap (D-512).
             intentions: intentions(),
+            // Its lints and rust-analyzer's diagnostics as inspections (D-710).
+            inspections: vec![inspections::contribution()],
             // rust-analyzer's declaration goes from an impl's item to the
             // trait's (D-482); implementation, down.
             hierarchy: vec![oxide_workbench::language::HierarchyContribution {

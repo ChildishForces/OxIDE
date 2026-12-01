@@ -236,6 +236,12 @@ impl Workbench {
             .iter()
             .flat_map(|p| p.contributions.commit_checks.iter().cloned())
             .collect();
+        // Inspections (D-710): the resolver made again on the next frame.
+        self.profile_inspections = parts
+            .iter()
+            .flat_map(|p| p.contributions.inspections.iter().cloned())
+            .collect();
+        self.inspections_dirty = true;
         let live: Vec<live_preview::LivePreviewContribution> = parts
             .iter()
             .flat_map(|p| p.contributions.live_previews.iter().cloned())

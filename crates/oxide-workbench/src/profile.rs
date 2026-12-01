@@ -140,6 +140,8 @@ pub struct Contributions {
     /// Checks the Commit window runs on the files being committed
     /// (D-652): Rust's Run rustfmt.
     pub commit_checks: Vec<CommitCheck>,
+    /// Its inspections (D-710): a manifest's checks.
+    pub inspections: Vec<crate::inspections::InspectionContribution>,
 }
 
 /// A profile's commit check (D-652), as a `CheckinHandlerFactory`: its

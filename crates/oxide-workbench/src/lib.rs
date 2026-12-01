@@ -63,6 +63,9 @@ mod history;
 mod history_dialogs;
 mod hover;
 mod import_dialog;
+mod inspect;
+pub mod inspections;
+mod inspections_page;
 mod intentions;
 pub mod intentions_query;
 mod keymap_page;
@@ -71,6 +74,7 @@ mod list_popup;
 pub mod live_preview;
 pub mod live_templates;
 pub mod live_templates_page;
+mod local_inspections;
 mod log;
 mod log_filters;
 mod merge;
@@ -1464,6 +1468,8 @@ pub struct Workbench {
     /// Settings ▸ Editor ▸ Live Templates while it shows (D-628), and a
     /// template Save as Live Template made for it.
     pub live_templates_page: Option<live_templates_page::LiveTemplatesPage>,
+    /// Settings ▸ Editor ▸ Inspections while it shows (D-710).
+    inspections_page: Option<inspections_page::InspectionsPage>,
     live_template_to_add: Option<live_templates::LiveTemplate>,
     /// What the Live Templates page's working copy can't apply (D-647).
     live_templates_problem: Rc<RefCell<Option<String>>>,
@@ -1592,6 +1598,15 @@ pub struct Workbench {
     check_docs: Vec<(WidgetId, PathBuf)>,
     check_docs_host: Option<WidgetId>,
     profile_commit_checks: Vec<profile::CommitCheck>,
+    /// Inspections (D-710): the languages' and the platform's, the active
+    /// profiles', the profiles and severities, and the local runs.
+    language_inspections: Vec<inspections::InspectionContribution>,
+    profile_inspections: Vec<inspections::InspectionContribution>,
+    inspection_store: inspections::Store,
+    inspections_dirty: bool,
+    /// The project file's text as last read or written, and its time.
+    inspections_file: Option<(Option<std::time::SystemTime>, String)>,
+    local_runner: local_inspections::LocalRunner,
     check_results: std::collections::HashMap<usize, Result<(), profile::CheckFailure>>,
     todo_found: Option<commit_checks::TodoFound>,
     check_links: Vec<usize>,
@@ -3084,6 +3099,7 @@ impl Workbench {
             components_page: None,
             color_scheme_page: None,
             live_templates_page: None,
+            inspections_page: None,
             live_template_to_add: None,
             live_templates_problem: Rc::default(),
             format_run: None,
@@ -3153,6 +3169,12 @@ impl Workbench {
             check_docs: Vec::new(),
             check_docs_host: None,
             profile_commit_checks: Vec::new(),
+            language_inspections: Vec::new(),
+            profile_inspections: Vec::new(),
+            inspection_store: Default::default(),
+            inspections_dirty: true,
+            inspections_file: None,
+            local_runner: Default::default(),
             check_results: Default::default(),
             todo_found: None,
             check_links: Vec::new(),
@@ -3548,6 +3570,24 @@ impl Workbench {
                     ));
                 }
             }
+            Some(settings_dialog::PageEvent::ShowInspections(parent)) => {
+                let catalogue: Vec<inspections::InspectionDef> = self
+                    .analysis
+                    .resolver
+                    .catalogue()
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                if let (Some(draft), Some(t)) = (
+                    self.settings_dialog.draft(),
+                    self.settings_dialog.tree(tree),
+                ) {
+                    self.inspections_page = Some(inspections_page::InspectionsPage::build(
+                        t, parent, draft, catalogue,
+                    ));
+                }
+            }
+            Some(settings_dialog::PageEvent::HideInspections) => self.inspections_page = None,
             Some(settings_dialog::PageEvent::HideLiveTemplates) => {
                 // Its working copy's problem stays until it's applied or
                 // the window closes (D-647).
@@ -3573,6 +3613,14 @@ impl Workbench {
             && let Some(t) = self.settings_dialog.tree(tree)
         {
             p.sync(t);
+        }
+        if let Some(p) = &mut self.inspections_page
+            && let Some(t) = self.settings_dialog.tree(tree)
+        {
+            p.sync(t);
+            if let Some(n) = p.note.take() {
+                self.notice = Some(n);
+            }
         }
         // The colour scheme page's asks (D-592): the theme files changed
         // and applied, the page shown again.
@@ -3634,6 +3682,7 @@ impl Workbench {
         self.components_page = None;
         self.color_scheme_page = None;
         self.live_templates_page = None;
+        self.inspections_page = None;
         self.settings_dialog.close(tree);
         if self.persist {
             self.save_state(tree);
@@ -4019,6 +4068,7 @@ impl Workbench {
 
     fn apply_settings(&mut self, tree: &mut WidgetTree) {
         self.settings_gen += 1;
+        self.apply_inspections(tree);
         self.apply_agent_settings();
         // Zoom IDE and the UI font (D-591): everything laid out and
         // shaped again.
@@ -7585,6 +7635,62 @@ impl Workbench {
                 &c.hide_titles,
             ));
             entries.extend(c.after.into_iter().map(intentions::Entry::Command));
+            // Each problem's options (D-710): under its fix, else a row of
+            // their own ("'Title' inspection options").
+            let mut problems = c.problem_options;
+            let mut options: Vec<Vec<intentions::Command>> = entries
+                .iter()
+                .map(|e| match e {
+                    intentions::Entry::Command(cmd) => {
+                        c.command_options.get(&cmd.tag).cloned().unwrap_or_default()
+                    }
+                    intentions::Entry::Server(a) => {
+                        let fixes = a
+                            .raw
+                            .get("diagnostics")
+                            .and_then(|d| d.as_array())
+                            .map(|d| {
+                                d.iter()
+                                    .filter_map(|x| x.get("message").and_then(|m| m.as_str()))
+                                    .map(str::to_string)
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        problems
+                            .iter()
+                            .find(|(m, ..)| fixes.contains(m))
+                            .map(|p| p.2.clone())
+                            .unwrap_or_default()
+                    }
+                    intentions::Entry::Native(_) => Vec::new(),
+                })
+                .collect();
+            problems.retain(|(m, ..)| {
+                !entries.iter().any(|e| match e {
+                    intentions::Entry::Server(a) => a
+                        .raw
+                        .get("diagnostics")
+                        .and_then(|d| d.as_array())
+                        .is_some_and(|d| {
+                            d.iter()
+                                .any(|x| x.get("message").and_then(|v| v.as_str()) == Some(m))
+                        }),
+                    _ => false,
+                })
+            });
+            for (_, title, opts) in problems {
+                let Some(edit) = opts.last().cloned() else {
+                    continue;
+                };
+                entries.push(intentions::Entry::Command(intentions::Command {
+                    title: format!("'{title}' inspection options"),
+                    icon: None,
+                    preview: "Fix all, suppress or disable the inspection: → for its options."
+                        .into(),
+                    tag: edit.tag,
+                }));
+                options.push(opts);
+            }
             let current = tree
                 .get_mut_quiet::<EditorView>(c.editor)
                 .filter(|e| e.buffer.version() == c.version)
@@ -7613,11 +7719,13 @@ impl Workbench {
                     let uri = self.analysis.uri_of(c.editor);
                     let lang = language::file_ext(&c.path).unwrap_or_default();
                     self.intentions.show(
-                        tree, c.editor, c.version, c.text, uri, lang, entries, anchor,
+                        tree, c.editor, c.version, c.text, uri, lang, entries, options, anchor,
                     );
                 }
             }
         }
+        // Fix All's fixes came (D-710).
+        self.finish_fix_all(tree);
         if self.intentions.is_open() {
             let styler = self.syntax.code_styler();
             self.intentions
@@ -8038,11 +8146,18 @@ impl Workbench {
         };
         // A failed test's quick fixes at the caret (D-631).
         self.ctx_commands.clear();
-        let commands = if matches!(what, Ask::Context { .. }) {
+        let mut commands = if matches!(what, Ask::Context { .. }) {
             self.test_fix_commands(tree, editor)
         } else {
             Vec::new()
         };
+        // The inspections' fixes and options at the caret (D-710).
+        let problem_commands = if matches!(what, Ask::Context { .. }) {
+            self.problem_commands(tree, editor)
+        } else {
+            Default::default()
+        };
+        commands.extend(problem_commands.leading.iter().cloned());
         // Surround With's live templates after the language's own, as
         // IntelliJ's `SurroundWithHandler` lists them (D-646): "abbr.
         // description", then Configure Live Templates….
@@ -8073,7 +8188,12 @@ impl Workbench {
                 self.ctx_commands.push(CtxCommand::ConfigureLiveTemplates);
             }
         }
-        if find.is_none() && !asked && commands.is_empty() && after.is_empty() {
+        if find.is_none()
+            && !asked
+            && commands.is_empty()
+            && after.is_empty()
+            && problem_commands.problems.is_empty()
+        {
             self.notice = Some(match what {
                 Ask::Context { .. } => "No language server for this file".into(),
                 _ => empty.into(),
@@ -8137,6 +8257,8 @@ impl Workbench {
                 Ask::Refactor(r) => Some(r),
                 _ => None,
             },
+            command_options: problem_commands.options,
+            problem_options: problem_commands.problems,
         });
         if let Some(f) = find {
             let tx = self.native_found.0.clone();
@@ -10248,6 +10370,7 @@ impl Workbench {
                     };
                     oxide_editor::EditorDiagnostic {
                         runtime: true,
+                        look: Default::default(),
                         line: f.line,
                         start,
                         end,
@@ -10355,6 +10478,7 @@ impl Workbench {
                     self.after_live_template(tree, editor, complete);
                 }
             }
+            Some(CtxCommand::Inspection(c)) => self.run_inspection_command(tree, c),
             Some(CtxCommand::ConfigureLiveTemplates) => {
                 self.settings_dialog.show(tree, &self.settings, true);
                 self.settings_dialog
@@ -20117,6 +20241,102 @@ impl Workbench {
         true
     }
 
+    /// Languages' inspections (D-710): their catalogues, mappings and
+    /// passes, with the platform's.
+    pub fn set_inspections(&mut self, mut list: Vec<inspections::InspectionContribution>) {
+        list.extend(inspections::builtin());
+        self.language_inspections = list;
+        self.inspections_dirty = true;
+    }
+
+    /// The inspection profile from the settings (and the project's file),
+    /// and the resolver made again if it or the contributions changed:
+    /// every file's problems shown again, and inspected again.
+    fn apply_inspections(&mut self, tree: &mut WidgetTree) {
+        self.sync_inspections_file();
+        let store = inspections::Store::from_settings(&self.settings);
+        if store == self.inspection_store && !self.inspections_dirty {
+            return;
+        }
+        self.inspections_dirty = false;
+        self.inspection_store = store;
+        let mut all = self.language_inspections.clone();
+        all.extend(self.profile_inspections.iter().cloned());
+        self.local_runner.contributions = all.clone();
+        self.analysis.resolver = Rc::new(inspections::Resolver::new(all, &self.inspection_store));
+        self.analysis.reresolve(tree);
+        self.local_runner.again();
+        self.sync_inspections_file();
+    }
+
+    /// `.oxide/inspections.toml`, Project Default's shared copy: read
+    /// into the settings when it changed on disk (a checkout), written
+    /// when the settings' copy changed.
+    fn sync_inspections_file(&mut self) {
+        let path = self.root_dir.join(inspections::PROJECT_FILE);
+        let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let scope = settings::Scope::Project;
+        let changed_on_disk = match &self.inspections_file {
+            None => true,
+            Some((s, _)) => *s != stamp,
+        };
+        if changed_on_disk {
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let profile = inspections::Profile::from_toml(&text)
+                .unwrap_or_else(|| inspections::Profile::named(inspections::PROJECT_DEFAULT));
+            let value = (!profile.entries.is_empty()).then(|| {
+                serde_json::Value::from(
+                    serde_json::to_string(&profile.to_json()).unwrap_or_default(),
+                )
+            });
+            if stamp.is_some() || self.inspections_file.is_some() {
+                self.settings.set(inspections::PROJECT_KEY, value, scope);
+            }
+            self.inspections_file = Some((stamp, profile.to_toml()));
+            return;
+        }
+        let profile = inspections::Store::from_settings(&self.settings).project;
+        let text = profile.to_toml();
+        if self
+            .inspections_file
+            .as_ref()
+            .is_some_and(|(_, t)| *t == text)
+        {
+            return;
+        }
+        // Nothing to share and no file: none made.
+        if profile.entries.is_empty() && stamp.is_none() {
+            self.inspections_file = Some((None, text));
+            return;
+        }
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if std::fs::write(&path, &text).is_ok() {
+            let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            self.inspections_file = Some((stamp, text));
+        }
+    }
+
+    /// OxIDE's own inspections on open files (D-710): started once their
+    /// text rests, and shown when they finish.
+    fn run_local_inspections(&mut self, tree: &mut WidgetTree) {
+        let docs = self.all_docs();
+        let resolver = self.analysis.resolver.clone();
+        let (done, due) =
+            self.local_runner
+                .step(tree, &docs, &self.root_dir, &resolver, self.waker.as_ref());
+        for (editor, sources) in done {
+            for (source, diags) in sources {
+                self.analysis.set_local(tree, editor, source, diags);
+            }
+        }
+        if let Some(due) = due {
+            let r = tree.frame(self.status_left);
+            tree.invalidate_at(r, due);
+        }
+    }
+
     /// Plugins' inspections on the active file, and what inspections and
     /// actions sent back (D-380). Each frame and on wakes: cheap when
     /// nothing changed (a version compared).
@@ -21684,6 +21904,11 @@ impl WindowDelegate for Workbench {
         }
         // Plugins' inspections and actions (D-380).
         self.run_extensions(tree);
+        // Inspection profiles and OxIDE's own inspections (D-710).
+        if self.inspections_dirty {
+            self.apply_inspections(tree);
+        }
+        self.run_local_inspections(tree);
         // Where you edit, for Last Edit Location (D-585).
         self.track_edits(tree);
         // The system's appearance changed, followed (D-591): a load of what
@@ -22223,6 +22448,7 @@ impl WindowDelegate for Workbench {
         self.run_debug(tree);
         // Plugins' inspections and actions finished (D-380).
         self.run_extensions(tree);
+        self.run_local_inspections(tree);
         // Runs, tests and the debugger may have ended or stopped: their
         // sounds now, even if no frame comes soon (D-377).
         self.sounds
@@ -22286,6 +22512,10 @@ struct CtxActions {
     empty: &'static str,
     /// Only a refactoring's actions (D-597).
     only: Option<intentions::Refactoring>,
+    /// The problems' options at the caret (D-710): by command row, and by
+    /// problem message (for a server's fix of it, else a row of their own).
+    command_options: std::collections::HashMap<usize, Vec<intentions::Command>>,
+    problem_options: Vec<(String, String, Vec<intentions::Command>)>,
 }
 
 /// A failed line's quick fix (D-631): the test's ▶, and for Debug where
@@ -22297,6 +22527,8 @@ enum CtxCommand {
     LiveTemplate(WidgetId, usize),
     /// Surround With's last row: Settings at Live Templates.
     ConfigureLiveTemplates,
+    /// A problem's fix or option (D-710).
+    Inspection(inspect::InspectionCommand),
 }
 
 #[derive(Clone)]
@@ -28055,6 +28287,118 @@ mod tests {
     /// A failed line's quick fixes (D-631): with the caret in its mark,
     /// Run '…' (and Debug '…' where the type debugs) for the test's ▶;
     /// Run runs it. Elsewhere on the line, none.
+    /// OxIDE's own inspections (D-710): a local pass's problems shown
+    /// and listed with their fix and options at ⌥⏎; Fix all fixes every
+    /// one; Disable inspection drops them; the profile keeps it.
+    #[test]
+    fn local_inspections_fix_suppress_and_disable() {
+        let (mut tree, mut wb, dir) = bench();
+        fn shout() -> Vec<inspections::InspectionDef> {
+            vec![inspections::InspectionDef::new(
+                "shout",
+                "Lower-case word",
+                &["Test"],
+            )]
+        }
+        let pass: inspections::LocalInspect = std::sync::Arc::new(|req| {
+            req.text
+                .match_indices("alpha")
+                .map(|(i, w)| inspections::Found {
+                    range: i..i + w.len(),
+                    id: "shout".into(),
+                    message: "Not shouted".into(),
+                    fixes: vec![inspections::Fix {
+                        title: "Shout it".into(),
+                        action: inspections::FixAction::Edits(vec![(
+                            i..i + w.len(),
+                            "ALPHA".into(),
+                        )]),
+                    }],
+                })
+                .collect()
+        });
+        wb.set_inspections(vec![inspections::InspectionContribution {
+            extensions: vec!["txt"],
+            catalogue: Some(shout),
+            local: Some(("Test", pass)),
+            ..Default::default()
+        }]);
+        wb.set_comments(vec![language::CommentContribution {
+            extensions: vec!["txt"],
+            line: Some("#"),
+            block: None,
+        }]);
+        std::fs::write(dir.join("a.txt"), "alpha and alpha\n").unwrap();
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        let editor = wb.editors.docs[0].editor;
+        wb.apply_inspections(&mut tree);
+        let wait = |wb: &mut Workbench, tree: &mut WidgetTree, n: usize| {
+            for _ in 0..200 {
+                wb.run_local_inspections(tree);
+                let version = tree
+                    .get_mut_quiet::<EditorView>(editor)
+                    .map(|e| e.buffer.version());
+                let current = wb.local_runner.fixes.get(&editor).map(|f| f.0) == version;
+                if current && Analysis::problems(tree, editor) == n {
+                    tree.get_mut_quiet::<EditorView>(editor)
+                        .unwrap()
+                        .buffer
+                        .set_caret(1, false);
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("never {n} problems");
+        };
+        wait(&mut wb, &mut tree, 2);
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert_eq!(e.diagnostics()[0].look(), oxide_editor::Look::Warning);
+        e.buffer.set_caret(1, false);
+        let found = wb.problem_commands(&mut tree, editor);
+        let titles: Vec<&str> = found.leading.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["Shout it"]);
+        let options: Vec<String> = found.options[&found.leading[0].tag]
+            .iter()
+            .map(|c| c.title.clone())
+            .collect();
+        assert_eq!(
+            options,
+            [
+                "Fix all 'Lower-case word' problems in file",
+                "Suppress for file with comment",
+                "Disable inspection",
+                "Disable highlighting, keep fix",
+                "Edit inspection profile setting"
+            ]
+        );
+        // Fix all: both, as one edit.
+        let fix_all = found.options[&found.leading[0].tag][0].tag;
+        wb.run_ctx_command(&mut tree, fix_all);
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.text(), "ALPHA and ALPHA\n");
+        e.buffer.undo();
+        assert_eq!(e.buffer.text(), "alpha and alpha\n");
+        wait(&mut wb, &mut tree, 2);
+        // Suppress with a comment at the top: none shown, then undone.
+        let found = wb.problem_commands(&mut tree, editor);
+        let suppress = found.options[&found.leading[0].tag][1].tag;
+        wb.run_ctx_command(&mut tree, suppress);
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.text(), "# noinspection shout\nalpha and alpha\n");
+        wait(&mut wb, &mut tree, 0);
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        e.buffer.undo();
+        e.buffer.set_caret(1, false);
+        wait(&mut wb, &mut tree, 2);
+        // Disable inspection: gone, and the profile says so.
+        let found = wb.problem_commands(&mut tree, editor);
+        let disable = found.options[&found.leading[0].tag][2].tag;
+        wb.run_ctx_command(&mut tree, disable);
+        wait(&mut wb, &mut tree, 0);
+        let store = inspections::Store::from_settings(&wb.settings);
+        assert_eq!(store.project.entries["shout"].enabled, Some(false));
+    }
+
     #[test]
     fn a_failed_lines_quick_fixes_run_its_test() {
         let (mut tree, mut wb, dir) = bench();
@@ -28092,6 +28436,7 @@ mod tests {
             message: "Test t::alpha failed: boom".into(),
             error: false,
             runtime: true,
+            look: Default::default(),
         };
         wb.failed_marks
             .insert(editor, vec![(mark.message.clone(), failed.clone())]);

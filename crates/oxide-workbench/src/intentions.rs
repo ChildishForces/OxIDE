@@ -90,6 +90,13 @@ struct List {
     preview: Option<WidgetId>,
     /// Server actions resolved for their previews, by row.
     resolved: HashMap<usize, CodeAction>,
+    /// Each row's options (D-710: Fix all, Suppress, Disable inspection…),
+    /// its submenu; the row and rect whose submenu was asked for; the
+    /// submenu shown (its popup, list, row) and the option chosen there.
+    options: Vec<Vec<Command>>,
+    sub_asked: Rc<Cell<Option<(usize, Rect)>>>,
+    sub: Option<(WidgetId, WidgetId, usize)>,
+    sub_chosen: Rc<Cell<Option<usize>>>,
 }
 
 #[derive(Default)]
@@ -354,18 +361,21 @@ impl Intentions {
         uri: Option<String>,
         lang: String,
         entries: Vec<Entry>,
+        options: Vec<Vec<Command>>,
         anchor: Rect,
     ) {
         self.close(tree);
         let items = entries
             .iter()
-            .map(|e| PopupItem {
+            .enumerate()
+            .map(|(i, e)| PopupItem {
                 label: e.title().to_string(),
                 badge: badge(e),
                 icon: match e {
                     Entry::Command(c) => c.icon.clone(),
                     _ => None,
                 },
+                submenu: options.get(i).is_some_and(|o| !o.is_empty()),
                 ..Default::default()
             })
             .collect();
@@ -379,7 +389,11 @@ impl Intentions {
         );
         let chosen: Rc<Cell<Option<usize>>> = Rc::default();
         let c = chosen.clone();
-        let mut list = PopupList::new(items, 0).on_accept(move |_, i| c.set(Some(i)));
+        let sub_asked: Rc<Cell<Option<(usize, Rect)>>> = Rc::default();
+        let asked = sub_asked.clone();
+        let mut list = PopupList::new(items, 0)
+            .on_accept(move |_, i| c.set(Some(i)))
+            .on_submenu(move |_, i, r| asked.set(Some((i, r))));
         list.overlay = Some(popup);
         let list = tree.add_child(popup, list);
         self.list = Some(List {
@@ -396,7 +410,63 @@ impl Intentions {
             settling: None,
             preview: None,
             resolved: HashMap::new(),
+            options,
+            sub_asked,
+            sub: None,
+            sub_chosen: Rc::default(),
         });
+    }
+
+    /// A row's submenu asked for (→ or its chevron): its options listed
+    /// beside it; one closed by ← or Escape forgotten.
+    fn sync_submenu(&mut self, tree: &mut WidgetTree) {
+        let Some(l) = self.list.as_mut() else {
+            return;
+        };
+        if let Some((popup, ..)) = l.sub
+            && !tree.is_overlay(popup)
+        {
+            l.sub = None;
+        }
+        let Some((row, r)) = l.sub_asked.take() else {
+            return;
+        };
+        let Some(options) = l.options.get(row).filter(|o| !o.is_empty()) else {
+            return;
+        };
+        if let Some((popup, ..)) = l.sub.take() {
+            tree.close_overlay(popup);
+        }
+        if let Some(p) = l.preview.take() {
+            tree.close_overlay(p);
+        }
+        let items: Vec<PopupItem> = options
+            .iter()
+            .map(|c| PopupItem {
+                label: c.title.clone(),
+                icon: c.icon.clone(),
+                ..Default::default()
+            })
+            .collect();
+        let popup = tree.show_overlay_from(
+            l.popup,
+            Popup::default(),
+            r,
+            OverlayOptions {
+                takes_keys_first: true,
+                placement: oxide_ui::kit::Placement::Cascade,
+                gap: -4.0,
+                ..Default::default()
+            },
+        );
+        let chosen = l.sub_chosen.clone();
+        let tags: Vec<usize> = options.iter().map(|c| c.tag).collect();
+        let mut list = PopupList::new(items, 0)
+            .left_closes()
+            .on_accept(move |_, i| chosen.set(tags.get(i).copied()));
+        list.overlay = Some(popup);
+        let list = tree.add_child(popup, list);
+        l.sub = Some((popup, list, row));
     }
 
     /// Keep the preview on the selected row: worked out, or asked of the
@@ -529,7 +599,16 @@ impl Intentions {
 
     /// The entry chosen, once (closing the list).
     pub fn chosen(&mut self, tree: &mut WidgetTree) -> Option<Chosen> {
+        self.sync_submenu(tree);
         let l = self.list.as_ref()?;
+        if let Some(tag) = l.sub_chosen.take() {
+            self.close(tree);
+            return Some(Chosen::Command(tag));
+        }
+        // The submenu up: the list stays until it's done.
+        if l.sub.is_some_and(|(p, ..)| tree.is_overlay(p)) {
+            return None;
+        }
         if let Some(i) = l.chosen.get() {
             let picked = l.entries.get(i).map(|e| match e {
                 Entry::Command(c) => Chosen::Command(c.tag),
@@ -549,6 +628,9 @@ impl Intentions {
 
     pub fn close(&mut self, tree: &mut WidgetTree) {
         if let Some(l) = self.list.take() {
+            if let Some((p, ..)) = l.sub {
+                tree.close_overlay(p);
+            }
             tree.close_overlay(l.popup);
             if let Some(p) = l.preview {
                 tree.close_overlay(p);
