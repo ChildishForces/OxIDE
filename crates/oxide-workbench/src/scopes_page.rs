@@ -81,6 +81,8 @@ pub struct Page {
     pattern: Option<WidgetId>,
     files_tree: Option<WidgetId>,
     buttons: Vec<WidgetId>,
+    /// Why the name typed wasn't taken (D-738), shown in the status.
+    name_error: Option<String>,
 }
 
 fn row(gap: f32) -> Style {
@@ -304,6 +306,7 @@ impl Page {
             pattern: None,
             files_tree: None,
             buttons,
+            name_error: None,
         };
         let n = page.count();
         page.selected = (n > 0).then_some(0);
@@ -352,6 +355,7 @@ impl Page {
         self.status = None;
         self.pattern = None;
         self.files_tree = None;
+        self.name_error = None;
         let Some(i) = self.selected else {
             let text = match self.kind {
                 Kind::Scopes => {
@@ -465,11 +469,22 @@ impl Page {
         let Some(d) = self.working.borrow().scopes.get(i).cloned() else {
             return;
         };
-        // Its own name refers to the pattern as it is now.
+        // Its own name refers to the pattern as it is now; references
+        // round to itself are an error (D-738).
         let mut facts = (*self.facts).clone();
         facts.named = scopes::parse_all(&self.working.borrow().scopes);
+        let cycle = facts.named.error(&d.name).cloned();
         let facts = Arc::new(facts);
-        let (text, color, matcher) = match Matcher::pattern(&d.pattern, facts) {
+        let checked = Matcher::pattern(&d.pattern, facts.clone()).and_then(|m| match cycle {
+            Some(e) => Err(e),
+            None => Ok(Matcher::named(&d.name, facts).unwrap_or(m)),
+        });
+        let (text, color, matcher) = match checked {
+            _ if self.name_error.is_some() => (
+                self.name_error.clone().unwrap_or_default(),
+                theme::ERROR_TEXT,
+                None,
+            ),
             Ok(m) => {
                 let n = self.files.iter().filter(|f| m.matches(f)).count();
                 let text = format!("{n} file{} in the scope", if n == 1 { "" } else { "s" });
@@ -509,18 +524,52 @@ impl Page {
         }
     }
 
-    /// A name not taken by another scope.
+    /// A name not taken by another scope, which `$` can refer to
+    /// (D-738): `Scope`, `Scope2`…
     fn free_name(&self, base: &str) -> String {
+        let base = scopes::referable_name(base);
         let w = self.working.borrow();
         let taken =
             |n: &str| w.scopes.iter().any(|s| s.name == n) || scopes::PREDEFINED.contains(&n);
-        if !taken(base) {
-            return base.to_string();
+        if !taken(&base) {
+            return base;
         }
         (2..)
-            .map(|i| format!("{base} ({i})"))
+            .map(|i| format!("{base}{i}"))
             .find(|n| !taken(n))
             .unwrap_or_default()
+    }
+
+    /// Why scope `i` can't be called `name`, if it can't: empty, a
+    /// predefined scope's or another scope's name, or one other scopes'
+    /// `$` references couldn't follow.
+    fn name_problem(&self, i: usize, name: &str) -> Option<String> {
+        let w = self.working.borrow();
+        if name.is_empty() {
+            return Some("A scope needs a name".into());
+        }
+        if scopes::PREDEFINED.contains(&name) {
+            return Some(format!("'{name}' is a predefined scope"));
+        }
+        if w.scopes
+            .iter()
+            .enumerate()
+            .any(|(k, s)| k != i && s.name == name)
+        {
+            return Some(format!("A scope named '{name}' already exists"));
+        }
+        let old = &w.scopes[i].name;
+        let referred = w
+            .scopes
+            .iter()
+            .enumerate()
+            .any(|(k, s)| k != i && !rename_refs(&s.pattern, old, old).1);
+        if referred && !scopes::referable(name) {
+            return Some(format!(
+                "Other scopes refer to ${old}, and $ can't refer to a name with spaces or operators"
+            ));
+        }
+        None
     }
 
     /// Each frame: the page's requests done.
@@ -574,7 +623,7 @@ impl Page {
                 let Some(mut d) = self.working.borrow().scopes.get(i).cloned() else {
                     return;
                 };
-                d.name = self.free_name(&format!("Copy of {}", d.name));
+                d.name = self.free_name(&format!("{}Copy", d.name));
                 self.working.borrow_mut().scopes.push(d);
                 self.selected = Some(self.count() - 1);
                 self.refresh_list(tree);
@@ -613,18 +662,26 @@ impl Page {
             Req::Name(n) => {
                 let Some(i) = self.selected else { return };
                 let n = n.trim().to_string();
-                if n.is_empty() {
-                    return;
+                // A name that can't be taken is shown as an error, the
+                // scope keeping its name (D-738).
+                self.name_error = self.name_problem(i, &n);
+                if self.name_error.is_none() {
+                    let mut w = self.working.borrow_mut();
+                    let old = w.scopes[i].name.clone();
+                    // Its colours, and other scopes' `$` references,
+                    // follow the new name.
+                    for c in w.colors.iter_mut().filter(|c| c.scope == old) {
+                        c.scope = n.clone();
+                    }
+                    for (k, s) in w.scopes.iter_mut().enumerate() {
+                        if k != i {
+                            s.pattern = rename_refs(&s.pattern, &old, &n).0;
+                        }
+                    }
+                    w.scopes[i].name = n;
                 }
-                let mut w = self.working.borrow_mut();
-                let old = w.scopes[i].name.clone();
-                // Its colours follow the new name.
-                for c in w.colors.iter_mut().filter(|c| c.scope == old) {
-                    c.scope = n.clone();
-                }
-                w.scopes[i].name = n;
-                drop(w);
                 self.refresh_list(tree);
+                self.show_matches(tree);
             }
             Req::Pattern(p) => {
                 let Some(i) = self.selected else { return };
@@ -719,9 +776,46 @@ impl Page {
     }
 }
 
+/// `pattern` with its `$old` references made `$new`, and whether it
+/// had none.
+fn rename_refs(pattern: &str, old: &str, new: &str) -> (String, bool) {
+    let target = format!("${old}");
+    let mut out = String::new();
+    let mut rest = pattern;
+    let mut none = true;
+    while let Some(at) = rest.find(&target) {
+        let after = &rest[at + target.len()..];
+        // The whole name, not the start of a longer one.
+        let whole = after
+            .chars()
+            .next()
+            .is_none_or(|c| !scopes::referable(&c.to_string()));
+        out.push_str(&rest[..at]);
+        if whole {
+            out.push('$');
+            out.push_str(new);
+            none = false;
+        } else {
+            out.push_str(&target);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    (out, none)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renaming_follows_references() {
+        assert_eq!(
+            rename_refs("$Old||$Older&&!($Old)", "Old", "New"),
+            ("$New||$Older&&!($New)".to_string(), false)
+        );
+        assert!(rename_refs("file:*", "Old", "New").1);
+    }
 
     #[test]
     fn a_tree_from_paths_puts_folders_first() {

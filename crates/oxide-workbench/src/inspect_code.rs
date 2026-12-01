@@ -62,6 +62,10 @@ pub(crate) enum InspectScope {
     Files(Vec<PathBuf>),
     /// A named scope's files (D-737: the scopes D-735 added).
     Named(crate::scopes::Matcher),
+    /// Files and folders chosen in the Project view (D-739): the
+    /// folders' files found with the run's, leaving out excluded and
+    /// ignored ones, and tests unless they're included.
+    Selection(Vec<PathBuf>),
 }
 
 impl InspectScope {
@@ -79,6 +83,7 @@ impl InspectScope {
             InspectScope::Directory(p) => format!("Directory '{}'", name(p)),
             InspectScope::Files(f) => format!("{} files", f.len()),
             InspectScope::Named(m) => format!("Scope '{}'", m.name),
+            InspectScope::Selection(p) => format!("{} selected files and folders", p.len()),
         }
     }
 }
@@ -172,6 +177,19 @@ pub fn scope_files(
             .collect(),
         InspectScope::File(f) => vec![f.clone()],
         InspectScope::Files(f) => f.clone(),
+        InspectScope::Selection(paths) => paths
+            .iter()
+            .flat_map(|p| {
+                if p.is_dir() {
+                    oxide_index::walk_in(root, p, excluded)
+                        .into_iter()
+                        .map(|r| p.join(r))
+                        .collect()
+                } else {
+                    vec![p.clone()]
+                }
+            })
+            .collect(),
         InspectScope::Named(m) => oxide_index::walk(root, excluded)
             .into_iter()
             .filter(|r| m.matches(&r.replace('\\', "/")))
@@ -1105,6 +1123,23 @@ mod tests {
                 &rs
             )),
             ["src/a.rs"]
+        );
+        // The Project view's selection (D-739): its folders walked
+        // leaving out excluded and ignored files, tests as asked.
+        std::fs::create_dir_all(dir.join("src/target")).unwrap();
+        std::fs::write(dir.join("src/target/y.rs"), "").unwrap();
+        std::fs::write(dir.join("src/.DS_Store"), "").unwrap();
+        let excluded = vec!["target".to_string(), "=.DS_Store".into()];
+        let any = |_: &Path| true;
+        let chosen =
+            InspectScope::Selection(vec![dir.join("src"), dir.join("tests"), dir.join("c.rs")]);
+        assert_eq!(
+            rel(scope_files(&dir, &excluded, &chosen, true, &any)),
+            ["c.rs", "src/a.rs", "src/b.txt", "tests/t.rs"]
+        );
+        assert_eq!(
+            rel(scope_files(&dir, &excluded, &chosen, false, &any)),
+            ["c.rs", "src/a.rs", "src/b.txt"]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

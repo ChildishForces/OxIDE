@@ -160,8 +160,6 @@ fn page_paths(defs: &[SettingDef]) -> Vec<String> {
         COMPONENTS_PAGE.to_string(),
         COLOR_SCHEME_PAGE.to_string(),
         LIVE_TEMPLATES_PAGE.to_string(),
-        SCOPES_PAGE.to_string(),
-        FILE_COLORS_PAGE.to_string(),
         INSPECTIONS_PAGE.to_string(),
         SPELLING_PAGE.to_string(),
     ];
@@ -2039,6 +2037,14 @@ impl SettingsDialog {
         });
     }
 
+    /// Press OK, Apply or Cancel (tests).
+    #[cfg(test)]
+    pub(crate) fn press_for_tests(&mut self, outcome: Outcome) {
+        if let Some(o) = &mut self.open {
+            o.reqs.borrow_mut().push(Req::Outcome(outcome));
+        }
+    }
+
     /// The page shown, if open.
     #[cfg(test)]
     pub(crate) fn page(&self) -> Option<String> {
@@ -2604,6 +2610,27 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// Every page is in the tree once, with every group open (D-738:
+    /// pages listed by hand and as custom pages came twice).
+    #[test]
+    fn the_tree_has_each_page_once() {
+        let d = defs();
+        let paths = page_paths(&d);
+        let mut seen = HashSet::new();
+        for p in &paths {
+            assert!(seen.insert(p.clone()), "{p} twice");
+        }
+        let all: HashSet<String> = paths.iter().cloned().collect();
+        let rows = tree_rows(&paths, &d, &all, &[]);
+        assert_eq!(rows.len(), paths.len());
+        assert_eq!(
+            rows.iter().filter(|r| r.label == "Scopes").count(),
+            1,
+            "Scopes once"
+        );
+        assert_eq!(rows.iter().filter(|r| r.label == "File Colors").count(), 1);
     }
 
     /// OpenIDEA's tree: the groups in order (the Keymap among them),

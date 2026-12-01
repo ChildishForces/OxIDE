@@ -22,13 +22,13 @@ A **scope** is a named set of your project's files, such as "the handlers" or "e
 
 Open **Settings ▸ Appearance & Behavior ▸ Scopes**:
 
-1. Click **Add**. A new scope is selected.
-2. Give it a **Name**.
+1. Click **Add**. A new scope is selected, called `Scope` (then `Scope2`, `Scope3`…).
+2. Give it a **Name**. Two scopes can't share a name, and a scope can't take a predefined scope's name: the line under the pattern says so, and the scope keeps its old name until you type one that's free.
 3. Type its **Pattern**, or build it from the tree below: select a file or folder and click **Include**, **Include Recursively** (a folder and everything under it), **Exclude** or **Exclude Recursively**.
 
-As you type, the line under the pattern says how many files the scope holds, or what's wrong with the pattern, and the tree colours the files in it. **Copy** makes a copy of the selected scope; **Remove** deletes it. Click **Apply** or **OK** to keep your changes, or **Cancel** to throw them away.
+As you type, the line under the pattern says how many files the scope holds, or what's wrong with the pattern, and the tree colours the files in it. **Copy** makes a copy of the selected scope (`ScopeCopy` for `Scope`); **Remove** deletes it. Renaming a scope renames the `$Name` references to it in other scopes' patterns. Your changes on the Scopes and File Colors pages are kept while you look at other pages; click **Apply** or **OK** to keep them, or **Cancel** to throw them away.
 
-**Share through the project** keeps the scope in the project's `.oxide/scopes.toml`, which you can commit so your team has it too. Without it, the scope is yours: it's kept with your other settings for the project.
+**Share through the project** keeps the scope in the project's `.oxide/scopes.toml`, which you can commit so your team has it too. Without it, the scope is yours: it's kept with your other settings for the project. The file is written only when the shared scopes or colours change. If it can't be read (say a merge left conflict markers in it), OxIDE leaves it as it is and tells you, rather than overwrite your team's scopes: fix the file, then save again.
 
 ## The scope language
 
@@ -52,7 +52,13 @@ A pattern names files by their path from the project's folder:
 - A pattern without a prefix is a file pattern: `*.md` is `file:*.md`.
 - `lib:` (library files) holds none of the project's files. `file[name]:` is read as `file:`.
 
-Combine patterns with `&&` (both), `||` (either) and `!` (not), and group them with parentheses. For example, `file:src//*&&!file:src/generated//*` is everything under `src` but the generated code, and `file:*.md||file:*.txt` is the Markdown and text files. Matching ignores case on macOS and Windows, as their file systems do.
+Combine patterns with `&&` (both), `||` (either) and `!` (not), and group them with parentheses. `&&` binds tighter than `||`. For example, `file:src//*&&!file:src/generated//*` is everything under `src` but the generated code, and `file:*.md||file:*.txt` is the Markdown and text files. **Exclude** on a pattern holding `||` puts it in parentheses first, so `(file:src//*||file:tests//*)&&!file:src/generated//*` leaves the generated code out of both. Matching ignores case on macOS and Windows, as their file systems do.
+
+### Referring to other scopes
+
+`$Name` is the files in the scope called *Name*. As in IntelliJ, a name ends at a space or an operator, so `$` can only refer to a scope whose name has neither: the names OxIDE gives new scopes and copies can always be referred to. You can't rename a scope that others refer to into a name with a space.
+
+A scope that refers to itself, directly or through other scopes (`$A` in A's pattern, or A naming B and B naming A), is an error: the line under the pattern names the scopes going round, and the scope holds no files until you change it.
 
 ## File colours
 

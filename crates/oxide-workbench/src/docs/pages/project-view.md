@@ -142,7 +142,7 @@ Right-click a file or folder to select it and open its menu:
 | Copy Path/Reference… ▸ | Copies the Absolute Path, the Path From Project Root, or the File Name |
 | Find Usages | Finds what refers to the file or folder, in the Find window: the places the language servers would change if it were renamed (a module's declaration and paths, an import) and the languages' own references to files. See [Finding usages](#finding-usages-of-a-file) |
 | Find in Files…, Replace in Files… | [Find in Files](doc:find-replace) or Replace in Files in that folder (folders only) |
-| Inspect Code… | The errors and warnings in the files, or in everything in the folders, in the [Problems](doc:problems) window's Code Analysis tab |
+| Inspect Code… | [Inspect Code](doc:inspections#inspect-code)'s dialog, its scope the file, the folder or everything selected (the folders' files leaving out excluded and ignored ones, and tests unless **Include test sources** is on) |
 | Refactor ▸ Rename…, Move…, Copy… | Renames it, moves it, or copies it beside itself under a name you give |
 | Bookmarks ▸ Add Bookmark, Remove Bookmark | Bookmarks the file or folder itself, shown with a bookmark in the tree and listed by **Show All Bookmarks** ({{keys:ide.showBookmarks}}), where choosing it opens the file or selects the folder |
 | Reformat Code, Optimize Imports | On a file, at once, as in the editor. On a folder (or several items), a dialog first: **Include subdirectories**, **Optimize imports** too, and **File mask(s)** such as `*.rs, !*_test.rs`. Each file whose language has a server is reformatted and saved, a batch at a time |
