@@ -130,6 +130,10 @@ pub enum BreakpointKind {
     Disabled,
     /// Set, but the debugger couldn't place it in code.
     Unverified,
+    /// Breakpoints are muted (S14): IntelliJ's grey dot, and its ring for
+    /// a disabled one.
+    Muted,
+    MutedDisabled,
 }
 
 /// IntelliJ's breakpoint red, log points' orange, the execution line's
@@ -6307,6 +6311,12 @@ impl Widget for EditorView {
                     BreakpointKind::Unverified => Quad::fill(r, theme::BREAKPOINT_UNVERIFIED.get())
                         .rounded(d / 2.0)
                         .border(1.5, BREAKPOINT.get()),
+                    BreakpointKind::Muted => {
+                        Quad::fill(r, theme::BREAKPOINT_MUTED.get()).rounded(d / 2.0)
+                    }
+                    BreakpointKind::MutedDisabled => Quad::fill(r, theme::GUTTER.get())
+                        .rounded(d / 2.0)
+                        .border(1.5, theme::BREAKPOINT_MUTED.get()),
                 };
                 cx.scene.quad(q);
             }

@@ -371,11 +371,11 @@ Done: D-786 to D-859 (review fixes D-834 to D-859; scripts D-830, D-833), answer
 
 - [ ] Debugger memory and disassembly views (§1 Quick start guide; Medium)
 - [ ] Run with Coverage and the Coverage tool window (§1 Quick start guide; Medium)
-- [ ] Mute Breakpoints (§2 Breakpoints; Medium)
-- [ ] Rerun in the Debug window (Ctrl+F5) (§2 Start the debugger session; Medium)
-- [ ] Several debug sessions at once, as tabs (§2 Start the debugger session; Medium)
+- [x] Mute Breakpoints (§2 Breakpoints; Medium): D-870
+- [x] Rerun in the Debug window (Ctrl+F5) (§2 Start the debugger session; Medium): D-869 (⌘R, IntelliJ's macOS key)
+- [x] Several debug sessions at once, as tabs (§2 Start the debugger session; Medium): D-869
 - [ ] Variables context menu: Compare Value with Clipboard, Inspect (separate window), Jump to Source (F4), Jump to Type Source, Add to Watches, Copy Value (§2 Examine suspended program; Medium)
-- [ ] Show Execution Point (Alt+F10) (§2 Examine suspended program; Medium)
+- [x] Show Execution Point (Alt+F10) (§2 Examine suspended program; Medium): D-871
 - [ ] Do not step into stdlib (§2 Step through; Medium)
 - [ ] Attach to Process (Ctrl+Alt+F5) (§2 Attach to process; Medium)
 - [ ] LLDB console tab (§2 Debug tool window; Medium)

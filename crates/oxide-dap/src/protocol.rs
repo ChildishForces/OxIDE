@@ -169,27 +169,41 @@ pub fn scopes(body: &Value) -> Vec<Scope> {
 
 /// A variable (or a field, an element): expandable when its reference is
 /// non-zero.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Variable {
     pub name: String,
     pub value: String,
     pub ty: Option<String>,
     pub variables_reference: i64,
+    /// An expression for it in the frame (`evaluateName`): what Add to
+    /// Watches and Evaluate use.
+    pub evaluate_name: Option<String>,
+    /// Where it's declared, and where its value (a function's code, a
+    /// pointer's target) is: references for `locations` (0: none).
+    pub declaration_location: i64,
+    pub value_location: i64,
+    /// Its memory (`memoryReference`), for the Memory View.
+    pub memory_reference: Option<String>,
+}
+
+/// One of `variables`' or `evaluate`'s answers' variables (or results).
+fn variable(v: &Value, value_key: &str) -> Variable {
+    Variable {
+        name: v["name"].as_str().unwrap_or("").to_string(),
+        value: v[value_key].as_str().unwrap_or("").to_string(),
+        ty: v["type"].as_str().map(str::to_string),
+        variables_reference: v["variablesReference"].as_i64().unwrap_or(0),
+        evaluate_name: v["evaluateName"].as_str().map(str::to_string),
+        declaration_location: v["declarationLocationReference"].as_i64().unwrap_or(0),
+        value_location: v["valueLocationReference"].as_i64().unwrap_or(0),
+        memory_reference: v["memoryReference"].as_str().map(str::to_string),
+    }
 }
 
 pub fn variables(body: &Value) -> Vec<Variable> {
     body["variables"]
         .as_array()
-        .map(|a| {
-            a.iter()
-                .map(|v| Variable {
-                    name: v["name"].as_str().unwrap_or("").to_string(),
-                    value: v["value"].as_str().unwrap_or("").to_string(),
-                    ty: v["type"].as_str().map(str::to_string),
-                    variables_reference: v["variablesReference"].as_i64().unwrap_or(0),
-                })
-                .collect()
-        })
+        .map(|a| a.iter().map(|v| variable(v, "value")).collect())
         .unwrap_or_default()
 }
 
@@ -220,9 +234,7 @@ pub fn evaluate(expression: &str, frame: Option<i64>, context: EvalContext) -> V
 pub fn evaluated(body: &Value) -> Variable {
     Variable {
         name: String::new(),
-        value: body["result"].as_str().unwrap_or("").to_string(),
-        ty: body["type"].as_str().map(str::to_string),
-        variables_reference: body["variablesReference"].as_i64().unwrap_or(0),
+        ..variable(body, "result")
     }
 }
 

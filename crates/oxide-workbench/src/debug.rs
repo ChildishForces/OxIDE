@@ -23,7 +23,6 @@ use oxide_dap::protocol::{self, SourceBreakpoint, StackFrame, Variable};
 use oxide_dap::{DapClient, DapEvent};
 use oxide_editor::{BreakpointKind, BreakpointMark, EditorView};
 use oxide_render::{Icon, Quad, Rect, SpanStyle};
-use oxide_ui::Waker;
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Style};
 use oxide_ui::kit::widgets::{
     Button, IconBar, Label, Panel, PopUpButton, Popup, TabBar, TabItem, TextField, scroll_view,
@@ -38,6 +37,28 @@ use serde_json::{Value, json};
 
 use crate::profile::{DebugPlan, RunConfig};
 use crate::{Anchor, ToolWindow};
+
+/// Wakes the UI thread when a session has news: the workbench's
+/// [`oxide_ui::Waker`], or a test's own.
+#[derive(Clone)]
+pub struct Waker(std::sync::Arc<dyn Fn() + Send + Sync>);
+
+impl Waker {
+    pub fn new(f: impl Fn() + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(f))
+    }
+
+    pub fn wake(&self) {
+        (self.0)()
+    }
+}
+
+impl From<&oxide_ui::Waker> for Waker {
+    fn from(w: &oxide_ui::Waker) -> Self {
+        let w = w.clone();
+        Self::new(move || w.wake())
+    }
+}
 
 /// A launch's `env` with the project's variables under its own (D-751):
 /// as the launch gives them, an object of names (debugpy's) or a list of
@@ -97,6 +118,30 @@ pub const VIEW_BREAKPOINTS: Action = Action::new("debug.viewBreakpoints");
 pub const RELOAD_CLASSES: Action = Action::new("debug.reloadClasses");
 /// IntelliJ's Set Value (F2 in the Variables tree, D-476).
 pub const SET_VALUE: Action = Action::new("debug.setValue");
+/// Run ▸ Show Execution Point (⌥F10) and Mute Breakpoints (S14).
+pub const SHOW_EXECUTION_POINT: Action = Action::new("debug.showExecutionPoint");
+pub const MUTE_BREAKPOINTS: Action = Action::new("debug.muteBreakpoints");
+/// A Variables row's Jump to Source (F4, ⌘↓) and Jump to Type Source
+/// (⇧F4), IntelliJ's `XDebugger.JumpToSource` and `JumpToTypeSource`.
+pub const JUMP_TO_SOURCE: Action = Action::new("debug.jumpToSource");
+pub const JUMP_TO_TYPE_SOURCE: Action = Action::new("debug.jumpToTypeSource");
+
+/// The Variables tree's menu (IntelliJ's `XDebugger.ValueGroup`, and
+/// `XDebugger.Watches.Tree.Popup`'s watch rows above it), by row id.
+pub(crate) const ROW_INSPECT: usize = 0;
+pub(crate) const ROW_SET_VALUE: usize = 1;
+pub(crate) const ROW_COPY_VALUE: usize = 2;
+pub(crate) const ROW_COMPARE: usize = 3;
+pub(crate) const ROW_COPY_NAME: usize = 4;
+pub(crate) const ROW_EVALUATE: usize = 5;
+pub(crate) const ROW_ADD_WATCH: usize = 6;
+pub(crate) const ROW_JUMP_SOURCE: usize = 7;
+pub(crate) const ROW_JUMP_TYPE: usize = 8;
+pub(crate) const ROW_NEW_WATCH: usize = 9;
+pub(crate) const ROW_REMOVE_WATCH: usize = 10;
+pub(crate) const ROW_REMOVE_ALL_WATCHES: usize = 11;
+pub(crate) const ROW_EDIT_WATCH: usize = 12;
+pub(crate) const ROW_EVALUATE_IN_CONSOLE: usize = 13;
 
 /// How Set Value's editor ended: `Some(Some(text))` on Enter,
 /// `Some(None)` on Escape, `None` while it's open.
@@ -557,16 +602,24 @@ enum Pending {
     SetVariable(usize, u64),
     /// A hovered expression's value (the expression).
     Hover(String),
+    /// Jump to Source's place for a variable (its name, for a notice).
+    Locations(String),
+    /// An Inspect window's value evaluated again at a stop, for this
+    /// refresh.
+    InspectEval(u32, u64),
     Other,
 }
 
 /// Which variables tree: the frame's (watches, locals, scopes), Evaluate
-/// Expression's result, or a hovered expression's value (D-179).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Expression's result, a hovered expression's value (D-179), or an
+/// Inspect window's (S14).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VarTree {
     Frame,
     Eval,
     Hover,
+    /// An Inspect window's (S14), by its number.
+    Inspect(u32),
 }
 
 /// A row of a variables tree.
@@ -600,6 +653,8 @@ pub struct AdapterSpec {
 }
 
 pub struct Session {
+    /// Its own, for its tab (several sessions at once, S14).
+    pub id: u64,
     pub name: String,
     pub phase: Phase,
     /// Text for the Console tab, and how much of it is shown.
@@ -627,6 +682,8 @@ pub struct Session {
     /// The frame's locals scope's reference (their parent, for Set Value).
     locals_ref: i64,
     pub thread: Option<i64>,
+    /// The thread that stopped (Show Execution Point goes back to it).
+    stopped_thread: Option<i64>,
     /// The program's threads (the Frames' picker).
     pub threads: Vec<protocol::Thread>,
     pub frames: Vec<StackFrame>,
@@ -638,6 +695,8 @@ pub struct Session {
     /// Evaluate Expression's result, and a hovered expression's value.
     pub eval: Vec<VarRow>,
     pub hover: Vec<VarRow>,
+    /// The Inspect windows' trees (S14), by number.
+    pub inspect: HashMap<u32, Vec<VarRow>>,
     /// Counts refreshes of the frame's tree, so late answers for an older
     /// one are dropped.
     refresh: u64,
@@ -662,6 +721,19 @@ pub enum Effect {
     EditValue(usize, Rect),
     /// The program stopped (a temporary breakpoint's work is done).
     Stopped,
+    /// Debug this configuration again in the session's tab (Rerun, S14).
+    Rerun(String),
+    /// The Variables menu's (S14): put this on the clipboard; compare the
+    /// clipboard with this value; Evaluate Expression with this; show
+    /// this place (0-based line and column); a local's declaration (its
+    /// first mention in the stopped function); a type's declaration (its
+    /// name, as the debugger gives it); edit watch `i` in place, there.
+    CopyText(String),
+    CompareWithClipboard(String),
+    Evaluate(String),
+    GoTo(PathBuf, usize, usize),
+    GoToLocal(String),
+    GoToType(String),
     Notice(String),
     /// The session ended.
     Ended,
@@ -694,8 +766,9 @@ impl Session {
         }
     }
 
-    fn new(name: String, adapter: AdapterSpec) -> Self {
+    fn new(id: u64, name: String, adapter: AdapterSpec) -> Self {
         Self {
+            id,
             name,
             phase: Phase::Building,
             console: String::new(),
@@ -712,6 +785,7 @@ impl Session {
             reloading: None,
             locals_ref: 0,
             thread: None,
+            stopped_thread: None,
             threads: Vec::new(),
             frames: Vec::new(),
             frame: 0,
@@ -719,6 +793,7 @@ impl Session {
             watch_count: 0,
             eval: Vec::new(),
             hover: Vec::new(),
+            inspect: HashMap::new(),
             refresh: 0,
             changed: true,
         }
@@ -729,6 +804,7 @@ impl Session {
             VarTree::Frame => &mut self.vars,
             VarTree::Eval => &mut self.eval,
             VarTree::Hover => &mut self.hover,
+            VarTree::Inspect(n) => self.inspect.entry(n).or_default(),
         }
     }
 
@@ -750,6 +826,7 @@ impl Session {
                     value: "…".into(),
                     ty: None,
                     variables_reference: 0,
+                    ..Default::default()
                 })
             })
             .collect();
@@ -764,6 +841,20 @@ impl Session {
                 Pending::Watch(i, r),
             );
         }
+        // Inspect windows of an expression: evaluated again here, as a
+        // watch is; those of a value that has none keep what they showed.
+        let exprs: Vec<(u32, String)> = self
+            .inspect
+            .iter()
+            .filter_map(|(n, rows)| Some((*n, rows.first()?.var.evaluate_name.clone()?)))
+            .collect();
+        for (n, e) in exprs {
+            self.send(
+                "evaluate",
+                protocol::evaluate(&e, Some(id), protocol::EvalContext::Watch),
+                Pending::InspectEval(n, r),
+            );
+        }
     }
 
     /// Execution moved on: nothing to show until it stops again.
@@ -772,6 +863,15 @@ impl Session {
         self.vars.clear();
         self.watch_count = 0;
         self.hover.clear();
+        // An Inspect window keeps its value's row, closed: what it held
+        // can't be opened while the program runs.
+        for rows in self.inspect.values_mut() {
+            rows.truncate(1);
+            if let Some(r) = rows.first_mut() {
+                r.expanded = false;
+                r.var.variables_reference = 0;
+            }
+        }
         self.refresh += 1;
         self.changed = true;
     }
@@ -852,6 +952,607 @@ impl Session {
     }
 }
 
+/// Take a session's build's and adapter's news (its breakpoints as
+/// `sources` and `exceptions` say); return what the workbench should do.
+fn poll_session(
+    s: &mut Session,
+    watches: &[String],
+    sources: &[(PathBuf, Vec<u64>, Vec<SourceBreakpoint>)],
+    exception_filters: &Option<(Vec<String>, Vec<String>)>,
+    waker: Option<&Waker>,
+    verified: &mut Vec<(u64, bool)>,
+) -> Vec<Effect> {
+    let mut out = Vec::new();
+    // The build.
+    let msgs: Vec<BuildMsg> = s
+        .build
+        .as_ref()
+        .map(|r| r.try_iter().collect())
+        .unwrap_or_default();
+    for m in msgs {
+        match m {
+            BuildMsg::Line(l) => s.say(&l),
+            // Ended before the debugger reached it (a program that
+            // didn't wait): nothing will (D-466).
+            BuildMsg::HostEnded if !s.launched && s.phase != Phase::Ended => {
+                let e = "The program ended before the debugger attached".to_string();
+                s.say(&e);
+                s.phase = Phase::Ended;
+                s.client = None;
+                s.build = None;
+                out.push(Effect::Notice(e));
+                out.push(Effect::Ended);
+            }
+            // The program that waited ended after the debugger reached
+            // it: the session's over (an adapter that follows the
+            // programs it starts, one after another, waits for more
+            // until told; D-479).
+            BuildMsg::HostEnded if s.phase != Phase::Ended => {
+                s.say("The program ended");
+                s.send("disconnect", json!({}), Pending::Other);
+                s.phase = Phase::Ended;
+                s.client = None;
+                s.build = None;
+                s.resumed();
+                out.push(Effect::Resumed);
+                out.push(Effect::Ended);
+            }
+            BuildMsg::HostEnded => {}
+            // Already ended (its exit was seen first).
+            BuildMsg::Done(Err(_)) if s.phase == Phase::Ended => {}
+            BuildMsg::Done(Err(e)) => {
+                s.say(&e);
+                s.phase = Phase::Ended;
+                s.end_host();
+                s.build = None;
+                out.push(Effect::Notice(e));
+                out.push(Effect::Ended);
+            }
+            BuildMsg::Done(Ok(mut launch)) => {
+                // A waiting host's output keeps coming.
+                if s.host.is_none() {
+                    s.build = None;
+                }
+                // The language's part under the profile's.
+                let mut merged = s.adapter.launch.clone();
+                crate::language::merge(&mut merged, &launch);
+                launch = merged;
+                // An adapter that's already running (VS Code's
+                // `debugServer`: a port, or `host:port`): connected
+                // to, nothing started (D-466).
+                let server = launch
+                    .as_object_mut()
+                    .and_then(|o| o.remove("debugServer"))
+                    .and_then(|v| match v {
+                        Value::Number(n) => n.as_u64().map(|p| format!("127.0.0.1:{p}")),
+                        Value::String(a) => Some(a),
+                        _ => None,
+                    });
+                if let Some(addr) = server {
+                    let Some(w) = waker.cloned() else { continue };
+                    match DapClient::connect(&addr, move || w.wake()) {
+                        Ok(c) => {
+                            s.client = Some(c);
+                            s.phase = Phase::Starting;
+                            s.launch_args = Some(launch);
+                            let id = s.adapter.adapter_id;
+                            s.send("initialize", protocol::initialize(id), Pending::Initialize);
+                            s.say(&format!("Debugging with the debugger at {addr}"));
+                        }
+                        Err(e) => {
+                            let e = format!("Can't reach the debugger at {addr}: {e}");
+                            s.say(&e);
+                            s.phase = Phase::Ended;
+                            out.push(Effect::Notice(e));
+                            out.push(Effect::Ended);
+                        }
+                    }
+                    continue;
+                }
+                let Some(path) = oxide_dap::find_adapter(&s.adapter.command) else {
+                    let e = format!(
+                        "Can't find the debugger `{}` (Settings ▸ Languages & Frameworks)",
+                        s.adapter.command
+                    );
+                    s.say(&e);
+                    s.phase = Phase::Ended;
+                    out.push(Effect::Notice(e));
+                    out.push(Effect::Ended);
+                    continue;
+                };
+                let Some(w) = waker.cloned() else { continue };
+                // In the program's folder: an adapter that builds what
+                // it debugs (Delve) builds there (D-416).
+                let cwd = launch["cwd"].as_str().map(PathBuf::from);
+                match DapClient::start(
+                    &path,
+                    &s.adapter.args,
+                    cwd.as_deref(),
+                    s.adapter.transport,
+                    move || w.wake(),
+                ) {
+                    Ok(c) => {
+                        s.client = Some(c);
+                        s.phase = Phase::Starting;
+                        s.launch_args = Some(launch);
+                        let id = s.adapter.adapter_id;
+                        s.send("initialize", protocol::initialize(id), Pending::Initialize);
+                        s.say(&format!("Debugging with {}", path.display()));
+                    }
+                    Err(e) => {
+                        let e = format!("Can't start {}: {e}", path.display());
+                        s.say(&e);
+                        s.phase = Phase::Ended;
+                        out.push(Effect::Notice(e));
+                        out.push(Effect::Ended);
+                    }
+                }
+            }
+        }
+    }
+    // Reload Changed Classes' build (D-480).
+    if let Some(done) = s.reloading.as_ref().and_then(|r| r.try_recv().ok()) {
+        match done {
+            Ok(()) if s.phase != Phase::Ended => {
+                s.send("reloadChangedClasses", json!({}), Pending::Reload);
+            }
+            Ok(()) => s.reloading = None,
+            Err(e) => {
+                s.say(&e);
+                s.reloading = None;
+                out.push(Effect::Notice(
+                    "Reload Changed Classes: the build failed".into(),
+                ));
+            }
+        }
+    }
+    // The adapter.
+    let events = s.client.as_ref().map(|c| c.poll()).unwrap_or_default();
+    for ev in events {
+        match ev {
+            DapEvent::Response {
+                seq,
+                success,
+                message,
+                body,
+                command,
+            } => {
+                let what = s.pending.remove(&seq).unwrap_or(Pending::Other);
+                // An expression that can't be evaluated says why, as
+                // its value.
+                if !success {
+                    let why = message.clone().unwrap_or_else(|| "can't evaluate".into());
+                    let err = |name: String| {
+                        VarRow::top(Variable {
+                            name,
+                            value: format!("error: {why}"),
+                            ..Default::default()
+                        })
+                    };
+                    match what {
+                        Pending::Watch(i, r) if r == s.refresh && i < s.vars.len() => {
+                            let name = s.vars[i].var.name.clone();
+                            s.vars[i] = err(name);
+                            s.changed = true;
+                            continue;
+                        }
+                        Pending::Evaluate => {
+                            let name = s
+                                .eval
+                                .first()
+                                .map(|r| r.var.name.clone())
+                                .unwrap_or_default();
+                            s.eval = vec![err(name)];
+                            s.changed = true;
+                            continue;
+                        }
+                        Pending::Hover(_) => continue,
+                        Pending::Locations(name) => {
+                            out.push(Effect::Notice(format!("No source for '{name}'")));
+                            continue;
+                        }
+                        Pending::InspectEval(n, r) if r == s.refresh => {
+                            if let Some(row) =
+                                s.inspect.get_mut(&n).and_then(|rows| rows.first_mut())
+                            {
+                                row.var.value = format!("error: {why}");
+                                row.var.variables_reference = 0;
+                            }
+                            s.changed = true;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                if !success {
+                    // The adapter's whole reason, not just its summary.
+                    let why = oxide_dap::protocol::error_text(message.as_deref(), &body);
+                    if !matches!(what, Pending::Other) {
+                        s.say(&format!("{command} failed: {why}"));
+                    }
+                    if matches!(what, Pending::Reload) {
+                        s.reloading = None;
+                        out.push(Effect::Notice(format!("Couldn't reload classes: {why}")));
+                    }
+                    if matches!(what, Pending::SetVariable(..)) {
+                        out.push(Effect::Notice(format!("Couldn't set the value: {why}")));
+                    }
+                    if matches!(what, Pending::Launch) {
+                        s.phase = Phase::Ended;
+                        s.end_host();
+                        out.push(Effect::Notice(format!(
+                            "The debugger couldn't launch it: {why}"
+                        )));
+                        out.push(Effect::Ended);
+                    }
+                    continue;
+                }
+                match what {
+                    Pending::Initialize => {
+                        s.can_set_values = body["supportsSetVariable"].as_bool() == Some(true);
+                        let mut args = s.launch_args.take().unwrap_or(json!({}));
+                        // `"request": "attach"`: to a running program
+                        // (D-458), as DAP's launch configurations say.
+                        let request = match args.as_object_mut().and_then(|o| o.remove("request")) {
+                            Some(r) if r == "attach" => "attach",
+                            _ => "launch",
+                        };
+                        s.send(request, args, Pending::Launch);
+                    }
+                    Pending::SetBreakpoints(ids) => {
+                        for (id, b) in ids.iter().zip(protocol::breakpoints(&body)) {
+                            verified.push((*id, b.verified));
+                        }
+                    }
+                    Pending::Threads => {
+                        s.threads = protocol::threads(&body);
+                        s.changed = true;
+                        if s.thread.is_none() {
+                            s.thread = s.threads.first().map(|t| t.id);
+                            if let Some(t) = s.thread {
+                                s.send("stackTrace", protocol::stack_trace(t), Pending::StackTrace);
+                            }
+                        }
+                    }
+                    Pending::StackTrace => {
+                        s.frames = protocol::stack_frames(&body);
+                        // The first frame with source (not a library's).
+                        s.frame = s.frames.iter().position(|f| f.path.is_some()).unwrap_or(0);
+                        s.refresh_frame(watches);
+                        if let Some((p, l)) = s.place() {
+                            out.push(Effect::Show(p, l));
+                        }
+                    }
+                    Pending::Scopes(r) if r == s.refresh => {
+                        let scopes = protocol::scopes(&body);
+                        // Locals at the top level (after the watches);
+                        // other scopes as rows to open, last.
+                        let locals = scopes
+                            .iter()
+                            .position(|sc| sc.name.to_lowercase().contains("local"))
+                            .unwrap_or(0);
+                        s.vars
+                            .extend(scopes.iter().enumerate().filter(|(i, _)| *i != locals).map(
+                                |(_, sc)| {
+                                    VarRow::top(Variable {
+                                        name: sc.name.clone(),
+                                        value: String::new(),
+                                        ty: None,
+                                        variables_reference: sc.variables_reference,
+                                        ..Default::default()
+                                    })
+                                },
+                            ));
+                        s.changed = true;
+                        if let Some(sc) = scopes.get(locals) {
+                            s.locals_ref = sc.variables_reference;
+                            s.send(
+                                "variables",
+                                json!({ "variablesReference": sc.variables_reference }),
+                                Pending::Variables(VarTree::Frame, None, r),
+                            );
+                        }
+                    }
+                    Pending::Variables(tree, parent, r)
+                        if tree != VarTree::Frame || r == s.refresh =>
+                    {
+                        let vars = protocol::variables(&body);
+                        let at = s.watch_count;
+                        let rows = s.rows(tree);
+                        match parent {
+                            None => {
+                                let new: Vec<VarRow> = vars.into_iter().map(VarRow::top).collect();
+                                let at = at.min(rows.len());
+                                rows.splice(at..at, new);
+                            }
+                            Some(reference) => {
+                                if let Some(i) = rows.iter().position(|row| {
+                                    row.var.variables_reference == reference && row.expanded
+                                }) {
+                                    let depth = rows[i].depth + 1;
+                                    let new: Vec<VarRow> = vars
+                                        .into_iter()
+                                        .map(|v| VarRow {
+                                            depth,
+                                            var: v,
+                                            expanded: false,
+                                        })
+                                        .collect();
+                                    rows.splice(i + 1..i + 1, new);
+                                }
+                            }
+                        }
+                        s.changed = true;
+                    }
+                    Pending::Watch(i, r) if r == s.refresh && i < s.watch_count => {
+                        let mut v = protocol::evaluated(&body);
+                        v.name = s.vars[i].var.name.clone();
+                        s.vars[i] = VarRow::top(v);
+                        s.changed = true;
+                    }
+                    Pending::SetVariable(i, r) if r == s.refresh => {
+                        let rows = s.rows(VarTree::Frame);
+                        if let Some(row) = rows.get_mut(i) {
+                            if let Some(v) = body["value"].as_str() {
+                                row.var.value = v.to_string();
+                            }
+                            if let Some(t) = body["type"].as_str() {
+                                row.var.ty = Some(t.to_string());
+                            }
+                            if let Some(n) = body["variablesReference"].as_i64() {
+                                row.var.variables_reference = n;
+                            }
+                        }
+                        s.changed = true;
+                    }
+                    Pending::SetVariable(..) => {}
+                    Pending::Reload => {
+                        s.reloading = None;
+                        let n = body["reloaded"].as_u64().unwrap_or(0);
+                        for m in body["messages"].as_array().into_iter().flatten() {
+                            if let Some(m) = m.as_str() {
+                                s.say(m);
+                            }
+                        }
+                        let failed = body["failed"].as_bool() == Some(true);
+                        let text = match (failed, n) {
+                            (true, _) => "Reload Changed Classes: some couldn't be reloaded (see the Console)".to_string(),
+                            (false, 0) => "Reload Changed Classes: nothing changed".to_string(),
+                            (false, 1) => "Reloaded 1 class".to_string(),
+                            (false, n) => format!("Reloaded {n} classes"),
+                        };
+                        s.say(&text);
+                        out.push(Effect::Notice(text));
+                    }
+                    Pending::Evaluate => {
+                        let mut v = protocol::evaluated(&body);
+                        v.name = s
+                            .eval
+                            .first()
+                            .map(|r| r.var.name.clone())
+                            .unwrap_or_default();
+                        s.eval = vec![VarRow::top(v)];
+                        s.changed = true;
+                    }
+                    Pending::Hover(expr) => {
+                        let mut v = protocol::evaluated(&body);
+                        v.name = expr;
+                        s.hover = vec![VarRow::top(v)];
+                        s.changed = true;
+                        out.push(Effect::HoverValue);
+                    }
+                    // Jump to Source's place (DAP's `locations`).
+                    Pending::Locations(name) => match body["source"]["path"].as_str() {
+                        Some(p) => out.push(Effect::GoTo(
+                            PathBuf::from(p),
+                            body["line"].as_u64().unwrap_or(1).saturating_sub(1) as usize,
+                            body["column"].as_u64().unwrap_or(1).saturating_sub(1) as usize,
+                        )),
+                        None => out.push(Effect::Notice(format!("No source for '{name}'"))),
+                    },
+                    // An Inspect window's value at this stop: its tree starts again
+                    // from it.
+                    Pending::InspectEval(n, r) if r == s.refresh => {
+                        if let Some(rows) = s.inspect.get_mut(&n)
+                            && let Some(first) = rows.first()
+                        {
+                            let mut v = protocol::evaluated(&body);
+                            v.name = first.var.name.clone();
+                            v.evaluate_name = first.var.evaluate_name.clone();
+                            *rows = vec![VarRow::top(v)];
+                        }
+                        s.changed = true;
+                    }
+                    Pending::Scopes(_)
+                    | Pending::Variables(..)
+                    | Pending::Watch(..)
+                    | Pending::InspectEval(..) => {}
+                    Pending::Launch => s.launched = true,
+                    Pending::ConfigurationDone | Pending::Other => {}
+                }
+            }
+            DapEvent::Event { event, body } => match event.as_str() {
+                "initialized" => {
+                    for (p, ids, bps) in sources {
+                        s.send(
+                            "setBreakpoints",
+                            protocol::set_breakpoints(p, bps),
+                            Pending::SetBreakpoints(ids.clone()),
+                        );
+                    }
+                    if let Some((f, functions)) = exception_filters {
+                        s.send(
+                            "setExceptionBreakpoints",
+                            json!({ "filters": f }),
+                            Pending::Other,
+                        );
+                        // Panics and the like (D-613): functions.
+                        if !functions.is_empty() {
+                            s.send(
+                                "setFunctionBreakpoints",
+                                Breakpoints::function_breakpoints_args(functions),
+                                Pending::Other,
+                            );
+                        }
+                    }
+                    s.send("configurationDone", json!({}), Pending::ConfigurationDone);
+                    s.phase = Phase::Running;
+                }
+                "stopped" => {
+                    // A breakpoint or an exception, not a step or a
+                    // pause asked for: a sound (D-377).
+                    if !matches!(
+                        body["reason"].as_str(),
+                        Some("step" | "pause" | "entry" | "goto")
+                    ) {
+                        crate::sounds::event(crate::sounds::SoundEvent::DebuggerStopped);
+                    }
+                    let st = protocol::stopped(&body);
+                    s.phase = Phase::Stopped;
+                    s.thread = st.thread.or(s.thread);
+                    s.stopped_thread = s.thread;
+                    s.resumed();
+                    // The threads for the picker; the stopped one's stack.
+                    s.send("threads", json!({}), Pending::Threads);
+                    if let Some(t) = s.thread {
+                        s.send("stackTrace", protocol::stack_trace(t), Pending::StackTrace);
+                    }
+                    out.push(Effect::Stopped);
+                }
+                "continued" => {
+                    s.phase = Phase::Running;
+                    s.resumed();
+                    out.push(Effect::Resumed);
+                }
+                "output" => {
+                    let (category, text) = protocol::output(&body);
+                    if category != "telemetry" {
+                        s.console.push_str(&text);
+                        s.changed = true;
+                    }
+                }
+                "breakpoint" => {
+                    // Placed (or not) later, e.g. when its library loads.
+                    let _ = body;
+                }
+                "exited" => {
+                    let code = body["exitCode"].as_i64().unwrap_or(0);
+                    s.say(&format!("Process finished with exit code {code}"));
+                }
+                "terminated" => {
+                    s.phase = Phase::Ended;
+                    s.send("disconnect", json!({}), Pending::Other);
+                    s.client = None;
+                    s.end_parents();
+                    s.resumed();
+                    out.push(Effect::Resumed);
+                    out.push(Effect::Ended);
+                }
+                _ => {}
+            },
+            DapEvent::Request {
+                seq,
+                command,
+                arguments,
+            } => {
+                // A process to debug in a session of its own (D-526);
+                // nothing else asked for is supported (runInTerminal).
+                let addr = s
+                    .client
+                    .as_ref()
+                    .and_then(|c| c.address())
+                    .map(str::to_string);
+                let ok = command == "startDebugging" && addr.is_some() && waker.is_some();
+                if let Some(c) = &mut s.client {
+                    c.respond(seq, &command, ok, json!({}));
+                }
+                if ok
+                    && let (Some(addr), Some(w)) = (addr, waker)
+                    && let Err(e) = s.follow(&addr, &arguments, w)
+                {
+                    s.say(&e);
+                }
+            }
+            DapEvent::Closed => {
+                if s.phase != Phase::Ended {
+                    s.say("The debugger exited");
+                    s.phase = Phase::Ended;
+                    s.client = None;
+                    out.push(Effect::Resumed);
+                    out.push(Effect::Ended);
+                }
+            }
+        }
+    }
+    // The sessions the current one came from (D-526): more processes
+    // to follow, their output, and the end of the whole.
+    let from_parents: Vec<(usize, DapEvent)> = s
+        .parents
+        .iter()
+        .enumerate()
+        .flat_map(|(i, p)| p.poll().into_iter().map(move |e| (i, e)))
+        .collect();
+    for (i, ev) in from_parents {
+        match ev {
+            DapEvent::Request {
+                seq,
+                command,
+                arguments,
+            } => {
+                let addr = s.parents[i].address().map(str::to_string);
+                let ok = command == "startDebugging" && addr.is_some() && waker.is_some();
+                s.parents[i].respond(seq, &command, ok, json!({}));
+                if ok
+                    && let (Some(addr), Some(w)) = (addr, waker)
+                    && let Err(e) = s.follow(&addr, &arguments, w)
+                {
+                    s.say(&e);
+                }
+            }
+            DapEvent::Event { event, body } if event == "output" => {
+                let (category, text) = protocol::output(&body);
+                if category != "telemetry" {
+                    s.console.push_str(&text);
+                    s.changed = true;
+                }
+            }
+            // The first session's end is the program's.
+            DapEvent::Event { event, .. } if event == "terminated" && i == 0 => {
+                if s.phase != Phase::Ended {
+                    s.phase = Phase::Ended;
+                    s.client = None;
+                    s.end_parents();
+                    s.resumed();
+                    out.push(Effect::Resumed);
+                    out.push(Effect::Ended);
+                }
+                break;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// End a session: the adapter told to end the program (and what it
+/// started), the rest let go.
+fn end_session(s: &mut Session) {
+    if s.phase == Phase::Ended {
+        return;
+    }
+    s.send(
+        "disconnect",
+        json!({ "terminateDebuggee": true }),
+        Pending::Other,
+    );
+    s.phase = Phase::Ended;
+    s.say("Stopped");
+    s.client = None;
+    s.end_parents();
+    s.build = None;
+    s.end_host();
+}
+
 // ── The Debug tool window's widgets ─────────────────────────────────────
 
 const ROW: f32 = 22.0;
@@ -881,6 +1582,22 @@ pub enum Request {
     ShowBreakpoints,
     /// Set Value on the frame tree's row, its value's place (D-476).
     SetValue(usize, Rect),
+    /// Rerun the session (⌘R, S14): its configuration again, in its tab.
+    Rerun,
+    /// Mute Breakpoints on or off (S14).
+    Mute,
+    /// The toolbar's More (⋮) menu, and a row chosen in it.
+    More,
+    MoreChosen(usize),
+    /// Show Execution Point (⌥F10, S14): the stopped thread's top frame.
+    ShowExecutionPoint,
+    /// A session's tab chosen or closed (S14).
+    SelectSession(usize),
+    CloseSession(usize),
+    /// A row's menu asked for (a right-click there, at this point of its
+    /// tree's window), and a row of it chosen (S14).
+    RowMenu(VarTree, usize, (f32, f32)),
+    RowAction(VarTree, usize, usize),
 }
 
 type Requests = Rc<RefCell<Vec<Request>>>;
@@ -1231,9 +1948,34 @@ impl Widget for Vars {
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         match event {
             Event::MouseDown {
-                pos, click_count, ..
+                pos,
+                click_count,
+                button,
             } => {
                 let i = ((pos.1 - cx.bounds().y) / ROW).floor();
+                // ⌃-click is a right-click on macOS: the row's menu (S14).
+                let right = *button == winit::event::MouseButton::Right
+                    || (cfg!(target_os = "macos") && cx.modifiers().control_key());
+                if right {
+                    if i >= 0.0 && (i as usize) < self.rows.len() {
+                        let i = i as usize;
+                        let me = cx.id();
+                        cx.focus(me);
+                        self.selected = Some(i);
+                        self.requests
+                            .borrow_mut()
+                            .push(Request::RowMenu(self.tree, i, *pos));
+                        cx.set_needs_display();
+                    } else if self.tree == VarTree::Frame {
+                        // Below the rows: New Watch and the like.
+                        self.requests.borrow_mut().push(Request::RowMenu(
+                            self.tree,
+                            usize::MAX,
+                            *pos,
+                        ));
+                    }
+                    return true;
+                }
                 if i >= 0.0 && (i as usize) < self.rows.len() {
                     let i = i as usize;
                     let me = cx.id();
@@ -1280,6 +2022,12 @@ impl Widget for Vars {
             let x = self.value_x.get(&i).copied().unwrap_or(120.0);
             let at = Rect::new(b.x + x - 2.0, b.y + i as f32 * ROW, 1.0, ROW);
             self.requests.borrow_mut().push(Request::SetValue(i, at));
+        } else if let Some(id) = row_key(action) {
+            // Copy Value (⌘C), Jump to Source (F4, ⌘↓), Jump to Type
+            // Source (⇧F4): the selected row's (S14).
+            self.requests
+                .borrow_mut()
+                .push(Request::RowAction(self.tree, i, id));
         } else {
             return false;
         }
@@ -1297,6 +2045,7 @@ impl Widget for Vars {
         .contains(action)
             || ((*action == actions::DELETE_BACKWARD || *action == actions::DELETE_FORWARD)
                 && self.selected.is_some_and(|i| i < self.watches))
+            || (row_key(action).is_some() && self.selected.is_some_and(|i| i < self.rows.len()))
             || (*action == SET_VALUE
                 && self.tree == VarTree::Frame
                 && self.selected.is_some_and(|i| {
@@ -1314,6 +2063,20 @@ impl Widget for Vars {
     }
 
     oxide_ui::impl_as_any!();
+}
+
+/// The Variables menu's rows a key does in the tree (S14): ⌘C, F4 and
+/// ⌘↓ (IntelliJ's EditSource keys), ⇧F4.
+fn row_key(action: &Action) -> Option<usize> {
+    if *action == actions::COPY {
+        Some(ROW_COPY_VALUE)
+    } else if *action == JUMP_TO_SOURCE || *action == actions::MOVE_TO_END_OF_DOCUMENT {
+        Some(ROW_JUMP_SOURCE)
+    } else if *action == JUMP_TO_TYPE_SOURCE {
+        Some(ROW_JUMP_TYPE)
+    } else {
+        None
+    }
 }
 
 /// A text field's keys, as requests: Enter and Escape (the watch field,
@@ -1368,32 +2131,51 @@ impl Widget for Keys {
     oxide_ui::impl_as_any!();
 }
 
-/// The toolbar's buttons, in IntelliJ's groups (D-179).
-const TOOLBAR: [(Request, &str); 9] = [
+/// The toolbar's buttons, as IntelliJ's New UI Debug window's
+/// (`XDebugger.ToolWindow.TopToolbar3`, S14): Rerun and Stop; Resume,
+/// Pause and the steps; View and Mute Breakpoints; then More (⋮) with
+/// the rest (`TopToolbar3.Extra`).
+const TOOLBAR: [(Request, &str); 10] = [
+    (Request::Rerun, "Rerun  ⌘R"),
+    (Request::Stop, "Stop  ⌘F2"),
     (Request::Resume, "Resume Program  ⌥⌘R"),
     (Request::Pause, "Pause Program"),
-    (Request::Stop, "Stop  ⌘F2"),
     (Request::StepOver, "Step Over  F8"),
     (Request::StepInto, "Step Into  F7"),
     (Request::StepOut, "Step Out  ⇧F8"),
-    (Request::RunToCursor, "Run to Cursor  ⌥F9"),
-    (Request::ShowEvaluate, "Evaluate Expression…  ⌥F8"),
     (Request::ShowBreakpoints, "View Breakpoints…  ⇧⌘F8"),
+    (Request::Mute, "Mute Breakpoints"),
+    (Request::More, "More"),
 ];
-const TOOLBAR_GROUPS: [usize; 3] = [3, 4, 2];
+const TOOLBAR_GROUPS: [usize; 4] = [2, 5, 2, 1];
+/// Mute Breakpoints' and More's places in it.
+const MUTE_BUTTON: usize = 8;
+const MORE_BUTTON: usize = 9;
+
+/// The More menu's rows (IntelliJ's `TopToolbar3.Extra`, and its
+/// settings' Unmute Breakpoints on Session Finish).
+const MORE_RUN_TO_CURSOR: usize = 0;
+const MORE_EXECUTION_POINT: usize = 1;
+const MORE_EVALUATE: usize = 2;
+const MORE_UNMUTE_ON_STOP: usize = 3;
+
+/// The session's views, tabs at the toolbar's start (IntelliJ's Threads
+/// & Variables and Console).
+const VIEWS: [&str; 2] = ["Threads & Variables", "Console"];
 
 fn toolbar_icons() -> Vec<Icon> {
     use oxide_ui::icons as i;
     [
+        i::run_rerun(),
+        i::run_stop(),
         i::run_resume(),
         i::run_pause(),
-        i::run_stop(),
         i::run_step_over(),
         i::run_step_into(),
         i::run_step_out(),
-        i::run_to_cursor(),
-        i::run_evaluate(),
         i::run_view_breakpoints(),
+        i::run_mute_breakpoints(),
+        i::more_vertical(),
     ]
     .into_iter()
     .cloned()
@@ -1402,6 +2184,8 @@ fn toolbar_icons() -> Vec<Icon> {
 
 #[derive(Clone, Copy)]
 struct Ids {
+    /// The window's content (what ⌘R reruns in).
+    root: WidgetId,
     bar: WidgetId,
     toolbar: WidgetId,
     threads: WidgetId,
@@ -1432,7 +2216,21 @@ struct HoverPopup {
 #[derive(Default)]
 pub struct Debug {
     pub breakpoints: Breakpoints,
-    pub session: Option<Session>,
+    /// The sessions, a tab each in the window's header (S14, IntelliJ's
+    /// content tabs), and the one shown (the toolbar, keys and the
+    /// editor's execution line act on it).
+    pub sessions: Vec<Session>,
+    pub current: usize,
+    next_session: u64,
+    /// Rerun's session: the next start of its configuration takes its tab
+    /// (S14).
+    rerun: Option<(u64, String)>,
+    /// Mute Breakpoints (S14), as IntelliJ's `XDebugSessionData`: by
+    /// configuration, so a rerun or the next session of it keeps it.
+    muted: std::collections::HashSet<String>,
+    /// "Unmute Breakpoints on Session Finish" (IntelliJ's
+    /// `isUnmuteOnStop`, off unless chosen).
+    pub unmute_on_stop: bool,
     /// Watched expressions (kept across sessions).
     pub watches: Vec<String>,
     requests: Requests,
@@ -1445,14 +2243,34 @@ pub struct Debug {
     /// The Console should scroll to its end once laid out (text arrived,
     /// or the tab was shown).
     console_end: bool,
-    /// The last session's name, for its tab.
-    shown_name: String,
+    /// The session whose console and trees the widgets hold, and the
+    /// session tabs as last shown.
+    shown_session: Option<u64>,
+    shown_tabs: Vec<String>,
+    /// A Variables row's menu (S14): asked for, and while open.
+    row_menu_wanted: Option<(VarTree, usize, (f32, f32))>,
+    row_menu: Option<RowMenu>,
+    /// Inspect windows (S14), the next one's number, and one to open.
+    inspects: Vec<InspectWin>,
+    next_inspect: u32,
+    inspect_wanted: Option<u32>,
+    /// The menu's New Watch (the watch field takes the focus), Set Value
+    /// and Edit Watch (a row's editor, placed once the tree's drawn).
+    focus_watch: bool,
+    edit_wanted: Option<(EditKind, usize)>,
+    /// Inspect windows closed by ⌘W or Escape.
+    inspect_closes: Rc<RefCell<Vec<u32>>>,
+    /// The toolbar's More menu: asked for, and while open its overlay and
+    /// the row chosen.
+    more_wanted: bool,
+    more_menu: Option<(WidgetId, Rc<std::cell::Cell<Option<usize>>>)>,
     /// The toolbar's buttons as last enabled, and the threads shown.
     shown_tools: Vec<bool>,
     shown_threads: Vec<String>,
     eval: Option<EvalPopup>,
-    /// Set Value's editor: its overlay, the row, and how it ended (D-476).
-    editing: Option<(WidgetId, usize, EditOutcome)>,
+    /// Set Value's or Edit Watch's editor: its overlay, what it edits, the
+    /// row, and how it ended (D-476, S14).
+    editing: Option<(WidgetId, EditKind, usize, EditOutcome)>,
     hover: Option<HoverPopup>,
     /// The empty state (D-239), and its links clicked.
     empty: Rc<RefCell<Option<WidgetId>>>,
@@ -1460,6 +2278,112 @@ pub struct Debug {
     /// The header's Debugger and Console tabs (hidden while empty).
     title_tabs: Rc<RefCell<Option<WidgetId>>>,
 }
+
+/// What a row's editor changes: a value (Set Value) or a watch's
+/// expression (Edit Watch).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditKind {
+    Value,
+    Watch,
+}
+
+/// A Variables row's open menu: its overlay, the row chosen, the tree and
+/// row it's for, and the Inspect window it's in (none: the IDE's).
+struct RowMenu {
+    overlay: WidgetId,
+    chosen: Rc<std::cell::Cell<Option<usize>>>,
+    tree: VarTree,
+    row: usize,
+    win: Option<oxide_ui::kit::WinId>,
+}
+
+/// An Inspect window (IntelliJ's `XInspectDialog`, S14): its number (its
+/// tree's), the window and its tree's widget.
+struct InspectWin {
+    n: u32,
+    win: oxide_ui::kit::WinId,
+    vars: WidgetId,
+    /// The session whose value it shows.
+    session: u64,
+}
+
+/// An Inspect window's root: its background; ⌘W and Escape close it.
+struct InspectRoot {
+    n: u32,
+    title: String,
+    closes: Rc<RefCell<Vec<u32>>>,
+}
+
+impl Widget for InspectRoot {
+    fn style(&self) -> Style {
+        Style {
+            flex_direction: FlexDirection::Column,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::percent(1.0),
+            },
+            padding: oxide_ui::kit::taffy::Rect {
+                left: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
+                right: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
+                top: oxide_ui::kit::taffy::LengthPercentage::length(INSPECT_TITLE_BAR),
+                bottom: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
+            },
+            ..Default::default()
+        }
+    }
+
+    /// Its background, and its title centred in the title bar (the
+    /// system's buttons on its left).
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        cx.scene.quad(Quad::fill(b, theme::DIALOG.get()));
+        let style = oxide_render::TextStyle {
+            weight: 600.0,
+            ..ui_style(13.0)
+        };
+        let l = cx
+            .text
+            .shape_line(&self.title, &[], theme::UI_TEXT.get(), &style, s);
+        let x = (b.x + (b.w - l.width / s) / 2.0).max(b.x + 80.0);
+        let y = ((b.y + (INSPECT_TITLE_BAR - l.height / s) / 2.0) * s).round() / s;
+        cx.text.paint_line(cx.scene, &l, (x, y));
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        // The title bar moves the window.
+        if let Event::MouseDown { pos, .. } = event
+            && pos.1 < cx.bounds().y + INSPECT_TITLE_BAR
+        {
+            if let Some(w) = cx.window() {
+                let _ = w.drag_window();
+            }
+            return true;
+        }
+        false
+    }
+
+    fn perform(&mut self, _cx: &mut EventCx, action: &Action) -> bool {
+        if *action == actions::CANCEL || action.0.as_ref() == "editor.closeTab" {
+            self.closes.borrow_mut().push(self.n);
+            return true;
+        }
+        false
+    }
+
+    fn validate(&self, action: &Action) -> bool {
+        *action == actions::CANCEL || action.0.as_ref() == "editor.closeTab"
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Window);
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+/// An Inspect window's title bar height (the system's buttons in it).
+const INSPECT_TITLE_BAR: f32 = 28.0;
 
 /// A link in the Run or Debug window's empty state (D-239, D-452).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1566,9 +2490,9 @@ impl Debug {
         let (requests, ids, tab) = (self.requests.clone(), self.ids.clone(), self.tab.clone());
         let keys = self.keys.clone();
         let bar_cell = self.title_tabs.clone();
-        let bar_for_content = bar_cell.clone();
         let (empty_cell, empty_links) = (self.empty.clone(), self.empty_links.clone());
         let tab_for_bar = tab.clone();
+        let session_requests = self.requests.clone();
         ToolWindow {
             controls: crate::Controls::default(),
             id: "debug".into(),
@@ -1579,29 +2503,16 @@ impl Debug {
             keys: Some("cmd+5".into()),
             open: false,
             title_widget: None,
+            // The sessions, a tab each (S14), as the Run window's runs.
             title_accessory: Some(Box::new(move |tree: &mut WidgetTree, _| {
-                let t = tab_for_bar.clone();
+                let (sel, close) = (session_requests.clone(), session_requests.clone());
                 let bar = tree.add(
                     TabBar::new()
                         .inline()
                         .small()
-                        .on_select(move |_, i| *t.borrow_mut() = i),
+                        .on_select(move |_, i| sel.borrow_mut().push(Request::SelectSession(i)))
+                        .on_close(move |_, i| close.borrow_mut().push(Request::CloseSession(i))),
                 );
-                if let Some(b) = tree.get_mut_quiet::<TabBar>(bar) {
-                    b.set_tabs(
-                        vec![
-                            TabItem {
-                                title: "Debugger".into(),
-                                ..Default::default()
-                            },
-                            TabItem {
-                                title: "Console".into(),
-                                ..Default::default()
-                            },
-                        ],
-                        Some(0),
-                    );
-                }
                 *bar_cell.borrow_mut() = Some(bar);
                 bar
             })),
@@ -1656,6 +2567,11 @@ impl Debug {
                     col,
                     Panel::new(Style {
                         flex_shrink: 0.0,
+                        align_items: oxide_ui::kit::taffy::AlignItems::CENTER,
+                        gap: oxide_ui::kit::taffy::Size {
+                            width: pad(10.0),
+                            height: pad(0.0),
+                        },
                         padding: oxide_ui::kit::taffy::Rect {
                             left: pad(6.0),
                             right: pad(6.0),
@@ -1665,6 +2581,28 @@ impl Debug {
                         ..Default::default()
                     }),
                 );
+                // The session's views (IntelliJ's Threads & Variables,
+                // Console), then its toolbar.
+                let t = tab_for_bar.clone();
+                let views = tree.add_child(
+                    bar_row,
+                    TabBar::new()
+                        .inline()
+                        .small()
+                        .on_select(move |_, i| *t.borrow_mut() = i),
+                );
+                if let Some(b) = tree.get_mut_quiet::<TabBar>(views) {
+                    b.set_tabs(
+                        VIEWS
+                            .iter()
+                            .map(|v| TabItem {
+                                title: (*v).into(),
+                                ..Default::default()
+                            })
+                            .collect(),
+                        Some(0),
+                    );
+                }
                 let rt = r.clone();
                 let toolbar = tree.add_child(
                     bar_row,
@@ -1762,9 +2700,9 @@ impl Debug {
                 console.set_minimap(false);
                 let console_view = tree.add_child(console_box, console);
                 tree.set_hidden(console_box, true);
-                let bar = bar_for_content.borrow().unwrap_or(console_box);
                 *ids.borrow_mut() = Some(Ids {
-                    bar,
+                    root: col,
+                    bar: views,
                     toolbar,
                     threads,
                     frames,
@@ -1784,10 +2722,12 @@ impl Debug {
 
     // ── Starting ────────────────────────────────────────────────────────
 
-    /// Debug `plan` with `adapter`: build on a worker, then launch.
-    pub fn start(&mut self, plan: DebugPlan, adapter: AdapterSpec, waker: &Waker) {
-        self.stop();
-        let mut s = Session::new(plan.name.clone(), adapter);
+    /// Debug `plan` with `adapter`: build on a worker, then launch. In a
+    /// tab of its own (S14), or in the tab of a session it takes the place
+    /// of (see [`place`](Self::place)).
+    pub fn start(&mut self, plan: DebugPlan, adapter: AdapterSpec, waker: &Waker, parallel: bool) {
+        self.next_session += 1;
+        let mut s = Session::new(self.next_session, plan.name.clone(), adapter);
         s.reload = plan.reload.clone();
         let (tx, rx) = channel();
         let w = waker.clone();
@@ -1805,7 +2745,7 @@ impl Debug {
                 }
             }
             s.build = Some(rx);
-            self.session = Some(s);
+            self.place(s, parallel);
             return;
         }
         std::thread::Builder::new()
@@ -1863,45 +2803,270 @@ impl Debug {
             })
             .expect("spawn debug-build");
         s.build = Some(rx);
-        self.session = Some(s);
+        self.place(s, parallel);
     }
 
-    /// Stop the session (the adapter ends the program).
-    pub fn stop(&mut self) {
-        if let Some(s) = &mut self.session
-            && s.phase != Phase::Ended
-        {
-            s.send(
-                "disconnect",
-                json!({ "terminateDebuggee": true }),
-                Pending::Other,
-            );
-            s.phase = Phase::Ended;
-            s.say("Stopped");
-            s.client = None;
-            s.end_parents();
-            s.build = None;
-            s.end_host();
+    /// A new session's tab, as IntelliJ's `RunContentManager` picks one:
+    /// Rerun's session's; else, unless the configuration may run in
+    /// parallel, a session of the same configuration's (stopped first);
+    /// else an ended one's of it; else a new tab. It's shown.
+    fn place(&mut self, s: Session, parallel: bool) {
+        let rerun = self.rerun.take_if(|(_, name)| *name == s.name);
+        let at = rerun
+            .and_then(|(id, _)| self.sessions.iter().position(|x| x.id == id))
+            .or_else(|| {
+                self.sessions
+                    .iter()
+                    .position(|x| x.name == s.name && (!parallel || x.phase == Phase::Ended))
+            });
+        match at {
+            Some(i) => {
+                end_session(&mut self.sessions[i]);
+                self.sessions[i] = s;
+                self.current = i;
+            }
+            None => {
+                self.sessions.push(s);
+                self.current = self.sessions.len() - 1;
+            }
         }
     }
 
-    pub fn running(&self) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|s| s.phase != Phase::Ended)
+    /// The session shown (the toolbar's, the keys').
+    pub fn session(&self) -> Option<&Session> {
+        self.sessions.get(self.current)
     }
 
+    /// Is `w` in the Debug window?
+    pub fn contains(&self, tree: &WidgetTree, w: WidgetId) -> bool {
+        self.ids
+            .borrow()
+            .is_some_and(|ids| tree.is_descendant_or_self(w, ids.root))
+    }
+
+    /// The editor's marks for `path`: muted ones grey while the shown
+    /// session's breakpoints are muted (S14).
+    pub fn marks(&self, path: &Path) -> Vec<BreakpointMark> {
+        let mut marks = self.breakpoints.marks(path);
+        if self.muted() {
+            for m in &mut marks {
+                m.kind = if m.kind == BreakpointKind::Disabled {
+                    BreakpointKind::MutedDisabled
+                } else {
+                    BreakpointKind::Muted
+                };
+            }
+        }
+        marks
+    }
+
+    /// Is this configuration being debugged (D-641)?
+    pub fn is_debugging(&self, name: &str) -> bool {
+        self.sessions
+            .iter()
+            .any(|s| s.name == name && s.phase != Phase::Ended)
+    }
+
+    /// Stop the session shown (the adapter ends the program).
+    pub fn stop(&mut self) {
+        if let Some(s) = self.sessions.get_mut(self.current) {
+            end_session(s);
+        }
+        self.session_ended(self.current);
+    }
+
+    /// Stop every session (OxIDE quits).
+    pub fn stop_all(&mut self) {
+        for s in &mut self.sessions {
+            end_session(s);
+        }
+    }
+
+    /// A session ended: Unmute Breakpoints on Session Finish unmutes its
+    /// configuration.
+    fn session_ended(&mut self, i: usize) {
+        if self.unmute_on_stop
+            && let Some(s) = self.sessions.get(i)
+        {
+            self.muted.remove(&s.name);
+        }
+    }
+
+    /// Any session's program is going (Stop's enabled).
+    pub fn running(&self) -> bool {
+        self.sessions.iter().any(|s| s.phase != Phase::Ended)
+    }
+
+    /// The session shown is stopped.
     pub fn stopped(&self) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|s| s.phase == Phase::Stopped)
+        self.session().is_some_and(|s| s.phase == Phase::Stopped)
+    }
+
+    /// The session shown is running (Pause's enabled).
+    pub fn going(&self) -> bool {
+        self.session().is_some_and(|s| s.phase == Phase::Running)
+    }
+
+    /// Are the shown session's breakpoints muted (S14)?
+    pub fn muted(&self) -> bool {
+        self.session().is_some_and(|s| self.muted.contains(&s.name))
+    }
+
+    /// Mute or unmute the shown session's breakpoints: none sent while
+    /// muted, as IntelliJ's `XDebugSessionBreakpointManager` unregisters
+    /// them all; all sent again after.
+    pub fn set_muted(&mut self, on: bool) {
+        let Some(name) = self.session().map(|s| s.name.clone()) else {
+            return;
+        };
+        if on {
+            self.muted.insert(name);
+        } else {
+            self.muted.remove(&name);
+        }
+        let i = self.current;
+        self.send_all_breakpoints(i);
+    }
+
+    /// Send session `i` every file's breakpoints and the exception
+    /// breakpoints again (none while it's muted).
+    fn send_all_breakpoints(&mut self, i: usize) {
+        let Some(s) = self.sessions.get(i) else {
+            return;
+        };
+        if !matches!(s.phase, Phase::Running | Phase::Stopped) {
+            return;
+        }
+        let muted = self.muted.contains(&s.name);
+        let (sources, exceptions) = self.breakpoint_sets(s, muted);
+        let s = &mut self.sessions[i];
+        for (p, ids, bps) in sources {
+            s.send(
+                "setBreakpoints",
+                protocol::set_breakpoints(&p, &bps),
+                Pending::SetBreakpoints(ids),
+            );
+        }
+        if let Some((filters, functions)) = exceptions {
+            s.send(
+                "setExceptionBreakpoints",
+                json!({ "filters": filters }),
+                Pending::Other,
+            );
+            s.send(
+                "setFunctionBreakpoints",
+                Breakpoints::function_breakpoints_args(&functions),
+                Pending::Other,
+            );
+        }
+    }
+
+    /// What a session is sent: every file's breakpoints (empty lists while
+    /// `muted`), and its adapter's exception filters and functions.
+    #[allow(clippy::type_complexity)]
+    fn breakpoint_sets(
+        &self,
+        s: &Session,
+        muted: bool,
+    ) -> (
+        Vec<(PathBuf, Vec<u64>, Vec<SourceBreakpoint>)>,
+        Option<(Vec<String>, Vec<String>)>,
+    ) {
+        let sources = self
+            .breakpoints
+            .files()
+            .into_iter()
+            .map(|p| {
+                if muted {
+                    (p, Vec::new(), Vec::new())
+                } else {
+                    let (ids, bps) = self.breakpoints.source(&p);
+                    (p, ids, bps)
+                }
+            })
+            .collect();
+        let exceptions = s.adapter.offers_exceptions.then(|| {
+            if muted {
+                (Vec::new(), Vec::new())
+            } else {
+                (
+                    self.breakpoints.exception_filters(s.adapter.adapter_id),
+                    self.breakpoints.function_breakpoints(s.adapter.adapter_id),
+                )
+            }
+        });
+        (sources, exceptions)
     }
 
     /// Resume, pause or step the stopped (or running) program.
     pub fn act(&mut self, req: Request) -> Vec<Effect> {
         let mut out = Vec::new();
+        // The debugger's, not the shown session's.
+        match req {
+            Request::Rerun => {
+                if let Some(s) = self.session() {
+                    let (id, name) = (s.id, s.name.clone());
+                    self.rerun = Some((id, name.clone()));
+                    out.push(Effect::Rerun(name));
+                }
+                return out;
+            }
+            Request::Mute => {
+                let on = !self.muted();
+                self.set_muted(on);
+                return out;
+            }
+            Request::More => {
+                self.more_wanted = true;
+                return out;
+            }
+            Request::MoreChosen(i) => {
+                return match i {
+                    MORE_RUN_TO_CURSOR => self.act(Request::RunToCursor),
+                    MORE_EXECUTION_POINT => self.act(Request::ShowExecutionPoint),
+                    MORE_EVALUATE => self.act(Request::ShowEvaluate),
+                    MORE_UNMUTE_ON_STOP => {
+                        self.unmute_on_stop = !self.unmute_on_stop;
+                        out
+                    }
+                    _ => out,
+                };
+            }
+            Request::RowMenu(tree, i, at) => {
+                self.row_menu_wanted = Some((tree, i, at));
+                return out;
+            }
+            Request::RowAction(tree, i, id) => return self.row_action(tree, i, id),
+            Request::SelectSession(i) if i < self.sessions.len() => {
+                self.current = i;
+                self.sessions[i].changed = true;
+                out.push(self.shown_place());
+                return out;
+            }
+            Request::CloseSession(i) if i < self.sessions.len() => {
+                end_session(&mut self.sessions[i]);
+                self.session_ended(i);
+                self.sessions.remove(i);
+                // The next tab takes its place, as the Run window's.
+                if self.current > i {
+                    self.current -= 1;
+                }
+                self.current = self.current.min(self.sessions.len().saturating_sub(1));
+                if let Some(s) = self.sessions.get_mut(self.current) {
+                    s.changed = true;
+                }
+                out.push(self.shown_place());
+                return out;
+            }
+            _ => {}
+        }
         let files = self.breakpoints.files();
-        let Some(s) = &mut self.session else {
+        // An Inspect window's tree is its own session's.
+        let si = match &req {
+            Request::Toggle(tree, _) => self.session_for(*tree),
+            _ => self.current,
+        };
+        let Some(s) = self.sessions.get_mut(si) else {
             return out;
         };
         let t = s.thread_id();
@@ -1927,6 +3092,28 @@ impl Debug {
                 self.stop();
                 out.push(Effect::Resumed);
                 out.push(Effect::Ended);
+            }
+            // IntelliJ's `ShowExecutionPointAction`: back to the thread
+            // that stopped, its top frame, and there in the editor.
+            Request::ShowExecutionPoint if s.phase == Phase::Stopped => {
+                if s.stopped_thread.is_some() && s.thread != s.stopped_thread {
+                    s.thread = s.stopped_thread;
+                    s.resumed();
+                    s.send(
+                        "stackTrace",
+                        protocol::stack_trace(s.thread_id()),
+                        Pending::StackTrace,
+                    );
+                } else {
+                    let top = s.frames.iter().position(|f| f.path.is_some()).unwrap_or(0);
+                    if s.frame != top {
+                        s.frame = top;
+                        s.refresh_frame(&self.watches);
+                    }
+                    if let Some((p, l)) = s.place() {
+                        out.push(Effect::Show(p, l));
+                    }
+                }
             }
             Request::Frame(i) if i < s.frames.len() => {
                 s.frame = i;
@@ -1989,6 +3176,7 @@ impl Debug {
                     value: "…".into(),
                     ty: None,
                     variables_reference: 0,
+                    ..Default::default()
                 })];
                 s.changed = true;
                 s.send(
@@ -2015,10 +3203,190 @@ impl Debug {
         out
     }
 
+    /// A Variables row's menu row chosen (S14), IntelliJ's
+    /// `XDebugger.ValueGroup` and its watches' actions.
+    fn row_action(&mut self, tree: VarTree, i: usize, id: usize) -> Vec<Effect> {
+        let mut out = Vec::new();
+        // The watches' own, on the frame tree's first rows.
+        match id {
+            ROW_NEW_WATCH => {
+                self.focus_watch = true;
+                return out;
+            }
+            ROW_REMOVE_WATCH => return self.act(Request::RemoveWatch(i)),
+            ROW_REMOVE_ALL_WATCHES => {
+                self.watches.clear();
+                if let Some(s) = self.sessions.get_mut(self.current)
+                    && s.phase == Phase::Stopped
+                {
+                    s.refresh_frame(&self.watches);
+                }
+                return out;
+            }
+            ROW_EDIT_WATCH => {
+                self.edit_wanted = Some((EditKind::Watch, i));
+                return out;
+            }
+            ROW_SET_VALUE => {
+                self.edit_wanted = Some((EditKind::Value, i));
+                return out;
+            }
+            _ => {}
+        }
+        let si = self.session_for(tree);
+        let Some(s) = self.sessions.get_mut(si) else {
+            return out;
+        };
+        let watches = s.watch_count;
+        let Some(row) = s.rows(tree).get(i).cloned() else {
+            return out;
+        };
+        let v = row.var;
+        // What evaluates to it: the adapter's expression, else its name
+        // (a watch's is its expression).
+        let expr = v.evaluate_name.clone().unwrap_or_else(|| v.name.clone());
+        match id {
+            ROW_INSPECT => {
+                self.next_inspect += 1;
+                let n = self.next_inspect;
+                s.inspect.insert(n, vec![VarRow::top(v)]);
+                self.inspect_wanted = Some(n);
+            }
+            ROW_COPY_VALUE => out.push(Effect::CopyText(v.value)),
+            ROW_COMPARE => out.push(Effect::CompareWithClipboard(v.value)),
+            ROW_COPY_NAME => out.push(Effect::CopyText(v.name)),
+            ROW_EVALUATE => out.push(Effect::Evaluate(expr)),
+            ROW_ADD_WATCH => return self.act(Request::AddWatch(expr)),
+            ROW_JUMP_SOURCE if v.declaration_location != 0 => {
+                s.send(
+                    "locations",
+                    json!({ "locationReference": v.declaration_location }),
+                    Pending::Locations(v.name),
+                );
+            }
+            // A local's declaration: its first mention in the function.
+            ROW_JUMP_SOURCE
+                if tree == VarTree::Frame
+                    && row.depth == 0
+                    && i >= watches
+                    && !(v.value.is_empty() && v.ty.is_none()) =>
+            {
+                out.push(Effect::GoToLocal(v.name))
+            }
+            ROW_JUMP_SOURCE => {
+                out.push(Effect::Notice(format!("No source for '{}'", v.name)));
+            }
+            ROW_JUMP_TYPE => match v.ty {
+                Some(t) if !t.trim().is_empty() => out.push(Effect::GoToType(t)),
+                _ => out.push(Effect::Notice(format!("No type for '{}'", v.name))),
+            },
+            _ => {}
+        }
+        out
+    }
+
+    /// The session a tree's rows are in: an Inspect window's own, else the
+    /// one shown.
+    fn session_for(&self, tree: VarTree) -> usize {
+        match tree {
+            VarTree::Inspect(n) => self
+                .sessions
+                .iter()
+                .position(|s| s.inspect.contains_key(&n))
+                .unwrap_or(self.current),
+            _ => self.current,
+        }
+    }
+
+    /// The menu's rows for row `i` of `tree` (IntelliJ's order): a watch's
+    /// own actions first, then the value's.
+    fn row_menu_entries(&self, tree: VarTree, i: usize) -> Vec<oxide_ui::kit::widgets::MenuEntry> {
+        use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+        let s = self.sessions.get(self.session_for(tree));
+        let stopped = s.is_some_and(|s| s.phase == Phase::Stopped);
+        let rows: &[VarRow] = match (s, tree) {
+            (Some(s), VarTree::Frame) => &s.vars,
+            (Some(s), VarTree::Eval) => &s.eval,
+            (Some(s), VarTree::Hover) => &s.hover,
+            (Some(s), VarTree::Inspect(n)) => s.inspect.get(&n).map_or(&[], Vec::as_slice),
+            (None, _) => &[],
+        };
+        let row = rows.get(i);
+        let watch = tree == VarTree::Frame && s.is_some_and(|s| i < s.watch_count);
+        let scope =
+            row.is_some_and(|r| r.depth == 0 && r.var.value.is_empty() && r.var.ty.is_none());
+        let value = row.is_some() && !scope;
+        let item = |title: &str, keys: &str, id: usize, on: bool| {
+            let mut m = MenuRow::new(title, id);
+            m.keys = keys.into();
+            m.enabled = on;
+            MenuEntry::Item(m)
+        };
+        let mut out = Vec::new();
+        if tree == VarTree::Frame {
+            out.push(item("New Watch…", "", ROW_NEW_WATCH, true));
+            if watch {
+                out.push(item("Remove Watch", "⌫", ROW_REMOVE_WATCH, true));
+                out.push(item("Remove All Watches", "", ROW_REMOVE_ALL_WATCHES, true));
+                out.push(item("Edit Watch", "", ROW_EDIT_WATCH, true));
+            }
+            out.push(MenuEntry::Separator);
+        }
+        let can_set = tree == VarTree::Frame
+            && !watch
+            && value
+            && s.is_some_and(|s| s.can_set_values)
+            && stopped;
+        let console = self.console_ready();
+        out.extend([
+            item("Inspect…", "", ROW_INSPECT, value && stopped),
+            item("Set Value…", "F2", ROW_SET_VALUE, can_set),
+            item("Copy Value", "⌘C", ROW_COPY_VALUE, value),
+            item("Compare Value with Clipboard", "", ROW_COMPARE, value),
+            item("Copy Name", "", ROW_COPY_NAME, row.is_some()),
+            MenuEntry::Separator,
+            item(
+                "Evaluate Expression…",
+                "⌥F8",
+                ROW_EVALUATE,
+                value && stopped,
+            ),
+            item(
+                "Evaluate in Console",
+                "",
+                ROW_EVALUATE_IN_CONSOLE,
+                value && stopped && console,
+            ),
+            item("Add to Watches", "", ROW_ADD_WATCH, value && !watch),
+            MenuEntry::Separator,
+            item("Jump to Source", "F4", ROW_JUMP_SOURCE, value && stopped),
+            item(
+                "Jump to Type Source",
+                "⇧F4",
+                ROW_JUMP_TYPE,
+                value && stopped && row.is_some_and(|r| r.var.ty.is_some()),
+            ),
+        ]);
+        out
+    }
+
+    /// Where the shown session is stopped (to show it), else that no line
+    /// is current.
+    fn shown_place(&self) -> Effect {
+        match self
+            .session()
+            .filter(|s| s.phase == Phase::Stopped)
+            .and_then(|s| s.place())
+        {
+            Some((p, l)) => Effect::Show(p, l),
+            None => Effect::Resumed,
+        }
+    }
+
     /// Ask for a hovered expression's value (the editor's hover while
     /// stopped); it shows when it comes.
     pub fn hover(&mut self, expr: &str) {
-        if let Some(s) = &mut self.session
+        if let Some(s) = self.sessions.get_mut(self.current)
             && s.phase == Phase::Stopped
         {
             let frame = s.frame_id();
@@ -2034,21 +3402,28 @@ impl Debug {
     /// Set Value (D-476): edit the frame tree's row `i`'s value in place,
     /// at `at`.
     pub fn edit_value(&mut self, tree: &mut WidgetTree, i: usize, at: Rect) {
+        self.edit_row(tree, EditKind::Value, i, at);
+    }
+
+    /// Set Value's or Edit Watch's editor over row `i`, at `at`.
+    fn edit_row(&mut self, tree: &mut WidgetTree, kind: EditKind, i: usize, at: Rect) {
         self.cancel_edit(tree);
-        let Some(s) = &mut self.session else { return };
+        let Some(s) = self.sessions.get_mut(self.current) else {
+            return;
+        };
         let Some(row) = s.rows(VarTree::Frame).get(i).cloned() else {
             return;
         };
+        let text = match kind {
+            EditKind::Value => row.var.value,
+            EditKind::Watch => row.var.name,
+        };
         let outcome: EditOutcome = Rc::default();
         let o = outcome.clone();
-        let edit = oxide_ui::kit::widgets::InlineEdit::new(
-            &row.var.value,
-            theme::ui_font(),
-            12.0,
-            ROW - 2.0,
-        )
-        .min_width(120.0)
-        .on_done(move |_, v| *o.borrow_mut() = Some(v.map(str::to_string)));
+        let edit =
+            oxide_ui::kit::widgets::InlineEdit::new(&text, theme::ui_font(), 12.0, ROW - 2.0)
+                .min_width(120.0)
+                .on_done(move |_, v| *o.borrow_mut() = Some(v.map(str::to_string)));
         let overlay = tree.show_overlay(
             edit,
             at,
@@ -2060,7 +3435,7 @@ impl Debug {
             },
         );
         tree.set_focus(Some(overlay));
-        self.editing = Some((overlay, i, outcome));
+        self.editing = Some((overlay, kind, i, outcome));
     }
 
     fn cancel_edit(&mut self, tree: &mut WidgetTree) {
@@ -2073,21 +3448,40 @@ impl Debug {
     /// (`setVariable`, to the row's parent: the row above it one level
     /// out, else the locals scope).
     pub fn poll_edit(&mut self, tree: &mut WidgetTree) {
-        let Some((overlay, i, outcome)) = &self.editing else {
+        let Some((overlay, kind, i, outcome)) = &self.editing else {
             return;
         };
         let ended = outcome.borrow_mut().take();
         if ended.is_none() && tree.is_overlay(*overlay) {
             return;
         }
-        let (overlay, i) = (*overlay, *i);
+        let (overlay, kind, i) = (*overlay, *kind, *i);
         self.editing = None;
         tree.close_overlay(overlay);
         if let Some(v) = self.ids.borrow().as_ref().map(|ids| ids.vars) {
             tree.set_focus(Some(v));
         }
         let Some(value) = ended.flatten() else { return };
-        let Some(s) = &mut self.session else { return };
+        // Edit Watch: its expression replaced (an empty one removes it).
+        if kind == EditKind::Watch {
+            let value = value.trim().to_string();
+            if i < self.watches.len() {
+                if value.is_empty() {
+                    self.watches.remove(i);
+                } else if !self.watches.contains(&value) {
+                    self.watches[i] = value;
+                }
+                if let Some(s) = self.sessions.get_mut(self.current)
+                    && s.phase == Phase::Stopped
+                {
+                    s.refresh_frame(&self.watches);
+                }
+            }
+            return;
+        }
+        let Some(s) = self.sessions.get_mut(self.current) else {
+            return;
+        };
         if s.phase != Phase::Stopped {
             return;
         }
@@ -2111,7 +3505,7 @@ impl Debug {
     /// Reload Changed Classes can run: a session with a reload build,
     /// running or stopped, not already reloading (D-480).
     pub fn can_reload(&self) -> bool {
-        self.session.as_ref().is_some_and(|s| {
+        self.session().is_some_and(|s| {
             s.reload.is_some()
                 && s.reloading.is_none()
                 && matches!(s.phase, Phase::Running | Phase::Stopped)
@@ -2124,7 +3518,9 @@ impl Debug {
         if !self.can_reload() {
             return;
         }
-        let Some(s) = &mut self.session else { return };
+        let Some(s) = self.sessions.get_mut(self.current) else {
+            return;
+        };
         let Some(b) = s.reload.clone() else { return };
         s.say(&format!(
             "Reloading changed classes: {} {}",
@@ -2157,38 +3553,42 @@ impl Debug {
         s.reloading = Some(rx);
     }
 
-    /// Send the exception breakpoints again (one was turned on or off).
+    /// Send the exception breakpoints again (one was turned on or off),
+    /// to every session that isn't muted.
     pub fn exceptions_changed(&mut self) {
-        if let Some(s) = &mut self.session
-            && s.adapter.offers_exceptions
-            && matches!(s.phase, Phase::Running | Phase::Stopped)
-        {
-            let filters = self.breakpoints.exception_filters(s.adapter.adapter_id);
-            s.send(
-                "setExceptionBreakpoints",
-                json!({ "filters": filters }),
-                Pending::Other,
-            );
-            let functions = self.breakpoints.function_breakpoints(s.adapter.adapter_id);
-            s.send(
-                "setFunctionBreakpoints",
-                Breakpoints::function_breakpoints_args(&functions),
-                Pending::Other,
-            );
+        for s in &mut self.sessions {
+            if s.adapter.offers_exceptions
+                && matches!(s.phase, Phase::Running | Phase::Stopped)
+                && !self.muted.contains(&s.name)
+            {
+                let filters = self.breakpoints.exception_filters(s.adapter.adapter_id);
+                s.send(
+                    "setExceptionBreakpoints",
+                    json!({ "filters": filters }),
+                    Pending::Other,
+                );
+                let functions = self.breakpoints.function_breakpoints(s.adapter.adapter_id);
+                s.send(
+                    "setFunctionBreakpoints",
+                    Breakpoints::function_breakpoints_args(&functions),
+                    Pending::Other,
+                );
+            }
         }
     }
 
-    /// Send `path`'s breakpoints again (one was added, removed or moved).
+    /// Send `path`'s breakpoints again (one was added, removed or moved),
+    /// to every session that isn't muted.
     pub fn breakpoints_changed(&mut self, path: &Path) {
         let (ids, bps) = self.breakpoints.source(path);
-        if let Some(s) = &mut self.session
-            && matches!(s.phase, Phase::Running | Phase::Stopped)
-        {
-            s.send(
-                "setBreakpoints",
-                protocol::set_breakpoints(path, &bps),
-                Pending::SetBreakpoints(ids),
-            );
+        for s in &mut self.sessions {
+            if matches!(s.phase, Phase::Running | Phase::Stopped) && !self.muted.contains(&s.name) {
+                s.send(
+                    "setBreakpoints",
+                    protocol::set_breakpoints(path, &bps),
+                    Pending::SetBreakpoints(ids.clone()),
+                );
+            }
         }
     }
 
@@ -2198,569 +3598,41 @@ impl Debug {
     /// should do.
     pub fn poll(&mut self, waker: Option<&Waker>) -> Vec<Effect> {
         let mut out = Vec::new();
-        let Some(s) = &mut self.session else {
-            return out;
-        };
-        // The build.
-        let msgs: Vec<BuildMsg> = s
-            .build
-            .as_ref()
-            .map(|r| r.try_iter().collect())
-            .unwrap_or_default();
-        for m in msgs {
-            match m {
-                BuildMsg::Line(l) => s.say(&l),
-                // Ended before the debugger reached it (a program that
-                // didn't wait): nothing will (D-466).
-                BuildMsg::HostEnded if !s.launched && s.phase != Phase::Ended => {
-                    let e = "The program ended before the debugger attached".to_string();
-                    s.say(&e);
-                    s.phase = Phase::Ended;
-                    s.client = None;
-                    s.build = None;
-                    out.push(Effect::Notice(e));
-                    out.push(Effect::Ended);
-                }
-                // The program that waited ended after the debugger reached
-                // it: the session's over (an adapter that follows the
-                // programs it starts, one after another, waits for more
-                // until told; D-479).
-                BuildMsg::HostEnded if s.phase != Phase::Ended => {
-                    s.say("The program ended");
-                    s.send("disconnect", json!({}), Pending::Other);
-                    s.phase = Phase::Ended;
-                    s.client = None;
-                    s.build = None;
-                    s.resumed();
-                    out.push(Effect::Resumed);
-                    out.push(Effect::Ended);
-                }
-                BuildMsg::HostEnded => {}
-                // Already ended (its exit was seen first).
-                BuildMsg::Done(Err(_)) if s.phase == Phase::Ended => {}
-                BuildMsg::Done(Err(e)) => {
-                    s.say(&e);
-                    s.phase = Phase::Ended;
-                    s.end_host();
-                    s.build = None;
-                    out.push(Effect::Notice(e));
-                    out.push(Effect::Ended);
-                }
-                BuildMsg::Done(Ok(mut launch)) => {
-                    // A waiting host's output keeps coming.
-                    if s.host.is_none() {
-                        s.build = None;
-                    }
-                    // The language's part under the profile's.
-                    let mut merged = s.adapter.launch.clone();
-                    crate::language::merge(&mut merged, &launch);
-                    launch = merged;
-                    // An adapter that's already running (VS Code's
-                    // `debugServer`: a port, or `host:port`): connected
-                    // to, nothing started (D-466).
-                    let server = launch
-                        .as_object_mut()
-                        .and_then(|o| o.remove("debugServer"))
-                        .and_then(|v| match v {
-                            Value::Number(n) => n.as_u64().map(|p| format!("127.0.0.1:{p}")),
-                            Value::String(a) => Some(a),
-                            _ => None,
-                        });
-                    if let Some(addr) = server {
-                        let Some(w) = waker.cloned() else { continue };
-                        match DapClient::connect(&addr, move || w.wake()) {
-                            Ok(c) => {
-                                s.client = Some(c);
-                                s.phase = Phase::Starting;
-                                s.launch_args = Some(launch);
-                                let id = s.adapter.adapter_id;
-                                s.send("initialize", protocol::initialize(id), Pending::Initialize);
-                                s.say(&format!("Debugging with the debugger at {addr}"));
-                            }
-                            Err(e) => {
-                                let e = format!("Can't reach the debugger at {addr}: {e}");
-                                s.say(&e);
-                                s.phase = Phase::Ended;
-                                out.push(Effect::Notice(e));
-                                out.push(Effect::Ended);
-                            }
-                        }
-                        continue;
-                    }
-                    let Some(path) = oxide_dap::find_adapter(&s.adapter.command) else {
-                        let e = format!(
-                            "Can't find the debugger `{}` (Settings ▸ Languages & Frameworks)",
-                            s.adapter.command
-                        );
-                        s.say(&e);
-                        s.phase = Phase::Ended;
-                        out.push(Effect::Notice(e));
-                        out.push(Effect::Ended);
-                        continue;
-                    };
-                    let Some(w) = waker.cloned() else { continue };
-                    // In the program's folder: an adapter that builds what
-                    // it debugs (Delve) builds there (D-416).
-                    let cwd = launch["cwd"].as_str().map(PathBuf::from);
-                    match DapClient::start(
-                        &path,
-                        &s.adapter.args,
-                        cwd.as_deref(),
-                        s.adapter.transport,
-                        move || w.wake(),
-                    ) {
-                        Ok(c) => {
-                            s.client = Some(c);
-                            s.phase = Phase::Starting;
-                            s.launch_args = Some(launch);
-                            let id = s.adapter.adapter_id;
-                            s.send("initialize", protocol::initialize(id), Pending::Initialize);
-                            s.say(&format!("Debugging with {}", path.display()));
-                        }
-                        Err(e) => {
-                            let e = format!("Can't start {}: {e}", path.display());
-                            s.say(&e);
-                            s.phase = Phase::Ended;
-                            out.push(Effect::Notice(e));
-                            out.push(Effect::Ended);
-                        }
-                    }
+        for i in 0..self.sessions.len() {
+            let muted = self.muted.contains(&self.sessions[i].name);
+            let (sources, exceptions) = self.breakpoint_sets(&self.sessions[i], muted);
+            let mut verified = Vec::new();
+            let effects = poll_session(
+                &mut self.sessions[i],
+                &self.watches,
+                &sources,
+                &exceptions,
+                waker,
+                &mut verified,
+            );
+            for (id, v) in verified {
+                if let Some(b) = self.breakpoints.list.iter_mut().find(|b| b.id == id) {
+                    b.verified = Some(v);
                 }
             }
-        }
-        // Reload Changed Classes' build (D-480).
-        if let Some(done) = s.reloading.as_ref().and_then(|r| r.try_recv().ok()) {
-            match done {
-                Ok(()) if s.phase != Phase::Ended => {
-                    s.send("reloadChangedClasses", json!({}), Pending::Reload);
-                }
-                Ok(()) => s.reloading = None,
-                Err(e) => {
-                    s.say(&e);
-                    s.reloading = None;
-                    out.push(Effect::Notice(
-                        "Reload Changed Classes: the build failed".into(),
-                    ));
-                }
+            if effects.contains(&Effect::Ended) {
+                self.session_ended(i);
             }
-        }
-        // The adapter.
-        let events = s.client.as_ref().map(|c| c.poll()).unwrap_or_default();
-        let files = self.breakpoints.files();
-        let sources: Vec<(PathBuf, Vec<u64>, Vec<SourceBreakpoint>)> = files
-            .into_iter()
-            .map(|p| {
-                let (ids, bps) = self.breakpoints.source(&p);
-                (p, ids, bps)
-            })
-            .collect();
-        let exception_filters = self
-            .session
-            .as_ref()
-            .filter(|s| s.adapter.offers_exceptions)
-            .map(|s| {
-                (
-                    self.breakpoints.exception_filters(s.adapter.adapter_id),
-                    self.breakpoints.function_breakpoints(s.adapter.adapter_id),
-                )
-            });
-        let Some(s) = &mut self.session else {
-            return out;
-        };
-        let mut verified: Vec<(u64, bool)> = Vec::new();
-        for ev in events {
-            match ev {
-                DapEvent::Response {
-                    seq,
-                    success,
-                    message,
-                    body,
-                    command,
-                } => {
-                    let what = s.pending.remove(&seq).unwrap_or(Pending::Other);
-                    // An expression that can't be evaluated says why, as
-                    // its value.
-                    if !success {
-                        let why = message.clone().unwrap_or_else(|| "can't evaluate".into());
-                        let err = |name: String| {
-                            VarRow::top(Variable {
-                                name,
-                                value: format!("error: {why}"),
-                                ty: None,
-                                variables_reference: 0,
-                            })
-                        };
-                        match what {
-                            Pending::Watch(i, r) if r == s.refresh && i < s.vars.len() => {
-                                let name = s.vars[i].var.name.clone();
-                                s.vars[i] = err(name);
-                                s.changed = true;
-                                continue;
-                            }
-                            Pending::Evaluate => {
-                                let name = s
-                                    .eval
-                                    .first()
-                                    .map(|r| r.var.name.clone())
-                                    .unwrap_or_default();
-                                s.eval = vec![err(name)];
-                                s.changed = true;
-                                continue;
-                            }
-                            Pending::Hover(_) => continue,
-                            _ => {}
-                        }
-                    }
-                    if !success {
-                        // The adapter's whole reason, not just its summary.
-                        let why = oxide_dap::protocol::error_text(message.as_deref(), &body);
-                        if !matches!(what, Pending::Other) {
-                            s.say(&format!("{command} failed: {why}"));
-                        }
-                        if matches!(what, Pending::Reload) {
-                            s.reloading = None;
-                            out.push(Effect::Notice(format!("Couldn't reload classes: {why}")));
-                        }
-                        if matches!(what, Pending::SetVariable(..)) {
-                            out.push(Effect::Notice(format!("Couldn't set the value: {why}")));
-                        }
-                        if matches!(what, Pending::Launch) {
-                            s.phase = Phase::Ended;
-                            s.end_host();
-                            out.push(Effect::Notice(format!(
-                                "The debugger couldn't launch it: {why}"
-                            )));
-                            out.push(Effect::Ended);
-                        }
-                        continue;
-                    }
-                    match what {
-                        Pending::Initialize => {
-                            s.can_set_values = body["supportsSetVariable"].as_bool() == Some(true);
-                            let mut args = s.launch_args.take().unwrap_or(json!({}));
-                            // `"request": "attach"`: to a running program
-                            // (D-458), as DAP's launch configurations say.
-                            let request =
-                                match args.as_object_mut().and_then(|o| o.remove("request")) {
-                                    Some(r) if r == "attach" => "attach",
-                                    _ => "launch",
-                                };
-                            s.send(request, args, Pending::Launch);
-                        }
-                        Pending::SetBreakpoints(ids) => {
-                            for (id, b) in ids.iter().zip(protocol::breakpoints(&body)) {
-                                verified.push((*id, b.verified));
-                            }
-                        }
-                        Pending::Threads => {
-                            s.threads = protocol::threads(&body);
-                            s.changed = true;
-                            if s.thread.is_none() {
-                                s.thread = s.threads.first().map(|t| t.id);
-                                if let Some(t) = s.thread {
-                                    s.send(
-                                        "stackTrace",
-                                        protocol::stack_trace(t),
-                                        Pending::StackTrace,
-                                    );
-                                }
-                            }
-                        }
-                        Pending::StackTrace => {
-                            s.frames = protocol::stack_frames(&body);
-                            // The first frame with source (not a library's).
-                            s.frame = s.frames.iter().position(|f| f.path.is_some()).unwrap_or(0);
-                            s.refresh_frame(&self.watches);
-                            if let Some((p, l)) = s.place() {
-                                out.push(Effect::Show(p, l));
-                            }
-                        }
-                        Pending::Scopes(r) if r == s.refresh => {
-                            let scopes = protocol::scopes(&body);
-                            // Locals at the top level (after the watches);
-                            // other scopes as rows to open, last.
-                            let locals = scopes
-                                .iter()
-                                .position(|sc| sc.name.to_lowercase().contains("local"))
-                                .unwrap_or(0);
-                            s.vars.extend(
-                                scopes.iter().enumerate().filter(|(i, _)| *i != locals).map(
-                                    |(_, sc)| {
-                                        VarRow::top(Variable {
-                                            name: sc.name.clone(),
-                                            value: String::new(),
-                                            ty: None,
-                                            variables_reference: sc.variables_reference,
-                                        })
-                                    },
-                                ),
-                            );
-                            s.changed = true;
-                            if let Some(sc) = scopes.get(locals) {
-                                s.locals_ref = sc.variables_reference;
-                                s.send(
-                                    "variables",
-                                    json!({ "variablesReference": sc.variables_reference }),
-                                    Pending::Variables(VarTree::Frame, None, r),
-                                );
-                            }
-                        }
-                        Pending::Variables(tree, parent, r)
-                            if tree != VarTree::Frame || r == s.refresh =>
-                        {
-                            let vars = protocol::variables(&body);
-                            let at = s.watch_count;
-                            let rows = s.rows(tree);
-                            match parent {
-                                None => {
-                                    let new: Vec<VarRow> =
-                                        vars.into_iter().map(VarRow::top).collect();
-                                    let at = at.min(rows.len());
-                                    rows.splice(at..at, new);
-                                }
-                                Some(reference) => {
-                                    if let Some(i) = rows.iter().position(|row| {
-                                        row.var.variables_reference == reference && row.expanded
-                                    }) {
-                                        let depth = rows[i].depth + 1;
-                                        let new: Vec<VarRow> = vars
-                                            .into_iter()
-                                            .map(|v| VarRow {
-                                                depth,
-                                                var: v,
-                                                expanded: false,
-                                            })
-                                            .collect();
-                                        rows.splice(i + 1..i + 1, new);
-                                    }
-                                }
-                            }
-                            s.changed = true;
-                        }
-                        Pending::Watch(i, r) if r == s.refresh && i < s.watch_count => {
-                            let mut v = protocol::evaluated(&body);
-                            v.name = s.vars[i].var.name.clone();
-                            s.vars[i] = VarRow::top(v);
-                            s.changed = true;
-                        }
-                        Pending::SetVariable(i, r) if r == s.refresh => {
-                            let rows = s.rows(VarTree::Frame);
-                            if let Some(row) = rows.get_mut(i) {
-                                if let Some(v) = body["value"].as_str() {
-                                    row.var.value = v.to_string();
-                                }
-                                if let Some(t) = body["type"].as_str() {
-                                    row.var.ty = Some(t.to_string());
-                                }
-                                if let Some(n) = body["variablesReference"].as_i64() {
-                                    row.var.variables_reference = n;
-                                }
-                            }
-                            s.changed = true;
-                        }
-                        Pending::SetVariable(..) => {}
-                        Pending::Reload => {
-                            s.reloading = None;
-                            let n = body["reloaded"].as_u64().unwrap_or(0);
-                            for m in body["messages"].as_array().into_iter().flatten() {
-                                if let Some(m) = m.as_str() {
-                                    s.say(m);
-                                }
-                            }
-                            let failed = body["failed"].as_bool() == Some(true);
-                            let text = match (failed, n) {
-                                (true, _) => "Reload Changed Classes: some couldn't be reloaded (see the Console)".to_string(),
-                                (false, 0) => "Reload Changed Classes: nothing changed".to_string(),
-                                (false, 1) => "Reloaded 1 class".to_string(),
-                                (false, n) => format!("Reloaded {n} classes"),
-                            };
-                            s.say(&text);
-                            out.push(Effect::Notice(text));
-                        }
-                        Pending::Evaluate => {
-                            let mut v = protocol::evaluated(&body);
-                            v.name = s
-                                .eval
-                                .first()
-                                .map(|r| r.var.name.clone())
-                                .unwrap_or_default();
-                            s.eval = vec![VarRow::top(v)];
-                            s.changed = true;
-                        }
-                        Pending::Hover(expr) => {
-                            let mut v = protocol::evaluated(&body);
-                            v.name = expr;
-                            s.hover = vec![VarRow::top(v)];
-                            s.changed = true;
-                            out.push(Effect::HoverValue);
-                        }
-                        Pending::Scopes(_) | Pending::Variables(..) | Pending::Watch(..) => {}
-                        Pending::Launch => s.launched = true,
-                        Pending::ConfigurationDone | Pending::Other => {}
-                    }
-                }
-                DapEvent::Event { event, body } => match event.as_str() {
-                    "initialized" => {
-                        for (p, ids, bps) in &sources {
-                            s.send(
-                                "setBreakpoints",
-                                protocol::set_breakpoints(p, bps),
-                                Pending::SetBreakpoints(ids.clone()),
-                            );
-                        }
-                        if let Some((f, functions)) = &exception_filters {
-                            s.send(
-                                "setExceptionBreakpoints",
-                                json!({ "filters": f }),
-                                Pending::Other,
-                            );
-                            // Panics and the like (D-613): functions.
-                            if !functions.is_empty() {
-                                s.send(
-                                    "setFunctionBreakpoints",
-                                    Breakpoints::function_breakpoints_args(functions),
-                                    Pending::Other,
-                                );
-                            }
-                        }
-                        s.send("configurationDone", json!({}), Pending::ConfigurationDone);
-                        s.phase = Phase::Running;
-                    }
-                    "stopped" => {
-                        // A breakpoint or an exception, not a step or a
-                        // pause asked for: a sound (D-377).
-                        if !matches!(
-                            body["reason"].as_str(),
-                            Some("step" | "pause" | "entry" | "goto")
-                        ) {
-                            crate::sounds::event(crate::sounds::SoundEvent::DebuggerStopped);
-                        }
-                        let st = protocol::stopped(&body);
-                        s.phase = Phase::Stopped;
-                        s.thread = st.thread.or(s.thread);
-                        s.resumed();
-                        // The threads for the picker; the stopped one's stack.
-                        s.send("threads", json!({}), Pending::Threads);
-                        if let Some(t) = s.thread {
-                            s.send("stackTrace", protocol::stack_trace(t), Pending::StackTrace);
-                        }
-                        out.push(Effect::Stopped);
-                    }
-                    "continued" => {
-                        s.phase = Phase::Running;
-                        s.resumed();
-                        out.push(Effect::Resumed);
-                    }
-                    "output" => {
-                        let (category, text) = protocol::output(&body);
-                        if category != "telemetry" {
-                            s.console.push_str(&text);
-                            s.changed = true;
-                        }
-                    }
-                    "breakpoint" => {
-                        // Placed (or not) later, e.g. when its library loads.
-                        let _ = body;
-                    }
-                    "exited" => {
-                        let code = body["exitCode"].as_i64().unwrap_or(0);
-                        s.say(&format!("Process finished with exit code {code}"));
-                    }
-                    "terminated" => {
-                        s.phase = Phase::Ended;
-                        s.send("disconnect", json!({}), Pending::Other);
-                        s.client = None;
-                        s.end_parents();
-                        s.resumed();
-                        out.push(Effect::Resumed);
-                        out.push(Effect::Ended);
-                    }
-                    _ => {}
-                },
-                DapEvent::Request {
-                    seq,
-                    command,
-                    arguments,
-                } => {
-                    // A process to debug in a session of its own (D-526);
-                    // nothing else asked for is supported (runInTerminal).
-                    let addr = s
-                        .client
-                        .as_ref()
-                        .and_then(|c| c.address())
-                        .map(str::to_string);
-                    let ok = command == "startDebugging" && addr.is_some() && waker.is_some();
-                    if let Some(c) = &mut s.client {
-                        c.respond(seq, &command, ok, json!({}));
-                    }
-                    if ok
-                        && let (Some(addr), Some(w)) = (addr, waker)
-                        && let Err(e) = s.follow(&addr, &arguments, w)
-                    {
-                        s.say(&e);
-                    }
-                }
-                DapEvent::Closed => {
-                    if s.phase != Phase::Ended {
-                        s.say("The debugger exited");
-                        s.phase = Phase::Ended;
-                        s.client = None;
-                        out.push(Effect::Resumed);
-                        out.push(Effect::Ended);
-                    }
-                }
+            // The shown session's news; another's that stopped becomes
+            // the one shown (IntelliJ selects the session that paused);
+            // others' notices only.
+            if i != self.current && effects.contains(&Effect::Stopped) {
+                self.current = i;
+                self.sessions[i].changed = true;
             }
-        }
-        // The sessions the current one came from (D-526): more processes
-        // to follow, their output, and the end of the whole.
-        let from_parents: Vec<(usize, DapEvent)> = s
-            .parents
-            .iter()
-            .enumerate()
-            .flat_map(|(i, p)| p.poll().into_iter().map(move |e| (i, e)))
-            .collect();
-        for (i, ev) in from_parents {
-            match ev {
-                DapEvent::Request {
-                    seq,
-                    command,
-                    arguments,
-                } => {
-                    let addr = s.parents[i].address().map(str::to_string);
-                    let ok = command == "startDebugging" && addr.is_some() && waker.is_some();
-                    s.parents[i].respond(seq, &command, ok, json!({}));
-                    if ok
-                        && let (Some(addr), Some(w)) = (addr, waker)
-                        && let Err(e) = s.follow(&addr, &arguments, w)
-                    {
-                        s.say(&e);
-                    }
-                }
-                DapEvent::Event { event, body } if event == "output" => {
-                    let (category, text) = protocol::output(&body);
-                    if category != "telemetry" {
-                        s.console.push_str(&text);
-                        s.changed = true;
-                    }
-                }
-                // The first session's end is the program's.
-                DapEvent::Event { event, .. } if event == "terminated" && i == 0 => {
-                    if s.phase != Phase::Ended {
-                        s.phase = Phase::Ended;
-                        s.client = None;
-                        s.end_parents();
-                        s.resumed();
-                        out.push(Effect::Resumed);
-                        out.push(Effect::Ended);
-                    }
-                    break;
-                }
-                _ => {}
-            }
-        }
-        for (id, v) in verified {
-            if let Some(b) = self.breakpoints.list.iter_mut().find(|b| b.id == id) {
-                b.verified = Some(v);
+            if i == self.current {
+                out.extend(effects);
+            } else {
+                out.extend(
+                    effects
+                        .into_iter()
+                        .filter(|e| matches!(e, Effect::Notice(_))),
+                );
             }
         }
         out
@@ -2771,7 +3643,7 @@ impl Debug {
     /// session stays shown as before.
     pub fn sync_empty(&self, tree: &mut WidgetTree) {
         if let Some(e) = *self.empty.borrow() {
-            let none = self.session.is_none() && self.shown_name.is_empty();
+            let none = self.sessions.is_empty();
             if tree.is_hidden(e) == none {
                 tree.set_hidden(e, !none);
             }
@@ -2866,8 +3738,8 @@ impl Debug {
         {
             self.hover = None;
         }
-        // The toolbar: what applies now.
-        let phase = self.session.as_ref().map(|s| s.phase);
+        // The toolbar: what applies now, and Mute Breakpoints on or off.
+        let phase = self.session().map(|s| s.phase);
         let stopped = phase == Some(Phase::Stopped);
         let alive = phase.is_some_and(|p| p != Phase::Ended);
         let enabled: Vec<bool> = TOOLBAR
@@ -2875,26 +3747,109 @@ impl Debug {
             .map(|(r, _)| match r {
                 Request::Pause => phase == Some(Phase::Running),
                 Request::Stop => alive,
-                Request::ShowBreakpoints => true,
+                Request::Rerun | Request::Mute => phase.is_some(),
+                Request::ShowBreakpoints | Request::More => true,
                 _ => stopped,
             })
             .collect();
-        if enabled != self.shown_tools {
-            self.shown_tools = enabled.clone();
-            if let Some(b) = tree.get_mut_quiet::<IconBar>(ids.toolbar) {
-                let rects: Vec<_> = enabled
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, on)| b.set_enabled(i, *on))
-                    .collect();
-                for r in rects {
-                    tree.invalidate(r);
+        let muted = self.muted();
+        if let Some(b) = tree.get_mut_quiet::<IconBar>(ids.toolbar) {
+            let mut rects: Vec<Rect> = Vec::new();
+            if enabled != self.shown_tools {
+                rects.extend(
+                    enabled
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, on)| b.set_enabled(i, *on)),
+                );
+            }
+            rects.extend(b.set_on(MUTE_BUTTON, muted));
+            for r in rects {
+                tree.invalidate(r);
+            }
+        }
+        self.shown_tools = enabled;
+        // The More menu: opened below its button; a row chosen.
+        if std::mem::take(&mut self.more_wanted) {
+            self.show_more(tree, ids.toolbar);
+        }
+        if let Some((menu, chosen)) = self.more_menu.take() {
+            match chosen.take() {
+                Some(i) => {
+                    tree.close_overlay(menu);
+                    self.requests.borrow_mut().push(Request::MoreChosen(i));
+                }
+                None if tree.is_overlay(menu) => self.more_menu = Some((menu, chosen)),
+                None => {}
+            }
+        }
+        // A Variables row's menu (S14), in its tree's window.
+        if let Some((vt, row, at)) = self.row_menu_wanted.take() {
+            self.show_row_menu(tree, vt, row, at);
+        }
+        if let Some(m) = self.row_menu.take() {
+            let t = match m.win {
+                Some(w) => tree.window_tree(w),
+                None => Some(&mut *tree),
+            };
+            if let Some(t) = t {
+                match m.chosen.take() {
+                    Some(id) => {
+                        t.close_overlay(m.overlay);
+                        self.requests
+                            .borrow_mut()
+                            .push(Request::RowAction(m.tree, m.row, id));
+                    }
+                    None if t.is_overlay(m.overlay) => self.row_menu = Some(m),
+                    None => {}
                 }
             }
         }
-        let Some(s) = &mut self.session else { return };
-        if s.name != self.shown_name {
-            self.shown_name = s.name.clone();
+        // New Watch: the watch field.
+        if std::mem::take(&mut self.focus_watch) {
+            tree.set_focus(Some(ids.watch));
+        }
+        // Set Value or Edit Watch from the menu: over the row as drawn.
+        if let Some((kind, i)) = self.edit_wanted.take() {
+            let b = tree.frame(ids.vars);
+            let x = match kind {
+                EditKind::Value => tree
+                    .get_mut_quiet::<Vars>(ids.vars)
+                    .and_then(|v| v.value_x.get(&i).copied())
+                    .unwrap_or(120.0),
+                EditKind::Watch => 26.0,
+            };
+            let at = Rect::new(b.x + x - 2.0, b.y + i as f32 * ROW, 1.0, ROW);
+            self.edit_row(tree, kind, i, at);
+        }
+        self.sync_inspects(tree);
+        // The sessions' tabs in the header.
+        let titles: Vec<String> = self.sessions.iter().map(|s| s.name.clone()).collect();
+        if let Some(bar) = *self.title_tabs.borrow()
+            && let Some(b) = tree.get_mut_quiet::<TabBar>(bar)
+            && (titles != self.shown_tabs || b.selected() != Some(self.current))
+        {
+            self.shown_tabs = titles.clone();
+            b.set_tabs(
+                self.sessions
+                    .iter()
+                    .map(|s| TabItem {
+                        title: s.name.clone(),
+                        icon: Some(oxide_ui::icons::run_debug().clone()),
+                        ..Default::default()
+                    })
+                    .collect(),
+                (!self.sessions.is_empty()).then_some(self.current),
+            );
+            tree.get_mut::<TabBar>(bar);
+            tree.set_needs_layout();
+        }
+        let Some(s) = self.sessions.get_mut(self.current) else {
+            return;
+        };
+        if Some(s.id) != self.shown_session {
+            self.shown_session = Some(s.id);
+            s.changed = true;
             self.console_shown = 0;
             if let Some(e) = tree.get_mut::<EditorView>(ids.console) {
                 let len = e.buffer.len_chars();
@@ -2983,6 +3938,240 @@ impl Debug {
             fit(tree, h.vars, &s.hover);
         }
         tree.set_needs_layout();
+    }
+
+    /// Row `row`'s menu at `at` in `vt`'s window (S14).
+    fn show_row_menu(&mut self, main: &mut WidgetTree, vt: VarTree, row: usize, at: (f32, f32)) {
+        use oxide_ui::kit::widgets::ContextMenu;
+        if let Some(m) = self.row_menu.take() {
+            let t = match m.win {
+                Some(w) => main.window_tree(w),
+                None => Some(&mut *main),
+            };
+            if let Some(t) = t {
+                t.close_overlay(m.overlay);
+            }
+        }
+        let entries = self.row_menu_entries(vt, row);
+        let win = match vt {
+            VarTree::Inspect(n) => self.inspects.iter().find(|w| w.n == n).map(|w| w.win),
+            _ => None,
+        };
+        let t = match win {
+            Some(w) => main.window_tree(w),
+            None => Some(main),
+        };
+        let Some(t) = t else { return };
+        let chosen: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
+        let overlay = ContextMenu::show(t, entries, at, chosen.clone());
+        self.row_menu = Some(RowMenu {
+            overlay,
+            chosen,
+            tree: vt,
+            row,
+            win,
+        });
+    }
+
+    /// The Inspect windows (S14): those closed let go, one asked for
+    /// opened, and each one's tree kept up with its value.
+    fn sync_inspects(&mut self, main: &mut WidgetTree) {
+        let closes: Vec<u32> = self.inspect_closes.borrow_mut().drain(..).collect();
+        for n in closes {
+            if let Some(w) = self.inspects.iter().find(|w| w.n == n) {
+                main.close_window(w.win);
+            }
+        }
+        let mut gone = Vec::new();
+        self.inspects.retain(|w| {
+            let open = main.window(w.win).is_some();
+            if !open {
+                gone.push(w.n);
+            }
+            open
+        });
+        for s in &mut self.sessions {
+            for n in &gone {
+                s.inspect.remove(n);
+            }
+        }
+        if let Some(n) = self.inspect_wanted.take() {
+            self.open_inspect(main, n);
+        }
+        for w in &self.inspects {
+            let s = self.sessions.iter().find(|s| s.id == w.session);
+            let rows = s
+                .and_then(|s| s.inspect.get(&w.n))
+                .cloned()
+                .unwrap_or_default();
+            let message = match s.map(|s| s.phase) {
+                Some(Phase::Stopped) => "…",
+                Some(Phase::Ended) | None => "The session has ended",
+                _ => "Not available while the program runs",
+            };
+            let Some(t) = main.window_tree(w.win) else {
+                continue;
+            };
+            let changed = t
+                .get_mut_quiet::<Vars>(w.vars)
+                .is_some_and(|v| v.rows != rows || v.message != message);
+            if changed {
+                if let Some(v) = t.get_mut::<Vars>(w.vars) {
+                    v.rows = rows;
+                    v.message = message.into();
+                    v.selected = v.selected.filter(|&i| i < v.rows.len());
+                }
+                let f = t.frame(w.vars);
+                t.invalidate(f);
+                t.set_needs_layout();
+            }
+        }
+    }
+
+    /// Open Inspect window `n` (IntelliJ's `XInspectDialog`): a window of
+    /// its own titled with the value's name, over the IDE (each next one a
+    /// little lower and to the right), its tree the value's.
+    fn open_inspect(&mut self, main: &mut WidgetTree, n: u32) {
+        use oxide_ui::kit::{WindowSpec, WindowStyle};
+        let Some(s) = self.sessions.iter().find(|s| s.inspect.contains_key(&n)) else {
+            return;
+        };
+        let session = s.id;
+        let name = s
+            .inspect
+            .get(&n)
+            .and_then(|r| r.first())
+            .map(|r| r.var.name.clone())
+            .unwrap_or_default();
+        let (ox, oy) = main.screen_origin();
+        let size = main
+            .root()
+            .map(|r| main.frame(r))
+            .map_or((1200.0, 800.0), |f| (f.w, f.h));
+        let (w, h) = (460.0, 340.0);
+        let k = self.inspects.len() as f32 * 24.0;
+        let frame = Rect::new(
+            ox + ((size.0 - w) / 2.0).max(0.0) + k,
+            oy + ((size.1 - h) / 2.0).max(0.0) + k,
+            w,
+            h,
+        );
+        let win = main.open_window(
+            WindowSpec {
+                title: name.clone(),
+                frame,
+                min_size: (240.0, 160.0),
+                style: WindowStyle::Titled {
+                    title_bar: INSPECT_TITLE_BAR,
+                    maximizable: true,
+                },
+            },
+            InspectRoot {
+                n,
+                title: name,
+                closes: self.inspect_closes.clone(),
+            },
+        );
+        let Some(t) = main.window_tree(win) else {
+            return;
+        };
+        let Some(root) = t.root() else { return };
+        let body = t.add_child(
+            root,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Column,
+                flex_grow: 1.0,
+                min_size: oxide_ui::kit::taffy::Size {
+                    width: LengthPercentageAuto::length(0.0),
+                    height: LengthPercentageAuto::length(0.0),
+                },
+                ..Default::default()
+            }),
+        );
+        let (_, doc) = scroll_view(t, body, Style::default());
+        let vars = t.add_child(
+            doc,
+            Vars {
+                tree: VarTree::Inspect(n),
+                value_x: Default::default(),
+                watches: 0,
+                rows: Vec::new(),
+                selected: Some(0),
+                message: "…".into(),
+                requests: self.requests.clone(),
+            },
+        );
+        t.set_focus(Some(vars));
+        self.inspects.push(InspectWin {
+            n,
+            win,
+            vars,
+            session,
+        });
+    }
+
+    /// Is the shown session's console ready for expressions (S14)?
+    fn console_ready(&self) -> bool {
+        false
+    }
+
+    /// The toolbar's More menu (IntelliJ's `TopToolbar3.Extra`), below
+    /// its button.
+    fn show_more(&mut self, tree: &mut WidgetTree, toolbar: WidgetId) {
+        use oxide_ui::kit::widgets::{ContextMenu, MenuEntry, MenuRow};
+        if let Some((m, _)) = self.more_menu.take()
+            && tree.is_overlay(m)
+        {
+            tree.close_overlay(m);
+            return;
+        }
+        let Some(r) = tree
+            .get_mut_quiet::<IconBar>(toolbar)
+            .map(|b| b.button_rect(MORE_BUTTON))
+        else {
+            return;
+        };
+        let stopped = self.stopped();
+        let row = |title: &str, keys: &str, id: usize, icon: &Icon, on: bool| {
+            let mut m = MenuRow::new(title, id).icon(icon);
+            m.keys = keys.into();
+            m.enabled = on;
+            MenuEntry::Item(m)
+        };
+        let mut unmute = MenuRow::new("Unmute Breakpoints on Session Finish", MORE_UNMUTE_ON_STOP);
+        if self.unmute_on_stop {
+            unmute = unmute.icon(oxide_ui::icons::actions_checked());
+        }
+        let entries = vec![
+            row(
+                "Run to Cursor",
+                "⌥F9",
+                MORE_RUN_TO_CURSOR,
+                oxide_ui::icons::run_to_cursor(),
+                stopped,
+            ),
+            MenuEntry::Separator,
+            row(
+                "Show Execution Point",
+                "⌥F10",
+                MORE_EXECUTION_POINT,
+                oxide_ui::icons::run_show_current_frame(),
+                stopped,
+            ),
+            MenuEntry::Separator,
+            row(
+                "Evaluate Expression…",
+                "⌥F8",
+                MORE_EVALUATE,
+                oxide_ui::icons::run_evaluate(),
+                stopped,
+            ),
+            MenuEntry::Separator,
+            MenuEntry::Item(unmute),
+        ];
+        let chosen: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
+        let menu = ContextMenu::show(tree, entries, (r.x, r.y + r.h), chosen.clone());
+        self.more_menu = Some((menu, chosen));
     }
 
     /// A tree in a popup: a fixed-width box with a scrolling tree.
@@ -3088,7 +4277,7 @@ impl Debug {
             }),
         );
         tree.set_focus(Some(field));
-        if let Some(s) = &mut self.session {
+        if let Some(s) = self.sessions.get_mut(self.current) {
             s.eval.clear();
         }
         if !expr.trim().is_empty() {
@@ -3136,7 +4325,7 @@ impl Debug {
             editor,
             word,
         });
-        if let Some(s) = &mut self.session {
+        if let Some(s) = self.sessions.get_mut(self.current) {
             s.changed = true;
         }
     }
@@ -3159,7 +4348,7 @@ impl Debug {
     /// function (from its name's line down to the execution line) that
     /// mentions it, several on a line side by side.
     pub fn inline_values(&self, path: &Path, text: &str) -> Vec<(usize, String)> {
-        let Some(s) = &self.session else {
+        let Some(s) = self.session() else {
             return Vec::new();
         };
         if s.phase != Phase::Stopped {
@@ -3202,8 +4391,8 @@ impl Debug {
     pub fn values_version(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        if let Some(s) = &self.session {
-            (s.refresh, s.frame).hash(&mut h);
+        if let Some(s) = self.session() {
+            (s.id, s.refresh, s.frame).hash(&mut h);
             for v in s.locals() {
                 (&v.name, &v.value).hash(&mut h);
             }
@@ -3211,10 +4400,15 @@ impl Debug {
         h.finish()
     }
 
+    /// The selected frame's function's name, while stopped.
+    pub fn stopped_function(&self) -> Option<String> {
+        let s = self.session().filter(|s| s.phase == Phase::Stopped)?;
+        s.frames.get(s.frame).map(|f| f.name.clone())
+    }
+
     /// The selected frame's place, while stopped.
     pub fn stopped_at(&self) -> Option<(PathBuf, usize)> {
-        self.session
-            .as_ref()
+        self.session()
             .filter(|s| s.phase == Phase::Stopped)
             .and_then(|s| s.place())
     }
@@ -3227,6 +4421,76 @@ impl Debug {
     /// The window's requests since the last frame.
     pub fn take_requests(&self) -> Vec<Request> {
         self.requests.borrow_mut().drain(..).collect()
+    }
+}
+
+/// Where `name` is first mentioned in the stopped `function` (from its
+/// line down to `line`, as inline values look): a local's declaration, for
+/// Jump to Source (S14). 0-based line and character column.
+pub fn first_mention(
+    text: &str,
+    line: usize,
+    function: &str,
+    name: &str,
+) -> Option<(usize, usize)> {
+    let lines: Vec<&str> = text.lines().collect();
+    if line >= lines.len() || name.is_empty() {
+        return None;
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let word_at = |l: &str, w: &str| {
+        l.match_indices(w).find_map(|(i, _)| {
+            let before = l[..i].chars().next_back();
+            let after = l[i + w.len()..].chars().next();
+            (!before.is_some_and(is_word) && !after.is_some_and(is_word)).then_some(i)
+        })
+    };
+    let short = function.rsplit("::").next().unwrap_or(function);
+    let short = short.split(['<', '{', '(']).next().unwrap_or(short);
+    let short = short.rsplit('.').next().unwrap_or(short);
+    let start = (!short.is_empty())
+        .then(|| {
+            (0..=line)
+                .rev()
+                .take(400)
+                .find(|&i| word_at(lines[i], short).is_some())
+        })
+        .flatten()
+        .unwrap_or(line.saturating_sub(200));
+    (start..=line).find_map(|i| {
+        let at = word_at(lines[i], name)?;
+        Some((i, lines[i][..at].chars().count()))
+    })
+}
+
+/// A type as debuggers name it (`&mut alloc::vec::Vec<app::Todo>`,
+/// `struct Point *`, `std::string`): its declaration's name and the path
+/// before it (`Vec`, `alloc::vec`), for Jump to Type Source (S14).
+pub fn type_name(ty: &str) -> (String, String) {
+    let mut t = ty.trim();
+    // References, pointers and keywords around it.
+    loop {
+        let before = t;
+        for p in [
+            "&mut ", "&", "*const ", "*mut ", "const ", "struct ", "class ", "enum ", "union ",
+            "dyn ", "impl ",
+        ] {
+            if let Some(rest) = t.strip_prefix(p) {
+                t = rest.trim_start();
+            }
+        }
+        t = t.trim_end_matches(['*', '&', ' ']);
+        if t == before {
+            break;
+        }
+    }
+    // Generic arguments and array sizes after the name.
+    let end = t.find(['<', '[', '(']).unwrap_or(t.len());
+    let path = t[..end].trim();
+    let sep = if path.contains("::") { "::" } else { "." };
+    match path.rsplit_once(sep) {
+        Some((before, name)) => (name.to_string(), before.to_string()),
+        None => (path.to_string(), String::new()),
     }
 }
 
@@ -3289,6 +4553,10 @@ fn inline_values<'a>(
 }
 
 #[cfg(test)]
+#[path = "debug_tests.rs"]
+pub(crate) mod session_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -3300,6 +4568,7 @@ mod tests {
             value: value.into(),
             ty: None,
             variables_reference: 0,
+            ..Default::default()
         };
         let locals = [var("tags", "size=1"), var("count", "1"), var("unset", "?")];
         let values = inline_values(text, 8, "app::tests::adds", locals.iter());
@@ -3382,6 +4651,7 @@ mod tests {
                 value: "1".into(),
                 ty: None,
                 variables_reference: r,
+                ..Default::default()
             },
             expanded: false,
         };

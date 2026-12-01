@@ -1396,6 +1396,17 @@ pub type HighlighterFor = Box<dyn Fn(&Path) -> Highlighter>;
 /// label) and its value (ADR 0016).
 type SelectedDestination = (run_configs::Destinations, Vec<(String, String)>, String);
 
+/// Jump to Type Source's search (S14): the type as the debugger named
+/// it, its name and path, the `workspace/symbol` requests still out, and
+/// what's come back.
+struct TypeJump {
+    ty: String,
+    name: String,
+    path: String,
+    asked: Vec<(usize, oxide_lsp::RequestId)>,
+    found: Vec<oxide_lsp::WorkspaceSymbol>,
+}
+
 pub struct Workbench {
     pub root_dir: PathBuf,
     /// The current editor group (where files open and tab actions apply).
@@ -2161,6 +2172,8 @@ pub struct Workbench {
     ctx_commands: Vec<CtxCommand>,
     /// The next diff of texts is titled by its path alone (D-623).
     diff_tab_as_path: bool,
+    /// Jump to Type Source's symbol search in flight (S14).
+    type_jump: Option<TypeJump>,
     /// Collapsed folds per file, remembered (D-214), and each open
     /// editor's fold generation as last seen.
     fold_memory: std::collections::HashMap<PathBuf, Vec<(usize, usize)>>,
@@ -2522,12 +2535,24 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         ("f7", DIFF_NEXT, "Next Difference"),
         ("shift+f7", DIFF_PREV, "Previous Difference"),
         ("f4", DIFF_JUMP_TO_SOURCE, "Jump to Source"),
+        // A Variables row's (S14), after a diff's.
+        ("f4", debug::JUMP_TO_SOURCE, "Jump to Source"),
+        (
+            "shift+f4",
+            debug::JUMP_TO_TYPE_SOURCE,
+            "Jump to Type Source",
+        ),
         ("f8", debug::STEP_OVER, "Step Over"),
         ("f7", debug::STEP_INTO, "Step Into"),
         ("shift+f8", debug::STEP_OUT, "Step Out"),
         ("cmd+f8", debug::TOGGLE_BREAKPOINT, "Toggle Line Breakpoint"),
         ("alt+f8", debug::EVALUATE, "Evaluate Expression…"),
         ("alt+f9", debug::RUN_TO_CURSOR, "Run to Cursor"),
+        (
+            "alt+f10",
+            debug::SHOW_EXECUTION_POINT,
+            "Show Execution Point",
+        ),
         ("cmd+shift+f8", debug::VIEW_BREAKPOINTS, "View Breakpoints…"),
         ("f2", debug::SET_VALUE, "Set Value…"),
         ("cmd+l", GOTO_LINE, "Line/Column…"),
@@ -2608,6 +2633,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (TOGGLE_COMPACT, "Compact Mode"),
         (debug::PAUSE, "Pause Program"),
         (debug::RELOAD_CLASSES, "Reload Changed Classes"),
+        (debug::MUTE_BREAKPOINTS, "Mute Breakpoints"),
         (run::EDIT_CONFIGS, "Edit Configurations…"),
         (builds::BUILD_CONFIGURATION, "Build Selected Configuration"),
         (builds::BUILD_AGAIN, "Build Again"),
@@ -3670,6 +3696,7 @@ impl Workbench {
             failed_marks: std::collections::HashMap::new(),
             ctx_commands: Vec::new(),
             diff_tab_as_path: false,
+            type_jump: None,
             preview_parse: None,
             find_rerun: None,
             fold_memory: std::collections::HashMap::new(),
@@ -9021,6 +9048,17 @@ impl Workbench {
             && self.run.busy(name)
     }
 
+    /// Would debugging it ask first? As [`rerun_needs_asking`], for a
+    /// session of it that's still going (S14).
+    fn debug_rerun_needs_asking(&self, name: &str) -> bool {
+        self.settings.bool("run.confirm_rerun")
+            && self
+                .run_configs
+                .get(name)
+                .is_some_and(|c| !c.options.parallel && c.kind != run_configs::COMPOUND)
+            && self.debug.is_debugging(name)
+    }
+
     /// The question (D-642), IntelliJ's words: Stop and Rerun runs it
     /// (the running one stops as its tab is reused), Cancel leaves it.
     fn poll_rerun_ask(&mut self, tree: &mut WidgetTree) {
@@ -9103,8 +9141,9 @@ impl Workbench {
 
     /// Debug a configuration, after the steps before it launches (D-615).
     fn debug_configuration(&mut self, tree: &mut WidgetTree, name: &str) {
-        // Running already: asked first, as a run is (D-642).
-        if self.rerun_needs_asking(name) {
+        // Running or being debugged already: asked first, as a run is
+        // (D-642); Stop and Rerun replaces the session in its tab (S14).
+        if self.rerun_needs_asking(name) || self.debug_rerun_needs_asking(name) {
             self.rerun_ask_name = Some((name.to_string(), true));
             if let Some(w) = &self.waker {
                 w.wake();
@@ -9966,7 +10005,10 @@ impl Workbench {
         if let Some(f) = &plan.hosted_by {
             self.analysis.ensure_server(f, &waker);
         }
-        self.debug.start(plan, spec, &waker);
+        // A tab of its own unless it replaces this configuration's
+        // session ("Allow multiple instances", S14).
+        self.debug
+            .start(plan, spec, &(&waker).into(), c.options.parallel);
         let tw = Action::new("toolwindow.debug");
         if let Some((a, w)) = self.find_tool_window(&tw)
             && !(self.areas[a].shown == Some(w) && self.area_visible(tree, a))
@@ -10046,12 +10088,7 @@ impl Workbench {
 
     /// Is this configuration running, or being debugged (D-641)?
     fn config_active(&self, tree: &mut WidgetTree, name: &str) -> bool {
-        self.run.is_running(tree, name)
-            || self
-                .debug
-                .session
-                .as_ref()
-                .is_some_and(|s| s.name == name && s.phase != debug::Phase::Ended)
+        self.run.is_running(tree, name) || self.debug.is_debugging(name)
     }
 
     /// A configuration's inline buttons in the run widget's list (D-641),
@@ -10575,14 +10612,9 @@ impl Workbench {
         let debuggable = kind.is_some_and(|t| t.debug.is_some());
         // Rerun while the selected one runs (or is debugged); Stop while
         // anything does.
-        let running = name.as_deref().is_some_and(|n| {
-            self.run.is_running(tree, n)
-                || self
-                    .debug
-                    .session
-                    .as_ref()
-                    .is_some_and(|s| s.name == n && s.phase != debug::Phase::Ended)
-        });
+        let running = name
+            .as_deref()
+            .is_some_and(|n| self.run.is_running(tree, n) || self.debug.is_debugging(n));
         let stoppable = self.run.running() || self.debug.running();
         self.sync_destination(tree);
         let changed = tree
@@ -10736,13 +10768,15 @@ impl Workbench {
             effects.extend(self.debug.act(r));
         }
         self.debug.poll_edit(tree);
-        effects.extend(self.debug.poll(self.waker.as_ref()));
-        let mut here: Option<(PathBuf, usize)> = self
-            .debug
-            .session
-            .as_ref()
-            .filter(|s| s.phase == debug::Phase::Stopped)
-            .and_then(|s| s.place());
+        self.poll_type_jump(tree);
+        // Without the UI's waker (tests), sessions are polled each frame.
+        let wake = (!self.debug.sessions.is_empty()).then(|| {
+            self.waker
+                .as_ref()
+                .map_or_else(|| debug::Waker::new(|| {}), debug::Waker::from)
+        });
+        effects.extend(self.debug.poll(wake.as_ref()));
+        let mut here: Option<(PathBuf, usize)> = self.debug.stopped_at();
         for e in effects {
             match e {
                 debug::Effect::Show(p, l) => {
@@ -10762,12 +10796,31 @@ impl Workbench {
                     }
                 }
                 debug::Effect::Stopped => self.debug.stopped_anywhere(),
+                // Rerun (S14): the configuration debugged again, in the
+                // session's tab, without asking (as the Run window's).
+                debug::Effect::Rerun(name) => self.debug_now_after_steps(tree, &name),
+                // The Variables menu's (S14).
+                debug::Effect::CopyText(t) => oxide_ui::clipboard::set(&t),
+                debug::Effect::CompareWithClipboard(value) => {
+                    // IntelliJ's `createClipboardVsValue`.
+                    let clip = oxide_ui::clipboard::get().unwrap_or_default();
+                    let path = self.root_dir.join("Clipboard vs Value");
+                    self.diff_tab_as_path = true;
+                    self.open_diff_texts(tree, &path, clip, value, "Clipboard", "Value");
+                    self.diff_tab_as_path = false;
+                }
+                debug::Effect::Evaluate(expr) => self.show_evaluate_of(tree, &expr),
+                debug::Effect::GoTo(p, l, c) => {
+                    self.open_and_focus(tree, &p, Some((l as u32, c as u32)));
+                }
+                debug::Effect::GoToLocal(name) => self.go_to_local(tree, &name),
+                debug::Effect::GoToType(ty) => self.go_to_type(&ty),
             }
         }
         // Breakpoints, the execution line and inline values (D-179) in
         // every editor showing a file.
         for (editor, path) in self.all_docs() {
-            let marks = self.debug.breakpoints.marks(&path);
+            let marks = self.debug.marks(&path);
             let line = here.as_ref().filter(|(p, _)| *p == path).map(|(_, l)| *l);
             let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
                 continue;
@@ -10806,6 +10859,114 @@ impl Workbench {
             }
         }
         self.debug.sync_ui(tree);
+    }
+
+    /// Evaluate Expression with `expr` (the Variables menu's, S14): below
+    /// the active editor's caret, else at the window's top.
+    fn show_evaluate_of(&mut self, tree: &mut WidgetTree, expr: &str) {
+        let anchor = self
+            .editors
+            .active()
+            .and_then(|d| {
+                let e = tree.get_mut_quiet::<EditorView>(d.editor)?;
+                Some(e.char_rect(e.buffer.caret()))
+            })
+            .unwrap_or_else(|| tree.frame(self.main));
+        self.debug.show_evaluate(tree, anchor, expr);
+    }
+
+    /// Jump to Source for a local (S14): its first mention in the stopped
+    /// function, its declaration.
+    fn go_to_local(&mut self, tree: &mut WidgetTree, name: &str) {
+        let (Some((path, line)), Some(function)) =
+            (self.debug.stopped_at(), self.debug.stopped_function())
+        else {
+            return;
+        };
+        let open = self.all_docs().into_iter().find(|(_, p)| *p == path);
+        let text = match open.and_then(|(e, _)| tree.get_mut_quiet::<EditorView>(e)) {
+            Some(e) => e.buffer.text(),
+            None => oxide_text::read_text(&path)
+                .map(|t| t.0)
+                .unwrap_or_default(),
+        };
+        match debug::first_mention(&text, line, &function, name) {
+            Some((l, c)) => self.open_and_focus(tree, &path, Some((l as u32, c as u32))),
+            None => self.notice = Some(format!("No source for '{name}'")),
+        }
+    }
+
+    /// Jump to Type Source (S14): the type's name looked for among the
+    /// workspace's symbols; the answer's taken in `poll_type_jump`.
+    fn go_to_type(&mut self, ty: &str) {
+        let (name, path) = debug::type_name(ty);
+        if name.is_empty() {
+            self.notice = Some(format!("No source for type '{ty}'"));
+            return;
+        }
+        let asked = self.analysis.workspace_symbols(&name);
+        if asked.is_empty() {
+            self.notice = Some(format!("No source for type '{ty}'"));
+            return;
+        }
+        self.type_jump = Some(TypeJump {
+            ty: ty.to_string(),
+            name,
+            path,
+            asked,
+            found: Vec::new(),
+        });
+    }
+
+    /// Jump to Type Source's answers: once every server has answered, the
+    /// type's declaration (a type-like symbol of that very name, the one
+    /// whose container matches the type's path first, the project's
+    /// before a library's).
+    fn poll_type_jump(&mut self, tree: &mut WidgetTree) {
+        let Some(j) = &mut self.type_jump else {
+            return;
+        };
+        let mut i = 0;
+        while i < self.analysis.symbol_results.len() {
+            let (s, id, _) = &self.analysis.symbol_results[i];
+            if let Some(k) = j.asked.iter().position(|a| a.0 == *s && a.1 == *id) {
+                let (_, _, symbols) = self.analysis.symbol_results.remove(i);
+                j.asked.remove(k);
+                j.found.extend(symbols);
+            } else {
+                i += 1;
+            }
+        }
+        if !j.asked.is_empty() {
+            return;
+        }
+        let Some(j) = self.type_jump.take() else {
+            return;
+        };
+        // LSP's class, interface, enum, struct and type parameter kinds,
+        // and module for a type alias some servers file so.
+        const TYPE_KINDS: [u32; 6] = [5, 10, 11, 23, 26, 2];
+        let root = self.root_dir.clone();
+        let best = j
+            .found
+            .iter()
+            .filter(|s| s.name == j.name && TYPE_KINDS.contains(&s.kind))
+            .max_by_key(|s| {
+                let container = s.container.clone().unwrap_or_default();
+                let path_match = !j.path.is_empty()
+                    && (container == j.path
+                        || j.path.ends_with(&container) && !container.is_empty());
+                let in_project =
+                    oxide_lsp::uri_to_path(&s.uri).is_some_and(|p| p.starts_with(&root));
+                (path_match, in_project)
+            });
+        match best.and_then(|s| Some((oxide_lsp::uri_to_path(&s.uri)?, s.range))) {
+            Some((p, range)) => {
+                let at = range.map(|r| (r.start.line, r.start.character));
+                self.open_and_focus(tree, &p, at);
+            }
+            None => self.notice = Some(format!("No source for type '{}'", j.ty)),
+        }
     }
 
     /// Evaluate Expression (⌥F8): the selection, else the expression at
@@ -16261,11 +16422,13 @@ impl Workbench {
                             MenuItem::Action(debug::PAUSE),
                             MenuItem::Separator,
                             MenuItem::Action(debug::RUN_TO_CURSOR),
+                            MenuItem::Action(debug::SHOW_EXECUTION_POINT),
                             MenuItem::Action(debug::EVALUATE),
                             MenuItem::Action(debug::RELOAD_CLASSES),
                             MenuItem::Separator,
                             MenuItem::Action(debug::TOGGLE_BREAKPOINT),
                             MenuItem::Action(debug::VIEW_BREAKPOINTS),
+                            MenuItem::Action(debug::MUTE_BREAKPOINTS),
                         ],
                     ),
                 );
@@ -22551,6 +22714,11 @@ impl Workbench {
         {
             // ⌘R in the Run window: run it again (IntelliJ's Rerun).
             self.run.rerun_current();
+        } else if *action == actions::REPLACE
+            && tree.focused().is_some_and(|f| self.debug.contains(tree, f))
+        {
+            // ⌘R in the Debug window: its session again (S14).
+            self.debug.push_request(debug::Request::Rerun);
         } else if *action == run::RUN || *action == run::RUN_CONTEXT {
             self.run_or_debug(tree, false, *action == run::RUN_CONTEXT);
         } else if *action == actions::RUN_ANYTHING {
@@ -22770,6 +22938,11 @@ impl Workbench {
             (debug::STEP_OVER, debug::Request::StepOver),
             (debug::STEP_INTO, debug::Request::StepInto),
             (debug::STEP_OUT, debug::Request::StepOut),
+            (
+                debug::SHOW_EXECUTION_POINT,
+                debug::Request::ShowExecutionPoint,
+            ),
+            (debug::MUTE_BREAKPOINTS, debug::Request::Mute),
         ]
         .iter()
         .find(|(a, _)| a == action)
@@ -22780,7 +22953,7 @@ impl Workbench {
             self.show_evaluate(tree);
         } else if *action == debug::RELOAD_CLASSES {
             if let Some(w) = self.waker.clone() {
-                self.debug.reload_classes(&w);
+                self.debug.reload_classes(&(&w).into());
             }
         } else if *action == debug::RUN_TO_CURSOR {
             self.run_to_cursor(tree);
@@ -23588,12 +23761,9 @@ impl WindowDelegate for Workbench {
             ]
             .contains(action)
                 && self.debug.stopped())
-            || (*action == debug::PAUSE
-                && self
-                    .debug
-                    .session
-                    .as_ref()
-                    .is_some_and(|s| s.phase == debug::Phase::Running))
+            || (*action == debug::PAUSE && self.debug.going())
+            || (*action == debug::SHOW_EXECUTION_POINT && self.debug.stopped())
+            || (*action == debug::MUTE_BREAKPOINTS && self.debug.session().is_some())
             || (self.find_tool_window(action).is_some() && self.tool_window_available(action))
             || (*action == actions::FILE_STRUCTURE && self.editors.active().is_some())
             || (*action == SELECT_OPENED_FILE && self.editors.active().is_some())
@@ -24289,7 +24459,7 @@ impl WindowDelegate for Workbench {
         self.save_state(tree);
         // Programs on pipes don't end with the IDE by themselves (D-178).
         self.run.terminate_all(tree);
-        self.debug.stop();
+        self.debug.stop_all();
     }
 
     fn wake(&mut self, tree: &mut WidgetTree, _cx: &mut Cx) {
@@ -31746,6 +31916,101 @@ mod tests {
         let empty = wb.debug.empty_state().unwrap();
         assert!(!tree.is_hidden(empty));
         assert!(wb.debug.take_empty_links().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Variables menu in the workbench (S14): the menu shows; Copy
+    /// Value reaches the clipboard (the tests' stand-in); Compare opens a
+    /// diff; Jump to Source opens the adapter's place, and a local's
+    /// declaration; Inspect opens a window, closed with ⌘W.
+    #[test]
+    fn the_variables_menu_reaches_the_workbench() {
+        use debug::session_tests as t;
+        let (mut tree, mut wb, dir) = bench();
+        let src = t::rich_source();
+        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+        std::fs::write(&src, t::RICH_TEXT).unwrap();
+        let fake = t::Fake::start(t::rich);
+        let (p, s) = t::plan("A", &fake);
+        wb.debug.start(p, s, &debug::Waker::new(|| {}), false);
+        let until =
+            |wb: &mut Workbench, tree: &mut WidgetTree, done: &dyn Fn(&Workbench) -> bool| {
+                let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !done(wb) && std::time::Instant::now() < end {
+                    wb.run_debug(tree);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                wb.run_debug(tree);
+            };
+        until(&mut wb, &mut tree, &|wb| wb.debug.running());
+        until(&mut wb, &mut tree, &|_| {
+            !fake.requests("configurationDone").is_empty()
+        });
+        fake.event(
+            "stopped",
+            serde_json::json!({ "reason": "breakpoint", "threadId": 1 }),
+        );
+        until(&mut wb, &mut tree, &|wb| {
+            wb.debug.session().is_some_and(|s| s.vars.len() == 2)
+        });
+        let row = |wb: &Workbench, name: &str| {
+            wb.debug
+                .session()
+                .unwrap()
+                .vars
+                .iter()
+                .position(|r| r.var.name == name)
+                .unwrap()
+        };
+        let (count, todo) = (row(&wb, "count"), row(&wb, "todo"));
+        let act = |wb: &mut Workbench, tree: &mut WidgetTree, i: usize, id: usize| {
+            wb.debug
+                .push_request(debug::Request::RowAction(debug::VarTree::Frame, i, id));
+            wb.run_debug(tree);
+        };
+        // The menu.
+        let overlays = tree.overlays().len();
+        wb.debug.push_request(debug::Request::RowMenu(
+            debug::VarTree::Frame,
+            count,
+            (200.0, 200.0),
+        ));
+        wb.run_debug(&mut tree);
+        assert_eq!(tree.overlays().len(), overlays + 1, "the menu");
+        // Copy Value; Compare Value with Clipboard.
+        act(&mut wb, &mut tree, count, debug::ROW_COPY_VALUE);
+        assert_eq!(oxide_ui::clipboard::get().as_deref(), Some("3"));
+        let diffs = wb.diffs.len();
+        act(&mut wb, &mut tree, todo, debug::ROW_COMPARE);
+        assert_eq!(wb.diffs.len(), diffs + 1, "Clipboard vs Value");
+        // Jump to Source: the adapter's place, then a local's declaration.
+        act(&mut wb, &mut tree, count, debug::ROW_JUMP_SOURCE);
+        until(&mut wb, &mut tree, &|wb| {
+            wb.editors
+                .active()
+                .is_some_and(|d| d.path == t::rich_source())
+        });
+        let caret = |wb: &Workbench, tree: &mut WidgetTree| {
+            let e = wb.editors.active().unwrap().editor;
+            let e = tree.get_mut_quiet::<EditorView>(e).unwrap();
+            e.buffer.char_to_line_col(e.buffer.caret())
+        };
+        assert_eq!(caret(&wb, &mut tree), (1, 8), "where `count` is declared");
+        act(&mut wb, &mut tree, todo, debug::ROW_JUMP_SOURCE);
+        assert_eq!(caret(&wb, &mut tree), (2, 8), "where `todo` first shows");
+        // Inspect: a window of its own; ⌘W in it closes it.
+        let windows = tree.window_ids().len();
+        act(&mut wb, &mut tree, todo, debug::ROW_INSPECT);
+        wb.run_debug(&mut tree);
+        let ids = tree.window_ids();
+        assert_eq!(ids.len(), windows + 1, "an Inspect window");
+        let win = *ids.last().unwrap();
+        let w = tree.window_tree(win).unwrap();
+        assert!(w.perform_action(&Action::new("editor.closeTab")).is_some());
+        wb.run_debug(&mut tree);
+        assert_eq!(tree.window_ids().len(), windows, "closed");
+        wb.debug.stop_all();
+        let _ = std::fs::remove_dir_all(src.parent().unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

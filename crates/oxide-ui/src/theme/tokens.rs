@@ -290,6 +290,8 @@ tokens! {
     BREAKPOINT = "editor.breakpoint";
     BREAKPOINT_BORDER = "editor.breakpoint_border";
     BREAKPOINT_UNVERIFIED = "editor.breakpoint_unverified";
+    /// A breakpoint while breakpoints are muted (IntelliJ's grey dot, S14).
+    BREAKPOINT_MUTED = "editor.breakpoint_muted";
     LOGPOINT = "editor.logpoint";
     EXECUTION_LINE = "editor.execution_line";
     /// Values shown inline while debugging.

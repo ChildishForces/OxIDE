@@ -3,7 +3,7 @@ id: debugger
 title: Debugger
 group: Run and debug
 order: 62
-summary: Debugging your programs and tests: breakpoints and their conditions, the Debug tool window's frames, variables and watches, stepping, Run to Cursor, Evaluate Expression and inline values.
+summary: Debugging your programs and tests: breakpoints and their conditions, muting them, several sessions as tabs, the Debug tool window's frames, variables (and their menu: Inspect, copy, compare, jump to source) and watches, stepping, Show Execution Point, Run to Cursor, Evaluate Expression, Rerun and inline values.
 ---
 OxIDE debugs programs through the debug adapter your language provides. You set breakpoints in the editor, start a debug session from a ▶ or a run configuration, and step through the code in the **Debug** tool window. The keys and layout follow IntelliJ's.
 
@@ -30,6 +30,10 @@ Breakpoints are drawn in place of their line numbers:
 
 Breakpoints move with the code as you edit, are sent to a running session straight away, and are remembered with the project.
 
+### Mute Breakpoints
+
+**Mute Breakpoints** (the Debug window's toolbar, or the Run menu, {{action:debug.muteBreakpoints}}) lets the program run past every breakpoint, exception breakpoints included, without removing or disabling them; they turn grey in the gutter while muted. Click it again to unmute them. Muting belongs to the run configuration, as in IntelliJ: a rerun, or the next session of the same configuration, starts muted. To unmute when a session ends, turn on **Unmute Breakpoints on Session Finish** in the toolbar's **More** (⋮) menu.
+
 ### Conditions, hit counts and log messages
 
 Right-click a line number to edit its breakpoint (a breakpoint is added if the line has none). The popup has:
@@ -53,29 +57,51 @@ A language's debugger may offer to stop wherever an exception is thrown, such as
 
 ## The Debug tool window
 
-The Debug tool window has two tabs in its title row: **Debugger** and **Console**.
+Each debug session is a tab in the Debug window's title row, named after its configuration; click one to show it, or its × to close it (which ends the session if it's still going). Several sessions can run at once: debugging another configuration opens another tab. Debugging a configuration that's already being debugged reuses its tab, after asking whether to stop the running one, unless the configuration allows multiple instances (**Allow multiple instances** in Edit Configurations). When a session that isn't shown stops at a breakpoint, its tab is shown.
+
+Within a session, **Threads & Variables** and **Console** are tabs at the start of the toolbar's row.
 
 **The toolbar**, in IntelliJ's groups:
 
 | Button | Action |
 |---|---|
+| **Rerun** | ⌘R in the Debug window: the session's configuration again, in the same tab |
+| **Stop** | {{action:run.stop}} |
 | **Resume Program** | {{action:debug.resume}} |
 | **Pause Program** | {{action:debug.pause}} |
-| **Stop** | {{action:run.stop}} |
 | **Step Over** | {{action:debug.stepOver}} |
 | **Step Into** | {{action:debug.stepInto}} |
 | **Step Out** | {{action:debug.stepOut}} |
-| **Run to Cursor** | {{action:debug.runToCursor}} |
-| **Evaluate Expression…** | {{action:debug.evaluate}} |
 | **View Breakpoints…** | {{action:debug.viewBreakpoints}} |
+| **Mute Breakpoints** | on or off (see [Mute Breakpoints](#mute-breakpoints)) |
+| **More** (⋮) | Run to Cursor ({{action:debug.runToCursor}}), Show Execution Point ({{action:debug.showExecutionPoint}}), Evaluate Expression… ({{action:debug.evaluate}}), and Unmute Breakpoints on Session Finish |
 
-Each button is enabled only when it applies (stepping, for example, only while the program is stopped).
+Each button is enabled only when it applies (stepping, for example, only while the program is stopped). The toolbar, the keys and the Run menu act on the session whose tab is shown.
 
 **Frames** lists the call stack of the stopped thread as `function:line, file`; hover over a frame for its full name. Click a frame, or use the arrow keys, to select it: the editor shows its line and the variables show its values. The picker above the list chooses another thread and shows its stack.
 
 **Variables** shows the selected frame's values as a tree of `name = value  type` rows: your watches first, then the local variables, then other scopes (such as globals or registers) as rows you can open. Click a row's chevron, double-click it, or press the right and left arrow keys to open and close it; its children are fetched when you open it.
 
 **Console** shows the build's messages and your program's output, following the newest output.
+
+### The Variables menu
+
+Right-click a row of the Variables tree (or ⌃-click it) for what you can do with its value, as in IntelliJ:
+
+| Item | What it does |
+|---|---|
+| **New Watch…** | Puts the cursor in the watch field. On a watch, **Remove Watch** (Delete), **Remove All Watches** and **Edit Watch** (change its expression in place) follow it. |
+| **Inspect…** | Opens the value in a window of its own, as a tree you can open, which stays while you step: it's evaluated again at each stop. Close it with its close button, ⌘W or Escape. Several can be open at once. |
+| **Set Value…** | Changes the value ({{action:debug.setValue}}; see [Set a value](#set-a-value)). |
+| **Copy Value** | Copies the value (⌘C in the tree). |
+| **Compare Value with Clipboard** | Opens a diff of the clipboard's text and the value. |
+| **Copy Name** | Copies the variable's name. |
+| **Evaluate Expression…** | Opens Evaluate Expression with the variable's expression (for a field, its whole path, such as `todo.id`). |
+| **Add to Watches** | Adds the variable's expression as a watch. |
+| **Jump to Source** | Goes to where the variable is declared ({{action:debug.jumpToSource}}, or ⌘↓ in the tree): where the debugger says, else, for a local, its first mention in the function. |
+| **Jump to Type Source** | Goes to the declaration of the value's type ({{action:debug.jumpToTypeSource}}), found among the project's symbols by its language server. |
+
+Items that don't apply are greyed out: most need the program stopped.
 
 ## When the program stops
 
@@ -85,6 +111,7 @@ When the program stops at a breakpoint, the Debug window shows the stack with th
 - **Values on hover:** rest the mouse on an expression in the editor to see its value as a small tree, instead of its documentation.
 - **Stepping:** {{action:debug.stepOver}} runs the current line, {{action:debug.stepInto}} goes into the call on it, and {{action:debug.stepOut}} finishes the current function.
 - **Resume:** {{action:debug.resume}} goes on to the next breakpoint; {{action:debug.pause}} stops a running program wherever it is.
+- **Show Execution Point:** after looking at other threads or frames, {{action:debug.showExecutionPoint}} goes back to where the program stopped: the thread that stopped, its top frame, and that line in the editor.
 
 To hear when the debugger stops at a breakpoint or exception, choose a sound for **Debugger stopped at a breakpoint or exception** in **Settings ▸ Appearance & Behavior ▸ Sounds**.
 
@@ -110,4 +137,4 @@ Type an expression in the field above the Variables tree ("Add a watch: an expre
 
 ## Stop a debug session
 
-{{action:run.stop}} (or **Stop** in the Debug window or the title bar) ends the debug session. If there's no debug session, it stops the run shown in the Run tool window instead. The session also ends when the program exits.
+{{action:run.stop}} (or **Stop** in the Debug window or the title bar) ends the debug session that's shown. If there's no debug session, it stops the run shown in the Run tool window instead. The session also ends when the program exits; its tab stays, with its console, until you close it or debug its configuration again.

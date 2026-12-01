@@ -214,6 +214,14 @@ icon!(run_step_out, "runStepOut.svg");
 icon!(run_to_cursor, "runRunToCursor.svg");
 icon!(run_evaluate, "runEvaluateExpression.svg");
 icon!(run_view_breakpoints, "runViewBreakpoints.svg");
+// S14: Mute Breakpoints, Show Execution Point, Attach to Process, the
+// watches' icon, Run with Coverage and the Coverage tool window.
+icon!(run_mute_breakpoints, "runMuteBreakpoints.svg");
+icon!(run_show_current_frame, "runShowCurrentFrame.svg");
+icon!(run_attach_to_process, "runAttachToProcess.svg");
+icon!(debugger_watch, "debuggerWatch.svg");
+icon!(run_with_coverage, "runWithCoverage.svg");
+icon!(tool_window_coverage, "toolWindowCoverage.svg");
 
 /// The generic icon for a file named `name` (by extension, or a few well
 /// known names), as IntelliJ's file types do.

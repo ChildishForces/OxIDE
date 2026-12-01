@@ -1,0 +1,498 @@
+//! Debug sessions against a fake adapter (S14): a DAP server on a local
+//! port, reached through `debugServer`, answering as a script says and
+//! sending the events a test asks for.
+
+use std::io::{BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use super::*;
+
+/// What the fake adapter answers a request with (its body).
+pub(crate) type Answers = fn(&str, &Value) -> Value;
+
+/// A fake debug adapter: one connection, its requests logged.
+pub(crate) struct Fake {
+    pub port: u16,
+    log: Arc<Mutex<Vec<(String, Value)>>>,
+    out: Arc<Mutex<Option<TcpStream>>>,
+    seq: Arc<AtomicI64>,
+}
+
+fn send(out: &Mutex<Option<TcpStream>>, msg: &Value) {
+    if let Some(w) = out.lock().unwrap().as_mut() {
+        let _ = oxide_lsp::write_message(w, msg);
+        let _ = w.flush();
+    }
+}
+
+impl Fake {
+    pub fn start(answers: Answers) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let log: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let out: Arc<Mutex<Option<TcpStream>>> = Arc::default();
+        let seq = Arc::new(AtomicI64::new(1));
+        let (l, o, q) = (log.clone(), out.clone(), seq.clone());
+        std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            *o.lock().unwrap() = Some(stream.try_clone().unwrap());
+            let mut r = BufReader::new(stream);
+            while let Ok(Some(req)) = oxide_lsp::read_message(&mut r) {
+                let command = req["command"].as_str().unwrap_or("").to_string();
+                let args = req["arguments"].clone();
+                l.lock().unwrap().push((command.clone(), args.clone()));
+                let body = answers(&command, &args);
+                let failed = body.get("fail").cloned();
+                send(
+                    &o,
+                    &json!({
+                        "seq": q.fetch_add(1, Ordering::SeqCst),
+                        "type": "response",
+                        "request_seq": req["seq"],
+                        "command": command,
+                        "success": failed.is_none(),
+                        "message": failed,
+                        "body": body,
+                    }),
+                );
+                if command == "initialize" {
+                    send(
+                        &o,
+                        &json!({ "seq": q.fetch_add(1, Ordering::SeqCst), "type": "event", "event": "initialized" }),
+                    );
+                }
+            }
+        });
+        Self {
+            port,
+            log,
+            out,
+            seq,
+        }
+    }
+
+    /// Send an event (`stopped`, `output`, `terminated`…).
+    pub fn event(&self, event: &str, body: Value) {
+        send(
+            &self.out,
+            &json!({
+                "seq": self.seq.fetch_add(1, Ordering::SeqCst),
+                "type": "event",
+                "event": event,
+                "body": body,
+            }),
+        );
+    }
+
+    /// The arguments of each `command` received, oldest first.
+    pub fn requests(&self, command: &str) -> Vec<Value> {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(c, _)| c == command)
+            .map(|(_, a)| a.clone())
+            .collect()
+    }
+}
+
+/// A plan that connects to `fake` (named `name`).
+pub(crate) fn plan(name: &str, fake: &Fake) -> (DebugPlan, AdapterSpec) {
+    let port = fake.port;
+    (
+        DebugPlan {
+            name: name.into(),
+            language: "test",
+            build: None,
+            launch: Box::new(move |_| Ok(json!({ "debugServer": port }))),
+            waits: None,
+            hosted_by: None,
+            reload: None,
+            adapter: None,
+            download: None,
+        },
+        AdapterSpec {
+            command: String::new(),
+            args: Vec::new(),
+            transport: oxide_dap::Transport::Stdio,
+            adapter_id: "test",
+            launch: json!({}),
+            offers_exceptions: false,
+        },
+    )
+}
+
+/// Poll `d` until `done` says so (or 5 s), gathering the effects.
+pub(crate) fn poll_until(d: &mut Debug, mut done: impl FnMut(&Debug) -> bool) -> Vec<Effect> {
+    let wake = Waker::new(|| {});
+    let mut out = Vec::new();
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        out.extend(d.poll(Some(&wake)));
+        if done(d) || Instant::now() > end {
+            return out;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Poll `d` for a moment: what's on its way arrives.
+pub(crate) fn settle(d: &mut Debug) -> Vec<Effect> {
+    let end = Instant::now() + Duration::from_millis(150);
+    poll_until(d, |_| Instant::now() > end)
+}
+
+/// Answers as a small program would: two threads, `main` stopped in a
+/// library frame (no source) above `app::main` in `main.rs` line 3, the
+/// worker in `work.rs` line 7.
+pub(crate) fn program(command: &str, args: &Value) -> Value {
+    match command {
+        "initialize" => json!({ "supportsSetVariable": true }),
+        "threads" => json!({ "threads": [
+            { "id": 1, "name": "main" }, { "id": 2, "name": "worker" }
+        ] }),
+        "stackTrace" if args["threadId"] == 2 => json!({ "stackFrames": [
+            { "id": 20, "name": "app::work", "line": 7, "column": 1,
+              "source": { "path": "/tmp/app/work.rs" } }
+        ] }),
+        "stackTrace" => json!({ "stackFrames": [
+            { "id": 10, "name": "core::panicking::panic", "line": 0, "column": 0 },
+            { "id": 11, "name": "app::main", "line": 3, "column": 1,
+              "source": { "path": "/tmp/app/main.rs" } }
+        ] }),
+        "scopes" => json!({ "scopes": [{ "name": "Locals", "variablesReference": 100 }] }),
+        "variables" => {
+            json!({ "variables": [{ "name": "x", "value": "1", "variablesReference": 0 }] })
+        }
+        "evaluate" => json!({ "result": "1", "variablesReference": 0 }),
+        _ => json!({}),
+    }
+}
+
+fn running(d: &Debug, name: &str) -> bool {
+    d.sessions
+        .iter()
+        .any(|s| s.name == name && s.phase == Phase::Running)
+}
+
+/// Several sessions (S14): a tab each; one that stops becomes the one
+/// shown, with its place; debugging a configuration again takes its
+/// session's tab unless it may run in parallel; closing a tab ends its
+/// session and shows the next.
+#[test]
+fn sessions_run_side_by_side_and_one_that_stops_is_shown() {
+    let (a, b) = (Fake::start(program), Fake::start(program));
+    let mut d = Debug::default();
+    let wake = Waker::new(|| {});
+    let (p, s) = plan("A", &a);
+    d.start(p, s, &wake, false);
+    let (p, s) = plan("B", &b);
+    d.start(p, s, &wake, false);
+    poll_until(&mut d, |d| running(d, "A") && running(d, "B"));
+    assert_eq!(d.sessions.len(), 2);
+    assert_eq!(d.current, 1, "the newest is shown");
+    a.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+    let fx = poll_until(&mut d, |d| d.stopped_at().is_some());
+    assert_eq!(d.current, 0, "the session that stopped is shown");
+    assert!(
+        fx.contains(&Effect::Show(PathBuf::from("/tmp/app/main.rs"), 2)),
+        "{fx:?}"
+    );
+    // B's tab: nothing stopped there.
+    let fx = d.act(Request::SelectSession(1));
+    assert_eq!(fx, [Effect::Resumed]);
+    assert!(d.stopped_at().is_none());
+    // A again: its tab, not a third.
+    let a2 = Fake::start(program);
+    let (p, s) = plan("A", &a2);
+    d.start(p, s, &wake, false);
+    assert_eq!(d.sessions.len(), 2);
+    assert_eq!(d.current, 0);
+    // In parallel: a tab of its own.
+    let a3 = Fake::start(program);
+    let (p, s) = plan("A", &a3);
+    d.start(p, s, &wake, true);
+    assert_eq!(d.sessions.len(), 3);
+    assert_eq!(d.current, 2);
+    // Closing the shown tab ends it; the one before it is shown.
+    d.act(Request::CloseSession(2));
+    assert_eq!(d.sessions.len(), 2);
+    assert_eq!(d.current, 1);
+    d.stop_all();
+    assert!(!d.running());
+}
+
+/// Rerun (⌘R, S14): the configuration again in the same tab, even one
+/// that may run in parallel.
+#[test]
+fn rerun_takes_its_sessions_tab() {
+    let a = Fake::start(program);
+    let mut d = Debug::default();
+    let wake = Waker::new(|| {});
+    let (p, s) = plan("A", &a);
+    d.start(p, s, &wake, true);
+    let (p, s) = plan("B", &a);
+    d.start(p, s, &wake, true);
+    d.act(Request::SelectSession(0));
+    assert_eq!(d.act(Request::Rerun), [Effect::Rerun("A".into())]);
+    let (p, s) = plan("A", &a);
+    d.start(p, s, &wake, true);
+    assert_eq!(d.sessions.len(), 2, "in A's tab");
+    assert_eq!(d.current, 0);
+}
+
+/// Mute Breakpoints (S14): the shown session is sent no breakpoints and
+/// they show grey; unmuted, they're sent again. It's the configuration's,
+/// so its next session starts muted, unless Unmute Breakpoints on Session
+/// Finish is on.
+#[test]
+fn muted_breakpoints_are_not_sent_and_show_grey() {
+    let a = Fake::start(program);
+    let mut d = Debug::default();
+    let file = Path::new("/tmp/app/main.rs");
+    d.breakpoints.toggle(file, 2);
+    let wake = Waker::new(|| {});
+    let (p, s) = plan("A", &a);
+    d.start(p, s, &wake, false);
+    poll_until(&mut d, |d| running(d, "A"));
+    let sent = |a: &Fake| {
+        a.requests("setBreakpoints")
+            .last()
+            .map(|b| b["breakpoints"].as_array().map_or(0, Vec::len))
+    };
+    poll_until(&mut d, |_| sent(&a) == Some(1));
+    assert_eq!(sent(&a), Some(1));
+    assert_eq!(d.marks(file)[0].kind, BreakpointKind::Line);
+    d.act(Request::Mute);
+    poll_until(&mut d, |_| sent(&a) == Some(0));
+    assert_eq!(sent(&a), Some(0), "muted: none");
+    assert!(d.muted());
+    assert_eq!(d.marks(file)[0].kind, BreakpointKind::Muted);
+    // A breakpoint added while muted isn't sent either.
+    d.breakpoints.toggle(file, 5);
+    d.breakpoints_changed(file);
+    settle(&mut d);
+    assert_eq!(sent(&a), Some(0));
+    d.act(Request::Mute);
+    poll_until(&mut d, |_| sent(&a) == Some(2));
+    assert_eq!(sent(&a), Some(2), "unmuted: both");
+    // Muted, then the session ends: the next one of A starts muted.
+    d.act(Request::Mute);
+    d.stop();
+    let a2 = Fake::start(program);
+    let (p, s) = plan("A", &a2);
+    d.start(p, s, &wake, false);
+    poll_until(&mut d, |d| running(d, "A"));
+    poll_until(&mut d, |_| sent(&a2).is_some());
+    assert!(d.muted(), "kept for the configuration");
+    assert_eq!(sent(&a2), Some(0));
+    // With Unmute Breakpoints on Session Finish: unmuted when it ends.
+    d.act(Request::MoreChosen(MORE_UNMUTE_ON_STOP));
+    assert!(d.unmute_on_stop);
+    d.stop();
+    assert!(!d.muted());
+}
+
+/// Show Execution Point (⌥F10, S14): from another thread's stack, back to
+/// the thread that stopped, its top frame, shown in the editor.
+#[test]
+fn show_execution_point_goes_back_to_the_stopped_thread() {
+    let a = Fake::start(program);
+    let mut d = Debug::default();
+    let wake = Waker::new(|| {});
+    let (p, s) = plan("A", &a);
+    d.start(p, s, &wake, false);
+    poll_until(&mut d, |d| running(d, "A"));
+    a.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+    poll_until(&mut d, |d| {
+        d.session().is_some_and(|s| s.threads.len() == 2)
+    });
+    poll_until(&mut d, |d| d.stopped_at().is_some());
+    // The worker's stack.
+    d.act(Request::Thread(1));
+    poll_until(&mut d, |d| {
+        d.stopped_at().map(|(p, _)| p) == Some(PathBuf::from("/tmp/app/work.rs"))
+    });
+    assert_eq!(d.session().and_then(|s| s.thread), Some(2));
+    // Back: the main thread's stack is fetched again, and shown.
+    let mut fx = d.act(Request::ShowExecutionPoint);
+    fx.extend(poll_until(&mut d, |d| {
+        d.stopped_at().map(|(p, _)| p) == Some(PathBuf::from("/tmp/app/main.rs"))
+    }));
+    assert_eq!(d.session().and_then(|s| s.thread), Some(1));
+    assert!(
+        fx.contains(&Effect::Show(PathBuf::from("/tmp/app/main.rs"), 2)),
+        "{fx:?}"
+    );
+    // Another frame chosen, then back to the top one with source.
+    d.act(Request::Frame(0));
+    let fx = d.act(Request::ShowExecutionPoint);
+    assert_eq!(fx, [Effect::Show(PathBuf::from("/tmp/app/main.rs"), 2)]);
+    assert_eq!(d.session().map(|s| s.frame), Some(1));
+}
+
+/// The source the `rich` program stops in (a real file, for the editor).
+pub(crate) fn rich_source() -> PathBuf {
+    std::env::temp_dir()
+        .join(format!("oxide-debug-vars-{}", std::process::id()))
+        .join("main.rs")
+}
+
+pub(crate) const RICH_TEXT: &str = "fn main() {\n    let count = 3;\n    let todo = Todo { id: 1 };\n    use_it(todo, count);\n}\n";
+
+/// `program`, stopped in `rich_source` line 4, with a struct local whose
+/// field opens, a local the adapter says where it's declared (DAP's
+/// `locations`), and expressions for each.
+pub(crate) fn rich(command: &str, args: &Value) -> Value {
+    let path = rich_source().to_string_lossy().into_owned();
+    match command {
+        "stackTrace" => json!({ "stackFrames": [
+            { "id": 11, "name": "app::main", "line": 4, "column": 5, "source": { "path": path } }
+        ] }),
+        "variables" if args["variablesReference"] == 7 => json!({ "variables": [
+            { "name": "id", "value": "1", "type": "u64", "variablesReference": 0, "evaluateName": "todo.id" }
+        ] }),
+        "variables" => json!({ "variables": [
+            { "name": "count", "value": "3", "type": "i32", "variablesReference": 0,
+              "evaluateName": "count", "declarationLocationReference": 42 },
+            { "name": "todo", "value": "{id:1}", "type": "app::Todo", "variablesReference": 7,
+              "evaluateName": "todo" }
+        ] }),
+        "locations" if args["locationReference"] == 42 => json!({
+            "source": { "path": path }, "line": 2, "column": 9
+        }),
+        "locations" => json!({ "fail": "no such location" }),
+        "evaluate" if args["expression"] == "todo" => {
+            json!({ "result": "{id:2}", "type": "app::Todo", "variablesReference": 7 })
+        }
+        _ => program(command, args),
+    }
+}
+
+/// The Variables menu's actions (S14) that the debugger answers itself:
+/// Copy Value and Copy Name, Compare, Evaluate and Add to Watches with
+/// the adapter's expression, Jump to Source by DAP's `locations` (else a
+/// local's first mention, else no source), Jump to Type Source by the
+/// type's name; watches removed and edited; an Inspect window's value
+/// kept (closed) while the program runs and evaluated again at the next
+/// stop.
+#[test]
+fn the_variables_menu_acts_on_its_row() {
+    let a = Fake::start(rich);
+    let mut d = Debug::default();
+    let (p, s) = plan("A", &a);
+    d.start(p, s, &Waker::new(|| {}), false);
+    poll_until(&mut d, |d| running(d, "A"));
+    a.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+    poll_until(&mut d, |d| d.session().is_some_and(|s| s.vars.len() == 2));
+    let row = |d: &Debug, name: &str| {
+        d.session()
+            .unwrap()
+            .vars
+            .iter()
+            .position(|r| r.var.name == name)
+            .unwrap()
+    };
+    let (count, todo) = (row(&d, "count"), row(&d, "todo"));
+    let act = |d: &mut Debug, i: usize, id: usize| d.act(Request::RowAction(VarTree::Frame, i, id));
+    assert_eq!(
+        act(&mut d, count, ROW_COPY_VALUE),
+        [Effect::CopyText("3".into())]
+    );
+    assert_eq!(
+        act(&mut d, todo, ROW_COPY_NAME),
+        [Effect::CopyText("todo".into())]
+    );
+    assert_eq!(
+        act(&mut d, count, ROW_COMPARE),
+        [Effect::CompareWithClipboard("3".into())]
+    );
+    assert_eq!(
+        act(&mut d, todo, ROW_EVALUATE),
+        [Effect::Evaluate("todo".into())]
+    );
+    assert_eq!(
+        act(&mut d, todo, ROW_JUMP_TYPE),
+        [Effect::GoToType("app::Todo".into())]
+    );
+    // Jump to Source: the adapter's place, else the local's mention.
+    assert!(act(&mut d, count, ROW_JUMP_SOURCE).is_empty());
+    let mut fx = poll_until(&mut d, |_| !a.requests("locations").is_empty());
+    fx.extend(settle(&mut d));
+    assert!(fx.contains(&Effect::GoTo(rich_source(), 1, 8)), "{fx:?}");
+    assert_eq!(
+        act(&mut d, todo, ROW_JUMP_SOURCE),
+        [Effect::GoToLocal("todo".into())]
+    );
+    // A field: its own expression for watches; no source of its own.
+    d.act(Request::Toggle(VarTree::Frame, todo));
+    poll_until(&mut d, |d| d.session().is_some_and(|s| s.vars.len() == 3));
+    let id = row(&d, "id");
+    assert_eq!(
+        act(&mut d, id, ROW_JUMP_SOURCE),
+        [Effect::Notice("No source for 'id'".into())]
+    );
+    act(&mut d, id, ROW_ADD_WATCH);
+    assert_eq!(d.watches, ["todo.id"]);
+    // Watches: edited in place (as the menu's Edit Watch), removed.
+    act(&mut d, 0, ROW_EDIT_WATCH);
+    assert_eq!(d.edit_wanted, Some((EditKind::Watch, 0)));
+    d.edit_wanted = None;
+    d.act(Request::AddWatch("count".into()));
+    act(&mut d, 0, ROW_REMOVE_ALL_WATCHES);
+    assert!(d.watches.is_empty());
+    settle(&mut d);
+    // Inspect: its own tree, from the value.
+    let todo = row(&d, "todo");
+    act(&mut d, todo, ROW_INSPECT);
+    let n = d.inspect_wanted.take().expect("a window to open");
+    let tree = VarTree::Inspect(n);
+    assert_eq!(d.session().unwrap().inspect[&n][0].var.value, "{id:1}");
+    d.act(Request::Toggle(tree, 0));
+    poll_until(&mut d, |d| {
+        d.session().is_some_and(|s| s.inspect[&n].len() == 2)
+    });
+    // Resumed: closed, nothing to open. Stopped again: evaluated again.
+    d.act(Request::Resume);
+    let rows = &d.session().unwrap().inspect[&n];
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].var.variables_reference, 0);
+    a.event("stopped", json!({ "reason": "step", "threadId": 1 }));
+    poll_until(&mut d, |d| {
+        d.session()
+            .is_some_and(|s| s.inspect[&n][0].var.value == "{id:2}")
+    });
+    assert_eq!(
+        d.session().unwrap().inspect[&n][0].var.variables_reference,
+        7
+    );
+    d.stop_all();
+}
+
+#[test]
+fn a_locals_first_mention_is_its_declaration() {
+    let text = "fn other() {\n    let todo = 0;\n}\nfn main() {\n    let count = 3;\n    let todo = Todo { id: 1 };\n    use_it(todo, count);\n}\n";
+    assert_eq!(first_mention(text, 6, "app::main", "todo"), Some((5, 8)));
+    assert_eq!(first_mention(text, 6, "app::main", "count"), Some((4, 8)));
+    assert_eq!(first_mention(text, 6, "app::main", "todos"), None);
+    assert_eq!(first_mention(text, 60, "app::main", "todo"), None);
+}
+
+#[test]
+fn types_are_named_as_their_declarations() {
+    let t = |s: &str| type_name(s);
+    assert_eq!(t("app::Todo"), ("Todo".into(), "app".into()));
+    assert_eq!(
+        t("&mut alloc::vec::Vec<app::Todo, alloc::Global>"),
+        ("Vec".into(), "alloc::vec".into())
+    );
+    assert_eq!(t("struct Point *"), ("Point".into(), String::new()));
+    assert_eq!(t("Shop.Order"), ("Order".into(), "Shop".into()));
+    assert_eq!(t("[i32; 4]"), (String::new(), String::new()));
+    assert_eq!(t("i32"), ("i32".into(), String::new()));
+}
