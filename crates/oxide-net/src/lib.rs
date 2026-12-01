@@ -1,0 +1,798 @@
+//! OxIDE's HTTP client (D-766, D-767): GET requests made in the process,
+//! where `curl` processes made them before. HTTP/1.1 from `ureq`, TLS from
+//! `rustls` with the `ring` crypto provider, and certificates checked
+//! against the operating system's trust store (`rustls-platform-verifier`:
+//! the Keychain on macOS, the certificate store on Windows, the system's
+//! bundle on Linux), so a company's own root, installed there, is trusted
+//! as the browser trusts it.
+//!
+//! Calls block: make them on a worker thread, never the UI thread.
+//!
+//! - **What's sent:** the URL, a generic `User-Agent` (`OxIDE/<version>`,
+//!   or the caller's, which must name no one) and the caller's headers.
+//!   Nothing about the user; no cookies; no compression asked for (a
+//!   download's bytes are the file's, for its checksum).
+//! - **Schemes:** `https` and `http`; [`Request::https_only`] refuses
+//!   `http`, also when a redirect leads there. `file://` only when the
+//!   caller allows it ([`Request::allow_file`]: local mirrors, tests),
+//!   and never as a redirect's target.
+//! - **Redirects** are followed up to a limit (10 by default), each
+//!   checked as the first request is.
+//! - **Timeouts:** to connect, for the whole request, and for a stall (no
+//!   byte read for that long: what a long download needs instead of an
+//!   overall limit).
+//! - **Size:** answers larger than [`Request::max_bytes`] are refused,
+//!   from their `Content-Length` before reading or once they pass it.
+//! - **Proxies,** as curl takes them from the environment: `https_proxy`
+//!   (or `HTTPS_PROXY`) for `https`, `http_proxy` for `http` (curl doesn't
+//!   read `HTTP_PROXY`, which a CGI script's request can set), else
+//!   `all_proxy`/`ALL_PROXY`; `no_proxy`/`NO_PROXY` lists hosts (and their
+//!   subdomains) reached directly, `*` all of them.
+//! - **Downloads** stream to a file ([`Request::download`]), reporting
+//!   progress; a failed one leaves no file behind.
+//!
+//! Errors say what was asked and what went wrong
+//! (`https://x/y answered 404 Not Found`).
+
+use std::io::{Read, Write};
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+/// What reads an answer's body: its reader, its size when known, and the
+/// URL it came from.
+type BodyReader<'a> = dyn FnMut(&mut dyn Read, Option<u64>, &str) -> Result<(), Error> + 'a;
+
+/// The User-Agent sent unless the caller gives one: the app and its
+/// version, nothing about the user.
+static USER_AGENT: OnceLock<String> = OnceLock::new();
+
+/// Name the app's version in the User-Agent (`OxIDE/<version>`), once, at
+/// start; until then it's `OxIDE`.
+pub fn set_version(version: &str) {
+    let _ = USER_AGENT.set(format!("OxIDE/{version}"));
+}
+
+/// The User-Agent sent unless the caller gives one.
+pub fn user_agent() -> &'static str {
+    USER_AGENT.get().map_or("OxIDE", String::as_str)
+}
+
+/// Where a request's proxy comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Proxy {
+    /// The environment's, as curl reads it (the default).
+    Env,
+    /// None: always direct.
+    Direct,
+    /// This one (`http://host:port`, `socks5://…`), for every host.
+    Url(String),
+}
+
+/// A GET request.
+#[derive(Clone, Debug)]
+pub struct Request {
+    url: String,
+    headers: Vec<(String, String)>,
+    https_only: bool,
+    allow_file: bool,
+    max_redirects: u32,
+    connect_timeout: Duration,
+    timeout: Option<Duration>,
+    stall_timeout: Option<Duration>,
+    max_bytes: u64,
+    proxy: Proxy,
+}
+
+/// An answer: its status, the URL it finally came from (after
+/// redirects), its content type and its body.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Response {
+    pub status: u16,
+    pub url: String,
+    pub content_type: Option<String>,
+    pub body: Vec<u8>,
+}
+
+impl Response {
+    /// A success (2xx).
+    pub fn ok(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+
+    /// The body as text (invalid UTF-8 replaced).
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+}
+
+/// How far a download has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Progress {
+    pub got: u64,
+    /// Its whole size, when the server says.
+    pub total: Option<u64>,
+}
+
+impl Progress {
+    /// From 0 to 1, when the size is known.
+    pub fn fraction(&self) -> Option<f32> {
+        self.total
+            .filter(|t| *t > 0)
+            .map(|t| (self.got as f32 / t as f32).min(1.0))
+    }
+}
+
+/// Why a request failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The URL isn't one this client can ask.
+    BadUrl {
+        url: String,
+        why: String,
+    },
+    /// A scheme the request doesn't allow (`http` when only HTTPS is,
+    /// `file` unless allowed, a redirect to either).
+    Refused {
+        url: String,
+        why: String,
+    },
+    /// The server answered with an error status ([`Request::bytes`],
+    /// [`Request::download`]).
+    Status {
+        url: String,
+        status: u16,
+        reason: String,
+    },
+    /// Larger than the request's limit.
+    TooLarge {
+        url: String,
+        limit: u64,
+    },
+    TooManyRedirects {
+        url: String,
+        limit: u32,
+    },
+    TimedOut {
+        url: String,
+    },
+    /// Couldn't connect, resolve, or finish TLS; the connection broke.
+    Network {
+        url: String,
+        message: String,
+    },
+    /// Writing the download (or reading a `file://`).
+    Io {
+        path: String,
+        message: String,
+    },
+}
+
+impl Error {
+    /// The HTTP status, for [`Error::Status`].
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Error::Status { status, .. } => Some(*status),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::BadUrl { url, why } => write!(f, "can't ask {url}: {why}"),
+            Error::Refused { url, why } => write!(f, "refused {url}: {why}"),
+            Error::Status {
+                url,
+                status,
+                reason,
+            } => {
+                if reason.is_empty() {
+                    write!(f, "{url} answered {status}")
+                } else {
+                    write!(f, "{url} answered {status} {reason}")
+                }
+            }
+            Error::TooLarge { url, limit } => {
+                write!(f, "{url} is larger than the {} allowed", size(*limit))
+            }
+            Error::TooManyRedirects { url, limit } => {
+                write!(f, "{url} redirected more than {limit} times")
+            }
+            Error::TimedOut { url } => write!(f, "{url} took too long to answer"),
+            Error::Network { url, message } => write!(f, "couldn't reach {url}: {message}"),
+            Error::Io { path, message } => write!(f, "{path}: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<Error> for String {
+    fn from(e: Error) -> String {
+        e.to_string()
+    }
+}
+
+/// A byte count as people read it.
+fn size(b: u64) -> String {
+    const MB: u64 = 1 << 20;
+    if b >= MB {
+        format!("{} MB", b / MB)
+    } else if b >= 1024 {
+        format!("{} KB", b / 1024)
+    } else {
+        format!("{b} bytes")
+    }
+}
+
+impl Request {
+    /// A GET of `url`, with the defaults: 10 redirects, 30 s to connect,
+    /// 60 s for the whole request, 64 MB at most, the environment's proxy.
+    pub fn get(url: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            headers: Vec::new(),
+            https_only: false,
+            allow_file: false,
+            max_redirects: 10,
+            connect_timeout: Duration::from_secs(30),
+            timeout: Some(Duration::from_secs(60)),
+            stall_timeout: None,
+            max_bytes: 64 << 20,
+            proxy: Proxy::Env,
+        }
+    }
+
+    /// The URL asked for.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// Send this header too (`User-Agent` replaces the default one).
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+
+    /// Over HTTPS only: `http` refused, and so is a redirect to it.
+    pub fn https_only(mut self, on: bool) -> Self {
+        self.https_only = on;
+        self
+    }
+
+    /// Allow a `file://` URL as the request's own (never a redirect's).
+    pub fn allow_file(mut self, on: bool) -> Self {
+        self.allow_file = on;
+        self
+    }
+
+    pub fn max_redirects(mut self, n: u32) -> Self {
+        self.max_redirects = n;
+        self
+    }
+
+    pub fn connect_timeout(mut self, d: Duration) -> Self {
+        self.connect_timeout = d;
+        self
+    }
+
+    /// The whole request's limit, redirects and body included (`None`:
+    /// none; give a [`stall_timeout`](Self::stall_timeout) then).
+    pub fn timeout(mut self, d: Option<Duration>) -> Self {
+        self.timeout = d;
+        self
+    }
+
+    /// Give up when nothing has been read for this long.
+    pub fn stall_timeout(mut self, d: Option<Duration>) -> Self {
+        self.stall_timeout = d;
+        self
+    }
+
+    /// The largest answer taken.
+    pub fn max_bytes(mut self, n: u64) -> Self {
+        self.max_bytes = n;
+        self
+    }
+
+    pub fn proxy(mut self, p: Proxy) -> Self {
+        self.proxy = p;
+        self
+    }
+
+    /// Ask, and read the answer whatever its status.
+    pub fn send(&self) -> Result<Response, Error> {
+        let mut body = Vec::new();
+        let mut read = |r: &mut dyn Read, _total: Option<u64>, url: &str| {
+            read_limited(r, &mut body, self.max_bytes, url)
+        };
+        let (status, url, content_type) = self.run_with(&mut read, None)?;
+        Ok(Response {
+            status,
+            url,
+            content_type,
+            body,
+        })
+    }
+
+    /// Ask, and take the body of a success; another status is an error.
+    pub fn bytes(&self) -> Result<Vec<u8>, Error> {
+        let r = self.send()?;
+        if !r.ok() {
+            return Err(status_error(&r.url, r.status));
+        }
+        Ok(r.body)
+    }
+
+    /// [`bytes`](Self::bytes) as text.
+    pub fn text(&self) -> Result<String, Error> {
+        self.bytes()
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+
+    /// Stream a success's body to `to` (created or replaced), calling
+    /// `progress` as it comes (at most every 100 ms, and once at the end).
+    /// On any failure the file is removed. Gives the bytes written.
+    pub fn download(&self, to: &Path, progress: &mut dyn FnMut(Progress)) -> Result<u64, Error> {
+        let io = |e: std::io::Error| Error::Io {
+            path: to.display().to_string(),
+            message: e.to_string(),
+        };
+        let result = (|| {
+            let mut file = std::fs::File::create(to).map_err(io)?;
+            let mut written = 0u64;
+            let mut failed_status = None;
+            // Only a success is written: an error's page isn't the file.
+            let mut read = |r: &mut dyn Read, total: Option<u64>, url: &str| {
+                if let Some(t) = total
+                    && t > self.max_bytes
+                {
+                    return Err(Error::TooLarge {
+                        url: url.to_string(),
+                        limit: self.max_bytes,
+                    });
+                }
+                let mut buf = vec![0u8; 64 << 10];
+                let mut shown = Instant::now();
+                progress(Progress { got: 0, total });
+                loop {
+                    let n = match r.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => n,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(read_error(url, e)),
+                    };
+                    written += n as u64;
+                    if written > self.max_bytes {
+                        return Err(Error::TooLarge {
+                            url: url.to_string(),
+                            limit: self.max_bytes,
+                        });
+                    }
+                    file.write_all(&buf[..n]).map_err(io)?;
+                    if shown.elapsed() >= Duration::from_millis(100) {
+                        shown = Instant::now();
+                        progress(Progress {
+                            got: written,
+                            total,
+                        });
+                    }
+                }
+                progress(Progress {
+                    got: written,
+                    total,
+                });
+                Ok(())
+            };
+            let (status, url, _) = self.run_with(&mut read, Some(&mut failed_status))?;
+            if !(200..300).contains(&status) {
+                return Err(status_error(&url, status));
+            }
+            file.flush().map_err(io)?;
+            Ok(written)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(to);
+        }
+        result
+    }
+
+    /// Follow the request to its answer, handing the body to `read` (with
+    /// its size if known, and the URL it came from). With `failed`, an
+    /// error status is put there and its body isn't read (a download
+    /// doesn't write an error's page).
+    fn run_with(
+        &self,
+        read: &mut BodyReader<'_>,
+        mut failed: Option<&mut Option<u16>>,
+    ) -> Result<(u16, String, Option<String>), Error> {
+        let deadline = self.timeout.map(|t| Instant::now() + t);
+        let mut url = self.url.trim().to_string();
+        let mut hops = 0u32;
+        loop {
+            let scheme = scheme_of(&url).ok_or_else(|| Error::BadUrl {
+                url: url.clone(),
+                why: "it has no scheme (https://…)".into(),
+            })?;
+            match scheme.as_str() {
+                "https" => {}
+                "http" if !self.https_only => {}
+                "http" => {
+                    return Err(Error::Refused {
+                        url,
+                        why: if hops > 0 {
+                            "redirected to plain HTTP; only HTTPS is allowed".into()
+                        } else {
+                            "only HTTPS is allowed".into()
+                        },
+                    });
+                }
+                "file" if self.allow_file && hops == 0 => {
+                    return self.read_file(&url, read);
+                }
+                other => {
+                    return Err(Error::Refused {
+                        url: url.clone(),
+                        why: format!("{other}:// isn't allowed here"),
+                    });
+                }
+            }
+            let remaining = match deadline {
+                Some(d) => {
+                    let left = d.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Err(Error::TimedOut { url });
+                    }
+                    Some(left)
+                }
+                None => None,
+            };
+            let mut req = agent().get(&url);
+            let mut agent_header = None;
+            for (k, v) in &self.headers {
+                if k.eq_ignore_ascii_case("user-agent") {
+                    agent_header = Some(v.clone());
+                } else {
+                    req = req.header(k.as_str(), v.as_str());
+                }
+            }
+            let proxy = match &self.proxy {
+                Proxy::Direct => None,
+                Proxy::Url(p) => Some(p.clone()),
+                Proxy::Env => proxy_for(&url, &|k| std::env::var(k).ok()),
+            };
+            let proxy = match proxy {
+                Some(p) => Some(ureq::Proxy::new(&p).map_err(|e| Error::BadUrl {
+                    url: p.clone(),
+                    why: format!("the proxy's address isn't one ({e})"),
+                })?),
+                None => None,
+            };
+            let res = req
+                .config()
+                .user_agent(agent_header.as_deref().unwrap_or(user_agent()))
+                .proxy(proxy)
+                .max_redirects(0)
+                .http_status_as_error(false)
+                .timeout_connect(Some(self.connect_timeout))
+                .timeout_global(remaining)
+                .timeout_per_read(self.stall_timeout)
+                .build()
+                .call()
+                .map_err(|e| call_error(&url, e))?;
+            let status = res.status().as_u16();
+            if matches!(status, 301 | 302 | 303 | 307 | 308)
+                && let Some(loc) = res.headers().get("location").and_then(|v| v.to_str().ok())
+            {
+                hops += 1;
+                if hops > self.max_redirects {
+                    return Err(Error::TooManyRedirects {
+                        url: self.url.clone(),
+                        limit: self.max_redirects,
+                    });
+                }
+                url = join(&url, loc.trim());
+                continue;
+            }
+            let content_type = res
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            let ok = (200..300).contains(&status);
+            if !ok && let Some(f) = failed.as_deref_mut() {
+                *f = Some(status);
+            }
+            let mut body = res.into_body();
+            let total = body.content_length();
+            if ok || failed.is_none() {
+                if let Some(t) = total
+                    && t > self.max_bytes
+                {
+                    return Err(Error::TooLarge {
+                        url,
+                        limit: self.max_bytes,
+                    });
+                }
+                let mut reader = body.with_config().limit(u64::MAX).reader();
+                read(&mut reader, total, &url)?;
+            }
+            return Ok((status, url, content_type));
+        }
+    }
+
+    fn read_file(
+        &self,
+        url: &str,
+        read: &mut BodyReader<'_>,
+    ) -> Result<(u16, String, Option<String>), Error> {
+        let path = file_path(url);
+        let io = |e: std::io::Error| Error::Io {
+            path: path.clone(),
+            message: e.to_string(),
+        };
+        let mut f = std::fs::File::open(&path).map_err(io)?;
+        if f.metadata().is_ok_and(|m| m.is_dir()) {
+            return Err(io(std::io::Error::other("it's a folder")));
+        }
+        let total = f.metadata().ok().map(|m| m.len());
+        read(&mut f, total, url)?;
+        Ok((200, url.to_string(), None))
+    }
+}
+
+fn status_error(url: &str, status: u16) -> Error {
+    Error::Status {
+        url: url.to_string(),
+        status,
+        reason: reason(status).to_string(),
+    }
+}
+
+/// The usual words for a status.
+fn reason(status: u16) -> &'static str {
+    match status {
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        407 => "Proxy Authentication Required",
+        408 => "Request Timeout",
+        410 => "Gone",
+        429 => "Too Many Requests",
+        451 => "Unavailable For Legal Reasons",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "",
+    }
+}
+
+/// Read all of `r` into `out`, refusing more than `limit` bytes.
+fn read_limited(r: &mut dyn Read, out: &mut Vec<u8>, limit: u64, url: &str) -> Result<(), Error> {
+    let mut buf = [0u8; 16 << 10];
+    loop {
+        let n = match r.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(read_error(url, e)),
+        };
+        if out.len() as u64 + n as u64 > limit {
+            return Err(Error::TooLarge {
+                url: url.to_string(),
+                limit,
+            });
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+}
+
+fn read_error(url: &str, e: std::io::Error) -> Error {
+    if e.kind() == std::io::ErrorKind::TimedOut || e.to_string().contains("timeout") {
+        return Error::TimedOut {
+            url: url.to_string(),
+        };
+    }
+    Error::Network {
+        url: url.to_string(),
+        message: e.to_string(),
+    }
+}
+
+fn call_error(url: &str, e: ureq::Error) -> Error {
+    let url = url.to_string();
+    match e {
+        ureq::Error::Timeout(_) => Error::TimedOut { url },
+        ureq::Error::HostNotFound => Error::Network {
+            url,
+            message: "its host wasn't found".into(),
+        },
+        ureq::Error::ConnectionFailed => Error::Network {
+            url,
+            message: "the connection failed".into(),
+        },
+        ureq::Error::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => Error::TimedOut { url },
+        ureq::Error::Io(e) => Error::Network {
+            url,
+            message: e.to_string(),
+        },
+        ureq::Error::BadUri(why) => Error::BadUrl { url, why },
+        e => Error::Network {
+            url,
+            message: e.to_string(),
+        },
+    }
+}
+
+/// The client every request shares (its connections are kept a while):
+/// rustls with ring, the system's verifier, no proxy of its own (each
+/// request chooses), no redirects or status errors (handled here).
+fn agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        let tls = ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::Rustls)
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+            .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .build();
+        ureq::Agent::config_builder()
+            .tls_config(tls)
+            .proxy(None)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .user_agent(user_agent())
+            .build()
+            .new_agent()
+    })
+}
+
+/// `url`'s scheme, lower case.
+fn scheme_of(url: &str) -> Option<String> {
+    let (s, _) = url.split_once("://")?;
+    (!s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)))
+    .then(|| s.to_ascii_lowercase())
+}
+
+/// `url`'s host, lower case, without its port or user.
+fn host_of(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let auth = rest.split(['/', '?', '#']).next()?;
+    let auth = auth.rsplit_once('@').map_or(auth, |(_, h)| h);
+    let host = if let Some(v6) = auth.strip_prefix('[') {
+        v6.split(']').next()?
+    } else {
+        auth.split(':').next()?
+    };
+    Some(host.to_ascii_lowercase())
+}
+
+/// A `file://` URL's path, percent-decoded.
+fn file_path(url: &str) -> String {
+    let rest = &url["file://".len().min(url.len())..];
+    // `file://localhost/x` and `file:///x`.
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    let b = rest.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(v);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    let s = String::from_utf8(out).unwrap_or_else(|_| rest.to_string());
+    // `file:///C:/x` on Windows.
+    if cfg!(windows) && s.len() > 2 && s.as_bytes()[0] == b'/' && s.as_bytes()[2] == b':' {
+        return s[1..].to_string();
+    }
+    s
+}
+
+/// A redirect's `Location` against the URL it came from.
+pub fn join(base: &str, loc: &str) -> String {
+    if scheme_of(loc).is_some() {
+        return loc.to_string();
+    }
+    let scheme = scheme_of(base).unwrap_or_else(|| "https".into());
+    if let Some(rest) = loc.strip_prefix("//") {
+        return format!("{scheme}://{rest}");
+    }
+    let after = base.split_once("://").map_or(base, |(_, r)| r);
+    let (auth, path) = match after.find(['/', '?', '#']) {
+        Some(i) => (&after[..i], &after[i..]),
+        None => (after, "/"),
+    };
+    let origin = format!("{scheme}://{auth}");
+    if loc.starts_with('/') {
+        return format!("{origin}{loc}");
+    }
+    let path = path.split(['?', '#']).next().unwrap_or("/");
+    if loc.starts_with('?') {
+        return format!("{origin}{path}{loc}");
+    }
+    let dir = &path[..path.rfind('/').map_or(0, |i| i + 1)];
+    let whole = format!("{dir}{loc}");
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in whole.split('/').skip(1) {
+        match seg {
+            "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    format!("{origin}/{}", parts.join("/"))
+}
+
+/// The proxy for `url` from the environment `env` reads, as curl chooses
+/// it (see the crate's notes): `None` to go direct.
+pub fn proxy_for(url: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let get = |k: &str| env(k).filter(|v| !v.trim().is_empty());
+    let scheme = scheme_of(url)?;
+    let host = host_of(url)?;
+    if let Some(list) = get("no_proxy").or_else(|| get("NO_PROXY"))
+        && bypass(&host, &list)
+    {
+        return None;
+    }
+    let own = match scheme.as_str() {
+        "https" => get("https_proxy").or_else(|| get("HTTPS_PROXY")),
+        "http" => get("http_proxy"),
+        _ => None,
+    };
+    let p = own.or_else(|| get("all_proxy").or_else(|| get("ALL_PROXY")))?;
+    let p = p.trim();
+    // curl takes `host:port` as an HTTP proxy.
+    Some(if p.contains("://") {
+        p.to_string()
+    } else {
+        format!("http://{p}")
+    })
+}
+
+/// Whether `no_proxy`'s list names `host`: `*`, the host itself, or a
+/// domain it's in (`example.com` and `.example.com` both cover
+/// `api.example.com`); a port on an entry is ignored.
+fn bypass(host: &str, list: &str) -> bool {
+    list.split([',', ' '])
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .any(|e| {
+            if e == "*" {
+                return true;
+            }
+            let e = e.to_ascii_lowercase();
+            let e = if e.starts_with('[') {
+                e.trim_start_matches('[')
+                    .split(']')
+                    .next()
+                    .unwrap_or("")
+                    .to_string()
+            } else if e.matches(':').count() == 1 {
+                e.split(':').next().unwrap_or("").to_string()
+            } else {
+                e
+            };
+            let e = e.trim_start_matches("*.").trim_start_matches('.');
+            !e.is_empty() && (host == e || host.ends_with(&format!(".{e}")))
+        })
+}
+
+#[cfg(test)]
+mod tests;

@@ -24,6 +24,7 @@ regex = "1"
 roxmltree = "0.21"
 # Find in Files' trigram index (ADR 0012).
 oxide-index.workspace = true
+oxide-net.workspace = true
 oxide-lsp.workspace = true
 oxide-syntax.workspace = true
 oxide-terminal.workspace = true

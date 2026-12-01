@@ -5998,13 +5998,13 @@ Chris's choices: the plugin ships as a **prebuilt jar in the repository** (over 
 - **`LanguageServer::download`:** what it is, a versioned cache folder, one archive per OS and architecture (URL, SHA-256, size), and parts to prune. Also `LanguageServer::env`, environment variables the server starts with.
 - **Consent:** the first time a file the server handles opens, the consent dialog asks "Download …?", with its size and host. The answer is remembered per version (`consent.json`, `download:<folder>`).
 - **The fetch** (`downloads.rs`, on a worker):
-  - **Download:** `curl`, which macOS, Linux and Windows 10+ ship. Rust's HTTP clients would need a C TLS library (`ring` or `aws-lc-rs`), which CLAUDE.md asks a decision for.
+  - **Download:** ~~`curl`, which macOS, Linux and Windows 10+ ship. Rust's HTTP clients would need a C TLS library (`ring` or `aws-lc-rs`), which CLAUDE.md asks a decision for.~~ *Superseded by D-767: OxIDE's own HTTP client (`oxide-net`: `ureq` with rustls and ring, the system's trust store), streaming to the file with its progress; Chris approved ring in D-766.*
   - **Check:** SHA-256 (`sha2`).
   - **Unpack:** `zip`, or `flate2` with `tar`; Unix permissions are kept, a lone top folder is flattened, and the listed parts are pruned.
   - **Finish:** moved into the data folder's `downloads/` and marked `.complete`.
 
   Notifications say when it starts and if it fails. Analysis starts the server on the wake after it's ready.
-- **Tested:** the whole path through `curl` with a `file://` archive (placed, pruned, marked; a wrong checksum leaves nothing behind); the dialog in a snapshot with a fresh state folder.
+- **Tested:** the whole path through `curl` (*the HTTP client since D-767*) with a `file://` archive (placed, pruned, marked; a wrong checksum leaves nothing behind); the dialog in a snapshot with a fresh state folder.
 
 **LSP's `initialize` is now waited for (platform bug, found by kotlin-lsp)**
 - **The bug:** `LspClient` sent `initialized`, `workspace/didChangeConfiguration` and the first `didOpen` straight after the `initialize` request, without waiting for its answer, which LSP forbids. kotlin-lsp drops notifications that come early ("Notification handler for initialized is not found"), so it never imported the project and answered nothing in OxIDE, though it worked from a driver that waits.
@@ -8417,13 +8417,13 @@ Chris asked for hot swap (with several test JVMs, D-479) once the small debugger
   | esbonio | reStructuredText | `pipx install esbonio` (pip itself refuses Homebrew's Python, PEP 668) |
   | nil | Nix | `nix profile install nixpkgs#nil` |
 - **How it works** (`components.rs`, `components_page.rs`; `workbench.md`):
-  - Releases are found through curl, as server downloads are (D-463). For GitHub that's its API's `digest` for each asset; for HashiCorp, its API and the release's checksum file.
+  - Releases are found through curl (*OxIDE's HTTP client since D-767*), as server downloads are (D-463). For GitHub that's its API's `digest` for each asset; for HashiCorp, its API and the release's checksum file.
   - A download is checked, unpacked into `components/<id>/<version>/`, marked executable and recorded in `installed.json`. Older versions are deleted. Servers use that copy first.
   - The page shows each tool's state: OxIDE's copy and its version, where it was found otherwise, or not installed. It offers Install, Update (a newer release, or the command again), Install Here (OxIDE's own copy of a tool found elsewhere), Remove (OxIDE's copy) and Project Page. Progress and errors show on the card.
   - Latest versions are asked for once a session, when the page first shows (one request per downloadable tool; GitHub allows 60 an hour without a token).
   - When an install finishes, servers that weren't found start (`Analysis::restart_missing`). The "isn't installed" notices now begin "install it from Settings ▸ Components, or …".
 - **Verified:**
-  - Unit tests: reading GitHub and HashiCorp releases (the machine's asset, the version from the tag, a missing build, a release without a digest refused); installing through curl from `file://` (a `.gz` and a zip, executable, recorded, an update replacing the older version, a wrong digest leaving nothing); the page's state lines; every component's id unique, its command one a server runs, and a build for both kinds of Mac.
+  - Unit tests: reading GitHub and HashiCorp releases (the machine's asset, the version from the tag, a missing build, a release without a digest refused); installing through curl (*the HTTP client since D-767*) from `file://` (a `.gz` and a zip, executable, recorded, an update replacing the older version, a wrong digest leaving nothing); the page's state lines; every component's id unique, its command one a server runs, and a build for both kinds of Mac.
   - **Against the real sources** (an ignored test, `cargo test -p oxide-app -- --ignored components_install_from_their_sources`, into a temporary folder that's then deleted): every downloadable component installed and ran. wgsl-analyzer 2026-11-02 ("wgsl-analyzer 0.11.538-standalone"), glsl_analyzer 1.7.1, lua-language-server 3.19.2 and terraform-ls 0.39.1 answered `--version`; starpls 0.1.22 ran but takes no `--version`.
   - A snapshot of Settings ▸ Components with an empty state folder: gopls found at `~/go/bin/gopls` (Update), the rest Not installed (Install).
 - **Not verified:**
@@ -9982,7 +9982,7 @@ GAPS.md §5 (High). Before this, `DocPopup` drew quotes, tasks and images as pla
   - Each is at its own size, or the size `<img width/height>` asks for, capped to the column.
   - They're loaded through an `ImageLoader` the owner sets (`DocPopup::set_images`). The workbench's (`editors::PreviewImages`) reads and decodes files beside the document on a worker thread (the `image` crate; SVG parsed on the UI thread), keeps them, and renders again once they're in.
   - Pixels are shown as a surface; SVG is rasterized at the shown width.
-  - An image not found shows its alt text in a box with the picture icon. A linked image (a badge) is clickable.
+  - An image not found (or still loading, D-768) shows its alt text in a box with the picture icon. A linked image (a badge) is clickable.
 - **Raw HTML:** a small tokenizer (`html_tokens`, entities decoded) is read for `img`, `br`, `b/strong`, `i/em`, `s/del`, `u/ins`, `code/kbd`, `a`, `h1`–`h6`, `p/div/center` (with `align`), `hr`, `blockquote`, `ul/ol/li`, `summary`, and `td/th` (as text).
   - Comments, `script` and `style` are dropped. Other tags' text is kept.
   - A block's white space is collapsed, as a browser does.
@@ -9992,12 +9992,12 @@ GAPS.md §5 (High). Before this, `DocPopup` drew quotes, tasks and images as pla
   - other files open in the editor, at the heading the anchor names (`PreviewContribution::anchor_line`, Markdown's);
   - `#section` scrolls the preview to it. `heading_top` now accepts GitHub's anchors as well.
 - **Not built:**
-  - **web images aren't fetched**, which needs Chris's decision (below);
+  - **web images aren't fetched**, which needs Chris's decision (below); *(built in D-768: fetched through the HTTP client, kept in memory and on disk, the alt text shown until they come; Chris's answer in D-766)*
   - images inline in the middle of text break the paragraph into text, image row, text;
   - code blocks and tables inside a quote aren't indented;
   - `<details>` shows its content, not collapsed;
   - math and PlantUML (Low gaps).
-- **For Chris:** should the preview download images from the web (badges, screenshots in READMEs)? IntelliJ's browser-based preview does. It means a request to each image's host when a README is opened.
+- **For Chris:** should the preview download images from the web (badges, screenshots in READMEs)? IntelliJ's browser-based preview does. It means a request to each image's host when a README is opened. *(Answered yes, D-766; built in D-768.)*
 - **Verified:** parser tests (quotes at two depths, tasks, images with a loaded one and a linked badge, footnotes, a centred HTML image, HTML bold, entities and link, an HTML heading, sources; the HTML tokenizer and entities), and the existing doc renderer tests. Live snapshot of a guide with a centred SVG logo, nested quotes, checkboxes, a PNG screenshot, an aligned table, a footnote, struck text and `<details>`.
 
 ### D-673 · The Markdown preview scrolls with the editor
@@ -10243,9 +10243,9 @@ IntelliJ's `MarkdownListEnterHandlerDelegate`: an empty top-level item is remove
 ### D-695 · The agent registry
 
 - **What:** Settings ▸ Tools ▸ AI Agents ▸ Agent Registry, from the ACP registry (`https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json`, reachable: 46 agents on 2026-12-01; an organization's address can be set). A card per agent (name, version, how it's distributed, description, authors and licence; Website), installed ones first, a search field, Refresh. **Install**, **Update to …** when the registry's version differs, **Remove**.
-- **Installing** (`agent_registry.rs`, on a worker, `curl` as the servers' downloads, nothing about the user sent): a binary for this machine (`darwin-aarch64`…) downloaded, checked against its SHA-256 when given (*D-707: when not, the user is asked; HTTPS only; tar.bz2 and lone programs too*), unpacked into `agents/<id>/<version>/`; an npm package installed there with `npm install` (version pinned; its `bin` run); a uv package run through `uvx` with its pinned version. `installed.json` records it; older versions go.
+- **Installing** (`agent_registry.rs`, on a worker, ~~`curl`~~ *OxIDE's HTTP client since D-767* as the servers' downloads, nothing about the user sent): a binary for this machine (`darwin-aarch64`…) downloaded, checked against its SHA-256 when given (*D-707: when not, the user is asked; HTTPS only; tar.bz2 and lone programs too*), unpacked into `agents/<id>/<version>/`; an npm package installed there with `npm install` (version pinned; its `bin` run); a uv package run through `uvx` with its pinned version. `installed.json` records it; older versions go.
 - **Agents:** installed ones are `acp-<id>` agents with their own Enable switch, added at start and as soon as an install ends (`Agents::add_agent`, before the custom agent; chats keep their agent). An update's next session uses the new version; a removed one can't start until installed again.
-- **Verified:** the catalogue parsed per platform (binary, npx, uvx, unavailable); a binary agent installed from a local `file://` archive with its checksum, updated (old version gone), a wrong checksum refused, removed. The real registry fetched with curl and parsed.
+- **Verified:** the catalogue parsed per platform (binary, npx, uvx, unavailable); a binary agent installed from a local `file://` archive with its checksum, updated (old version gone), a wrong checksum refused, removed. The real registry fetched with curl and parsed (*and again through the HTTP client, D-767*).
 - **Not verified:** installing a real agent (not to be installed on this machine); npm installs.
 
 ### D-696 · More context for a prompt: folders, commits, a picture of the IDE, skills
@@ -10320,7 +10320,7 @@ IntelliJ's `MarkdownListEnterHandlerDelegate`: an empty top-level item is remove
 ### D-707 · The agent registry: names and programs that stay in their folder, HTTPS, checksums asked about, more archive kinds
 
 - **The holes:** `cmd` was joined to the install folder unchecked (`../` or an absolute path reached anywhere, and `chmod 755` followed links); an id or version of `.` made the agents folder itself the agent's "home", whose "older versions go" loop deleted every other agent; 8 of 24 darwin-aarch64 binary agents had no SHA-256 and installed unchecked; `.tar.bz2` (goose) and lone programs (muse-code) couldn't be unpacked; downloads could use any protocol curl knows.
-- **Now:** `safe_name` refuses ids and versions that are empty, start with `.`, contain `/`, `\`, `:`, `..` or controls, or exceed 128 bytes; `program_in` takes only a relative `cmd` of plain components, finds it in the folder (or its one top folder) and requires its canonical path to be inside, so the `chmod` is on a file there; "older versions go" removes only real folders. Removing refuses a link. curl runs with `--proto =https --proto-redir =https` (a catalogue read from a `file://` URL may name `file://` archives, for organizations' local mirrors and the tests). A download without a checksum is marked on its card and **Install** asks "Install Without a Checksum?" (Cancel the default). `downloads::unpack` knows zip, tar, tar.gz and tar.bz2 by name or by their first bytes, and anything else is a lone program, placed as `cmd` names it and made executable. bzip2 is the `bzip2` crate 0.6, whose default backend is `libbz2-rs-sys`, a pure-Rust port of libbzip2 (licence bzip2-1.0.6, permissive; no C), cross-platform.
+- **Now:** `safe_name` refuses ids and versions that are empty, start with `.`, contain `/`, `\`, `:`, `..` or controls, or exceed 128 bytes; `program_in` takes only a relative `cmd` of plain components, finds it in the folder (or its one top folder) and requires its canonical path to be inside, so the `chmod` is on a file there; "older versions go" removes only real folders. Removing refuses a link. curl runs with `--proto =https --proto-redir =https` (*D-767: the HTTP client's `https_only`, which refuses plain HTTP first or after a redirect, with `allow_file` for a local catalogue*; a catalogue read from a `file://` URL may name `file://` archives, for organizations' local mirrors and the tests). A download without a checksum is marked on its card and **Install** asks "Install Without a Checksum?" (Cancel the default). `downloads::unpack` knows zip, tar, tar.gz and tar.bz2 by name or by their first bytes, and anything else is a lone program, placed as `cmd` names it and made executable. bzip2 is the `bzip2` crate 0.6, whose default backend is `libbz2-rs-sys`, a pure-Rust port of libbzip2 (licence bzip2-1.0.6, permissive; no C), cross-platform.
 - **Verified:** `odd_ids_versions_and_programs_are_refused` (`.`, `..`, `.hidden`, separators, `../`, absolute and linked-out programs; another agent's folder survives), `a_lone_program_installs`, `unpacks_bzip2_tars_and_knows_programs`, `downloads_without_a_checksum_are_marked`, and `binary_agents_install_update_and_go` (a `file://` archive refused when the catalogue came over the network).
 - **Not verified:** installing goose or muse-code for real (agents aren't to be installed on this machine).
 
@@ -10428,11 +10428,11 @@ IntelliJ's `MarkdownListEnterHandlerDelegate`: an empty top-level item is remove
 ### D-720 · crates.io for Cargo.toml, and the platform's hooks for a profile's completion, hints and Go to Declaration
 
 - **What:**
-  - **crates.io** (`tooling/rust/crates_io.rs`): a crate's versions, yanked flags and features (declared ones and optional dependencies not named only by `dep:`) from the sparse index (`index.crates.io`, its `se/rd/serde` paths), and crate names from the API's search (`crates.io/api/v1/crates?q=…&per_page=20`). Fetched with `curl` on a worker, as server downloads are (D-463: Rust's HTTP clients need a C TLS library, which needs a decision), under a generic User-Agent naming no one ("OxIDE (Cargo.toml completion; …)"), the API at most once a second (crates.io's crawler policy). (Changed by D-728: the User-Agent names OxIDE's version, at most four fetches run at once, names that can't be a crate's aren't looked up, an older answer is used offline, and a portal's page is never kept as "no such crate".) Answers are kept in memory and in the data folder (`cache/crates-io/index`, `…/search`) for an hour, failures retried after a minute. A lookup of something not there yet starts its fetch, says it's pending, and wakes whoever asked when it comes (`LocalRequest::wake` for inspections and hints; completion waits up to 4 s on its worker). The fetch is injectable: tests never touch the network.
+  - **crates.io** (`tooling/rust/crates_io.rs`): a crate's versions, yanked flags and features (declared ones and optional dependencies not named only by `dep:`) from the sparse index (`index.crates.io`, its `se/rd/serde` paths), and crate names from the API's search (`crates.io/api/v1/crates?q=…&per_page=20`). Fetched ~~with `curl`~~ *through OxIDE's HTTP client (D-767: rustls and ring, approved in D-766; over HTTPS only, 15 s and 32 MB at most)* on a worker, as server downloads are (D-463), under a generic User-Agent naming no one ("OxIDE (Cargo.toml completion; …)"), the API at most once a second (crates.io's crawler policy). (Changed by D-728: the User-Agent names OxIDE's version, at most four fetches run at once, names that can't be a crate's aren't looked up, an older answer is used offline, and a portal's page is never kept as "no such crate".) Answers are kept in memory and in the data folder (`cache/crates-io/index`, `…/search`) for an hour, failures retried after a minute. A lookup of something not there yet starts its fetch, says it's pending, and wakes whoever asked when it comes (`LocalRequest::wake` for inspections and hints; completion waits up to 4 s on its worker). The fetch is injectable: tests never touch the network.
   - **Cargo's version requirements** (`tooling/rust/semver.rs`): caret (the default), tilde, exact, comparisons, wildcards and comma-separated sets, pre-releases only matching requirements naming one, as the `semver` crate reads them. A hundred lines rather than a dependency.
   - **A manifest reader** (`tooling/rust/manifest.rs`): dependencies in every form Cargo takes (a bare version, an inline table, dotted keys, `[dependencies.name]`, `[target.….dependencies]`, `[workspace.dependencies]`), `[features]` and Cargo.lock's pins, with every name's and value's place, forgiving of a line being typed (a key without `=` yet is an entry; an unclosed string runs to its line's end).
   - **Platform hooks** (oxide-workbench, naming no tool): `profile::Contributions::completions` (`CompletionSource`: asked on a worker beside the language server for files it serves; where it answers, its items replace the server's lookup, which is held until it says; `None` lets the server's show), `Contributions::definitions` (`DefinitionSource`: Go to Declaration asked of it first, on a worker; `None` falls back to the server), and `InspectionContribution::hints` (D-710's local passes also give inlay hints, shown as the editor's `set_extra_inlays`, beside the server's and kept apart from them).
-- **Why curl:** the workspace's precedent (D-463, components); no new dependency.
+- **Why curl:** the workspace's precedent (D-463, components); no new dependency. *(Superseded by D-767: the in-process client, Chris's choice in D-766.)*
 - **Bug found on the way:** hints at a line's end moved to the next line when Enter was pressed there (a marker grows over text typed at it) and stayed, because the new hints were taken as unchanged by their start alone; both ends are compared now.
 
 ### D-721 · Cargo.toml completion and Go to Declaration
@@ -10507,7 +10507,7 @@ IntelliJ's `MarkdownListEnterHandlerDelegate`: an empty top-level item is remove
   - **Offline and captive portals:** a failed fetch uses the answer kept on disk however old, trusted for a minute before trying again. A 200 answer that isn't the index's lines or the search's JSON (a portal's page) is a failure, never kept as "no such crate" or an empty search.
   - **Cache file names:** escaped (`%XX`) rather than replaced, so `serde json` and `serde_json` no longer share a file.
   - **User-Agent:** `OxIDE/<version> (Cargo.toml completion and version hints)`. crates.io's data access policy asks for a User-Agent naming the application and recommends contact details. OxIDE has no public address yet, so there's none (Chris's to add when there is).
-  - **At most four fetches at once** (a queue and up to four workers), where every dependency started a thread and a `curl` before.
+  - **At most four fetches at once** (a queue and up to four workers), where every dependency started a thread and a `curl` before (*no process at all since D-767*).
   - **One file looked at again:** a download a pass waited for wakes that file's passes alone (`LocalRunner::again_handle_for`), a moment (250 ms) after the last such answer. Before, each answer re-inspected every open file: 100 dependencies made 100 rounds.
   - **CRLF:** a bare value (`true`) ends at `\r` too; read from disk with Windows line endings, `optional = true` wasn't true.
   - **Unused dependencies:** the name a dependency goes by in the sources is its key when renamed (`package = …`), else its library's name from its own manifest (`[lib] name`: `md-5` is `md5`, `rust-ini` is `ini`); a dependency whose manifest isn't there (not downloaded) isn't judged, rather than wrongly offered for removal.
@@ -10713,7 +10713,7 @@ RustRover's Settings ▸ Rust toolchain fields (`rust-toolchain.html`).
 
 - **What's shown** (Languages & Frameworks ▸ Rust ▸ Toolchain; the Cargo profile's settings since D-758, as finding it runs the project's toolchain): **Toolchain** (rustup's own choice, or one rustup has installed, per project), **Toolchain version**, **Toolchain location**, **Standard library**, and **Install Rustup** and **Download via Rustup** buttons.
 - **The platform's:** settings `Kind::Info` (a line worked out as the page draws; it mustn't wait) and `Kind::Button` (performs an action), never stored; `Contributions::run_env`, a profile's environment from the settings, under the user's `project.env` everywhere D-751's goes (runs, builds, debugging, servers).
-- **Rust's** (`tooling/rust/toolchain.rs`): `rustc --version`, `--print sysroot`, `rustup which cargo`, `rustup toolchain list` and `show active-toolchain` run on a thread once per project and choice and kept; lines say "Looking…" until then. The choice becomes `RUSTUP_TOOLCHAIN`. The buttons run `curl … sh.rustup.rs | sh -s -- -y` and `rustup component add rust-src [--toolchain]` in the Build window's Toolchain tab (the profile's task), then look again. Banners: no toolchain ("Set up toolchain", opening the page), no standard library sources ("Download via Rustup").
+- **Rust's** (`tooling/rust/toolchain.rs`): `rustc --version`, `--print sysroot`, `rustup which cargo`, `rustup toolchain list` and `show active-toolchain` run on a thread once per project and choice and kept; lines say "Looking…" until then. The choice becomes `RUSTUP_TOOLCHAIN`. The buttons run `curl … sh.rustup.rs | sh -s -- -y` (*D-767: the installer downloaded through the HTTP client, then `sh rustup-init.sh -y`*) and `rustup component add rust-src [--toolchain]` in the Build window's Toolchain tab (the profile's task), then look again. Banners: no toolchain ("Set up toolchain", opening the page), no standard library sources ("Download via Rustup").
 - **Not built:** the buttons work while the Rust profile is active (its task runs them), not on a project without Cargo; the toolchain update notification and WSL toolchains (Low, separate gaps).
 - **Verified:** tests (rustup's list parsed, the commands, this machine's toolchain found once and kept, read-only; a page's Info line and Button drawn and not stored). The New Project dialog showed this machine's toolchain live (below). Not run: Install Rustup and Download via Rustup (they'd change this machine's toolchains). The Settings window isn't in snapshots (a window of its own).
 
@@ -10825,6 +10825,71 @@ Chris's answers to the questions left open after S10, S11 and S13's review (D-75
 - **One MCP token per app (user).** In place of D-691's single token, each client app gets its own, so one app's access can be revoked without affecting the others. Built under D-777 onwards.
 - **The Markdown preview fetches web images (user).** It fetches them as IntelliJ's browser-based preview does, through the in-process HTTP client. Built under D-767 onwards.
 - **An in-process HTTP client, with TLS from rustls and ring (user).** It replaces every `curl` process: downloads, the agent registry, components and crates.io (D-720). ring contains some C and assembly; Chris approves it as an exception to the pure-Rust rule, as for tree-sitter. Certificates are checked against the operating system's trust store (`rustls-platform-verifier`). The other options were each platform's own TLS (OpenSSL on Linux) and rustls with the younger pure-Rust RustCrypto provider. Built under D-767 onwards.
+
+### D-767 · An in-process HTTP client: `oxide-net` (ureq, rustls with ring, the system's trust store)
+
+Built on Chris's answer in D-766. It supersedes the `curl` parts of D-463, D-570, D-695/D-707, D-720/D-728 and D-754 (each marked in place).
+
+- **What:** a new platform crate, `oxide-net`, naming no language or tool (`profile_boundary.rs` checks it). It offers a blocking `Request::get(url)`, run on the caller's worker thread, with three ways to finish: `send` (any status), `bytes`/`text` (a 2xx, else an error) and `download(path, progress)` (streamed to a file, progress at most every 100 ms; a failure leaves no file).
+  - **Sent:** the URL, `User-Agent: OxIDE/<version>` (the app sets its version at start, `oxide_net::set_version`, the platform crate naming no build tool; or a caller's generic one, as crates.io's), and the caller's headers. No cookies, no `Accept-Encoding` (a download's bytes are the file's, for its checksum), nothing about the user.
+  - **Schemes:** `https` and `http`. `https_only` refuses `http`, also after a redirect. `file://` only with `allow_file` (local mirrors, tests), and never as a redirect's target.
+  - **Redirects** are followed by `oxide-net` itself, each hop checked as the first, up to 10 by default.
+  - **Timeouts:** to connect (30 s), the whole request (60 s by default; none for downloads), and a stall (downloads: a minute without a byte).
+  - **Size limits:** a `Content-Length` over the limit is refused before reading, a body when it passes it. 64 MB by default; downloads 4 GB, catalogues 16 MB, crates.io 32 MB.
+  - **Proxies** from the environment, as curl reads them, chosen per hop. `https_proxy`/`HTTPS_PROXY` for HTTPS, `http_proxy` for HTTP (not `HTTP_PROXY`, which curl ignores because of httpoxy), else `all_proxy`/`ALL_PROXY`. `no_proxy`/`NO_PROXY` names hosts and their subdomains, or `*`. An HTTP proxy is used through a `CONNECT` tunnel; SOCKS proxies are taken too.
+  - **Errors** say what was asked and what went wrong: `… answered 404 Not Found`, `refused http://…: redirected to plain HTTP; only HTTPS is allowed`, `… is larger than the 16 MB allowed`, `couldn't reach …: invalid peer certificate: …`, `… took too long to answer`.
+- **Crates:**
+  - `ureq` 3.5.2 (MIT OR Apache-2.0; HTTP/1.1, blocking, with `ureq-proto` 0.7.1 and `http` 1.5), features `rustls-no-provider` and `platform-verifier` only;
+  - `rustls` 0.23.46 (Apache-2.0 OR ISC OR MIT), features `ring`, `std`, `tls12`;
+  - `ring` 0.17.14 (Apache-2.0 AND ISC; C and assembly, approved in D-766);
+  - `rustls-platform-verifier` 0.7.1 (MIT OR Apache-2.0). It uses Security.framework on macOS (`security-framework` 3.7), the Windows certificate store (`schannel`/`windows-sys`), and the system's bundle on Linux (`rustls-native-certs` and `openssl-probe`: pure Rust, it only finds the files);
+  - `rustls-webpki` 0.103.17 (ISC).
+  - All support macOS, Windows and Linux. Nothing else in the workspace used rustls before.
+- **Why ureq:** it's small, blocking and synchronous (OxIDE's network calls already run on workers; no async runtime), and it takes the crypto provider and the platform verifier as options. Writing HTTP/1.1 over rustls ourselves would mean chunked bodies, keep-alive, proxies and CONNECT, all of which ureq has. `reqwest` would bring tokio and hyper.
+- **Replaced** (every `curl` process in OxIDE):
+  - `downloads.rs` (servers' archives; progress from the server's size, else the language's);
+  - `agent_registry.rs` (the catalogue, and agents' archives streamed to their file: HTTPS only, `file://` only for a local catalogue, as `--proto =https[,file]` did);
+  - `components.rs` (GitHub's and HashiCorp's APIs, and Go's listing through `components::json`; the releases' downloads with progress);
+  - `crates_io.rs` (`http`, the injectable `Fetch` unchanged: HTTPS only, 15 s, 200/404/410/451 as before);
+  - the Rust profile's **Install Rustup**: it piped `curl` into `sh`. Now `https://sh.rustup.rs` is downloaded through the client into a temporary folder, run with `sh rustup-init.sh -y`, and the folder is deleted. The Build window shows the download and the command.
+- **Tests** (no network: a server on 127.0.0.1 in `oxide-net`'s tests):
+  - a GET's head (OxIDE's User-Agent, no cookies, no compression);
+  - statuses, relative redirects, the limit on redirects, HTTPS only (first or after a redirect);
+  - a redirect to `file://` refused;
+  - size limits by length and as a chunked body passes them;
+  - an overall timeout and a stall;
+  - a download with progress, where a 404 or a limit leaves no file;
+  - `file://` only when allowed;
+  - a request through a proxy (`CONNECT`, then the request);
+  - curl's environment rules (`HTTPS_PROXY` vs `HTTP_PROXY`, `no_proxy` domains, `*`, ports, `all_proxy`);
+  - errors for a bad URL, a scheme and a closed port.
+  - The workbench's tests that went through curl with `file://` now go through the client. The registry's test also checks that plain HTTP is refused, local catalogue or not.
+- **Revisit:** HTTP/2 (ureq has none; not needed for these GETs); the Windows system proxy (ureq's `win-system-proxy` feature, if users behind one ask; curl didn't read it either).
+
+### D-768 · The Markdown preview fetches web images
+
+Built on Chris's answer in D-766. It completes D-672's "web images aren't fetched".
+
+- **What:** `![…](https://…)`, `<img src="https://…">` and `//host/…` (as HTTPS) in a preview are fetched as IntelliJ's browser-based preview fetches them (`web_images.rs`).
+  - **Fetching:** through `oxide-net` on workers, at most four at once, never on the UI thread. A GET with OxIDE's User-Agent and `Accept: image/*`; nothing about the user or the document. 16 MB an image, 30 s a request, 10 redirects. HTTP is allowed (a browser shows such images too).
+  - **Decoding:** as local images are. SVG is told by its bytes, not the URL or type: badges are often extension-less. Rasters are decoded with `image` on the worker; SVG is parsed on the UI thread, as before.
+  - **While loading, and on failure:** the alt text in its box with the picture icon (D-672's placeholder).
+  - **Kept:**
+    - in memory for the session (64 MB, oldest let go first; previews share it);
+    - on disk in the cache folder, `cache/web-images/<sha256 of the URL>`, written whole and renamed. The disk copy is used without asking for an hour. Offline, any copy is used, so a README shows the images it showed before. The folder is kept within 32 MB, oldest removed first.
+- **Off until the app turns it on** (`web_images::set_enabled`): tests never fetch. Headless snapshots fetch only with `OXIDE_WEB_IMAGES=1`, into their temporary cache unless `OXIDE_STATE_DIR` is set (D-728).
+- **Safe Mode** doesn't stop it: fetching and decoding an image runs none of the project's code (Safe Mode holds what runs project code, D-750). A README's images are as safe as a browser's.
+- **Not built:** a setting to turn it off (IntelliJ has none either); HTTP caching headers (a fixed hour instead); animated GIFs (the first frame, as for local files).
+
+### D-769 · Images that arrive repaint only their own place
+
+- **Before:** an image decoded after the preview was shown set the document's version aside, so the whole text was parsed again. Every block from the image's on lost its shaping, and the whole preview was repainted and laid out.
+- **Now:** `DocPopup::images_arrived` asks the loader again for the images that had none and puts them in place. Nothing is parsed or shaped again, and the image's surface is made afresh. It answers:
+  - `Repaint(rects)` when each new image is the size its placeholder was laid out at (its width and height given in HTML, or the same size by chance). The workbench invalidates only those rects, clipped to the preview's scroll view.
+  - `Relayout` otherwise: what follows moves, so the document is measured again (`tree.get_mut`), its text's shaping kept.
+  - `Nothing` when none came.
+- `Laid::Images` keeps the width its images were fitted to, so a new image's size can be worked out as the layout would (`fit_image`, shared with it). A later parse of the same text compares equal (the images are the loader's), so nothing is shaped again then either.
+- **Tested:** `images_arriving_repaint_or_relayout`. A sized image repaints only its rect (42 × 22 for 40 × 20, a px around it); a badge of another size lays out again with every text block's shaping kept; the images are placed at their sizes; a new parse keeps the shaping.
 
 ## Open Phase 0 items
 

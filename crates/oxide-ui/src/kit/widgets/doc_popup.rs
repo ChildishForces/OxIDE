@@ -289,6 +289,44 @@ struct ImageItem {
     image: Option<ImageRef>,
 }
 
+/// An image's shown size (D-672): its own (`natural`), or the size the
+/// document asks for (one side given: the other kept in proportion), no
+/// wider than `avail`.
+fn fit_image(
+    natural: (f32, f32),
+    width: Option<f32>,
+    height: Option<f32>,
+    avail: f32,
+) -> (f32, f32) {
+    let (nw, nh) = natural;
+    let (w0, h0) = match (width, height) {
+        (Some(w), Some(h)) => (w, h),
+        (Some(w), None) => (w, nh * w / nw),
+        (None, Some(h)) => (nw * h / nh, h),
+        (None, None) => (nw, nh),
+    };
+    if w0 > avail {
+        (avail, h0 * avail / w0)
+    } else {
+        (w0, h0)
+    }
+}
+
+/// What images that came after the text was shown changed
+/// ([`DocPopup::images_arrived`], D-768).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ImagesArrived {
+    /// None came.
+    Nothing,
+    /// They fit where their placeholders were: only these rects (logical
+    /// px from the widget's top left) need painting.
+    Repaint(Vec<Rect>),
+    /// One's size differs from its placeholder's: what follows moves, so
+    /// the document is laid out again (measure it again, as `get_mut`
+    /// does). Nothing is parsed or shaped again but the images.
+    Relayout,
+}
+
 impl Block {
     /// How many block quotes it's in (D-672).
     fn quote(&self) -> u8 {
@@ -1321,6 +1359,9 @@ enum Laid {
     Images {
         block: usize,
         rects: Rc<Vec<(Rect, usize)>>,
+        /// The width they were fitted to (for an image that comes later,
+        /// D-768).
+        avail: f32,
     },
     /// A block quote's bar (D-672).
     Quote {
@@ -1909,6 +1950,77 @@ impl DocPopup {
         self.images = images;
     }
 
+    /// Take in images the loader has now that it didn't have when the
+    /// text was parsed (a file decoded, a web image fetched; D-768),
+    /// without parsing or shaping the text again, and say what to repaint.
+    pub fn images_arrived(&mut self) -> ImagesArrived {
+        let Some(load) = self.images.clone() else {
+            return ImagesArrived::Nothing;
+        };
+        let (pad, scroll) = (self.pad(), self.scroll);
+        let mut repaint = Vec::new();
+        let mut relayout = false;
+        for (i, block) in self.blocks.iter_mut().enumerate() {
+            let Block::Images { items, .. } = block else {
+                continue;
+            };
+            let laid = self.laid.iter().find_map(|l| match l {
+                Laid::Images {
+                    block,
+                    rects,
+                    avail,
+                    ..
+                } if *block == i => Some((rects.clone(), *avail)),
+                _ => None,
+            });
+            for (k, it) in items.iter_mut().enumerate() {
+                if it.image.is_some() {
+                    continue;
+                }
+                let Some(image) = load(&it.src) else {
+                    continue;
+                };
+                let natural = image.size();
+                it.image = Some(ImageRef(image));
+                // Its surface made afresh when next drawn.
+                if let Some(Some(Prepared::Images(rasters))) = self.prepared.get_mut(i)
+                    && let Some(r) = rasters.get_mut(k)
+                {
+                    *r = None;
+                }
+                let placed = laid.as_ref().and_then(|(rects, avail)| {
+                    Some((rects.iter().find(|(_, j)| *j == k)?.0, *avail))
+                });
+                match placed {
+                    Some((r, avail))
+                        if natural.0 > 0.0 && natural.1 > 0.0 && {
+                            let (w, h) = fit_image(natural, it.width, it.height, avail);
+                            (w - r.w).abs() < 0.01 && (h - r.h).abs() < 0.01
+                        } =>
+                    {
+                        // A device px around it: drawn snapped to them.
+                        repaint.push(Rect::new(
+                            pad + r.x - 1.0,
+                            pad - scroll + r.y - 1.0,
+                            r.w + 2.0,
+                            r.h + 2.0,
+                        ));
+                    }
+                    _ => relayout = true,
+                }
+            }
+        }
+        if relayout {
+            self.laid.clear();
+            self.sizes.clear();
+            ImagesArrived::Relayout
+        } else if repaint.is_empty() {
+            ImagesArrived::Nothing
+        } else {
+            ImagesArrived::Repaint(repaint)
+        }
+    }
+
     /// Where the Markdown's byte `at` shows (content y, logical px from
     /// the top, padding included), once laid out (D-673): the top of the
     /// block it's in, or part way down it by how far into the block it
@@ -2270,17 +2382,7 @@ impl DocPopup {
                                     (lw + 16.0 + 4.0 + 12.0, prose_h + 8.0)
                                 }
                             };
-                            let (w0, h0) = match (it.width, it.height) {
-                                (Some(w), Some(h)) => (w, h),
-                                (Some(w), None) => (w, nh * w / nw),
-                                (None, Some(h)) => (nw * h / nh, h),
-                                (None, None) => (nw, nh),
-                            };
-                            if w0 > avail {
-                                (avail, h0 * avail / w0)
-                            } else {
-                                (w0, h0)
-                            }
+                            fit_image((nw, nh), it.width, it.height, avail)
                         })
                         .collect();
                     let mut rects = Vec::with_capacity(items.len());
@@ -2321,6 +2423,7 @@ impl DocPopup {
                     self.laid.push(Laid::Images {
                         block: i,
                         rects: Rc::new(rects),
+                        avail,
                     });
                     y += h;
                 }
@@ -2438,7 +2541,7 @@ impl DocPopup {
         );
         // An image in a link (a badge; D-672).
         for l in &self.laid {
-            if let Laid::Images { block, rects } = l
+            if let Laid::Images { block, rects, .. } = l
                 && let Some(Block::Images { items, .. }) = self.blocks.get(*block)
                 && let Some((_, k)) = rects
                     .iter()
@@ -3330,7 +3433,7 @@ impl Widget for DocPopup {
                 // Each image as a surface: pixels as they are, a picture
                 // rasterized at the width it shows at; one not found, its
                 // alt text in a box (D-672).
-                Laid::Images { block, rects } => {
+                Laid::Images { block, rects, .. } => {
                     let (block, rects) = (*block, rects.clone());
                     let Some(Block::Images { items, .. }) = self.blocks.get(block) else {
                         continue;
@@ -4760,5 +4863,70 @@ mod tests {
             decode_entities("&#x41;&#66;&nbsp;&bogus;"),
             "AB\u{a0}&bogus;"
         );
+    }
+
+    /// Images that come after the text (D-768) are taken in without a new
+    /// parse: one the size its placeholder was (its size given) repaints
+    /// only its rect; one of another size lays the document out again,
+    /// the text's shaping kept.
+    #[test]
+    fn images_arriving_repaint_or_relayout() {
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+        let have: Rc<RefCell<HashMap<String, Rc<DocImage>>>> = Rc::default();
+        let h = have.clone();
+        let loader: ImageLoader = Rc::new(move |src| h.borrow().get(src).cloned());
+        let pixels = |w, h| {
+            Rc::new(DocImage::Pixels(oxide_render::Frame {
+                width: w,
+                height: h,
+                pixels: vec![0u8; (w * h * 4) as usize].into(),
+                dirty: None,
+            }))
+        };
+        let md = "# Title\n\n<img src=\"https://x/sized.png\" width=\"40\" height=\"20\" alt=\"S\">\n\nText.\n\n![Badge](https://x/badge.svg)\n\nMore text.\n";
+        let mut text = oxide_render::TextSystem::new();
+        let mut p = DocPopup::embedded("", None);
+        p.set_images(Some(loader));
+        p.set_markdown(md, None);
+        p.max_w = 400.0;
+        p.lay_out(&mut text, 2.0);
+        assert_eq!(p.images_arrived(), ImagesArrived::Nothing);
+        let shaped_before = p.prepared.iter().filter(|x| x.is_some()).count();
+        // The sized one: where its placeholder was, at the size asked.
+        have.borrow_mut()
+            .insert("https://x/sized.png".into(), pixels(80, 40));
+        let ImagesArrived::Repaint(rects) = p.images_arrived() else {
+            panic!("a repaint");
+        };
+        assert_eq!(rects.len(), 1);
+        assert_eq!((rects[0].w, rects[0].h), (42.0, 22.0));
+        assert!(!p.laid.is_empty(), "not laid out again");
+        // Asked again: nothing new.
+        assert_eq!(p.images_arrived(), ImagesArrived::Nothing);
+        // The badge, larger than its alt text's box: laid out again,
+        // nothing else shaped again.
+        have.borrow_mut()
+            .insert("https://x/badge.svg".into(), pixels(300, 60));
+        assert_eq!(p.images_arrived(), ImagesArrived::Relayout);
+        assert_eq!(
+            p.prepared.iter().filter(|x| x.is_some()).count(),
+            shaped_before
+        );
+        p.lay_out(&mut text, 2.0);
+        let sizes: Vec<(f32, f32)> = p
+            .laid
+            .iter()
+            .filter_map(|l| match l {
+                Laid::Images { rects, .. } => Some((rects[0].0.w, rects[0].0.h)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sizes, [(40.0, 20.0), (300.0, 60.0)]);
+        // A new parse of the same text keeps everything (the images are
+        // the loader's now).
+        let before = p.prepared.iter().filter(|x| x.is_some()).count();
+        p.set_markdown(md, None);
+        assert_eq!(p.prepared.iter().filter(|x| x.is_some()).count(), before);
     }
 }

@@ -173,7 +173,7 @@ impl LanguageProfile for RustProfile {
                     crate::PAGE,
                     toolchain::INSTALL_RUSTUP,
                 )
-                .help("Downloads rustup from rustup.rs and installs the stable toolchain, as `curl https://sh.rustup.rs | sh -s -- -y` does; its output is in the Build window.")
+                .help("Downloads rustup's installer from https://sh.rustup.rs and runs it (`sh rustup-init.sh -y`), installing the stable toolchain; its output is in the Build window.")
                 .section("Toolchain"),
                 SettingDef::button(
                     "rust.toolchain.stdlib_download",

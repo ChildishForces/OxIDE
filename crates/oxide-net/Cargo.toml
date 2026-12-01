@@ -1,0 +1,22 @@
+[package]
+name = "oxide-net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "OxIDE's HTTP client: rustls with ring, the system's trust store (D-767)"
+
+[dependencies]
+# HTTP/1.1, blocking, on the caller's (worker) thread; TLS from rustls,
+# certificates checked by the system's trust store (D-766, D-767).
+ureq = { version = "3.5", default-features = false, features = [
+    "rustls-no-provider",
+    "platform-verifier",
+] }
+rustls = { version = "0.23", default-features = false, features = [
+    "ring",
+    "std",
+    "tls12",
+    "logging",
+] }

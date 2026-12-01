@@ -4,8 +4,9 @@
 //! in Settings ▸ Tools ▸ AI Agents ▸ Agent Registry, each installed,
 //! updated or removed from there.
 //!
-//! - **Fetching** runs on a worker through `curl`, as the servers'
-//!   downloads do (D-463): a plain GET of the catalogue and the archives,
+//! - **Fetching** runs on a worker through OxIDE's HTTP client
+//!   (`oxide-net`, D-767), as the servers' downloads do (D-463): a plain
+//!   GET of the catalogue and the archives,
 //!   with nothing about the user in it, over HTTPS only (redirects too;
 //!   D-707). A catalogue read from a local file may name local archives.
 //! - **Installing** follows the entry's distribution: a **binary** for
@@ -320,34 +321,23 @@ pub fn remove(dir: &Path, id: &str) -> Result<(), String> {
     std::fs::remove_dir_all(&d).map_err(|e| e.to_string())
 }
 
-/// `url`'s body, through curl: over HTTPS only, redirects too (D-707),
-/// unless `local` (a catalogue read from a file may name local files).
-fn get(url: &str, local: bool) -> Result<Vec<u8>, String> {
-    let protocols = if local { "=https,file" } else { "=https" };
-    let out = std::process::Command::new("curl")
-        .args([
-            "--fail",
-            "--location",
-            "--silent",
-            "--show-error",
-            "--max-time",
-            "600",
-            "--proto",
-            protocols,
-            "--proto-redir",
-            protocols,
-        ])
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("can't run curl: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "asking {url} failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    Ok(out.stdout)
+/// `url`'s request: over HTTPS only, redirects too (D-707), a file too if
+/// `local` (a catalogue read from a file may name local files), ten
+/// minutes at most.
+fn request(url: &str, local: bool) -> oxide_net::Request {
+    crate::downloads::download(url)
+        .https_only(true)
+        .allow_file(local)
+        .timeout(Some(std::time::Duration::from_secs(600)))
+}
+
+/// The catalogue at `url` (over HTTPS; 16 MB at most).
+fn get(url: &str) -> Result<Vec<u8>, String> {
+    request(url, false)
+        .timeout(Some(std::time::Duration::from_secs(60)))
+        .max_bytes(16 << 20)
+        .bytes()
+        .map_err(|e| format!("asking {url} failed: {e}"))
 }
 
 /// Install `e` into `dir` (on a worker): its program in
@@ -370,8 +360,9 @@ pub fn install(e: &Entry, dir: &Path, local: bool) -> Result<Installed, String> 
         } => {
             std::fs::create_dir_all(&home).map_err(|x| x.to_string())?;
             let file = home.join(format!("{}.download", e.version));
-            let bytes = get(archive, local)?;
-            std::fs::write(&file, &bytes).map_err(|x| x.to_string())?;
+            request(archive, local)
+                .download(&file, &mut |_| {})
+                .map_err(|x| format!("downloading {archive} failed: {x}"))?;
             if let Some(want) = sha256 {
                 let got = crate::downloads::sha256(&file)?;
                 if !got.eq_ignore_ascii_case(want) {
@@ -612,7 +603,7 @@ impl Registry {
             let r = if let Some(p) = url.strip_prefix("file://") {
                 std::fs::read_to_string(p).map_err(|e| e.to_string())
             } else {
-                get(&url, false).map(|b| String::from_utf8_lossy(&b).into_owned())
+                get(&url).map(|b| String::from_utf8_lossy(&b).into_owned())
             }
             .and_then(|t| parse(&t, &platform_key()));
             if let Ok(mut s) = state.lock() {
@@ -1250,8 +1241,8 @@ mod tests {
         assert!(platform_key().contains('-'));
     }
 
-    /// A binary agent installed from a local archive (curl reads
-    /// `file://`), checked against its SHA-256, recorded, and removed.
+    /// A binary agent installed from a local archive (the HTTP client reads
+    /// `file://` when the catalogue was local), checked against its SHA-256, recorded, and removed.
     #[cfg(unix)]
     #[test]
     fn binary_agents_install_update_and_go() {
@@ -1317,7 +1308,17 @@ mod tests {
         if let Dist::Binary { sha256, .. } = &mut e.dist {
             *sha256 = Some(crate::downloads::sha256(&archive).unwrap());
         }
-        assert!(install(&e, &into, false).is_err());
+        let err = install(&e, &into, false).unwrap_err();
+        assert!(err.contains("isn't allowed"), "{err}");
+        // Nor is plain HTTP, local catalogue or not (refused before any
+        // connection is made).
+        if let Dist::Binary { archive, .. } = &mut e.dist {
+            *archive = "http://127.0.0.1:9/zeta.tar.gz".into();
+        }
+        for local in [false, true] {
+            let err = install(&e, &into, local).unwrap_err();
+            assert!(err.contains("only HTTPS"), "{err}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

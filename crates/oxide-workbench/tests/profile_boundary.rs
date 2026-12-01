@@ -23,6 +23,7 @@ const PLATFORM: &[&str] = &[
     "oxide-git",
     "oxide-dap",
     "oxide-index",
+    "oxide-net",
     "oxide-workbench",
     "oxide-plugins",
 ];

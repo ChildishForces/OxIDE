@@ -21,7 +21,6 @@
 //! installed by hand from its page.
 
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -411,26 +410,16 @@ pub struct Release {
     pub bin: String,
 }
 
-/// `url`'s body, through curl (as the server downloads, D-463).
+/// `url`'s body, through OxIDE's HTTP client (as the server downloads,
+/// D-463, D-767), under its generic User-Agent.
 fn get(url: &str) -> Result<Vec<u8>, String> {
-    let out = std::process::Command::new("curl")
-        .args(["--fail", "--location", "--silent", "--show-error"])
-        .args(["--header", "User-Agent: OxIDE"])
-        .args(["--header", "Accept: application/vnd.github+json"])
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("can't run curl: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "asking {url} failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    Ok(out.stdout)
+    oxide_net::Request::get(url)
+        .header("Accept", "application/vnd.github+json")
+        .bytes()
+        .map_err(|e| format!("asking {url} failed: {e}"))
 }
 
-/// `url`'s JSON, through curl (for a `Latest` source's listing).
+/// `url`'s JSON (for a `Latest` source's listing).
 pub fn json(url: &str) -> Result<serde_json::Value, String> {
     serde_json::from_slice(&get(url)?).map_err(|e| format!("{url} answered oddly: {e}"))
 }
@@ -622,39 +611,22 @@ pub fn install(
     installed_in(root, c.id).ok_or_else(|| "it isn't there after installing".into())
 }
 
+/// Stream `url` to `to`, its progress (of `size` when the server doesn't
+/// say) at most four times a second.
 fn download(url: &str, to: &Path, size: u64, progress: &dyn Fn(Option<f32>)) -> Result<(), String> {
-    let mut child = std::process::Command::new("curl")
-        .args([
-            "--fail",
-            "--location",
-            "--silent",
-            "--show-error",
-            "--output",
-        ])
-        .arg(to)
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("can't run curl: {e}"))?;
-    let ok = loop {
-        if let Some(code) = child.try_wait().map_err(|e| e.to_string())? {
-            break code.success();
-        }
-        let got = std::fs::metadata(to).map_or(0, |m| m.len());
-        progress((size > 0).then(|| (got as f32 / size as f32).min(1.0)));
-        std::thread::sleep(std::time::Duration::from_millis(250));
-    };
-    if !ok {
-        let mut err = String::new();
-        if let Some(mut e) = child.stderr.take() {
-            let _ = e.read_to_string(&mut err);
-        }
-        let _ = std::fs::remove_file(to);
-        return Err(format!("downloading {url} failed: {}", err.trim()));
-    }
-    Ok(())
+    let mut shown: Option<std::time::Instant> = None;
+    crate::downloads::download(url)
+        .download(to, &mut |p| {
+            let total = p.total.or((size > 0).then_some(size)).filter(|t| *t > 0);
+            let done = total.is_some_and(|t| p.got >= t);
+            if !done && shown.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(250)) {
+                return;
+            }
+            shown = Some(std::time::Instant::now());
+            progress(total.map(|t| (p.got as f32 / t as f32).min(1.0)));
+        })
+        .map(|_| ())
+        .map_err(|e| format!("downloading {url} failed: {e}"))
 }
 
 /// Unpack `archive` (named `name`) into `into`: a zip or tarball as it
@@ -1043,7 +1015,7 @@ mod tests {
         assert_eq!(sum_for(text, &r.file).as_deref(), Some("bbb"));
     }
 
-    /// The whole way through curl (`file://`): a `.gz` of one program and
+    /// The whole way through the HTTP client (`file://`): a `.gz` of one program and
     /// a zip with it in `bin/`, checked, placed, recorded and found; an
     /// update replaces the older version; a wrong digest leaves nothing.
     #[test]

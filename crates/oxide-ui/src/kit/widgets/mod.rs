@@ -43,7 +43,8 @@ pub use color_picker::{ColorPicker, ColorWell, OnColor};
 pub use context_menu::{ContextMenu, MenuEntry, MenuRow};
 pub use dialog::{Dialog, DialogContent};
 pub use doc_popup::{
-    CodeStyler, DiagramRenderer, DocImage, DocPopup, DocRow, DocRowKind, ImageLoader, render_rows,
+    CodeStyler, DiagramRenderer, DocImage, DocPopup, DocRow, DocRowKind, ImageLoader,
+    ImagesArrived, render_rows,
 };
 pub use expansion::{Expansion, ExpansionView};
 pub use fade::Fade;
