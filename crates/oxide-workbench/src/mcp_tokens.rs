@@ -11,10 +11,15 @@
 //!   mcp --client claude-code`); the bridge reads that client's token from
 //!   here on each message, so tokens never land in other apps' files and a
 //!   regenerated token is picked up without restarting the client.
-//! - **Before per-app tokens** (D-779): the old single token (`mcp-token`)
-//!   keeps working for clients configured before, whose `oxide mcp` names
-//!   no client, until it's revoked in Settings ▸ Tools ▸ MCP Server. It's
-//!   never made again.
+//! - **Before per-app tokens** (D-779, retired by D-866): the old single
+//!   token (`mcp-token`) is accepted only until OxIDE, on start, has moved
+//!   the clients configured with it to tokens of their own
+//!   (`agent_pages::retire_shared_token`), then removed ([`retire_legacy`]).
+//!   It's never made again.
+//! - **OxIDE's own agent sessions** (D-867): their bridge (`oxide mcp
+//!   --session`) sends an internal token made for this run of the app and
+//!   kept only in memory ([`session_token`]), handed to the bridge in its
+//!   launch environment; it's never written, listed or revocable.
 //! - **The server's check** ([`Verifier`]): every token compared in
 //!   constant time, the file read again only when it changed; revoking
 //!   also closes the client's open connections (`mcp_server::disconnect`).
@@ -30,14 +35,19 @@ use serde_json::{Value, json};
 
 /// The clients' tokens, in the data folder.
 pub const FILE: &str = "mcp-tokens.json";
-/// The single token of before (D-691), kept while clients use it.
+/// The single token of before (D-691), kept only until its clients are
+/// moved to tokens of their own (D-866).
 pub const LEGACY_FILE: &str = "mcp-token";
 /// The old token's client, as the server names it.
 pub const LEGACY: &str = "(before per-app tokens)";
 /// The bridge OxIDE runs for its own agent sessions (`oxide mcp
-/// --session`): a client of its own, made again each time the server
-/// starts, not listed.
+/// --session`, D-867): its token is internal ([`session_token`]), never in
+/// the file; an entry of this id there (D-777 kept one) is ignored, and
+/// dropped at the next change.
 pub const SESSION_CLIENT: &str = "oxide-sessions";
+/// The variable OxIDE's agent sessions' bridge finds the internal token
+/// in: set in the stdio server's environment OxIDE gives its sessions.
+pub const SESSION_TOKEN_ENV: &str = "OXIDE_MCP_SESSION_TOKEN";
 /// Bytes of randomness in a token (D-777: at least 24).
 const TOKEN_BYTES: usize = 32;
 /// How stale a client's "last used" may get before it's written again.
@@ -90,9 +100,8 @@ pub struct ClientToken {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Tokens {
     pub clients: Vec<ClientToken>,
-    /// The old single token, while it's kept.
+    /// The old single token, until it's retired (D-866).
     pub legacy: Option<String>,
-    pub legacy_last_used: Option<u64>,
 }
 
 impl Tokens {
@@ -188,6 +197,12 @@ fn read(dir: &Path) -> Tokens {
     {
         for c in v["clients"].as_array().into_iter().flatten() {
             let Some(id) = c["id"].as_str() else { continue };
+            // OxIDE's sessions' token is internal now (D-867): one kept
+            // on disk by D-777 is never accepted, and goes at the next
+            // write.
+            if id == SESSION_CLIENT {
+                continue;
+            }
             t.clients.push(ClientToken {
                 id: id.to_string(),
                 name: c["name"].as_str().unwrap_or(id).to_string(),
@@ -200,7 +215,6 @@ fn read(dir: &Path) -> Tokens {
                 last_used: c["lastUsed"].as_u64(),
             });
         }
-        t.legacy_last_used = v["legacyLastUsed"].as_u64();
     }
     if let Ok(l) = std::fs::read_to_string(dir.join(LEGACY_FILE))
         && l.trim().len() >= 32
@@ -225,7 +239,7 @@ fn write(dir: &Path, t: &Tokens) -> Result<(), String> {
             })
         })
         .collect();
-    let v = json!({ "clients": clients, "legacyLastUsed": t.legacy_last_used });
+    let v = json!({ "clients": clients });
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     write_private(
         &dir.join(FILE),
@@ -283,7 +297,7 @@ fn change<R>(dir: &Path, f: impl FnOnce(&mut Tokens) -> Result<R, String>) -> Re
 /// named `name`, set up as `kind`. An Auto-Configured client stays so if
 /// it's also copied by hand.
 pub fn issue(dir: &Path, id: &str, name: &str, kind: Kind) -> Result<String, String> {
-    if !valid_id(id) {
+    if !valid_id(id) || id == SESSION_CLIENT {
         return Err(format!("“{id}” can't name a client"));
     }
     change(dir, |t| {
@@ -355,8 +369,16 @@ pub fn forget(dir: &Path, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The old single token revoked: its file removed, its clients cut off.
-pub fn revoke_legacy(dir: &Path) -> Result<(), String> {
+/// Whether the old single token is still kept (and so accepted).
+pub fn has_legacy(dir: &Path) -> bool {
+    dir.join(LEGACY_FILE).exists()
+}
+
+/// The old single token retired (D-866): its file removed (and, with it,
+/// a D-777 entry for OxIDE's sessions dropped from the file), its open
+/// connections closed. Done once its clients are moved; doing it again
+/// changes nothing.
+pub fn retire_legacy(dir: &Path) -> Result<(), String> {
     change(dir, |t| {
         match std::fs::remove_file(dir.join(LEGACY_FILE)) {
             Ok(()) => {}
@@ -364,11 +386,50 @@ pub fn revoke_legacy(dir: &Path) -> Result<(), String> {
             Err(e) => return Err(format!("can't remove the old token: {e}")),
         }
         t.legacy = None;
-        t.legacy_last_used = None;
         Ok(())
     })?;
     crate::mcp_server::disconnect(LEGACY);
     Ok(())
+}
+
+/// A D-777 entry for OxIDE's sessions dropped from the file, if it has
+/// one (it's ignored when read; this takes it off the disk).
+pub fn tidy(dir: &Path) -> Result<(), String> {
+    let stale = std::fs::read_to_string(dir.join(FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|v| {
+            v["clients"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|c| c["id"] == SESSION_CLIENT))
+        });
+    if stale {
+        change(dir, |_| Ok(()))?;
+    }
+    Ok(())
+}
+
+/// OxIDE's own agent sessions' token (D-867): made once per run of the
+/// app from the system's random source, kept in memory only, accepted by
+/// this process's server and given to the sessions' bridge in its
+/// environment ([`SESSION_TOKEN_ENV`]). `None` if there's no randomness.
+pub fn session_token() -> Option<&'static str> {
+    static TOKEN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    TOKEN.get_or_init(|| mint().ok()).as_deref()
+}
+
+/// The token a stdio bridge sends (`oxide mcp`): OxIDE's sessions' from
+/// the environment OxIDE started it with, else [`token_for`] the client.
+pub fn bridge_token(dir: &Path, client: Option<&str>) -> Result<String, String> {
+    if client == Some(SESSION_CLIENT) {
+        return std::env::var(SESSION_TOKEN_ENV)
+            .ok()
+            .filter(|t| !t.trim().is_empty())
+            .ok_or_else(|| {
+                "`oxide mcp --session` is for OxIDE's own agent sessions, which OxIDE starts with its token. Other clients: configure them in OxIDE (Settings ▸ Tools ▸ MCP Server).".to_string()
+            });
+    }
+    token_for(dir, client)
 }
 
 /// The token the stdio bridge sends for `client` (`None`: a bridge
@@ -382,7 +443,7 @@ pub fn token_for(dir: &Path, client: Option<&str>) -> Result<String, String> {
             )
         }),
         None => t.legacy.ok_or_else(|| {
-            "This client was set up before OxIDE gave each app its own token, and that token was revoked. Configure it again in OxIDE (Settings ▸ Tools ▸ MCP Server).".to_string()
+            "This client was set up before OxIDE gave each app its own token, and that shared token is retired. If OxIDE moved it to its own token, restart the client to reconnect; else connect it again in OxIDE (Settings ▸ Tools ▸ MCP Server: Auto-Configure, or Copy Stdio Config).".to_string()
         }),
     }
 }
@@ -447,22 +508,34 @@ impl Verifier {
                     ));
                 }
             }
+            // The old token, until it's retired (D-866), and OxIDE's
+            // sessions' (D-867): compared too, whatever matched before;
+            // neither has a "last used" to write.
             let legacy = t
                 .legacy
                 .as_deref()
                 .is_some_and(|k| ct_eq(k.as_bytes(), given));
-            if legacy && found.is_none() {
-                found = Some((
+            let session = session_token().is_some_and(|k| ct_eq(k.as_bytes(), given));
+            let internal = |id: &str, name: &str| {
+                Some((
                     Client {
-                        id: LEGACY.into(),
-                        name: String::new(),
+                        id: id.into(),
+                        name: name.into(),
                     },
-                    t.legacy_last_used,
-                ));
+                    None,
+                ))
+            };
+            if legacy && found.is_none() {
+                found = internal(LEGACY, "");
+            }
+            if session && found.is_none() {
+                found = internal(SESSION_CLIENT, "OxIDE's agent sessions");
             }
             match found {
                 Some((c, last)) => {
-                    let stale = last.is_none_or(|l| now().saturating_sub(l) >= TOUCH_EVERY);
+                    let ours = c.id == LEGACY || c.id == SESSION_CLIENT;
+                    let stale =
+                        !ours && last.is_none_or(|l: u64| now().saturating_sub(l) >= TOUCH_EVERY);
                     (Some(c), stale)
                 }
                 None => (None, false),
@@ -474,11 +547,8 @@ impl Verifier {
         {
             let id = c.id.clone();
             let _ = change(&self.dir, |t| {
-                let n = now();
-                if id == LEGACY {
-                    t.legacy_last_used = Some(n);
-                } else if let Some(x) = t.clients.iter_mut().find(|x| x.id == id) {
-                    x.last_used = Some(n);
+                if let Some(x) = t.clients.iter_mut().find(|x| x.id == id) {
+                    x.last_used = Some(now());
                 }
                 Ok(())
             });
@@ -543,23 +613,69 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The token of before keeps working, for bridges naming no client,
-    /// until it's revoked; it's never made again (D-779).
+    /// The token of before works, for bridges naming no client, until
+    /// it's retired (D-866); it's never made again; retiring twice is
+    /// harmless.
     #[test]
-    fn the_old_token_works_until_revoked() {
+    fn the_old_token_works_until_retired() {
         let dir = scratch("legacy");
         assert!(token_for(&dir, None).is_err(), "never made");
         let old = "ab".repeat(24);
         std::fs::write(dir.join(LEGACY_FILE), &old).unwrap();
+        assert!(has_legacy(&dir));
         let v = Verifier::new(dir.clone());
         let c = v.check(&old).unwrap();
         assert_eq!((c.id.as_str(), c.who().as_str()), (LEGACY, "An MCP client"));
         assert_eq!(token_for(&dir, None).unwrap(), old);
-        assert!(load(&dir).legacy_last_used.is_some());
-        revoke_legacy(&dir).unwrap();
+        retire_legacy(&dir).unwrap();
         assert!(v.check(&old).is_none());
-        assert!(!dir.join(LEGACY_FILE).exists());
-        assert!(token_for(&dir, None).is_err());
+        assert!(!has_legacy(&dir));
+        assert!(token_for(&dir, None).unwrap_err().contains("retired"));
+        retire_legacy(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OxIDE's sessions' token (D-867) is accepted as theirs, made once a
+    /// run, never written or listed; a D-777 entry of theirs on disk is
+    /// refused and tidied away; no client can take their id.
+    #[test]
+    fn the_sessions_token_is_internal() {
+        let dir = scratch("session");
+        let s = session_token().expect("randomness");
+        assert_eq!(session_token(), Some(s), "one a run");
+        assert_eq!(s.len(), 2 * TOKEN_BYTES);
+        let v = Verifier::new(dir.clone());
+        let c = v.check(s).unwrap();
+        assert_eq!(
+            (c.id.as_str(), c.who().as_str()),
+            (SESSION_CLIENT, "An agent")
+        );
+        assert!(!dir.join(FILE).exists(), "nothing written");
+        assert!(issue(&dir, SESSION_CLIENT, "OxIDE Sessions", Kind::Stdio).is_err());
+        // What D-777 kept on disk: ignored, then dropped.
+        let old = "cd".repeat(32);
+        let a = issue(&dir, "app-a", "App A", Kind::Auto).unwrap();
+        let text = std::fs::read_to_string(dir.join(FILE)).unwrap().replace(
+            "\"clients\": [",
+            &format!(
+                "\"clients\": [{{\"id\": \"{SESSION_CLIENT}\", \"name\": \"x\", \"kind\": \"stdio\", \"token\": \"{old}\", \"created\": 1}},"
+            ),
+        );
+        assert!(text.contains(&old));
+        std::fs::write(dir.join(FILE), text).unwrap();
+        assert!(v.check(&old).is_none());
+        assert!(load(&dir).get(SESSION_CLIENT).is_none());
+        assert_eq!(load(&dir).listed().count(), 1);
+        tidy(&dir).unwrap();
+        let after = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(!after.contains(&old) && after.contains(&a));
+        assert!(v.check(&a).is_some());
+        // The bridge: the client's token from the file; the sessions'
+        // only from the environment it's started with.
+        assert_eq!(bridge_token(&dir, Some("app-a")).unwrap(), a);
+        if std::env::var_os(SESSION_TOKEN_ENV).is_none() {
+            assert!(bridge_token(&dir, Some(SESSION_CLIENT)).is_err());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

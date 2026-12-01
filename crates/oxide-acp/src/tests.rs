@@ -364,3 +364,20 @@ fn decodes_mcp_requests_and_update_meta() {
     };
     assert_eq!(meta["someAgent"]["parent"], "p");
 }
+
+/// The trace hides MCP servers' environment and header values (D-867):
+/// they hold tokens.
+#[test]
+fn the_trace_hides_mcp_servers_secrets() {
+    let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {
+        "cwd": "/p",
+        "mcpServers": [
+            {"name": "a", "command": "x", "args": [], "env": [{"name": "TOKEN", "value": "s3cret"}]},
+            {"type": "http", "name": "b", "url": "http://h", "headers": [{"name": "Authorization", "value": "Bearer s3cret"}]},
+        ],
+    }});
+    let shown = redacted(&msg).to_string();
+    assert!(!shown.contains("s3cret"), "{shown}");
+    assert!(shown.contains("TOKEN") && shown.contains("Authorization"));
+    assert_eq!(redacted(&json!({"id": 2})), json!({"id": 2}));
+}

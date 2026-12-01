@@ -858,6 +858,31 @@ fn handle(msg: &Value, shared: &Shared) -> Option<AcpEvent> {
     }
 }
 
+/// A message as the trace shows it: the MCP servers' environment
+/// variables' and headers' values hidden, since they hold secrets (tokens,
+/// API keys; D-867).
+fn redacted(msg: &Value) -> Value {
+    let mut m = msg.clone();
+    if let Some(servers) = m
+        .get_mut("params")
+        .and_then(|p| p.get_mut("mcpServers"))
+        .and_then(Value::as_array_mut)
+    {
+        for s in servers {
+            for key in ["env", "headers"] {
+                if let Some(list) = s.get_mut(key).and_then(Value::as_array_mut) {
+                    for v in list {
+                        if let Some(o) = v.as_object_mut() {
+                            o.insert("value".into(), Value::String("…".into()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    m
+}
+
 fn trace() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("OXIDE_ACP_TRACE").is_some())
@@ -921,7 +946,8 @@ impl AcpClient {
                 for msg in out_rx {
                     let line = msg.to_string();
                     if trace() {
-                        eprintln!("acp -> {}", &line[..line.len().min(400)]);
+                        let shown = redacted(&msg).to_string();
+                        eprintln!("acp -> {}", &shown[..shown.floor_char_boundary(400)]);
                     }
                     if writeln!(stdin, "{line}")
                         .and_then(|_| stdin.flush())

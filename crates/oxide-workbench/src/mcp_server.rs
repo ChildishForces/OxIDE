@@ -189,17 +189,9 @@ pub fn ensure(on: bool, port: u16) -> Result<Option<u16>, String> {
         return Ok(Some(r.port));
     }
     let dir = crate::state::data_dir().ok_or("there's no data folder")?;
-    // OxIDE's own agent sessions' bridge: a token of its own, new each
-    // time the server starts.
-    match crate::mcp_tokens::load(&dir).get(crate::mcp_tokens::SESSION_CLIENT) {
-        Some(_) => crate::mcp_tokens::regenerate(&dir, crate::mcp_tokens::SESSION_CLIENT)?,
-        None => crate::mcp_tokens::issue(
-            &dir,
-            crate::mcp_tokens::SESSION_CLIENT,
-            "OxIDE's agent sessions",
-            crate::mcp_tokens::Kind::Stdio,
-        )?,
-    };
+    // OxIDE's own agent sessions' bridge has an internal token, in
+    // memory (D-867): one D-777 kept on disk is dropped.
+    let _ = crate::mcp_tokens::tidy(&dir);
     let verifier = Arc::new(crate::mcp_tokens::Verifier::new(dir));
     let base = if port == 0 { DEFAULT_PORT } else { port };
     let listener = (0..20u16)
@@ -1150,6 +1142,11 @@ mod tests {
         assert_eq!(ask(&mut ca, port, &a), Some(200));
         assert_eq!(ask(&mut cb, port, &b), Some(200));
         assert_eq!(ask(&mut ca, port, &a), Some(200), "kept alive");
+        // OxIDE's sessions' internal token (D-867) is accepted too.
+        let mut cs = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        cs.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let session = crate::mcp_tokens::session_token().unwrap();
+        assert_eq!(ask(&mut cs, port, session), Some(200));
         assert_eq!(open_connections("test-mid-a"), 1);
         // The bridge picks its own client's token.
         let args = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();

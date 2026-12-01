@@ -132,8 +132,6 @@ enum ServerReq {
     Revoke(String),
     Regenerate(String),
     Forget(String),
-    /// The token of before per-app tokens revoked (D-779).
-    RevokeLegacy,
 }
 
 /// The client's name being asked for, to copy a configuration (D-777):
@@ -311,8 +309,7 @@ impl ServerPage {
     /// The tokens' rows as shown (their details at this minute).
     fn token_rows(&self) -> Vec<String> {
         let now = crate::mcp_tokens::now();
-        let mut rows: Vec<String> = self
-            .tokens
+        self.tokens
             .listed()
             .map(|c| {
                 format!(
@@ -323,16 +320,7 @@ impl ServerPage {
                     token_detail(c, now, self.offset)
                 )
             })
-            .collect();
-        if self.tokens.legacy.is_some() {
-            rows.push(format!(
-                "legacy:{:?}",
-                self.tokens
-                    .legacy_last_used
-                    .map(|t| when(t, now, self.offset))
-            ));
-        }
-        rows
+            .collect()
     }
 
     /// What the page shows, besides text fields being typed in.
@@ -473,9 +461,10 @@ impl ServerPage {
                     },
                     token_detail(t, now, self.offset)
                 ),
-                (true, None) => {
-                    "Configured before per-app tokens: configure it again to give it its own".into()
-                }
+                // Its file names the server, but OxIDE hasn't given it a
+                // token: set up with the shared token before per-app
+                // tokens, and not moved when that was retired (D-866).
+                (true, None) => "Not connected: no token of its own".into(),
                 (false, _) if installed => "Not configured".into(),
                 (false, _) => "Not installed".into(),
             };
@@ -569,21 +558,6 @@ impl ServerPage {
                 ServerReq::Regenerate(c.id.clone()),
             );
             self.button(tree, line, "Remove", false, ServerReq::Forget(c.id.clone()));
-        }
-        if self.tokens.legacy.is_some() {
-            let state = match self.tokens.legacy_last_used {
-                Some(t) => format!("One shared token · last used {}", when(t, now, self.offset)),
-                None => "One shared token · not used since this version".into(),
-            };
-            section(tree, b, "Clients Configured Before Per-App Tokens");
-            let line = self.client_row(tree, b, "Earlier clients", &state);
-            self.button(tree, line, "Revoke", false, ServerReq::RevokeLegacy);
-            note(
-                tree,
-                b,
-                "Clients configured before OxIDE gave each app its own token share the old token. It works until you revoke it; then configure those clients again, each getting its own.",
-                false,
-            );
         }
         section(tree, b, "Terminal");
         let r = self.reqs.clone();
@@ -854,19 +828,6 @@ impl ServerPage {
                     self.status = Some(match crate::mcp_tokens::forget(&data, &id) {
                         Ok(()) => (format!("Removed {name} and revoked its token."), false),
                         Err(e) => (format!("Couldn't remove {name}: {e}"), true),
-                    });
-                    self.reprobe();
-                }
-                ServerReq::RevokeLegacy => {
-                    self.status = Some(match &self.data {
-                        Some(d) => match crate::mcp_tokens::revoke_legacy(d) {
-                            Ok(()) => (
-                                "Revoked the token clients configured before per-app tokens shared: configure them again to connect.".into(),
-                                false,
-                            ),
-                            Err(e) => (format!("Couldn't revoke the old token: {e}"), true),
-                        },
-                        None => ("There's no data folder.".into(), true),
                     });
                     self.reprobe();
                 }
@@ -1252,7 +1213,7 @@ impl crate::Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp_tokens::{self, LEGACY_FILE};
+    use crate::mcp_tokens;
     use serde_json::json;
 
     fn texts(tree: &mut WidgetTree, id: WidgetId, out: &mut Vec<String>) {
@@ -1304,21 +1265,32 @@ mod tests {
     }
 
     /// Settings ▸ Tools ▸ MCP Server lists each client's token (D-778):
-    /// configured, revoked and hand-made clients, and the old token
-    /// (D-779), with Revoke, Regenerate and Remove doing what they say.
+    /// configured, revoked and hand-made clients, and one configured
+    /// without a token of its own (D-866), with Revoke, Regenerate and
+    /// Remove doing what they say; never OxIDE's own sessions (D-867).
     #[test]
     fn the_server_page_lists_clients_tokens() {
         let home = std::env::temp_dir().join(format!("oxide-page-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let data = home.join("data");
         std::fs::create_dir_all(&data).unwrap();
-        // Configured before per-app tokens: the old entry, the old token.
+        // Configured with the shared token, and not moved when it was
+        // retired: the old entry, no token of its own.
         std::fs::write(
             home.join("client.json"),
             r#"{"mcpServers": {"oxide-ide": {"command": "oxide", "args": ["mcp"]}}}"#,
         )
         .unwrap();
-        std::fs::write(data.join(LEGACY_FILE), "ab".repeat(24)).unwrap();
+        // What D-777 kept for OxIDE's sessions: never listed.
+        std::fs::write(
+            data.join(mcp_tokens::FILE),
+            format!(
+                r#"{{"clients": [{{"id": "{}", "name": "OxIDE's agent sessions", "kind": "stdio", "token": "{}", "created": 1}}]}}"#,
+                mcp_tokens::SESSION_CLIENT,
+                "ef".repeat(32)
+            ),
+        )
+        .unwrap();
         let mut tree = WidgetTree::new();
         let root = tree.add(Panel::new(Style::default()));
         tree.set_root(root);
@@ -1335,13 +1307,18 @@ mod tests {
         settle(&mut page, &mut tree);
         let row = row_of(&mut tree, root, "Client");
         assert!(
-            row[0].starts_with("Configured before per-app tokens"),
+            row[0].starts_with("Not connected: no token of its own"),
             "{row:?}"
         );
         assert!(row.contains(&"[Auto-Configure]".to_string()), "{row:?}");
-        let old = row_of(&mut tree, root, "Earlier clients");
-        assert!(old[0].contains("not used"), "{old:?}");
-        assert_eq!(old[1], "[Revoke]");
+        let mut all = Vec::new();
+        texts(&mut tree, root, &mut all);
+        assert!(
+            !all.iter().any(|t| t.contains("OxIDE's agent sessions")
+                || t.contains("Before Per-App")
+                || t.contains("Earlier clients")),
+            "{all:?}"
+        );
 
         // Configured again: its own token, set up just now.
         page.reqs.borrow_mut().push(ServerReq::Configure(0, true));
@@ -1400,14 +1377,6 @@ mod tests {
         texts(&mut tree, root, &mut all);
         assert!(!all.contains(&"My Editor".to_string()));
         assert!(mcp_tokens::token_for(&data, Some("my-editor")).is_err());
-
-        // The old token revoked: its section gone.
-        page.reqs.borrow_mut().push(ServerReq::RevokeLegacy);
-        settle(&mut page, &mut tree);
-        let mut all = Vec::new();
-        texts(&mut tree, root, &mut all);
-        assert!(!all.contains(&"Earlier clients".to_string()), "{all:?}");
-        assert!(!data.join(LEGACY_FILE).exists());
 
         // Remove: unconfigured and revoked.
         page.reqs.borrow_mut().push(ServerReq::Configure(0, false));

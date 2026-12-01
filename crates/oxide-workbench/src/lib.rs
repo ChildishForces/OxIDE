@@ -11923,16 +11923,11 @@ impl Workbench {
             .iter()
             .map(agent_pages::McpServerDef::to_acp)
             .collect();
-        let stand_in = self.settings.bool(agent_pages::ENABLED_KEY).then(|| {
-            let (command, mut args) = agent_pages::bridge_command();
-            args.push("--session".into());
-            serde_json::json!({
-                "name": agent_tools::SERVER_NAME,
-                "command": command,
-                "args": args,
-                "env": [],
-            })
-        });
+        let stand_in = self
+            .settings
+            .bool(agent_pages::ENABLED_KEY)
+            .then(agent_pages::session_bridge)
+            .flatten();
         self.agents.set_other_mcp_servers(servers, stand_in);
         self.apply_mcp_settings();
     }
@@ -24316,7 +24311,9 @@ impl WindowDelegate for Workbench {
         self.analysis.poll(tree);
         // A server that can't start says why (D-408), in the status bar
         // and the Notifications window.
-        let notices = std::mem::take(&mut self.analysis.notices);
+        let mut notices = std::mem::take(&mut self.analysis.notices);
+        // The shared MCP token retired, on a worker (D-866).
+        notices.extend(agent_pages::take_retire_notice());
         self.notify_all(notices);
         self.poll_move(tree);
         // An answer for a format run (D-593): a frame to go on in.
