@@ -300,6 +300,10 @@ pub enum FixAction {
 /// offset).
 pub type SuppressFn = fn(&str, &str, usize) -> Vec<Suppression>;
 
+/// Inlay hints a pass gives a file's text: (byte, label), each shown
+/// after the text before it (off the UI thread).
+pub type LocalHints = Arc<dyn Fn(&LocalRequest) -> Vec<(usize, String)> + Send + Sync>;
+
 /// Inspections OxIDE runs itself on a file's text (off the UI thread).
 pub type LocalInspect = Arc<dyn Fn(&LocalRequest) -> Vec<Found> + Send + Sync>;
 
@@ -321,6 +325,9 @@ pub struct InspectionContribution {
     pub scopes: Option<fn(&str, usize) -> Vec<SuppressScope>>,
     /// A local pass, and the name its problems go by (their source).
     pub local: Option<(&'static str, LocalInspect)>,
+    /// Hints the files get from the same kind of pass (D-720: a
+    /// manifest's versions), run as `local` is.
+    pub hints: Option<LocalHints>,
 }
 
 impl InspectionContribution {

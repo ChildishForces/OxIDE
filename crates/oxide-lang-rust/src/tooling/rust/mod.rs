@@ -10,10 +10,14 @@
 //! - Clippy on save, as rust-analyzer settings (D-125).
 
 mod cargo_options;
+mod cargo_toml;
 mod clippy;
+mod crates_io;
 mod features;
 mod fmt;
 pub mod linter;
+mod manifest;
+mod semver;
 mod window;
 
 use std::path::{Path, PathBuf};
@@ -286,7 +290,10 @@ impl LanguageProfile for RustProfile {
             // Run rustfmt before a commit (D-652).
             commit_checks: vec![fmt::commit_check()],
             // Clippy's lints as inspections (D-710).
-            inspections: vec![clippy::contribution()],
+            inspections: vec![clippy::contribution(), cargo_toml::inspections()],
+            // Cargo.toml's crates.io completion and navigation (D-720).
+            completions: vec![cargo_toml::completion()],
+            definitions: vec![cargo_toml::definitions()],
         }
     }
 }

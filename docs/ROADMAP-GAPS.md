@@ -349,9 +349,9 @@
 - [x] Inspection profiles and severities (§3 Inspections and problems; Medium) (D-710; per-scope severities wait for named scopes)
 - [x] Suppress or disable from Alt+Enter (§3 Inspections and problems; Medium) (D-710)
 - [x] External linter settings (§3 Inspections and problems; Medium) (D-711)
-- [ ] Crate name and version completion from crates.io (§3 Cargo.toml; Medium)
-- [ ] Crate version hints (§3 Cargo.toml; Medium)
-- [ ] Cargo.toml inspections (§3 Cargo.toml; Medium)
+- [x] Crate name and version completion from crates.io (§3 Cargo.toml; Medium) (D-720, D-721)
+- [x] Crate version hints (§3 Cargo.toml; Medium) (D-722)
+- [x] Cargo.toml inspections (§3 Cargo.toml; Medium) (D-722)
 - [ ] Spellchecking (§3 Natural languages; Medium)
 - [ ] Project security (Safe Mode) (§5 JavaScript; Medium)
 

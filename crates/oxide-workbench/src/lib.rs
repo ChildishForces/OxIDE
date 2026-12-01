@@ -585,6 +585,16 @@ enum BlameAct {
 }
 
 /// What a file panel answered for a patch (D-667).
+/// A profile's Go to Declaration answer (D-720): the kind asked, the
+/// editor, its version and caret, and where to go.
+type DefinitionDone = (
+    oxide_lsp::Goto,
+    WidgetId,
+    u64,
+    usize,
+    Option<(PathBuf, usize, usize)>,
+);
+
 enum PatchAnswer {
     Save(PathBuf, String),
     Apply(PathBuf),
@@ -1509,6 +1519,14 @@ pub struct Workbench {
     separators_seen: Option<(u64, usize)>,
     /// A go-to asked for this frame, sent after the frame's edits.
     pending_goto: Option<(oxide_lsp::Goto, WidgetId)>,
+    /// Profiles' Go to Declaration in their files (D-720), and their
+    /// answers: (kind, editor, version, caret, where).
+    definition_sources: Vec<profile::DefinitionSource>,
+    #[allow(clippy::type_complexity)]
+    definition_done: (
+        std::sync::mpsc::Sender<DefinitionDone>,
+        std::sync::mpsc::Receiver<DefinitionDone>,
+    ),
     /// The last ⌘-hover word asked about (editor, char).
     last_probe: Option<(WidgetId, usize)>,
     /// Hover docs and Quick Documentation (D-085).
@@ -3127,6 +3145,8 @@ impl Workbench {
             zoom_applied: 0.0,
             separators_seen: None,
             pending_goto: None,
+            definition_sources: Vec::new(),
+            definition_done: std::sync::mpsc::channel(),
             intentions: intentions::Intentions::default(),
             pending_actions: None,
             pending_refactor: None,
@@ -4254,9 +4274,30 @@ impl Workbench {
         self.analysis.sync(tree, &docs, &changes, active, &waker);
         step.done("run_analysis: analysis.sync");
         if let Some((kind, editor)) = self.pending_goto.take()
+            && !self.ask_definition_source(tree, kind, editor)
             && !self.analysis.goto(tree, kind, editor)
         {
             self.notice = Some("No language server for this file".into());
+        }
+        // A profile's Go to Declaration answered (D-720): there, else the
+        // language server is asked.
+        while let Ok((kind, editor, version, caret, found)) = self.definition_done.1.try_recv() {
+            let current = tree
+                .get_mut_quiet::<EditorView>(editor)
+                .is_some_and(|e| e.buffer.version() == version && e.buffer.caret() == caret);
+            if !current {
+                continue;
+            }
+            match found {
+                Some((path, line, col)) => {
+                    self.jump(tree, &path, Some((line as u32, col as u32)));
+                }
+                None => {
+                    if !self.analysis.goto(tree, kind, editor) {
+                        self.notice = Some("Nothing to go to here".into());
+                    }
+                }
+            }
         }
         if let Some(editor) = self.pending_actions.take() {
             let asked = self.analysis.code_actions(tree, editor);
@@ -20241,6 +20282,54 @@ impl Workbench {
         true
     }
 
+    /// Go to Declaration from a profile's own finder (D-720), on a worker,
+    /// for a file it serves; whether one was asked.
+    fn ask_definition_source(
+        &mut self,
+        tree: &mut WidgetTree,
+        kind: oxide_lsp::Goto,
+        editor: WidgetId,
+    ) -> bool {
+        if !matches!(
+            kind,
+            oxide_lsp::Goto::Definition | oxide_lsp::Goto::Declaration
+        ) {
+            return false;
+        }
+        let Some(path) = self.path_of(editor) else {
+            return false;
+        };
+        let Some(source) = self
+            .definition_sources
+            .iter()
+            .find(|s| profile::file_is(&s.names, &s.extensions, &path))
+            .cloned()
+        else {
+            return false;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return false;
+        };
+        let (version, caret) = (e.buffer.version(), e.buffer.caret());
+        let byte = e.buffer.rope().char_to_byte(caret);
+        let text = e.buffer.text();
+        let tx = self.definition_done.0.clone();
+        let waker = self.waker.clone();
+        let work = move || {
+            let found = (source.find)(&path, &text, byte);
+            let _ = tx.send((kind, editor, version, caret, found));
+            if let Some(w) = waker {
+                w.wake();
+            }
+        };
+        if self.waker.is_some() {
+            std::thread::spawn(work);
+        } else {
+            work();
+        }
+        true
+    }
+
     /// Languages' inspections (D-710): their catalogues, mappings and
     /// passes, with the platform's.
     pub fn set_inspections(&mut self, mut list: Vec<inspections::InspectionContribution>) {
@@ -20329,6 +20418,25 @@ impl Workbench {
         for (editor, sources) in done {
             for (source, diags) in sources {
                 self.analysis.set_local(tree, editor, source, diags);
+            }
+        }
+        // Their hints (D-720), in the editor and its other views.
+        for (editor, inlays) in std::mem::take(&mut self.local_runner.hints) {
+            let views: Vec<WidgetId> = std::iter::once(editor)
+                .chain(
+                    self.analysis
+                        .aliases
+                        .iter()
+                        .filter(|(_, p)| **p == editor)
+                        .map(|(v, _)| *v),
+                )
+                .collect();
+            for v in views {
+                if let Some(e) = tree.get_mut_quiet::<EditorView>(v) {
+                    for r in e.set_extra_inlays(inlays.clone()) {
+                        tree.invalidate(r);
+                    }
+                }
             }
         }
         if let Some(due) = due {
@@ -28290,6 +28398,76 @@ mod tests {
     /// OxIDE's own inspections (D-710): a local pass's problems shown
     /// and listed with their fix and options at ⌥⏎; Fix all fixes every
     /// one; Disable inspection drops them; the profile keeps it.
+    /// A profile's hints and Go to Declaration in its files (D-720): the
+    /// hints shown after the text before them; ⌘B goes where the finder
+    /// says, before any language server.
+    #[test]
+    fn profile_hints_and_definitions() {
+        let (mut tree, mut wb, dir) = bench();
+        let hints: inspections::LocalHints = std::sync::Arc::new(|req| {
+            req.text
+                .match_indices("alpha")
+                .map(|(i, w)| (i + w.len(), "= 1".to_string()))
+                .collect()
+        });
+        wb.set_inspections(vec![inspections::InspectionContribution {
+            extensions: vec!["txt"],
+            hints: Some(hints),
+            ..Default::default()
+        }]);
+        let target = dir.join("b.txt");
+        std::fs::write(&target, "one\ntwo\nthree\n").unwrap();
+        let t = target.clone();
+        wb.definition_sources = vec![profile::DefinitionSource {
+            names: Vec::new(),
+            extensions: vec!["txt"],
+            find: std::sync::Arc::new(move |_, text: &str, at| {
+                text[at..].starts_with("alpha").then(|| (t.clone(), 2, 1))
+            }),
+        }];
+        std::fs::write(dir.join("a.txt"), "alpha and alpha\n").unwrap();
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        let editor = wb.editors.docs[0].editor;
+        wb.apply_inspections(&mut tree);
+        for _ in 0..200 {
+            wb.run_local_inspections(&mut tree);
+            if !tree
+                .get_mut_quiet::<EditorView>(editor)
+                .unwrap()
+                .extra_inlays()
+                .is_empty()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert_eq!(
+            e.extra_inlays(),
+            [(5, "= 1".to_string()), (15, "= 1".to_string())]
+        );
+        // Typed at a hint's place: the next run puts it back.
+        e.buffer.set_caret(15, false);
+        e.buffer.insert(" zz");
+        for _ in 0..200 {
+            wb.run_local_inspections(&mut tree);
+            let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+            if e.extra_inlays_end().get(1) == Some(&15) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert_eq!(e.extra_inlays_end()[1], 15);
+        e.buffer.set_caret(0, false);
+        // On "alpha": the finder's place.
+        assert!(wb.ask_definition_source(&mut tree, oxide_lsp::Goto::Definition, editor));
+        let (_, _, _, _, found) = wb.definition_done.1.try_recv().unwrap();
+        assert_eq!(found, Some((target.clone(), 2, 1)));
+        // Not one it serves: the language server's.
+        assert!(!wb.ask_definition_source(&mut tree, oxide_lsp::Goto::References, editor));
+    }
+
     #[test]
     fn local_inspections_fix_suppress_and_disable() {
         let (mut tree, mut wb, dir) = bench();
