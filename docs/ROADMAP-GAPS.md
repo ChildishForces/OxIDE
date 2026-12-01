@@ -311,14 +311,14 @@ Done: D-690 to D-697.
 - [ ] External Tools (§1 Reference: Tools; Medium)
 - [ ] Scratch files and Scratches and Consoles (§2 Project tool window; Medium)
 - [ ] History of folders, the project and several files; restore deleted files (§3 Local History; Medium)
-- [ ] **Search in the terminal** (§6 Terminal; High)
-- [ ] Rename a terminal tab (§6 Terminal; Medium)
-- [ ] Split terminal tabs into groups (§6 Terminal; Medium)
-- [ ] Open a terminal tab as an editor tab (§6 Terminal; Medium)
-- [ ] Sessions restored across restarts (§6 Terminal; Medium)
-- [ ] Shell command completion (§6 Terminal; Medium)
-- [ ] Drag and drop files into the terminal (§6 Terminal; Medium)
-- [ ] Clear terminal (⌘K) and keyboard tab switching (§6 Terminal; Medium)
+- [x] **Search in the terminal** (§6 Terminal; High): D-789
+- [x] Rename a terminal tab (§6 Terminal; Medium): D-787
+- [x] Split terminal tabs into groups (§6 Terminal; Medium): D-786
+- [x] Open a terminal tab as an editor tab (§6 Terminal; Medium): D-788
+- [x] Sessions restored across restarts (§6 Terminal; Medium): D-793 (names, shells, folders; not the output, as IntelliJ; the shell's own history, not one per tab)
+- [x] Shell command completion (§6 Terminal; Medium): D-791 (commands, subcommands and options from specs, branches, paths; no shell integration)
+- [x] Drag and drop files into the terminal (§6 Terminal; Medium): D-792
+- [x] Clear terminal (⌘K) and keyboard tab switching (§6 Terminal; Medium): D-790
 - [ ] Executing requests from `.http`/`.rest` files (§6 HTTP Client; Medium)
 - [ ] Response viewer (§6 HTTP Client; Medium)
 - [ ] Environments and variables (§6 HTTP Client; Medium)
