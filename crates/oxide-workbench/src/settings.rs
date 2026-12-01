@@ -41,6 +41,11 @@ pub enum Kind {
     /// A button, titled as the setting, performing an action (D-754:
     /// Install Rustup); never stored.
     Button(oxide_ui::kit::Action),
+    /// A list of strings, edited as IntelliJ's lists with + and − (D-782:
+    /// Trusted Locations): folders, or free text. Stored as an array; a
+    /// `;`-separated text value (as such settings were written before) is
+    /// read as its parts.
+    List(oxide_ui::kit::widgets::ListItems),
 }
 
 /// Works out a [`Kind::Info`] setting's text, given the project's folder
@@ -178,6 +183,21 @@ impl SettingDef {
         }
     }
 
+    /// A list of folders or text on its page, edited with + and −
+    /// ([`Kind::List`], D-782); empty by default.
+    pub fn list(
+        key: &'static str,
+        title: &'static str,
+        page: &'static str,
+        items: oxide_ui::kit::widgets::ListItems,
+    ) -> Self {
+        Self {
+            kind: Kind::List(items),
+            default: Value::Array(Vec::new()),
+            ..Self::text(key, title, page, "")
+        }
+    }
+
     /// A button on its page performing `action` (D-754).
     pub fn button(
         key: &'static str,
@@ -221,9 +241,32 @@ impl SettingDef {
                 opts.iter().any(|(o, _)| o == s).then(|| v.clone())
             }
             (Kind::Computed(_), Value::String(s)) => (!s.is_empty()).then(|| v.clone()),
+            (Kind::List(_), Value::Array(_) | Value::String(_)) => Some(Value::from(list_items(v))),
             _ => None,
         }
     }
+}
+
+/// A list setting's items in `v`: an array's strings, or a text's parts
+/// between `;` and line breaks (the value before D-782), trimmed, the
+/// empty and repeated ones dropped.
+pub fn list_items(v: &Value) -> Vec<String> {
+    let parts: Vec<String> = match v {
+        Value::Array(a) => a
+            .iter()
+            .filter_map(|x| x.as_str().map(str::to_string))
+            .collect(),
+        Value::String(s) => s.split([';', '\n']).map(str::to_string).collect(),
+        _ => Vec::new(),
+    };
+    let mut out: Vec<String> = Vec::new();
+    for p in parts {
+        let p = p.trim();
+        if !p.is_empty() && !out.iter().any(|o| o == p) {
+            out.push(p.to_string());
+        }
+    }
+    out
 }
 
 /// Where a value comes from.
@@ -389,6 +432,11 @@ impl Settings {
 
     pub fn text(&self, key: &str) -> String {
         self.get(key).as_str().unwrap_or("").to_string()
+    }
+
+    /// A list setting's items ([`Kind::List`], D-782).
+    pub fn list(&self, key: &str) -> Vec<String> {
+        list_items(&self.get(key))
     }
 
     /// The value set in `scope`, if any (not inherited).
@@ -1164,14 +1212,15 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .help("When you save with ⌘S, each changed file's unused imports go first (and its imports are sorted, where its language does that).")
         .per_project(),
-        // Trusted Locations (D-750): their projects open trusted.
-        SettingDef::text(
+        // Trusted Locations (D-750), a list since D-782, where IntelliJ
+        // has it: their projects open trusted.
+        SettingDef::list(
             crate::trust::LOCATIONS,
             "Trusted locations",
-            "Appearance & Behavior/Trusted Locations",
-            "",
+            "Build, Execution, Deployment/Trusted Locations",
+            oxide_ui::kit::widgets::ListItems::Folders,
         )
-        .help("Folders whose projects open trusted, without asking: OxIDE runs their build tools, language servers and configurations. Separate them with `;`, e.g. `~/Development;~/work`. Other projects open in Safe Mode until you trust them."),
+        .help("Projects in these folders, and in folders inside them, open trusted, without asking: OxIDE runs their build tools, language servers and configurations. Add a folder with +, remove the selected ones with −, and edit one in place to type a path (`~` is your home folder). Other projects open in Safe Mode until you trust them."),
         // The project's environment variables (D-751), RustRover's
         // Environment Variables, for everything run for the project.
         SettingDef::text(

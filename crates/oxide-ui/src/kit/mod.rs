@@ -400,6 +400,46 @@ impl EventCx<'_> {
     pub fn window(&self) -> Option<&winit::window::Window> {
         self.tree.window.as_deref()
     }
+
+    /// Ask for a folder with the system's panel, a sheet on this widget's
+    /// window (D-782). `done` runs with this widget once it's answered, at
+    /// the start of the next frame (the window is redrawn for it): `None`
+    /// when cancelled, or when there's no window to show it on (tests,
+    /// headless snapshots).
+    pub fn choose_folder<W: Widget>(
+        &mut self,
+        prompt: &str,
+        done: impl FnOnce(&mut W, &mut EventCx, Option<std::path::PathBuf>) + 'static,
+    ) {
+        let (id, answers, window) = (self.id, self.tree.answers.clone(), self.tree.window.clone());
+        let redraw = window.clone();
+        let deliver = move |path: Option<std::path::PathBuf>| {
+            let answer: tree::Answer = Box::new(move |w: &mut dyn Widget, cx: &mut EventCx| {
+                if let Some(w) = w.as_any_mut().downcast_mut::<W>() {
+                    done(w, cx, path);
+                }
+            });
+            answers.borrow_mut().push((id, answer));
+            if let Some(w) = &redraw {
+                w.request_redraw();
+            }
+        };
+        match &window {
+            Some(w) => crate::choose_folder(w, prompt, deliver),
+            None => deliver(FOLDER_ANSWER.with_borrow_mut(Option::take)),
+        }
+    }
+}
+
+thread_local! {
+    static FOLDER_ANSWER: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The answer the next [`EventCx::choose_folder`] without a window gets
+/// (tests and verifiers stand in for the panel; else `None`).
+pub fn answer_next_folder_choice(path: Option<std::path::PathBuf>) {
+    FOLDER_ANSWER.with_borrow_mut(|a| *a = path);
 }
 
 /// Drawing context: `drawRect`'s graphics context.

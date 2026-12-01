@@ -1,5 +1,6 @@
 //! Declarative wrappers for kit widgets: `label`, `button`, `toggle`,
-//! `text_field`, stacks, `spacer`, `divider`, `embed`, and modifiers
+//! `text_field`, `picker`, `list_editor`, stacks, `spacer`, `divider`,
+//! `embed`, and modifiers
 //! (`.padding`, `.frame`, `.background`, `.grow`, `.boxed`).
 //!
 //! Each `rebuild` compares the new value with the previous one and calls
@@ -12,7 +13,9 @@ use std::rc::Rc;
 use taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
 
 use super::{AnyView, BuildCx, State, View, ViewSeq};
-use crate::kit::widgets::{Button, Label, Panel, PopUpButton, TextField, Toggle};
+use crate::kit::widgets::{
+    Button, Label, ListEditor, ListItems, Panel, PopUpButton, TextField, Toggle,
+};
 use crate::kit::{Action, Widget, WidgetId};
 use crate::theme::{self, Paint};
 
@@ -608,6 +611,98 @@ impl View for PickerView {
                 p.set_options(self.options.iter().map(|(_, t)| t.clone()).collect());
             }
             p.set_selected(i);
+        }
+        cx.skip();
+    }
+
+    fn teardown(&self, _id: &mut WidgetId) {}
+}
+
+// ── list editor ─────────────────────────────────────────────────────────
+
+/// A list of strings bound to `items`, edited with + and − (D-782).
+#[derive(Clone, PartialEq)]
+pub struct ListEditorView {
+    items: State<Vec<String>>,
+    kind: ListItems,
+    label: String,
+    empty: String,
+    min_rows: usize,
+}
+
+/// A list of folders or text bound to `items`: rows under a toolbar that
+/// adds, removes and edits them (`ListEditor`, IntelliJ's list with + and
+/// −).
+pub fn list_editor(items: State<Vec<String>>, kind: ListItems) -> ListEditorView {
+    ListEditorView {
+        items,
+        kind,
+        label: String::new(),
+        empty: "Nothing added".into(),
+        min_rows: 4,
+    }
+}
+
+impl ListEditorView {
+    /// What it's called (for accessibility).
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = label.into();
+        self
+    }
+
+    /// What it shows without rows.
+    pub fn empty_text(mut self, text: impl Into<String>) -> Self {
+        self.empty = text.into();
+        self
+    }
+
+    /// At least this many rows tall.
+    pub fn min_rows(mut self, rows: usize) -> Self {
+        self.min_rows = rows;
+        self
+    }
+}
+
+impl View for ListEditorView {
+    type State = WidgetId;
+
+    fn build(&self, cx: &mut BuildCx) -> WidgetId {
+        let items = self.items;
+        cx.insert(
+            ListEditor::new(items.get(), self.kind)
+                .labeled(self.label.clone())
+                .empty_text(self.empty.clone())
+                .min_rows(self.min_rows)
+                .on_change(move |v| items.set(v.to_vec())),
+        )
+    }
+
+    fn rebuild(&self, prev: &Self, id: &mut WidgetId, cx: &mut BuildCx) {
+        let value = self.items.get();
+        // Changes made in the list are in it already; only others (Reset,
+        // the owner's) reach it, measured again.
+        let differs = cx
+            .tree
+            .get_mut_quiet::<ListEditor>(*id)
+            .is_some_and(|l| l.items() != value.as_slice());
+        if (differs
+            || self.kind != prev.kind
+            || self.label != prev.label
+            || self.empty != prev.empty
+            || self.min_rows != prev.min_rows)
+            && let Some(l) = cx.tree.get_mut::<ListEditor>(*id)
+        {
+            l.set_items(value);
+            l.set_kind(self.kind);
+            l.set_label(self.label.clone());
+            l.set_empty_text(self.empty.clone());
+            l.set_min_rows(self.min_rows);
+        }
+        if self.items != prev.items {
+            let items = self.items;
+            if let Some(l) = cx.tree.get_mut_quiet::<ListEditor>(*id) {
+                l.set_on_change(move |v| items.set(v.to_vec()));
+            }
         }
         cx.skip();
     }

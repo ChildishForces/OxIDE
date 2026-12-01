@@ -40,4 +40,12 @@ To trust the project at any time, click **Safe Mode** in the title bar, the bann
 
 ## Trusted locations
 
-Projects in a trusted location open trusted, without the question. They're in **Settings ▸ Appearance & Behavior ▸ Trusted Locations**: folders separated by `;`, such as `~/Development;~/work`. **Trust all projects in '…' folder** adds one there.
+Projects in a trusted location, and in folders inside it, open trusted, without the question. The locations are a list in **Settings ▸ Build, Execution, Deployment ▸ Trusted Locations**:
+
+- **+** ({{keys:editor.generate}}) adds a folder, chosen in the system's folder panel. A folder under your home folder is shown as `~/…`.
+- **−** (Delete) removes the selected folders. Their projects ask again the next time they open, unless you trusted them one by one.
+- **Edit** (Enter, or a double-click) changes a folder in place, so you can type a path such as `~/Development`.
+
+**Trust all projects in '…' folder**, in the question, adds the project's parent folder to the list.
+
+See [Lists](doc:settings#lists) for the rest of what a list in Settings does.

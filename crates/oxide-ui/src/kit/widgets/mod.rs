@@ -14,6 +14,7 @@ pub mod icon_bar;
 mod inline_edit;
 pub mod link;
 mod list;
+mod list_editor;
 mod nav_item;
 mod popup;
 pub mod popup_button;
@@ -53,6 +54,7 @@ pub use icon_bar::IconBar;
 pub use inline_edit::InlineEdit;
 pub use link::Link;
 pub use list::{ListView, ROW_HEIGHT, StyledRow};
+pub use list_editor::{ListEditor, ListItems};
 pub use nav_item::{NAV_ROW, NavItem};
 pub use popup::{
     OnAccept, POPUP_ROW, Popup, PopupItem, PopupList, draw_framed_popup, draw_popup, elide,

@@ -16,6 +16,11 @@ use super::{
     Placement, Widget, WidgetId,
 };
 
+/// Answers for widgets, queued by whatever answered (a panel's
+/// completion, after the event that asked) and run at the next `update`.
+pub(crate) type Answers = std::rc::Rc<std::cell::RefCell<Vec<(WidgetId, Answer)>>>;
+pub(crate) type Answer = Box<dyn FnOnce(&mut dyn Widget, &mut EventCx)>;
+
 struct Node {
     /// `None` only while the widget is borrowed out for a callback.
     widget: Option<Box<dyn Widget>>,
@@ -99,6 +104,10 @@ pub struct WidgetTree {
     screen: Option<Rect>,
     /// Windowed overlays whose area was damaged since they last painted.
     overlay_dirty: HashSet<WidgetId>,
+    /// Answers that came after the event that asked for them (a folder
+    /// chosen in the system's panel, `EventCx::choose_folder`), each run
+    /// with its widget at the next `update` (D-782).
+    pub(crate) answers: Answers,
     /// Overlays to close after the current dispatch.
     pub(crate) pending_close: Vec<WidgetId>,
     /// Rects widgets asked to be scrolled into view (a list's selected
@@ -272,6 +281,7 @@ impl WidgetTree {
             overlay_windows: false,
             screen: None,
             overlay_dirty: HashSet::new(),
+            answers: Answers::default(),
         }
     }
 
@@ -2443,6 +2453,11 @@ impl WidgetTree {
     /// Fire due timers and advance animating widgets. Returns true while
     /// any widget is still animating.
     pub fn update(&mut self, dt: f32) -> bool {
+        // Answers that arrived (D-782): a widget gone since is skipped.
+        let answers = std::mem::take(&mut *self.answers.borrow_mut());
+        for (id, answer) in answers {
+            self.call(id, answer);
+        }
         let now = Instant::now();
         let (due, later): (Vec<_>, Vec<_>) = self.timers.drain(..).partition(|t| t.0 <= now);
         self.timers = later;
@@ -2741,9 +2756,18 @@ impl WidgetTree {
             ak.set_bounds(bounds);
         }
         let mut child_ids: Vec<NodeId> = children.iter().map(|c| c.node_id()).collect();
+        // A virtual child another names as its child (a toolbar's button,
+        // a list's row in a widget holding both, D-782) is that one's,
+        // not the widget's.
+        let nested: HashSet<NodeId> = virtuals
+            .iter()
+            .flat_map(|(_, n)| n.children().iter().copied())
+            .collect();
         for (local, vnode) in virtuals {
             let vid = id.virtual_node_id(local);
-            child_ids.push(vid);
+            if !nested.contains(&vid) {
+                child_ids.push(vid);
+            }
             out.push((vid, vnode));
         }
         ak.set_children(child_ids);
