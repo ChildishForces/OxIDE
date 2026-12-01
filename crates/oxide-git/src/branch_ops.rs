@@ -322,6 +322,101 @@ pub fn rebase_with(
     preserving(root, "Local changes saved before rebase", || git(root, &a))
 }
 
+/// Update Project's way of bringing in what arrived (S15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateMethod {
+    Merge,
+    Rebase,
+}
+
+/// What Update Project did (S15): `HEAD` before and after, and the
+/// commits and files that arrived (none: it was up to date).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Updated {
+    pub branch: String,
+    pub before: String,
+    pub after: String,
+    /// Newest first.
+    pub commits: Vec<crate::Commit>,
+    /// Status letter and path relative to the repository.
+    pub files: Vec<(char, String)>,
+    /// Submodules updated (`git submodule update`), if there are any.
+    pub submodules: bool,
+}
+
+/// Update Project (⌘T, S15), IntelliJ's: fetch the current branch's
+/// remote, then merge or rebase onto its upstream, local changes saved
+/// around it (stashed, or with `shelf_store` shelved there, as IntelliJ's
+/// "Clean working tree before update"), then the submodules. What
+/// arrived, for the Update Info tab.
+pub fn update_project(
+    root: &Path,
+    method: UpdateMethod,
+    shelf_store: Option<&Path>,
+) -> Result<Updated, String> {
+    let branch = git(root, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .map_err(|_| "Can't update: HEAD isn't on a branch".to_string())?;
+    let upstream = git(
+        root,
+        &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+    )
+    .map_err(|_| {
+        format!(
+            "No tracked branch configured for branch {branch}. To make it track a remote \
+             branch, push it with its upstream, or run git branch --set-upstream-to=origin/{branch} {branch}"
+        )
+    })?;
+    if let Ok(remote) = git(root, &["config", &format!("branch.{branch}.remote")])
+        && remote.trim() != "."
+    {
+        git(root, &["fetch", "--prune", remote.trim()])?;
+    }
+    let before = git(root, &["rev-parse", "HEAD"])?;
+    let op = || match method {
+        UpdateMethod::Merge => git(
+            root,
+            &["-c", "core.editor=true", "merge", "--no-edit", &upstream],
+        ),
+        UpdateMethod::Rebase => git(root, &["-c", "core.editor=true", "rebase", &upstream]),
+    };
+    match shelf_store {
+        Some(store) if dirty(root) => {
+            let shelf =
+                crate::shelf::shelve(root, store, "Local changes saved before update", &[])?;
+            let r = op();
+            // Stopped on conflicts: the shelf stays until it's resolved.
+            if operation_stopped(root).is_none() {
+                crate::shelf::unshelve(root, &shelf, true)?;
+            }
+            r?;
+        }
+        _ => {
+            preserving(root, "Local changes saved before update", op)?;
+        }
+    }
+    let submodules = root.join(".gitmodules").is_file();
+    if submodules {
+        git(root, &["submodule", "update", "--init", "--recursive"])?;
+    }
+    let after = git(root, &["rev-parse", "HEAD"])?;
+    let (commits, files) = if before == after {
+        (Vec::new(), Vec::new())
+    } else {
+        (
+            crate::cli::log_range(root, &format!("{before}..{after}"), 1000)?,
+            crate::cli::diff_files_between(root, &before, &after)?,
+        )
+    };
+    Ok(Updated {
+        branch,
+        before,
+        after,
+        commits,
+        files,
+        submodules,
+    })
+}
+
 /// Update a local branch that isn't current: fetch its remote, then
 /// fast-forward it to what it tracks.
 pub fn update_branch(root: &Path, name: &str) -> Result<String, String> {
@@ -513,6 +608,68 @@ mod tests {
 
     fn head(w: &Path) -> String {
         git(w, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap()
+    }
+
+    /// Update Project (S15): fetched, merged or rebased, local changes
+    /// stashed or shelved around it, and what arrived.
+    #[test]
+    fn update_project_merges_or_rebases_and_says_what_arrived() {
+        let w = repo("upd");
+        let up = w.parent().unwrap().join("up");
+        let commit = |d: &Path, f: &str, m: &str| {
+            std::fs::write(d.join(f), format!("{m}\n")).unwrap();
+            git(d, &["add", "."]).unwrap();
+            git(d, &["commit", "-qm", m]).unwrap();
+        };
+        // Up to date: nothing arrived.
+        let u = update_project(&w, UpdateMethod::Merge, None).unwrap();
+        assert!(u.commits.is_empty() && u.before == u.after);
+        // Two upstream commits; a local one; a local change (stashed).
+        commit(&up, "u1.txt", "u1");
+        commit(&up, "u2.txt", "u2");
+        commit(&w, "l.txt", "local");
+        std::fs::write(w.join("f.txt"), "changed\n").unwrap();
+        let u = update_project(&w, UpdateMethod::Rebase, None).unwrap();
+        let subjects: Vec<String> = u.commits.iter().map(|c| c.summary.clone()).collect();
+        assert_eq!(
+            subjects,
+            ["local", "u2", "u1"],
+            "rebased: the local one again"
+        );
+        assert_eq!(git(&w, &["rev-list", "--merges", "HEAD"]).unwrap(), "");
+        assert_eq!(
+            std::fs::read_to_string(w.join("f.txt")).unwrap(),
+            "changed\n"
+        );
+        // Merge, the change shelved around it.
+        commit(&up, "u3.txt", "u3");
+        let store = w.parent().unwrap().join("shelf");
+        let u = update_project(&w, UpdateMethod::Merge, Some(&store)).unwrap();
+        assert!(
+            u.files.contains(&('A', "u3.txt".to_string())),
+            "{:?}",
+            u.files
+        );
+        assert_eq!(
+            git(&w, &["rev-list", "--merges", "--count", "HEAD"]).unwrap(),
+            "1"
+        );
+        assert_eq!(
+            std::fs::read_to_string(w.join("f.txt")).unwrap(),
+            "changed\n"
+        );
+        assert!(
+            crate::shelf::list(&store).is_empty(),
+            "unshelved and removed"
+        );
+        // No upstream: said so.
+        git(&w, &["switch", "-q", "-c", "lonely"]).unwrap();
+        let e = update_project(&w, UpdateMethod::Merge, None).unwrap_err();
+        assert!(
+            e.starts_with("No tracked branch configured for branch lonely"),
+            "{e}"
+        );
+        let _ = std::fs::remove_dir_all(w.parent().unwrap());
     }
 
     /// The Pull, Merge and Rebase dialogs' operations (S15) with options.

@@ -1307,6 +1307,21 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .per_project(),
         SettingDef::bool(
+            "git.update_dialog",
+            "Show the Update Project dialog",
+            "Version Control/Git",
+            true,
+        )
+        .help("Off: Update Project (⌘T) updates at once, the way chosen below."),
+        SettingDef::choice(
+            "git.update_save",
+            "Clean working tree before update",
+            "Version Control/Git",
+            &[("stash", "Using stash"), ("shelve", "Using shelve")],
+            "stash",
+        )
+        .per_project(),
+        SettingDef::bool(
             "git.status_colors",
             "Colour file names by their status",
             "Version Control/Git",
@@ -1521,7 +1536,7 @@ pub fn platform() -> Vec<SettingDef> {
             "merge",
         )
         .section("Update")
-        .help("How a rejected push updates the branch before pushing again, when it does so without asking.")
+        .help("How Update Project (⌘T) brings in what arrived, and how a rejected push updates the branch before pushing again when it does so without asking.")
         .per_project(),
         SettingDef::bool(
             "git.auto_update_on_push_rejected",
@@ -1605,6 +1620,8 @@ pub fn platform() -> Vec<SettingDef> {
         ("editor.indent.detect", "Indents"),
         ("git.path", "Executable"),
         ("git.fetch_on_start", "Updates"),
+        ("git.update_dialog", "Update"),
+        ("git.update_save", "Update"),
         ("git.status_colors", "Changes"),
         ("git.change_markers", "Changes"),
     ];

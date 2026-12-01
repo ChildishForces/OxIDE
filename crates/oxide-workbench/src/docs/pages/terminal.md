@@ -19,7 +19,7 @@ Each session is a tab in the Terminal window's header, named "Local", "Local (2)
 
 | To | Do this |
 |---|---|
-| Open a new session | Click + after the tabs, or press {{keys:terminal.newSession}} ({{action:terminal.newSession}}) from anywhere in OxIDE |
+| Open a new session | Click + after the tabs, or press {{keys:terminal.newSessionHere}} in a session ({{action:terminal.newSession}} from anywhere else; there the key is Update Project's) |
 | Open a session in another shell | Click ⌄ after the +, then choose a shell. The menu lists the interactive shells installed (bash, zsh, fish and others) |
 | Connect to another machine | Click ⌄ and choose **New SSH Session…**, then type `user@host` and press Enter. The session runs `ssh` to that host |
 | Choose the shell new sessions start | Click ⌄ and choose **Settings** (Settings ▸ Tools ▸ Terminal), then set **Shell path**. Left empty, it's your login shell (`$SHELL`) |

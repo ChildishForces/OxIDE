@@ -255,6 +255,8 @@ pub mod workbench_actions {
     pub const GIT_PULL: Action = Action::new("git.pull");
     /// Git ▸ Merge… and Rebase… (S15): IntelliJ's dialogs, as Pull's.
     pub const GIT_MERGE: Action = Action::new("git.merge");
+    /// Git ▸ Update Project… (⌘T, S15).
+    pub const GIT_UPDATE_PROJECT: Action = Action::new("git.updateProject");
     pub const GIT_REBASE: Action = Action::new("git.rebase");
     pub const GIT_PUSH: Action = Action::new("git.push");
     /// Git ▸ Manage Remotes… (S15): the Git Remotes dialog.
@@ -2058,6 +2060,11 @@ pub struct Workbench {
     op_dialog: Option<git_op_dialog::OpDialog>,
     /// Rebase…'s `--onto` for the interactive rebase it opened.
     rebase_onto: Option<String>,
+    /// Update Project's dialog (S15), open.
+    update_dialog: Option<git_op_dialog::UpdateDialog>,
+    /// Each update's commits, for its notification's View Commits (the
+    /// Update Info tab), by the key it was posted with.
+    update_infos: Vec<(String, String, Vec<oxide_git::Commit>)>,
     /// A changelist's name being asked (D-669).
     list_dialog: Option<(history_dialogs::TextDialog, ListName)>,
     /// Stash Changes or Unstash Changes open (D-666).
@@ -2558,7 +2565,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
     for (keys, action, title) in [
         ("cmd+w", CLOSE_TAB, "Close Tab"),
         ("cmd+shift+n", scratches::NEW_SCRATCH, "New Scratch File"),
-        ("cmd+t", terminal::NEW_SESSION, "New Terminal Session"),
+        ("cmd+t", GIT_UPDATE_PROJECT, "Update Project…"),
         ("ctrl+r", run::RUN, "Run"),
         (
             "ctrl+shift+r",
@@ -2652,10 +2659,16 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
     // ⌘K clears it (Commit elsewhere), ⌃↓ lists its tabs, ⌃Space
     // completes; the workbench takes them only with the focus in one.
     keymap.bind_first("cmd+k", terminal::CLEAR);
+    keymap.bind_first("cmd+t", terminal::NEW_SESSION_HERE);
     keymap.bind_first("ctrl+down", terminal::SHOW_TABS);
     keymap.bind_first("ctrl+space", terminal::COMPLETE);
     for (action, title) in [
         (terminal::CLEAR, "Clear Terminal"),
+        (terminal::NEW_SESSION, "New Terminal Session"),
+        (
+            terminal::NEW_SESSION_HERE,
+            "New Terminal Session (in a Terminal)",
+        ),
         (terminal::SHOW_TABS, "Show List of Terminal Tabs"),
         (terminal::COMPLETE, "Terminal Command Completion"),
         (terminal::RENAME_SESSION, "Rename Terminal Session…"),
@@ -2715,6 +2728,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (GIT_FETCH, "Fetch"),
         (GIT_PULL, "Pull…"),
         (GIT_MERGE, "Merge…"),
+        (GIT_UPDATE_PROJECT, "Update Project…"),
         (GIT_REBASE, "Rebase…"),
         (GIT_MANAGE_REMOTES, "Manage Remotes…"),
         (GIT_ANNOTATE, "Annotate with Git Blame"),
@@ -3695,6 +3709,8 @@ impl Workbench {
             remotes_dialog: None,
             op_dialog: None,
             rebase_onto: None,
+            update_dialog: None,
+            update_infos: Vec::new(),
             push_define: None,
             save_patch: None,
             shelf_store,
@@ -17071,6 +17087,7 @@ impl Workbench {
                             MenuItem::Action(GIT_RESOLVE),
                             MenuItem::Action(GIT_BRANCHES),
                             MenuItem::Separator,
+                            MenuItem::Action(GIT_UPDATE_PROJECT),
                             MenuItem::Action(GIT_FETCH),
                             MenuItem::Action(GIT_PULL),
                             MenuItem::Action(GIT_MERGE),
@@ -18158,6 +18175,7 @@ impl Workbench {
                     head,
                     shelved,
                 } => self.open_diff_texts(tree, &path, head, shelved, "HEAD", "Shelved"),
+                git::Done::Updated(result) => self.updated(result),
                 git::Done::Remotes { result, open } => {
                     if open {
                         match result {
@@ -18310,6 +18328,7 @@ impl Workbench {
         self.run_commit_box(tree);
         self.run_remotes_dialog(tree);
         self.run_op_dialog(tree);
+        self.run_update_dialog(tree);
         // The Log asks once it's built (the window opened).
         if self.git_log.built() && !self.log_asked {
             self.log_asked = true;
@@ -20136,6 +20155,7 @@ impl Workbench {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
         self.notifications.observe(self.notice.as_deref(), now);
+        self.run_notification_links(tree);
         let toggle = Action(format!("toolwindow.{}", notifications::ID).into());
         let (mut shown, mut button) = (false, None);
         for a in &self.areas {
@@ -20224,7 +20244,7 @@ impl Workbench {
                 self.perform_action_without_cx(tree, &GIT_FETCH);
             }
             Outcome::Run(act) => match act {
-                Act::UpdateProject => self.update_current(),
+                Act::UpdateProject => self.update_current(tree),
                 Act::Commit => {
                     self.perform_action_without_cx(tree, &GIT_COMMIT);
                 }
@@ -20316,7 +20336,7 @@ impl Workbench {
                         ops::pull_from(root, &name, rebase)
                     });
                 }
-                Op::Update { current: true, .. } => self.update_current(),
+                Op::Update { current: true, .. } => self.update_current(tree),
                 Op::Update { name, .. } => {
                     self.git.run(&format!("Update {name}"), move |root| {
                         ops::update_branch(root, &name)
@@ -21582,10 +21602,128 @@ impl Workbench {
         self.show_ctx_menu(tree, entries, acts, at);
     }
 
-    /// Update the current branch from its upstream, as git's
-    /// configuration says (the branch widget's and branches' Update).
-    fn update_current(&mut self) {
-        self.git.run("Update", oxide_git::cli::pull);
+    /// The branch widget's and branches' Update: Update Project.
+    fn update_current(&mut self, tree: &mut WidgetTree) {
+        self.update_project(tree);
+    }
+
+    /// Update Project (⌘T, S15): its dialog, unless "Don't show again"
+    /// was ticked; then the update.
+    fn update_project(&mut self, tree: &mut WidgetTree) {
+        if self.update_dialog.is_some() || self.git.repo.is_none() {
+            return;
+        }
+        if self.settings.bool("git.update_dialog") {
+            let method = self.settings.text("git.update_method");
+            let save = self.settings.text("git.update_save");
+            self.update_dialog = Some(git_op_dialog::UpdateDialog::show(tree, &method, &save));
+        } else {
+            self.start_update(tree);
+        }
+    }
+
+    fn run_update_dialog(&mut self, tree: &mut WidgetTree) {
+        let Some(d) = self.update_dialog.as_mut() else {
+            return;
+        };
+        let Some(answer) = d.sync(tree) else { return };
+        self.update_dialog = None;
+        let Some(c) = answer else { return };
+        // Remembered, as IntelliJ's (with the project; the dialog's
+        // showing for every project).
+        use settings::Scope;
+        let project = Scope::Project;
+        self.settings.set(
+            "git.update_method",
+            Some(serde_json::json!(c.method)),
+            project,
+        );
+        self.settings
+            .set("git.update_save", Some(serde_json::json!(c.save)), project);
+        if c.hide {
+            self.settings.set(
+                "git.update_dialog",
+                Some(serde_json::json!(false)),
+                Scope::Global,
+            );
+        }
+        self.save_settings();
+        self.start_update(tree);
+    }
+
+    /// The update itself, off the UI thread.
+    fn start_update(&mut self, tree: &mut WidgetTree) {
+        use oxide_git::branch_ops::{UpdateMethod, update_project};
+        let method = if self.settings.text("git.update_method") == "rebase" {
+            UpdateMethod::Rebase
+        } else {
+            UpdateMethod::Merge
+        };
+        let store = (self.settings.text("git.update_save") == "shelve")
+            .then(|| self.shelf_store.clone())
+            .flatten();
+        self.save_everything(tree);
+        self.git
+            .spawn(move |root| git::Done::Updated(update_project(root, method, store.as_deref())));
+    }
+
+    /// Update Project's result: "All files are up to date", or a
+    /// notification of what arrived with View Commits (the Update Info
+    /// tab), as IntelliJ's.
+    fn updated(&mut self, result: Result<oxide_git::branch_ops::Updated, String>) {
+        self.git.refresh();
+        let u = match result {
+            Ok(u) => u,
+            Err(e) => {
+                self.notice = Some(format!("Update failed: {}", first_line(&e)));
+                return;
+            }
+        };
+        if u.commits.is_empty() {
+            self.notice = Some("All files are up to date".into());
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let (files, commits) = (u.files.len(), u.commits.len());
+        let plural = |n: usize, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
+        let text = format!(
+            "Project updated\n{} updated in {}",
+            plural(files, "file"),
+            plural(commits, "commit")
+        );
+        let key = format!("update-info:{now}:{}", self.update_infos.len());
+        let local = now + i64::from(oxide_ui::local_utc_offset());
+        let m = local.div_euclid(60).rem_euclid(60 * 24);
+        let title = format!("Update Info: {:02}:{:02}", m / 60, m % 60);
+        self.update_infos.push((key.clone(), title, u.commits));
+        self.notifications
+            .post(&text, now, &key, vec!["View Commits".into()]);
+        self.notice = Some(text);
+    }
+
+    /// A notification's link clicked (S15): Update Project's View
+    /// Commits opens its Update Info tab in the Git window.
+    fn run_notification_links(&mut self, tree: &mut WidgetTree) {
+        for (key, _) in self.notifications.take_clicked() {
+            let Some((_, title, commits)) = self
+                .update_infos
+                .iter()
+                .find(|(k, _, _)| *k == key)
+                .cloned()
+            else {
+                continue;
+            };
+            let git_window = Action(String::from("toolwindow.git").into());
+            self.show_tool_window(tree, &git_window, false);
+            let root = self.git.repo.as_ref().map(|r| r.root().to_path_buf());
+            let Some(root) = root else { continue };
+            if let Some(id) = self.git_log.open_history(tree, root.clone(), false, title) {
+                let rows = commits.into_iter().map(|c| (c, root.clone())).collect();
+                self.git_log.set_history(tree, id, rows);
+            }
+        }
     }
 
     /// What Pull…, Merge… or Rebase… start with (S15): the branches, the
@@ -23823,6 +23961,16 @@ impl Workbench {
             if !self.run.stop(tree) {
                 self.notice = Some("Nothing is running".into());
             }
+        } else if *action == terminal::NEW_SESSION_HERE {
+            // Only with the focus in a session: else ⌘T is Update Project.
+            if self.terminal.focused_session(tree).is_none() {
+                return false;
+            }
+            self.terminal.request_new();
+            let tw = Action(format!("toolwindow.{}", "terminal").into());
+            self.show_tool_window(tree, &tw, true);
+        } else if *action == GIT_UPDATE_PROJECT {
+            self.update_project(tree);
         } else if *action == terminal::NEW_SESSION {
             self.terminal.request_new();
             let tw = Action(format!("toolwindow.{}", "terminal").into());
@@ -24588,6 +24736,7 @@ impl WindowDelegate for Workbench {
                     GIT_PULL,
                     GIT_MERGE,
                     GIT_REBASE,
+                    GIT_UPDATE_PROJECT,
                     GIT_PUSH,
                     GIT_COMMIT,
                     GIT_BRANCHES,
@@ -27036,6 +27185,101 @@ mod tests {
             std::fs::read_to_string(dir.join("b.txt")).unwrap() == "b1\n"
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Update Project (⌘T, S15) on a clone: its dialog (the choice
+    /// remembered), the update, the notification and its View Commits;
+    /// ⌘T in a terminal session is still a new session.
+    #[test]
+    fn update_project_and_its_update_info() {
+        let base = std::env::temp_dir().join(format!("oxide-update-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let up = base.join("up");
+        std::fs::create_dir_all(&up).unwrap();
+        let g = |d: &Path, a: &[&str]| oxide_git::cli::git(d, a).unwrap();
+        let commit = |d: &Path, f: &str, m: &str| {
+            std::fs::write(d.join(f), format!("{m}\n")).unwrap();
+            g(d, &["add", "."]);
+            g(d, &["commit", "-qm", m]);
+        };
+        g(&up, &["init", "-q", "-b", "main"]);
+        g(&up, &["config", "user.email", "t@t"]);
+        g(&up, &["config", "user.name", "T"]);
+        commit(&up, "a.txt", "one");
+        g(&base, &["clone", "-q", "up", "work"]);
+        let dir = base.join("work").canonicalize().unwrap();
+        commit(&up, "b.txt", "two");
+        commit(&up, "c.txt", "three");
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        // ⌘T: Update Project, not a terminal session (none focused).
+        let (mut km, mut reg) = (Keymap::default(), ActionRegistry::default());
+        install_builtin(&mut km, &mut reg);
+        let keys = km
+            .lookup(&oxide_ui::kit::Keystroke::parse("cmd+t").unwrap())
+            .to_vec();
+        assert_eq!(keys, [terminal::NEW_SESSION_HERE, GIT_UPDATE_PROJECT]);
+        assert!(!wb.perform_action_without_cx(&mut tree, &terminal::NEW_SESSION_HERE));
+        wb.perform_action_without_cx(&mut tree, &GIT_UPDATE_PROJECT);
+        oxide_ui::kit::view::flush(&mut tree);
+        wb.update_dialog
+            .as_ref()
+            .expect("the dialog")
+            .answer_for_tests("rebase", "stash", false);
+        wb.run_git(&mut tree);
+        assert_eq!(
+            wb.settings.text("git.update_method"),
+            "rebase",
+            "remembered"
+        );
+        for _ in 0..500 {
+            wb.run_git(&mut tree);
+            if !wb.update_infos.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(g(&dir, &["log", "-1", "--format=%s"]), "three");
+        assert_eq!(
+            wb.notice.as_deref(),
+            Some("Project updated\n2 files updated in 2 commits")
+        );
+        let key = wb.update_infos[0].0.clone();
+        {
+            let s = wb.notifications.store.borrow();
+            assert_eq!(s.items[0].actions, ["View Commits"]);
+            assert_eq!(s.items[0].key, key);
+        }
+        // View Commits: the Update Info tab with the two.
+        wb.notifications.store.borrow_mut().clicked.push((key, 0));
+        wb.run_notification_links(&mut tree);
+        let h = *wb.git_log.history_ids_for_tests().last().unwrap();
+        assert_eq!(
+            wb.git_log.history_commits_for_tests(&mut tree, h),
+            ["three", "two"]
+        );
+        // Up to date now.
+        wb.perform_action_without_cx(&mut tree, &GIT_UPDATE_PROJECT);
+        oxide_ui::kit::view::flush(&mut tree);
+        wb.update_dialog
+            .as_ref()
+            .unwrap()
+            .answer_for_tests("merge", "stash", true);
+        for _ in 0..500 {
+            wb.run_git(&mut tree);
+            if wb.notice.as_deref() == Some("All files are up to date") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(wb.notice.as_deref(), Some("All files are up to date"));
+        assert!(!wb.settings.bool("git.update_dialog"), "Don't show again");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Git ▸ Pull…, Merge… and Rebase… (S15) on a clone: what they start

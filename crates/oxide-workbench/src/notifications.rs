@@ -82,6 +82,10 @@ pub struct Notification {
     /// When (seconds since the epoch, local time shown).
     pub time: i64,
     pub read: bool,
+    /// Links under its text (S15: Update Project's View Commits), and
+    /// what they're for (the workbench's key: which notice it is).
+    pub actions: Vec<String>,
+    pub key: String,
 }
 
 /// The notifications, newest first.
@@ -91,11 +95,27 @@ pub struct Store {
     next: u64,
     /// Bumped on every change (the list redraws).
     pub version: u64,
+    /// Links clicked: the notification's key and the link's place.
+    pub clicked: Vec<(String, usize)>,
 }
 
 impl Store {
     /// Keep `title` (and `body`), unread, first.
     pub fn notify(&mut self, level: Level, title: &str, body: &str, time: i64) {
+        self.notify_with(level, title, body, time, "", Vec::new());
+    }
+
+    /// [`notify`](Self::notify) with links under the text, clicks on them
+    /// queued with `key` (`clicked`).
+    pub fn notify_with(
+        &mut self,
+        level: Level,
+        title: &str,
+        body: &str,
+        time: i64,
+        key: &str,
+        actions: Vec<String>,
+    ) {
         self.next += 1;
         self.items.insert(
             0,
@@ -106,6 +126,8 @@ impl Store {
                 body: body.to_string(),
                 time,
                 read: false,
+                actions,
+                key: key.to_string(),
             },
         );
         self.items.truncate(MAX);
@@ -170,6 +192,9 @@ struct List {
     store: Rc<RefCell<Store>>,
     /// Each row's rect and its × (from the list's top left), for clicks.
     rows: Vec<(u64, Rect, Rect)>,
+    /// Each link's rect (from the list's top left), its notification's key
+    /// and its place.
+    links: Vec<(Rect, String, usize)>,
     hover_close: Option<u64>,
     width: f32,
 }
@@ -182,8 +207,12 @@ struct Laid {
     title: ShapedLine,
     time: ShapedLine,
     body: Option<ShapedLine>,
+    links: Vec<ShapedLine>,
     h: f32,
 }
+
+/// The gap between links.
+const LINK_GAP: f32 = 16.0;
 
 impl List {
     fn lay(
@@ -217,14 +246,21 @@ impl List {
                 inner,
             )
         });
+        let links: Vec<ShapedLine> = n
+            .actions
+            .iter()
+            .map(|a| text.shape_line(a, &[], oxide_ui::theme::LINK.get(), &ui_style(13.0), scale))
+            .collect();
         let h = PAD.0
             + (title.height / scale).max(16.0)
             + body.as_ref().map_or(0.0, |b| 4.0 + b.height / scale)
+            + if links.is_empty() { 0.0 } else { 8.0 + 16.0 }
             + PAD.2;
         Laid {
             title,
             time,
             body,
+            links,
             h,
         }
     }
@@ -263,6 +299,7 @@ impl Widget for List {
         let store = self.store.clone();
         let store = store.borrow();
         self.rows.clear();
+        self.links.clear();
         if store.items.is_empty() {
             let l = cx
                 .text
@@ -320,6 +357,19 @@ impl Widget for List {
                     cx.text
                         .paint_line(cx.scene, body, (tx, snap(y + PAD.0 + first + 4.0)));
                 }
+                // Its links on a line of their own.
+                let ly = y + laid.h - PAD.2 - 16.0;
+                let mut lx = tx;
+                for (k, l) in laid.links.iter().enumerate() {
+                    cx.text.paint_line(cx.scene, l, (lx, snap(ly)));
+                    let w = l.width / s;
+                    self.links.push((
+                        Rect::new(lx - b.x, ly - b.y - 2.0, w, 20.0),
+                        n.key.clone(),
+                        k,
+                    ));
+                    lx += w + LINK_GAP;
+                }
                 // × to remove it, always shown.
                 if self.hover_close == Some(n.id) {
                     cx.scene.quad(Quad::fill(close, HOVER.get()).rounded(4.0));
@@ -373,6 +423,15 @@ impl Widget for List {
                 false
             }
             Event::MouseDown { pos, .. } => {
+                let (x, y) = (pos.0 - b.x, pos.1 - b.y);
+                if let Some((_, key, k)) = self
+                    .links
+                    .iter()
+                    .find(|(r, _, _)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+                {
+                    self.store.borrow_mut().clicked.push((key.clone(), *k));
+                    return true;
+                }
                 if let Some(id) = at_close(*pos, &self.rows) {
                     self.store.borrow_mut().remove(id);
                     self.hover_close = None;
@@ -442,6 +501,7 @@ impl Notifications {
                     List {
                         store: store.clone(),
                         rows: Vec::new(),
+                        links: Vec::new(),
                         hover_close: None,
                         width: 0.0,
                     },
@@ -450,6 +510,23 @@ impl Notifications {
                 root
             }),
         }
+    }
+
+    /// `notice` kept with links under it (`key` names it for the clicks):
+    /// shown in the status bar too, not kept twice.
+    pub fn post(&mut self, notice: &str, now: i64, key: &str, actions: Vec<String>) {
+        let n = notice.trim();
+        self.last_notice = Some(n.to_string());
+        let (title, body) = split(n);
+        self.store
+            .borrow_mut()
+            .notify_with(Level::of(n), &title, &body, now, key, actions);
+    }
+
+    /// The links clicked since the last call: each notification's key and
+    /// the link's place.
+    pub fn take_clicked(&self) -> Vec<(String, usize)> {
+        std::mem::take(&mut self.store.borrow_mut().clicked)
     }
 
     /// Keep `notice` if it's new (the status bar's message), at `now`.

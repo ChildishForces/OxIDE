@@ -44,6 +44,9 @@ use crate::{Anchor, ToolWindow};
 
 /// ⌘T: a new session (IntelliJ's Terminal "New Session").
 pub const NEW_SESSION: Action = Action::new("terminal.newSession");
+/// ⌘T with the focus in a session (S15): a new one, as IntelliJ's; ⌘T
+/// elsewhere is Update Project.
+pub const NEW_SESSION_HERE: Action = Action::new("terminal.newSessionHere");
 /// ⌘K with the focus in a session (S12): clear it (IntelliJ's Clear
 /// Buffer). Elsewhere ⌘K is Commit.
 pub const CLEAR: Action = Action::new("terminal.clear");

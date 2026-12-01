@@ -17,6 +17,7 @@ Most commands are in the **Git** menu:
 | {{action:git.resolveConflicts}} | Opens the merge tool for a file with conflicts |
 | {{action:git.branches}} | Opens the Branches popup |
 | {{action:git.fetch}} | Fetches from every remote |
+| {{action:git.updateProject}} | Updates the current branch from its upstream (fetch, then merge or rebase) |
 | {{action:git.pull}} | Opens the Pull dialog: a remote branch into the current one |
 | {{action:git.merge}} | Opens the Merge dialog: a branch into the current one |
 | {{action:git.rebase}} | Opens the Rebase dialog: the current branch onto another |
@@ -189,12 +190,24 @@ File names in the Project view and on editor tabs take their Git status colour: 
 ## Pushing, pulling and fetching
 
 - {{action:git.push}} opens **Push Commits**, to review what goes before it goes (see [Pushing](#pushing)).
-- {{action:git.pull}} opens the **Pull** dialog (see [Pulling, merging and rebasing](#pulling-merging-and-rebasing)). The branch widget's and the Branches popup's **Update** update the current branch from its upstream, merging or rebasing as your Git configuration says.
+- {{action:git.updateProject}} updates the project (see [Updating the project](#updating-the-project)).
+- {{action:git.pull}} opens the **Pull** dialog (see [Pulling, merging and rebasing](#pulling-merging-and-rebasing)).
 - {{action:git.fetch}} fetches from every remote and prunes branches deleted there.
 
 While an operation runs, it shows among the background tasks at the right of the status bar; its result (or git's error) shows in the status bar when it ends. To fetch every time the project opens, turn on **Settings ▸ Version Control ▸ Git ▸ Fetch when the project opens**.
 
 If `git` isn't on your path, set **Settings ▸ Version Control ▸ Git ▸ Path to Git executable**.
+
+## Updating the project
+
+{{action:git.updateProject}} (also the branch widget's and the Branches popup's **Update**) brings the current branch up to date with its upstream: it fetches the upstream's remote, then merges what arrived or rebases your commits on top of it, and updates the submodules if there are any. It first asks, in **Update Project**:
+
+- **Update type**: merge incoming changes into the current branch, or rebase the current branch on top of them;
+- **Clean working tree before update**: put your local changes aside in a stash or on the [shelf](#the-shelf) while it updates; they come back after.
+
+Your choices are remembered with the project. Tick **Don't show again** to update at once from then on; **Settings ▸ Version Control ▸ Git ▸ Show the Update Project dialog** brings the dialog back, and the update type and the way to clean the working tree are there too.
+
+When it's done, a notification says how many files changed in how many commits; its **View Commits** opens an **Update Info** tab in the Git tool window with the commits that arrived (select one for its files). Nothing new: "All files are up to date". A branch that tracks nothing can't be updated: push it with its upstream first, or set one.
 
 ## Pulling, merging and rebasing
 

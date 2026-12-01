@@ -563,3 +563,126 @@ mod tests {
         );
     }
 }
+
+/// Update Project (⌘T, S15), IntelliJ's dialog: how to bring in what
+/// arrived (merge or rebase) and how to clean the working tree first
+/// (stash or shelve), both remembered; "Don't show again" updates at once
+/// next time (Settings brings the dialog back).
+/// The update type, the way to clean the tree, and Don't show again.
+type UpdateFields = (State<String>, State<String>, State<bool>);
+
+#[derive(Clone, Default)]
+struct UpdateForm {
+    method: String,
+    save: String,
+    fields: Rc<RefCell<Option<UpdateFields>>>,
+}
+
+impl PartialEq for UpdateForm {
+    fn eq(&self, o: &Self) -> bool {
+        Rc::ptr_eq(&self.fields, &o.fields)
+    }
+}
+
+impl Component for UpdateForm {
+    fn body(&self, cx: &mut ViewCx) -> impl View {
+        let method = cx.state(|| self.method.clone());
+        let save = cx.state(|| self.save.clone());
+        let hide = cx.state(|| false);
+        *self.fields.borrow_mut() = Some((method, save, hide));
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        vstack![
+            label("Update type").size(12.0).secondary(),
+            picker(
+                vec![
+                    pair("merge", "Merge incoming changes into the current branch"),
+                    pair(
+                        "rebase",
+                        "Rebase the current branch on top of incoming changes"
+                    ),
+                ],
+                method
+            )
+            .width(420.0),
+            label("Clean working tree before update")
+                .size(12.0)
+                .secondary(),
+            picker(
+                vec![pair("stash", "Using stash"), pair("shelve", "Using shelve")],
+                save
+            )
+            .width(420.0),
+            view::toggle("Don't show again", hide),
+        ]
+        .spacing(8.0)
+        .padding(4.0)
+        .frame(Some(440.0), None)
+    }
+}
+
+/// What Update Project was asked: the method, the way to save local
+/// changes, and whether to show the dialog next time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateChoice {
+    pub method: String,
+    pub save: String,
+    pub hide: bool,
+}
+
+pub struct UpdateDialog {
+    pub overlay: WidgetId,
+    choice: Rc<Cell<Option<usize>>>,
+    form: UpdateForm,
+}
+
+impl UpdateDialog {
+    pub fn show(tree: &mut WidgetTree, method: &str, save: &str) -> Self {
+        let form = UpdateForm {
+            method: method.to_string(),
+            save: save.to_string(),
+            fields: Rc::default(),
+        };
+        let f = form.clone();
+        let (overlay, choice) = Dialog::show_with(
+            tree,
+            "Update Project",
+            &[],
+            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
+                view::hosting(tree, body, f);
+            })),
+            &["OK", "Cancel"],
+            0,
+            1,
+        );
+        Self {
+            overlay,
+            choice,
+            form,
+        }
+    }
+
+    /// `Some(Some(choice))` once confirmed, `Some(None)` cancelled.
+    pub fn sync(&mut self, tree: &mut WidgetTree) -> Option<Option<UpdateChoice>> {
+        let c = self.choice.take()?;
+        tree.close_overlay(self.overlay);
+        if c != 0 {
+            return Some(None);
+        }
+        let (m, s, h) = (*self.form.fields.borrow())?;
+        Some(Some(UpdateChoice {
+            method: m.get(),
+            save: s.get(),
+            hide: h.get(),
+        }))
+    }
+
+    #[cfg(test)]
+    pub fn answer_for_tests(&self, method: &str, save: &str, hide: bool) {
+        if let Some((m, s, h)) = *self.form.fields.borrow() {
+            m.set(method.to_string());
+            s.set(save.to_string());
+            h.set(hide);
+        }
+        self.choice.set(Some(0));
+    }
+}
