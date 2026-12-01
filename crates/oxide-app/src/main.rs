@@ -640,6 +640,20 @@ fn project_window(
         tool_windows,
         Box::new(move |path| language::highlighter_for(&highlighters, path)),
     );
+    // Project trust (D-750): a project not trusted opens in Safe Mode,
+    // asked about when the window shows. Snapshots trust their project
+    // unless `OXIDE_SNAPSHOT_TRUST` says `ask` (as a live window: the
+    // store decides, and asks) or `safe` (Safe Mode, not asked).
+    let trust = if snapshot.is_some() {
+        std::env::var("OXIDE_SNAPSHOT_TRUST").unwrap_or_default()
+    } else {
+        "ask".to_string()
+    };
+    match trust.as_str() {
+        "ask" if !oxide_workbench::trust::is_trusted(&root) => wb.enter_safe_mode(&mut tree, true),
+        "safe" => wb.enter_safe_mode(&mut tree, false),
+        _ => {}
+    }
     // Languages' settings, and how they configure servers (ADR 0008);
     // the profiles' come with them below.
     let defs = std::mem::take(&mut languages.settings);
@@ -649,6 +663,7 @@ fn project_window(
     wb.set_language_servers(languages.language_servers);
     wb.set_project_templates(std::mem::take(&mut languages.project_templates));
     wb.set_new_file_types(languages.new_files.clone());
+    wb.set_new_items(std::mem::take(&mut languages.new_items));
     wb.set_diagrams(std::mem::take(&mut languages.diagrams));
     // Plugins' inspections and actions (D-380).
     wb.set_extensions(oxide_plugins::extensions(&plugins()));

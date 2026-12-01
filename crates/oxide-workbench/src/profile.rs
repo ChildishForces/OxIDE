@@ -140,6 +140,43 @@ pub struct Contributions {
     /// Checks the Commit window runs on the files being committed
     /// (D-652): Rust's Run rustfmt.
     pub commit_checks: Vec<CommitCheck>,
+    /// Notifications over the editors for files (D-753, IntelliJ's
+    /// `EditorNotificationProvider`): a file in no project of the tool's.
+    pub editor_notices: Vec<EditorNotice>,
+    /// Items New ▸ makes (D-752): a tool's project (a new crate).
+    pub new_items: Vec<crate::language::NewItem>,
+}
+
+/// A notification over the editors for the active file (D-753): what it
+/// says for a file, if anything, and when to ask again.
+#[derive(Clone)]
+pub struct EditorNotice {
+    /// For a file and the settings. Asked when the active file, the
+    /// settings or `generation` change, never each frame.
+    pub notice: NoticeFor,
+    /// Bumped when what `notice` reads besides those changes (a sync).
+    pub generation: Rc<dyn Fn() -> u64>,
+}
+
+/// What a notice says for a file and the settings.
+pub type NoticeFor = Rc<dyn Fn(&Path, &Settings) -> Option<Notice>>;
+
+/// A notification over the editors (D-750): its text, its links, and
+/// whether it warns (Safe Mode) or informs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    pub text: String,
+    pub links: Vec<(String, NoticeLink)>,
+    pub warning: bool,
+}
+
+/// What a notice's link does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NoticeLink {
+    /// Performed as from a menu (a profile's task handles its own).
+    Action(Action),
+    /// A page (and section) of the documentation.
+    Doc(&'static str),
 }
 
 /// A profile's commit check (D-652), as a `CheckinHandlerFactory`: its

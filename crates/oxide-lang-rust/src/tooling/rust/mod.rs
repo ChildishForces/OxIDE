@@ -12,6 +12,7 @@
 mod cargo_options;
 mod features;
 mod fmt;
+pub mod new_crate;
 mod window;
 
 use std::path::{Path, PathBuf};
@@ -289,6 +290,9 @@ impl LanguageProfile for RustProfile {
             tests_in: Some(crate::run::tests_in),
             // Run rustfmt before a commit (D-652).
             commit_checks: vec![fmt::commit_check()],
+            editor_notices: Vec::new(),
+            // New ▸ Cargo Crate (D-752).
+            new_items: vec![new_crate::item()],
         }
     }
 }
@@ -700,6 +704,10 @@ struct CargoSync {
     /// The linter's builds asked for (D-619), and the profile chosen.
     builds: Vec<oxide_workbench::builds::BuildCommand>,
     profile: String,
+    /// The project's environment variables (D-751), for Cargo's commands.
+    env: Vec<(String, String)>,
+    /// Since it started: a change of environment syncs again.
+    waker: Option<Waker>,
 }
 
 impl CargoSync {
@@ -713,6 +721,8 @@ impl CargoSync {
             cancel: Default::default(),
             builds: Vec::new(),
             profile: String::new(),
+            env: Vec::new(),
+            waker: None,
         }
     }
 
@@ -727,6 +737,7 @@ impl CargoSync {
         self.cancel = cancel.clone();
         let (tx, rx) = channel();
         let root = self.root.clone();
+        let env = self.env.clone();
         let name = root
             .file_name()
             .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
@@ -757,6 +768,7 @@ impl CargoSync {
                     let out = run_cancellable(
                         std::process::Command::new("cargo")
                             .args(args)
+                            .envs(env.iter().cloned())
                             .current_dir(&root),
                         &cancel,
                     );
@@ -847,6 +859,7 @@ impl CargoSync {
 
 impl BackgroundTask for CargoSync {
     fn start(&mut self, waker: Waker) {
+        self.waker = Some(waker.clone());
         self.spawn(waker);
     }
 
@@ -946,6 +959,13 @@ impl BackgroundTask for CargoSync {
     /// external changes. Not on `Cargo.lock`: `cargo metadata` writes it.
     fn settings_changed(&mut self, settings: &Settings) {
         self.sync_on_change = settings.bool("cargo.sync_on_change");
+        let env = oxide_workbench::settings::project_env(settings);
+        if env != self.env {
+            self.env = env;
+            if let Some(w) = self.waker.clone() {
+                self.spawn(w);
+            }
+        }
         // The profile switcher (D-616) for the configurations' commands.
         self.profile = settings.text("cargo.profile");
         crate::run::set_profile(&self.root, &self.profile);

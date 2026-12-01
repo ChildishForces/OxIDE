@@ -379,6 +379,9 @@ pub struct Git {
     /// The staging area is on (D-655): markers show what's staged, and
     /// each status read brings the staged and unstaged state too.
     pub staging: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Safe Mode (D-750): version control is off, as IntelliJ's: no
+    /// repository is read (its config may name programs git runs).
+    held: bool,
 }
 
 impl Git {
@@ -398,7 +401,19 @@ impl Git {
             running: Vec::new(),
             project: root.to_path_buf(),
             staging: Default::default(),
+            held: false,
         }
+    }
+
+    /// Turn version control off (Safe Mode, D-750) or on again: on, the
+    /// repository is found and read as on opening.
+    pub fn hold(&mut self, on: bool) {
+        self.held = on;
+        if on {
+            self.repo = None;
+            return;
+        }
+        self.refresh();
     }
 
     /// Markers asked for again for every editor (D-655: what's staged
@@ -631,6 +646,9 @@ impl Git {
     /// Ask for status again (and re-diff every editor: `HEAD` may have
     /// moved).
     pub fn refresh(&mut self) {
+        if self.held {
+            return;
+        }
         // No repository yet: perhaps one was created since (`git init` in
         // the terminal or from the Commit window, D-158).
         if self.repo.is_none() {

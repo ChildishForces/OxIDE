@@ -70,6 +70,8 @@ Right-click a folder and choose **Mark Directory as ▸**, then a kind. To undo,
 
 The header's **New…** (+) opens a menu: **File** and **Directory**, then the kinds of file your languages offer (such as a Stylesheet or a Shell Script), each with its icon. Type to narrow the menu ("scri" finds Shell Script). A kind adds its extension to the name if you leave it off.
 
+Some kinds ask for a name and a choice, shown under the name: a language's file attached to its module or not, say, or a module as a file or as a folder. Press ↑ and ↓ (or click) to choose, then Enter. Your languages' pages say what theirs make.
+
 A new file can include folders on the way: typing `src/handlers/new_file.txt` creates `handlers` if it doesn't exist. The new file opens in the editor. A name that's already taken is refused.
 
 ## Renaming, moving and copying

@@ -17,6 +17,8 @@ To start on the welcome screen every time, turn off **Settings ▸ Appearance & 
 
 OxIDE runs once: starting it again while it's running (`oxide <folder>` in a terminal, say) opens that folder as a window of the OxIDE that's running, or brings its window forward if it's already open.
 
+The first time you open a project OxIDE doesn't know, it asks whether to trust it, or to open it in Safe Mode, where none of its code runs: see [Project security and Safe Mode](doc:project-security).
+
 When a project opens again, OxIDE puts back what you had: the open tabs with each caret and scroll position, the selected tab, and which tool windows were showing and how big they were. Files that no longer exist are skipped.
 
 ## Opening a project from the command line

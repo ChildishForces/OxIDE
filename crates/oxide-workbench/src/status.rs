@@ -853,12 +853,92 @@ impl<T: Clone> Choices<T> {
     }
 }
 
+/// The kinds under a prompt's field (D-752): a row each, the chosen one
+/// selected; a click chooses.
+struct KindList {
+    kinds: Vec<String>,
+    at: Rc<Cell<usize>>,
+    shaped: Vec<(f32, ShapedLine)>,
+}
+
+const KIND_ROW: f32 = 24.0;
+
+impl Widget for KindList {
+    fn theme_changed(&mut self) {
+        self.shaped.clear();
+    }
+
+    fn style(&self) -> Style {
+        Style {
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::length(240.0),
+                height: Dimension::length(KIND_ROW * self.kinds.len() as f32),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        if self.shaped.first().is_none_or(|(sc, _)| *sc != s) {
+            let style = ui_style(theme::UI_FONT_SIZE);
+            self.shaped = self
+                .kinds
+                .iter()
+                .map(|k| {
+                    (
+                        s,
+                        cx.text.shape_line(k, &[], theme::UI_TEXT.get(), &style, s),
+                    )
+                })
+                .collect();
+        }
+        let at = self.at.get();
+        for (i, (_, line)) in self.shaped.iter().enumerate() {
+            let r = Rect::new(b.x, b.y + i as f32 * KIND_ROW, b.w, KIND_ROW);
+            if i == at {
+                cx.scene.quad(
+                    Quad::fill(r, theme::LIST_SELECTION.get())
+                        .rounded(theme::metrics().toolbar_radius),
+                );
+            }
+            let y = ((r.y + (r.h - line.height / s) / 2.0) * s).round() / s;
+            cx.text.paint_line(cx.scene, line, (r.x + 8.0, y));
+        }
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        if let Event::MouseDown { pos, .. } = event {
+            let b = cx.bounds();
+            let i = ((pos.1 - b.y) / KIND_ROW).floor();
+            if i >= 0.0 && (i as usize) < self.kinds.len() {
+                self.at.set(i as usize);
+                cx.set_needs_display();
+            }
+            return true;
+        }
+        false
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::ListBox);
+        if let Some(k) = self.kinds.get(self.at.get()) {
+            cx.node.set_label(k.as_str());
+        }
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
 /// Go to Line:Column (⌘L), as IntelliJ's: `line` or `line:column`
 /// (1-based), the caret's position as the hint. Enter goes there; Escape
 /// or a click outside closes it.
 #[derive(Default)]
 pub struct GoToLine {
     open: Option<OpenGoTo>,
+    /// The kind chosen under the field, when it offers kinds (D-752).
+    kind: Option<Rc<Cell<usize>>>,
 }
 
 /// The popup, its field, and whether Enter (`true`) or Escape was pressed.
@@ -867,6 +947,9 @@ type OpenGoTo = (WidgetId, WidgetId, Rc<Cell<Option<bool>>>);
 /// The popup's body: handles Enter and Escape from its field.
 struct GoToLineBox {
     done: Rc<Cell<Option<bool>>>,
+    /// Kinds to choose under the field (D-752): the one chosen, and how
+    /// many; ↑ and ↓ move it.
+    kinds: Option<(Rc<Cell<usize>>, usize)>,
 }
 
 impl Widget for GoToLineBox {
@@ -890,12 +973,23 @@ impl Widget for GoToLineBox {
 
     fn draw(&mut self, _cx: &mut DrawCx) {}
 
-    fn perform(&mut self, _cx: &mut EventCx, action: &Action) -> bool {
+    fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
         if *action == actions::INSERT_NEWLINE {
             self.done.set(Some(true));
             true
         } else if *action == actions::CANCEL {
             self.done.set(Some(false));
+            true
+        } else if let Some((at, n)) = &self.kinds
+            && (*action == actions::MOVE_UP || *action == actions::MOVE_DOWN)
+        {
+            let i = at.get();
+            at.set(if *action == actions::MOVE_UP {
+                (i + n - 1) % n
+            } else {
+                (i + 1) % n
+            });
+            cx.set_needs_display();
             true
         } else {
             false
@@ -903,7 +997,10 @@ impl Widget for GoToLineBox {
     }
 
     fn validate(&self, action: &Action) -> bool {
-        *action == actions::INSERT_NEWLINE || *action == actions::CANCEL
+        *action == actions::INSERT_NEWLINE
+            || *action == actions::CANCEL
+            || (self.kinds.is_some()
+                && (*action == actions::MOVE_UP || *action == actions::MOVE_DOWN))
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
@@ -934,11 +1031,59 @@ impl GoToLine {
             },
         );
         let done: Rc<Cell<Option<bool>>> = Rc::default();
-        let body = tree.add_child(popup, GoToLineBox { done: done.clone() });
+        let body = tree.add_child(
+            popup,
+            GoToLineBox {
+                done: done.clone(),
+                kinds: None,
+            },
+        );
         tree.add_child(body, Label::new(title).size(13.0).color(theme::UI_TEXT));
         let field = tree.add_child(body, TextField::new(hint).width(240.0));
         tree.set_focus(Some(field));
         self.open = Some((popup, field, done));
+        self.kind = None;
+    }
+
+    /// [`show_titled`](Self::show_titled) with `kinds` to choose under
+    /// the field (D-752), as IntelliJ's New Rust File and New Java Class:
+    /// ↑ and ↓ (or a click) choose, the first to start.
+    pub fn show_kinds(
+        &mut self,
+        tree: &mut WidgetTree,
+        anchor: Rect,
+        title: &str,
+        hint: &str,
+        kinds: Vec<String>,
+    ) {
+        self.show_titled(tree, anchor, title, hint);
+        if kinds.is_empty() {
+            return;
+        }
+        let Some((popup, _, _)) = &self.open else {
+            return;
+        };
+        let Some(&body) = tree.children(*popup).first() else {
+            return;
+        };
+        let at: Rc<Cell<usize>> = Rc::default();
+        if let Some(b) = tree.get_mut_quiet::<GoToLineBox>(body) {
+            b.kinds = Some((at.clone(), kinds.len()));
+        }
+        tree.add_child(
+            body,
+            KindList {
+                kinds,
+                at: at.clone(),
+                shaped: Vec::new(),
+            },
+        );
+        self.kind = Some(at);
+    }
+
+    /// The kind chosen under the field (D-752), once the text is taken.
+    pub fn kind(&self) -> usize {
+        self.kind.as_ref().map_or(0, |k| k.get())
     }
 
     /// [`show_titled`](Self::show_titled) with `text` already in the

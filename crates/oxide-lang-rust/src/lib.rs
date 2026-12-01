@@ -20,6 +20,7 @@ pub mod tooling;
 pub mod hierarchy;
 pub mod highlight;
 pub mod live_templates;
+pub mod new_items;
 pub mod refactor;
 pub mod requests;
 pub mod run;
@@ -106,11 +107,10 @@ impl Language for Rust {
                     "trait", "mod", "unsafe",
                 ],
             }],
-            // New ▸ in the project view (D-426).
-            new_files: vec![oxide_workbench::language::NewFileType {
-                title: "Rust File",
-                extension: "rs",
-            }],
+            // New ▸ Rust File and Rust Module, attached to their module
+            // (D-752; D-426's plain Rust File before).
+            new_files: Vec::new(),
+            new_items: new_items::items(),
             grammars: vec![GrammarContribution {
                 names: vec!["rust", "rs"],
                 extensions: vec!["rs"],

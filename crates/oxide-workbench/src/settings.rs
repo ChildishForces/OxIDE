@@ -620,6 +620,16 @@ pub const OPEN_PROJECT_IN: &str = "system.open_project_in";
 
 /// Whether the app reopens the last project, from the global settings
 /// file (read before any window exists).
+/// The project's environment variables (D-751): IntelliJ's `A=1;B=two`,
+/// set for everything OxIDE runs for the project.
+pub const PROJECT_ENV: &str = "project.env";
+
+/// The project's environment variables from `settings` (D-751): set
+/// before a command's own, which win.
+pub fn project_env(settings: &Settings) -> Vec<(String, String)> {
+    crate::run_configs::parse_env(&settings.text(PROJECT_ENV))
+}
+
 pub fn reopen_last_project() -> bool {
     let mut s = Settings::new(platform());
     if let Some(dir) = crate::state::data_dir() {
@@ -1009,6 +1019,24 @@ pub fn platform() -> Vec<SettingDef> {
             false,
         )
         .help("When you save with ⌘S, each changed file's unused imports go first (and its imports are sorted, where its language does that).")
+        .per_project(),
+        // Trusted Locations (D-750): their projects open trusted.
+        SettingDef::text(
+            crate::trust::LOCATIONS,
+            "Trusted locations",
+            "Appearance & Behavior/Trusted Locations",
+            "",
+        )
+        .help("Folders whose projects open trusted, without asking: OxIDE runs their build tools, language servers and configurations. Separate them with `;`, e.g. `~/Development;~/work`. Other projects open in Safe Mode until you trust them."),
+        // The project's environment variables (D-751), RustRover's
+        // Environment Variables, for everything run for the project.
+        SettingDef::text(
+            PROJECT_ENV,
+            "Environment variables",
+            "Build, Execution, Deployment/Environment Variables",
+            "",
+        )
+        .help("Set for everything OxIDE runs for the project: run configurations, tests, builds, debugging, language servers and the build tools' syncs. `NAME=value` pairs separated by `;`, e.g. `RUST_LOG=debug;TARGET_DIR=out`; a configuration's own variables win.")
         .per_project(),
         // Builds (D-614): IntelliJ's Compiler page's option.
         SettingDef::bool(

@@ -77,6 +77,10 @@ A temporary configuration says it was made from a ▶ and offers **Save**.
 
 At the bottom, **Run** and **Debug** apply your changes, close the dialog and run or debug the selected configuration. **Cancel** (or Escape) throws your changes away, **Apply** keeps them and leaves the dialog open, and **OK** keeps them and closes it. When changes are applied, an empty name becomes "Unnamed" and a repeated name gets a number, such as "(2)".
 
+## The project's environment variables
+
+**Settings ▸ Build, Execution, Deployment ▸ Environment Variables** holds variables for everything OxIDE runs for the project: run configurations and tests, builds, debugging (the build and the program), language servers, and the profiles' syncs and tools. Write them as a configuration's are, `NAME=value` pairs separated by `;`: `RUST_LOG=debug;TARGET_DIR=out`. They're the project's own (not every project's). A configuration's own variables win over them. Changing them starts the language servers again, and syncs again, with the new ones.
+
 ## Configurations the project suggests
 
 Some configuration types look at your project and suggest configurations, for example one for each program and test suite your build tool knows about. These **detected configurations** appear first in the list as soon as the project opens (and again whenever you open Edit Configurations), and the first one is selected if you haven't chosen anything.

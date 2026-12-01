@@ -37,6 +37,8 @@ pub struct CargoFmt {
     rx: Option<Receiver<BuildEvent>>,
     events: Vec<BuildEvent>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The project's environment variables (D-751).
+    env: Vec<(String, String)>,
 }
 
 impl CargoFmt {
@@ -47,6 +49,7 @@ impl CargoFmt {
             rx: None,
             events: Vec::new(),
             cancel: Default::default(),
+            env: Vec::new(),
         }
     }
 
@@ -58,6 +61,7 @@ impl CargoFmt {
         let (tx, rx) = channel();
         let root = self.root.clone();
         let args = args(&self.extra);
+        let env = self.env.clone();
         std::thread::Builder::new()
             .name("cargo-fmt".into())
             .spawn(move || {
@@ -83,6 +87,7 @@ impl CargoFmt {
                 let out = run_cancellable(
                     std::process::Command::new("cargo")
                         .args(&args)
+                        .envs(env)
                         .current_dir(&root),
                     &cancel,
                 );
@@ -144,6 +149,7 @@ impl BackgroundTask for CargoFmt {
 
     fn settings_changed(&mut self, settings: &Settings) {
         self.extra = settings.text("rust.rustfmt.extra_args");
+        self.env = oxide_workbench::settings::project_env(settings);
     }
 
     fn perform(&mut self, action: &Action, waker: &Waker) -> bool {

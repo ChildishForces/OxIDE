@@ -966,6 +966,9 @@ pub struct Agents {
     /// file index; D-287), and the files open in editors (listed first).
     file_matcher: Option<FileMatcher>,
     open_files: Vec<PathBuf>,
+    /// Safe Mode (D-750): no agent starts (they read the project's own
+    /// settings, hooks and servers) until the project is trusted.
+    pub held: bool,
 }
 
 /// Project files matching a query, best first, at most a limit.
@@ -1032,7 +1035,17 @@ impl Agents {
         next.new_button = self.new_button;
         next.file_matcher = self.file_matcher;
         next.open_files = self.open_files;
+        next.held = self.held;
         next
+    }
+
+    /// A chat waits for its agent to start (held in Safe Mode, D-750).
+    pub fn wants_start(&self) -> bool {
+        (0..self.agents.len()).any(|i| {
+            self.runtimes[i].is_none()
+                && self.agents[i].command.is_ok()
+                && self.chats.iter().any(|c| c.agent == i)
+        })
     }
 
     /// + ▸ Reference a File: `@` in chat `i`'s prompt, on the next poll.
@@ -1764,8 +1777,8 @@ impl Agents {
                 }
             }
         }
-        // Agents needed by an open chat: started.
-        if let Some(wake) = wake {
+        // Agents needed by an open chat: started (not in Safe Mode).
+        if let Some(wake) = wake.filter(|_| !self.held) {
             for i in 0..self.agents.len() {
                 let wanted = self.chats.iter().any(|c| c.agent == i);
                 if wanted

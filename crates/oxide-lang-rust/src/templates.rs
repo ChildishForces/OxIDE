@@ -45,7 +45,7 @@ fn manifest(name: &str) -> String {
     )
 }
 
-fn binary(name: &str) -> Vec<(String, String)> {
+pub(crate) fn binary(name: &str) -> Vec<(String, String)> {
     vec![
         ("Cargo.toml".into(), manifest(name)),
         (
@@ -56,7 +56,7 @@ fn binary(name: &str) -> Vec<(String, String)> {
     ]
 }
 
-fn library(name: &str) -> Vec<(String, String)> {
+pub(crate) fn library(name: &str) -> Vec<(String, String)> {
     vec![
         ("Cargo.toml".into(), manifest(name)),
         (

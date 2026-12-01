@@ -264,6 +264,16 @@ To use a different lldb-dap, set **Debugger (lldb-dap)** in **Settings ▸ Build
 
 The package name comes from the folder name: lower case, with other characters turned into `-`. For example, "My App" becomes `my-app`. The manifest uses edition 2024, and `.gitignore` ignores `/target`.
 
+## New Rust files, modules and crates
+
+The Project view's **New** menu (right-click a folder, or the header's +) has RustRover's three Rust items. Each asks for a name, with a choice under it (↑ and ↓ choose):
+
+- **Rust File** makes `name.rs` in the folder and declares it in the folder's module: **Attach to module** adds `mod name;`, **Attach to module as public** adds `pub mod name;`, and **Don't attach to module** leaves it out. A path makes the modules between: `net/http/client` makes `net/mod.rs` and `net/http/mod.rs` where there are none, each declared in the one above. `name/mod` makes a folder's `mod.rs`.
+- **Rust Module** makes a module: **Public file module** and **Private file module** make `name.rs`, **Public directory module with mod.rs** and **Private directory module with mod.rs** make `name/mod.rs`, declared `pub mod name;` or `mod name;`.
+- **Cargo Crate** (while the Rust profile is active) makes a **Binary** or **Library** crate in the folder, written as `cargo new` would, and adds it to the workspace's `members` unless a pattern there (or `exclude`) covers it already. It inherits the workspace's edition when the workspace sets one.
+
+The folder's module is the module file there: `mod.rs`, `lib.rs` or `main.rs`, or the file of the folder's name beside it (`net.rs` for `net/`). The declaration goes after the module's last `mod` line, or after its doc comments and inner attributes. A file whose module can't be found is made but not declared.
+
 ## Formatting with rustfmt
 
 Reformat Code ({{keys:editor.reformatCode}}), Reformat File and Reformat code on save all use rustfmt, through rust-analyzer, with your project's `rustfmt.toml`.
@@ -294,6 +304,10 @@ SQL in database queries is highlighted as SQL: the string given to sqlx's `query
 Doc comments (`///`, `//!`, `/** */` and `/*! */`) are highlighted as Markdown, so bold, inline code, links and code blocks stand out. To show a doc comment formatted in place, use {{action:editor.toggleRenderedDoc}}. To render every doc comment in the file, use {{action:editor.toggleRenderedDocs}}. See [The editor](doc:editor).
 
 The Rust language also provides sticky headers for items, control flow and closures; breadcrumbs and the Structure view with RustRover's symbol icons and visibility marks; folding for block comments, `use` groups and runs of line comments; and `//` and `/* */` for commenting lines out.
+
+## Environment variables
+
+The project's environment variables (**Settings ▸ Build, Execution, Deployment ▸ Environment Variables**, RustRover's **Rust ▸ Environment variables**) apply to every Cargo command OxIDE runs: Cargo sync, builds, runs, tests, rustfmt and rust-analyzer (and the Cargo it runs), for example `CARGO_TARGET_DIR=target/ide`. Changing them syncs again and restarts rust-analyzer. See [The project's environment variables](doc:run-configurations#the-projects-environment-variables).
 
 ## Coding agents and the target folder
 

@@ -286,6 +286,8 @@ impl NewProjectDialog {
             .cloned()?;
         match create(&dir, &t, &name.get(), git.get()) {
             Ok(()) => {
+                // A project OxIDE made is trusted (D-750), as IntelliJ's.
+                let _ = crate::trust::trust_project(&dir);
                 tree.close_overlay(self.overlay);
                 Some(Some(dir))
             }
