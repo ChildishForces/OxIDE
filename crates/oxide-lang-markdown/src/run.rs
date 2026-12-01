@@ -237,6 +237,7 @@ pub fn command_type() -> ConfigType {
         test_id: None,
         destination: None,
         build: None,
+        coverage: None,
     }
 }
 

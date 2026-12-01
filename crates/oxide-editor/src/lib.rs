@@ -95,6 +95,17 @@ pub struct ChangeMarker {
     pub staged: bool,
 }
 
+/// A line's coverage (S14), as IntelliJ's gutter shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Coverage {
+    /// Run (every branch on it taken).
+    Full,
+    /// Run, but a branch on it never taken.
+    Partial,
+    /// Never run.
+    None,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChangeKind {
     Added,
@@ -644,6 +655,8 @@ pub struct EditorView {
     /// Lines changed against version control (D-152), and the ones
     /// clicked (by index) for the owner.
     changes: Vec<ChangeMarker>,
+    /// Lines' coverage (S14): the line (0-based), how covered, its hits.
+    coverage: HashMap<usize, (Coverage, u64)>,
     change_clicks: Vec<usize>,
     /// Backgrounds for a diff (D-153): whole lines (an empty range is a
     /// line between rows), and character ranges within them.
@@ -2025,6 +2038,43 @@ impl EditorView {
         self.marker_tips = tips;
     }
 
+    /// Lines' coverage (S14): a bar each in the gutter, left of the change
+    /// column, as IntelliJ's; its hits as its tooltip. Returns what to
+    /// repaint.
+    pub fn set_coverage(&mut self, lines: HashMap<usize, (Coverage, u64)>) -> Vec<Rect> {
+        if lines == self.coverage {
+            return Vec::new();
+        }
+        let mut rows: Vec<usize> = self.coverage.keys().chain(lines.keys()).copied().collect();
+        rows.sort_unstable();
+        rows.dedup();
+        self.coverage = lines;
+        // Their column, from the first row to the last.
+        match (rows.first(), rows.last()) {
+            (Some(&a), Some(&b)) => {
+                let x = self.coverage_x();
+                let top = self.bounds.y + self.row_of(a) as f32 * self.line_h - self.scroll_y;
+                let bottom =
+                    self.bounds.y + (self.row_of(b) + 1) as f32 * self.line_h - self.scroll_y;
+                vec![
+                    Rect::new(x - 1.0, top, CHANGE_W + 2.0, bottom - top)
+                        .intersect(&self.content_rect()),
+                ]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The lines' coverage as set.
+    pub fn coverage(&self) -> &HashMap<usize, (Coverage, u64)> {
+        &self.coverage
+    }
+
+    /// The coverage bars' x: just left of the change column.
+    fn coverage_x(&self) -> f32 {
+        self.bounds.x + self.gutter_width() - self.fold_w() - 2.0 * CHANGE_W - 3.0
+    }
+
     /// Lines changed against version control (D-152). Returns what to
     /// repaint: the change column on the rows either set covers.
     pub fn set_change_markers(&mut self, changes: Vec<ChangeMarker>) -> Vec<Rect> {
@@ -2270,6 +2320,7 @@ impl EditorView {
             icons_w: 0.0,
             context_menu: None,
             changes: Vec::new(),
+            coverage: HashMap::new(),
             change_clicks: Vec::new(),
             line_bgs: Vec::new(),
             char_bgs: Vec::new(),
@@ -5920,6 +5971,18 @@ impl Widget for EditorView {
         if !self.gutter {
             return None;
         }
+        // A coverage bar: its line's hits (S14).
+        let x = self.coverage_x();
+        if !self.coverage.is_empty() && pos.0 >= x - 2.0 && pos.0 < x + CHANGE_W + 2.0 {
+            let row = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
+            if let Some((c, hits)) = self.coverage.get(&self.line_of_row(row)) {
+                return Some(match c {
+                    Coverage::None => "Not covered".to_string(),
+                    Coverage::Partial => format!("Hits: {hits} (a branch not taken)"),
+                    Coverage::Full => format!("Hits: {hits}"),
+                });
+            }
+        }
         let at = self.marker_at(pos)?;
         self.marker_tips
             .iter()
@@ -6370,6 +6433,18 @@ impl Widget for EditorView {
                     cx.scene
                         .quad(Quad::fill(r, BREAKPOINT.with_alpha(0.55 * fade)).rounded(d / 2.0));
                 }
+            }
+            // Its coverage (S14): a bar left of the change column.
+            if let Some((c, _)) = self.coverage.get(&line).filter(|_| sub == 0) {
+                let color = match c {
+                    Coverage::Full => theme::COVERAGE_FULL,
+                    Coverage::Partial => theme::COVERAGE_PARTIAL,
+                    Coverage::None => theme::COVERAGE_NONE,
+                };
+                cx.scene.quad(Quad::fill(
+                    Rect::new(self.coverage_x(), y, CHANGE_W, self.line_h),
+                    color.get(),
+                ));
             }
             // Its change marker (D-152): a bar in the gutter's last column.
             for c in self.changes.iter().filter(|c| c.lines.contains(&line)) {

@@ -107,6 +107,8 @@ pub(crate) fn held_action(a: &Action) -> bool {
         || id.starts_with("vcs.")
         || id == "toolwindow.git"
         || id == "toolwindow.commit"
+        // Run with Coverage runs the project's code (S14).
+        || id == "run.runWithCoverage"
 }
 
 /// Whether a link in a project's document opens in Safe Mode (D-757): a

@@ -300,6 +300,11 @@ tokens! {
     DEBUG_CHANGED = "editor.debug_changed";
     /// Changed lines in the gutter.
     CHANGE_ADDED = "editor.change_added";
+    /// Coverage in the gutter (S14): lines run, partly run (a branch not
+    /// taken), not run.
+    COVERAGE_FULL = "editor.coverage_full";
+    COVERAGE_PARTIAL = "editor.coverage_partial";
+    COVERAGE_NONE = "editor.coverage_none";
     CHANGE_MODIFIED = "editor.change_modified";
     CHANGE_DELETED = "editor.change_deleted";
     /// Rendered doc comments (D-215): text, the guide, code blocks.

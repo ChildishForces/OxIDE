@@ -55,6 +55,9 @@ pub const CWD: &str = "cwd";
 pub type MakeCommand = Box<dyn Fn(&Path, &Values) -> Result<RunConfig, String>>;
 /// How to debug a configuration, from the project root and its values.
 pub type MakeDebug = Box<dyn Fn(&Path, &Values) -> Result<DebugPlan, String>>;
+/// How to run a configuration with coverage (S14), from the project root,
+/// its values and the LCOV report to write.
+pub type MakeCoverage = Box<dyn Fn(&Path, &Values, &Path) -> Result<RunConfig, String>>;
 /// A configuration (its name and values) for a runnable in a file.
 pub type FromRunnable = Box<dyn Fn(&Path, &Runnable) -> Option<(String, Values)>>;
 
@@ -90,6 +93,9 @@ pub struct ConfigType {
     /// Builds a configuration without running it (D-614): Build ▸ Build
     /// Selected Configuration, and the Build step before launching it.
     pub build: Option<MakeBuild>,
+    /// Runs it with coverage (S14): a command that runs it as `command`
+    /// does and writes an LCOV report where it's told.
+    pub coverage: Option<MakeCoverage>,
 }
 
 /// A configuration's build, from the project root and its values.
@@ -178,6 +184,7 @@ pub fn program_type() -> ConfigType {
         tests: None,
         for_tests: None,
         test_id: None,
+        coverage: None,
     }
 }
 
@@ -218,6 +225,7 @@ pub fn compound_type() -> ConfigType {
         for_tests: None,
         test_id: None,
         build: None,
+        coverage: None,
     }
 }
 
@@ -536,6 +544,27 @@ impl RunConfigs {
         cmd.name = c.name.clone();
         // The type's own variables (a test format's switch), then the
         // configuration's.
+        cmd.env.extend(parse_env(&c.env));
+        Ok(cmd)
+    }
+
+    /// The command running `c` with coverage (S14), writing `report`: its
+    /// type's, with its name and environment, as [`command`](Self::command).
+    pub fn coverage_command(
+        &self,
+        root: &Path,
+        c: &RunConfiguration,
+        report: &Path,
+    ) -> Result<RunConfig, String> {
+        let t = self
+            .kind(&c.kind)
+            .ok_or_else(|| format!("Unknown configuration type \"{}\"", c.kind))?;
+        let make = t
+            .coverage
+            .as_ref()
+            .ok_or_else(|| format!("{} configurations can't run with coverage", t.name))?;
+        let mut cmd = make(root, &c.values, report)?;
+        cmd.name = c.name.clone();
         cmd.env.extend(parse_env(&c.env));
         Ok(cmd)
     }

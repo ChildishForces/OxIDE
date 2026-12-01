@@ -988,67 +988,7 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 help: "A file for its standard input; relative to the working directory.",
             },
         ],
-        command: Box::new(|root, v| {
-            let (program, mut args) = cargo_command(v);
-            if args.is_empty() {
-                return Err("No Cargo arguments".into());
-            }
-            // Tests report to the test runner as RustRover's do (D-185),
-            // through nextest when it's the project's runner (D-626).
-            let mut env = Vec::new();
-            let nextest =
-                runs_tests(&args) && nextest_for(root) && !args.iter().any(|a| a == "--doc");
-            if runs_tests(&args) && !nextest {
-                with_json_tests(&mut args);
-                env.push(("RUSTC_BOOTSTRAP".to_string(), "1".to_string()));
-            }
-            env.push(("RUST_BACKTRACE".to_string(), backtrace(v).to_string()));
-            let cwd = folder(root, v.get(CWD));
-            // Edition 2024's merged doctests fail in a bundle rustdoc
-            // deletes: kept, so their failed lines can be found (D-631).
-            if runs_tests(&args)
-                && !nextest
-                && let Some(flags) = persist_doctests(&args, &cwd)
-            {
-                env.push(("RUSTDOCFLAGS".to_string(), flags));
-            }
-            let mut args = with_options(root, v, args);
-            if nextest {
-                args = nextest_args(args);
-                env.push((
-                    "NEXTEST_EXPERIMENTAL_LIBTEST_JSON".to_string(),
-                    "1".to_string(),
-                ));
-            }
-            // RustRover's terminal emulation and redirected input (D-638);
-            // the Run window runs tests on pipes whatever this says.
-            let terminal = v.get(EMULATE_TERMINAL).is_some_and(|t| t == "true");
-            let input = v
-                .get(REDIRECT_INPUT)
-                .map(|p| p.trim())
-                .filter(|p| !p.is_empty())
-                .map(|p| cwd.join(p));
-            // Root privileges (D-638), as intellij-rust: what `run`
-            // runs (built as the user, through Cargo's runner), or Cargo
-            // itself for other commands; never tests (intellij-rust:
-            // "Running tests with root privileges is not yet supported").
-            let (program, args) =
-                if v.get(WITH_SUDO).is_some_and(|t| t == "true") && !runs_tests(&args) {
-                    with_sudo(program, args, &env)?
-                } else {
-                    (program, args)
-                };
-            Ok(RunConfig {
-                name: String::new(),
-                program,
-                args,
-                cwd,
-                env,
-                terminal,
-                input,
-                task: None,
-            })
-        }),
+        command: Box::new(cargo_run),
         debug: Some(Box::new(debug)),
         // Building without running (D-614): Build Selected Configuration,
         // and the Build step before each launch.
@@ -1079,7 +1019,135 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
             }
         }),
         destination: None,
+        // Run with Coverage (S14): through cargo-llvm-cov.
+        coverage: Some(Box::new(coverage_command)),
     }
+}
+
+/// A Cargo configuration's command.
+fn cargo_run(root: &Path, v: &Values) -> Result<RunConfig, String> {
+    let (program, mut args) = cargo_command(v);
+    if args.is_empty() {
+        return Err("No Cargo arguments".into());
+    }
+    // Tests report to the test runner as RustRover's do (D-185),
+    // through nextest when it's the project's runner (D-626).
+    let mut env = Vec::new();
+    let nextest = runs_tests(&args) && nextest_for(root) && !args.iter().any(|a| a == "--doc");
+    if runs_tests(&args) && !nextest {
+        with_json_tests(&mut args);
+        env.push(("RUSTC_BOOTSTRAP".to_string(), "1".to_string()));
+    }
+    env.push(("RUST_BACKTRACE".to_string(), backtrace(v).to_string()));
+    let cwd = folder(root, v.get(CWD));
+    // Edition 2024's merged doctests fail in a bundle rustdoc
+    // deletes: kept, so their failed lines can be found (D-631).
+    if runs_tests(&args)
+        && !nextest
+        && let Some(flags) = persist_doctests(&args, &cwd)
+    {
+        env.push(("RUSTDOCFLAGS".to_string(), flags));
+    }
+    let mut args = with_options(root, v, args);
+    if nextest {
+        args = nextest_args(args);
+        env.push((
+            "NEXTEST_EXPERIMENTAL_LIBTEST_JSON".to_string(),
+            "1".to_string(),
+        ));
+    }
+    // RustRover's terminal emulation and redirected input (D-638);
+    // the Run window runs tests on pipes whatever this says.
+    let terminal = v.get(EMULATE_TERMINAL).is_some_and(|t| t == "true");
+    let input = v
+        .get(REDIRECT_INPUT)
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .map(|p| cwd.join(p));
+    // Root privileges (D-638), as intellij-rust: what `run`
+    // runs (built as the user, through Cargo's runner), or Cargo
+    // itself for other commands; never tests (intellij-rust:
+    // "Running tests with root privileges is not yet supported").
+    let (program, args) = if v.get(WITH_SUDO).is_some_and(|t| t == "true") && !runs_tests(&args) {
+        with_sudo(program, args, &env)?
+    } else {
+        (program, args)
+    };
+    Ok(RunConfig {
+        name: String::new(),
+        program,
+        args,
+        cwd,
+        env,
+        terminal,
+        input,
+        task: None,
+    })
+}
+
+/// Run with Coverage (S14): the configuration's Cargo command through
+/// cargo-llvm-cov (`cargo llvm-cov run|test|nextest … --lcov
+/// --output-path REPORT`), which builds it instrumented and writes the
+/// LCOV report the Coverage window reads. Only Cargo's own `run`, `test`
+/// and nextest runs can be measured so.
+fn coverage_command(root: &Path, v: &Values, report: &Path) -> Result<RunConfig, String> {
+    if !installed("cargo-llvm-cov") {
+        return Err("Run with Coverage needs cargo-llvm-cov: `cargo install cargo-llvm-cov`, then `rustup component add llvm-tools-preview`".into());
+    }
+    let mut c = cargo_run(root, v)?;
+    if c.program != "cargo" {
+        return Err(
+            "Run with Coverage runs Cargo itself: not a custom command, nor with root privileges"
+                .into(),
+        );
+    }
+    let (sub, rest): (Vec<String>, Vec<String>) = match c.args.first().map(String::as_str) {
+        Some("run") | Some("test") => (vec![c.args[0].clone()], c.args[1..].to_vec()),
+        // `cargo nextest run …`: cargo-llvm-cov's `nextest` runs it.
+        Some("nextest") => (
+            vec!["nextest".into()],
+            c.args
+                .iter()
+                .skip(1)
+                .skip_while(|a| *a == "run")
+                .cloned()
+                .collect(),
+        ),
+        _ => {
+            return Err(
+                "Run with Coverage measures `cargo run` and `cargo test` configurations".into(),
+            );
+        }
+    };
+    let mut args = vec!["llvm-cov".to_string()];
+    args.extend(sub);
+    args.extend([
+        "--lcov".to_string(),
+        "--output-path".to_string(),
+        report.to_string_lossy().into_owned(),
+    ]);
+    args.extend(rest);
+    c.args = args;
+    // cargo-llvm-cov sets rustdoc's flags itself.
+    c.env.retain(|(k, _)| k != "RUSTDOCFLAGS");
+    if let Some(dir) = report.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    Ok(c)
+}
+
+/// Whether `name` is on the `PATH` (or in Cargo's own bin folder).
+fn installed(name: &str) -> bool {
+    let cargo_bin = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")))
+        .map(|d| d.join("bin"));
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .chain(cargo_bin)
+        .any(|d| d.join(name).is_file() || d.join(format!("{name}.exe")).is_file())
 }
 
 /// `RUSTDOCFLAGS` keeping rustdoc's merged doctests (D-631): a test run
@@ -2186,6 +2254,51 @@ fn pretty_printers(dir: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run with Coverage (S14): Cargo's `run` and `test` through
+    /// cargo-llvm-cov, writing the report asked for; other commands, and
+    /// custom ones, can't be measured.
+    #[test]
+    fn coverage_runs_through_cargo_llvm_cov() {
+        if !installed("cargo-llvm-cov") {
+            eprintln!("no cargo-llvm-cov here: skipped");
+            return;
+        }
+        let dir = std::env::temp_dir();
+        let report = dir.join("oxide-cov-test.lcov");
+        let v = |args: &str| {
+            Values::from([
+                ("command".to_string(), "cargo".to_string()),
+                ("args".to_string(), args.to_string()),
+            ])
+        };
+        let c = coverage_command(&dir, &v("run --bin app -- --port 80"), &report).unwrap();
+        assert_eq!(c.program, "cargo");
+        assert_eq!(
+            c.args[..5],
+            [
+                "llvm-cov",
+                "run",
+                "--lcov",
+                "--output-path",
+                report.to_str().unwrap()
+            ]
+        );
+        assert!(
+            c.args
+                .ends_with(&["--".to_string(), "--port".into(), "80".into()])
+        );
+        let t = coverage_command(&dir, &v("test --lib"), &report).unwrap();
+        assert_eq!(t.args[..2], ["llvm-cov", "test"]);
+        assert!(t.args.contains(&"--lib".to_string()));
+        assert!(!t.env.iter().any(|(k, _)| k == "RUSTDOCFLAGS"));
+        assert!(coverage_command(&dir, &v("fmt"), &report).is_err());
+        let custom = Values::from([
+            ("command".to_string(), "my-cargo".to_string()),
+            ("args".to_string(), "run".to_string()),
+        ]);
+        assert!(coverage_command(&dir, &custom, &report).is_err());
+    }
 
     #[test]
     fn debugging_builds_then_launches_the_executable() {

@@ -36,6 +36,8 @@ pub enum Choice {
     /// A ▶'s: run or debug its configuration (made if new).
     RunMarker(crate::profile::RunMarker),
     DebugMarker(crate::profile::RunMarker),
+    /// Run a ▶'s configuration with coverage (S14).
+    CoverageMarker(crate::profile::RunMarker),
     /// Keep a temporary configuration.
     Save(String),
     /// Open Edit Configurations.

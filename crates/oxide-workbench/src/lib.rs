@@ -45,6 +45,7 @@ pub mod components;
 pub mod components_page;
 pub mod consent;
 pub mod console;
+pub mod coverage;
 pub mod debug;
 mod debug_breakpoints;
 mod diff;
@@ -1400,6 +1401,21 @@ type SelectedDestination = (run_configs::Destinations, Vec<(String, String)>, St
 /// Jump to Type Source's search (S14): the type as the debugger named
 /// it, its name and path, the `workspace/symbol` requests still out, and
 /// what's come back.
+/// Import an LCOV Report's file, as the action the chosen file comes back
+/// as (S14).
+const IMPORT_COVERAGE_PREFIX: &str = "coverage.import:";
+
+/// Show Coverage Data's rows (S14): a suite (shown alone, or added to
+/// those shown with ⇧), hiding coverage, importing a report, deleting the
+/// suites shown.
+#[derive(Clone, Debug, PartialEq)]
+enum CoverageChoice {
+    Suite(usize),
+    Hide,
+    Import,
+    Delete,
+}
+
 struct TypeJump {
     ty: String,
     name: String,
@@ -1731,6 +1747,12 @@ pub struct Workbench {
     structure: structure::Structure,
     /// Call Hierarchy (⌃⌥H, D-596).
     call_hierarchy: call_hierarchy::CallHierarchy,
+    /// Code coverage (S14): suites, the Coverage window, the gutters' bars,
+    /// and which coverage each editor shows (the data's generation).
+    coverage: coverage::Coverage,
+    coverage_shown: std::collections::HashMap<WidgetId, u64>,
+    /// Show Coverage Data's list (⌥⌘F6).
+    coverage_menu: status::Choices<CoverageChoice>,
     /// Imports added on the fly and for pasted code (D-601).
     auto_import: auto_import::AutoImport,
     /// Select Imports to Add, open (D-606): its editor and the offers.
@@ -2535,6 +2557,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
             debug::ATTACH_TO_PROCESS,
             "Attach to Process…",
         ),
+        ("alt+cmd+f6", coverage::SHOW_DATA, "Show Coverage Data…"),
         (
             "ctrl+shift+d",
             debug::DEBUG_CONTEXT,
@@ -2646,6 +2669,8 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (debug::MUTE_BREAKPOINTS, "Mute Breakpoints"),
         (debug::ADD_TO_WATCHES, "Add to Watches"),
         (debug::SHOW_DISASSEMBLY, "Show Disassembly"),
+        (coverage::RUN_WITH_COVERAGE, "Run with Coverage"),
+        (coverage::HIDE, "Hide Coverage"),
         (debug::EVALUATE_IN_CONSOLE, "Evaluate in Console"),
         (run::EDIT_CONFIGS, "Edit Configurations…"),
         (builds::BUILD_CONFIGURATION, "Build Selected Configuration"),
@@ -2976,6 +3001,8 @@ impl Workbench {
         tool_windows.push(structure.tool_window());
         let call_hierarchy = call_hierarchy::CallHierarchy::default();
         tool_windows.push(call_hierarchy.tool_window());
+        let coverage = coverage::Coverage::default();
+        tool_windows.push(coverage.tool_window());
         tool_windows.push(usages.tool_window());
         let terminal = terminal::Terminal::default();
         tool_windows.push(terminal.tool_window());
@@ -3502,6 +3529,9 @@ impl Workbench {
             problems,
             structure,
             call_hierarchy,
+            coverage,
+            coverage_shown: std::collections::HashMap::new(),
+            coverage_menu: status::Choices::default(),
             auto_import: auto_import::AutoImport::default(),
             import_dialog: None,
             signatures: Vec::new(),
@@ -9547,6 +9577,196 @@ impl Workbench {
         }
     }
 
+    /// Run with Coverage (S14): configuration `name` run as its type says
+    /// with coverage (an LCOV report into the project's data); when it
+    /// ends, its report is a suite, shown. Held in Safe Mode, as a run is.
+    fn run_with_coverage(&mut self, tree: &mut WidgetTree, name: &str) {
+        if self.safe.on {
+            self.run_configs.selected = Some(name.to_string());
+            self.unless_safe(safe_mode::Held::Action(coverage::RUN_WITH_COVERAGE));
+            return;
+        }
+        let Some(c) = self.run_configs.get(name).cloned() else {
+            return;
+        };
+        let Some(report) = coverage::Coverage::report_for(&self.root_dir, name) else {
+            return;
+        };
+        if let Some(d) = report.parent()
+            && let Err(e) = std::fs::create_dir_all(d)
+        {
+            self.notice = Some(format!("Can't keep coverage in {}: {e}", d.display()));
+            return;
+        }
+        self.run_configs.selected = Some(c.name.clone());
+        let format = self
+            .run_configs
+            .kind(&c.kind)
+            .and_then(|t| t.tests)
+            .and_then(|f| f(&c.values));
+        let options = run::StartOptions {
+            activate: c.options.activate,
+            focus: c.options.focus,
+            parallel: c.options.parallel,
+        };
+        match self
+            .run_configs
+            .coverage_command(&self.root_dir, &c, &report)
+        {
+            Ok(cmd) => {
+                self.save_all(tree);
+                self.start_run(cmd, format, options);
+                self.coverage.pending = Some((c.name.clone(), report));
+            }
+            Err(e) => self.notice = Some(e),
+        }
+    }
+
+    /// Coverage each frame (S14): a run with coverage that ended becomes a
+    /// suite (its report read on a worker), the Coverage window shown;
+    /// the window's clicks and Show Coverage Data's choice; and each
+    /// editor's gutter bars when what's shown changed.
+    fn run_coverage(&mut self, tree: &mut WidgetTree) {
+        if let Some((name, report)) = self.coverage.pending.clone()
+            && let Some(code) = self.run.exit_code(&name)
+        {
+            self.coverage.pending = None;
+            if report.is_file() {
+                self.coverage
+                    .add_suite(&self.root_dir, name, report, self.waker.as_ref());
+                self.show_tool_window(tree, &coverage::Coverage::action(), false);
+            } else {
+                self.notice = Some(match code {
+                    Some(0) => format!("'{name}' ran, but wrote no coverage report"),
+                    _ => format!("'{name}' failed: no coverage"),
+                });
+            }
+        }
+        let file_icons = self.file_icons.clone();
+        let icons = |p: &Path| language::icon_for_path(&file_icons.borrow(), p);
+        self.coverage.sync(tree, &self.root_dir, &icons);
+        if std::mem::take(&mut self.coverage.show_data_wanted) {
+            self.show_coverage_data(tree);
+        }
+        if let Some(choice) = self.coverage_menu.chosen(tree) {
+            let shift = self.coverage_menu.chosen_with_shift();
+            self.coverage_chosen(tree, choice, shift);
+        }
+        // The gutters, when what's shown changed (or a file opened).
+        let g = self.coverage.generation;
+        for (editor, path) in self.all_docs() {
+            if self.coverage_shown.get(&editor) == Some(&g) {
+                continue;
+            }
+            self.coverage_shown.insert(editor, g);
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+                for r in e.set_coverage(self.coverage.marks(&path)) {
+                    tree.invalidate(r);
+                }
+            }
+        }
+        self.coverage_shown.retain(|e, _| tree.contains(*e));
+    }
+
+    /// Show Coverage Data's row chosen (`shift`: ⇧⏎, adding a suite to
+    /// those shown).
+    fn coverage_chosen(&mut self, tree: &mut WidgetTree, choice: CoverageChoice, shift: bool) {
+        match choice {
+            CoverageChoice::Suite(i) => {
+                let mut which = if shift {
+                    self.coverage.shown.clone()
+                } else {
+                    Vec::new()
+                };
+                if !which.contains(&i) {
+                    which.push(i);
+                }
+                self.coverage
+                    .show(&self.root_dir, &which, self.waker.as_ref());
+                self.show_tool_window(tree, &coverage::Coverage::action(), false);
+            }
+            CoverageChoice::Hide => self.coverage.hide(&self.root_dir),
+            CoverageChoice::Import => self.file_choices.push(profile::ChooseFile {
+                title: "Import".into(),
+                extensions: vec!["info", "lcov", "dat"],
+                prefix: IMPORT_COVERAGE_PREFIX.into(),
+            }),
+            CoverageChoice::Delete => {
+                let shown = self.coverage.shown.clone();
+                self.coverage.delete(&self.root_dir, &shown);
+            }
+        }
+    }
+
+    /// Show Coverage Data (⌥⌘F6, S14): the suites, newest first, those
+    /// shown checked; choosing one shows it alone, ⇧⏎ adds it; then Import
+    /// an LCOV Report, Hide Coverage, and Delete the Suites Shown.
+    fn show_coverage_data(&mut self, tree: &mut WidgetTree) {
+        let item = |label: &str| oxide_ui::kit::widgets::PopupItem {
+            label: label.into(),
+            ..Default::default()
+        };
+        let mut rows: Vec<(oxide_ui::kit::widgets::PopupItem, CoverageChoice)> = self
+            .coverage
+            .suites
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                (
+                    oxide_ui::kit::widgets::PopupItem {
+                        label: s.name.clone(),
+                        detail: s.when(),
+                        icon: self
+                            .coverage
+                            .shown
+                            .contains(&i)
+                            .then(|| oxide_ui::icons::actions_checked().clone()),
+                        ..Default::default()
+                    },
+                    CoverageChoice::Suite(i),
+                )
+            })
+            .collect();
+        let mut footer = 1;
+        rows.push((item("Import an LCOV Report…"), CoverageChoice::Import));
+        if self.coverage.showing() {
+            footer += 2;
+            rows.push((item("Hide Coverage"), CoverageChoice::Hide));
+            rows.push((item("Delete the Suites Shown"), CoverageChoice::Delete));
+        }
+        let w = tree.frame(self.main);
+        let anchor = oxide_render::Rect::new(w.x + w.w / 2.0 - 220.0, w.y + 60.0, 440.0, 1.0);
+        self.coverage_menu.show_searchable(
+            tree,
+            anchor,
+            rows,
+            Some(0),
+            oxide_ui::kit::Placement::Below,
+            "Coverage suites (⇧⏎ adds to those shown)",
+            footer,
+        );
+    }
+
+    /// An LCOV report made elsewhere, imported (IntelliJ's + in Show
+    /// Coverage Data): copied into the project's data, a suite.
+    fn import_coverage(&mut self, file: &Path) {
+        let name = file
+            .file_name()
+            .map_or_else(|| "Imported".into(), |n| n.to_string_lossy().into_owned());
+        let Some(report) = coverage::Coverage::report_for(&self.root_dir, &name) else {
+            return;
+        };
+        if let Some(dir) = report.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        match std::fs::copy(file, &report) {
+            Ok(_) => self
+                .coverage
+                .add_suite(&self.root_dir, name, report, self.waker.as_ref()),
+            Err(e) => self.notice = Some(format!("Can't import {}: {e}", file.display())),
+        }
+    }
+
     fn run_now(&mut self, name: &str) {
         let Some(c) = self.run_configs.get(name).cloned() else {
             return;
@@ -10719,6 +10939,10 @@ impl Workbench {
                     let n = self.marker_configuration(&m);
                     self.debug_configuration(tree, &n);
                 }
+                run_widget::Choice::CoverageMarker(m) => {
+                    let n = self.marker_configuration(&m);
+                    self.run_with_coverage(tree, &n);
+                }
                 run_widget::Choice::Save(n) => self.run_configs.save_temporary(&n),
                 run_widget::Choice::Edit => self.edit_run_configs(tree),
                 run_widget::Choice::Destination(v) => self.set_destination(v),
@@ -11864,6 +12088,10 @@ impl Workbench {
                         },
                         run_widget::Choice::RunMarker(m.clone()),
                     )];
+                    let coverable = self
+                        .run_configs
+                        .kind(&m.kind)
+                        .is_some_and(|t| t.coverage.is_some());
                     if debuggable {
                         rows.push((
                             oxide_ui::kit::widgets::PopupItem {
@@ -11872,7 +12100,18 @@ impl Workbench {
                                 icon: icon(oxide_ui::icons::run_debug()),
                                 ..Default::default()
                             },
-                            run_widget::Choice::DebugMarker(m),
+                            run_widget::Choice::DebugMarker(m.clone()),
+                        ));
+                    }
+                    // IntelliJ's third row (S14).
+                    if coverable {
+                        rows.push((
+                            oxide_ui::kit::widgets::PopupItem {
+                                label: format!("Run '{}' with Coverage", m.name),
+                                icon: icon(oxide_ui::icons::run_with_coverage()),
+                                ..Default::default()
+                            },
+                            run_widget::Choice::CoverageMarker(m),
                         ));
                     }
                     self.show_run_menu(tree, rect, rows, Some(0), false);
@@ -15850,6 +16089,8 @@ impl Workbench {
                     .collect()
             })
             .unwrap_or_default();
+        // Coverage suites kept for the project (S14), shown none.
+        self.coverage.load(&self.root_dir);
         // Breakpoints and watches (D-180).
         self.debug
             .breakpoints
@@ -16596,6 +16837,7 @@ impl Workbench {
                             MenuItem::Action(run::RUN_CONTEXT),
                             MenuItem::Action(debug::DEBUG),
                             MenuItem::Action(debug::DEBUG_CONTEXT),
+                            MenuItem::Action(coverage::RUN_WITH_COVERAGE),
                             MenuItem::Action(run::CHOOSE_RUN),
                             MenuItem::Action(run::CHOOSE_DEBUG),
                             MenuItem::Action(debug::ATTACH_TO_PROCESS),
@@ -16618,6 +16860,9 @@ impl Workbench {
                             MenuItem::Action(debug::TOGGLE_BREAKPOINT),
                             MenuItem::Action(debug::VIEW_BREAKPOINTS),
                             MenuItem::Action(debug::MUTE_BREAKPOINTS),
+                            MenuItem::Separator,
+                            MenuItem::Action(coverage::SHOW_DATA),
+                            MenuItem::Action(coverage::HIDE),
                         ],
                     ),
                 );
@@ -23121,6 +23366,26 @@ impl Workbench {
             self.show_goto_line(tree);
         } else if *action == debug::ATTACH_TO_PROCESS {
             self.show_attach(tree);
+        } else if *action == coverage::RUN_WITH_COVERAGE {
+            // The selected configuration, else the ▶ at the caret (S14).
+            let name = self
+                .run_configs
+                .current()
+                .map(|c| c.name.clone())
+                .or_else(|| {
+                    let m = self.context_marker(tree)?;
+                    Some(self.marker_configuration(&m))
+                });
+            match name {
+                Some(n) => self.run_with_coverage(tree, &n),
+                None => self.notice = Some("Nothing to run here".into()),
+            }
+        } else if *action == coverage::SHOW_DATA {
+            self.show_coverage_data(tree);
+        } else if *action == coverage::HIDE {
+            self.coverage.hide(&self.root_dir);
+        } else if let Some(file) = action.as_str().strip_prefix(IMPORT_COVERAGE_PREFIX) {
+            self.import_coverage(Path::new(file));
         } else if *action == debug::DEBUG || *action == debug::DEBUG_CONTEXT {
             self.run_or_debug(tree, true, *action == debug::DEBUG_CONTEXT);
         } else if (*action == debug::STEP_OVER || *action == debug::STEP_INTO)
@@ -23962,6 +24227,15 @@ impl WindowDelegate for Workbench {
                 && self.editors.active().is_some())
             || (*action == run::STOP && (self.run.running() || self.debug.running()))
             || [debug::DEBUG, debug::DEBUG_CONTEXT].contains(action)
+            || (*action == coverage::RUN_WITH_COVERAGE
+                && self
+                    .run_configs
+                    .current()
+                    .and_then(|c| self.run_configs.kind(&c.kind))
+                    .is_none_or(|t| t.coverage.is_some()))
+            || (*action == coverage::SHOW_DATA)
+            || (*action == coverage::HIDE && self.coverage.showing())
+            || (*action == coverage::Coverage::action() && self.coverage.showing())
             || (*action == debug::ATTACH_TO_PROCESS
                 && self.debug_adapters.iter().any(|a| a.attach.is_some()))
             || *action == debug::VIEW_BREAKPOINTS
@@ -24366,6 +24640,7 @@ impl WindowDelegate for Workbench {
         self.run_runs(tree);
         step.done("run_runs");
         self.run_debug(tree);
+        self.run_coverage(tree);
         step.done("run_debug");
         self.run_title_widget(tree);
         self.run_branch_widget(tree);
@@ -24698,6 +24973,7 @@ impl WindowDelegate for Workbench {
         self.run_terminal(tree);
         self.run_runs(tree);
         self.run_debug(tree);
+        self.run_coverage(tree);
         // Plugins' inspections and actions finished (D-380).
         self.run_extensions(tree);
         self.run_local_inspections(tree);
@@ -32399,6 +32675,95 @@ mod tests {
         );
         wb.attach_recent = vec!["zsh".into()];
         assert_eq!(rows(&wb)[0], (0, 12, "Recent · Native".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Run with Coverage (S14): the configuration's coverage command runs
+    /// in the Run window; when it ends its report is a suite, shown: the
+    /// Coverage window lists the file, the editor's gutter marks its lines;
+    /// Hide Coverage clears them.
+    #[test]
+    fn a_run_with_coverage_becomes_a_suite_in_the_gutter() {
+        let (mut tree, mut wb, dir) = bench();
+        let file = dir.join("lib.txt");
+        std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
+        let mut t = run_configs::program_type();
+        t.coverage = Some(Box::new(|root, _v, report| {
+            let lcov = format!(
+                "SF:{}\nDA:1,4\nDA:2,0\nFNF:1\nFNH:1\nend_of_record\n",
+                root.join("lib.txt").display()
+            );
+            Ok(profile::RunConfig {
+                name: String::new(),
+                program: "sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!("printf '%s' \"$0\" > '{}'", report.display()),
+                    lcov,
+                ],
+                cwd: root.to_path_buf(),
+                env: Vec::new(),
+                terminal: false,
+                input: None,
+                task: None,
+            })
+        }));
+        wb.run_configs.types = Rc::new(vec![t]);
+        wb.run_configs.list = vec![run_configs::RunConfiguration {
+            name: "C".into(),
+            kind: "program".into(),
+            values: run_configs::Values::from([("program".to_string(), "true".to_string())]),
+            ..Default::default()
+        }];
+        wb.open(&mut tree, &file).unwrap();
+        wb.run_with_coverage(&mut tree, "C");
+        assert!(wb.coverage.pending.is_some());
+        // The coverage command waits to run (runs start with the UI's
+        // waker): run here as the Run window would, then ended.
+        let (cmd, _) = wb.run.pending_commands_for_tests().remove(0);
+        assert_eq!(cmd.program, "sh");
+        let ok = std::process::Command::new(&cmd.program)
+            .args(&cmd.args)
+            .current_dir(&cmd.cwd)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        wb.run.set_exit_for_tests("C", Some(0));
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < end
+            && !(wb.coverage.showing() && !wb.coverage.marks(&file).is_empty())
+        {
+            wb.run_runs(&mut tree);
+            wb.run_coverage(&mut tree);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        wb.run_coverage(&mut tree);
+        assert_eq!(wb.coverage.suites.len(), 1);
+        assert_eq!(wb.coverage.suites[0].name, "C");
+        let editor = wb.editors.active().unwrap().editor;
+        let marks = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .unwrap()
+            .coverage()
+            .clone();
+        assert_eq!(marks[&0], (oxide_editor::Coverage::Full, 4));
+        assert_eq!(marks[&1], (oxide_editor::Coverage::None, 0));
+        let root = dir.canonicalize().unwrap_or(dir.clone());
+        let rows = wb.coverage.rows(&root);
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("lib.txt   50% lines (1/2), 100% functions (1/1)")),
+            "{rows:?}"
+        );
+        // Hide Coverage: the gutter cleared.
+        wb.perform_action_without_cx(&mut tree, &coverage::HIDE);
+        wb.run_coverage(&mut tree);
+        assert!(
+            tree.get_mut_quiet::<EditorView>(editor)
+                .unwrap()
+                .coverage()
+                .is_empty()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -184,6 +184,7 @@ platform_pages![
     "run-configurations",
     "tests",
     "debugger",
+    "coverage",
     "live-preview",
     "external-tools",
     "coding-agents",

@@ -162,6 +162,7 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         upgrade: None,
         build: None,
         destination: None,
+        coverage: None,
     }
 }
 
@@ -843,6 +844,7 @@ pub fn xcode_config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
             key: "destination",
             options: destinations,
         }),
+        coverage: None,
     }
 }
 

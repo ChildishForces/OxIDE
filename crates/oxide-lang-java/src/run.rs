@@ -554,6 +554,7 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         upgrade: None,
         build: None,
         destination: None,
+        coverage: None,
     }
 }
 
@@ -1195,6 +1196,7 @@ pub fn application_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         upgrade: None,
         build: None,
         destination: None,
+        coverage: None,
     }
 }
 
@@ -1273,6 +1275,7 @@ pub fn maven_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         upgrade: None,
         build: None,
         destination: None,
+        coverage: None,
     }
 }
 

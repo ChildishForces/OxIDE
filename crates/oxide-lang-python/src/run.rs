@@ -269,6 +269,7 @@ pub fn script_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         test_id: None,
         build: None,
         destination: None,
+        coverage: None,
     }
 }
 
@@ -460,6 +461,7 @@ pub fn tests_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         }),
         build: None,
         destination: None,
+        coverage: None,
     }
 }
 

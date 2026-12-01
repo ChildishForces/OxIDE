@@ -823,6 +823,14 @@ impl Run {
         self.exits.get(&RunKey::Config(name.into())).copied()
     }
 
+    /// Record that configuration `name`'s run ended with `code` (tests:
+    /// runs don't start without the UI's waker).
+    #[cfg(test)]
+    pub fn set_exit_for_tests(&mut self, name: &str, code: Option<i32>) {
+        self.pending.retain(|p| p.config.name != name);
+        self.exits.insert(RunKey::Config(name.into()), code);
+    }
+
     /// [`exit_code`](Self::exit_code) for the external tool `name`'s run
     /// (D-841).
     pub fn tool_exit_code(&self, name: &str) -> Option<Option<i32>> {

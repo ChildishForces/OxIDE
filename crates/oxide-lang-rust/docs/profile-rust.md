@@ -320,6 +320,10 @@ So that values display as Rust (`vec![1, 2]` rather than raw pointers), OxIDE lo
 
 The debugger stops when the program panics, as RustRover's **Break on panic** does: in the standard library's `rust_panic`, after the panic's message has been printed, so the Frames list shows where the panic came from (a frame or two below the standard library's). It's on unless you turn it off, with **Break on panic** in **Settings ▸ Build, Execution, Deployment ▸ Debugger ▸ Rust**, as in RustRover; turning it off or on applies at once to a session that's running.
 
+### Code coverage
+
+**Run with Coverage** on a Cargo `run` or `test` configuration (or a nextest run) measures it with [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) (`cargo llvm-cov run|test … --lcov`), which builds your code instrumented by LLVM's source-based coverage; see [Code coverage](doc:coverage). It needs installing once: `cargo install cargo-llvm-cov`, then `rustup component add llvm-tools-preview`; until then, Run with Coverage says so. Configurations with a custom Cargo command or running with root privileges can't be measured.
+
 ### The LLDB console
 
 The Debug window's **LLDB** tab is lldb's own console, as RustRover's: type an lldb command (`frame variable`, `bt`, `memory read …`) or an expression and press Enter; Tab completes. See [The debugger's console](doc:debugger#the-debuggers-console).
