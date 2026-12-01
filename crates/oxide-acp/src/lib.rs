@@ -696,6 +696,11 @@ struct Shared {
     /// The agent calls MCP servers the client serves over the connection
     /// (`mcpCapabilities.acp`; D-368).
     mcp_acp: std::sync::atomic::AtomicBool,
+    /// It connects to MCP servers over HTTP and SSE itself
+    /// (`mcpCapabilities.http`, `.sse`; D-694). Every agent runs stdio
+    /// ones.
+    mcp_http: std::sync::atomic::AtomicBool,
+    mcp_sse: std::sync::atomic::AtomicBool,
 }
 
 /// Decode one message from the agent; `None` for what isn't reported.
@@ -810,10 +815,15 @@ fn handle(msg: &Value, shared: &Shared) -> Option<AcpEvent> {
                         on
                     },
                     mcp_servers: {
-                        let on = r["agentCapabilities"]["mcpCapabilities"]["acp"]
-                            .as_bool()
-                            .unwrap_or(false);
+                        let caps = &r["agentCapabilities"]["mcpCapabilities"];
+                        let on = caps["acp"].as_bool().unwrap_or(false);
                         shared.mcp_acp.store(on, Ordering::Relaxed);
+                        shared
+                            .mcp_http
+                            .store(caps["http"].as_bool().unwrap_or(false), Ordering::Relaxed);
+                        shared
+                            .mcp_sse
+                            .store(caps["sse"].as_bool().unwrap_or(false), Ordering::Relaxed);
                         on
                     },
                     auth_methods: r["authMethods"].as_array().map_or_else(Vec::new, |a| {
@@ -865,6 +875,10 @@ pub struct AcpClient {
     /// MCP servers the client serves to sessions started or loaded from
     /// now on: (name, server id) (D-368).
     mcp_servers: Mutex<Vec<(String, String)>>,
+    /// The user's MCP servers (D-694), as `session/new` takes them, and a
+    /// stdio server standing in for the client's own when the agent
+    /// can't call those over the connection.
+    other_mcp: Mutex<(Vec<Value>, Option<Value>)>,
 }
 
 impl AcpClient {
@@ -895,6 +909,8 @@ impl AcpClient {
             next_id: AtomicI64::new(0),
             system_prompt: Default::default(),
             mcp_acp: Default::default(),
+            mcp_http: Default::default(),
+            mcp_sse: Default::default(),
         });
         let wake = Arc::new(wake);
 
@@ -983,6 +999,7 @@ impl AcpClient {
             child: Mutex::new(child),
             instructions: Mutex::new(None),
             mcp_servers: Mutex::new(Vec::new()),
+            other_mcp: Mutex::new((Vec::new(), None)),
         };
         let id = client.next_id(Pending::Initialize);
         client.send(json!({
@@ -1038,6 +1055,24 @@ impl AcpClient {
         *self.mcp_servers.lock().unwrap() = servers;
     }
 
+    /// The user's MCP servers, as `session/new` takes them (stdio ones
+    /// `{name, command, args, env}`, others with `type` `http` or `sse`),
+    /// for sessions started or loaded from now on; and a stdio server to
+    /// offer in place of the client's own (`set_mcp_servers`) to an agent
+    /// that can't call those over the connection (D-694).
+    pub fn set_other_mcp_servers(&self, servers: Vec<Value>, stand_in: Option<Value>) {
+        *self.other_mcp.lock().unwrap() = (servers, stand_in);
+    }
+
+    /// Whether the agent connects to MCP servers over HTTP and over SSE
+    /// itself (known once it has answered `initialize`).
+    pub fn mcp_transports(&self) -> (bool, bool) {
+        (
+            self.shared.mcp_http.load(Ordering::Relaxed),
+            self.shared.mcp_sse.load(Ordering::Relaxed),
+        )
+    }
+
     /// Answer an [`AcpEvent::McpRequest`]: the MCP result, or an MCP error
     /// (`code`, `message`) carried in a successful response, as the
     /// binding has it.
@@ -1053,15 +1088,29 @@ impl AcpClient {
 
     /// A session request's params, with the instructions where they go.
     fn session_params(&self, mut params: Value) -> Value {
+        let mut servers: Vec<Value> = Vec::new();
+        let (others, stand_in) = self.other_mcp.lock().unwrap().clone();
         if self.shared.mcp_acp.load(Ordering::Relaxed) {
-            params["mcpServers"] = self
-                .mcp_servers
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|(name, id)| json!({ "type": "acp", "name": name, "serverId": id }))
-                .collect();
+            servers.extend(
+                self.mcp_servers
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(name, id)| json!({ "type": "acp", "name": name, "serverId": id })),
+            );
+        } else if let Some(s) = stand_in {
+            servers.push(s);
         }
+        // The user's: stdio ones always, HTTP and SSE ones if it says it
+        // takes them.
+        let http = self.shared.mcp_http.load(Ordering::Relaxed);
+        let sse = self.shared.mcp_sse.load(Ordering::Relaxed);
+        servers.extend(others.into_iter().filter(|s| match s["type"].as_str() {
+            Some("http") => http,
+            Some("sse") => sse,
+            _ => true,
+        }));
+        params["mcpServers"] = Value::Array(servers);
         if self.shared.system_prompt.load(Ordering::Relaxed)
             && let Some(t) = self.instructions.lock().unwrap().clone()
         {

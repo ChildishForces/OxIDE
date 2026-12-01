@@ -139,6 +139,8 @@ pub enum Purpose {
     Asked,
     /// A step before launching a configuration (D-615): what waits for it.
     BeforeLaunch(u64),
+    /// An agent's `build_project` (D-692): the call waiting for it.
+    Tool(u64),
 }
 
 struct Running {

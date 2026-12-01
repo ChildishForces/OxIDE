@@ -1167,7 +1167,7 @@ fn icon_for(id: &str, group: &str) -> &'static Icon {
     match id {
         "welcome" => icons::help(),
         "getting-started" => icons::general_right(),
-        "agents-and-docs" | "coding-agents" => icons::tool_window_agents(),
+        "agents-and-docs" | "coding-agents" | "mcp-server" => icons::tool_window_agents(),
         "editor" => icons::doc_edit(),
         "completion" => icons::text(),
         "code-actions" => icons::edit(),

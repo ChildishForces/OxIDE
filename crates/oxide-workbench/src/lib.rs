@@ -17,9 +17,12 @@
 //! status segments are contributed: built-in generic ones (Project) by the
 //! app, language ones by Language Profiles.
 
+pub mod agent_pages;
+pub mod agent_registry;
 pub mod agent_tools;
 pub mod agents;
 mod analysis;
+mod attachments;
 mod auto_import;
 mod background;
 mod branch_widget;
@@ -62,6 +65,7 @@ pub mod hierarchy_query;
 mod history;
 mod history_dialogs;
 mod hover;
+mod ide_tools;
 mod import_dialog;
 mod intentions;
 pub mod intentions_query;
@@ -73,6 +77,8 @@ pub mod live_templates;
 pub mod live_templates_page;
 mod log;
 mod log_filters;
+mod mcp_pages;
+pub mod mcp_server;
 mod merge;
 mod move_dialog;
 mod navigation;
@@ -89,6 +95,7 @@ mod push_dialog;
 mod rebase_dialog;
 pub mod reformat_dialog;
 mod rename;
+mod review_notes;
 mod run;
 pub mod run_configs;
 mod run_configs_dialog;
@@ -124,6 +131,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use attachments::AttachJob;
 use oxide_editor::{EditorView, Highlighter};
 use oxide_ui::kit::taffy::{
     AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Style,
@@ -725,6 +733,15 @@ enum CtxAct {
     ChooseFiles(usize),
     /// + ▸ Reference a File: `@` in chat `usize`'s prompt (D-287).
     StartMention(usize),
+    /// The + menu's Folder…, Commit…, Screenshot of the IDE, Skills… (D-696), and
+    /// MCP Servers… (D-694); a commit or skill chosen.
+    AgentAttachFolder(usize),
+    AgentCommits(usize, (f32, f32)),
+    AgentScreenshot(usize),
+    AgentSkills(usize, (f32, f32)),
+    AgentMcpServers,
+    AgentAttach(usize, agents::Attachment),
+    AgentCommit(usize, String, String),
     /// An agent session's Rename… and Delete (its id, title).
     RenameSession(String, String),
     DeleteSession(String, String),
@@ -1338,6 +1355,29 @@ pub struct Workbench {
     /// The agents' tool calls waiting on the preview (D-368): each with
     /// the pane's generation when asked, and when.
     preview_waits: Vec<(agent_tools::ToolCall, u64, std::time::Instant)>,
+    /// The IDE's other tools' calls waiting (D-692), their hidden editors
+    /// (file, last used) and the panel holding them, the builds they
+    /// asked for once done, a counter for their tags, and workers'
+    /// answers.
+    tool_waits: Vec<ide_tools::Wait>,
+    tool_docs: Vec<(WidgetId, PathBuf, std::time::Instant)>,
+    tool_docs_host: Option<WidgetId>,
+    tool_builds: Vec<builds::Finished>,
+    tool_tag: u64,
+    #[allow(clippy::type_complexity)]
+    tool_results: (
+        std::sync::mpsc::Sender<(agent_tools::ToolCall, serde_json::Value)>,
+        std::sync::mpsc::Receiver<(agent_tools::ToolCall, serde_json::Value)>,
+    ),
+    /// The profiles' project models (D-692).
+    project_models: Vec<profile::ProjectModel>,
+    /// This window's place in the network MCP server (D-693), and the
+    /// replies its calls wait on.
+    remote: Option<mcp_server::Registration>,
+    remote_replies:
+        RefCell<std::collections::HashMap<u64, std::sync::mpsc::Sender<serde_json::Value>>>,
+    /// What the MCP server's settings were last applied as.
+    mcp_applied: Option<(bool, u16)>,
     /// What the agents' open-files list was last made for: the active
     /// file and every tab's.
     open_files_for: (Option<PathBuf>, Vec<PathBuf>),
@@ -1464,6 +1504,33 @@ pub struct Workbench {
     /// Settings ▸ Editor ▸ Live Templates while it shows (D-628), and a
     /// template Save as Live Template made for it.
     pub live_templates_page: Option<live_templates_page::LiveTemplatesPage>,
+    /// A page of the Settings window the workbench builds (D-693, D-694,
+    /// D-695).
+    custom_page: Option<mcp_pages::CustomPage>,
+    /// The agent registry (D-695): its catalogue and installs.
+    registry: agent_registry::Registry,
+    /// The home folder whose clients Auto-Configure edits (tests: a
+    /// scratch one; else the user's).
+    client_home: Option<PathBuf>,
+    /// Clients whose Terminal banner was answered this run (D-693).
+    banner_dismissed: std::collections::HashSet<&'static str>,
+    /// Notes on agents' changes waiting to be attached (D-697), their
+    /// dialog, the reviews' toolbar clicks, and what their icons show.
+    review_notes: Vec<review_notes::ReviewNote>,
+    note_dialog: Option<review_notes::NoteDialog>,
+    review_clicks: Rc<RefCell<Vec<review_notes::ReviewClick>>>,
+    #[allow(clippy::type_complexity)]
+    notes_shown: Option<Vec<(usize, PathBuf, (usize, usize), String)>>,
+    /// Attachments being made (D-696): a folder to pick for a chat, a
+    /// picture of the window being taken (chat, file, since), and
+    /// workers' answers (commits listed, a commit's text).
+    attach_folder: Option<usize>,
+    attach_capture: Option<(usize, PathBuf, std::time::Instant, bool)>,
+    chosen_folders: Rc<RefCell<Vec<(usize, PathBuf)>>>,
+    attach_jobs: (
+        std::sync::mpsc::Sender<AttachJob>,
+        std::sync::mpsc::Receiver<AttachJob>,
+    ),
     live_template_to_add: Option<live_templates::LiveTemplate>,
     /// What the Live Templates page's working copy can't apply (D-647).
     live_templates_problem: Rc<RefCell<Option<String>>>,
@@ -3028,6 +3095,16 @@ impl Workbench {
             title_height: 0.0,
             open_files_for: (None, Vec::new()),
             preview_waits: Vec::new(),
+            tool_waits: Vec::new(),
+            tool_docs: Vec::new(),
+            tool_docs_host: None,
+            tool_builds: Vec::new(),
+            tool_tag: 0,
+            tool_results: std::sync::mpsc::channel(),
+            project_models: Vec::new(),
+            remote: None,
+            remote_replies: RefCell::default(),
+            mcp_applied: None,
             project_widget,
             project_clicked,
             project_popup: None,
@@ -3084,6 +3161,18 @@ impl Workbench {
             components_page: None,
             color_scheme_page: None,
             live_templates_page: None,
+            custom_page: None,
+            registry: agent_registry::Registry::new(agent_registry::agents_dir()),
+            client_home: None,
+            banner_dismissed: Default::default(),
+            review_notes: Vec::new(),
+            note_dialog: None,
+            review_clicks: Rc::default(),
+            notes_shown: None,
+            attach_folder: None,
+            attach_capture: None,
+            chosen_folders: Rc::default(),
+            attach_jobs: std::sync::mpsc::channel(),
             live_template_to_add: None,
             live_templates_problem: Rc::default(),
             format_run: None,
@@ -3548,6 +3637,10 @@ impl Workbench {
                     ));
                 }
             }
+            Some(settings_dialog::PageEvent::ShowCustom(path, parent)) => {
+                self.custom_page = self.build_custom_page(tree, &path, parent);
+            }
+            Some(settings_dialog::PageEvent::HideCustom) => self.custom_page = None,
             Some(settings_dialog::PageEvent::HideLiveTemplates) => {
                 // Its working copy's problem stays until it's applied or
                 // the window closes (D-647).
@@ -3569,6 +3662,7 @@ impl Workbench {
         {
             p.sync(t);
         }
+        self.sync_custom_page(tree);
         if let Some(p) = &mut self.live_templates_page
             && let Some(t) = self.settings_dialog.tree(tree)
         {
@@ -3634,6 +3728,7 @@ impl Workbench {
         self.components_page = None;
         self.color_scheme_page = None;
         self.live_templates_page = None;
+        self.custom_page = None;
         self.settings_dialog.close(tree);
         if self.persist {
             self.save_state(tree);
@@ -5918,6 +6013,20 @@ impl Workbench {
                 self.show_tool_window(tree, &tw, true);
             }
             CtxAct::StartMention(chat) => self.agents.start_mention(chat),
+            CtxAct::AgentAttachFolder(chat) => {
+                self.attach_folder = Some(chat);
+                tree.set_needs_layout();
+            }
+            CtxAct::AgentCommits(chat, at) => self.list_commits_for(chat, at),
+            CtxAct::AgentScreenshot(chat) => self.capture_for(tree, chat),
+            CtxAct::AgentSkills(chat, at) => self.show_skills_menu(tree, chat, at),
+            CtxAct::AgentMcpServers => {
+                self.settings_dialog.show(tree, &self.settings, true);
+                self.settings_dialog
+                    .select_page(tree, settings_dialog::AGENT_MCP_PAGE);
+            }
+            CtxAct::AgentAttach(chat, a) => self.agents.attach(chat, a),
+            CtxAct::AgentCommit(chat, id, summary) => self.attach_commit(chat, id, summary),
             // The file picker opens on the next frame, where the window
             // is at hand (D-285).
             CtxAct::ChooseFiles(chat) => {
@@ -8852,6 +8961,11 @@ impl Workbench {
             }
         }
         for f in done {
+            // An agent's build (D-692): its answer, no jump to the error.
+            if let builds::Purpose::Tool(_) = f.purpose {
+                self.tool_builds.push(f);
+                continue;
+            }
             if !f.ok {
                 crate::sounds::event(crate::sounds::SoundEvent::RunFailed);
                 if self.settings.bool("build.show_first_error")
@@ -10860,6 +10974,12 @@ impl Workbench {
             .persist
             .then(|| state::project_dir(&self.root_dir).map(|d| d.join("agents.json")))
             .flatten();
+        // Agents installed from the registry (D-695).
+        if self.persist {
+            for i in self.registry.installed() {
+                list.push(agent_registry::contribution(&i));
+            }
+        }
         list.push(agents::AgentContribution {
             id: agents::CUSTOM,
             name: "Custom agent".into(),
@@ -10868,6 +10988,8 @@ impl Workbench {
             default_enabled: false,
             limits: None,
             subagents: None,
+            mcp_client: None,
+            skills: None,
         });
         // Keys live as long as the settings (declared once a run).
         let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
@@ -10935,6 +11057,26 @@ impl Workbench {
         };
         let command = agents::custom_command(&self.settings.text("agents.custom.command"));
         self.agents.set_command(agents::CUSTOM, &name, command);
+        // The user's MCP servers (D-694); and, for an agent that can't
+        // call the IDE's tools over ACP, the stdio bridge to them while
+        // the IDE's server runs (D-693).
+        let servers = self
+            .agent_mcp_servers()
+            .iter()
+            .map(agent_pages::McpServerDef::to_acp)
+            .collect();
+        let stand_in = self.settings.bool(agent_pages::ENABLED_KEY).then(|| {
+            let (command, mut args) = agent_pages::bridge_command();
+            args.push("--session".into());
+            serde_json::json!({
+                "name": agent_tools::SERVER_NAME,
+                "command": command,
+                "args": args,
+                "env": [],
+            })
+        });
+        self.agents.set_other_mcp_servers(servers, stand_in);
+        self.apply_mcp_settings();
     }
 
     /// The agents' requests (ADR 0014): their tabs, files, reviews and
@@ -10983,9 +11125,9 @@ impl Workbench {
     fn run_agent_tool(&mut self, tree: &mut WidgetTree, call: agent_tools::ToolCall) {
         use agent_tools::text;
         let args = call.arguments.clone();
-        let fail = |me: &Self, why: String| me.agents.answer_tool(&call, text(why, true));
+        let fail = |me: &Self, why: String| me.answer_tool(&call, text(why, true));
         if let Some(result) = agent_tools::docs_call(&self.docs, &call.name, &args) {
-            return self.agents.answer_tool(&call, result);
+            return self.answer_tool(&call, result);
         }
         match call.name.as_str() {
             "preview_list" | "preview_show" => {
@@ -11026,7 +11168,7 @@ impl Workbench {
                     return fail(self, format!("{file} has no previews."));
                 }
                 if call.name == "preview_list" {
-                    return self.agents.answer_tool(&call, text(listed(), false));
+                    return self.answer_tool(&call, text(listed(), false));
                 }
                 let index = match &args["preview"] {
                     serde_json::Value::Null => Some(0),
@@ -11092,7 +11234,7 @@ impl Workbench {
                     self.wait_for_preview(tree, call);
                 } else {
                     let s = preview_report(&self.root_dir, Some(&status));
-                    self.agents.answer_tool(&call, text(s, false));
+                    self.answer_tool(&call, text(s, false));
                 }
             }
             "preview_refresh" => {
@@ -11105,9 +11247,9 @@ impl Workbench {
             "preview_status" => {
                 let status = self.preview_panel.status();
                 let s = preview_report(&self.root_dir, status.as_ref());
-                self.agents.answer_tool(&call, text(s, false));
+                self.answer_tool(&call, text(s, false));
             }
-            other => fail(self, format!("No tool {other}.")),
+            _ => self.run_ide_tool(tree, call.clone()),
         }
     }
 
@@ -11146,8 +11288,7 @@ impl Workbench {
                     .as_ref()
                     .is_some_and(|s| matches!(s.state, PaneState::Failed(_)));
                 let report = preview_report(&self.root_dir, status.as_ref());
-                self.agents
-                    .answer_tool(&call, agent_tools::text(report, failed));
+                self.answer_tool(&call, agent_tools::text(report, failed));
             } else {
                 self.preview_waits.push((call, generation, asked));
             }
@@ -11300,6 +11441,7 @@ impl Workbench {
             }
             agents::Effect::ReviewText { path, before } => {
                 self.open_diff(tree, path, before.clone(), "At the session's start");
+                self.review_last_diff(tree, path);
             }
             agents::Effect::Accept { files, skipped } => {
                 let mut what = match files.len() {
@@ -11449,12 +11591,16 @@ impl Workbench {
     fn review_agent_edit(&mut self, tree: &mut WidgetTree, path: &Path, steps: &[agents::Step]) {
         let now = self.text_now(tree, path);
         match agents::revert(now.as_deref(), steps) {
-            Ok(before) => self.open_diff(
-                tree,
-                path,
-                before.unwrap_or_default(),
-                "Before the agent's edit",
-            ),
+            Ok(before) => {
+                self.open_diff(
+                    tree,
+                    path,
+                    before.unwrap_or_default(),
+                    "Before the agent's edit",
+                );
+                // Notes for the agent on it (D-697).
+                self.review_last_diff(tree, path);
+            }
             Err(e) => self.notice = Some(format!("Can't review {}: {e}", file_name(path))),
         }
     }
@@ -11467,14 +11613,42 @@ impl Workbench {
     /// lookup; a selection goes by the editor's Add to Agent Chat.
     fn show_attach_menu(&mut self, tree: &mut WidgetTree, chat: usize, at: (f32, f32)) {
         use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
-        let acts = vec![CtxAct::StartMention(chat), CtxAct::ChooseFiles(chat)];
+        // And Air's other context (D-696): a folder, a commit, a picture
+        // of the IDE, a skill; then the agents' MCP servers (D-694).
+        let acts = vec![
+            CtxAct::StartMention(chat),
+            CtxAct::AgentAttachFolder(chat),
+            CtxAct::AgentCommits(chat, at),
+            CtxAct::AgentScreenshot(chat),
+            CtxAct::AgentSkills(chat, at),
+            CtxAct::ChooseFiles(chat),
+            CtxAct::AgentMcpServers,
+        ];
+        let git = self.git.repo.is_some();
         let entries: Vec<MenuEntry> = vec![
             MenuRow::new("Reference a File", 0)
                 .icon(oxide_ui::icons::attach())
                 .keys("@")
                 .into(),
-            MenuRow::new("Attach Image\u{2026}", 1)
+            MenuRow::new("Folder\u{2026}", 1)
+                .icon(oxide_ui::icons::folder())
+                .into(),
+            MenuRow::new("Commit\u{2026}", 2)
+                .icon(oxide_ui::icons::vcs_commit())
+                .enabled(git)
+                .into(),
+            MenuRow::new("Screenshot of the IDE", 3)
+                .icon(oxide_ui::icons::image())
+                .into(),
+            MenuRow::new("Skills\u{2026}", 4)
+                .icon(oxide_ui::icons::tool_window_agents())
+                .into(),
+            MenuRow::new("Attach Image\u{2026}", 5)
                 .icon(oxide_ui::icons::picture())
+                .into(),
+            MenuEntry::Separator,
+            MenuRow::new("MCP Servers\u{2026}", 6)
+                .icon(oxide_ui::icons::general_settings())
                 .into(),
         ];
         self.show_ctx_menu(tree, entries, acts, at);
@@ -11509,7 +11683,7 @@ impl Workbench {
         }
         std::fs::write(path, content).map_err(|e| e.to_string())?;
         if let Ok((disk, format)) = oxide_text::read_text(path) {
-            for (editor, p) in self.all_docs() {
+            for (editor, p) in self.all_docs().into_iter().chain(self.tool_doc_list()) {
                 if p == path {
                     Self::load_from_disk(tree, editor, &disk, format);
                 }
@@ -13680,12 +13854,18 @@ impl Workbench {
             .flat_map(|g| &g.docs)
             .find(|d| d.editor == editor)
             .map(|d| d.path.clone())
-            // A commit check's hidden editor (D-652).
+            // A commit check's hidden editor (D-652), or a tool's (D-692).
             .or_else(|| {
                 self.check_docs
                     .iter()
                     .find(|(e, _)| *e == editor)
                     .map(|(_, p)| p.clone())
+            })
+            .or_else(|| {
+                self.tool_docs
+                    .iter()
+                    .find(|(e, ..)| *e == editor)
+                    .map(|(_, p, _)| p.clone())
             })
     }
 
@@ -13760,8 +13940,10 @@ impl Workbench {
         std::collections::HashMap<WidgetId, WidgetId>,
     ) {
         let mut all = self.all_docs();
-        // Commit checks' hidden editors (D-652), for the servers.
+        // Commit checks' hidden editors (D-652), and the agents' tools'
+        // (D-692), for the servers.
         all.extend(self.check_docs.iter().cloned());
+        all.extend(self.tool_doc_list());
         self.primaries
             .retain(|path, e| all.iter().any(|(v, p)| v == e && p == path));
         for (v, p) in &all {
@@ -14630,6 +14812,8 @@ impl Workbench {
         if out.focus_editor {
             self.focus_editor(tree);
         }
+        // An MCP client started in the Terminal (D-693).
+        self.run_mcp_banner(tree, out.programs_changed);
         // The ⌄ menu (D-444): ask for a host, or the Terminal's settings.
         if let Some(at) = out.ssh {
             self.file_prompt
@@ -14715,7 +14899,14 @@ impl Workbench {
             for p in &mut self.profile_state.parts {
                 p.started |= self.profile_state.active.contains(&p.id);
             }
+            // This window takes the network MCP server's calls (D-693).
+            let rw = w.clone();
+            self.remote = Some(mcp_server::register(
+                &self.root_dir,
+                std::sync::Arc::new(move || rw.wake()),
+            ));
             self.waker = Some(w);
+            self.apply_mcp_settings();
             self.start_index();
         }
         if self.waker.is_some() {
@@ -21849,6 +22040,10 @@ impl WindowDelegate for Workbench {
         for a in answers {
             self.patch_answer(tree, a);
         }
+        // + ▸ Folder…, Screenshot of the IDE, and workers' answers (D-696);
+        // notes on agents' changes (D-697).
+        self.run_attachments(tree, cx);
+        self.run_review_notes(tree);
         if let Some(chat) = self.choose_files.take() {
             let (chosen, waker) = (self.chosen.clone(), cx.waker());
             oxide_ui::choose_files(&cx.window, "Attach", IMAGE_TYPES, move |paths| {
@@ -21926,6 +22121,10 @@ impl WindowDelegate for Workbench {
             }
         }
         self.run_preview_waits(tree);
+        self.run_tool_waits(tree);
+        if let Some(r) = &self.remote {
+            r.set_focused(tree.is_window_focused());
+        }
         step.done("requests, tabs, menus");
         self.run_analysis(tree);
         step.done("run_analysis");
@@ -22247,6 +22446,8 @@ impl WindowDelegate for Workbench {
                 std::time::Instant::now(),
             );
         }
+        self.run_tool_waits(tree);
+        self.run_registry();
         step.done("wake: analysis.poll");
         self.apply_semantic(tree);
         step.done("wake: apply_semantic");

@@ -140,6 +140,19 @@ pub struct Contributions {
     /// Checks the Commit window runs on the files being committed
     /// (D-652): Rust's Run rustfmt.
     pub commit_checks: Vec<CommitCheck>,
+    /// The project's modules and dependencies as the build tool sees
+    /// them, for agents (D-692: `get_project_modules`,
+    /// `get_project_dependencies`).
+    pub project_model: Option<ProjectModel>,
+}
+
+/// How a build tool describes the project (D-692): its modules and its
+/// resolved dependencies, as text for an agent. Called on a worker, with
+/// the project's folder; may run the tool.
+#[derive(Clone, Copy)]
+pub struct ProjectModel {
+    pub modules: fn(&Path) -> Result<String, String>,
+    pub dependencies: fn(&Path) -> Result<String, String>,
 }
 
 /// A profile's commit check (D-652), as a `CheckinHandlerFactory`: its

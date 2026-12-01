@@ -36,7 +36,43 @@ pub fn agent() -> AgentContribution {
         default_enabled: true,
         limits: Some(limits),
         subagents: Some(subagents),
+        mcp_client: Some(mcp_client()),
+        skills: Some(skills),
     }
+}
+
+/// Claude Code as a client of the IDE's MCP server (D-693): its user
+/// scope, `mcpServers` in `~/.claude.json`, which every project's
+/// sessions see; the server as a stdio one.
+pub fn mcp_client() -> agents::McpClient {
+    agents::McpClient {
+        name: "Claude Code",
+        programs: &["claude"],
+        config_path: |home| home.join(".claude.json"),
+        installed: |home| agents::find_program("claude").is_some() || home.join(".claude").is_dir(),
+        edit: |text, entry| {
+            let value = entry.map(|e| {
+                serde_json::json!({ "type": "stdio", "command": e.command, "args": e.args, "env": {} })
+            });
+            let name = entry.map_or(oxide_workbench::agent_pages::CLIENT_SERVER_NAME, |e| {
+                &e.name
+            });
+            oxide_workbench::agent_pages::json_set(text, &["mcpServers"], name, value)
+        },
+        has: |text, name| oxide_workbench::agent_pages::json_has(text, &["mcpServers"], name),
+    }
+}
+
+/// Claude Code's skills (D-696): the user's (`~/.claude/skills`), then
+/// the project's (`.claude/skills`).
+pub fn skills(home: &std::path::Path, project: &std::path::Path) -> Vec<agents::Skill> {
+    let mut all = agents::skills_in(&project.join(".claude/skills"));
+    for s in agents::skills_in(&home.join(".claude/skills")) {
+        if !all.iter().any(|x| x.name == s.name) {
+            all.push(s);
+        }
+    }
+    all
 }
 
 /// Subagents (D-368): the adapter stamps each update a subagent makes

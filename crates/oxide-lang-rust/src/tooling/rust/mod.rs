@@ -12,6 +12,7 @@
 mod cargo_options;
 mod features;
 mod fmt;
+mod model;
 mod window;
 
 use std::path::{Path, PathBuf};
@@ -289,6 +290,8 @@ impl LanguageProfile for RustProfile {
             tests_in: Some(crate::run::tests_in),
             // Run rustfmt before a commit (D-652).
             commit_checks: vec![fmt::commit_check()],
+            // Its packages and dependencies, for agents (D-692).
+            project_model: Some(model::project_model()),
         }
     }
 }

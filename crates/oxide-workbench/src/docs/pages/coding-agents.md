@@ -3,7 +3,7 @@ id: coding-agents
 title: Coding agents
 group: Agents
 order: 70
-summary: Working with a coding agent inside OxIDE: sessions and the chat, attaching files and selections, permissions, questions and plans, reviewing and undoing changes, worktrees, and the IDE's tools for agents.
+summary: Working with a coding agent inside OxIDE: sessions and the chat, attaching files, folders, commits, pictures and skills, permissions, questions and plans, reviewing changes with notes for the agent, undoing them, worktrees, MCP servers for agents, the agent registry, and the IDE's tools for agents.
 ---
 OxIDE runs **coding agents** (AI assistants that read and change your code) inside the IDE. Each conversation is a **session** that opens as a chat tab in the editor area. The agent works in your project: it reads files, edits them, runs commands and asks you when it needs permission or a decision. You see every step in the chat, and you can review or undo its changes.
 
@@ -58,7 +58,14 @@ Links the agent mentions, such as issues, pull requests, commits, websites and d
 
 - **From the editor:** select some code, right-click and choose **Add to Agent Chat** ({{action:agents.addToChat}}). It attaches the selection, or the whole file if nothing is selected, to the last chat you used, starting a session if none is open.
 - **`@` in the composer:** type `@` to look up a file (open files first, then the project's) and attach it.
-- **The + button:** **Reference a File** (the same as typing `@`) and **Attach Image…**, which opens a file picker for images and videos.
+- **The + button:**
+  - **Reference a File** (the same as typing `@`);
+  - **Folder…** attaches a folder: a link to it and its files, a few levels down;
+  - **Commit…** lists the recent commits; the one you choose goes with its message and changes;
+  - **Screenshot of the IDE** attaches a picture of OxIDE's window as it is, as an image;
+  - **Skills…** lists the agent's skills (its own skills folders: yours and the project's); the one you choose tells the agent to use it;
+  - **Attach Image…** opens a file picker for images and videos;
+  - **MCP Servers…** opens the agents' MCP servers (below).
 - **Drag and drop** files from the Finder onto a chat, or paste files or an image.
 
 Attachments show as chips above your text; click a chip's ✕ to remove it.
@@ -96,6 +103,24 @@ The Changes sidebar lists each changed file, coloured by what happened to it, wi
 
 Undo only reverses an edit where it can find the agent's text unchanged; if the file has changed since, it says so and leaves it alone.
 
+### Notes for the agent
+
+A diff opened from the chat (**Review Code**, a file's **Review**, or the Changes sidebar) is a review: you can leave the agent notes on its code, asking it to explain something or saying what to change, and send them all with your next prompt.
+
+- **Click a line number** on the right (the agent's version) to add a note on that line, or on the selected lines if the selection takes it in. **Add Note** in the diff's toolbar does the same for the caret's line or the selection.
+- Type the note and click **Add Note**. A note shows as an icon by its line; rest the pointer on it to read it, and click it (or its line number) to edit or delete it.
+- **Finish & Attach Notes** (with how many there are) attaches every note to the chat, each with the code it's on, and puts you in its prompt. Write anything else you want to say and send: the agent gets the notes with your message. Review its next changes the same way.
+
+## MCP servers for agents
+
+**Settings ▸ Tools ▸ AI Agents ▸ MCP Servers** gives agents more tools and data sources: MCP servers you add there are passed to every session you start afterwards. **Global** servers are for every project; **This Project**'s are kept with the project (one with a global server's name replaces it there).
+
+**Add…** opens the configuration as JSON, in the form desktop AI apps use: `mcpServers`, each server by name, with a `command` (and `args`, `env`) or a `url` (and `headers`; `"type": "sse"` for an SSE server). Paste several at once if you like. Each server has a switch to turn it off without removing it, **Edit…** and **Remove**. Every agent runs servers that are programs; an agent gets servers at a URL only if it says it can reach them.
+
+## Agent registry
+
+**Settings ▸ Tools ▸ AI Agents ▸ Agent Registry** lists the agents in the [ACP registry](https://agentclientprotocol.com) (or your organization's: set **Registry** to its address), with what each is, its version, who makes it and how it's distributed. **Install** downloads it into OxIDE's data folder (an archive for your computer, checked against its published checksum, or a package installed with its package manager). An installed agent appears with the others: in the agent menu, and with its own switch on the AI Agents page. When the registry has a newer version, **Update to …** installs it, and its next session uses it; **Remove** deletes it. **Refresh** reads the registry again.
+
 ## Sessions in a worktree
 
 In a git repository, a new session can work in a **worktree** of its own instead of your checkout. Above the prompt of a new session (before its first message), choose **New Worktree** instead of **Local**. OxIDE makes a git worktree on a new branch (`oxide/agent-…`) from your current commit, kept in OxIDE's state folder, not in your project. The agent works there, so it can't touch your working copy, and several sessions can work at once. The chat's header shows the worktree's branch.
@@ -111,6 +136,8 @@ OxIDE can play a sound when an agent finishes its queue or needs you: choose sou
 ## The IDE's own tools for agents
 
 OxIDE gives agents that support MCP servers its own server, named `oxide`, with tools for the IDE. Nothing needs setting up: it's offered to each session automatically.
+
+- **Code intelligence, running, files, search and git:** problems, builds, symbols, call hierarchy, rename, reformat, run configurations, Terminal commands and more. See [The IDE's MCP server](doc:mcp-server), which also covers giving the same tools to agents running outside OxIDE.
 
 - **Preview tools** drive the [Preview tool window](doc:live-preview): list a file's previews, show one and wait for its build (with the build's errors if it fails), choose the device and light or dark appearance, rebuild it, and say what's showing. You see the preview update as the agent works.
 - **Documentation tools** let agents running inside OxIDE read this documentation, so you can ask an agent how to do something in OxIDE. See [Ask your agent about OxIDE](doc:agents-and-docs).

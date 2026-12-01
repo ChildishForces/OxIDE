@@ -20,7 +20,40 @@ pub fn agent() -> AgentContribution {
         default_enabled: false,
         limits: None,
         subagents: None,
+        mcp_client: Some(mcp_client()),
+        skills: Some(skills),
     }
+}
+
+/// Gemini CLI as a client of the IDE's MCP server (D-693): `mcpServers`
+/// in its user settings, `~/.gemini/settings.json`.
+pub fn mcp_client() -> agents::McpClient {
+    agents::McpClient {
+        name: "Gemini CLI",
+        programs: &["gemini"],
+        config_path: |home| home.join(".gemini/settings.json"),
+        installed: |home| agents::find_program("gemini").is_some() || home.join(".gemini").is_dir(),
+        edit: |text, entry| {
+            let value = entry.map(|e| serde_json::json!({ "command": e.command, "args": e.args }));
+            let name = entry.map_or(oxide_workbench::agent_pages::CLIENT_SERVER_NAME, |e| {
+                &e.name
+            });
+            oxide_workbench::agent_pages::json_set(text, &["mcpServers"], name, value)
+        },
+        has: |text, name| oxide_workbench::agent_pages::json_has(text, &["mcpServers"], name),
+    }
+}
+
+/// Gemini CLI's skills (D-696): the project's `.gemini/skills`, then
+/// the user's.
+pub fn skills(home: &std::path::Path, project: &std::path::Path) -> Vec<agents::Skill> {
+    let mut all = agents::skills_in(&project.join(".gemini/skills"));
+    for s in agents::skills_in(&home.join(".gemini/skills")) {
+        if !all.iter().any(|x| x.name == s.name) {
+            all.push(s);
+        }
+    }
+    all
 }
 
 /// How to start it from what's in `dirs`.

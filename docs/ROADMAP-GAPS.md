@@ -288,15 +288,17 @@
 
 **Needs:** S3, S4 and S5 (and S7/S8 for the VCS tools).
 
-- [ ] Review changes with line notes sent back to the agent (§1 Get started with Air; Medium)
-- [ ] Agent registry (browse, install, update ACP agents) (§7 AI: Agent workspace; Medium)
-- [ ] More context for attachments: folders, commits, screen, skills (§7 AI: Agent workspace; Medium)
-- [ ] Review changes with code notes (§7 AI: Agent workspace; Medium)
-- [ ] User-configured MCP servers for agents (§7 AI: Agent workspace; Medium)
-- [ ] **Code intelligence tools for agents** (§7 AI: the IDE's MCP server; High)
-- [ ] Execution and run-configuration tools (§7 AI: the IDE's MCP server; Medium)
-- [ ] Editor, file, VCS and search tools (§7 AI: the IDE's MCP server; Medium)
-- [ ] MCP server for external clients over a network transport, with auto-configuration (§7 AI: the IDE's MCP server; Medium)
+- [x] Review changes with line notes sent back to the agent (§1 Get started with Air; Medium) (D-697)
+- [x] Agent registry (browse, install, update ACP agents) (§7 AI: Agent workspace; Medium) (D-695)
+- [x] More context for attachments: folders, commits, screen, skills (§7 AI: Agent workspace; Medium) (D-696)
+- [x] Review changes with code notes (§7 AI: Agent workspace; Medium) (D-697)
+- [x] User-configured MCP servers for agents (§7 AI: Agent workspace; Medium) (D-694)
+- [x] **Code intelligence tools for agents** (§7 AI: the IDE's MCP server; High) (D-692)
+- [x] Execution and run-configuration tools (§7 AI: the IDE's MCP server; Medium) (D-692)
+- [x] Editor, file, VCS and search tools (§7 AI: the IDE's MCP server; Medium) (D-692)
+- [x] MCP server for external clients over a network transport, with auto-configuration (§7 AI: the IDE's MCP server; Medium) (D-691, D-693)
+
+Done: D-690 to D-697.
 
 ### S12. Terminal, HTTP client and tools
 

@@ -190,6 +190,8 @@ pub struct Cx {
     replace: std::cell::RefCell<Option<Vec<String>>>,
     /// Quit, then start the app again with these arguments.
     relaunch: std::cell::RefCell<Option<Vec<String>>>,
+    /// Pictures of the window to write (PNG), after the next frame (D-696).
+    captures: std::cell::RefCell<Vec<std::path::PathBuf>>,
     close: std::cell::Cell<bool>,
     focus: std::cell::Cell<Option<TopId>>,
 }
@@ -197,6 +199,14 @@ pub struct Cx {
 impl Cx {
     pub fn request_redraw(&mut self) {
         self.redraw = true;
+    }
+
+    /// Draw the whole window to a PNG at `path` after the next frame (an
+    /// agent's screen context, D-696). Headless, the snapshot is the
+    /// picture: nothing is written.
+    pub fn capture_to(&self, path: std::path::PathBuf) {
+        self.captures.borrow_mut().push(path);
+        self.window.request_redraw();
     }
 
     /// The accessibility tree changed; push an update after the next frame.
@@ -797,6 +807,7 @@ impl Host {
             open: Default::default(),
             replace: Default::default(),
             relaunch: Default::default(),
+            captures: Default::default(),
             close: Default::default(),
             focus: Default::default(),
         };
@@ -1445,6 +1456,34 @@ impl Host {
             let t = Instant::now();
             top.adapter.update_if_active(|| view.accessibility(cx));
             report_stall("accessibility update", t);
+        }
+        // Pictures of the window asked for (an agent's screen context,
+        // D-696): the whole window drawn again, offscreen, to a PNG.
+        let captures: Vec<std::path::PathBuf> = cx.captures.borrow_mut().drain(..).collect();
+        for path in captures {
+            let mut scene = Scene::new(cx.scale);
+            let mut pcx = PaintCx {
+                scene: &mut scene,
+                text: &mut gfx.text,
+                size: cx.size,
+                scale: cx.scale,
+                redraw_at: None,
+                full: true,
+                damage: None,
+                blits: Vec::new(),
+            };
+            top.view.paint(&mut pcx, cx);
+            let size = (top.config.width, top.config.height);
+            let rgba = gfx.renderer.snapshot(
+                &gfx.gpu,
+                &scene,
+                &mut gfx.text,
+                size,
+                top.options.background.get(),
+            );
+            write_png(&path, size, &rgba);
+            cx.redraw = true;
+            cx.window.request_redraw();
         }
     }
 

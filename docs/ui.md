@@ -69,6 +69,7 @@ EventLoop<UiEvent>
 - **Timing:** CPU time is build + encode. The vsync wait inside `get_current_texture` is excluded. Present intervals are measured between presents, and `FrameTimer::pause()` stops idle gaps from counting as jank.
 
 - **Files dropped from other apps** (D-277): winit's `DroppedFile` (one per file) goes to the view like any event, `KitWindow` hands it to `WindowDelegate::file_dropped` with where it dropped. A drag from another app moves no cursor events, so on `HoveredFile`/`DroppedFile` the host asks the platform where the mouse is (`platform::mouse_in_window`; AppKit's `mouseLocationOutsideOfEventStream` on macOS, the last cursor position elsewhere).
+- **Pictures of the window** (D-696): `Cx::capture_to(path)` asks for one; after the next frame is presented, the host paints the whole window again into a scratch scene (`full: true`), renders it offscreen (`Renderer::snapshot`), writes the PNG and asks for another frame. Overlays in windows of their own aren't in it. Headless, nothing is written (the snapshot is the picture).
 
 ---
 
