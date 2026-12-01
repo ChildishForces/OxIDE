@@ -250,7 +250,7 @@
 - [x] Cherry-Pick Selected Changes (§4 Merge, rebase and cherry-pick; Medium)
 - [ ] Changelists (§4 Changelists; Medium)
 - [x] **Stash UI** (§4 Shelve and stash; High)
-- [ ] Shelf (§4 Shelve and stash; Medium)
+- [x] Shelf (§4 Shelve and stash; Medium)
 - [x] Create Patch (§4 Patches; Medium)
 - [x] Apply Patch (§4 Patches; Medium)
 - [x] **Undo Commit** (§4 Undoing changes; High)

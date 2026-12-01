@@ -207,6 +207,9 @@ pub mod workbench_actions {
     pub const GIT_APPLY_PATCH: Action = Action::new("git.applyPatch");
     pub const GIT_APPLY_PATCH_CLIPBOARD: Action = Action::new("git.applyPatchFromClipboard");
     pub const GIT_UNSTASH: Action = Action::new("git.unstash");
+    /// Shelve Changes… and Unshelve… (D-668).
+    pub const GIT_SHELVE: Action = Action::new("git.shelve");
+    pub const GIT_UNSHELVE: Action = Action::new("git.unshelve");
     /// In a diff: the next and previous difference (F7, ⇧F7; D-297).
     pub const DIFF_NEXT: Action = Action::new("diff.next");
     pub const DIFF_PREV: Action = Action::new("diff.previous");
@@ -587,6 +590,10 @@ enum PatchAnswer {
 enum StashDialogs {
     Stash(stash_dialogs::StashDialog),
     Unstash(stash_dialogs::UnstashDialog),
+    /// Shelve Changes' message, and the files (relative; none: all).
+    Shelve(history_dialogs::MessageDialog, Vec<String>),
+    /// Unshelve, with the shelves listed.
+    Unshelve(stash_dialogs::UnstashDialog, Vec<oxide_git::shelf::Shelf>),
 }
 
 /// A history operation waiting on a dialog (D-663).
@@ -1754,6 +1761,8 @@ pub struct Workbench {
     /// Patches (D-667): one to save (its text, the name suggested), a
     /// file to apply asked for, and what the system's panels answered.
     save_patch: Option<(String, String)>,
+    /// Where this project's shelves are (D-668): OxIDE's data for it.
+    shelf_store: Option<PathBuf>,
     open_patch: bool,
     patch_answers: Rc<RefCell<Vec<PatchAnswer>>>,
     /// A diff of one of several files asked for (D-661): the files, which,
@@ -2320,6 +2329,8 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (GIT_COMPARE_BRANCH, "Compare with Branch or Tag…"),
         (GIT_STASH, "Stash Changes…"),
         (GIT_UNSTASH, "Unstash Changes…"),
+        (GIT_SHELVE, "Shelve Changes…"),
+        (GIT_UNSHELVE, "Unshelve…"),
         (GIT_CREATE_PATCH, "Create Patch…"),
         (GIT_COPY_PATCH, "Copy as Patch to Clipboard"),
         (GIT_APPLY_PATCH, "Apply Patch…"),
@@ -2360,6 +2371,13 @@ impl Workbench {
         highlighter_for: HighlighterFor,
     ) -> Self {
         let root_dir_for_search = root_dir.clone();
+        // Shelves (D-668) in OxIDE's data for the project; tests set their
+        // own.
+        let shelf_store = if cfg!(test) {
+            None
+        } else {
+            state::project_dir(&root_dir).map(|d| d.join("shelf"))
+        };
         // The shell (D-108): dark, with the editor groups and tool windows
         // as rounded islands on it.
         let root = tree.add(Panel::new(column(false)).background(theme::SHELL));
@@ -3195,6 +3213,7 @@ impl Workbench {
             history_dialog: None,
             stash_dialog: None,
             save_patch: None,
+            shelf_store,
             open_patch: false,
             patch_answers: Rc::default(),
             pending_chain: None,
@@ -14965,6 +14984,8 @@ impl Workbench {
                             MenuItem::Separator,
                             MenuItem::Action(GIT_STASH),
                             MenuItem::Action(GIT_UNSTASH),
+                            MenuItem::Action(GIT_SHELVE),
+                            MenuItem::Action(GIT_UNSHELVE),
                             MenuItem::Separator,
                             MenuItem::Action(GIT_CREATE_PATCH),
                             MenuItem::Action(GIT_COPY_PATCH),
@@ -16023,6 +16044,11 @@ impl Workbench {
                         self.notice = Some(format!("Can't make the patch: {}", first_line(&e)))
                     }
                 },
+                git::Done::ShelfDiff {
+                    path,
+                    head,
+                    shelved,
+                } => self.open_diff_texts(tree, &path, head, shelved, "HEAD", "Shelved"),
                 git::Done::StashList(result) => match result {
                     Ok(list) => match self.stash_dialog.as_mut() {
                         Some(StashDialogs::Unstash(d)) => d.set_stashes(tree, list),
@@ -16033,7 +16059,12 @@ impl Workbench {
                                 .repo
                                 .as_ref()
                                 .map_or_else(|| self.root_dir.clone(), |r| r.root().to_path_buf());
-                            let d = stash_dialogs::UnstashDialog::show(tree, root, list);
+                            let d = stash_dialogs::UnstashDialog::show(
+                                tree,
+                                root,
+                                list,
+                                stash_dialogs::SavedKind::Stash,
+                            );
                             self.stash_dialog = Some(StashDialogs::Unstash(d));
                         }
                     },
@@ -19276,12 +19307,137 @@ impl Workbench {
         }
     }
 
+    /// The shelves as the Unshelve dialog lists them (D-668).
+    fn shelf_items(shelves: &[oxide_git::shelf::Shelf]) -> Vec<oxide_git::stash::Stash> {
+        shelves
+            .iter()
+            .map(|s| {
+                let c = oxide_git::Commit {
+                    time: s.time,
+                    ..oxide_git::Commit::default()
+                };
+                let first = s.message.lines().next().unwrap_or("").to_string();
+                let name = s.dir.to_string_lossy().into_owned();
+                oxide_git::stash::Stash {
+                    name: name.clone(),
+                    id: name,
+                    time: s.time,
+                    message: format!("{first}   ({}, {} files)", c.date(), s.files.len()),
+                }
+            })
+            .collect()
+    }
+
+    /// Unshelve… (D-668): the shelves to choose from.
+    fn open_unshelve(&mut self, tree: &mut WidgetTree) {
+        let Some(store) = self.shelf_store.clone() else {
+            return;
+        };
+        let shelves = oxide_git::shelf::list(&store);
+        if shelves.is_empty() {
+            self.notice = Some("Nothing is shelved".into());
+            return;
+        }
+        let root = self
+            .git
+            .repo
+            .as_ref()
+            .map_or_else(|| self.root_dir.clone(), |r| r.root().to_path_buf());
+        let items = Self::shelf_items(&shelves);
+        let d =
+            stash_dialogs::UnstashDialog::show(tree, root, items, stash_dialogs::SavedKind::Shelf);
+        self.stash_dialog = Some(StashDialogs::Unshelve(d, shelves));
+    }
+
     /// The stash's dialogs each frame (D-666).
     fn run_stash_dialog(&mut self, tree: &mut WidgetTree) {
         use oxide_git::stash;
         use stash_dialogs::UnstashAsk;
         match self.stash_dialog.as_mut() {
             None => {}
+            Some(StashDialogs::Shelve(d, files)) => {
+                let Some(answer) = d.sync(tree) else { return };
+                let files = std::mem::take(files);
+                self.stash_dialog = None;
+                let (Some(message), Some(store)) = (answer, self.shelf_store.clone()) else {
+                    return;
+                };
+                self.save_everything(tree);
+                self.git.run("Shelved the changes", move |root| {
+                    oxide_git::shelf::shelve(root, &store, &message, &files).map(|_| String::new())
+                });
+            }
+            Some(StashDialogs::Unshelve(..)) => {
+                // Out of `self` while it's handled: its asks need `self`.
+                let Some(StashDialogs::Unshelve(mut dlg, mut list)) = self.stash_dialog.take()
+                else {
+                    return;
+                };
+                let (d, shelves) = (&mut dlg, &mut list);
+                let shelf_of = |shelves: &[oxide_git::shelf::Shelf], name: &str| {
+                    shelves
+                        .iter()
+                        .find(|s| s.dir.to_string_lossy() == name)
+                        .cloned()
+                };
+                let root = self
+                    .git
+                    .repo
+                    .as_ref()
+                    .map_or_else(|| self.root_dir.clone(), |r| r.root().to_path_buf());
+                for ask in d.sync(tree) {
+                    match ask {
+                        UnstashAsk::Files(name) => {
+                            if let Some(s) = shelf_of(shelves, &name) {
+                                let files =
+                                    s.files.iter().map(|(k, p)| (*k, root.join(p))).collect();
+                                d.set_files(tree, &name, files);
+                            }
+                        }
+                        UnstashAsk::View(id, path) => {
+                            let Some(s) = shelf_of(shelves, &id) else {
+                                continue;
+                            };
+                            let rel = path
+                                .strip_prefix(&root)
+                                .map(|r| r.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            let shelved = oxide_git::shelf::text(&s, &rel).unwrap_or_default();
+                            self.git.spawn(move |r| {
+                                let head = oxide_git::cli::text_at_rev(r, "HEAD", &path)
+                                    .unwrap_or_default();
+                                git::Done::ShelfDiff {
+                                    path,
+                                    head,
+                                    shelved,
+                                }
+                            });
+                        }
+                        UnstashAsk::Apply { name, pop, .. } => {
+                            let Some(s) = shelf_of(shelves, &name) else {
+                                continue;
+                            };
+                            self.save_everything(tree);
+                            self.git.run("Unshelved the changes", move |root| {
+                                oxide_git::shelf::unshelve(root, &s, pop)
+                            });
+                        }
+                        UnstashAsk::Drop(name) => {
+                            if let Some(s) = shelf_of(shelves, &name) {
+                                if let Err(e) = oxide_git::shelf::delete(&s) {
+                                    self.notice = Some(e);
+                                }
+                                shelves.retain(|x| x.dir != s.dir);
+                                let items = Self::shelf_items(shelves);
+                                d.set_stashes(tree, items);
+                            }
+                        }
+                        UnstashAsk::Clear => {}
+                        UnstashAsk::Close => return,
+                    }
+                }
+                self.stash_dialog = Some(StashDialogs::Unshelve(dlg, list));
+            }
             Some(StashDialogs::Stash(d)) => {
                 let Some(answer) = d.sync(tree) else { return };
                 self.stash_dialog = None;
@@ -20537,6 +20693,26 @@ impl Workbench {
                 }
                 _ => self.notice = Some("The clipboard holds no patch".into()),
             }
+        } else if *action == GIT_SHELVE {
+            let files: Vec<String> = self
+                .commit
+                .for_rollback(tree)
+                .iter()
+                .filter_map(|f| self.repo_rel(&f.path))
+                .collect();
+            if self.git.repo.is_none() {
+                self.notice = Some("Not in a Git repository".into());
+            } else {
+                let d = history_dialogs::MessageDialog::show(
+                    tree,
+                    "Shelve Changes",
+                    "Shelved changes",
+                    "Shelve",
+                );
+                self.stash_dialog = Some(StashDialogs::Shelve(d, files));
+            }
+        } else if *action == GIT_UNSHELVE {
+            self.open_unshelve(tree);
         } else if *action == GIT_UNSTASH {
             self.git
                 .spawn(|root| git::Done::StashList(oxide_git::stash::list(root)));
@@ -23774,6 +23950,94 @@ mod tests {
             "fixup! add a"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The shelf (D-668) on a real repository: shelve with a message (the
+    /// tree clean), Unshelve lists it with its files and brings it back
+    /// (removed from the shelf); another shelved, then deleted.
+    #[test]
+    fn shelve_and_unshelve_through_the_dialogs() {
+        let dir = std::env::temp_dir().join(format!("oxide-shelfui-{}", std::process::id()));
+        let store = dir.with_extension("store");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&store);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "first"]);
+        std::fs::write(dir.join("a.txt"), "A\n").unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        wb.shelf_store = Some(store.clone());
+        let status = || oxide_git::cli::git(&dir, &["status", "--porcelain"]).unwrap_or_default();
+        let pump =
+            |wb: &mut Workbench, tree: &mut WidgetTree, until: &dyn Fn(&Workbench) -> bool| {
+                for _ in 0..400 {
+                    wb.run_git(tree);
+                    oxide_ui::kit::view::flush(tree);
+                    wb.run_stash_dialog(tree);
+                    if until(wb) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("timed out: {:?} {:?}", wb.notice, status())
+            };
+        perform(&mut wb, &mut tree, &GIT_SHELVE);
+        let Some(StashDialogs::Shelve(m, _)) = wb.stash_dialog.as_ref() else {
+            panic!("the message dialog");
+        };
+        m.answer_for_tests(&mut tree, "half done");
+        pump(&mut wb, &mut tree, &|_| status().is_empty());
+        assert_eq!(oxide_git::shelf::list(&store)[0].message, "half done");
+        // Unshelve: its file listed; brought back, the shelf gone.
+        perform(&mut wb, &mut tree, &GIT_UNSHELVE);
+        pump(
+            &mut wb,
+            &mut tree,
+            &|wb| matches!(&wb.stash_dialog, Some(StashDialogs::Unshelve(d, _)) if !d.files_for_tests().is_empty()),
+        );
+        let Some(StashDialogs::Unshelve(d, _)) = wb.stash_dialog.as_ref() else {
+            unreachable!()
+        };
+        let root = wb.git.repo.as_ref().unwrap().root().to_path_buf();
+        assert_eq!(d.files_for_tests(), [('M', root.join("a.txt"))]);
+        d.press_for_tests(0);
+        pump(&mut wb, &mut tree, &|_| status() == "M a.txt");
+        assert!(oxide_git::shelf::list(&store).is_empty());
+        assert!(wb.stash_dialog.is_none());
+        // Shelved again, then deleted (asked).
+        perform(&mut wb, &mut tree, &GIT_SHELVE);
+        let Some(StashDialogs::Shelve(m, _)) = wb.stash_dialog.as_ref() else {
+            panic!("the message dialog");
+        };
+        m.answer_for_tests(&mut tree, "again");
+        pump(&mut wb, &mut tree, &|_| status().is_empty());
+        perform(&mut wb, &mut tree, &GIT_UNSHELVE);
+        let Some(StashDialogs::Unshelve(d, _)) = wb.stash_dialog.as_ref() else {
+            panic!("the unshelve dialog");
+        };
+        d.press_for_tests(1);
+        wb.run_stash_dialog(&mut tree);
+        let Some(StashDialogs::Unshelve(d, _)) = wb.stash_dialog.as_ref() else {
+            panic!("still open");
+        };
+        d.confirm_for_tests();
+        wb.run_stash_dialog(&mut tree);
+        assert!(oxide_git::shelf::list(&store).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&store);
     }
 
     /// Patches (D-667) on a real repository: local changes copied as a

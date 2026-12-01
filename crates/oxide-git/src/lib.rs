@@ -24,6 +24,7 @@ pub mod patch;
 pub mod push;
 pub mod refs;
 pub mod rewrite;
+pub mod shelf;
 pub mod stage;
 pub mod stash;
 pub mod worktree;

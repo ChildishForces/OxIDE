@@ -196,6 +196,14 @@ If the remote has moved on, **Push Rejected** offers **Merge** or **Rebase** (yo
 - **As new branch:** a name here unstashes onto a new branch, made at the commit the stash was taken on.
 - **Drop** removes the selected stash, and **Clear** removes them all. Both ask first.
 
+## The shelf
+
+**Shelve Changes…** (Git menu) puts local changes aside under a message you write. It takes the Commit window's selected or ticked files, or all changes. The changes leave your working tree, new files included. Shelves are kept by OxIDE for the project, outside the repository, so they're never committed.
+
+**Unshelve…** lists the shelves, newest first, and the selected shelf's files. Double-click a file to compare its HEAD version with the shelved one.
+- **Unshelve** applies the shelf. By default its changes leave the shelf; untick **Remove successfully applied files from the shelf** to keep it.
+- **Delete** removes a shelf, after asking.
+
 ## Patches
 
 - **Create Patch…** (Git menu): saves your local changes as a patch file, untracked files included. If a file is selected in the Commit window, or files are ticked, only those go in.

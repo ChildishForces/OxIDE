@@ -139,6 +139,12 @@ pub enum Done {
         name: String,
         clipboard: bool,
     },
+    /// A shelved file's diff (D-668): its text at `HEAD`, as shelved.
+    ShelfDiff {
+        path: PathBuf,
+        head: String,
+        shelved: String,
+    },
     /// The stashes (D-666), for Unstash Changes.
     StashList(Result<Vec<oxide_git::stash::Stash>, String>),
     /// A stash's files (D-666).

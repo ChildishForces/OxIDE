@@ -109,8 +109,18 @@ impl StashDialog {
     }
 }
 
+/// Stashes, or shelves (D-668): the same dialog, its words and options
+/// each's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SavedKind {
+    #[default]
+    Stash,
+    Shelf,
+}
+
 #[derive(Clone, Default)]
 struct UnstashForm {
+    kind: SavedKind,
     pop: Rc<RefCell<Option<State<bool>>>>,
     index: Rc<RefCell<Option<State<bool>>>>,
     branch: Rc<RefCell<Option<State<String>>>>,
@@ -124,17 +134,25 @@ impl PartialEq for UnstashForm {
 
 impl Component for UnstashForm {
     fn body(&self, cx: &mut ViewCx) -> impl View {
-        let pop = cx.state(|| false);
+        let shelf = self.kind == SavedKind::Shelf;
+        let pop = cx.state(|| shelf);
         let index = cx.state(|| false);
         let branch = cx.state(String::new);
         *self.pop.borrow_mut() = Some(pop);
         *self.index.borrow_mut() = Some(index);
         *self.branch.borrow_mut() = Some(branch);
         vstack![
-            toggle("Pop stash", pop),
-            toggle("Reinstate index", index),
-            label("As new branch:").size(12.0).secondary(),
-            text_field("", branch).width(392.0),
+            toggle(
+                if shelf {
+                    "Remove successfully applied files from the shelf"
+                } else {
+                    "Pop stash"
+                },
+                pop
+            ),
+            (!shelf).then(|| toggle("Reinstate index", index)),
+            (!shelf).then(|| label("As new branch:").size(12.0).secondary()),
+            (!shelf).then(|| text_field("", branch).width(392.0)),
         ]
         .spacing(8.0)
         .padding(4.0)
@@ -179,24 +197,45 @@ pub struct UnstashDialog {
     shared: Rc<RefCell<Shared>>,
     lists: Rc<Cell<Option<(WidgetId, WidgetId)>>>,
     form: UnstashForm,
+    kind: SavedKind,
     /// Drop or Clear asked about: its question and what it does.
     confirm: Option<Confirm>,
 }
 
 impl UnstashDialog {
-    pub fn show(tree: &mut WidgetTree, root: PathBuf, stashes: Vec<Stash>) -> Self {
+    /// For `kind`: stashes (Unstash Changes) or shelves (Unshelve), each
+    /// as a `Stash` (a shelf's name and id: its folder).
+    pub fn show(
+        tree: &mut WidgetTree,
+        root: PathBuf,
+        stashes: Vec<Stash>,
+        kind: SavedKind,
+    ) -> Self {
         let first = stashes.first().map(|s| s.name.clone());
         let shared = Rc::new(RefCell::new(Shared {
             stashes,
             root,
             ..Default::default()
         }));
-        let form = UnstashForm::default();
+        let form = UnstashForm {
+            kind,
+            ..Default::default()
+        };
+        let shelf = kind == SavedKind::Shelf;
         let lists: Rc<Cell<Option<(WidgetId, WidgetId)>>> = Rc::default();
         let (sh, f, l) = (shared.clone(), form.clone(), lists.clone());
+        let (title, buttons): (&str, &[&str]) = if shelf {
+            ("Unshelve Changes", &["Unshelve", "Delete", "Cancel"])
+        } else {
+            (
+                "Unstash Changes",
+                &["Apply Stash", "Drop", "Clear", "Cancel"],
+            )
+        };
+        let cancel = buttons.len() - 1;
         let (overlay, choice) = Dialog::show_with(
             tree,
-            "Unstash Changes",
+            title,
             &[],
             Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
                 let frame = |tree: &mut WidgetTree, h: f32| {
@@ -219,7 +258,7 @@ impl UnstashDialog {
                             .color(oxide_ui::theme::UI_TEXT_SECONDARY),
                     );
                 };
-                heading(tree, "Stashes");
+                heading(tree, if shelf { "Shelves" } else { "Stashes" });
                 let top = frame(tree, 150.0);
                 let (s1, s2) = (sh.clone(), sh.clone());
                 let n = sh.borrow().stashes.len();
@@ -232,7 +271,7 @@ impl UnstashDialog {
                             .map(|s| format!("{}   {}", s.name, s.message))
                             .unwrap_or_default()
                     })
-                    .labeled("Stashes")
+                    .labeled(if shelf { "Shelves" } else { "Stashes" })
                     .on_select(move |_, i| {
                         let mut s = s2.borrow_mut();
                         s.selected = i;
@@ -245,7 +284,14 @@ impl UnstashDialog {
                 if let Some(l) = tree.get_mut::<ListView>(stashes) {
                     l.selected = (n > 0).then_some(0);
                 }
-                heading(tree, "Changes in the stash (double-click one for its diff)");
+                heading(
+                    tree,
+                    if shelf {
+                        "Changes on the shelf (double-click one for its diff)"
+                    } else {
+                        "Changes in the stash (double-click one for its diff)"
+                    },
+                );
                 let bottom = frame(tree, 130.0);
                 let (s3, s4) = (sh.clone(), sh.clone());
                 let files = tree.add_child(
@@ -260,7 +306,7 @@ impl UnstashDialog {
                             })
                             .unwrap_or_default()
                     })
-                    .labeled("Files in the stash")
+                    .labeled("Files")
                     .on_activate(move |_, i| {
                         let mut s = s4.borrow_mut();
                         let id = s.stashes.get(s.selected).map(|x| x.id.clone());
@@ -273,9 +319,9 @@ impl UnstashDialog {
                 tree.set_focus(Some(stashes));
                 l.set(Some((stashes, files)));
             })),
-            &["Apply Stash", "Drop", "Clear", "Cancel"],
+            buttons,
             0,
-            3,
+            cancel,
         );
         if let Some(name) = first {
             shared.borrow_mut().asks.push(UnstashAsk::Files(name));
@@ -286,6 +332,7 @@ impl UnstashDialog {
             shared,
             lists,
             form,
+            kind,
             confirm: None,
         }
     }
@@ -378,7 +425,7 @@ impl UnstashDialog {
                 });
                 out.push(UnstashAsk::Close);
             }
-            1 | 2 => {
+            1 | 2 if !(c == 2 && self.kind == SavedKind::Shelf) => {
                 let ask = if c == 1 {
                     match self.selected() {
                         Some(n) => UnstashAsk::Drop(n),
@@ -388,6 +435,10 @@ impl UnstashDialog {
                     UnstashAsk::Clear
                 };
                 let (title, msg) = match &ask {
+                    UnstashAsk::Drop(_) if self.kind == SavedKind::Shelf => (
+                        "Delete Shelf",
+                        "Delete the selected shelf? Its changes are lost.".to_string(),
+                    ),
                     UnstashAsk::Drop(n) => {
                         ("Drop Stash", format!("Drop {n}? Its changes are lost."))
                     }
@@ -396,7 +447,12 @@ impl UnstashDialog {
                         "Drop every stash? Their changes are lost.".to_string(),
                     ),
                 };
-                let (o, ch) = Dialog::show(tree, title, &[&msg], &["Drop", "Cancel"], 0, 1);
+                let ok = if self.kind == SavedKind::Shelf {
+                    "Delete"
+                } else {
+                    "Drop"
+                };
+                let (o, ch) = Dialog::show(tree, title, &[&msg], &[ok, "Cancel"], 0, 1);
                 self.confirm = Some((o, ch, ask));
             }
             _ => {

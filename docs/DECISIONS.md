@@ -9895,6 +9895,22 @@ IntelliJ's patches, as files git can apply.
     - The log's Create Patch suggested `<hash>.patch`; the patch was saved and applied after resetting.
   - **Not checked live:** the native save and open panels. A headless snapshot has no window to put a sheet on.
 
+### D-668 · The shelf: Shelve Changes and Unshelve
+
+IntelliJ's shelf: changes put aside apart from Git's stash, under a message.
+
+- **Where shelves live:** a folder each in OxIDE's data for the project (`state::project_dir`/shelf). IntelliJ keeps its own under `.idea/shelf`. They're never in the repository. Tests use a folder of their own.
+- **What a shelf holds:** `changes.patch` (D-667's local patch, untracked files included), `message.txt`, `files.txt` (status letter and path) and `files/` with the texts as they were. The texts let a file's diff show without applying anything.
+- **Shelve Changes…:** the message dialog (D-663), then the Commit window's selected or ticked files, or all changes, are shelved. They leave the working tree: tracked files back to `HEAD`, new files removed.
+- **Unshelve…:** D-666's dialog, generalized (`SavedKind`), lists the shelves and their files.
+  - Double-clicking a file compares its `HEAD` text with the shelved one.
+  - Unshelve applies the patch (plain, else three-way). It removes the shelf when "Remove successfully applied files from the shelf" is ticked, as it is by default in IntelliJ.
+  - Delete asks first.
+- **Differences from IntelliJ:** IntelliJ shows the shelf as a tab in the Commit tool window, with drag and drop, restoring deleted shelves and importing patches. Here it's a dialog, and Unshelve applies the whole shelf, not chosen files.
+- **Verified:**
+  - **oxide-git test:** shelve a change and a new file, the tree clean; listed with its message and files; a shelved text; unshelve restored both and removed the shelf.
+  - **Workbench test on a real repository, through the dialogs:** shelved with a message; Unshelve listed `a.txt` and brought it back; shelved again, then deleted after asking.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
