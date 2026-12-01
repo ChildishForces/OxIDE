@@ -716,3 +716,25 @@ fn b() {}
     assert_eq!(statement_swap(t, &rope, 9, false), Some((0..=5, 7..=9)));
     assert_eq!(statement_swap(t, &rope, 6, true), None, "a blank line");
 }
+
+/// Highlighting a whole big document takes time in proportion to it:
+/// each capture paints only the rows it covers (D-838). Painting every
+/// capture into every row made 20,000 lines take minutes; the result is
+/// what painting row by row gives.
+#[test]
+fn highlighting_many_rows_is_linear() {
+    let src = "fn f() { let x = \"s\"; // c\n}\n".repeat(20_000);
+    let rope = Rope::from_str(&src);
+    let doc = SyntaxDoc::new(rust(), &Languages::none(), &rope);
+    let t = Instant::now();
+    let all = doc.highlight_lines(&rope, 0..rope.len_lines());
+    assert!(t.elapsed().as_secs_f64() < 3.0, "{:?}", t.elapsed());
+    for row in [0, 1, 5_000, 19_999] {
+        assert_eq!(
+            all[row],
+            doc.highlight_lines(&rope, row..row + 1)[0],
+            "row {row}"
+        );
+    }
+    assert!(!all[0].is_empty());
+}

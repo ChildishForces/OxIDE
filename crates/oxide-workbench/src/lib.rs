@@ -11556,6 +11556,7 @@ impl Workbench {
         if self.run.task_pending() && self.waker.is_some() {
             self.save_all(tree);
             self.run.styler = Some(self.syntax.code_styler());
+            self.run.highlighter = Some(self.syntax.highlighter());
         }
         let out = self.run.sync(tree, self.waker.as_ref());
         for p in &out.open {

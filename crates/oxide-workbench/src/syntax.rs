@@ -558,6 +558,21 @@ impl Syntax {
         })
     }
 
+    /// [`code_styler`](Self::code_styler)'s work for any thread (D-838):
+    /// the text's highlight layers by extension (none without a grammar),
+    /// mapped to colours by the caller on the UI thread.
+    pub fn highlighter(&self) -> crate::console::Highlighter {
+        let languages = self.languages.clone();
+        Arc::new(move |lang: &str, code: &str| {
+            let Some(grammar) = languages.get(if lang.is_empty() { "text" } else { lang }) else {
+                return Vec::new();
+            };
+            let rope = Rope::from_str(code);
+            let doc = oxide_syntax::SyntaxDoc::new(grammar, &languages, &rope);
+            doc.highlight_layers(&rope, 0..rope.len_lines())
+        })
+    }
+
     pub fn code_styler(&self) -> oxide_ui::kit::widgets::CodeStyler {
         let languages = self.languages.clone();
         Rc::new(move |lang: &str, code: &str| {

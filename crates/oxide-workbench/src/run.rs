@@ -424,6 +424,17 @@ pub struct Run {
     pub styler: Option<crate::console::Styler>,
     /// The theme the styled output was highlighted in.
     styled_theme: u64,
+    /// Works out styled output's highlighting on a worker (D-838), set by
+    /// the workbench; without it, `styler` does on the UI thread.
+    pub highlighter: Option<crate::console::Highlighter>,
+    /// Highlighting being worked out: a job's number, its console and
+    /// region; and where the workers' answers arrive.
+    highlighting: Vec<(u64, std::rc::Weak<RefCell<ConsoleDoc>>, u64)>,
+    highlight_jobs: u64,
+    highlighted: Option<(
+        std::sync::mpsc::Sender<Highlighted>,
+        std::sync::mpsc::Receiver<Highlighted>,
+    )>,
     /// The tab bar and the deck of outputs, once built.
     ids: Rc<Cell<Option<(WidgetId, WidgetId)>>>,
     /// The toolbar, its clicks, and which buttons were last enabled.
@@ -472,6 +483,9 @@ pub struct Run {
     pub autotest_delay: u64,
     settings_menu: Option<(WidgetId, Rc<Cell<Option<usize>>>)>,
 }
+
+/// A highlighting job's number and its layers (D-838).
+type Highlighted = (u64, Vec<oxide_syntax::Layer>);
 
 /// Set Auto-Test Delay's choices: 1 to this many seconds (IntelliJ's
 /// `AdjustAutotestDelayActionGroup.MAX_DELAY`).
@@ -1116,6 +1130,21 @@ impl Run {
                 | TabRequest::Drag(_) => {}
             }
         }
+        // Highlighting worked out on workers (D-838).
+        if let Some((_, rx)) = &self.highlighted {
+            for (job, layers) in rx.try_iter() {
+                let Some(i) = self.highlighting.iter().position(|(j, _, _)| *j == job) else {
+                    continue;
+                };
+                let (_, doc, region) = self.highlighting.remove(i);
+                if let Some(doc) = doc.upgrade() {
+                    doc.borrow_mut().apply_layers(region, layers);
+                    if let Some(t) = self.tabs.iter().find(|t| Rc::ptr_eq(&t.doc, &doc)) {
+                        show_changes(tree, t.editor, &t.doc);
+                    }
+                }
+            }
+        }
         // Highlighted output follows a theme change (D-801).
         let theme = oxide_ui::theme::generation();
         if theme != self.styled_theme {
@@ -1207,7 +1236,29 @@ impl Run {
                         out.show |= t.tool.as_ref().is_some_and(|t| t.on_err);
                     }
                     Chunk::System(s) => doc.write(&s, Kind::System),
-                    Chunk::Styled(text, ext) => doc.write_styled(&text, &ext, self.styler.as_ref()),
+                    Chunk::Styled(text, ext) => match (&self.highlighter, waker) {
+                        // Plain now, its colours from a worker (D-838):
+                        // a big response never holds the UI thread.
+                        (Some(h), Some(w)) => {
+                            let region = doc.write_styled_later(&text, &ext);
+                            self.highlight_jobs += 1;
+                            let job = self.highlight_jobs;
+                            self.highlighting.push((job, Rc::downgrade(&t.doc), region));
+                            let tx = self
+                                .highlighted
+                                .get_or_insert_with(std::sync::mpsc::channel)
+                                .0
+                                .clone();
+                            let (h, w) = (h.clone(), w.clone());
+                            let _ = std::thread::Builder::new()
+                                .name("console highlight".into())
+                                .spawn(move || {
+                                    let _ = tx.send((job, h(&ext, &text)));
+                                    w.wake();
+                                });
+                        }
+                        _ => doc.write_styled(&text, &ext, self.styler.as_ref()),
+                    },
                     Chunk::Link(text, target) => doc.write_hyperlink(&text, &target),
                     Chunk::Edit(path, f) => out.edits.push((path, f)),
                     Chunk::Exit(code) => {

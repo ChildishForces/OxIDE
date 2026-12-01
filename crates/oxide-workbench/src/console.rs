@@ -486,14 +486,33 @@ pub struct ConsoleDoc {
     /// The IDE's own links (D-632: a failed comparison's `<Click to see
     /// difference>`): line, byte range, and what the link is for.
     hyperlinks: Vec<(usize, Range<usize>, String)>,
-    /// Highlighted text (D-801, a response's body): its first line, its
-    /// extension and text, styled again when the theme changes.
-    regions: Vec<(usize, String, String)>,
+    /// Highlighted text (D-801, a response's body), styled again when
+    /// the theme changes.
+    regions: Vec<Region>,
+    next_region: u64,
+}
+
+/// A run of highlighted lines.
+struct Region {
+    id: u64,
+    first: usize,
+    ext: String,
+    text: String,
+    /// Its highlighting worked out on a worker (D-838): kept, so a theme
+    /// change only maps it to colours again. `None` while it's being
+    /// worked out (shown plain meanwhile), or styled at once by a styler.
+    layers: Option<std::sync::Arc<Vec<oxide_syntax::Layer>>>,
+    pending: bool,
 }
 
 /// Highlights text as a file of an extension's: each line's byte ranges
 /// and styles (the workbench's grammars, `Syntax::code_styler`).
 pub type Styler = oxide_ui::kit::widgets::CodeStyler;
+
+/// Works out text's highlighting as a file of an extension's, on any
+/// thread (D-838): its layers, mapped to the theme's colours on the UI
+/// thread (`Syntax::highlighter`).
+pub type Highlighter = Arc<dyn Fn(&str, &str) -> Vec<oxide_syntax::Layer> + Send + Sync>;
 
 fn style_for(kind: Kind, sgr: Sgr) -> Style {
     let (color, italic) = match kind {
@@ -614,9 +633,9 @@ impl ConsoleDoc {
                 *l = l.saturating_sub(n);
                 keep
             });
-            self.regions.retain_mut(|(l, _, _)| {
-                let keep = *l >= n;
-                *l = l.saturating_sub(n);
+            self.regions.retain_mut(|r| {
+                let keep = r.first >= n;
+                r.first = r.first.saturating_sub(n);
                 keep
             });
             self.dropped += n;
@@ -652,8 +671,114 @@ impl ConsoleDoc {
             }
             self.put_spans(line, spans.get(i).map_or(&[][..], Vec::as_slice), plain);
         }
-        self.regions
-            .push((first, ext.to_string(), text.to_string()));
+        self.next_region += 1;
+        self.regions.push(Region {
+            id: self.next_region,
+            first,
+            ext: ext.to_string(),
+            text: text.to_string(),
+            layers: None,
+            pending: false,
+        });
+    }
+
+    /// `text`, to be highlighted as a file of extension `ext` is, from a
+    /// new line: plain now, its colours when [`apply_layers`] gives its
+    /// highlighting (worked out off the UI thread, D-838). Gives the
+    /// region's id.
+    ///
+    /// [`apply_layers`]: Self::apply_layers
+    pub fn write_styled_later(&mut self, text: &str, ext: &str) -> u64 {
+        if self.lines.last().is_some_and(|l| !l.is_empty()) {
+            self.newline();
+        }
+        let first = self.last();
+        let plain = style_for(Kind::Out, Sgr::default());
+        for (i, line) in text.split('\n').enumerate() {
+            if i > 0 {
+                self.newline();
+            }
+            self.put(line, plain);
+        }
+        self.next_region += 1;
+        self.regions.push(Region {
+            id: self.next_region,
+            first,
+            ext: ext.to_string(),
+            text: text.to_string(),
+            layers: None,
+            pending: true,
+        });
+        self.next_region
+    }
+
+    /// Region `id`'s highlighting arrived: its lines take its colours (if
+    /// they're still there).
+    pub fn apply_layers(&mut self, id: u64, layers: Vec<oxide_syntax::Layer>) {
+        let Some(i) = self.regions.iter().position(|r| r.id == id) else {
+            return;
+        };
+        self.regions[i].layers = Some(std::sync::Arc::new(layers));
+        self.regions[i].pending = false;
+        self.style_region(i);
+    }
+
+    /// A region's lines styled from its layers, in the current theme.
+    fn style_region(&mut self, i: usize) {
+        let Some(layers) = self.regions[i].layers.clone() else {
+            return;
+        };
+        let first = self.regions[i].first;
+        let text = std::mem::take(&mut self.regions[i].text);
+        let n = text.split('\n').count();
+        let styles = crate::syntax_theme::layer_styles((*layers).clone(), n);
+        let spans: Vec<Vec<(Range<usize>, SpanStyle)>> = styles
+            .into_iter()
+            .map(|line| line.into_iter().map(|(r, h)| (r, h.span_style())).collect())
+            .collect();
+        self.set_region_spans(first, &text, &spans);
+        self.regions[i].text = text;
+    }
+
+    /// Lines from `first` (as long as they still hold `text`'s) take
+    /// `spans`, the rest plain.
+    fn set_region_spans(
+        &mut self,
+        first: usize,
+        text: &str,
+        spans: &[Vec<(Range<usize>, SpanStyle)>],
+    ) {
+        let plain = style_for(Kind::Out, Sgr::default());
+        for (i, line) in text.split('\n').enumerate() {
+            let l = first + i;
+            if l >= self.lines.len() || self.lines[l] != line {
+                break;
+            }
+            let mut seg: Vec<(Range<usize>, Style)> = Vec::new();
+            let mut at = 0;
+            for (r, s) in spans.get(i).map_or(&[][..], Vec::as_slice) {
+                if r.start < at || r.end > line.len() || r.start >= r.end {
+                    continue;
+                }
+                if at < r.start {
+                    seg.push((at..r.start, plain));
+                }
+                seg.push((
+                    r.clone(),
+                    Style {
+                        color: Paint::Fixed(s.color),
+                        bold: s.bold,
+                        italic: s.italic,
+                    },
+                ));
+                at = r.end;
+            }
+            if at < line.len() {
+                seg.push((at..line.len(), plain));
+            }
+            self.spans[l] = seg;
+            self.touch(l);
+        }
     }
 
     /// A line's text with its highlighted ranges, the rest `plain`.
@@ -677,42 +802,40 @@ impl ConsoleDoc {
         self.put(&line[at..], plain);
     }
 
-    /// Highlight the highlighted regions again (the theme changed).
+    /// Highlight the highlighted regions again (the theme changed): those
+    /// worked out on a worker from their kept layers (no parse), others
+    /// by `styler`; those still being worked out get the theme when they
+    /// arrive.
     pub fn restyle(&mut self, styler: &Styler) {
-        let plain = style_for(Kind::Out, Sgr::default());
-        for (first, ext, text) in self.regions.clone() {
-            let spans = styler(&ext, &text);
-            for (i, line) in text.split('\n').enumerate() {
-                let l = first + i;
-                if l >= self.lines.len() || self.lines[l] != line {
-                    break;
-                }
-                let mut seg: Vec<(Range<usize>, Style)> = Vec::new();
-                let mut at = 0;
-                for (r, s) in spans.get(i).map_or(&[][..], Vec::as_slice) {
-                    if r.start < at || r.end > line.len() || r.start >= r.end {
-                        continue;
-                    }
-                    if at < r.start {
-                        seg.push((at..r.start, plain));
-                    }
-                    seg.push((
-                        r.clone(),
-                        Style {
-                            color: Paint::Fixed(s.color),
-                            bold: s.bold,
-                            italic: s.italic,
-                        },
-                    ));
-                    at = r.end;
-                }
-                if at < line.len() {
-                    seg.push((at..line.len(), plain));
-                }
-                self.spans[l] = seg;
-                self.touch(l);
+        for i in 0..self.regions.len() {
+            if self.regions[i].pending {
+                continue;
             }
+            if self.regions[i].layers.is_some() {
+                self.style_region(i);
+                continue;
+            }
+            let (first, text) = (
+                self.regions[i].first,
+                std::mem::take(&mut self.regions[i].text),
+            );
+            let spans = styler(&self.regions[i].ext, &text);
+            self.set_region_spans(first, &text, &spans);
+            self.regions[i].text = text;
         }
+    }
+
+    /// Line `line`'s styled runs and their colours (tests, and anyone
+    /// reading what's shown).
+    pub fn line_colors(&self, line: usize) -> Vec<(Range<usize>, Color)> {
+        self.spans
+            .get(line)
+            .map(|s| {
+                s.iter()
+                    .map(|(r, st)| (r.clone(), st.color.get()))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Whether anything in it is highlighted.

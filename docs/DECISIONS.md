@@ -11134,6 +11134,23 @@ Seen live (headless, `/tmp/oxide-s12/tools`, scratch state): Edit opens Edit Too
 - **Methods:** ureq refused methods outside HTTP's standard set (`PROPFIND`, `MKCOL`: "not valid for HTTP version HTTP/1.1"); requests now allow them (`allow_non_standard_methods`), as a request file may name any upper-case method (D-807).
 - **Tests:** `oxide-net`'s `redirects_keep_credentials_to_their_origin` (two local servers on different ports: the other origin gets no `Authorization` or `Cookie`, the same origin does, a 303's GET has no body headers), `origins`, `non_standard_methods_are_sent`; all three failed before the change.
 
+### D-835 · A request run can always be stopped and never panics on what's typed (review of S12's HTTP Client)
+
+- **Stop:** a request is sent on a thread of its own (`exec::send_cancellable`) and the run returns as soon as Stop is asked, mid-request too; the connection is left to end within its timeouts and its answer is dropped. Nothing of a stopped request is written: no `>>` file, no history, no response file, no `<>` reference.
+- **An overall cap:** besides `@timeout` (the gap allowed between packets, 60 s) and `@connection-timeout`, a request takes at most 10 minutes altogether (`TOTAL_TIMEOUT`), so a server trickling a byte a minute ends too. IntelliJ documents no overall limit; 10 minutes is ours, far above any normal answer.
+- **No panics:** `@timeout 99999999999999999999999` panicked in `Duration::from_secs_f64`, on the UI thread on each edit (the file is parsed for its ▶s); a duration too big is now none (`try_from_secs_f64`). A test parses every prefix of a file with each construct.
+- **Bounded dynamic variables:** `$random.alphabetic(n)`, `.alphanumeric(n)` and `.hexadecimal(n)` make at most 100,000 characters (`MAX_RANDOM_LEN`), and the run says so when it clamped; `$random.integer(from, to)` works in i128, so extreme bounds don't overflow.
+- **Tests:** `run::tests::stop_ends_a_request_in_flight_and_writes_nothing` (a server sending a byte every 100 ms; Stop after 300 ms returns at once, nothing written), `parse::tests::durations`, `any_text_parses`, `vars::tests::dynamic_values_are_bounded`.
+
+### D-838 · Big responses: shown in part, highlighted off the UI thread, highlighting linear (review of S12's HTTP Client)
+
+The review measured a formatted JSON response's highlighting on the UI thread (`ConsoleDoc::write_styled` from `Run::sync`, again on a theme change): 32 KB 25 ms, 167 KB 0.45 s, 337 KB 1.7 s, 3.5 MB 189 s.
+- **The quadratic step was general:** `oxide-syntax`'s `paint` painted every capture into every row (rows × captures) for any highlight of many rows. It now paints each capture only into the rows it covers (a binary search of the rows' starts), in the same order, so the result is the same. After, with the real JSON grammar (release, same documents): 32 KB 7.4 ms, 167 KB 17 ms, 337 KB 35 ms, 3.5 MB 0.55 s (230,000 lines), all of it now on a worker.
+- **Off the UI thread:** a task's styled output (`Chunk::Styled`) is written plain at once and its highlight layers are worked out on a worker (`Syntax::highlighter`, `console::Highlighter`; the run's waker brings them back); the UI thread only maps them to the theme's colours (7.8 ms for the 3.5 MB document's 230,000 lines). A theme change maps the kept layers again without parsing (`ConsoleDoc::apply_layers`, `restyle`). Without a waker (tests) the old synchronous styler is used.
+- **Shown in part:** the Run window shows a response's first 1 MB (`run::SHOWN_MAX`), cut at a line, then "The response is 3.58 MB: its first 1.05 MB are shown. All of it is in the response file." The response file and `>>` files hold all of it. IntelliJ also limits what its viewer shows of a big response; its exact limit isn't documented, so 1 MB is ours.
+- **HTML formatting** lower-cased the rest of the body for each `<script>`, `<style>`, `<pre>` or `<textarea>` (quadratic); the body is lower-cased once now.
+- **Tests:** `oxide-syntax`'s `highlighting_many_rows_is_linear` (40,000 rows; it took over 6 s before, 0.2 s after, and matches row-by-row highlighting), `format::scale::raw_elements_format_in_linear_time` (40,000 raw elements: 5.9 s before), `run::tests::big_responses_are_cut_and_highlighted_elsewhere` (3.5 MB of JSON cut with the note; a region's layers applied to the console's lines).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
