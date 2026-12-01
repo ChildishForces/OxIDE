@@ -56,6 +56,14 @@ use tree_sitter::{InputEdit, Language, Node, Parser, Point, Query, QueryCursor, 
 /// kinds ([`Grammar::with_kind_fields`]).
 pub type KindField = (&'static str, &'static str, &'static [&'static str]);
 
+/// A language's reading of a symbol node that has no `name` field
+/// (D-670): given its node kind, its first named child's kind and its
+/// first lines (up to 200 bytes), its label and, optionally, a finer kind
+/// (its icon, its children's parent kind); `None` when it isn't a symbol
+/// after all (a Markdown section with no heading).
+pub type LabelOf =
+    fn(kind: &str, first_child: Option<&str>, head: &str) -> Option<(String, Option<&'static str>)>;
+
 /// A language's grammar, highlight query and (optionally) injection query.
 pub struct Grammar {
     pub name: &'static str,
@@ -90,6 +98,8 @@ pub struct Grammar {
     /// The last pattern that captures a node wins, as in Neovim's queries
     /// (a plugin's, D-378); else the first, tree-sitter's rule.
     last_pattern_wins: bool,
+    /// Symbols' labels read by the language (D-670).
+    labels: Option<LabelOf>,
     /// Captures that aren't colours (Neovim's `@spell`, `@nospell`,
     /// `@conceal`, and `@_private` ones used only by predicates), by index.
     not_colours: Vec<bool>,
@@ -140,6 +150,7 @@ impl Grammar {
             locals: (Vec::new(), Vec::new()),
             visibility: None,
             last_pattern_wins: false,
+            labels: None,
             not_colours,
         })
     }
@@ -158,6 +169,14 @@ impl Grammar {
     /// `struct` or `enum`.
     pub fn with_kind_fields(mut self, fields: &[KindField]) -> Self {
         self.kind_fields = fields.to_vec();
+        self
+    }
+
+    /// Symbols' labels (and finer kinds) read by the language rather than
+    /// from a `name` field (D-670): a Markdown section is its heading's
+    /// text, and only a section with a heading is a symbol.
+    pub fn with_labels(mut self, of: LabelOf) -> Self {
+        self.labels = Some(of);
         self
     }
 
@@ -434,6 +453,32 @@ fn end_of(start: usize, start_point: (usize, usize), text: &str) -> (usize, Poin
     )
 }
 
+/// Whether `n` is one of the grammar's scopes: of a scope kind, and, if
+/// the language reads that kind's symbols' labels, a symbol (D-670: a
+/// Markdown section with a heading, not the text before the first one).
+fn is_scope(grammar: &Grammar, n: Node, rope: &Rope) -> bool {
+    grammar.scope_kinds.contains(&n.kind())
+        && (grammar.labels.is_none()
+            || symbol_kind(grammar, n.kind()).is_none()
+            || labelled(grammar, n, Some(rope)).is_some())
+}
+
+/// The last row of `n` with text on it (D-670): not a row it merely ends
+/// at the start of (a Markdown section ends where the next heading
+/// starts), nor blank rows at its end.
+fn text_end_row(n: Node, rope: &Rope) -> usize {
+    let (a, e) = (n.start_position().row, n.end_position());
+    let mut b = if e.column == 0 && e.row > a {
+        e.row - 1
+    } else {
+        e.row
+    };
+    while b > a && b < rope.len_lines() && rope.line(b).chars().all(char::is_whitespace) {
+        b -= 1;
+    }
+    b
+}
+
 /// The blocks containing `line` that the grammar lists as scopes (D-141),
 /// as (first line, last line), outermost first; one-line blocks are left
 /// out (they'd never need a header).
@@ -464,8 +509,8 @@ pub(crate) fn scopes_at(
     let mut out = Vec::new();
     let mut node = Some(tree.root_node());
     while let Some(n) = node {
-        let (a, b) = (n.start_position().row, n.end_position().row);
-        if b > a && grammar.scope_kinds.contains(&n.kind()) {
+        let (a, b) = (n.start_position().row, text_end_row(n, rope));
+        if b > a && is_scope(grammar, n, rope) {
             out.push((a, b));
         }
         if n.id() == target.id() {
@@ -512,16 +557,20 @@ pub(crate) fn blocks_in(
             let kind = node.kind();
             let (a, b) = (node.start_position().row, node.end_position().row);
             if grammar.scope_kinds.contains(&kind) {
-                // From its body (the `{`), so a signature over several
-                // lines stays in view (D-214).
-                match node.child_by_field_name("body") {
-                    Some(body) if body.end_position().row > body.start_position().row => {
-                        push(body.start_position().row, body.end_position().row)
+                if !is_scope(grammar, node, rope) {
+                    // Not a scope after all (D-670): what's inside it may be.
+                } else {
+                    // From its body (the `{`), so a signature over several
+                    // lines stays in view (D-214).
+                    match node.child_by_field_name("body") {
+                        Some(body) if body.end_position().row > body.start_position().row => {
+                            push(body.start_position().row, body.end_position().row)
+                        }
+                        _ => push(a, text_end_row(node, rope).max(a)),
                     }
-                    _ => push(a, b),
                 }
             } else if grammar.fold_kinds.contains(&kind) {
-                push(a, b);
+                push(a, text_end_row(node, rope).min(b));
             } else if grammar.fold_runs.contains(&kind) {
                 // The first of a run: through the last that follows it on
                 // the next line.
@@ -624,6 +673,11 @@ fn node_symbol_kind(grammar: &Grammar, n: Node) -> Option<(&'static str, &'stati
 /// The symbol kind of `n`, a symbol node: its node kind, or the node
 /// kind of the field that tells it apart ([`Grammar::with_kind_fields`]).
 fn refined_kind(grammar: &Grammar, n: Node, kind: &'static str) -> &'static str {
+    if grammar.labels.is_some() {
+        return labelled(grammar, n, None)
+            .and_then(|(_, k)| k)
+            .unwrap_or(kind);
+    }
     grammar
         .kind_fields
         .iter()
@@ -684,6 +738,33 @@ fn visibility(grammar: &Grammar, n: Node, kind: &str, rope: &Rope) -> Option<Vis
     )
 }
 
+/// What the language's [`LabelOf`] makes of `n` (D-670), if it reads
+/// labels: its label and finer kind, or `None` when it isn't a symbol.
+/// Reads `n`'s text from `rope`, or from the tree's own text when not
+/// given (only kinds are needed then, and the hook gets the head anyway).
+fn labelled(
+    grammar: &Grammar,
+    n: Node,
+    rope: Option<&Rope>,
+) -> Option<(String, Option<&'static str>)> {
+    let of = grammar.labels?;
+    let first = n.named_child(0).map(|c| c.kind());
+    let head = match rope {
+        Some(rope) => {
+            let b = rope.len_bytes();
+            // On char boundaries.
+            let on = |x: usize| rope.char_to_byte(rope.byte_to_char(x.min(b)));
+            let (a, e) = (
+                on(n.start_byte()),
+                on((n.start_byte() + 200).min(n.end_byte())),
+            );
+            rope.byte_slice(a..e.max(a)).to_string()
+        }
+        None => String::new(),
+    };
+    of(n.kind(), first, &head)
+}
+
 /// A symbol node's label: its name and the kind's suffix, else its key
 /// (a data file's pair: JSON's, YAML's; its quotes off; D-328), else its
 /// header up to `{`.
@@ -722,8 +803,12 @@ fn label(grammar: &Grammar, n: Node, rope: &Rope) -> String {
 /// `n` as a symbol, if it's one with a label.
 fn symbol(grammar: &Grammar, n: Node, rope: &Rope) -> Option<Symbol> {
     let (kind, _) = node_symbol_kind(grammar, n)?;
-    let kind = refined_kind(grammar, n, kind);
-    let label = label(grammar, n, rope);
+    let (label, kind) = if grammar.labels.is_some() {
+        let (label, finer) = labelled(grammar, n, Some(rope))?;
+        (label, finer.unwrap_or(kind))
+    } else {
+        (label(grammar, n, rope), refined_kind(grammar, n, kind))
+    };
     (!label.is_empty()).then(|| Symbol {
         label,
         kind,

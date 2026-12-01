@@ -5096,8 +5096,13 @@ dependencies = [
 name = "oxide-lang-markdown"
 version = "0.1.0"
 dependencies = [
+ "oxide-lsp",
+ "oxide-render",
  "oxide-syntax",
+ "oxide-text",
  "oxide-workbench",
+ "pulldown-cmark 0.13.6",
+ "serde_json",
  "tree-sitter-md",
 ]
 

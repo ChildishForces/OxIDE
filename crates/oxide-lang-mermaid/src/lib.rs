@@ -43,6 +43,8 @@ impl Language for Mermaid {
             previews: vec![PreviewContribution {
                 extensions: vec!["mmd", "mermaid"],
                 to_markup: |text| format!("```mermaid\n{}\n```\n", text.trim_end()),
+                sync_scroll: None,
+                anchor_line: None,
             }],
             comments: vec![CommentContribution {
                 extensions: vec!["mmd", "mermaid"],

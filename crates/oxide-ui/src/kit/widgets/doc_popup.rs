@@ -100,6 +100,17 @@ enum Block {
         /// A list item's bullet ("•", "12."), drawn apart so the whole
         /// item's text hangs beside it; empty otherwise.
         marker: String,
+        /// How many block quotes it's in (D-672).
+        quote: u8,
+        /// A task's checkbox, ticked or not, in its bullet's place
+        /// (D-672).
+        check: Option<bool>,
+    },
+    /// Images in a row (D-672): wrapped to the width, centred or not.
+    Images {
+        items: Vec<ImageItem>,
+        center: bool,
+        quote: u8,
     },
     Code {
         lines: Vec<String>,
@@ -223,303 +234,810 @@ fn parse(
     styler: Option<&CodeStyler>,
     diagrams: Option<&DiagramRenderer>,
 ) -> Vec<Block> {
-    let mut blocks = Vec::new();
-    let (mut text, mut spans) = (String::new(), Vec::new());
-    let (mut bold, mut italic, mut link) = (0, 0, 0);
-    let mut links: Vec<(Range<usize>, String)> = Vec::new();
-    let mut url = String::new();
-    let mut lists: Vec<Option<u64>> = Vec::new();
-    let mut heading = 0u8;
-    let mut code: Option<(String, String)> = None; // (language, text)
-    let flush = |blocks: &mut Vec<Block>,
-                 text: &mut String,
-                 spans: &mut Vec<(Range<usize>, SpanStyle)>,
-                 links: &mut Vec<(Range<usize>, String)>,
-                 indent: f32,
-                 heading: u8| {
-        let t = text.trim_end().to_string();
+    parse_full(markdown, styler, diagrams, None).0
+}
+
+/// An image a document shows (D-672): pixels, or a picture rasterized at
+/// the size it's shown.
+pub enum DocImage {
+    Pixels(oxide_render::Frame),
+    Svg(Box<oxide_render::SvgImage>),
+}
+
+impl DocImage {
+    /// Its own size (logical px, as a page's CSS pixels).
+    pub fn size(&self) -> (f32, f32) {
+        match self {
+            DocImage::Pixels(f) => (f.width as f32, f.height as f32),
+            DocImage::Svg(s) => s.size(),
+        }
+    }
+}
+
+/// Finds an image a document names (its `src`, as written): `None` if
+/// there's none to show (D-672). Its owner knows where the document is
+/// and reads files; kit doesn't. Called each time the text is parsed, so
+/// it should keep what it loaded.
+pub type ImageLoader = Rc<dyn Fn(&str) -> Option<Rc<DocImage>>>;
+
+/// A loaded image, the same while it's the same one loaded.
+#[derive(Clone)]
+struct ImageRef(Rc<DocImage>);
+
+impl PartialEq for ImageRef {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for ImageRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (w, h) = self.0.size();
+        write!(f, "image {w}x{h}")
+    }
+}
+
+/// An image in a run of them (D-672): where it's from, its alt text, the
+/// link around it, the size the document asks for, and what was loaded.
+#[derive(Clone, Debug, PartialEq)]
+struct ImageItem {
+    src: String,
+    alt: String,
+    link: Option<String>,
+    width: Option<f32>,
+    height: Option<f32>,
+    image: Option<ImageRef>,
+}
+
+impl Block {
+    /// How many block quotes it's in (D-672).
+    fn quote(&self) -> u8 {
+        match self {
+            Block::Text { quote, .. } | Block::Images { quote, .. } => *quote,
+            _ => 0,
+        }
+    }
+}
+
+/// A piece of raw HTML (D-672).
+#[derive(Debug, PartialEq)]
+enum Tok<'a> {
+    Open {
+        name: String,
+        attrs: Vec<(String, String)>,
+    },
+    Close(String),
+    Text(&'a str),
+}
+
+/// Raw HTML's tags and text, comments left out.
+fn html_tokens(s: &str) -> Vec<Tok<'_>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < s.len() {
+        let rest = &s[i..];
+        if let Some(c) = rest.strip_prefix("<!--") {
+            i += 4 + c.find("-->").map_or(c.len(), |e| e + 3);
+            continue;
+        }
+        let tag_like = rest.starts_with('<')
+            && rest[1..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '/' || c == '!');
+        if !tag_like {
+            let end = rest[1..].find('<').map_or(rest.len(), |e| e + 1);
+            out.push(Tok::Text(&rest[..end]));
+            i += end;
+            continue;
+        }
+        let Some(close) = rest.find('>') else {
+            out.push(Tok::Text(rest));
+            break;
+        };
+        let inner = rest[1..close].trim_end_matches('/').trim();
+        i += close + 1;
+        if let Some(name) = inner.strip_prefix('/') {
+            out.push(Tok::Close(name.trim().to_ascii_lowercase()));
+            continue;
+        }
+        if inner.starts_with('!') {
+            continue; // a doctype
+        }
+        let name_end = inner
+            .find(|c: char| c.is_whitespace())
+            .unwrap_or(inner.len());
+        let name = inner[..name_end].to_ascii_lowercase();
+        let mut attrs = Vec::new();
+        let mut a = inner[name_end..].trim_start();
+        while !a.is_empty() {
+            let key_end = a
+                .find(|c: char| c == '=' || c.is_whitespace())
+                .unwrap_or(a.len());
+            let key = a[..key_end].to_ascii_lowercase();
+            a = a[key_end..].trim_start();
+            let mut value = String::new();
+            if let Some(v) = a.strip_prefix('=') {
+                let v = v.trim_start();
+                let (val, rest) = match v.chars().next() {
+                    Some(q @ ('"' | '\'')) => {
+                        let body = &v[1..];
+                        let e = body.find(q).unwrap_or(body.len());
+                        (&body[..e], body.get(e + 1..).unwrap_or(""))
+                    }
+                    _ => {
+                        let e = v.find(char::is_whitespace).unwrap_or(v.len());
+                        (&v[..e], &v[e..])
+                    }
+                };
+                value = decode_entities(val);
+                a = rest.trim_start();
+            }
+            if !key.is_empty() {
+                attrs.push((key, value));
+            }
+        }
+        out.push(Tok::Open { name, attrs });
+    }
+    out
+}
+
+/// HTML's character references decoded: the named ones documents use,
+/// and numeric ones.
+fn decode_entities(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let end = rest.find(';').filter(|e| *e <= 10);
+        let decoded = end.and_then(|e| {
+            let name = &rest[1..e];
+            let c = match name {
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                "nbsp" => '\u{a0}',
+                "copy" => '©',
+                "reg" => '®',
+                "trade" => '™',
+                "mdash" => '—',
+                "ndash" => '–',
+                "hellip" => '…',
+                "middot" => '·',
+                "times" => '×',
+                "rarr" => '→',
+                "larr" => '←',
+                _ => {
+                    let n = name.strip_prefix('#')?;
+                    let v = match n.strip_prefix(['x', 'X']) {
+                        Some(h) => u32::from_str_radix(h, 16).ok()?,
+                        None => n.parse().ok()?,
+                    };
+                    char::from_u32(v)?
+                }
+            };
+            Some((c, e))
+        });
+        match decoded {
+            Some((c, e)) => {
+                out.push(c);
+                rest = &rest[e + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A block quote's indent per level, and its bar's width (D-672).
+const QUOTE_STEP: f32 = 16.0;
+const QUOTE_BAR: f32 = 3.0;
+/// A task's checkbox side (D-672).
+const CHECK_SIDE: f32 = 13.0;
+/// The space between images in a row (D-672).
+const IMAGE_GAP: f32 = 4.0;
+
+/// Reads Markdown into blocks, keeping where each block starts in it.
+struct Reader<'a> {
+    styler: Option<&'a CodeStyler>,
+    diagrams: Option<&'a DiagramRenderer>,
+    images: Option<&'a ImageLoader>,
+    blocks: Vec<Block>,
+    /// Where each block starts in the Markdown (bytes; D-673).
+    sources: Vec<usize>,
+    /// Where the block being read starts.
+    source: usize,
+    text: String,
+    spans: Vec<(Range<usize>, SpanStyle)>,
+    links: Links,
+    bold: i32,
+    italic: i32,
+    strike: i32,
+    under: i32,
+    mono: i32,
+    /// The links being read, innermost last.
+    urls: Vec<String>,
+    lists: Vec<Option<u64>>,
+    heading: u8,
+    quote: u8,
+    /// The task being read: checked or not (D-672).
+    check: Option<bool>,
+    code: Option<(String, String)>,
+    table: Option<TableRead>,
+    in_head: bool,
+    /// Images read and not yet placed, and the one whose alt text is
+    /// being read (D-672).
+    pending: Vec<ImageItem>,
+    image: Option<ImageItem>,
+    /// Images centred (HTML's `align="center"`), by depth.
+    center: Vec<bool>,
+    /// Inside HTML whose text isn't shown (`<script>`, `<style>`).
+    hidden: bool,
+}
+
+/// Parse Markdown into blocks, with where each starts in it (D-673),
+/// loading images through `images` (D-672).
+fn parse_full(
+    markdown: &str,
+    styler: Option<&CodeStyler>,
+    diagrams: Option<&DiagramRenderer>,
+    images: Option<&ImageLoader>,
+) -> (Vec<Block>, Vec<usize>) {
+    let mut r = Reader {
+        styler,
+        diagrams,
+        images,
+        blocks: Vec::new(),
+        sources: Vec::new(),
+        source: 0,
+        text: String::new(),
+        spans: Vec::new(),
+        links: Vec::new(),
+        bold: 0,
+        italic: 0,
+        strike: 0,
+        under: 0,
+        mono: 0,
+        urls: Vec::new(),
+        lists: Vec::new(),
+        heading: 0,
+        quote: 0,
+        check: None,
+        code: None,
+        table: None,
+        in_head: false,
+        pending: Vec::new(),
+        image: None,
+        center: Vec::new(),
+        hidden: false,
+    };
+    let options = Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TABLES
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES;
+    for (event, range) in Parser::new_ext(markdown, options).into_offset_iter() {
+        r.event(event, range.start);
+    }
+    r.flush();
+    (r.blocks, r.sources)
+}
+
+impl Reader<'_> {
+    fn indent(&self) -> f32 {
+        self.lists.len() as f32 * LIST_STEP
+    }
+
+    fn push(&mut self, block: Block) {
+        self.blocks.push(block);
+        self.sources.push(self.source);
+    }
+
+    /// Place the images read so far, as a row of their own.
+    fn flush_images(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let items = std::mem::take(&mut self.pending);
+        let center = self.center.last().copied().unwrap_or(false);
+        self.push(Block::Images {
+            items,
+            center,
+            quote: self.quote,
+        });
+    }
+
+    /// The text read so far as a block (images before it first).
+    fn flush(&mut self) {
+        self.flush_images();
+        let indent = self.indent();
+        let t = self.text.trim_end().to_string();
         // A list item's bullet comes off its text (it's drawn apart).
         let k = if indent > 0.0 { marker_len(&t) } else { 0 };
         let (marker, t) = (t[..k].trim_end().to_string(), t[k..].to_string());
         if !t.trim().is_empty() {
             let len = t.len();
-            let spans = std::mem::take(spans)
+            let spans = std::mem::take(&mut self.spans)
                 .into_iter()
                 .filter(|(r, _)| r.end > k && r.start < len + k)
                 .map(|(r, s)| (r.start.max(k) - k..r.end.min(len + k) - k, s))
                 .collect();
-            let links = std::mem::take(links)
+            let links = std::mem::take(&mut self.links)
                 .into_iter()
                 .filter(|(r, _)| r.start >= k && r.start < len + k)
                 .map(|(r, l)| (r.start - k..r.end - k, l))
                 .collect();
-            blocks.push(Block::Text {
+            let check = self.check.take();
+            self.push(Block::Text {
                 text: t,
                 spans,
                 indent,
-                heading,
+                heading: self.heading,
                 links,
                 marker,
+                quote: self.quote,
+                check,
             });
         }
-        text.clear();
-        spans.clear();
-        links.clear();
-    };
-    let indent = |lists: &Vec<Option<u64>>| lists.len() as f32 * LIST_STEP;
-    // A table being read: its alignments, rows, the row, header rows.
-    let mut table: Option<TableRead> = None;
-    let mut in_head = false;
-    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
-    for event in Parser::new_ext(markdown, options) {
+        self.text.clear();
+        self.spans.clear();
+        self.links.clear();
+    }
+
+    /// Prose (or inline code) at the current style.
+    fn push_text(&mut self, t: &str, is_code: bool) {
+        if self.hidden || t.is_empty() {
+            return;
+        }
+        if let Some(img) = self.image.as_mut() {
+            img.alt.push_str(t);
+            return;
+        }
+        if !self.pending.is_empty() {
+            if t.trim().is_empty() {
+                return;
+            }
+            self.flush_images();
+        }
+        let link = !self.urls.is_empty();
+        let is_code = is_code || self.mono > 0;
+        let start = self.text.len();
+        self.text.push_str(t);
+        let style = SpanStyle {
+            color: if link {
+                LINK.get()
+            } else if is_code {
+                theme::TEXT.get()
+            } else if self.quote > 0 {
+                theme::UI_TEXT_SECONDARY.get()
+            } else {
+                theme::POPUP_PROSE.get()
+            },
+            bold: self.bold > 0 || self.heading > 0 || self.in_head,
+            italic: self.italic > 0,
+            underline: link || self.under > 0,
+            strikethrough: self.strike > 0,
+            family: is_code.then_some(theme::MONO_FONT),
+        };
+        if let Some(url) = self.urls.last() {
+            self.links.push((start..self.text.len(), url.clone()));
+        }
+        self.spans.push((start..self.text.len(), style));
+    }
+
+    /// An image read: loaded, and placed with the others in its row.
+    fn image_done(&mut self, mut item: ImageItem) {
+        item.image = self.images.and_then(|load| load(&item.src)).map(ImageRef);
+        if !self.text.trim().is_empty()
+            && marker_len(self.text.trim_end()) != self.text.trim_end().len()
+        {
+            self.flush();
+        }
+        self.pending.push(item);
+    }
+
+    fn event(&mut self, event: Md, at: usize) {
+        match event {
+            Md::Start(
+                Tag::Paragraph
+                | Tag::Heading { .. }
+                | Tag::CodeBlock(_)
+                | Tag::Table(_)
+                | Tag::BlockQuote(_)
+                | Tag::HtmlBlock
+                | Tag::FootnoteDefinition(_),
+            ) if self.table.is_none() => {
+                // Flushed below; the block starts here.
+                if !matches!(event, Md::Start(Tag::Paragraph)) || self.text.is_empty() {
+                    self.flush_at(at);
+                }
+            }
+            Md::Rule | Md::Start(Tag::List(_) | Tag::Item) => self.flush_at(at),
+            _ => {}
+        }
         match event {
             Md::Start(Tag::Table(aligns)) => {
-                flush(
-                    &mut blocks,
-                    &mut text,
-                    &mut spans,
-                    &mut links,
-                    indent(&lists),
-                    heading,
-                );
-                table = Some((aligns, Vec::new(), Vec::new(), 0));
+                self.flush();
+                self.table = Some((aligns, Vec::new(), Vec::new(), 0));
             }
-            Md::Start(Tag::TableHead) => in_head = true,
+            Md::Start(Tag::TableHead) => self.in_head = true,
             Md::End(TagEnd::TableHead | TagEnd::TableRow) => {
-                if let Some((_, rows, row, head)) = table.as_mut() {
+                if let Some((_, rows, row, head)) = self.table.as_mut() {
                     rows.push(std::mem::take(row));
-                    if in_head {
+                    if self.in_head {
                         *head += 1;
                     }
                 }
-                in_head = false;
+                self.in_head = false;
             }
             Md::Start(Tag::TableCell) => {
-                text.clear();
-                spans.clear();
-                links.clear();
+                self.text.clear();
+                self.spans.clear();
+                self.links.clear();
             }
             Md::End(TagEnd::TableCell) => {
-                if let Some((_, _, row, _)) = table.as_mut() {
-                    let t = text.trim_end().to_string();
+                // Images in a cell: their alt text (D-672).
+                for img in std::mem::take(&mut self.pending) {
+                    self.push_text(&img.alt, false);
+                }
+                if let Some((_, _, row, _)) = self.table.as_mut() {
+                    let t = self.text.trim_end().to_string();
                     let len = t.len();
                     row.push(Cell {
                         text: t,
-                        spans: std::mem::take(&mut spans)
+                        spans: std::mem::take(&mut self.spans)
                             .into_iter()
                             .filter(|(r, _)| r.start < len)
                             .map(|(r, st)| (r.start..r.end.min(len), st))
                             .collect(),
-                        links: std::mem::take(&mut links),
+                        links: std::mem::take(&mut self.links),
                     });
-                    text.clear();
+                    self.text.clear();
                 }
             }
             Md::End(TagEnd::Table) => {
-                if let Some((aligns, rows, _, head)) = table.take() {
-                    blocks.push(Block::Table { aligns, rows, head });
+                if let Some((aligns, rows, _, head)) = self.table.take() {
+                    self.push(Block::Table { aligns, rows, head });
                 }
             }
             Md::Start(Tag::CodeBlock(kind)) => {
-                flush(
-                    &mut blocks,
-                    &mut text,
-                    &mut spans,
-                    &mut links,
-                    indent(&lists),
-                    heading,
-                );
+                self.flush();
                 let lang = match kind {
                     CodeBlockKind::Fenced(l) => {
                         l.split(',').next().unwrap_or("").trim().to_string()
                     }
                     CodeBlockKind::Indented => String::new(),
                 };
-                code = Some((lang, String::new()));
+                self.code = Some((lang, String::new()));
             }
             Md::End(TagEnd::CodeBlock) => {
-                if let Some((lang, body)) = code.take() {
-                    let body = body.trim_end_matches('\n').to_string();
-                    // A diagram's language: its picture, or its source with
-                    // why it can't be drawn (D-384).
-                    match diagrams.and_then(|d| d(&lang, &body)) {
-                        Some(Ok(svg)) => {
-                            blocks.push(Block::Diagram {
-                                lang,
-                                source: body,
-                                svg: svg.into(),
-                            });
-                            continue;
-                        }
-                        Some(Err(e)) => {
-                            let message = format!("Can't draw this diagram: {e}");
-                            let len = message.len();
-                            blocks.push(Block::Code {
-                                lines: body.lines().map(str::to_string).collect(),
-                                styles: Vec::new(),
-                            });
-                            blocks.push(Block::Text {
-                                text: message,
-                                spans: vec![(0..len, SpanStyle::from(theme::ERROR_TEXT.get()))],
-                                indent: 0.0,
-                                heading: 0,
-                                links: Vec::new(),
-                                marker: String::new(),
-                            });
-                            continue;
-                        }
-                        None => {}
-                    }
-                    let styles = styler.map(|s| s(&lang, &body)).unwrap_or_default();
-                    blocks.push(Block::Code {
-                        lines: body.lines().map(str::to_string).collect(),
-                        styles,
-                    });
+                if let Some((lang, body)) = self.code.take() {
+                    self.code_block(lang, body);
                 }
             }
-            Md::Text(t) if code.is_some() => code.as_mut().unwrap().1.push_str(&t),
+            Md::Text(t) if self.code.is_some() => self.code.as_mut().unwrap().1.push_str(&t),
             Md::Start(Tag::Heading { level, .. }) => {
-                flush(
-                    &mut blocks,
-                    &mut text,
-                    &mut spans,
-                    &mut links,
-                    indent(&lists),
-                    heading,
-                );
-                heading = level as u8;
+                self.flush();
+                self.heading = level as u8;
             }
             Md::End(TagEnd::Heading(_)) => {
-                flush(
-                    &mut blocks,
-                    &mut text,
-                    &mut spans,
-                    &mut links,
-                    indent(&lists),
-                    heading,
-                );
-                heading = 0;
+                self.flush();
+                self.heading = 0;
+            }
+            Md::Start(Tag::BlockQuote(_)) => {
+                self.flush();
+                self.quote += 1;
+            }
+            Md::End(TagEnd::BlockQuote(_)) => {
+                self.flush();
+                self.quote = self.quote.saturating_sub(1);
             }
             Md::Start(Tag::List(start)) => {
-                flush(
-                    &mut blocks,
-                    &mut text,
-                    &mut spans,
-                    &mut links,
-                    indent(&lists),
-                    heading,
-                );
-                lists.push(start);
+                self.flush();
+                self.lists.push(start);
             }
             Md::End(TagEnd::List(_)) => {
-                flush(
-                    &mut blocks,
-                    &mut text,
-                    &mut spans,
-                    &mut links,
-                    indent(&lists),
-                    heading,
-                );
-                lists.pop();
+                self.flush();
+                self.lists.pop();
             }
             Md::Start(Tag::Item) => {
-                flush(
-                    &mut blocks,
-                    &mut text,
-                    &mut spans,
-                    &mut links,
-                    indent(&lists),
-                    heading,
-                );
-                let bullet = match lists.last_mut() {
+                self.flush();
+                self.check = None;
+                let bullet = match self.lists.last_mut() {
                     Some(Some(n)) => {
                         *n += 1;
                         format!("{}. ", *n - 1)
                     }
                     _ => "• ".to_string(),
                 };
-                text.push_str(&bullet);
+                self.text.push_str(&bullet);
+            }
+            // A task: a checkbox instead of the bullet (D-672).
+            Md::TaskListMarker(done) => {
+                if self.text.ends_with("• ") {
+                    self.text.truncate(self.text.len() - "• ".len());
+                }
+                self.check = Some(done);
             }
             Md::Start(Tag::Paragraph) => {
                 // A list item's text continues after its bullet.
-                if !text.ends_with(". ") && !text.ends_with("• ") {
-                    flush(
-                        &mut blocks,
-                        &mut text,
-                        &mut spans,
-                        &mut links,
-                        indent(&lists),
-                        heading,
-                    );
+                if !self.text.ends_with(". ") && !self.text.ends_with("• ") && !self.text.is_empty()
+                {
+                    self.flush();
                 }
             }
-            Md::End(TagEnd::Paragraph | TagEnd::Item) => {
-                flush(
-                    &mut blocks,
-                    &mut text,
-                    &mut spans,
-                    &mut links,
-                    indent(&lists),
-                    heading,
-                );
+            Md::End(TagEnd::Paragraph | TagEnd::Item) => self.flush(),
+            Md::Start(Tag::FootnoteDefinition(label)) => {
+                self.flush();
+                self.text.push_str(&format!("{label}. "));
+                let n = self.text.len();
+                self.spans
+                    .push((0..n, SpanStyle::from(theme::UI_TEXT_SECONDARY.get())));
             }
-            Md::Start(Tag::Strong) => bold += 1,
-            Md::End(TagEnd::Strong) => bold -= 1,
-            Md::Start(Tag::Emphasis) => italic += 1,
-            Md::End(TagEnd::Emphasis) => italic -= 1,
-            Md::Start(Tag::Link { dest_url, .. }) => {
-                link += 1;
-                url = dest_url.to_string();
+            Md::End(TagEnd::FootnoteDefinition) => self.flush(),
+            Md::FootnoteReference(label) => {
+                let start = self.text.len();
+                self.text.push_str(&format!("[{label}]"));
+                self.spans
+                    .push((start..self.text.len(), SpanStyle::from(LINK.get())));
             }
-            Md::End(TagEnd::Link) => link -= 1,
-            Md::Text(ref t) | Md::Code(ref t) => {
-                let is_code = matches!(event, Md::Code(_));
-                let start = text.len();
-                text.push_str(t);
-                let style = SpanStyle {
-                    color: if link > 0 {
-                        LINK.get()
-                    } else if is_code {
-                        theme::TEXT.get()
-                    } else {
-                        theme::POPUP_PROSE.get()
-                    },
-                    bold: bold > 0 || heading > 0 || in_head,
-                    italic: italic > 0,
-                    underline: link > 0,
-                    family: is_code.then_some(theme::MONO_FONT),
-                    ..SpanStyle::default()
-                };
-                if link > 0 {
-                    links.push((start..text.len(), url.clone()));
+            Md::Start(Tag::Strong) => self.bold += 1,
+            Md::End(TagEnd::Strong) => self.bold -= 1,
+            Md::Start(Tag::Emphasis) => self.italic += 1,
+            Md::End(TagEnd::Emphasis) => self.italic -= 1,
+            Md::Start(Tag::Strikethrough) => self.strike += 1,
+            Md::End(TagEnd::Strikethrough) => self.strike -= 1,
+            Md::Start(Tag::Link { dest_url, .. }) => self.urls.push(dest_url.to_string()),
+            Md::End(TagEnd::Link) => {
+                self.urls.pop();
+            }
+            Md::Start(Tag::Image { dest_url, .. }) => {
+                self.image = Some(ImageItem {
+                    src: dest_url.to_string(),
+                    alt: String::new(),
+                    link: self.urls.last().cloned(),
+                    width: None,
+                    height: None,
+                    image: None,
+                });
+            }
+            Md::End(TagEnd::Image) => {
+                if let Some(item) = self.image.take() {
+                    self.image_done(item);
                 }
-                spans.push((start..text.len(), style));
             }
-            Md::SoftBreak => text.push(' '),
-            Md::HardBreak => text.push('\n'),
+            Md::Text(t) => self.push_text(&t, false),
+            Md::Code(t) => self.push_text(&t, true),
+            Md::SoftBreak => {
+                if self.image.is_none() && self.pending.is_empty() {
+                    self.text.push(' ');
+                }
+            }
+            Md::HardBreak => self.text.push('\n'),
             Md::Rule => {
-                flush(
-                    &mut blocks,
-                    &mut text,
-                    &mut spans,
-                    &mut links,
-                    indent(&lists),
-                    heading,
-                );
-                blocks.push(Block::Rule);
+                self.flush();
+                self.push(Block::Rule);
+            }
+            Md::Html(raw) => self.html(&raw, true),
+            Md::InlineHtml(raw) => self.html(&raw, false),
+            _ => {}
+        }
+    }
+
+    /// Flush, and note that the next block starts at `at`.
+    fn flush_at(&mut self, at: usize) {
+        self.flush();
+        self.source = at;
+    }
+
+    fn code_block(&mut self, lang: String, body: String) {
+        let body = body.trim_end_matches('\n').to_string();
+        // A diagram's language: its picture, or its source with why it
+        // can't be drawn (D-384).
+        match self.diagrams.and_then(|d| d(&lang, &body)) {
+            Some(Ok(svg)) => {
+                self.push(Block::Diagram {
+                    lang,
+                    source: body,
+                    svg: svg.into(),
+                });
+                return;
+            }
+            Some(Err(e)) => {
+                let message = format!("Can't draw this diagram: {e}");
+                let len = message.len();
+                self.push(Block::Code {
+                    lines: body.lines().map(str::to_string).collect(),
+                    styles: Vec::new(),
+                });
+                self.push(Block::Text {
+                    text: message,
+                    spans: vec![(0..len, SpanStyle::from(theme::ERROR_TEXT.get()))],
+                    indent: 0.0,
+                    heading: 0,
+                    links: Vec::new(),
+                    marker: String::new(),
+                    quote: self.quote,
+                    check: None,
+                });
+                return;
+            }
+            None => {}
+        }
+        let styles = self.styler.map(|s| s(&lang, &body)).unwrap_or_default();
+        self.push(Block::Code {
+            lines: body.lines().map(str::to_string).collect(),
+            styles,
+        });
+    }
+
+    /// Raw HTML (D-672): what OxIDE's renderer can draw of it (images,
+    /// line breaks, emphasis, code, links, headings, paragraphs, rules,
+    /// lists), its other tags dropped and their text kept. A block's text
+    /// has its white space collapsed, as a browser's.
+    fn html(&mut self, raw: &str, block: bool) {
+        for tok in html_tokens(raw) {
+            match tok {
+                Tok::Text(t) => {
+                    let t = decode_entities(t);
+                    if block {
+                        let mut collapsed = String::new();
+                        for (i, w) in t.split_whitespace().enumerate() {
+                            if i > 0 {
+                                collapsed.push(' ');
+                            }
+                            collapsed.push_str(w);
+                        }
+                        if collapsed.is_empty() {
+                            continue;
+                        }
+                        // A space between this and what's before, where
+                        // the source had one.
+                        let lead = t.starts_with(char::is_whitespace)
+                            && !self.text.is_empty()
+                            && !self.text.ends_with([' ', '\n']);
+                        let trail = t.ends_with(char::is_whitespace);
+                        if lead {
+                            self.push_text(" ", false);
+                        }
+                        self.push_text(&collapsed, false);
+                        if trail {
+                            self.push_text(" ", false);
+                        }
+                    } else {
+                        self.push_text(&t, false);
+                    }
+                }
+                Tok::Open { name, attrs } => self.html_open(&name, &attrs),
+                Tok::Close(name) => self.html_close(&name),
+            }
+        }
+    }
+
+    fn html_open(&mut self, name: &str, attrs: &[(String, String)]) {
+        let attr = |k: &str| attrs.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str());
+        let px = |k: &str| {
+            attr(k)
+                .filter(|v| !v.ends_with('%'))
+                .and_then(|v| v.trim_end_matches("px").trim().parse::<f32>().ok())
+        };
+        match name {
+            "br" => self.text.push('\n'),
+            "b" | "strong" => self.bold += 1,
+            "i" | "em" | "cite" => self.italic += 1,
+            "s" | "del" | "strike" => self.strike += 1,
+            "u" | "ins" => self.under += 1,
+            "code" | "kbd" | "samp" | "tt" | "var" => self.mono += 1,
+            "a" => self.urls.push(attr("href").unwrap_or("").to_string()),
+            "img" => {
+                let item = ImageItem {
+                    src: attr("src").unwrap_or("").to_string(),
+                    alt: attr("alt").unwrap_or("").to_string(),
+                    link: self.urls.last().cloned(),
+                    width: px("width"),
+                    height: px("height"),
+                    image: None,
+                };
+                self.image_done(item);
+            }
+            "script" | "style" => self.hidden = true,
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                self.flush();
+                self.heading = name[1..].parse().unwrap_or(1);
+            }
+            "p" | "div" | "center" | "section" | "header" | "footer" | "details" | "figure"
+            | "picture" | "table" | "tr" => {
+                self.flush();
+                let centred = name == "center"
+                    || attr("align").is_some_and(|a| a.eq_ignore_ascii_case("center"));
+                let inherited = self.center.last().copied().unwrap_or(false);
+                self.center.push(centred || inherited);
+            }
+            "summary" => {
+                self.flush();
+                self.bold += 1;
+            }
+            "hr" => {
+                self.flush();
+                self.push(Block::Rule);
+            }
+            "blockquote" => {
+                self.flush();
+                self.quote += 1;
+            }
+            "ul" | "ol" => {
+                self.flush();
+                self.lists.push((name == "ol").then_some(1));
+            }
+            "li" => {
+                self.flush();
+                let bullet = match self.lists.last_mut() {
+                    Some(Some(n)) => {
+                        *n += 1;
+                        format!("{}. ", *n - 1)
+                    }
+                    _ => "• ".to_string(),
+                };
+                self.text.push_str(&bullet);
+            }
+            "td" | "th" => {
+                if !self.text.is_empty() {
+                    self.text.push_str("  ");
+                }
+                if name == "th" {
+                    self.bold += 1;
+                }
             }
             _ => {}
         }
     }
-    flush(
-        &mut blocks,
-        &mut text,
-        &mut spans,
-        &mut links,
-        indent(&lists),
-        heading,
-    );
-    blocks
+
+    fn html_close(&mut self, name: &str) {
+        match name {
+            "b" | "strong" => self.bold = (self.bold - 1).max(0),
+            "i" | "em" | "cite" => self.italic = (self.italic - 1).max(0),
+            "s" | "del" | "strike" => self.strike = (self.strike - 1).max(0),
+            "u" | "ins" => self.under = (self.under - 1).max(0),
+            "code" | "kbd" | "samp" | "tt" | "var" => self.mono = (self.mono - 1).max(0),
+            "a" => {
+                self.urls.pop();
+            }
+            "script" | "style" => self.hidden = false,
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                self.flush();
+                self.heading = 0;
+            }
+            "p" | "div" | "center" | "section" | "header" | "footer" | "details" | "figure"
+            | "picture" | "table" | "tr" => {
+                self.flush();
+                self.center.pop();
+            }
+            "summary" => {
+                self.flush();
+                self.bold = (self.bold - 1).max(0);
+            }
+            "blockquote" => {
+                self.flush();
+                self.quote = self.quote.saturating_sub(1);
+            }
+            "ul" | "ol" => {
+                self.flush();
+                self.lists.pop();
+            }
+            "li" => self.flush(),
+            "th" => self.bold = (self.bold - 1).max(0),
+            _ => {}
+        }
+    }
 }
 
 /// What a rendered row of Markdown is (D-215).
@@ -571,6 +1089,25 @@ pub fn render_rows(markdown: &str, styler: Option<&CodeStyler>, cols: usize) -> 
                 lines: source.lines().map(str::to_string).collect(),
                 styles: Vec::new(),
             },
+            // Nor images: their alt text (D-672).
+            Block::Images { items, quote, .. } => {
+                let text = items
+                    .iter()
+                    .map(|i| i.alt.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let len = text.len();
+                Block::Text {
+                    text,
+                    spans: vec![(0..len, SpanStyle::from(theme::UI_TEXT_SECONDARY.get()))],
+                    indent: 0.0,
+                    heading: 0,
+                    links: Vec::new(),
+                    marker: String::new(),
+                    quote,
+                    check: None,
+                }
+            }
             b => b,
         };
         match block {
@@ -659,8 +1196,8 @@ pub fn render_rows(markdown: &str, styler: Option<&CodeStyler>, cols: usize) -> 
                     });
                 }
             }
-            // Made code above.
-            Block::Diagram { .. } => {}
+            // Made code and text above.
+            Block::Diagram { .. } | Block::Images { .. } => {}
             Block::Rule => rows.push(DocRow {
                 kind: DocRowKind::Rule,
                 text: String::new(),
@@ -776,6 +1313,20 @@ enum Laid {
         block: usize,
         /// A list item's bullet and its x (logical px).
         bullet: Option<(f32, Rc<ShapedLine>)>,
+        /// A task's checkbox: its x, and whether it's ticked (D-672).
+        check: Option<(f32, bool)>,
+    },
+    /// A row or rows of images (D-672): each one's place (logical px from
+    /// the content's top left) and its index in the block's items.
+    Images {
+        block: usize,
+        rects: Rc<Vec<(Rect, usize)>>,
+    },
+    /// A block quote's bar (D-672).
+    Quote {
+        x: f32,
+        y: f32,
+        h: f32,
     },
     Code {
         y: f32,
@@ -883,6 +1434,9 @@ enum Prepared {
         Option<Rc<oxide_render::SvgImage>>,
         Option<(u32, oxide_render::Surface)>,
     ),
+    /// Each image's surface, and the width (device px) it was rasterized
+    /// at (D-672).
+    Images(Vec<Option<(u32, oxide_render::Surface)>>),
 }
 
 /// A table's cell padding (OpenIDEA's 4 × 8 px) and its columns' least
@@ -1127,6 +1681,13 @@ pub struct DocPopup {
     /// is under the mouse (D-362).
     unfolded: std::collections::HashSet<usize>,
     hover_bar: Option<usize>,
+    /// Loads the images a document names (D-672).
+    images: Option<ImageLoader>,
+    /// Where each block starts in the Markdown (bytes), and where each
+    /// was laid out (content y, top and bottom): for keeping a preview
+    /// level with its source (D-673).
+    sources: Vec<usize>,
+    block_y: Vec<(f32, f32)>,
 }
 
 /// A heading's anchor, as links name it: lower case, words joined by `-`,
@@ -1141,6 +1702,22 @@ pub fn anchor_of(heading: &str) -> String {
         }
     }
     out.trim_matches('-').to_string()
+}
+
+/// A heading's anchor as GitHub writes it (a document's `#section`
+/// links, D-672): lower case; letters, digits, `-` and `_` kept, each
+/// space a `-`, other marks dropped (`C++ & Rust` → `c--rust`).
+pub fn github_anchor(heading: &str) -> String {
+    heading
+        .trim()
+        .chars()
+        .filter_map(|c| match c {
+            ' ' => Some('-'),
+            c if c.is_alphanumeric() || c == '-' || c == '_' => Some(c),
+            _ => None,
+        })
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// Show `markdown` as a popup next to `anchor` (below it, or above if
@@ -1233,6 +1810,9 @@ impl DocPopup {
             copied: None,
             unfolded: Default::default(),
             hover_bar: None,
+            images: None,
+            sources: Vec::new(),
+            block_y: Vec::new(),
         }
     }
 
@@ -1259,6 +1839,12 @@ impl DocPopup {
         self
     }
 
+    /// Called with a link's target when one is clicked, set after it's
+    /// made (a preview's links, D-672).
+    pub fn set_on_link(&mut self, f: impl Fn(&str) + 'static) {
+        self.on_link = Some(Rc::new(f));
+    }
+
     /// Where the heading with anchor `anchor` is (its top, logical px from
     /// the widget's), once laid out: a page's `#section` links scroll there
     /// (D-431). Anchors are the heading's words in lower case joined by
@@ -1274,7 +1860,8 @@ impl DocPopup {
         self.laid.iter().find_map(|l| match l {
             Laid::Text { y, block, .. } if seen.insert(*block) => match self.blocks.get(*block) {
                 Some(Block::Text { heading, text, .. })
-                    if *heading > 0 && anchor_of(text) == anchor =>
+                    if *heading > 0
+                        && (anchor_of(text) == anchor || github_anchor(text) == anchor) =>
                 {
                     Some(*y + self.pad())
                 }
@@ -1311,8 +1898,42 @@ impl DocPopup {
         self.diagrams = diagrams;
     }
 
+    /// Show the images the Markdown names, loaded by `images` (D-672),
+    /// from the next [`set_markdown`](Self::set_markdown).
+    pub fn set_images(&mut self, images: Option<ImageLoader>) {
+        self.images = images;
+    }
+
+    /// Where the Markdown's byte `at` shows (content y, logical px from
+    /// the top, padding included), once laid out (D-673): the top of the
+    /// block it's in, or part way down it by how far into the block it
+    /// is. `None` before it's laid out.
+    pub fn y_of_source(&self, at: usize) -> Option<f32> {
+        if self.block_y.len() != self.sources.len() || self.block_y.is_empty() {
+            return None;
+        }
+        let i = self.sources.partition_point(|s| *s <= at).saturating_sub(1);
+        let (start, (top, bottom)) = (self.sources[i], self.block_y[i]);
+        let (next_start, next_top) = match (self.sources.get(i + 1), self.block_y.get(i + 1)) {
+            (Some(s), Some((t, _))) => (*s, *t),
+            _ => (start.max(at) + 1, bottom),
+        };
+        let frac = if next_start > start {
+            ((at.saturating_sub(start)) as f32 / (next_start - start) as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        Some(self.pad() + top + frac * (next_top - top))
+    }
+
     pub fn set_markdown(&mut self, markdown: &str, styler: Option<&CodeStyler>) {
-        let blocks = parse(markdown, styler, self.diagrams.as_ref());
+        let (blocks, sources) = parse_full(
+            markdown,
+            styler,
+            self.diagrams.as_ref(),
+            self.images.as_ref(),
+        );
+        self.sources = sources;
         // Blocks that came out the same keep their shaping and wraps: a
         // streaming reply shapes only what grew (D-307).
         let same = self
@@ -1357,6 +1978,8 @@ impl DocPopup {
                     heading: 0,
                     links: Vec::new(),
                     marker: String::new(),
+                    quote: 0,
+                    check: None,
                 }
             })
             .collect();
@@ -1377,6 +2000,13 @@ impl DocPopup {
                 Block::Diagram { lang, source, .. } => {
                     out.push(format!("```{lang}\n{source}\n```"))
                 }
+                Block::Images { items, .. } => out.push(
+                    items
+                        .iter()
+                        .map(|i| i.alt.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ),
                 Block::Table { rows, .. } => {
                     for r in rows {
                         let cells: Vec<&str> = r.iter().map(|c| c.text.as_str()).collect();
@@ -1421,19 +2051,26 @@ impl DocPopup {
         let inner = self.max_w - 2.0 * self.pad();
         // A popup is at least 120 px wide; fitted text as narrow as it is.
         let (mut y, mut w) = (0.0f32, if self.fit { 0.0 } else { 120.0f32 });
+        let mut block_y = Vec::with_capacity(self.blocks.len());
         for (i, b) in self.blocks.iter().enumerate() {
             if i > 0 {
                 y += block_gap(&self.blocks[i - 1], b, self.document || self.embedded);
             }
+            let top = y;
             match b {
                 Block::Text {
                     text: t,
                     spans,
-                    indent,
+                    indent: list,
                     heading: h,
                     marker,
+                    quote,
+                    check,
                     ..
                 } => {
+                    // Inside block quotes, further in (D-672).
+                    let base = f32::from(*quote) * QUOTE_STEP;
+                    let indent = &(*list + base);
                     let style = match *h {
                         0 => &prose,
                         n => &headings[usize::from(n.min(6)) - 1],
@@ -1453,7 +2090,7 @@ impl DocPopup {
                     let (block, last) = &mut **p;
                     // A list's text hangs beside its bullet, every row of
                     // it; paragraphs after an item's first line up too.
-                    let bullet = (!marker.is_empty()).then(|| {
+                    let bullet = (!marker.is_empty() && check.is_none()).then(|| {
                         Rc::new(text.shape_line(
                             marker,
                             &[],
@@ -1473,10 +2110,12 @@ impl DocPopup {
                         text.shape_line(&zeros, &[], theme::POPUP_PROSE.get(), style, scale)
                             .width
                             / scale
+                    } else if check.is_some() {
+                        CHECK_SIDE
                     } else {
                         bullet.as_ref().map_or(0.0, |b| b.width / scale)
                     };
-                    let hang = if *indent > 0.0 {
+                    let hang = if *list > 0.0 {
                         (room + 6.0).max(LIST_STEP)
                     } else {
                         0.0
@@ -1490,6 +2129,7 @@ impl DocPopup {
                         }
                     };
                     let bullet = bullet.map(|b| (bullet_x(&b), b));
+                    let check = check.map(|done| (*indent, done));
                     let indent = &(indent + hang);
                     let width = inner - indent;
                     let line = match last {
@@ -1509,6 +2149,7 @@ impl DocPopup {
                         line,
                         block: i,
                         bullet,
+                        check,
                     });
                     y += lh;
                 }
@@ -1591,6 +2232,92 @@ impl DocPopup {
                     });
                     y += h;
                 }
+                Block::Images {
+                    items,
+                    center,
+                    quote,
+                } => {
+                    // Each at its own size (or the size asked for), no
+                    // wider than the room; in rows that wrap (D-672).
+                    let base = f32::from(*quote) * QUOTE_STEP;
+                    let avail = (inner - base).max(1.0);
+                    let prose_h = prose.size * prose.line_height;
+                    let sizes: Vec<(f32, f32)> = items
+                        .iter()
+                        .map(|it| {
+                            let natural = it.image.as_ref().map(|i| i.0.size());
+                            let (nw, nh) = match natural {
+                                Some((w, h)) if w > 0.0 && h > 0.0 => (w, h),
+                                // Not found: its alt text in a box.
+                                _ => {
+                                    let label = if it.alt.is_empty() { &it.src } else { &it.alt };
+                                    let lw = text
+                                        .shape_line(
+                                            label,
+                                            &[],
+                                            theme::POPUP_PROSE.get(),
+                                            &prose,
+                                            scale,
+                                        )
+                                        .width
+                                        / scale;
+                                    (lw + 16.0 + 4.0 + 12.0, prose_h + 8.0)
+                                }
+                            };
+                            let (w0, h0) = match (it.width, it.height) {
+                                (Some(w), Some(h)) => (w, h),
+                                (Some(w), None) => (w, nh * w / nw),
+                                (None, Some(h)) => (nw * h / nh, h),
+                                (None, None) => (nw, nh),
+                            };
+                            if w0 > avail {
+                                (avail, h0 * avail / w0)
+                            } else {
+                                (w0, h0)
+                            }
+                        })
+                        .collect();
+                    let mut rects = Vec::with_capacity(items.len());
+                    let mut row: Vec<(usize, f32, f32)> = Vec::new();
+                    let mut row_y = y;
+                    let place = |row: &mut Vec<(usize, f32, f32)>,
+                                 row_y: &mut f32,
+                                 rects: &mut Vec<(Rect, usize)>| {
+                        let row_w: f32 = row.iter().map(|r| r.1).sum::<f32>()
+                            + IMAGE_GAP * row.len().saturating_sub(1) as f32;
+                        let row_h = row.iter().map(|r| r.2).fold(0.0, f32::max);
+                        let mut x = base
+                            + if *center {
+                                ((avail - row_w) / 2.0).max(0.0)
+                            } else {
+                                0.0
+                            };
+                        for (k, iw, ih) in row.drain(..) {
+                            // Bottoms lined up, as inline images sit.
+                            rects.push((Rect::new(x, *row_y + row_h - ih, iw, ih), k));
+                            x += iw + IMAGE_GAP;
+                        }
+                        *row_y += row_h + IMAGE_GAP;
+                    };
+                    let mut used = 0.0;
+                    for (k, (iw, ih)) in sizes.into_iter().enumerate() {
+                        if !row.is_empty() && used + IMAGE_GAP + iw > avail {
+                            place(&mut row, &mut row_y, &mut rects);
+                            used = 0.0;
+                        }
+                        used += if row.is_empty() { iw } else { IMAGE_GAP + iw };
+                        row.push((k, iw, ih));
+                    }
+                    place(&mut row, &mut row_y, &mut rects);
+                    let h = (row_y - y - IMAGE_GAP).max(0.0);
+                    let right = rects.iter().map(|(r, _)| r.x + r.w).fold(0.0, f32::max);
+                    w = w.max(right);
+                    self.laid.push(Laid::Images {
+                        block: i,
+                        rects: Rc::new(rects),
+                    });
+                    y += h;
+                }
                 Block::Table { aligns, rows, head } => {
                     // Each cell shaped once (D-268), wrapped to its column.
                     let slot = &mut prepared[i];
@@ -1651,7 +2378,31 @@ impl DocPopup {
                     y += th;
                 }
             }
+            block_y.push((top, y));
         }
+        // Block quotes' bars (D-672): down the blocks a quote holds, one
+        // per level, the gaps between them included.
+        for depth in 1..=self.blocks.iter().map(Block::quote).max().unwrap_or(0) {
+            let mut i = 0;
+            while i < self.blocks.len() {
+                if self.blocks[i].quote() < depth {
+                    i += 1;
+                    continue;
+                }
+                let first = i;
+                while i + 1 < self.blocks.len() && self.blocks[i + 1].quote() >= depth {
+                    i += 1;
+                }
+                let (y0, y1) = (block_y[first].0, block_y[i].1);
+                self.laid.push(Laid::Quote {
+                    x: f32::from(depth - 1) * QUOTE_STEP,
+                    y: y0,
+                    h: y1 - y0,
+                });
+                i += 1;
+            }
+        }
+        self.block_y = block_y;
         self.prepared = prepared;
         self.content_w = w.min(inner);
         self.content_h = y;
@@ -1679,6 +2430,17 @@ impl DocPopup {
             self.bounds.x + self.pad(),
             self.bounds.y + self.pad() - self.scroll,
         );
+        // An image in a link (a badge; D-672).
+        for l in &self.laid {
+            if let Laid::Images { block, rects } = l
+                && let Some(Block::Images { items, .. }) = self.blocks.get(*block)
+                && let Some((_, k)) = rects
+                    .iter()
+                    .find(|(r, _)| inside(Rect::new(ox + r.x, oy + r.y, r.w, r.h), pos))
+            {
+                return items[*k].link.as_deref();
+            }
+        }
         for l in &self.laid {
             let Laid::Text {
                 y, x, line, block, ..
@@ -1758,7 +2520,11 @@ impl DocPopup {
                     let r = ident_at(&text[n], at)?;
                     return Some((i, Some(n), r));
                 }
-                Laid::Rule { .. } | Laid::Table { .. } | Laid::Diagram { .. } => {}
+                Laid::Rule { .. }
+                | Laid::Table { .. }
+                | Laid::Diagram { .. }
+                | Laid::Images { .. }
+                | Laid::Quote { .. } => {}
             }
         }
         None
@@ -1797,7 +2563,11 @@ impl DocPopup {
     fn word_text(&self, (i, n, r): &WordAt) -> Option<String> {
         let block = match &self.laid[*i] {
             Laid::Text { block, .. } | Laid::Code { block, .. } => *block,
-            Laid::Rule { .. } | Laid::Table { .. } | Laid::Diagram { .. } => return None,
+            Laid::Rule { .. }
+            | Laid::Table { .. }
+            | Laid::Diagram { .. }
+            | Laid::Images { .. }
+            | Laid::Quote { .. } => return None,
         };
         match (&self.blocks[block], n) {
             (Block::Text { text, .. }, None) => text.get(r.clone()).map(str::to_string),
@@ -1900,7 +2670,11 @@ impl DocPopup {
                         byte: end,
                     });
                 }
-                Laid::Rule { .. } | Laid::Table { .. } | Laid::Diagram { .. } => {}
+                Laid::Rule { .. }
+                | Laid::Table { .. }
+                | Laid::Diagram { .. }
+                | Laid::Images { .. }
+                | Laid::Quote { .. } => {}
             }
         }
         last
@@ -2329,10 +3103,45 @@ impl Widget for DocPopup {
         for (i, l) in self.laid.iter().enumerate() {
             match l {
                 Laid::Text {
-                    y, x, line, bullet, ..
+                    y,
+                    x,
+                    line,
+                    bullet,
+                    check,
+                    ..
                 } => {
                     if let Some((bx, b)) = bullet {
                         cx.text.paint_line(cx.scene, b, (ox + bx, oy + y));
+                    }
+                    // A task's checkbox, on its first line (D-672).
+                    if let Some((cx0, done)) = check {
+                        let first_h = line.line_box(0).1 / s;
+                        let r = Rect::new(
+                            ((ox + cx0) * s).round() / s,
+                            ((oy + y + (first_h - CHECK_SIDE) / 2.0) * s).round() / s,
+                            CHECK_SIDE,
+                            CHECK_SIDE,
+                        );
+                        if *done {
+                            cx.scene
+                                .quad(Quad::fill(r, theme::ACCENT.get()).rounded(3.0));
+                            cx.text.paint_icon(
+                                cx.scene,
+                                crate::icons::actions_checked(),
+                                (
+                                    r.x + (CHECK_SIDE - 14.0) / 2.0,
+                                    r.y + (CHECK_SIDE - 14.0) / 2.0,
+                                ),
+                                14.0,
+                                1.0,
+                            );
+                        } else {
+                            cx.scene.quad(
+                                Quad::fill(r, theme::POPUP.get())
+                                    .rounded(3.0)
+                                    .border(1.0, theme::UI_TEXT_SECONDARY.get()),
+                            );
+                        }
                     }
                     let len = self.text_of(i, 0).map_or(0, str::len);
                     if let Some((from, to)) = range_in(i, 0, len) {
@@ -2495,6 +3304,105 @@ impl Widget for DocPopup {
                         Rect::new(ox, oy + y, self.content_w, 1.0),
                         theme::BORDER.get(),
                     ));
+                }
+                Laid::Quote { x, y, h } => {
+                    cx.scene.quad(
+                        Quad::fill(
+                            Rect::new(ox + x, oy + y, QUOTE_BAR, *h),
+                            theme::BORDER.get(),
+                        )
+                        .rounded(QUOTE_BAR / 2.0),
+                    );
+                }
+                // Each image as a surface: pixels as they are, a picture
+                // rasterized at the width it shows at; one not found, its
+                // alt text in a box (D-672).
+                Laid::Images { block, rects } => {
+                    let (block, rects) = (*block, rects.clone());
+                    let Some(Block::Images { items, .. }) = self.blocks.get(block) else {
+                        continue;
+                    };
+                    let items = items.clone();
+                    if !matches!(self.prepared.get(block), Some(Some(Prepared::Images(_))))
+                        && let Some(slot) = self.prepared.get_mut(block)
+                    {
+                        *slot = Some(Prepared::Images(items.iter().map(|_| None).collect()));
+                    }
+                    for (r, k) in rects.iter() {
+                        let r = Rect::new(
+                            ((ox + r.x) * s).round() / s,
+                            ((oy + r.y) * s).round() / s,
+                            r.w,
+                            r.h,
+                        );
+                        if !cx.scene.shows(r) {
+                            continue;
+                        }
+                        let item = &items[*k];
+                        let Some(image) = &item.image else {
+                            cx.scene.quad(
+                                Quad::fill(r, theme::CODE_BLOCK.get())
+                                    .rounded(CODE_RADIUS)
+                                    .border(1.0, theme::BORDER.get()),
+                            );
+                            let label = if item.alt.is_empty() {
+                                &item.src
+                            } else {
+                                &item.alt
+                            };
+                            let color = if item.link.is_some() {
+                                LINK.get()
+                            } else {
+                                theme::UI_TEXT_SECONDARY.get()
+                            };
+                            let shaped = cx.text.shape_line(
+                                label,
+                                &[],
+                                color,
+                                &ui_style(theme::UI_FONT_SIZE),
+                                s,
+                            );
+                            let iy = ((r.y + (r.h - 16.0) / 2.0) * s).round() / s;
+                            cx.text.paint_icon(
+                                cx.scene,
+                                crate::icons::picture(),
+                                (r.x + 6.0, iy),
+                                16.0,
+                                0.7,
+                            );
+                            let ty = ((r.y + (r.h - shaped.height / s) / 2.0) * s).round() / s;
+                            cx.text.paint_line(cx.scene, &shaped, (r.x + 26.0, ty));
+                            continue;
+                        };
+                        let px = (r.w * s).round().max(1.0) as u32;
+                        let Some(Some(Prepared::Images(rasters))) = self.prepared.get_mut(block)
+                        else {
+                            continue;
+                        };
+                        let Some(raster) = rasters.get_mut(*k) else {
+                            continue;
+                        };
+                        let stale = match (&*image.0, raster.as_ref()) {
+                            (_, None) => true,
+                            (DocImage::Svg(_), Some((w, _))) => *w != px,
+                            (DocImage::Pixels(_), Some(_)) => false,
+                        };
+                        if stale {
+                            let surface = oxide_render::Surface::new();
+                            match &*image.0 {
+                                DocImage::Pixels(f) => surface.set_frame(f.clone()),
+                                DocImage::Svg(svg) => {
+                                    if let Some(frame) = svg.rasterize(px) {
+                                        surface.set_frame(frame);
+                                    }
+                                }
+                            }
+                            *raster = Some((px, surface));
+                        }
+                        if let Some((_, surface)) = raster {
+                            cx.scene.surface(surface.id(), r, 1.0, 0.0);
+                        }
+                    }
                 }
                 // On a box as a code block's, centred (D-384): rasterized
                 // at the width it shows at, again only when that changes.
@@ -3188,6 +4096,7 @@ mod tests {
                 Block::Rule => "rule",
                 Block::Table { .. } => "table",
                 Block::Diagram { .. } => "diagram",
+                Block::Images { .. } => "images",
             })
             .collect();
         assert_eq!(
@@ -3722,5 +4631,105 @@ mod tests {
         p.set_diagrams(Some(diagrams));
         p.set_markdown(md, None);
         assert!(p.plain_text().starts_with("```dia\nA --> B\n```"));
+    }
+
+    /// Block quotes, tasks, images, footnotes and raw HTML (D-672).
+    #[test]
+    fn quotes_tasks_images_and_html() {
+        let md = "> Quoted **text**\n>\n> > deeper\n\n- [ ] todo\n- [x] done\n- plain\n\n\
+                  [![build](badge.svg)](https://ci) ![logo](logo.png \"Logo\")\n\n\
+                  Text ~~gone~~ here[^1].\n\n[^1]: A note.\n\n\
+                  <p align=\"center\">\n  <img src=\"a.png\" width=\"100\" alt=\"A\">\n  <br>\n  <b>Bold</b> &amp; <a href=\"x.md\">link</a>\n</p>\n\n\
+                  <!-- hidden -->\n<h2>Html heading</h2>\n";
+        let loaded = Rc::new(DocImage::Pixels(oxide_render::Frame {
+            width: 20,
+            height: 10,
+            pixels: vec![255u8; 20 * 10 * 4].into(),
+            dirty: None,
+        }));
+        let l = loaded.clone();
+        let loader: ImageLoader = Rc::new(move |src| (src == "logo.png").then(|| l.clone()));
+        let (blocks, sources) = parse_full(md, None, None, Some(&loader));
+        assert_eq!(blocks.len(), sources.len());
+        let summary: Vec<String> = blocks
+            .iter()
+            .map(|b| match b {
+                Block::Text {
+                    text,
+                    quote,
+                    check,
+                    heading,
+                    ..
+                } => format!("text q{quote} c{check:?} h{heading}: {text}"),
+                Block::Images { items, center, .. } => format!(
+                    "images c{center}: {}",
+                    items
+                        .iter()
+                        .map(|i| format!(
+                            "{}{}{}",
+                            i.alt,
+                            if i.image.is_some() { "+" } else { "" },
+                            i.link
+                                .as_deref()
+                                .map(|l| format!("->{l}"))
+                                .unwrap_or_default()
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
+                other => format!("{other:?}").chars().take(10).collect(),
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                "text q1 cNone h0: Quoted text",
+                "text q2 cNone h0: deeper",
+                "text q0 cSome(false) h0: todo",
+                "text q0 cSome(true) h0: done",
+                "text q0 cNone h0: plain",
+                "images cfalse: build->https://ci,logo+",
+                "text q0 cNone h0: Text gone here[1].",
+                "text q0 cNone h0: 1. A note.",
+                "images ctrue: A",
+                "text q0 cNone h0: \nBold & link",
+                "text q0 cNone h2: Html heading",
+            ]
+        );
+        // Strikethrough, and the HTML link a link.
+        let Block::Text { spans, .. } = &blocks[6] else {
+            panic!()
+        };
+        assert!(spans.iter().any(|(_, st)| st.strikethrough));
+        let Block::Text { links, .. } = &blocks[9] else {
+            panic!()
+        };
+        assert_eq!(links[0].1, "x.md");
+        // Sources: each block where it starts in the Markdown.
+        assert_eq!(&md[sources[2]..sources[2] + 5], "- [ ]");
+        assert!(md[sources[10]..].starts_with("<h2>"));
+    }
+
+    #[test]
+    fn html_tokens_and_entities() {
+        let toks = html_tokens("<img src='a b.png' width=40/><!-- x -->t&lt;</a>");
+        assert_eq!(
+            toks,
+            [
+                Tok::Open {
+                    name: "img".into(),
+                    attrs: vec![
+                        ("src".into(), "a b.png".into()),
+                        ("width".into(), "40".into())
+                    ],
+                },
+                Tok::Text("t&lt;"),
+                Tok::Close("a".into()),
+            ]
+        );
+        assert_eq!(
+            decode_entities("&#x41;&#66;&nbsp;&bogus;"),
+            "AB\u{a0}&bogus;"
+        );
     }
 }

@@ -1704,6 +1704,8 @@ pub struct Workbench {
     comments: Vec<language::CommentContribution>,
     /// What types in pairs, by language (D-583).
     pairs: Vec<language::PairsContribution>,
+    /// Languages' own keys (D-674).
+    keys: Vec<language::KeysContribution>,
     /// How statements end, by language (D-587).
     statements: Vec<language::StatementsContribution>,
     /// Code to preview colour schemes on (D-592).
@@ -3201,6 +3203,7 @@ impl Workbench {
             file_icons,
             comments: Vec::new(),
             pairs: Vec::new(),
+            keys: Vec::new(),
             statements: Vec::new(),
             scheme_demos: Vec::new(),
             recent_files: Vec::new(),
@@ -4113,10 +4116,12 @@ impl Workbench {
         for (editor, path) in self.all_docs() {
             let pairs = self.pairs_for(&path);
             let hook = language::typed_hook_for(&self.pairs, &path, &self.settings);
+            let keys = language::key_hook_for(&self.keys, &path, &self.settings);
             let strip = self.strip_for(&path);
             if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
                 e.buffer.set_pairs(pairs);
                 e.buffer.set_typed_hook(hook);
+                e.buffer.set_key_hook(keys);
                 e.set_strip_on_save(strip);
             }
         }
@@ -11529,6 +11534,12 @@ impl Workbench {
         self.pairs = pairs;
     }
 
+    /// Languages' own keys (D-674), for files opened from now (and every
+    /// open one when the settings change).
+    pub fn set_keys(&mut self, keys: Vec<language::KeysContribution>) {
+        self.keys = keys;
+    }
+
     /// Languages' readers of functions and calls, for Change Signature
     /// (D-603).
     pub fn set_signatures(&mut self, sigs: Vec<language::SignatureContribution>) {
@@ -15425,10 +15436,12 @@ impl Workbench {
             let tokens = language::comment_tokens(&self.comments, path);
             let pairs = self.pairs_for(path);
             let hook = language::typed_hook_for(&self.pairs, path, &self.settings);
+            let keys = language::key_hook_for(&self.keys, path, &self.settings);
             if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
                 e.set_comment_tokens(tokens);
                 e.buffer.set_pairs(pairs);
                 e.buffer.set_typed_hook(hook);
+                e.buffer.set_key_hook(keys);
                 e.buffer
                     .set_statements(language::statements_for(&self.statements, path));
             }
@@ -22002,9 +22015,16 @@ impl WindowDelegate for Workbench {
         // Code blocks coloured by their language (D-384); a cheap handle.
         let styler = self.syntax.code_styler();
         let diagrams = self.diagrams.clone();
-        let mut shader_errors =
-            self.editors
-                .sync_previews(tree, &styler, diagrams.as_ref(), wake.as_ref(), cx.scale);
+        let settings = &self.settings;
+        let setting = |key: &str| settings.bool(key);
+        let mut shader_errors = self.editors.sync_previews(
+            tree,
+            &styler,
+            diagrams.as_ref(),
+            wake.as_ref(),
+            cx.scale,
+            &setting,
+        );
         step.done("editors.sync_previews");
         for g in &mut self.other_groups {
             shader_errors.extend(g.sync_previews(
@@ -22013,7 +22033,29 @@ impl WindowDelegate for Workbench {
                 diagrams.as_ref(),
                 wake.as_ref(),
                 cx.scale,
+                &setting,
             ));
+        }
+        // Links clicked in previews (D-672): web pages in the browser,
+        // documents (at a heading) in the editor.
+        let mut links = self.editors.take_preview_links(tree);
+        for g in &mut self.other_groups {
+            links.extend(g.take_preview_links(tree));
+        }
+        for link in links {
+            match link {
+                editors::PreviewLink::Url(url) => {
+                    if !oxide_ui::open_url(&url) {
+                        self.notice = Some(format!("Can't open {url}"));
+                    }
+                }
+                editors::PreviewLink::File(path, Some(line)) => {
+                    self.handle.goto_queue.borrow_mut().push((path, (line, 0)))
+                }
+                editors::PreviewLink::File(path, None) => {
+                    self.handle.open_queue.borrow_mut().push(path)
+                }
+            }
         }
         // A shader preview's compile errors, in the editor and Problems
         // (D-555).

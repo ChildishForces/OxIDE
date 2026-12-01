@@ -101,6 +101,27 @@ impl Pairs {
 /// pairing their delimiters, say.
 pub type TypedHook = std::sync::Arc<dyn Fn(&Rope, usize, char) -> Option<Typed> + Send + Sync>;
 
+/// A key a language may handle its own way (D-674): Markdown's lists
+/// go on with Enter and indent with Tab, its tables move between cells
+/// with Tab and grow a row with ⇧Enter, and they line up as you type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    /// A character typed (before pairing).
+    Char(char),
+    Enter,
+    /// Start New Line (⇧Enter).
+    ShiftEnter,
+    Tab,
+    /// ⇧Tab.
+    BackTab,
+    Backspace,
+}
+
+/// A language's handling of a key (D-674): given the text, a caret's
+/// selection (chars) and the key, the edits to make instead and where
+/// the caret goes, or `None` for the usual.
+pub type KeyHook = std::sync::Arc<dyn Fn(&Rope, Range<usize>, Key) -> Option<Typed> + Send + Sync>;
+
 /// What a [`TypedHook`] does instead: `edits` (ranges in the text before
 /// any of them, not overlapping) and where the caret goes after them all.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -286,6 +307,8 @@ struct Text {
     statements: Statements,
     /// The language's own typing, if any (D-583).
     typed_hook: Option<TypedHook>,
+    /// The language's own keys, if any (D-674).
+    key_hook: Option<KeyHook>,
 }
 
 /// A view of a text buffer: its own selection (and the column it aims
@@ -408,6 +431,7 @@ impl Buffer {
                 pairs: Pairs::default(),
                 statements: Statements::default(),
                 typed_hook: None,
+                key_hook: None,
             })),
             sel: Selection::default(),
             goal_col: None,
@@ -816,6 +840,56 @@ impl Buffer {
         self.doc.borrow_mut().typed_hook = hook;
     }
 
+    /// The language's own keys (D-674), for every view of the text.
+    pub fn set_key_hook(&mut self, hook: Option<KeyHook>) {
+        self.doc.borrow_mut().key_hook = hook;
+    }
+
+    /// Whether the language handles keys of its own (D-674).
+    pub fn has_key_hook(&self) -> bool {
+        self.doc.borrow().key_hook.is_some()
+    }
+
+    /// `key` at each caret, as the language handles it (D-674): whether
+    /// it did at any (where it didn't, nothing happens).
+    pub fn key(&mut self, key: Key) -> bool {
+        if !self.has_key_hook() {
+            return false;
+        }
+        let mut any = false;
+        self.each_caret(|b, _| any |= b.hook_key(key));
+        any
+    }
+
+    /// `key` at this caret as the language's hook has it, if it does.
+    fn hook_key(&mut self, key: Key) -> bool {
+        self.catch_up();
+        if self.read_only() {
+            return false;
+        }
+        let Some(hook) = self.doc.borrow().key_hook.clone() else {
+            return false;
+        };
+        let Some(mut t) = hook(&self.rope(), self.sel.range(), key) else {
+            return false;
+        };
+        let kind = if matches!(key, Key::Char(_)) {
+            EditKind::Typing
+        } else {
+            EditKind::Other
+        };
+        // Back to front, so each range is still where it was.
+        t.edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+        for (r, text) in &t.edits {
+            self.replace(r.clone(), text, kind);
+        }
+        if matches!(key, Key::Char(_)) {
+            self.doc.borrow_mut().typed = true;
+        }
+        self.land(Selection::caret(t.caret.min(self.len_chars())));
+        true
+    }
+
     /// The text as it is now has been saved (or is what's on disk, after
     /// loading it). Hashes it, for [`Buffer::saved_hash`].
     pub fn mark_saved(&mut self) {
@@ -1203,6 +1277,15 @@ impl Buffer {
                 .map(|(s, g, age)| (s, g, base + age)),
         );
         self.set_carets(carets);
+    }
+
+    /// Select `all` (chars), the first the primary (D-675: a table
+    /// column's cells).
+    pub fn set_selections(&mut self, all: &[Selection]) {
+        self.catch_up();
+        self.virtual_col = None;
+        self.restore(all);
+        self.break_group = true;
     }
 
     /// Keep only the primary caret (Escape).
@@ -1926,7 +2009,9 @@ impl Buffer {
         };
         let pairs = self.pairs();
         let hook = self.doc.borrow().typed_hook.clone();
-        if (pairs.is_empty() && hook.is_none()) || self.virtual_col.is_some() {
+        if (pairs.is_empty() && hook.is_none() && !self.has_key_hook())
+            || self.virtual_col.is_some()
+        {
             self.insert(text);
             return;
         }
@@ -1936,6 +2021,9 @@ impl Buffer {
     fn type_one(&mut self, c: char, pairs: &Pairs, hook: Option<&TypedHook>) {
         self.catch_up();
         if self.read_only() {
+            return;
+        }
+        if self.hook_key(Key::Char(c)) {
             return;
         }
         let range = self.sel.range();
@@ -2077,7 +2165,7 @@ impl Buffer {
 
     fn newline_one(&mut self) {
         self.catch_up();
-        if self.read_only() {
+        if self.read_only() || self.hook_key(Key::Enter) {
             return;
         }
         let (line, col) = self.char_to_line_col(self.sel.range().start);
@@ -2133,7 +2221,7 @@ impl Buffer {
 
     fn tab_one(&mut self) {
         self.catch_up();
-        if self.read_only() {
+        if self.read_only() || self.hook_key(Key::Tab) {
             return;
         }
         let indent = self.format().indent;
@@ -2152,7 +2240,7 @@ impl Buffer {
 
     fn backspace_one(&mut self) {
         self.catch_up();
-        if self.read_only() {
+        if self.read_only() || self.hook_key(Key::Backspace) {
             return;
         }
         if !self.sel.is_empty() {

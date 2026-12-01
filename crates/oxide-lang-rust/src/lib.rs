@@ -126,6 +126,8 @@ impl Language for Rust {
             tables: Vec::new(),
             file_types: Vec::new(),
             fetcher: None,
+            keys: Vec::new(),
+            commands: Vec::new(),
             // Its live templates (D-627).
             docs: vec![oxide_workbench::docs::page(
                 "rust-live-templates",

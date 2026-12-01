@@ -5250,7 +5250,11 @@ impl EditorView {
             return false;
         }
         if *action == START_NEW_LINE || *action == START_NEW_LINE_BEFORE {
-            self.buffer.start_new_line(*action == START_NEW_LINE_BEFORE);
+            // The language's own first (D-674: a Markdown table's new row).
+            let own = *action == START_NEW_LINE && self.buffer.key(oxide_text::Key::ShiftEnter);
+            if !own {
+                self.buffer.start_new_line(*action == START_NEW_LINE_BEFORE);
+            }
             self.reveal_caret();
             return true;
         }
@@ -5336,6 +5340,10 @@ impl EditorView {
             let at = self.snippet.as_ref().map_or(0, |s| s.at);
             self.select_stop(at.saturating_sub(1));
             return true;
+        } else if *a == INSERT_BACKTAB {
+            // The language's own (D-674: a list item out a level, a
+            // table's previous cell).
+            self.buffer.key(oxide_text::Key::BackTab);
         } else if *a == INSERT_TAB {
             self.buffer.tab();
         } else if *a == CANCEL {
@@ -7486,7 +7494,7 @@ impl Widget for EditorView {
             return self.scopes.is_some();
         }
         if *action == INSERT_BACKTAB {
-            return self.snippet.is_some();
+            return self.snippet.is_some() || self.buffer.has_key_hook();
         }
         if *action == UNDO {
             return self.buffer.can_undo();

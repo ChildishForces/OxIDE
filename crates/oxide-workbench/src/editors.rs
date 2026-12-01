@@ -69,11 +69,18 @@ pub struct Preview {
 /// What a preview shows.
 pub enum PreviewContent {
     /// The text rendered as Markdown (D-316), and the text's version last
-    /// rendered.
+    /// rendered; the scroll view and document holding it, the images it
+    /// loaded (D-672), and the editor's scroll it was last kept level
+    /// with (D-673).
     Markup {
         view: WidgetId,
         version: Option<u64>,
         to_markup: fn(&str) -> String,
+        scroll: WidgetId,
+        page: WidgetId,
+        images: Rc<PreviewImages>,
+        contribution: Rc<crate::language::PreviewContribution>,
+        synced: Option<(u32, u64)>,
     },
     /// The text as an editable table (D-387): the table view, the text's
     /// version last read, the table's version last written, the table, how
@@ -91,10 +98,170 @@ pub enum PreviewContent {
     Shader(Box<crate::shader_pane::ShaderPane>),
 }
 
+/// A link clicked in a preview (D-672): the document's editor and the
+/// link's target as written.
+pub type PreviewLinks = Rc<RefCell<Vec<(WidgetId, String)>>>;
+
+/// What a link clicked in a preview asks for (D-672).
+#[derive(Clone, Debug, PartialEq)]
+pub enum PreviewLink {
+    /// A web page (or another scheme's): opened by the system.
+    Url(String),
+    /// A file of the project, at a line (a heading the link's `#anchor`
+    /// names) or not.
+    File(PathBuf, Option<u32>),
+}
+
+/// The images a preview shows (D-672): files beside the document, read
+/// and decoded on a worker thread, kept once loaded. Web images aren't
+/// fetched.
+pub struct PreviewImages {
+    dir: PathBuf,
+    loaded:
+        RefCell<std::collections::HashMap<String, Option<Rc<oxide_ui::kit::widgets::DocImage>>>>,
+    /// Decoded on a worker, waiting for the UI thread: (src, pixels or an
+    /// SVG's text).
+    done: DecodedQueue,
+    wake: RefCell<Option<crate::shader_pane::Wake>>,
+}
+
+/// Images decoded on workers for the UI thread: (src, what it decoded to).
+type DecodedQueue = std::sync::Arc<std::sync::Mutex<Vec<(String, Option<Decoded>)>>>;
+
+/// An image decoded off the UI thread.
+enum Decoded {
+    Pixels(oxide_render::Frame),
+    Svg(String),
+}
+
+impl PreviewImages {
+    fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            loaded: Default::default(),
+            done: Default::default(),
+            wake: RefCell::new(None),
+        }
+    }
+
+    /// The image `src` names, if loaded; else starts loading it.
+    fn get(&self, src: &str) -> Option<Rc<oxide_ui::kit::widgets::DocImage>> {
+        if let Some(i) = self.loaded.borrow().get(src) {
+            return i.clone();
+        }
+        self.loaded.borrow_mut().insert(src.to_string(), None);
+        let path = local_target(&self.dir, src)?;
+        let done = self.done.clone();
+        let wake = self.wake.borrow().clone();
+        let src = src.to_string();
+        let _ = std::thread::Builder::new()
+            .name("preview-image".into())
+            .spawn(move || {
+                let decoded = decode_image(&path);
+                done.lock().unwrap().push((src, decoded));
+                if let Some(w) = wake {
+                    w();
+                }
+            });
+        None
+    }
+
+    /// Take in what the worker decoded: whether anything new came.
+    fn take_done(&self) -> bool {
+        let done: Vec<_> = self.done.lock().unwrap().drain(..).collect();
+        let any = !done.is_empty();
+        for (src, d) in done {
+            let image = d.and_then(|d| match d {
+                Decoded::Pixels(f) => Some(oxide_ui::kit::widgets::DocImage::Pixels(f)),
+                Decoded::Svg(text) => oxide_render::SvgImage::parse(&text)
+                    .ok()
+                    .map(|svg| oxide_ui::kit::widgets::DocImage::Svg(Box::new(svg))),
+            });
+            self.loaded.borrow_mut().insert(src, image.map(Rc::new));
+        }
+        any
+    }
+}
+
+/// The file a link or image's target names from the folder `dir`: `None`
+/// for a web address (anything with a scheme) or none at all.
+fn local_target(dir: &Path, target: &str) -> Option<PathBuf> {
+    let t = target.trim();
+    let scheme = t.find(':').is_some_and(|i| {
+        i > 1
+            && t[..i]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    });
+    let path = t.split(['#', '?']).next().unwrap_or("");
+    if scheme || t.starts_with("//") || path.is_empty() {
+        return None;
+    }
+    let path = percent_decode(path);
+    let joined = dir.join(path.trim_start_matches('/'));
+    let mut out = PathBuf::new();
+    for c in joined.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(v);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
+/// An image file decoded: pixels, or an SVG's text (parsed on the UI
+/// thread, where the renderer's fonts are).
+fn decode_image(path: &Path) -> Option<Decoded> {
+    let data = std::fs::read(path).ok()?;
+    let svg = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    if svg {
+        return String::from_utf8(data).ok().map(Decoded::Svg);
+    }
+    let img = image::load_from_memory(&data).ok()?.into_rgba8();
+    let (width, height) = img.dimensions();
+    Some(Decoded::Pixels(oxide_render::Frame {
+        width,
+        height,
+        pixels: img.into_raw().into(),
+        dirty: None,
+    }))
+}
+
 /// What a preview pane is made of (a profile's live previews are in the
 /// Preview tool window since D-352).
 enum PaneKind {
-    Markup(fn(&str) -> String),
+    /// A document's preview, its folder, and where its clicked links go.
+    Markup(
+        Rc<crate::language::PreviewContribution>,
+        PathBuf,
+        PreviewLinks,
+    ),
     Table(crate::language::TableContribution, String, TableMenus),
     Shader(crate::language::ShaderPreviewContribution),
 }
@@ -305,6 +472,8 @@ pub struct EditorArea {
     pub icons: Rc<Vec<crate::language::FileIcon>>,
     /// Languages' previews (D-316), by extension.
     pub previews: Rc<Vec<crate::language::PreviewContribution>>,
+    /// Links clicked in previews (D-672).
+    preview_links: PreviewLinks,
     /// Shader previews (D-555), by extension.
     pub shaders: Rc<Vec<crate::language::ShaderPreviewContribution>>,
     /// Table languages (CSV, TSV; D-387), and their tables' right-clicks.
@@ -355,7 +524,7 @@ fn previewed(
     let pane = tree.add(Panel::new(fill_column()).background(theme::BG));
     // The view menu's titles: a table's text is "Text" (D-387).
     let titles: [&str; 3] = match kind {
-        PaneKind::Markup(_) | PaneKind::Shader(_) => ["Editor", "Editor and Preview", "Preview"],
+        PaneKind::Markup(..) | PaneKind::Shader(_) => ["Editor", "Editor and Preview", "Preview"],
         PaneKind::Table(..) => ["Text", "Text and Table", "Table"],
     };
     let content = match kind {
@@ -408,9 +577,9 @@ fn previewed(
             }
         }
         // The text rendered, padded, scrolling.
-        PaneKind::Markup(to_markup) => {
+        PaneKind::Markup(contribution, dir, links) => {
             let pad = LengthPercentage::length(20.0);
-            let (_, doc) = oxide_ui::kit::widgets::scroll_view(
+            let (scroll, doc) = oxide_ui::kit::widgets::scroll_view(
                 tree,
                 pane,
                 Style {
@@ -424,10 +593,24 @@ fn previewed(
                 },
             );
             let view = tree.add_child(doc, DocPopup::embedded("", None).document());
+            // Its images, from beside the document (D-672); its links,
+            // followed (D-672).
+            let images = Rc::new(PreviewImages::new(dir));
+            let im = images.clone();
+            let loader: oxide_ui::kit::widgets::ImageLoader = Rc::new(move |src| im.get(src));
+            if let Some(d) = tree.get_mut_quiet::<DocPopup>(view) {
+                d.set_images(Some(loader));
+                d.set_on_link(move |url: &str| links.borrow_mut().push((view, url.to_string())));
+            }
             PreviewContent::Markup {
                 view,
                 version: None,
-                to_markup,
+                to_markup: contribution.to_markup,
+                scroll,
+                page: doc,
+                images,
+                contribution,
+                synced: None,
             }
         }
     };
@@ -556,6 +739,7 @@ impl EditorArea {
             requests,
             icons: Rc::default(),
             previews: Rc::default(),
+            preview_links: Rc::default(),
             tables: Rc::default(),
             shaders: Rc::default(),
             table_menus: Rc::default(),
@@ -623,7 +807,13 @@ impl EditorArea {
                 self.previews
                     .iter()
                     .find(|p| p.extensions.iter().any(|x| x.eq_ignore_ascii_case(ext)))
-                    .map(|p| PaneKind::Markup(p.to_markup))
+                    .map(|p| {
+                        PaneKind::Markup(
+                            Rc::new(p.clone()),
+                            path.parent().map(Path::to_path_buf).unwrap_or_default(),
+                            self.preview_links.clone(),
+                        )
+                    })
             });
         let (editor, host, preview) = match kind {
             Some(kind) => {
@@ -778,6 +968,7 @@ impl EditorArea {
         diagrams: Option<&oxide_ui::kit::widgets::DiagramRenderer>,
         wake: Option<&crate::shader_pane::Wake>,
         scale: f32,
+        setting: &dyn Fn(&str) -> bool,
     ) -> Vec<(WidgetId, Vec<oxide_render::shader_preview::CompileError>)> {
         let mut errors = Vec::new();
         for d in &mut self.docs {
@@ -829,13 +1020,78 @@ impl EditorArea {
                 view,
                 version: version_seen,
                 to_markup,
+                scroll,
+                page,
+                images,
+                contribution,
+                synced,
             } = &mut p.content
             else {
                 continue;
             };
             let (view, to_markup) = (*view, *to_markup);
+            if images.wake.borrow().is_none()
+                && let Some(w) = wake
+            {
+                *images.wake.borrow_mut() = Some(w.clone());
+            }
+            // Images loaded since: rendered again with them (D-672).
+            if images.take_done() {
+                *version_seen = None;
+            }
             if !shown {
                 continue;
+            }
+            // Level with the editor (D-673): the source line at the
+            // editor's top at the preview's top, once laid out.
+            let wanted = (p.mode == PreviewMode::Both
+                && contribution.sync_scroll.is_some_and(setting))
+            .then(|| tree.get_mut_quiet::<EditorView>(d.editor))
+            .flatten()
+            .map(|e| {
+                let key = (e.scroll_y.to_bits(), e.buffer.version());
+                let rope = e.buffer.rope();
+                let line_h = e.line_height().max(1.0);
+                let top = e.visible_lines().start;
+                let frac = (e.scroll_y / line_h).fract();
+                let at = if top < rope.len_lines() {
+                    let a = rope.line_to_byte(top);
+                    let b = if top + 1 < rope.len_lines() {
+                        rope.line_to_byte(top + 1)
+                    } else {
+                        rope.len_bytes()
+                    };
+                    a + ((b - a) as f32 * frac) as usize
+                } else {
+                    rope.len_bytes()
+                };
+                (key, at, e.scroll_y <= 0.0)
+            });
+            if let Some((key, at, at_top)) = wanted
+                && *synced != Some(key)
+                && *version_seen == Some(key.1)
+            {
+                {
+                    let y = tree
+                        .get_mut_quiet::<oxide_ui::kit::widgets::DocPopup>(view)
+                        .and_then(|v| v.y_of_source(at));
+                    if let Some(y) = y {
+                        let offset = if at_top {
+                            0.0
+                        } else {
+                            (tree.frame(view).y - tree.frame(*page).y + y - 8.0).max(0.0)
+                        };
+                        if let Some(sv) =
+                            tree.get_mut::<oxide_ui::kit::widgets::ScrollView>(*scroll)
+                            && (sv.offset().1 - offset).abs() >= 0.5
+                        {
+                            sv.set_offset_y((offset * scale).round() / scale);
+                            let f = tree.frame(*scroll);
+                            tree.invalidate(f);
+                        }
+                        *synced = Some(key);
+                    }
+                }
             }
             let Some(e) = tree.get_mut_quiet::<EditorView>(d.editor) else {
                 continue;
@@ -855,6 +1111,65 @@ impl EditorArea {
             tree.set_needs_layout();
         }
         errors
+    }
+
+    /// The links clicked in previews since the last call (D-672): a
+    /// document's own `#section` scrolls its preview there; the others
+    /// are what the workbench opens.
+    pub fn take_preview_links(&mut self, tree: &mut WidgetTree) -> Vec<PreviewLink> {
+        let clicked: Vec<(WidgetId, String)> = self.preview_links.borrow_mut().drain(..).collect();
+        let mut out = Vec::new();
+        for (view, url) in clicked {
+            let Some(d) = self.docs.iter().find(|d| {
+                matches!(&d.preview, Some(Preview { content: PreviewContent::Markup { view: v, .. }, .. }) if *v == view)
+            }) else {
+                continue;
+            };
+            let Some(Preview {
+                content:
+                    PreviewContent::Markup {
+                        scroll,
+                        page,
+                        contribution,
+                        ..
+                    },
+                ..
+            }) = &d.preview
+            else {
+                continue;
+            };
+            let dir = d.path.parent().map(Path::to_path_buf).unwrap_or_default();
+            let anchor = url.split_once('#').map(|(_, a)| percent_decode(a));
+            match local_target(&dir, &url) {
+                None if url.starts_with('#') => {
+                    let a = anchor.unwrap_or_default();
+                    let top = tree
+                        .get_mut_quiet::<oxide_ui::kit::widgets::DocPopup>(view)
+                        .and_then(|v| v.heading_top(&a));
+                    if let Some(top) = top {
+                        let y = tree.frame(view).y - tree.frame(*page).y + top - 16.0;
+                        if let Some(sv) =
+                            tree.get_mut::<oxide_ui::kit::widgets::ScrollView>(*scroll)
+                        {
+                            sv.set_offset_y(y.max(0.0));
+                        }
+                        let f = tree.frame(*scroll);
+                        tree.invalidate(f);
+                    }
+                }
+                None => out.push(PreviewLink::Url(url)),
+                Some(path) => {
+                    // A heading in it: its line, as its language finds it.
+                    let line = anchor.filter(|a| !a.is_empty()).and_then(|a| {
+                        let find = contribution.anchor_line?;
+                        let text = std::fs::read_to_string(&path).ok()?;
+                        find(&text, &a).map(|l| l as u32)
+                    });
+                    out.push(PreviewLink::File(path, line));
+                }
+            }
+        }
+        out
     }
 
     /// Woken: shader previews with news ask for a frame (D-558).
@@ -1193,7 +1508,7 @@ mod tests {
         let path = Path::new("/p/a.csv");
         let e = EditorView::new(text, Some(path.into()), Box::new(|_| Vec::new()));
         let i = area.add_view(&mut tree, path, e);
-        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true);
         let editor = area.docs[i].editor;
         let Some(Preview {
             content: PreviewContent::Table { view, model, .. },
@@ -1209,24 +1524,24 @@ mod tests {
         assert_eq!(model.borrow().cell(1, 0), "Grace");
         // The table edited: one edit to the text, undone whole.
         model.borrow_mut().set_cell(0, 1, "37");
-        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true);
         let e = tree.get_mut::<EditorView>(editor).unwrap();
         assert_eq!(e.buffer.text(), "name,age\nAda,37\nGrace,85\n");
         e.buffer.undo();
         assert_eq!(e.buffer.text(), text);
-        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true);
         assert_eq!(model.borrow().cell(0, 1), "36", "undo reaches the table");
         // Typing in the text: the table read again.
         let e = tree.get_mut::<EditorView>(editor).unwrap();
         let end = e.buffer.len_chars();
         e.buffer
             .apply_edits(vec![(end..end, "Alan,41\n".into())], end);
-        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true);
         assert_eq!(model.borrow().rows(), 3);
         // Through the view: a row inserted is written too.
         let t = tree.get_mut::<TableView>(view).unwrap();
         t.insert_row(true);
-        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true);
         let e = tree.get_mut::<EditorView>(editor).unwrap();
         assert_eq!(e.buffer.text().lines().count(), 5);
     }
@@ -1242,6 +1557,8 @@ mod tests {
         area.previews = Rc::new(vec![crate::language::PreviewContribution {
             extensions: vec!["md"],
             to_markup: str::to_string,
+            sync_scroll: None,
+            anchor_line: None,
         }]);
         let view = |text: &str, path: &str| {
             EditorView::new(text, Some(PathBuf::from(path)), Box::new(|_| Vec::new()))
@@ -1258,7 +1575,7 @@ mod tests {
         );
         assert!(area.docs[rs].host.is_none() && area.docs[rs].preview.is_none());
         area.select(&mut tree, i);
-        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true);
         let d = &area.docs[i];
         let (host, editor) = (d.host.unwrap(), d.editor);
         assert!(
@@ -1273,22 +1590,22 @@ mod tests {
         let e = tree.get_mut::<EditorView>(editor).unwrap();
         let end = e.buffer.len_chars();
         e.buffer.apply_edits(vec![(end..end, "More\n".into())], end);
-        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true);
         let p = area.docs[i].preview.as_ref().unwrap();
         assert_eq!(plain(&mut tree, p), "Title\nBody More");
         // Preview alone: the editor's side hidden.
         p.asked.set(Some(PreviewMode::Preview));
-        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true);
         let split = area.docs[i].preview.as_ref().unwrap().split;
         assert!(!is_flex_visible(&mut tree, split) && is_pane_visible(&mut tree, split));
         // The editor alone: the preview hidden, and not rendered while so.
         let p = area.docs[i].preview.as_ref().unwrap();
         p.asked.set(Some(PreviewMode::Editor));
-        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true);
         assert!(is_flex_visible(&mut tree, split) && !is_pane_visible(&mut tree, split));
         let e = tree.get_mut::<EditorView>(editor).unwrap();
         e.buffer.apply_edits(vec![(0..0, "x".into())], 0);
-        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0);
+        area.sync_previews(&mut tree, &no_styler(), None, None, 1.0, &|_| true);
         let p = area.docs[i].preview.as_ref().unwrap();
         assert_eq!(plain(&mut tree, p), "Title\nBody More");
         // Closed: the host goes with it.

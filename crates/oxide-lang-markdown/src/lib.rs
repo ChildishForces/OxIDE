@@ -6,6 +6,45 @@ use oxide_workbench::language::{
     CommentContribution, GrammarContribution, Language, LanguageContributions, PreviewContribution,
 };
 
+mod keys;
+pub mod links;
+mod outline;
+pub mod server;
+mod table;
+
+/// Whether `path` is a Markdown document.
+pub fn is_markdown(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// The Settings page of Markdown's own settings, as IntelliJ's.
+const PAGE: &str = "Languages & Frameworks/Markdown";
+
+/// Keep the preview scrolled level with the editor (D-673).
+const SYNC_SCROLL: &str = "markdown.preview.syncScroll";
+
+fn settings() -> Vec<oxide_workbench::settings::SettingDef> {
+    use oxide_workbench::settings::SettingDef;
+    let mut v = vec![
+        SettingDef::bool(
+            SYNC_SCROLL,
+            "Sync scroll in the editor and preview",
+            PAGE,
+            true,
+        )
+        .help(
+            "The preview scrolls with the editor, keeping the text at the editor's top at its top.",
+        ),
+    ];
+    v.extend(keys::settings());
+    v
+}
+
+/// Markdown documents' extensions.
+const EXTENSIONS: &[&str] = &["md", "markdown"];
+
 const MARKDOWN_INJECTIONS: &str = include_str!("../queries/injections.scm");
 
 pub struct Markdown;
@@ -20,7 +59,35 @@ impl Language for Markdown {
     }
 
     fn contributions(&self) -> LanguageContributions {
+        // Its server is OxIDE's own, run in process (D-671).
+        oxide_lsp::register_in_process(server::COMMAND, server::serve);
         LanguageContributions {
+            language_servers: vec![oxide_workbench::language::LanguageServer {
+                language_id: "markdown",
+                extensions: EXTENSIONS.to_vec(),
+                command: server::COMMAND.into(),
+                args: Vec::new(),
+                npx_package: None,
+                document_languages: Vec::new(),
+                home_dirs: Vec::new(),
+                program_for: None,
+                launch_for: None,
+                init_for: None,
+                install_hint: None,
+                init_options: None,
+                settings: serde_json::json!({}),
+                on_start: None,
+                runtime_download: None,
+                watch_files: false,
+                download: None,
+                env: Vec::new(),
+                reports_status: false,
+                root_for: oxide_workbench::language::repository_root,
+                semantic_capture: oxide_workbench::language::standard_semantic_capture,
+                consent: None,
+                companion: None,
+                settings_for: None,
+            }],
             // Prose (D-583): brackets and code spans' backticks, no `"`.
             pairs: vec![oxide_workbench::language::PairsContribution::quotes(
                 vec!["md"],
@@ -43,6 +110,11 @@ impl Language for Markdown {
                     make: std::sync::Arc::new(markdown_inline_grammar),
                 },
             ],
+            // Headings in Structure and breadcrumbs (D-670).
+            symbol_icons: vec![oxide_workbench::language::SymbolIcons {
+                grammar: "markdown",
+                icon: outline::symbol_icon,
+            }],
             comments: vec![CommentContribution {
                 extensions: vec!["md"],
                 line: None,
@@ -53,6 +125,20 @@ impl Language for Markdown {
             previews: vec![PreviewContribution {
                 extensions: vec!["md", "markdown"],
                 to_markup: str::to_string,
+                // Level with the editor (D-673); links to other
+                // documents' headings (D-672).
+                sync_scroll: Some(SYNC_SCROLL),
+                anchor_line: Some(links::anchor_line),
+            }],
+            settings: settings(),
+            docs: vec![oxide_workbench::docs::page(
+                "markdown",
+                include_str!("../docs/markdown.md"),
+            )],
+            // Lists and tables as you type (D-674).
+            keys: vec![oxide_workbench::language::KeysContribution {
+                extensions: EXTENSIONS.to_vec(),
+                make: keys::make,
             }],
             ..Default::default()
         }
@@ -66,6 +152,25 @@ fn markdown_grammar() -> Result<oxide_syntax::Grammar, String> {
         tree_sitter_md::HIGHLIGHT_QUERY_BLOCK,
     )?
     .with_injections(MARKDOWN_INJECTIONS)
+    .map(|g| {
+        // Sections by their headings (D-670): symbols, folds, sticky
+        // headers; and the blocks that fold as IntelliJ's do.
+        g.with_symbols(&[("section", ""), ("setext_heading", "")])
+            .with_labels(outline::section_label)
+            .with_scopes(&["section"])
+            .with_folds(
+                &[
+                    "fenced_code_block",
+                    "block_quote",
+                    "pipe_table",
+                    "html_block",
+                    "minus_metadata",
+                    "plus_metadata",
+                    "list",
+                ],
+                &[],
+            )
+    })
 }
 
 fn markdown_inline_grammar() -> Result<oxide_syntax::Grammar, String> {
@@ -79,6 +184,47 @@ fn markdown_inline_grammar() -> Result<oxide_syntax::Grammar, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type Outline = (Vec<(String, &'static str, usize)>, Vec<(usize, usize)>);
+
+    fn outline(src: &str) -> Outline {
+        use oxide_syntax::{Languages, SyntaxDoc};
+        let rope = oxide_syntax::Rope::from_str(src);
+        let doc = SyntaxDoc::new(
+            std::sync::Arc::new(markdown_grammar().unwrap()),
+            &Languages::none(),
+            &rope,
+        );
+        let mut out = Vec::new();
+        let mut stack = vec![(None, 0)];
+        while let Some((parent, depth)) = stack.pop() {
+            for s in doc.symbol_children(&rope, parent).into_iter().rev() {
+                stack.push((Some(s.start), depth + 1));
+                out.push((s.label, s.kind, depth, s.line));
+            }
+        }
+        out.sort_by_key(|x| x.3);
+        let symbols = out.into_iter().map(|(l, k, d, _)| (l, k, d)).collect();
+        (symbols, doc.blocks_in(&rope, 0..rope.len_lines()))
+    }
+
+    #[test]
+    fn headings_are_nested_symbols_and_sections_fold() {
+        let src = "Intro text.\n\n# Title\n\nSome text.\n\n## Install\n\n```sh\ncargo build\ncargo test\n```\n\n## Usage\nRun it.\n\nSetext\n======\n\nEnd.\n";
+        let (symbols, folds) = outline(src);
+        assert_eq!(
+            symbols,
+            [
+                ("Title".to_string(), "h1", 0),
+                ("Install".to_string(), "h2", 1),
+                ("Usage".to_string(), "h2", 1),
+                ("Setext".to_string(), "h1", 2),
+            ]
+        );
+        // Each section to its last line of text, not the next heading;
+        // the code block on its own; nothing for the intro.
+        assert_eq!(folds, [(2, 19), (6, 11), (8, 11), (13, 19)]);
+    }
 
     #[test]
     fn both_grammars_load() {

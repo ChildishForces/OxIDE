@@ -664,6 +664,7 @@ fn project_window(
     wb.set_grammars(languages.grammars);
     wb.set_comments(std::mem::take(&mut languages.comments));
     wb.set_pairs(std::mem::take(&mut languages.pairs));
+    wb.set_keys(std::mem::take(&mut languages.keys));
     wb.set_statements(std::mem::take(&mut languages.statements));
     wb.set_scheme_demos(std::mem::take(&mut languages.scheme_demos));
     wb.set_imports(std::mem::take(&mut languages.imports));

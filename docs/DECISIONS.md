@@ -9936,6 +9936,100 @@ IntelliJ's changelists in the Commit window when the staging area is off, as Int
   - **Workbench test:** `b.txt` moved to a new list "Later" (named through the dialog), and the commit took `a.txt` only; Later made active, and a new change went there ticked; the lists through JSON and back; renamed to "Soon"; deleted, its files back on Changes, active again.
   - **Live snapshot:** the menu on a file, with Set Active and Delete greyed out for the only list.
 
+### D-670 · Markdown headings in Structure, File Structure and breadcrumbs; sections fold
+
+S10's first gap (GAPS.md §5 Markdown, High). Re-verified first: `markdown_grammar()` had no symbols or scopes, so nothing listed or folded.
+
+- **A generic hook in `oxide-syntax`:** `Grammar::with_labels(LabelOf)`. A language reads a symbol node's label (and, optionally, a finer kind) when the node has no `name` field. Returning `None` means "not a symbol after all".
+  - A scope of that kind is only a scope when it's a symbol (`is_scope`).
+  - Scopes and folds now end at their last row with text (`text_end_row`): not the next heading's row that a node ends at the start of, and not trailing blank rows.
+- **Markdown (`outline.rs`):** tree-sitter-md's `section` nodes are the symbols, labelled by their heading's text, with kinds `h1`…`h6` and a heading icon.
+  - Sections are also the scopes: they fold and give sticky headers.
+  - Fenced code, block quotes, tables, HTML blocks, front matter and lists fold too.
+- **Not as IntelliJ:** tree-sitter-md makes sections only for ATX (`#`) headings. A setext heading is listed as a leaf in whatever section holds it, and doesn't fold its text.
+- **Icons:** the Markdown plugin's New UI editor-action icons (Apache-2.0, in `oxide-lang-markdown/icons`, README there). `heading.svg` is OxIDE's own, made from `headerLevelUp`'s H.
+- **Verified:** tests (nested symbols with kinds; folds per section, code block alone, none for the intro text) and the full workspace suite (the fold change touches every grammar). Live snapshot: File Structure listing Guide ▸ Install it / Configure / Troubleshooting with heading icons; sticky headings while scrolling.
+
+### D-671 · Markdown links: OxIDE's own Markdown server, run in process
+
+GAPS.md §5 "Links to files and headers: completion, navigation, Find Usages, Rename" (High). Nothing existed.
+
+- **A platform mechanism (`oxide-lsp`):** `register_in_process(command, serve)`. A `LanguageServer` whose command names a registered server runs it on a thread, over `std::io::pipe`s, instead of spawning a process. Everything else (requests, events, `LspEvent`s on the UI thread) is unchanged, so every LSP feature the workbench has works for it.
+  - `LspClient::pid` is now `Option` (none in process).
+  - `Analysis::sync` starts in-process servers with the project, so `willRenameFiles` reaches them before any document is open.
+  - Completion also triggers on a server's own `triggerCharacters` (`LspClient::trigger_characters`), not only `.` and `::`.
+- **Why a server and not marksman:** it's pure Rust, in the language's crate, with nothing to install. It reads links the way the preview reads Markdown (pulldown-cmark), and anchors the way GitHub writes them.
+- **The server (`oxide-lang-markdown/src/server.rs`, `links.rs`):**
+  - incremental sync of open documents; other documents read from disk, under the repository root, skipping hidden folders, `node_modules`, `target`, `build`, `dist`, `out` and `vendor`;
+  - completion of paths (relative, or `/` for the root; folders re-trigger), `#anchors` of the named file or this one, and reference labels;
+  - definition: a file, the heading an anchor names, or a reference's definition;
+  - references: a heading's links in every document, or a file's;
+  - prepareRename and rename: a heading's text plus every link's anchor, GitHub's `-1` numbering kept; a reference label renamed across the document;
+  - `workspace/willRenameFiles`: links to moved files, and a moved document's own relative links.
+- **Verified:**
+  - server tests on a temporary project: definition to another file's heading, to this one's, and through a path+anchor; three usages of a heading; rename edits in two files; completion of a folder's entries and another file's anchors; links after a move; UTF-16 positions round-trip.
+  - live snapshot: Go to Declaration on `../README.md#usage` opened the README at `## Usage`.
+
+### D-672 · The Markdown preview: images, block quotes, task lists, HTML, footnotes, links
+
+GAPS.md §5 (High). Before this, `DocPopup` drew quotes, tasks and images as plain paragraphs and dropped HTML.
+
+- **`DocPopup`'s parser is a `Reader` struct now**, reading pulldown-cmark with tasks and footnotes on. It also keeps each block's source offset (for D-673).
+- **Block quotes:** text indented 16 px a level, in secondary text, with a 3 px bar per level down the blocks it holds.
+- **Tasks:** a checkbox in the bullet's place: ticked on the accent colour with the checked icon, open with a border.
+- **Images:**
+  - `Block::Images` is a row of images that wraps, with bottoms lined up (badges), centred under HTML's `align="center"`.
+  - Each is at its own size, or the size `<img width/height>` asks for, capped to the column.
+  - They're loaded through an `ImageLoader` the owner sets (`DocPopup::set_images`). The workbench's (`editors::PreviewImages`) reads and decodes files beside the document on a worker thread (the `image` crate; SVG parsed on the UI thread), keeps them, and renders again once they're in.
+  - Pixels are shown as a surface; SVG is rasterized at the shown width.
+  - An image not found shows its alt text in a box with the picture icon. A linked image (a badge) is clickable.
+- **Raw HTML:** a small tokenizer (`html_tokens`, entities decoded) is read for `img`, `br`, `b/strong`, `i/em`, `s/del`, `u/ins`, `code/kbd`, `a`, `h1`–`h6`, `p/div/center` (with `align`), `hr`, `blockquote`, `ul/ol/li`, `summary`, and `td/th` (as text).
+  - Comments, `script` and `style` are dropped. Other tags' text is kept.
+  - A block's white space is collapsed, as a browser does.
+- **Also drawn:** strikethrough (it was parsed but not styled), and footnote references and definitions.
+- **Links in the preview:**
+  - web links open in the browser;
+  - other files open in the editor, at the heading the anchor names (`PreviewContribution::anchor_line`, Markdown's);
+  - `#section` scrolls the preview to it. `heading_top` now accepts GitHub's anchors as well.
+- **Not built:**
+  - **web images aren't fetched**, which needs Chris's decision (below);
+  - images inline in the middle of text break the paragraph into text, image row, text;
+  - code blocks and tables inside a quote aren't indented;
+  - `<details>` shows its content, not collapsed;
+  - math and PlantUML (Low gaps).
+- **For Chris:** should the preview download images from the web (badges, screenshots in READMEs)? IntelliJ's browser-based preview does. It means a request to each image's host when a README is opened.
+- **Verified:** parser tests (quotes at two depths, tasks, images with a loaded one and a linked badge, footnotes, a centred HTML image, HTML bold, entities and link, an HTML heading, sources; the HTML tokenizer and entities), and the existing doc renderer tests. Live snapshot of a guide with a centred SVG logo, nested quotes, checkboxes, a PNG screenshot, an aligned table, a footnote, struck text and `<details>`.
+
+### D-673 · The Markdown preview scrolls with the editor
+
+GAPS.md §5 "Preview scroll sync" (Medium). D-316 said the preview didn't scroll with the editor.
+
+- **`PreviewContribution` gains two optional fields:**
+  - `sync_scroll`, the setting key that turns syncing on. Markdown's is **Sync scroll in the editor and preview** (Languages & Frameworks ▸ Markdown, on, as IntelliJ's).
+  - `anchor_line` (D-672).
+- **`DocPopup::y_of_source(byte)`** gives the y of the block holding a source offset, interpolated within it toward the next block.
+- **`EditorArea::sync_previews`:** in Editor and Preview mode, when the editor's scroll or text changed, the byte at the editor's top row is found and the preview's `ScrollView` is set so that block sits at its top (at 0 when the editor is at the top). The whole pane is invalidated, which `set_offset_y` requires. It's computed only on a change, once the preview is laid out.
+- **Not as IntelliJ:** it goes one way only, editor to preview.
+- **Verified:** live snapshot. With the editor scrolled to line 21 (the screenshot image), the preview showed the image at its top.
+
+### D-674 · Markdown smart keys: lists and tables as you type
+
+GAPS.md §5 "List smart keys" (Medium) and part of "Table editing".
+
+- **A generic key hook in `oxide-text`:** `Key` (`Char`, `Enter`, `ShiftEnter`, `Tab`, `BackTab`, `Backspace`) and `KeyHook` (text, a caret's selection, key → `Typed` edits and caret, or `None` for the usual).
+  - `Buffer::set_key_hook` and `Buffer::key`; `type_one`, `newline_one`, `tab_one` and `backspace_one` ask it first.
+  - The editor asks it for ⇧Enter (Start New Line) and ⇧Tab (which did nothing outside snippets).
+- **In the workbench:** `KeysContribution { extensions, make: fn(&Settings) -> Option<KeyHook> }` in `LanguageContributions::keys`. It's installed on open and again when settings change.
+- **Markdown (`keys.rs`, `table.rs`)**, following IntelliJ's Smart Keys ▸ Markdown (all eight settings, on by default; plus Emphasis style for D-675):
+  - Enter continues a list: the same bullet, the next number, an empty task box; it renumbers the items after it. On an empty item it ends the list, and it continues `>` quotes.
+  - Backspace after a bullet removes it.
+  - Tab and ⇧Tab move an item under the previous one, at its text column (a task box counts as text), and out again. A numbered item moved in restarts at 1.
+  - Tables: typing realigns the table (IntelliJ's Aligned style: padded to the widest cell, by the delimiter's alignment). Tab and ⇧Tab move between cells (a new row past the last), ⇧Enter adds a row, and Enter in a cell writes `<br/>`.
+  - Nothing happens inside fenced code.
+- **Verified:**
+  - tests: list Enter (bullets, tasks, numbers with renumbering, a split, an empty item, quotes, not in code); Backspace with renumbering; Tab and ⇧Tab nesting (one test caught task items nesting at 6 instead of 2 columns, which made the preview read them as text: fixed); table typing, Tab, ⇧Tab, Tab past the end, ⇧Enter and `<br/>`.
+  - live snapshot: Enter continued a task list, and Tab nested the new item.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
