@@ -1878,6 +1878,13 @@ impl TreeView {
         ));
     }
 
+    /// Where `node`'s row is drawn (window coordinates), if it's shown:
+    /// for a click aimed at it (tests, verifiers).
+    pub fn node_rect(&self, node: u32) -> Option<Rect> {
+        let row = self.rows.iter().position(|&r| r == node)?;
+        Some(self.row_rect(row))
+    }
+
     fn row_rect(&self, row: usize) -> Rect {
         let r = self.rows_rect();
         Rect::new(
@@ -2113,6 +2120,8 @@ impl Widget for TreeView {
     /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
         self.labels.clear();
+        // Tints are resolved colours: asked again in the new theme.
+        self.tints.clear();
         // The UI font may have changed with it (D-591).
         self.style.family = theme::ui_font().into();
     }
@@ -3164,6 +3173,20 @@ mod tests {
         t.perform_action(&actions::MOVE_UP);
         t.perform_action(&actions::INSERT_NEWLINE);
         assert_eq!(*opened.borrow(), [1]);
+    }
+
+    /// Rows' tints are resolved colours: a theme switch asks for them
+    /// again, so they take the new theme's (D-739).
+    #[test]
+    fn tints_follow_a_theme_switch() {
+        use crate::kit::Widget;
+        let mut v = sample();
+        v.set_tints(Some(std::rc::Rc::new(|_: &str, _: bool| {
+            Some(oxide_render::Color::hex(0x112233))
+        })));
+        v.tints.insert(3, Some(oxide_render::Color::hex(0x112233)));
+        v.theme_changed();
+        assert!(v.tints.is_empty());
     }
 
     /// root/{a/{x, y}, b/{z}, f}

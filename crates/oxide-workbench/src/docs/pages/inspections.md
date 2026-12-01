@@ -68,7 +68,7 @@ Press ← to go back to the list.
 
 **Code ▸ Inspect Code…** ({{action:ide.inspectCode}}) runs the inspections over more than the file you're in. Its dialog, **Specify Inspection Scope**, asks:
 
-- **Inspection scope:** **Whole project**, **Uncommitted files** (changed or new in version control), the current **File**, or its **Directory**. Excluded folders are left out, and so are files no language inspects.
+- **Inspection scope:** **Whole project**, **Uncommitted files** (changed or new in version control), the current **File**, its **Directory**, or one of your [scopes](doc:scopes); from the [Project view](doc:project-view#the-context-menu), the files and folders selected there come first. Excluded folders and ignored files are left out, and so are files no language inspects.
 - **Include test sources:** off leaves out files in `tests`, `test`, `benches` and `__tests__` folders and files named as tests are (`name_test.*`, `test_name.*`, `name.test.*`, `name.spec.*`).
 - **Inspection profile:** which profile's inspections and severities to use.
 

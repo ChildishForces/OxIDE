@@ -9972,7 +9972,7 @@ IntelliJ's Settings ▸ Editor ▸ File Types ▸ Ignored Files and Folders.
 
 IntelliJ's tree menu rows that map onto what OxIDE has.
 
-- **Find Usages of a file or folder:** there's no LSP request for "references to this file", so OxIDE asks every server what renaming it to a probe name would change (`workspace/willRenameFiles`, as moves do, D-248). It adds the languages' own file references (`file_refs`, D-649). Each edited range is a usage, shown in the Find window. For Rust this is RustRover's module usages (`mod` lines and paths); for TypeScript, imports. `poll_move` now leaves other requests' answers in place. Not tested end to end with a server (unit tests have none); the empty case says "No usages of … found".
+- **Find Usages of a file or folder:** there's no LSP request for "references to this file", so OxIDE asks every server what renaming it to a probe name would change (`workspace/willRenameFiles`, as moves do, D-248). It adds the languages' own file references (`file_refs`, D-649). Each edited range is a usage, shown in the Find window. For Rust this is RustRover's module usages (`mod` lines and paths); for TypeScript, imports. `poll_move` now leaves other requests' answers in place. Not tested end to end with a server (unit tests have none); the empty case says "No usages of … found". *(D-739 adds an end-to-end test through a language's file references, and drops servers' answers that come after the wait instead of keeping them.)*
 - **Find in Files… / Replace in Files…** on a folder open the popup on its Directory tab (`FindInFiles::set_directory`).
 - **Refactor ▸** Rename…, Move… (existing) and Copy… (F5: a copy beside it, named through the existing CopyAs prompt). The top-level Rename/Move/Delete rows stay.
 - **Bookmarks ▸ Add/Remove Bookmark, Show All Bookmarks:** a bookmark on the file or folder itself is `(path, usize::MAX)` (`project_view::WHOLE`) in the existing list, so it's saved, moves with renames and shows in Show All Bookmarks. Choosing a folder bookmark there selects it in the tree. The tree shows a bookmark badge after the name (`TreeView::set_badges`).
@@ -9982,7 +9982,7 @@ IntelliJ's tree menu rows that map onto what OxIDE has.
 ### D-734 · Project view context menu: Inspect Code, Reformat, Override File Type, Local History, Reload, Compare
 
 - **Inspect Code…:** this run's base has no Inspect Code (another S13 agent builds it). The row shows the errors and warnings OxIDE already has for the files or folders (servers' checks and open files) in the Problems window's Code Analysis tab (`review_analysis`, D-652). When that agent's Inspect Code lands, this row (`Act::InspectCode`) should call it instead.
-- **Reformat Code / Optimize Imports:** on one file, at once, as the editor's. On folders or several items, IntelliJ's dialog first (`reformat_dialog::FilesDialog`: Include subdirectories, Optimize imports, File mask(s)). Then every file whose extension has a language server is opened in hidden editors (commit checks' `editor_for_check`, D-652), 16 at a time. Each batch waits for its server to settle (at most 20 s), then runs the saving format run (D-593); the batch is closed, and a notice counts the files. Not built: IntelliJ's Rearrange code, Code cleanup and Only VCS changed text.
+- **Reformat Code / Optimize Imports:** on one file, at once, as the editor's. On folders or several items, IntelliJ's dialog first (`reformat_dialog::FilesDialog`: Include subdirectories, Optimize imports, File mask(s)). Then every file whose extension has a language server is opened in hidden editors (commit checks' `editor_for_check`, D-652), 16 at a time. Each batch waits for its server to settle (at most 20 s), then runs the saving format run (D-593); the batch is closed, and a notice counts the files. *(Corrected by D-739: files whose save failed were counted too.)* Not built: IntelliJ's Rearrange code, Code cleanup and Only VCS changed text.
 - **Override File Type:** a searchable list of Plain text and each language's highlighted kinds of file (`language::file_type_choices`, filled from `contributions()`). The override goes first in `file_ext`, so highlighting, comments, the language server and run markers all follow. Open tabs of the file are saved, closed and opened again. Overrides are kept in the workspace state. Revert File Type Override takes it away.
 - **Local History ▸ Show History** opens the file and its existing history popup. Folders' history is S12's ("History of folders"), so the row is greyed for folders.
 - **Reload from Disk:** the open files under the item are read again (`load_from_disk`), after "Unsaved changes will be lost" if any are modified; a folder's tree is read again too.
@@ -9999,16 +9999,16 @@ IntelliJ's scopes: named sets of files, local or shared, written in its scope la
 - **The language** (`scopes.rs`): `file:`, `src:`, `test:` and `lib:` patterns, `&&`, `||`, `!`, parentheses and `$Name`. File patterns are compiled as IntelliJ's `FilePatternPackageSet.convertToRegexp` does (`*` then more is `.*`, a final `*` stays in its folder, `//` is any depth), matched against the path from the root, case-insensitively on macOS and Windows.
   - OxIDE has no Java packages, so `src:` and `test:` take file patterns too (`test:*/` is every test file): production and tests are told apart by the folder kinds (D-382).
   - `lib:` holds nothing, since library files aren't in the project; `file[module]:` reads as `file:`.
-  - A `$Name` cycle matches nothing. Errors say what's wrong and where.
+  - A `$Name` cycle matches nothing. Errors say what's wrong and where. *(Corrected by D-738: cycles were cut off at depth 16, so a scope naming itself three times took 3^17 evaluations per file, 1.68 s in release, on the UI thread. References are now resolved once, a cycle is an error shown on the page, and each scope is worked out once per file.)*
 - **Predefined scopes:** Project Files, Project Production Files, Project Test Files, Open Files, Current File and Changed Files (Git's status).
 - **Kept:** shared scopes in `.oxide/scopes.toml` (a team can commit it, as `.oxide/run.toml`), local ones in the workspace state (`Workspace::project_view`).
 - **Settings ▸ Appearance & Behavior ▸ Scopes** (a custom settings page, through a new generic `PageEvent::ShowCustom`):
   - Add, Copy and Remove; the name and "Share through the project"; the pattern, checked as it's typed (a file count, or the error and where).
   - The project's files as a tree, with the scope's files tinted, and Include, Include Recursively, Exclude and Exclude Recursively building the pattern from the selection.
-  - It edits a working copy, kept by Apply or OK and dropped by Cancel.
+  - It edits a working copy, kept by Apply or OK and dropped by Cancel. *(Corrected by D-738: visiting another ordinary page before OK dropped it; and Exclude on a pattern holding `||` wrote a pattern that didn't exclude.)*
 - **Used by:**
   - Find in Files' Scope tab lists the scopes after Open Files and Current File (`Scope::Named`).
-  - The Project window's title (Project ▾) offers them after the profiles' views. Choosing one shows a tree of only its files (`FileTree::keeping`), updated as files open, change or appear; Project brings the whole tree back.
+  - The Project window's title (Project ▾) offers them after the profiles' views. Choosing one shows a tree of only its files (`FileTree::keeping`), updated as files open, change or appear; Project brings the whole tree back. *(Corrected by D-739: worked out again, it read the folders' kinds from the part on screen, so Production Files showed `tests/` again after a file opened; and it's now worked out again only when what the scope reads changes.)*
 - **Not built:**
   - Scopes in inspections and refactorings: OxIDE's inspections come from the servers (another agent's Inspect Code may take a scope).
   - IntelliJ's Scratches and Recently Viewed/Changed scopes: Scratches are S12's.
@@ -10023,7 +10023,7 @@ IntelliJ's Settings ▸ Appearance & Behavior ▸ File Colors.
 - **Drawn:**
   - In the tree, as the row's background under the selection: `TreeView::set_tints`, asked only for rows drawn and cached per node.
   - In the editor tabs, as the pill's background when not selected: `TabItem::tint`.
-  - Worked out again only when scopes, Git status, the open files or the settings change.
+  - Worked out again only when scopes, Git status, the open files or the settings change. *(Corrected by D-739: it repainted the whole tree on every save and tab opened, colours or not, and read the folders' kinds from a scope view's part of the tree; tints also kept the old theme's colours.)*
 - **Not built:** colours in search results (IntelliJ's Find window rows). IntelliJ's default rows (Non-Project Files, Tests) aren't added; the list starts empty.
 - **Verified:** workbench test (the tab of a file in a coloured scope tinted, another not). **Live snapshot:** with a shared scope "Handlers" (`file:src//*&&!file:src/main.rs`) coloured Blue in `.oxide/scopes.toml`, its files' rows tinted and `main.rs` not; Project ▾ listed Project, the predefined scopes and Handlers, and choosing Handlers showed only `src/routes/*`, `error.rs`, `models.rs`, `state.rs` and `store.rs`.
 ### D-750 · Project trust and Safe Mode (for Chris to check before it ships)
@@ -10465,7 +10465,7 @@ The rest of the same gap.
 
 Joins two parallel S13 branches once both had merged (D-712's Inspect Code, D-735's scopes):
 
-- **From the Project view:** Inspect Code… on files or folders opens Inspect Code's dialog with them as its first, chosen scope. One folder is a Directory scope, one file a File scope, and several are their files. Before the merge, the row could only list the problems OxIDE already had (D-734).
+- **From the Project view:** Inspect Code… on files or folders opens Inspect Code's dialog with them as its first, chosen scope. One folder is a Directory scope, one file a File scope, and several are their files. *(Corrected by D-739: several were walked on the UI thread with no excluded folders, so `target/`, `.git` and `.DS_Store` were inspected, and the tests switch was ignored; they're now a Selection scope, walked with the run.)* Before the merge, the row could only list the problems OxIDE already had (D-734).
 - **On named scopes:** the dialog offers every scope, predefined and the user's (`InspectScope::Named`, a `scopes::Matcher`). Their files are the project's files that the scope matches, walked off the UI thread like the others. This was one of D-712's "not built" items.
 - **Still not built:** per-scope severities in inspection profiles.
 - **Verified:** the Project view's test. Inspect Code on `src` offered Directory(`src`) first and Project Files among the scopes. A `file:src/handlers//*` scope gave only the files under `src/handlers`.
@@ -10543,6 +10543,37 @@ IntelliJ's `MarkdownListEnterHandlerDelegate`: an empty top-level item is remove
 - **`FloatingToolbar` and `GridPicker` declare `overdraw()`** for their shadows (16 px), which they drew outside their bounds. The toolbar exposes each button to accessibility (a pressable button, with "has menu" for Set Heading Level).
 - **Nits:** `EditorView::select_range`'s doc comment was on `is_dragging`; the user docs write ⇧Enter as `{{keys:editor.startNewLine}}` (Enter, Tab and Backspace stay words, as on the other pages: they are no actions with titles); the platform's Editor and File previews pages no longer name Markdown.
 - **Verified:** test `fill_never_touches_code`.
+### D-738 · Scopes reviewed: references resolved once, Exclude bracketed, names and the shared file
+
+A review of D-735 found a freeze, a wrong pattern and lost edits.
+
+- **References resolved once** (`scopes::Named`): the user's scopes are parsed once and each `$Name` pointed at the scope it names (`Expr::Scope`). A scope that refers to itself, directly or through others, is an error, found by a breadth-first search from each scope (scopes are few). The Scopes page shows it ("Scopes refer to each other: X → Y → Z → X", at the `$`), and the scope holds no files. Matching keeps a note per scope for the file being matched, so a scope named many times is still worked out once.
+  - **Before:** cycles were cut off at depth 16, so `$A||$A||$A` took 3^17 evaluations per file (1.68 s per file in release, the reviewer's measurement). This ran on the UI thread: the Scopes page's count per keystroke, tree and tab tints, scope views.
+  - **Now:** that scope is an error at once. A 24-deep chain of scopes each naming the one before three times (3^24 evaluations before) matches 2,000 files in 2.4 ms in a debug test.
+- **Exclude applies to the whole pattern** (`combine`): a pattern with a top-level `||` is put in parentheses before `&&!part` (`&&` binds tighter). Include taking away an exclude splits at top-level `&&` only, and drops parentheses left around the whole.
+- **Names:** a name already taken, or a predefined scope's, is refused with the reason in the page's status line; the scope keeps its name. Renaming a scope renames `$Old` in the others' patterns.
+  - IntelliJ can't refer to a name with spaces either: its reference ends at a space or operator (IDEA-207042). So OxIDE's new names can be referred to: `Scope`, `Scope2`…, and `ScopeCopy` for a copy (they were "Scope (2)" and "Copy of Scope"). A name with a space is allowed, as IntelliJ's, but not for a scope others refer to.
+- **The shared file** (`save_shared`) is written or removed only when the shared scopes or colours changed. A `.oxide/scopes.toml` that's there but can't be parsed (merge conflict markers) is never removed or overwritten. Saving a change to shared scopes then fails with a notice that names the file. Before, any OK deleted the file when no shared scopes had loaded, including a file that had failed to parse.
+- **The pages' working copy** is kept in `project_view::State::working` while the Settings window is open. It survives visits to other pages and goes on OK, Apply or Cancel. Before, `HideCustom` dropped it with the page, so edits were lost silently.
+- **Settings tree:** Scopes and File Colors were listed by hand and again through `CUSTOM_PAGES`, so they showed twice. The hand-listed copies are gone. Both custom pages were also synced twice per frame (a merge leftover); the second pair is gone.
+- **Verified:** scope tests: `exclude_from_a_union_applies_to_all_of_it`, `reference_cycles_are_errors_and_repeats_are_cheap`, `what_a_scope_reads`, `shared_and_local_are_kept_apart` (a conflicted file left alone); `renaming_follows_references`; workbench tests `the_scopes_page_edits_a_working_copy` (names refused, a cycle's error, renamed references) and `scope_edits_survive_another_page_until_ok`; Settings `the_tree_has_each_page_once`.
+- **Revisit** if IntelliJ fixes IDEA-207042 (quoted names).
+
+### D-739 · Project view reviewed: scope views, file colours' damage, bookmarks, Inspect Code on a selection
+
+A review of D-733 to D-737 and their hand merges found these. Each is fixed with a test.
+
+- **Scope views and colours read the whole tree's folder kinds** (`scope_facts`): `pv.full_tree` while a scope's view shows, else the tree on screen. Before, a view worked out again read the filtered tree: Production Files showed `tests/` once a file opened, and Production/Test file colours were wrong the same way. The facts are cached by what they're built from: scopes and folders (`pv.generation`, now also bumped when a rescan lands or the excluded folders change), Git's status, the open and current files, and whether a view shows. The per-frame syncs no longer walk the tree every frame.
+- **Worked out again only for what a scope reads** (`Matcher::uses`): a scope view or the file colours are recomputed when the scopes or folders change. The open files, the current file or Git's status count only for scopes that read them, through their references (Open Files, Current File, Changed Files).
+  - With no colours, the tree is never repainted for them; one that had tints repaints once when they go. A tab opened or a file saved no longer repaints the whole Project tree.
+  - Before, the key held Git's status generation and the tab count, so every save and tab repainted the tree. It also missed Current File's changes (a switch of tab with the same count).
+- **Tints follow a theme switch:** `TreeView::theme_changed` clears its resolved tints (the tint function reads the token again).
+- **A whole-file bookmark survives an edit** that moves the file's line bookmarks: `sync_bookmarks` kept only the editor's lines and dropped `(path, WHOLE)`.
+- **Inspect Code on several items** is `InspectScope::Selection(paths)`: the folders are walked by `scope_files` when the run starts, off the UI thread, with the excluded folders and ignored names, and tests follow "Include test sources". Before, they were walked on the UI thread with nothing excluded.
+- **Named scopes compare by name** (`Matcher`'s `PartialEq`), so Inspect Code remembers a chosen named scope (each lookup made a new matcher, and pointers never matched).
+- **Reformat Code on folders counts honestly:** a file still unsaved after its batch is a failure, named in the notice ("Reformatted 1 file; 1 file couldn't be saved (README.md)").
+- **Find Usages of a file:** requests given up on when the wait ends are remembered, and their late answers are dropped from `will_rename_results` as they come. Before, they lingered, put back by `poll_move` each frame.
+- **Verified:** workbench tests `a_scope_view_stays_right_when_worked_out_again` (fails with the old `scope_facts`), `file_colours_repaint_only_when_they_change` (paint damage), `a_whole_file_bookmark_survives_an_edit`, `the_menu_rows_do_their_work` (the selection scope), `find_usages_of_a_file_shows_what_names_it` (end to end through a language's `file_refs`; no server), `reformatting_a_folder_counts_honestly`, `behavior_options_follow_their_settings` (a real click on a row with `on_preview` installed opens the file with Open Files with Single Click on, the focus staying in the tree; off, it doesn't); `inspect_code` `scopes_find_their_files` (Selection); `oxide-ui` `tints_follow_a_theme_switch`.
 
 ## Open Phase 0 items
 

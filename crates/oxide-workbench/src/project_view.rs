@@ -106,6 +106,9 @@ struct DirFormat {
     reformat: bool,
     imports: bool,
     done: usize,
+    /// Files whose save failed (read-only, say): not counted as done
+    /// (D-739).
+    failed: Vec<PathBuf>,
 }
 
 /// The Reformat Code / Optimize Imports dialog for folders (D-734).
@@ -134,10 +137,21 @@ pub(crate) struct State {
     loaded: bool,
     /// Bumped when scopes, colours, folders or Git change: tints again.
     pub generation: u64,
-    tinted_for: Option<(u64, u64, u64, bool, bool)>,
+    tinted_for: Option<(u64, u64, bool, bool)>,
+    /// Whether the trees have tints, and what they were worked out for.
+    tree_tinted: bool,
+    tree_tinted_for: Option<ScopeKey>,
+    /// The facts scopes were last matched against, and for what.
+    facts_cache: RefCell<Option<(FactsKey, Arc<Facts>)>>,
     /// The Scopes or File Colors page open in Settings (D-735).
     pub page: Option<crate::scopes_page::Page>,
+    /// Their working copy, kept while the Settings window is open, from
+    /// page to page, until OK, Apply or Cancel (D-738).
+    pub working: Option<Rc<RefCell<Scopes>>>,
     usages: Option<FileUsages>,
+    /// Find Usages' requests given up on (the wait over): their late
+    /// answers are dropped as they come (D-739).
+    usages_abandoned: Vec<(usize, oxide_lsp::RequestId)>,
     format: Option<DirFormat>,
     format_dialog: Option<FormatDialog>,
     reload_ask: Option<ReloadAsk>,
@@ -153,8 +167,14 @@ pub(crate) struct State {
     /// The whole tree while a scope's view shows part of it, and what
     /// that part was worked out for.
     pub full_tree: Option<oxide_ui::tree::FileTree>,
-    pub scoped_for: Option<(u64, usize, u64)>,
+    pub scoped_for: Option<ScopeKey>,
 }
+
+/// What a scope's files were worked out for: the scopes' and folders'
+/// generation, and a hash of the open, current and changed files it
+/// reads.
+pub(crate) type ScopeKey = (u64, u64);
+type FactsKey = (u64, u64, Vec<PathBuf>, Option<PathBuf>, bool);
 
 impl State {
     /// With the Project window's title (its switch of views).
@@ -520,16 +540,23 @@ impl Workbench {
     /// current and changed files, the user's scopes.
     pub(crate) fn scope_facts(&self, tree: &mut WidgetTree) -> Arc<Facts> {
         let mut roots = Vec::new();
-        if let Some(v) = self.project_tree_view(tree)
-            && let Some(t) = tree.get_mut_quiet::<TreeView>(v)
-        {
-            for (id, n) in t.tree.nodes.iter().enumerate() {
+        let mut add = |t: &oxide_ui::tree::FileTree| {
+            for (id, n) in t.nodes.iter().enumerate() {
                 if let Some(k) = n.kind
                     && k != oxide_ui::tree::FolderKind::Excluded
                 {
-                    roots.push((t.tree.path(id as u32), k));
+                    roots.push((t.path(id as u32), k));
                 }
             }
+        };
+        // The whole tree's kinds: while a scope's view shows, the tree on
+        // screen holds only its part (D-739).
+        if let Some(full) = &self.pv.full_tree {
+            add(full);
+        } else if let Some(v) = self.project_tree_view(tree)
+            && let Some(t) = tree.get_mut_quiet::<TreeView>(v)
+        {
+            add(&t.tree);
         }
         let root = &self.root_dir;
         Arc::new(Facts {
@@ -551,25 +578,76 @@ impl Workbench {
         })
     }
 
+    /// [`Self::scope_facts`], gathered again only when they may have
+    /// changed: the per-frame syncs mustn't walk the tree each frame
+    /// (D-367).
+    fn scope_facts_cached(&self, tree: &mut WidgetTree) -> Arc<Facts> {
+        let key: FactsKey = (
+            self.pv.generation,
+            self.git.status_generation,
+            self.all_docs().into_iter().map(|(_, p)| p).collect(),
+            self.editors.active().map(|d| d.path.clone()),
+            self.pv.full_tree.is_some(),
+        );
+        if let Some((k, f)) = &*self.pv.facts_cache.borrow()
+            && *k == key
+        {
+            return f.clone();
+        }
+        let f = self.scope_facts(tree);
+        *self.pv.facts_cache.borrow_mut() = Some((key, f.clone()));
+        f
+    }
+
+    /// What a scope's files must be worked out again for: the scopes
+    /// themselves and the folders (`generation`), and of the open,
+    /// current and changed files only those it reads (D-739).
+    fn scope_key(&self, uses: scopes::Uses) -> ScopeKey {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        if uses.open {
+            for (_, p) in self.all_docs() {
+                p.hash(&mut h);
+            }
+        }
+        if uses.current {
+            self.editors.active().map(|d| &d.path).hash(&mut h);
+        }
+        if uses.changed {
+            self.git.status_generation.hash(&mut h);
+        }
+        (self.pv.generation, h.finish())
+    }
+
     /// File colours (D-736): each file's colour, the first colour whose
-    /// scope holds it; in the tree's rows and the editor tabs.
+    /// scope holds it; in the tree's rows and the editor tabs. Worked out
+    /// again, and the tree repainted, only when what they depend on
+    /// changes, and never while there are none (D-739).
     fn sync_file_colors(&mut self, tree: &mut WidgetTree) {
         let s = &self.settings;
         let on = s.bool("file_colors.enabled") && !self.pv.scopes.colors.is_empty();
         let in_tree = on && s.bool("file_colors.project_view");
         let in_tabs = on && s.bool("file_colors.tabs");
-        let key = (
-            self.pv.generation,
-            self.git.status_generation,
-            self.editors.docs.len() as u64,
-            in_tree,
-            in_tabs,
-        );
-        if self.pv.tinted_for == Some(key) {
+        if !in_tree && !in_tabs {
+            let key = (self.pv.generation, 0, false, false);
+            if self.pv.tinted_for == Some(key) {
+                return;
+            }
+            self.pv.tinted_for = Some(key);
+            if self.pv.tree_tinted {
+                self.pv.tree_tinted = false;
+                for v in self.project_trees(tree) {
+                    if let Some(t) = tree.get_mut_quiet::<TreeView>(v) {
+                        t.set_tints(None);
+                        let f = tree.frame(v);
+                        tree.invalidate(f);
+                    }
+                }
+            }
+            self.set_tab_tints(tree, HashMap::new());
             return;
         }
-        self.pv.tinted_for = Some(key);
-        let facts = self.scope_facts(tree);
+        let facts = self.scope_facts_cached(tree);
         let colors: Vec<(Matcher, oxide_ui::theme::Token)> = self
             .pv
             .scopes
@@ -582,28 +660,51 @@ impl Workbench {
                 ))
             })
             .collect();
+        let uses = colors
+            .iter()
+            .fold(scopes::Uses::default(), |u, (m, _)| u.or(m.uses()));
+        let (generation, hash) = self.scope_key(uses);
+        // The open files decide which tabs are tinted.
+        let docs: Vec<PathBuf> = self.all_docs().into_iter().map(|(_, p)| p).collect();
+        let tabs_hash = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            docs.hash(&mut h);
+            hash.hash(&mut h);
+            h.finish()
+        };
+        let key = (generation, tabs_hash, in_tree, in_tabs);
+        if self.pv.tinted_for == Some(key) {
+            return;
+        }
+        let tree_changed =
+            self.pv.tree_tinted_for != Some((generation, hash)) || in_tree != self.pv.tree_tinted;
+        self.pv.tinted_for = Some(key);
         let colors = Rc::new(colors);
         let tint = {
             let colors = colors.clone();
             move |rel: &str| colors.iter().find(|(m, _)| m.matches(rel)).map(|(_, t)| *t)
         };
-        for v in self.project_trees(tree) {
-            if let Some(t) = tree.get_mut_quiet::<TreeView>(v) {
-                if in_tree {
-                    let tint = tint.clone();
-                    t.set_tints(Some(Rc::new(move |rel: &str, is_dir: bool| {
-                        // Folders aren't in a scope of files themselves.
-                        (!is_dir).then(|| tint(rel)).flatten().map(|t| t.get())
-                    })));
-                } else {
-                    t.set_tints(None);
+        if tree_changed && (in_tree || self.pv.tree_tinted) {
+            for v in self.project_trees(tree) {
+                if let Some(t) = tree.get_mut_quiet::<TreeView>(v) {
+                    if in_tree {
+                        let tint = tint.clone();
+                        t.set_tints(Some(Rc::new(move |rel: &str, is_dir: bool| {
+                            // Folders aren't in a scope of files themselves.
+                            (!is_dir).then(|| tint(rel)).flatten().map(|t| t.get())
+                        })));
+                    } else {
+                        t.set_tints(None);
+                    }
+                    let f = tree.frame(v);
+                    tree.invalidate(f);
                 }
-                let f = tree.frame(v);
-                tree.invalidate(f);
             }
         }
+        self.pv.tree_tinted = in_tree;
+        self.pv.tree_tinted_for = Some((generation, hash));
         let root = self.root_dir.clone();
-        let docs: Vec<PathBuf> = self.all_docs().into_iter().map(|(_, p)| p).collect();
         let tints: HashMap<PathBuf, oxide_ui::theme::Paint> = if in_tabs {
             docs.into_iter()
                 .filter_map(|p| {
@@ -614,6 +715,15 @@ impl Workbench {
         } else {
             HashMap::new()
         };
+        self.set_tab_tints(tree, tints);
+    }
+
+    /// The editor tabs' file colours, the tabs redrawn where they changed.
+    fn set_tab_tints(
+        &mut self,
+        tree: &mut WidgetTree,
+        tints: HashMap<PathBuf, oxide_ui::theme::Paint>,
+    ) {
         let groups = std::iter::once(&mut self.editors).chain(self.other_groups.iter_mut());
         for g in groups {
             if *g.tints.borrow() != tints {
@@ -667,12 +777,15 @@ impl Workbench {
         let chosen = selected
             .checked_sub(base)
             .and_then(|i| self.pv.offered.get(i).cloned());
-        let key = (
-            self.pv.generation,
-            self.editors.docs.len(),
-            self.git.status_generation,
-        );
-        if chosen == self.pv.scope_view && (chosen.is_none() || self.pv.scoped_for == Some(key)) {
+        if chosen.is_none() && self.pv.scope_view.is_none() {
+            return;
+        }
+        // Worked out again only when what the scope reads changes
+        // (D-739): not on every save or tab opened.
+        let facts = self.scope_facts_cached(tree);
+        let m = chosen.as_ref().and_then(|n| Matcher::named(n, facts));
+        let key = self.scope_key(m.as_ref().map_or_else(scopes::Uses::default, Matcher::uses));
+        if chosen == self.pv.scope_view && self.pv.scoped_for == Some(key) {
             return;
         }
         self.pv.scope_view = chosen.clone();
@@ -680,11 +793,10 @@ impl Workbench {
         let Some(v) = self.project_tree_view(tree) else {
             return;
         };
-        let facts = self.scope_facts(tree);
         let Some(t) = tree.get_mut_quiet::<TreeView>(v) else {
             return;
         };
-        match chosen.and_then(|n| Matcher::named(&n, facts)) {
+        match m {
             Some(m) => {
                 let full = self.pv.full_tree.get_or_insert_with(|| t.tree.clone());
                 let part = full.keeping(&|rel| m.matches(rel));
@@ -987,6 +1099,16 @@ impl Workbench {
     }
 
     fn poll_file_usages(&mut self, tree: &mut WidgetTree) {
+        if !self.pv.usages_abandoned.is_empty() {
+            let gone = &mut self.pv.usages_abandoned;
+            self.analysis.will_rename_results.retain(|(s, id, _)| {
+                let late = gone.iter().position(|w| *w == (*s, *id));
+                if let Some(i) = late {
+                    gone.swap_remove(i);
+                }
+                late.is_none()
+            });
+        }
         let Some(u) = &mut self.pv.usages else {
             return;
         };
@@ -1003,6 +1125,7 @@ impl Workbench {
             return;
         }
         let u = self.pv.usages.take().expect("there");
+        self.pv.usages_abandoned.extend(u.waiting.iter().copied());
         let mut found: Vec<usages::Usage> = Vec::new();
         for e in &u.edits {
             for c in &e.changes {
@@ -1051,32 +1174,16 @@ impl Workbench {
 
     // ── Inspect Code (D-734) ────────────────────────────────────────────
 
-    /// Inspect Code on files and folders: their errors and warnings, from
-    /// their language servers' checks and the open files' own, in the
-    /// Problems window's Code Analysis tab.
     /// Inspect Code… on the tree's files or folders (D-737): IntelliJ's
-    /// dialog, its scope set to them.
+    /// dialog, its scope set to them. Several are a selection whose
+    /// folders the run walks, off the UI thread (D-739).
     fn inspect_paths(&mut self, tree: &mut WidgetTree, paths: &[PathBuf]) {
         use crate::inspect_code::InspectScope;
         let preset = match paths {
             [] => return,
             [p] if p.is_dir() => InspectScope::Directory(p.clone()),
             [p] => InspectScope::File(p.clone()),
-            many => {
-                let mut files = Vec::new();
-                for p in many {
-                    if p.is_dir() {
-                        files.extend(
-                            oxide_index::walk_in(&self.root_dir, p, &[])
-                                .into_iter()
-                                .map(|r| p.join(r)),
-                        );
-                    } else {
-                        files.push(p.clone());
-                    }
-                }
-                InspectScope::Files(files)
-            }
+            many => InspectScope::Selection(many.to_vec()),
         };
         self.show_inspect_dialog(tree, None, false, Some(preset));
     }
@@ -1163,6 +1270,7 @@ impl Workbench {
             reformat,
             imports: !reformat || c.optimize_imports,
             done: 0,
+            failed: Vec::new(),
         });
     }
 
@@ -1178,8 +1286,17 @@ impl Workbench {
                 self.pv.format = Some(run);
                 return;
             }
-            // The batch is done: its hidden editors closed.
-            run.done += run.batch.len();
+            // The batch is done: those saved counted, those that couldn't
+            // be (still unsaved) named; its hidden editors closed.
+            for e in &run.batch {
+                let unsaved = tree
+                    .get_mut_quiet::<EditorView>(*e)
+                    .is_some_and(|v| v.is_dirty());
+                match self.path_of(*e) {
+                    Some(p) if unsaved => run.failed.push(p),
+                    _ => run.done += 1,
+                }
+            }
             for e in run.opened.drain(..) {
                 self.check_docs.retain(|(d, _)| *d != e);
                 tree.remove(e);
@@ -1195,7 +1312,18 @@ impl Workbench {
                     "Optimized imports in"
                 };
                 let n = run.done;
-                self.notice = Some(format!("{what} {n} file{}", if n == 1 { "" } else { "s" }));
+                let s = |n: usize| if n == 1 { "" } else { "s" };
+                let mut note = format!("{what} {n} file{}", s(n));
+                if let Some(first) = run.failed.first() {
+                    let k = run.failed.len();
+                    note.push_str(&format!(
+                        "; {k} file{} couldn't be saved ({}{})",
+                        s(k),
+                        name(first),
+                        if k > 1 { ", …" } else { "" }
+                    ));
+                }
+                self.notice = Some(note);
                 return;
             }
             let open = self.all_docs();
@@ -1416,10 +1544,9 @@ impl Workbench {
         let draft = self.settings_dialog.draft();
         let working = self
             .pv
-            .page
-            .as_ref()
-            .map(|p| p.working.clone())
-            .unwrap_or_else(|| Rc::new(RefCell::new(self.pv.scopes.clone())));
+            .working
+            .get_or_insert_with(|| Rc::new(RefCell::new(self.pv.scopes.clone())))
+            .clone();
         let root = self.root_dir.clone();
         if let Some(t) = self.settings_dialog.tree(tree) {
             self.pv.page = Some(crate::scopes_page::Page::build(
@@ -1443,11 +1570,11 @@ impl Workbench {
         keep: bool,
         still_open: bool,
     ) {
-        let working = self.pv.page.as_ref().map(|p| p.working.borrow().clone());
+        let working = self.pv.working.as_ref().map(|w| w.borrow().clone());
         if keep && let Some(w) = working.filter(|w| *w != self.pv.scopes) {
-            self.pv.scopes = w;
+            let before = std::mem::replace(&mut self.pv.scopes, w);
             self.pv.generation += 1;
-            if let Err(e) = self.pv.scopes.save_shared(&self.root_dir) {
+            if let Err(e) = self.pv.scopes.save_shared(&self.root_dir, &before) {
                 self.notice = Some(format!("Can't save the shared scopes: {e}"));
             }
             if self.persist {
@@ -1456,6 +1583,7 @@ impl Workbench {
         }
         if !still_open {
             self.pv.page = None;
+            self.pv.working = None;
         }
     }
 
@@ -1511,9 +1639,15 @@ mod tests {
                 tree.add(PopUpButton::new(vec!["Project".into()], 0))
             })),
             title_accessory: None,
-            content: Box::new(move |tree: &mut WidgetTree, _| {
+            content: Box::new(move |tree: &mut WidgetTree, wb| {
                 let t = FileTree::scan(&root).unwrap();
-                tree.add(TreeView::new(t).multi_select())
+                // A click previews or opens, as the app's (D-587, D-730).
+                let previews = wb.clone();
+                tree.add(
+                    TreeView::new(t)
+                        .multi_select()
+                        .on_preview(move |_, path, space| previews.preview(path, space)),
+                )
             }),
         };
         let mut tree = WidgetTree::new();
@@ -1577,10 +1711,42 @@ mod tests {
         let v = view(&wb, &mut tree);
         let t = tree.get_mut_quiet::<TreeView>(v).unwrap();
         assert_eq!(t.tree.path(t.selected_node()), "src/main.rs");
-        // Open Files with Single Click goes by its setting.
+        // Open Files with Single Click goes by its setting: off, a click
+        // only selects; on, it opens the file, the focus staying in the
+        // tree.
         assert!(!wb.single_click_opens());
+        let readme = dir.join("README.md");
+        let mut text = oxide_render::TextSystem::new();
+        let mut scene = oxide_render::Scene::new(1.0);
+        let mut click = |wb: &mut Workbench, tree: &mut WidgetTree| {
+            let v = view(wb, tree);
+            // The Project window open, not sliding; laid out and drawn,
+            // as on screen: the rows where they are.
+            oxide_ui::kit::widgets::set_pane_visible(tree, wb.areas[0].split, true, false);
+            tree.layout((1200.0, 800.0), 1.0, &mut text);
+            tree.paint(&mut scene, &mut text);
+            let at = {
+                let t = tree.get_mut_quiet::<TreeView>(v).unwrap();
+                let n = t.tree.find(&readme).unwrap();
+                let r = t.node_rect(n).expect("README's row shown");
+                (r.x + 60.0, r.y + r.h / 2.0)
+            };
+            tree.set_focus(Some(v));
+            tree.mouse_down(at, winit::event::MouseButton::Left, 1);
+            tree.mouse_up(at, winit::event::MouseButton::Left);
+            wb.run_open_queues(tree);
+            v
+        };
+        click(&mut wb, &mut tree);
+        assert!(!wb.all_docs().iter().any(|(_, p)| *p == readme), "off");
         wb.toggle_view_option(&mut tree, "project_view.single_click_open");
         assert!(wb.single_click_opens());
+        let v = click(&mut wb, &mut tree);
+        assert_eq!(
+            wb.editors.active().map(|d| d.path.clone()),
+            Some(readme.clone())
+        );
+        assert_eq!(tree.focused(), Some(v), "the focus stays in the tree");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1751,6 +1917,17 @@ mod tests {
             s,
             crate::inspect_code::InspectScope::Named(m) if m.name == "Project Files"
         )));
+        // Several: the selection, walked when the run starts (D-739).
+        let tests = dir.join("tests");
+        wb.run_project_act(
+            &mut tree,
+            Act::InspectCode(vec![src.clone(), tests.clone()]),
+        );
+        let offered = wb.inspect_dialog.as_ref().unwrap().scopes_for_tests();
+        assert_eq!(
+            offered[0],
+            crate::inspect_code::InspectScope::Selection(vec![src.clone(), tests])
+        );
         // A pattern scope's files: only those it matches.
         let facts = wb.scope_facts(&mut tree);
         let m = crate::scopes::Matcher::pattern("file:src/handlers//*", facts).unwrap();
@@ -1844,6 +2021,288 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn perform(wb: &mut Workbench, tree: &mut WidgetTree, a: &oxide_ui::kit::Action) {
+        if tree.perform_action(a).is_none() {
+            assert!(wb.perform_action_without_cx(tree, a), "{a} handled");
+        }
+    }
+
+    /// A bookmark on a file stays when an edit moves the file's line
+    /// bookmarks (D-739).
+    #[test]
+    fn a_whole_file_bookmark_survives_an_edit() {
+        let (mut tree, mut wb, dir) = bench("bookmark");
+        let main = dir.join("src/main.rs");
+        std::fs::write(&main, "a\nb\nc\n").unwrap();
+        wb.run_project_act(&mut tree, Act::Bookmark(vec![main.clone()], true));
+        wb.open(&mut tree, &main).unwrap();
+        let e = wb.editors.active().unwrap().editor;
+        tree.set_focus(Some(e));
+        let caret = |tree: &mut WidgetTree, at: usize| {
+            tree.get_mut_quiet::<EditorView>(e)
+                .unwrap()
+                .buffer
+                .set_caret(at, false);
+        };
+        caret(&mut tree, 2);
+        perform(&mut wb, &mut tree, &oxide_ui::kit::actions::TOGGLE_BOOKMARK);
+        assert!(wb.bookmarks.contains(&(main.clone(), 1)));
+        caret(&mut tree, 0);
+        perform(&mut wb, &mut tree, &oxide_ui::kit::actions::INSERT_NEWLINE);
+        wb.sync_bookmarks(&mut tree);
+        assert!(
+            wb.bookmarks.contains(&(main.clone(), 2)),
+            "the line's moved"
+        );
+        assert!(
+            wb.bookmarks.contains(&(main.clone(), WHOLE)),
+            "the file's kept"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A scope's view worked out again (its scopes changed, a file
+    /// opened for Open Files) reads the folders' kinds from the whole
+    /// tree, not the part on screen (D-739); file colours too.
+    #[test]
+    fn a_scope_view_stays_right_when_worked_out_again() {
+        let (mut tree, mut wb, dir) = bench("scope-view");
+        wb.sync_project_view(&mut tree);
+        let v = view(&wb, &mut tree);
+        {
+            let t = tree.get_mut_quiet::<TreeView>(v).unwrap();
+            for i in 1..t.tree.nodes.len() {
+                match t.tree.path(i as u32).as_str() {
+                    "src" => t.tree.nodes[i].kind = Some(oxide_ui::tree::FolderKind::Sources),
+                    "tests" => t.tree.nodes[i].kind = Some(oxide_ui::tree::FolderKind::TestSources),
+                    _ => {}
+                }
+            }
+        }
+        wb.pv.generation += 1;
+        wb.pv.scopes.scopes.push(scopes::ScopeDef {
+            name: "OpenProduction".into(),
+            pattern: "$Production||file:*.md".into(),
+            shared: false,
+        });
+        let title = wb.pv.title.unwrap();
+        wb.sync_project_view(&mut tree);
+        let choose = |tree: &mut WidgetTree, name: &str| {
+            let b = tree.get_mut::<PopUpButton>(title).unwrap();
+            let at = b.options().iter().position(|o| o == name).unwrap();
+            b.set_selected(at);
+        };
+        choose(&mut tree, scopes::PRODUCTION);
+        wb.sync_project_view(&mut tree);
+        let tests_shown = |wb: &Workbench, tree: &mut WidgetTree| {
+            paths(wb, tree).iter().any(|p| p.starts_with("tests"))
+        };
+        assert!(!tests_shown(&wb, &mut tree));
+        assert!(paths(&wb, &mut tree).contains(&"src/main.rs".to_string()));
+        // Worked out again: the scopes changed.
+        wb.pv.generation += 1;
+        wb.sync_project_view(&mut tree);
+        assert!(!tests_shown(&wb, &mut tree), "tests shown after a refresh");
+        // A file colour on tests: the kinds from the whole tree too.
+        wb.pv.scopes.colors.push(scopes::FileColor {
+            scope: scopes::TESTS.into(),
+            color: "Green".into(),
+            shared: false,
+        });
+        wb.pv.generation += 1;
+        let t_rs = dir.join("tests/t.rs");
+        wb.open(&mut tree, &t_rs).unwrap();
+        wb.sync_project_view(&mut tree);
+        assert!(wb.editors.tints.borrow().contains_key(&t_rs), "a test file");
+        // Back to Project: everything, kinds intact.
+        tree.get_mut::<PopUpButton>(title).unwrap().set_selected(0);
+        wb.sync_project_view(&mut tree);
+        assert!(tests_shown(&wb, &mut tree));
+        let t = tree.get_mut_quiet::<TreeView>(v).unwrap();
+        let n = t.tree.find(&dir.join("tests")).unwrap();
+        assert_eq!(
+            t.tree.nodes[n as usize].kind,
+            Some(oxide_ui::tree::FolderKind::TestSources)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// File colours repaint the tree only when they're there or were,
+    /// and when what they read changes (D-739): not on every tab opened.
+    #[test]
+    fn file_colours_repaint_only_when_they_change() {
+        let (mut tree, mut wb, dir) = bench("tint-damage");
+        wb.sync_project_view(&mut tree);
+        let v = view(&wb, &mut tree);
+        let mut text = oxide_render::TextSystem::new();
+        let mut scene = oxide_render::Scene::new(1.0);
+        let mut tree_damaged = |tree: &mut WidgetTree| {
+            let f = tree.frame(v);
+            let covers = |d: &oxide_render::Rect| {
+                d.x <= f.x && d.y <= f.y && d.x + d.w >= f.x + f.w && d.y + d.h >= f.y + f.h
+            };
+            match tree.paint(&mut scene, &mut text) {
+                Some(rects) => rects.iter().any(covers),
+                None => true,
+            }
+        };
+        tree_damaged(&mut tree);
+        wb.open(&mut tree, &dir.join("README.md")).unwrap();
+        tree_damaged(&mut tree);
+        wb.sync_project_view(&mut tree);
+        assert!(!tree_damaged(&mut tree), "no colours: no repaint");
+        wb.pv.scopes.colors.push(scopes::FileColor {
+            scope: scopes::TESTS.into(),
+            color: "Green".into(),
+            shared: false,
+        });
+        wb.pv.generation += 1;
+        wb.sync_project_view(&mut tree);
+        assert!(tree_damaged(&mut tree), "colours: painted");
+        wb.open(&mut tree, &dir.join("src/main.rs")).unwrap();
+        tree_damaged(&mut tree);
+        wb.sync_project_view(&mut tree);
+        assert!(
+            !tree_damaged(&mut tree),
+            "a tab opened: Tests reads no tabs"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Find Usages of a file, end to end (D-733): the languages' file
+    /// references to it found and shown in the Find window; a server's
+    /// answer that comes after the wait is dropped, not kept (D-739).
+    #[test]
+    fn find_usages_of_a_file_shows_what_names_it() {
+        let (mut tree, mut wb, dir) = bench("usages");
+        std::fs::write(
+            dir.join("src/main.rs"),
+            "fn main() {}\nconst R: &str = include(\"../README.md\");\n",
+        )
+        .unwrap();
+        // A language whose files name others with `include("…")`.
+        fn refs(
+            moves: &[(PathBuf, PathBuf)],
+            read: &dyn Fn(&Path) -> Option<String>,
+        ) -> Vec<(PathBuf, String)> {
+            let (from, to) = &moves[0];
+            let main = from.parent().unwrap().join("src/main.rs");
+            let text = read(&main).unwrap_or_default();
+            let old = format!("../{}", from.file_name().unwrap().to_string_lossy());
+            let new = format!("../{}", to.file_name().unwrap().to_string_lossy());
+            if text.contains(&old) {
+                vec![(main, text.replace(&old, &new))]
+            } else {
+                Vec::new()
+            }
+        }
+        wb.set_moves(vec![crate::language::MoveContribution {
+            extensions: vec!["rs"],
+            items_at: |_, _| Vec::new(),
+            items_in: |_, _| Vec::new(),
+            name_at: |_, _| None,
+            new_target: |_, _| Err("no".into()),
+            plan: |_| Err("no".into()),
+            files_title: "Move",
+            files_start: |_, _| None,
+            file_refs: Some(refs),
+            plan_files: |_| Err("no".into()),
+        }]);
+        let readme = dir.join("README.md");
+        wb.run_project_act(&mut tree, Act::FindUsages(readme.clone()));
+        wb.sync_project_view(&mut tree);
+        let (title, found) = wb.usages.current_for_tests().expect("results shown");
+        assert_eq!(title, "Usages of 'README.md'");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(
+            (found[0].path.clone(), found[0].line),
+            (dir.join("src/main.rs"), 1)
+        );
+        // Nothing names `tests/t.rs`: said so.
+        wb.run_project_act(&mut tree, Act::FindUsages(dir.join("tests/t.rs")));
+        wb.sync_project_view(&mut tree);
+        assert_eq!(wb.notice.as_deref(), Some("No usages of t.rs found"));
+        // A server's answer after the wait: dropped once it comes.
+        wb.pv.usages_abandoned.push((0, 7));
+        wb.analysis.will_rename_results.push((0, 7, None));
+        wb.analysis.will_rename_results.push((0, 8, None));
+        wb.sync_project_view(&mut tree);
+        assert_eq!(wb.analysis.will_rename_results.len(), 1, "another's kept");
+        assert!(wb.pv.usages_abandoned.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Reformat Code on a folder counts only the files it saved; those
+    /// it couldn't save are named (D-739).
+    #[test]
+    fn reformatting_a_folder_counts_honestly() {
+        let (mut tree, mut wb, dir) = bench("format-count");
+        let (a, b) = (dir.join("src/main.rs"), dir.join("README.md"));
+        wb.open(&mut tree, &a).unwrap();
+        wb.open(&mut tree, &b).unwrap();
+        let editors: Vec<WidgetId> = wb.editors.docs.iter().map(|d| d.editor).collect();
+        // `README.md`'s save failed: still unsaved.
+        tree.get_mut::<EditorView>(editors[1])
+            .unwrap()
+            .buffer
+            .insert("x");
+        wb.pv.format = Some(DirFormat {
+            queue: Default::default(),
+            batch: editors,
+            opened: Vec::new(),
+            since: Instant::now(),
+            formatting: true,
+            reformat: true,
+            imports: false,
+            done: 0,
+            failed: Vec::new(),
+        });
+        wb.poll_dir_format(&mut tree);
+        wb.poll_dir_format(&mut tree);
+        assert_eq!(
+            wb.notice.as_deref(),
+            Some("Reformatted 1 file; 1 file couldn't be saved (README.md)")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Scopes and File Colors pages' edits survive a visit to
+    /// another page before OK (D-738), and Cancel drops them.
+    #[test]
+    fn scope_edits_survive_another_page_until_ok() {
+        use crate::scopes_page::Req;
+        use crate::settings_dialog::{Outcome, SCOPES_PAGE};
+        let (mut tree, mut wb, dir) = bench("pages");
+        let edit = |wb: &mut Workbench, tree: &mut WidgetTree, name: &str| {
+            wb.settings_dialog.show(tree, &wb.settings, true);
+            wb.settings_dialog.select_page(tree, SCOPES_PAGE);
+            wb.run_settings_dialog(tree);
+            wb.run_settings_dialog(tree);
+            let mut p = wb.pv.page.take().expect("the Scopes page");
+            let win = wb.settings_dialog.tree(tree).unwrap();
+            p.ask_for_tests(win, Req::Add);
+            p.ask_for_tests(win, Req::Name(name.into()));
+            p.ask_for_tests(win, Req::Pattern("file:*.md".into()));
+            wb.pv.page = Some(p);
+            wb.settings_dialog.select_page(tree, "Editor/General");
+            wb.run_settings_dialog(tree);
+            wb.run_settings_dialog(tree);
+            assert!(wb.pv.page.is_none(), "another page shown");
+        };
+        edit(&mut wb, &mut tree, "Docs");
+        wb.settings_dialog.press_for_tests(Outcome::Ok);
+        wb.run_settings_dialog(&mut tree);
+        assert_eq!(wb.pv.scopes.scopes.len(), 1, "kept by OK");
+        assert_eq!(wb.pv.scopes.scopes[0].name, "Docs");
+        assert!(wb.pv.working.is_none());
+        edit(&mut wb, &mut tree, "More");
+        wb.settings_dialog.press_for_tests(Outcome::Cancel);
+        wb.run_settings_dialog(&mut tree);
+        assert_eq!(wb.pv.scopes.scopes.len(), 1, "dropped by Cancel");
+        assert!(wb.pv.working.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The Scopes page (D-735): Add, a pattern checked as it's typed,
     /// Include from the tree; the working copy kept on OK, not on Cancel.
     #[test]
@@ -1887,9 +2346,51 @@ mod tests {
         assert_eq!(page.status_for_tests(&mut tree), "1 file in the scope");
         page.ask_for_tests(&mut tree, Req::Name("Mine".into()));
         page.ask_for_tests(&mut tree, Req::Shared(true));
+        // A second scope: a name `$` can refer to; names taken, or a
+        // predefined scope's, refused (D-738).
+        page.ask_for_tests(&mut tree, Req::Add);
+        assert_eq!(working.borrow().scopes[1].name, "Scope");
+        page.ask_for_tests(&mut tree, Req::Copy);
+        assert_eq!(working.borrow().scopes[2].name, "ScopeCopy");
+        page.ask_for_tests(&mut tree, Req::Name("Mine".into()));
+        assert_eq!(
+            page.status_for_tests(&mut tree),
+            "A scope named 'Mine' already exists"
+        );
+        page.ask_for_tests(&mut tree, Req::Name(scopes::OPEN_FILES.into()));
+        assert_eq!(
+            page.status_for_tests(&mut tree),
+            "'Open Files' is a predefined scope"
+        );
+        assert_eq!(working.borrow().scopes[2].name, "ScopeCopy", "kept");
+        page.ask_for_tests(&mut tree, Req::Select(1));
+        // References round to itself: an error, at once.
+        page.ask_for_tests(&mut tree, Req::Pattern("$Mine||$Scope||$Scope".into()));
+        assert_eq!(
+            page.status_for_tests(&mut tree),
+            "'Scope' refers to itself (at 8)"
+        );
+        page.ask_for_tests(&mut tree, Req::Pattern("$Mine&&!file:*.md".into()));
+        assert_eq!(page.status_for_tests(&mut tree), "1 file in the scope");
+        // Renaming a scope renames the references to it.
+        page.ask_for_tests(&mut tree, Req::Select(0));
+        page.ask_for_tests(&mut tree, Req::Name("Ours".into()));
+        assert_eq!(working.borrow().scopes[1].pattern, "$Ours&&!file:*.md");
+        page.ask_for_tests(&mut tree, Req::Name("Our scope".into()));
+        assert!(
+            page.status_for_tests(&mut tree)
+                .starts_with("Other scopes refer to $Ours"),
+            "a name references couldn't follow"
+        );
+        page.ask_for_tests(&mut tree, Req::Name("Ours".into()));
+        page.ask_for_tests(&mut tree, Req::Select(2));
+        page.ask_for_tests(&mut tree, Req::Remove);
+        wb.pv.working = Some(working.clone());
         wb.pv.page = Some(page);
         wb.custom_pages_closed(&mut tree, true, false);
-        assert_eq!(wb.pv.scopes.scopes[0].name, "Mine");
+        assert!(wb.pv.working.is_none(), "dropped with the window");
+        assert_eq!(wb.pv.scopes.scopes[0].name, "Ours");
+        assert_eq!(wb.pv.scopes.scopes.len(), 2);
         assert!(
             scopes::shared_file(&dir).is_file(),
             "shared: in .oxide/scopes.toml"

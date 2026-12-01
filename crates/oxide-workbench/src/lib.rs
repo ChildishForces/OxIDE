@@ -3820,6 +3820,8 @@ impl Workbench {
                 }
             }
             Some(settings_dialog::PageEvent::HideCustom) => {
+                // The Scopes and File Colors pages' working copy stays
+                // (`pv.working`) until OK, Apply or Cancel (D-738).
                 self.custom_page = None;
                 self.pv.page = None;
             }
@@ -3873,8 +3875,6 @@ impl Workbench {
         {
             p.sync(t);
         }
-        self.sync_custom_page(tree);
-        self.sync_scopes_page(tree);
         if let Some(p) = &mut self.live_templates_page
             && let Some(t) = self.settings_dialog.tree(tree)
         {
@@ -7183,7 +7183,9 @@ impl Workbench {
                 .is_some_and(|&v| v != version);
             let theirs = e.bookmarks().to_vec();
             if edited && theirs != mine && !taken.contains(&path) {
-                self.bookmarks.retain(|(p, _)| *p != path);
+                // Its line bookmarks; one on the file itself stays (D-739).
+                self.bookmarks
+                    .retain(|(p, l)| *p != path || *l == project_view::WHOLE);
                 self.bookmarks
                     .extend(theirs.iter().map(|&l| (path.clone(), l)));
                 taken.push(path);
@@ -13839,6 +13841,8 @@ impl Workbench {
     /// The folder rules changed: search and the index follow.
     fn apply_folders(&mut self) {
         self.excluded = self.folders.excluded();
+        // Scopes read what's excluded (D-739).
+        self.pv.generation += 1;
         self.search.set_excluded(self.excluded.clone());
         // The index leaves them out too: build it again without them.
         if self.index.is_some() {
@@ -15244,9 +15248,11 @@ impl Workbench {
                 tree.invalidate(f);
             }
         }
-        // A scope's view shows only its files of the new tree (D-735).
+        // A scope's view shows only its files of the new tree (D-735);
+        // the folders' kinds may have changed, and scopes read them.
         self.pv.full_tree = None;
         self.pv.scoped_for = None;
+        self.pv.generation += 1;
     }
 
     /// Changes on disk from other apps (D-117): swap in the rescanned

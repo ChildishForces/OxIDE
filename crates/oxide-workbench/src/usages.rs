@@ -777,6 +777,17 @@ impl Usages {
         Some((tab.title.clone(), tab.refactor?))
     }
 
+    /// The current tab's title and usages (tests).
+    #[cfg(test)]
+    pub fn current_for_tests(&self) -> Option<(String, Vec<Usage>)> {
+        let t = self.tabs.borrow();
+        let tab = t.tabs.get(t.current)?;
+        Some((
+            tab.title.clone(),
+            tab.usages.iter().flatten().cloned().collect(),
+        ))
+    }
+
     /// How many tabs of results there are.
     #[cfg(test)]
     fn tab_count(&self) -> usize {
