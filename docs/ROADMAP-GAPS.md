@@ -308,9 +308,9 @@ Done: D-690 to D-697.
 
 **Needs:** Nothing.
 
-- [ ] External Tools (§1 Reference: Tools; Medium)
+- [x] External Tools (§1 Reference: Tools; Medium): D-818 to D-821
 - [ ] Scratch files and Scratches and Consoles (§2 Project tool window; Medium)
-- [ ] History of folders, the project and several files; restore deleted files (§3 Local History; Medium)
+- [x] History of folders, the project and several files; restore deleted files (§3 Local History; Medium): D-815 to D-817 (labels too; limits D-816)
 - [x] **Search in the terminal** (§6 Terminal; High): D-789
 - [x] Rename a terminal tab (§6 Terminal; Medium): D-787
 - [x] Split terminal tabs into groups (§6 Terminal; Medium): D-786
@@ -342,7 +342,7 @@ Done: D-690 to D-697.
 - [x] Project-level environment variables (§2 Environment variables; Medium) (D-751)
 - [x] View options: Open Files with Single Click, Always Select Opened File (autoscroll from source), Open Directories with Single Click (§2 Project tool window; Medium): D-730
 - [x] Errors highlighted in the project tree (§2 Project tool window; Medium): D-731
-- [x] Context menu: Find Usages, Find in Files / Replace in Files on a folder, Inspect Code, Refactor, Bookmarks, Reformat Code and Optimize Imports on a file or directory, Compare With / Compare File with Editor, Local History, Reload from Disk, External Tools, Override File Type, Diagrams (§2 Project tool window; Medium): D-733, D-734. Not built: External Tools (S12's item) and Diagrams (no diagrams subsystem); a folder's Local History is S12's
+- [x] Context menu: Find Usages, Find in Files / Replace in Files on a folder, Inspect Code, Refactor, Bookmarks, Reformat Code and Optimize Imports on a file or directory, Compare With / Compare File with Editor, Local History, Reload from Disk, External Tools, Override File Type, Diagrams (§2 Project tool window; Medium): D-733, D-734. Not built: External Tools (S12's item) and Diagrams (no diagrams subsystem); a folder's Local History is S12's. S12 built External Tools (D-818) and a folder's Local History (D-815)
 - [x] New Rust File attached to its module (§2 Add items to your project; Medium) (D-752, D-753)
 - [x] New Rust Module (§2 Add items to your project; Medium) (D-752)
 - [x] New Cargo Crate (§2 Add items to your project; Medium) (D-752)

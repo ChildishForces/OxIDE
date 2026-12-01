@@ -140,6 +140,7 @@ impl View for LabelView {
 pub struct ButtonView {
     title: String,
     default: bool,
+    compact: bool,
     on_click: Option<Rc<dyn Fn()>>,
     action: Option<Action>,
 }
@@ -150,6 +151,7 @@ pub fn button(title: impl Into<String>) -> ButtonView {
     ButtonView {
         title: title.into(),
         default: false,
+        compact: false,
         on_click: None,
         action: None,
     }
@@ -172,6 +174,13 @@ impl ButtonView {
         self
     }
 
+    /// As wide as its title (`ButtonSize::Compact`): a field's `+` or `…`
+    /// beside it (D-818). Set when built.
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+        self
+    }
+
     fn install(&self, b: &mut Button) {
         let (f, action) = (self.on_click.clone(), self.action.clone());
         b.set_on_click(move |cx| {
@@ -190,6 +199,9 @@ impl View for ButtonView {
 
     fn build(&self, cx: &mut BuildCx) -> WidgetId {
         let mut b = Button::new(self.title.clone());
+        if self.compact {
+            b = b.size(crate::kit::widgets::ButtonSize::Compact);
+        }
         b.default = self.default;
         self.install(&mut b);
         cx.insert(b)
@@ -271,6 +283,8 @@ pub struct TextFieldView {
     text: State<String>,
     width: Option<f32>,
     completions: Option<FieldCompletions>,
+    /// Built secure (D-819); not changed by a rebuild.
+    secure: bool,
 }
 
 /// A field's completions (D-648), the same when they're the same `Rc`.
@@ -290,10 +304,17 @@ pub fn text_field(placeholder: impl Into<String>, text: State<String>) -> TextFi
         text,
         width: None,
         completions: None,
+        secure: false,
     }
 }
 
 impl TextFieldView {
+    /// A password's field (D-819; `TextField::secure`).
+    pub fn secure(mut self) -> Self {
+        self.secure = true;
+        self
+    }
+
     pub fn width(mut self, w: f32) -> Self {
         self.width = Some(w);
         self
@@ -318,6 +339,9 @@ impl View for TextFieldView {
         }
         if let Some(c) = &self.completions {
             f = f.completions(c.0.clone());
+        }
+        if self.secure {
+            f = f.secure();
         }
         f.set_text(text.get());
         cx.insert(f)

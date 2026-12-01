@@ -2117,6 +2117,9 @@ impl Workbench {
                         ),
                     );
                 }
+                // Its deletion too (D-815): the folder's history brings
+                // it back.
+                self.history.deleted(path, "Agent's deletion");
                 trashed.push(self.rel(path));
                 done.push(format!("D {}", self.rel(path)));
             }

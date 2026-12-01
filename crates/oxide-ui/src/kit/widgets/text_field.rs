@@ -90,6 +90,9 @@ pub struct TextField {
     /// Its completions (D-648), and their list while it shows.
     completions: Option<Completions>,
     lookup: Option<crate::kit::WidgetId>,
+    /// A password's field (D-819): `*` shown for the text, which can't be
+    /// copied or cut, and isn't read out.
+    secure: bool,
 }
 
 /// A number field's stepper and its range (D-561).
@@ -133,6 +136,7 @@ impl TextField {
             stepper: None,
             completions: None,
             lookup: None,
+            secure: false,
         }
     }
 
@@ -355,6 +359,13 @@ impl TextField {
         self
     }
 
+    /// A password's field (D-819): its text shown as `*`s (one a byte,
+    /// so places in it stay the text's), never copied, cut or read out.
+    pub fn secure(mut self) -> Self {
+        self.secure = true;
+        self
+    }
+
     /// Recessed: a darker fill with a quieter border, for a field that sits
     /// on a panel rather than in a form (D-432).
     pub fn dark(mut self) -> Self {
@@ -462,7 +473,12 @@ impl TextField {
                 } else {
                     line.byte_for_x((pos.0 - ox) * scale)
                 };
-                at.min(self.input.text.len())
+                let mut at = at.min(self.input.text.len());
+                // A secure field's `*`s stand for bytes: back to a char.
+                while !self.input.text.is_char_boundary(at) {
+                    at -= 1;
+                }
+                at
             }
             None => self.input.text.len(),
         }
@@ -699,6 +715,11 @@ impl Widget for TextField {
         let b = self.text_box(b);
         let style = ui_style(theme::UI_FONT_SIZE);
         let (display, preedit, caret) = self.input.display();
+        let display = if self.secure {
+            "*".repeat(display.len())
+        } else {
+            display
+        };
         let wrap = self.multiline.is_some();
         let inner_w = (b.w - 2.0 * PAD).max(1.0);
         let placeholder = display.is_empty() && !focused;
@@ -933,6 +954,10 @@ impl Widget for TextField {
             self.set_number(cx, v);
             return true;
         }
+        // A password isn't copied or cut (D-819).
+        if self.secure && (*action == COPY || *action == CUT) {
+            return true;
+        }
         let vertical = [MOVE_UP, MOVE_DOWN, MOVE_UP_SEL, MOVE_DOWN_SEL].contains(action);
         let result = if self.multiline.is_some() && vertical && self.input.preedit.is_none() {
             let down = *action == MOVE_DOWN || *action == MOVE_DOWN_SEL;
@@ -987,7 +1012,11 @@ impl Widget for TextField {
     fn accessibility(&mut self, cx: &mut AccessCx) {
         cx.node.set_role(accesskit::Role::TextInput);
         cx.node.set_label(self.placeholder.as_str());
-        cx.node.set_value(self.input.text.as_str());
+        if self.secure {
+            cx.node.set_role(accesskit::Role::PasswordInput);
+        } else {
+            cx.node.set_value(self.input.text.as_str());
+        }
         cx.node.add_action(accesskit::Action::Focus);
     }
 
@@ -1067,6 +1096,39 @@ mod tests {
         tree.mouse_down((f.x + 10.0, f.y + f.h / 2.0), Left, 1);
         tree.mouse_up((f.x + 10.0, f.y + f.h / 2.0), Left);
         assert_eq!(get(&mut tree, id).text(), "3");
+    }
+
+    /// A password's field (D-819): `*`s drawn, a click lands on a
+    /// character's boundary (not inside a two-byte one), and Copy and Cut
+    /// take nothing.
+    #[test]
+    fn a_secure_field_hides_its_text() {
+        use winit::event::MouseButton::Left;
+        crate::clipboard::stand_in_for_tests();
+        crate::clipboard::set("kept");
+        let mut f = TextField::new("Password").width(200.0).secure();
+        f.set_text("pä55");
+        let (mut tree, id, mut text) = field(f);
+        frame(&mut tree, &mut text);
+        let fd = get(&mut tree, id);
+        let (_, line) = fd.shaped.as_ref().unwrap();
+        // A star a byte: five as wide, each, as the first.
+        let one = line.caret_at(1).0;
+        assert!(one > 0.0 && (line.caret_at(5).0 - 5.0 * one).abs() < 0.5);
+        tree.perform_action(&actions::SELECT_ALL);
+        tree.perform_action(&actions::COPY);
+        tree.perform_action(&actions::CUT);
+        assert_eq!(crate::clipboard::get().as_deref(), Some("kept"));
+        assert_eq!(get(&mut tree, id).text(), "pä55", "not cut");
+        // Clicks across the stars: always on a boundary of the text.
+        let b = tree.frame(id);
+        for dx in 0..40 {
+            let at = (b.x + 6.0 + dx as f32, b.y + b.h / 2.0);
+            tree.mouse_down(at, Left, 1);
+            tree.mouse_up(at, Left);
+            let f = get(&mut tree, id);
+            assert!(f.input.text.is_char_boundary(f.input.caret));
+        }
     }
 
     /// A line longer than the field scrolls to keep the caret in view,

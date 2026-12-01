@@ -134,3 +134,5 @@ A few settings have a menu command or action as well, which changes the same set
 - **Appearance & Behavior ▸ Scopes** and **File Colors**: the project's scopes and the colours of files in them. See [Scopes and file colours](doc:scopes).
 - **Editor ▸ File Types ▸ Ignored files and folders**: names left out everywhere. See [Ignored files and folders](doc:project-view#ignored-files-and-folders).
 - **Advanced Settings ▸ Run/Debug ▸ Confirm rerun with process termination** (on by default): running a configuration again while it runs asks first, unless it allows multiple instances. See [Run configurations](doc:run-configurations).
+- **Tools ▸ External Tools**: programs you run on your files from the Tools menu. See [External tools](doc:external-tools).
+- **Advanced Settings ▸ IDE ▸ Duration of storing changes in Local History** (5 days by default; 0 turns it off). See [Local History](doc:local-history#keeping-and-limits).

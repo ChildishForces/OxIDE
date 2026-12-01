@@ -543,6 +543,8 @@ pub struct ConsoleStyles {
     /// Where relative links resolve (the run's folder).
     pub cwd: PathBuf,
     exists: RefCell<HashMap<String, bool>>,
+    /// An external tool's output filters (D-818): their links first.
+    pub filters: Vec<crate::external_tools::OutputFilter>,
 }
 
 impl ConsoleStyles {
@@ -551,6 +553,7 @@ impl ConsoleStyles {
             doc,
             cwd,
             exists: RefCell::default(),
+            filters: Vec::new(),
         }
     }
 
@@ -565,17 +568,36 @@ impl ConsoleStyles {
     /// The links in a line: their char ranges and targets.
     pub fn links(&self, line: &str) -> Vec<(Range<usize>, LinkTarget)> {
         let chars: Vec<char> = line.chars().collect();
-        let mut out = Vec::new();
+        let mut out: Vec<(Range<usize>, LinkTarget)> = Vec::new();
+        // A tool's filters' (D-818), where they match.
+        for f in &self.filters {
+            for (r, path, line, col) in f.find(line) {
+                if !out.iter().any(|(o, _)| o.start < r.end && r.start < o.end) {
+                    out.push((r, LinkTarget::File { path, line, col }));
+                }
+            }
+        }
+        let taken = out.clone();
         let mut col = 0;
         while col < chars.len() {
+            if let Some((r, _)) = taken.iter().find(|(r, _)| r.contains(&col)) {
+                col = r.end;
+                continue;
+            }
             match oxide_terminal::find_link(&chars, col, &|p| self.exists(p)) {
                 Some((r, t)) => {
                     col = r.end.max(col + 1);
-                    out.push((r, t));
+                    if !taken
+                        .iter()
+                        .any(|(o, _)| o.start < r.end && r.start < o.end)
+                    {
+                        out.push((r, t));
+                    }
                 }
                 None => col += 1,
             }
         }
+        out.sort_by_key(|(r, _)| r.start);
         out
     }
 
@@ -655,6 +677,29 @@ mod tests {
             .iter()
             .map(|(r, s)| (doc.lines[line][r.clone()].to_string(), s.color.get()))
             .collect()
+    }
+
+    /// An external tool's output filter (D-818) makes its own links,
+    /// where the usual ones would read the text differently; the usual
+    /// ones stay elsewhere.
+    #[test]
+    fn a_tools_filters_make_links() {
+        let mut st = ConsoleStyles::new(Rc::default(), PathBuf::from("/nowhere"));
+        st.filters = vec![
+            crate::external_tools::OutputFilter::compile("in $FILE_PATH$ at line $LINE$").unwrap(),
+        ];
+        let links = st.links("error in /p/a b.txt at line 7, see https://x.org");
+        assert_eq!(links.len(), 2, "{links:?}");
+        assert_eq!(
+            links[0].1,
+            LinkTarget::File {
+                path: "/p/a b.txt".into(),
+                line: Some(7),
+                col: None
+            }
+        );
+        assert_eq!(links[0].0, 9.."error in /p/a b.txt at line 7".len());
+        assert_eq!(links[1].1, LinkTarget::Url("https://x.org".into()));
     }
 
     #[test]
