@@ -63,3 +63,7 @@ Put the caret on a problem and press {{action:editor.showIntentionActions}}. A q
 - **Edit inspection profile setting** opens Settings ▸ Editor ▸ Inspections at it.
 
 Press ← to go back to the list.
+
+## Spelling
+
+The **Proofreading ▸ Typo** inspection is OxIDE's spellchecker: it marks misspelled words in comments, strings, declared names, documents and commit messages. See [Spelling](doc:spelling).

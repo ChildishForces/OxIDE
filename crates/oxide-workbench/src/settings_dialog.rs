@@ -53,6 +53,8 @@ pub const COLOR_SCHEME_PAGE: &str = "Editor/Color Scheme";
 pub const LIVE_TEMPLATES_PAGE: &str = "Editor/Live Templates";
 /// Settings ▸ Editor ▸ Inspections (D-710), built by the workbench.
 pub const INSPECTIONS_PAGE: &str = crate::inspections::PAGE;
+/// Settings ▸ Editor ▸ Natural Languages ▸ Spelling (D-726).
+pub const SPELLING_PAGE: &str = crate::spell::PAGE;
 
 /// The window's size (OpenIDEA's), its smallest, and its sidebar's share.
 const SIZE: (f32, f32) = (980.0, 720.0);
@@ -131,6 +133,7 @@ fn page_paths(defs: &[SettingDef]) -> Vec<String> {
         COLOR_SCHEME_PAGE.to_string(),
         LIVE_TEMPLATES_PAGE.to_string(),
         INSPECTIONS_PAGE.to_string(),
+        SPELLING_PAGE.to_string(),
     ];
     for d in defs {
         let parts: Vec<&str> = d.page.split('/').collect();
@@ -199,6 +202,9 @@ fn page_text(defs: &[SettingDef], path: &str) -> String {
     }
     if path == LIVE_TEMPLATES_PAGE {
         t.push_str(" snippets abbreviations expand tab variables surround");
+    }
+    if path == SPELLING_PAGE {
+        t.push_str(" spelling spellchecker typo typos dictionary dictionaries words proofreading");
     }
     if path == INSPECTIONS_PAGE {
         t.push_str(" inspections profiles severity severities lints clippy problems warnings errors suppress");
@@ -1501,6 +1507,8 @@ struct Open {
     pub live_templates: Option<WidgetId>,
     /// The Inspections page's parent while it shows (D-710).
     pub inspections: Option<WidgetId>,
+    /// The Spelling page's (D-726).
+    pub spelling: Option<WidgetId>,
     reqs: Reqs,
     draft: Draft,
     /// The values as last applied (what Cancel and Reset go back to).
@@ -1543,6 +1551,8 @@ pub enum PageEvent {
     HideLiveTemplates,
     ShowInspections(WidgetId),
     HideInspections,
+    ShowSpelling(WidgetId),
+    HideSpelling,
 }
 
 /// What can't be applied (D-647, IntelliJ's `ConfigurationException`):
@@ -1909,6 +1919,7 @@ impl SettingsDialog {
             color_scheme: None,
             live_templates: None,
             inspections: None,
+            spelling: None,
             reqs,
             draft: Draft(Rc::new(RefCell::new(settings.clone()))),
             original: settings.clone(),
@@ -2246,6 +2257,9 @@ impl SettingsDialog {
             if o.inspections.take().is_some() {
                 event = Some(PageEvent::HideInspections);
             }
+            if o.spelling.take().is_some() {
+                event = Some(PageEvent::HideSpelling);
+            }
             for c in tree.children(o.doc).to_vec() {
                 tree.remove(c);
             }
@@ -2262,7 +2276,22 @@ impl SettingsDialog {
                 .filter(|d| d.page == path)
                 .cloned()
                 .collect();
-            if path == INSPECTIONS_PAGE {
+            if path == SPELLING_PAGE {
+                let parent = tree.add_child(
+                    o.doc,
+                    panel(Style {
+                        flex_direction: FlexDirection::Column,
+                        flex_grow: 1.0,
+                        gap: oxide_ui::kit::taffy::Size {
+                            width: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
+                            height: oxide_ui::kit::taffy::LengthPercentage::length(8.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                o.spelling = Some(parent);
+                event = Some(PageEvent::ShowSpelling(parent));
+            } else if path == INSPECTIONS_PAGE {
                 let parent = tree.add_child(
                     o.doc,
                     panel(Style {

@@ -177,6 +177,7 @@ platform_pages![
     "terminal",
     "problems",
     "inspections",
+    "spelling",
     "git",
     "run-configurations",
     "tests",

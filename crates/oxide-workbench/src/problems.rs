@@ -71,6 +71,8 @@ struct Problem {
     error: bool,
     /// A weak warning or a typo (D-710): listed with the warnings.
     weak: bool,
+    /// A typo (D-725): the Typo icon.
+    typo: bool,
     message: String,
     line: u32,
     col: u32,
@@ -756,6 +758,7 @@ fn problems(diagnostics: &[Diagnostic]) -> Vec<Problem> {
         .map(|d| Problem {
             error: d.severity == Severity::Error,
             weak: d.severity == Severity::Information,
+            typo: d.code.as_deref() == Some(crate::spell::TYPO),
             // The first line: rust-analyzer adds notes below it.
             message: d.message.lines().next().unwrap_or("").to_string(),
             line: d.range.start.line,
@@ -945,7 +948,9 @@ fn add_files(
             let pid = r.nodes.len() as u32;
             r.nodes[id as usize].children.push(pid);
             r.nodes.push(node(&p.message, id, depth + 1, false));
-            r.icons.push(Some(if p.weak {
+            r.icons.push(Some(if p.typo {
+                oxide_ui::icons::problem_typo().clone()
+            } else if p.weak {
                 oxide_ui::icons::problem_weak_warning().clone()
             } else {
                 severity_icon(p.error)

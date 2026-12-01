@@ -300,6 +300,20 @@ impl Syntax {
         }
     }
 
+    /// A file's grammar by its path, on any thread, and the languages
+    /// grammars inject (D-725: spelling's comments and strings).
+    pub fn grammar_finder(&self) -> (crate::spell::GrammarFor, Languages) {
+        let grammars = self.grammars.clone();
+        let find: crate::spell::GrammarFor = Arc::new(move |path: &Path| {
+            let ext = crate::language::file_ext(path)?;
+            grammars
+                .iter()
+                .find(|e| e.extensions.contains(&ext.as_str()))?
+                .get()
+        });
+        (find, self.languages.clone())
+    }
+
     /// Whether a grammar highlights `path`'s files (without loading it).
     pub fn has_grammar(&self, path: &Path) -> bool {
         crate::language::file_ext(path).is_some_and(|ext| {
