@@ -21,7 +21,7 @@ use oxide_workbench::profile::RunConfig;
 use oxide_workbench::run_configs::{ConfigField, ConfigType, FieldKind, Values};
 
 use crate::client::env::Environments;
-use crate::client::exec::{Exchange, prepare, send, write_redirect};
+use crate::client::exec::{Exchange, prepare, send_cancellable, write_redirect};
 use crate::client::format::{self, BodyKind};
 use crate::client::history::{self, Stamp};
 use crate::client::parse::{RequestBlock, parse};
@@ -42,7 +42,8 @@ pub fn history_dir(root: &Path) -> Option<PathBuf> {
 /// Whether `file` is a scratch (its responses are referenced in it).
 pub fn is_scratch(file: &Path) -> bool {
     static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    DIR.get_or_init(oxide_workbench::state::scratches_dir)
+    // Asking makes nothing (a test, or a file run before any scratch).
+    DIR.get_or_init(oxide_workbench::state::scratches_path)
         .as_ref()
         .is_some_and(|d| file.starts_with(d))
 }
@@ -252,7 +253,11 @@ pub fn run(out: &TaskOut, job: &Job) -> Option<i32> {
                 "This request's scripts (> {% %}, < {% %}) are JavaScript, which OxIDE doesn't run: they were skipped.\n\n",
             );
         }
-        let p = match prepare(block, &file, &resolver, base) {
+        let prepared = prepare(block, &file, &resolver, base);
+        for note in resolver.take_notes() {
+            out.system(&format!("{note}\n"));
+        }
+        let p = match prepared {
             Ok(p) => p,
             Err(e) => {
                 out.err(&format!("{}: {e}\n", block.title()));
@@ -262,16 +267,28 @@ pub fn run(out: &TaskOut, job: &Job) -> Option<i32> {
         };
         out.styled(&format!("{} {}", p.method, p.url), "http");
         out.out("\n\n");
-        match send(&p) {
-            Err(e) => {
+        // Stop returns at once, mid-request too; nothing is written for
+        // a request stopped.
+        match send_cancellable(&p, &out.cancel_flag()) {
+            None => return None,
+            Some(Err(e)) => {
                 out.err(&format!("{e}\n"));
                 failed = true;
             }
-            Ok(ex) => show(out, job, block, &ex),
+            Some(Ok(ex)) => {
+                if out.cancelled() {
+                    return None;
+                }
+                show(out, job, block, &ex)
+            }
         }
     }
     Some(i32::from(failed))
 }
+
+/// How much of a response's body the Run window shows (D-838); the
+/// response file holds all of it.
+pub const SHOWN_MAX: usize = 1 << 20;
 
 /// An answer, as IntelliJ shows it.
 fn show(out: &TaskOut, job: &Job, block: &RequestBlock, ex: &Exchange) {
@@ -284,21 +301,51 @@ fn show(out: &TaskOut, job: &Job, block: &RequestBlock, ex: &Exchange) {
     out.styled(&head, "http");
     out.out("\n\n");
     let kind = format::kind(ex.content_type.as_deref(), &ex.body);
-    match kind {
-        BodyKind::Binary => out.system(&format!(
-            "(binary, {})\n",
-            format::size(ex.body.len() as u64)
-        )),
-        _ if ex.body.is_empty() => out.system("<Response body is empty>\n"),
+    // A big body shows its first part (D-838): all of it is in the
+    // response file.
+    let shown = |text: &str| -> (String, bool) {
+        if text.len() <= SHOWN_MAX {
+            return (text.to_string(), false);
+        }
+        let mut end = SHOWN_MAX;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let end = text[..end].rfind('\n').unwrap_or(end);
+        (text[..end].to_string(), true)
+    };
+    let cut = match kind {
+        BodyKind::Binary => {
+            out.system(&format!(
+                "(binary, {})\n",
+                format::size(ex.body.len() as u64)
+            ));
+            false
+        }
+        _ if ex.body.is_empty() => {
+            out.system("<Response body is empty>\n");
+            false
+        }
         BodyKind::Text => {
-            out.out(&String::from_utf8_lossy(&ex.body));
+            let (text, cut) = shown(&String::from_utf8_lossy(&ex.body));
+            out.out(&text);
             out.out("\n");
+            cut
         }
         k => {
             let body = format::pretty(k, &String::from_utf8_lossy(&ex.body));
-            out.styled(body.trim_end(), format::extension(k));
+            let (text, cut) = shown(body.trim_end());
+            out.styled(&text, format::extension(k));
             out.out("\n");
+            cut
         }
+    };
+    if cut {
+        out.system(&format!(
+            "…\nThe response is {}: its first {} are shown. All of it is in the response file.\n",
+            format::size(ex.body.len() as u64),
+            format::size(SHOWN_MAX as u64)
+        ));
     }
     // `>> file`: the body written there too.
     if let Some(target) = &ex.request.redirect {
@@ -498,6 +545,156 @@ mod tests {
             ..job
         };
         assert_eq!(run(&out, &job), Some(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The crate's tests write nothing to the real data folder: this
+    /// binary's tests run again with a scratch `HOME`, which must stay
+    /// empty (making a configuration made the scratches folder there).
+    #[test]
+    fn tests_leave_the_data_folder_alone() {
+        if std::env::var_os("OXIDE_HTTP_TEST_HOME").is_some() {
+            return;
+        }
+        let home = tmp("home");
+        let st = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--test-threads=1", "run::tests::requests_have"])
+            .env("HOME", &home)
+            .env("APPDATA", &home)
+            .env("OXIDE_HTTP_TEST_HOME", "1")
+            .env_remove("OXIDE_STATE_DIR")
+            .env_remove("XDG_DATA_HOME")
+            .output()
+            .unwrap();
+        assert!(
+            st.status.success(),
+            "{}",
+            String::from_utf8_lossy(&st.stdout)
+        );
+        let made: Vec<_> = std::fs::read_dir(&home)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        assert!(made.is_empty(), "{made:?}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Stop ends a run whose server trickles its answer, at once, and
+    /// nothing of the request is written (no history, no `>>` file, no
+    /// reference in the scratch).
+    #[test]
+    fn stop_ends_a_request_in_flight_and_writes_nothing() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { continue };
+                std::thread::spawn(move || {
+                    let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n");
+                    for _ in 0..1000 {
+                        if c.write_all(b"x").is_err() {
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                });
+            }
+        });
+        let dir = tmp("stop");
+        let history = dir.join("history");
+        let file = dir.join("scratch.http");
+        std::fs::write(&file, format!("GET {base}/slow\n\n>> out.txt\n")).unwrap();
+        let (out, rx) = TaskOut::channel();
+        let flag = out.cancel_flag();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        });
+        let t = std::time::Instant::now();
+        let code = run(
+            &out,
+            &Job {
+                file: &file,
+                request: "",
+                env: None,
+                root: &dir,
+                history: Some(&history),
+                scratch: true,
+            },
+        );
+        assert_eq!(code, None);
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(3),
+            "{:?}",
+            t.elapsed()
+        );
+        assert!(!history.exists());
+        assert!(!dir.join("out.txt").exists());
+        assert!(!rx.try_iter().any(|c| matches!(c, Chunk::Edit(..))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A big response (3.5 MB of JSON) is shown in part, with a note;
+    /// its highlighting is worked out off the UI thread and applied to
+    /// the console's lines, and a theme change maps the kept layers to
+    /// colours again without parsing.
+    #[test]
+    fn big_responses_are_cut_and_highlighted_elsewhere() {
+        let item = "{\"id\": 12345, \"name\": \"something long enough\", \"ok\": true},";
+        let body: &'static str =
+            Box::leak(format!("[{}{{}}]", item.repeat(3_500_000 / item.len())).into_boxed_str());
+        let base = serve(body);
+        let dir = tmp("big");
+        let file = dir.join("big.http");
+        std::fs::write(&file, format!("GET {base}/big\n")).unwrap();
+        let (out, rx) = TaskOut::channel();
+        let t = std::time::Instant::now();
+        let job = Job {
+            file: &file,
+            request: "",
+            env: None,
+            root: &dir,
+            history: None,
+            scratch: false,
+        };
+        assert_eq!(run(&out, &job), Some(0));
+        let chunks: Vec<Chunk> = rx.try_iter().collect();
+        let styled = chunks
+            .iter()
+            .find_map(|c| match c {
+                Chunk::Styled(t, e) if e == "json" => Some(t.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(styled.len() <= SHOWN_MAX && styled.len() > SHOWN_MAX - 200);
+        let system: String = chunks
+            .iter()
+            .filter_map(|c| match c {
+                Chunk::System(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(system.contains("its first 1.05 MB are shown"), "{system}");
+        // The workbench's part: plain at once, colours from the layers.
+        let grammar = std::sync::Arc::new(crate::grammar().unwrap());
+        let mut doc = oxide_workbench::console::ConsoleDoc::default();
+        let region = doc.write_styled_later("GET http://x/y", "http");
+        assert!(
+            doc.line_colors(0)
+                .iter()
+                .all(|(_, c)| *c == doc.line_colors(0)[0].1)
+        );
+        let rope = oxide_syntax::Rope::from_str("GET http://x/y");
+        let sdoc = oxide_syntax::SyntaxDoc::new(grammar, &oxide_syntax::Languages::none(), &rope);
+        doc.apply_layers(region, sdoc.highlight_layers(&rope, 0..1));
+        let colors = doc.line_colors(0);
+        assert!(colors.len() > 1, "{colors:?}");
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(30),
+            "{:?}",
+            t.elapsed()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

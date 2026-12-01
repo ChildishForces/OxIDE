@@ -11142,6 +11142,13 @@ Seen live (headless, `/tmp/oxide-s12/tools`, scratch state): Edit opens Edit Too
 - **Bounded dynamic variables:** `$random.alphabetic(n)`, `.alphanumeric(n)` and `.hexadecimal(n)` make at most 100,000 characters (`MAX_RANDOM_LEN`), and the run says so when it clamped; `$random.integer(from, to)` works in i128, so extreme bounds don't overflow.
 - **Tests:** `run::tests::stop_ends_a_request_in_flight_and_writes_nothing` (a server sending a byte every 100 ms; Stop after 300 ms returns at once, nothing written), `parse::tests::durations`, `any_text_parses`, `vars::tests::dynamic_values_are_bounded`.
 
+### D-836 · Basic and Digest authorization as IntelliJ writes them (review of S12's HTTP Client)
+
+- **Basic:** `Authorization: Basic user password` (IntelliJ's form, and Add Request's template) is sent as `Basic base64(user:password)`; one word after `Basic` is taken as already encoded and sent as written.
+- **Digest:** `Authorization: Digest user password` is never sent as written (it put the password on the wire in clear). The request goes without it; a `401` with a `WWW-Authenticate: Digest …` challenge is answered once (RFC 7616: `MD5`, `MD5-sess`, `SHA-256`, `SHA-256-sess`; `qop=auth`, else `auth-int`, else RFC 2069's form; `opaque` and `userhash` honoured), and that answer is the response shown. The challenge may share its header with other schemes'. `client/digest.rs`; MD5 and SHA-256 from RustCrypto's `md-5` and `sha2` (pure Rust; `sha2` 0.10 was already in the tree).
+- **Copy as cURL** writes Digest as `--digest --user "user:password"` (curl answers the challenge itself); a pasted `curl --digest -u` still becomes `Authorization: Digest user password`.
+- **Tests:** `digest::tests::rfc_7616_examples` (the RFC's own MD5 and SHA-256 answers), `challenges_among_others`, `exec::tests::basic_and_digest_authorization` (a local server checking the Basic header and the Digest answer by the RFC's computation; the first try carries no credentials and the password never appears on the wire).
+
 ### D-838 · Big responses: shown in part, highlighted off the UI thread, highlighting linear (review of S12's HTTP Client)
 
 The review measured a formatted JSON response's highlighting on the UI thread (`ConsoleDoc::write_styled` from `Run::sync`, again on a theme change): 32 KB 25 ms, 167 KB 0.45 s, 337 KB 1.7 s, 3.5 MB 189 s.

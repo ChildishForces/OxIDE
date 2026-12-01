@@ -151,7 +151,9 @@ pub fn parse_duration(s: &str) -> Option<std::time::Duration> {
         "m" | "min" => n * 60.0,
         _ => return None,
     };
-    Some(std::time::Duration::from_secs_f64(secs))
+    // A number too big for a duration is no duration (never a panic:
+    // this runs on each edit).
+    std::time::Duration::try_from_secs_f64(secs).ok()
 }
 
 /// Whether `word` is a method: upper-case letters (custom ones too,
@@ -524,5 +526,39 @@ mod tests {
             Some(std::time::Duration::from_secs(120))
         );
         assert_eq!(parse_duration("x"), None);
+        // Too big for a duration: none, not a panic (parsed on each edit).
+        assert_eq!(parse_duration("99999999999999999999999"), None);
+        assert_eq!(parse_duration("99999999999999999999999 m"), None);
+        assert_eq!(parse_duration(&"9".repeat(400)), None);
+        let f = parse(
+            "# @timeout 99999999999999999999999 m\n# @connection-timeout 1e9999\nGET http://x\n",
+        );
+        assert_eq!(f.requests[0].directives.timeout, None);
+    }
+
+    /// Whatever is typed, reading the file doesn't panic: every prefix of
+    /// a file with every construct, and odd lines.
+    #[test]
+    fn any_text_parses() {
+        let text = "@a = {{b}}\n### x\n# @name n\n< {% client.x %}\nPOST http://h/{{a}}\n  ?q=1 HTTP/1.1\nA: b\n\n<@ ./f\n< ./g\n{\"x\": 1}\n> {%\n x\n%}\n>>! out\n<> 2020.200.json\n###\n> {%\n###\n{%\n%}\n";
+        for end in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
+            let _ = parse(&text[..end]);
+        }
+        for odd in [
+            "{%",
+            "> {%",
+            "< {%",
+            "###",
+            "@",
+            "@=",
+            "#@timeout",
+            "GET",
+            " ",
+            "\r\n\r\n",
+            ">>",
+            "<>",
+        ] {
+            let _ = parse(odd);
+        }
     }
 }

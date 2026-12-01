@@ -51,7 +51,14 @@ pub struct Resolver {
     /// `$projectRoot`, `$historyFolder` and the like.
     predefined: Vec<(String, String)>,
     seed: Cell<u64>,
+    /// What the run should say about values it changed (a clamped
+    /// length).
+    notes: std::cell::RefCell<Vec<String>>,
 }
+
+/// The longest random string a dynamic variable makes (a typo's
+/// `$random.alphabetic(9999999999)` would take gigabytes).
+pub const MAX_RANDOM_LEN: usize = 100_000;
 
 impl Resolver {
     /// For a file's in-place variables and an environment's.
@@ -70,6 +77,7 @@ impl Resolver {
             system,
             predefined: Vec::new(),
             seed: Cell::new(seed | 1),
+            notes: Default::default(),
         }
     }
 
@@ -82,6 +90,24 @@ impl Resolver {
     pub fn with(mut self, name: &str, value: impl Into<String>) -> Self {
         self.predefined.push((name.to_string(), value.into()));
         self
+    }
+
+    /// What resolving had to change, once each (for the run to say).
+    pub fn take_notes(&self) -> Vec<String> {
+        std::mem::take(&mut *self.notes.borrow_mut())
+    }
+
+    fn length(&self, func: &str, n: Option<i64>) -> Option<usize> {
+        let n = n?.max(1);
+        if n as u64 > MAX_RANDOM_LEN as u64 {
+            let note = format!("${func}({n}): made {MAX_RANDOM_LEN} characters, the most it makes");
+            let mut notes = self.notes.borrow_mut();
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+            return Some(MAX_RANDOM_LEN);
+        }
+        Some(n as usize)
     }
 
     /// A fixed seed for random values (tests).
@@ -205,16 +231,23 @@ impl Resolver {
                 if to <= from {
                     return Some(from.to_string());
                 }
-                (from + self.random_below((to - from) as u64) as i64).to_string()
+                // In i128: `to - from` may not fit an i64.
+                let span = (i128::from(to) - i128::from(from)) as u128;
+                let r = if span > u128::from(u64::MAX) {
+                    u128::from(self.next())
+                } else {
+                    u128::from(self.random_below(span as u64))
+                };
+                (i128::from(from) + r as i128).to_string()
             }
             "random.float" => {
                 let (from, to) = (float(0).unwrap_or(0.0), float(1).unwrap_or(1000.0));
                 let u = (self.next() >> 11) as f64 / (1u64 << 53) as f64;
                 (from + u * (to - from)).to_string()
             }
-            "random.alphabetic" => self.random_string(int(0)?.max(1) as usize, LETTERS),
-            "random.alphanumeric" => self.random_string(int(0)?.max(1) as usize, ALNUM),
-            "random.hexadecimal" => self.random_string(int(0)?.max(1) as usize, HEX),
+            "random.alphabetic" => self.random_string(self.length(func, int(0))?, LETTERS),
+            "random.alphanumeric" => self.random_string(self.length(func, int(0))?, ALNUM),
+            "random.hexadecimal" => self.random_string(self.length(func, int(0))?, HEX),
             "random.email" => format!(
                 "{}@{}.com",
                 self.random_string(8, &LETTERS[..26]),
@@ -352,6 +385,31 @@ mod tests {
         );
         let r = r.with("$projectRoot", "/p");
         assert_eq!(r.resolve("{{$projectRoot}}/x").unwrap(), "/p/x");
+    }
+
+    /// Lengths are clamped (and the run told); extreme bounds don't
+    /// overflow.
+    #[test]
+    fn dynamic_values_are_bounded() {
+        let r = resolver("GET x\n", &[]);
+        let v = r.resolve("{{$random.alphabetic(9999999999)}}").unwrap();
+        assert_eq!(v.len(), MAX_RANDOM_LEN);
+        let notes = r.take_notes();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("100000"), "{notes:?}");
+        assert!(r.take_notes().is_empty());
+        let v = r.resolve("{{$random.hexadecimal(12)}}").unwrap();
+        assert_eq!(v.len(), 12);
+        let n: i128 = r
+            .resolve(&format!(
+                "{{{{$random.integer({}, {})}}}}",
+                i64::MIN,
+                i64::MAX
+            ))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((i128::from(i64::MIN)..=i128::from(i64::MAX)).contains(&n));
     }
 
     #[test]

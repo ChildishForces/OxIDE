@@ -182,6 +182,10 @@ fn tokens(text: &str, html: bool) -> Option<Vec<Tok<'_>>> {
     let mut out = Vec::new();
     let mut i = 0;
     let b = text.as_bytes();
+    // Lower-cased once (ASCII: the same offsets), for raw elements'
+    // closing tags: never once per element, which grew with the square
+    // of the body.
+    let mut lower: Option<String> = None;
     while i < text.len() {
         if b[i] == b'<' {
             let end = if text[i..].starts_with("<!--") {
@@ -205,8 +209,8 @@ fn tokens(text: &str, html: bool) -> Option<Vec<Tok<'_>>> {
                 // Raw content kept as it is, to its closing tag.
                 if html && RAW.contains(&name.as_str()) {
                     let close = format!("</{name}");
-                    let lower = text[end..].to_ascii_lowercase();
-                    let c = lower.find(&close)?;
+                    let lower = lower.get_or_insert_with(|| text.to_ascii_lowercase());
+                    let c = lower[end..].find(&close)?;
                     let ce = text[end + c..].find('>').map(|e| end + c + e + 1)?;
                     out.push(Tok::Single(&text[i..ce]));
                     i = ce;
@@ -413,5 +417,27 @@ mod tests {
         assert_eq!(size(1_200_000), "1.2 MB");
         assert_eq!(size(2000), "2 kB");
         assert_eq!(duration(Duration::from_secs(125)), "2 m 5 s");
+    }
+}
+
+#[cfg(test)]
+mod scale {
+    /// Many raw elements (`<pre>`, `<script>`): formatting takes time in
+    /// proportion to the body, not its square (each one lower-cased the
+    /// rest of the body: 40,000 took tens of seconds).
+    #[test]
+    fn raw_elements_format_in_linear_time() {
+        let body = format!(
+            "<html><body>{}</body></html>",
+            "<pre>Some Text</pre><SCRIPT>x()</SCRIPT>".repeat(20_000)
+        );
+        let t = std::time::Instant::now();
+        let out = super::pretty_markup(&body, true).expect("balanced");
+        assert!(out.contains("<SCRIPT>x()</SCRIPT>"));
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            t.elapsed()
+        );
     }
 }

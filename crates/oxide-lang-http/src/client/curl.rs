@@ -494,6 +494,10 @@ pub fn to_curl(p: &Prepared) -> String {
     for (k, v) in &p.headers {
         lines.push(format!("-H {}", dq(&format!("{k}: {v}"))));
     }
+    // `Digest user password`: curl answers the challenge itself.
+    if let Some((user, pass)) = &p.digest {
+        lines.push(format!("--digest --user {}", dq(&format!("{user}:{pass}"))));
+    }
     match (&p.body, &p.body_source) {
         (Some(_), BodySource::File(path)) => {
             lines.push(format!(
@@ -595,6 +599,7 @@ mod tests {
             timeout: Duration::from_secs(1),
             connection_timeout: Duration::from_secs(1),
             redirect: None,
+            digest: None,
         };
         assert_eq!(
             to_curl(&p),

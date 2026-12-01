@@ -98,8 +98,15 @@ pub fn log_entry(ex: &Exchange, saved: Option<&str>, now: Stamp) -> String {
     s
 }
 
+/// The log's own record of its entries (D-839): each entry's text and
+/// the response file it owns, kept beside the log so nothing in a logged
+/// body (a `<> x` line, a `###` line) can split an entry or name a file
+/// to delete.
+pub const INDEX_FILE: &str = "http-requests-log.json";
+
 /// Add `ex` to the top of `dir`'s log, keeping the last [`KEEP`]; the
-/// response files of entries dropped are removed.
+/// response files of entries dropped are removed (unless a kept entry
+/// owns the same file).
 pub fn append_log(
     dir: &Path,
     ex: &Exchange,
@@ -108,26 +115,72 @@ pub fn append_log(
 ) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join(LOG_FILE);
-    let old = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut entries: Vec<String> = split_entries(&old);
-    entries.insert(0, log_entry(ex, saved, now));
+    let mut entries = read_index(dir).unwrap_or_else(|| {
+        // A log from before the index: its entries as written, each
+        // owning only the reference on its last line.
+        let old = std::fs::read_to_string(&path).unwrap_or_default();
+        split_entries(&old)
+            .into_iter()
+            .map(|e| {
+                let owned = last_ref(&e);
+                (e, owned)
+            })
+            .collect()
+    });
+    entries.insert(0, (log_entry(ex, saved, now), saved.map(str::to_string)));
     if entries.len() > KEEP {
-        let dropped: Vec<String> = entries.split_off(KEEP);
-        let kept_refs: Vec<String> = entries.iter().flat_map(|e| refs(e)).collect();
-        for e in dropped {
-            for r in refs(&e) {
-                if !kept_refs.contains(&r) && !r.contains(['/', '\\']) {
-                    let _ = std::fs::remove_file(dir.join(&r));
-                }
+        let dropped = entries.split_off(KEEP);
+        let kept: Vec<&String> = entries.iter().filter_map(|(_, r)| r.as_ref()).collect();
+        for (_, owned) in &dropped {
+            if let Some(r) = owned
+                && !kept.contains(&r)
+                && is_response_name(r)
+            {
+                let _ = std::fs::remove_file(dir.join(r));
             }
         }
     }
     let text = entries
         .iter()
-        .map(|e| e.trim_end().to_string())
+        .map(|(e, _)| e.trim_end().to_string())
         .collect::<Vec<_>>()
         .join("\n\n###\n\n");
+    let index = serde_json::Value::Array(
+        entries
+            .iter()
+            .map(|(e, r)| serde_json::json!({ "entry": e, "response": r }))
+            .collect(),
+    );
+    std::fs::write(dir.join(INDEX_FILE), index.to_string())?;
     std::fs::write(&path, format!("{text}\n\n###\n\n"))
+}
+
+fn read_index(dir: &Path) -> Option<Vec<(String, Option<String>)>> {
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join(INDEX_FILE)).ok()?).ok()?;
+    v.as_array()?
+        .iter()
+        .map(|e| {
+            Some((
+                e.get("entry")?.as_str()?.to_string(),
+                e.get("response")
+                    .and_then(|r| r.as_str())
+                    .map(str::to_string),
+            ))
+        })
+        .collect()
+}
+
+/// A name [`save_response`] makes: `2024-01-02T030405[-n].<status>.<ext>`,
+/// a plain file name (never a path).
+fn is_response_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    name.len() > 20
+        && !name.contains(['/', '\\'])
+        && b[..4].iter().all(u8::is_ascii_digit)
+        && b[4] == b'-'
+        && b[10] == b'T'
+        && name.split('.').count() >= 3
 }
 
 fn split_entries(text: &str) -> Vec<String> {
@@ -150,11 +203,11 @@ fn split_entries(text: &str) -> Vec<String> {
     out
 }
 
-fn refs(entry: &str) -> Vec<String> {
-    entry
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("<>").map(|f| f.trim().to_string()))
-        .collect()
+/// The reference an entry from before the index owns: its last line's.
+fn last_ref(entry: &str) -> Option<String> {
+    let last = entry.lines().rev().find(|l| !l.trim().is_empty())?;
+    let r = last.trim().strip_prefix("<>")?.trim();
+    is_response_name(r).then(|| r.to_string())
 }
 
 /// Byte offset of line `n`'s start (or the text's end).
@@ -227,6 +280,7 @@ mod tests {
                 timeout: Duration::from_secs(1),
                 connection_timeout: Duration::from_secs(1),
                 redirect: None,
+                digest: None,
             },
             status,
             reason: "OK".into(),
@@ -281,6 +335,39 @@ mod tests {
         assert!(!dir.join("2024-01-02T040415.200.json").exists());
         assert!(!dir.join("2024-01-02T040416.200.json").exists());
         assert!(dir.join("2024-01-02T040417.200.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A logged body's lines can't steer the log: a `<> x` line in a
+    /// body never deletes `x` when its entry is dropped, and a `###` line
+    /// doesn't split the entry (so the count kept stays right).
+    #[test]
+    fn bodies_cant_name_files_to_delete() {
+        let dir = temp("steer");
+        let precious = "2023-01-01T000000.200.json";
+        std::fs::write(dir.join(precious), "keep me").unwrap();
+        let mut ex = exchange(200, "{}");
+        ex.request.body_text = Some(format!("<> {precious}\n###\n<> ../outside.txt"));
+        for i in 0..KEEP + 3 {
+            let stamp = Stamp {
+                unix_secs: T.unix_secs + i as i64,
+                ..T
+            };
+            let name = save_response(&dir, &ex, stamp).unwrap();
+            append_log(&dir, &ex, Some(&name), stamp).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.join(precious)).unwrap(),
+            "keep me"
+        );
+        assert_eq!(read_index(&dir).unwrap().len(), KEEP);
+        // Only the dropped entries' own responses went.
+        let responses = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".200.json"))
+            .count();
+        assert_eq!(responses, KEEP + 1, "the kept ones and the precious one");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
