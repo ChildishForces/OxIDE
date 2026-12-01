@@ -622,7 +622,8 @@ impl Workbench {
                 Held::Tool(call) => self.run_agent_tool(tree, *call),
                 Held::External(t) => {
                     let (tool, cx) = *t;
-                    self.run_external_tool(tree, tool, cx);
+                    // What it asks is asked now (D-840).
+                    self.ask_and_run_tool(tree, tool, cx);
                 }
             }
         }

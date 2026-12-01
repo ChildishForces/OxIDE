@@ -11128,6 +11128,31 @@ D-818 couldn't see the Create/Edit Tool and Macros dialogs drawn: its headless c
 
 Seen live (headless, `/tmp/oxide-s12/tools`, scratch state): Edit opens Edit Tool with the tool's values; `+` by Arguments opens Macros; clicking `$FileName$` previews `main.rs`; Insert puts it at the field's caret and focuses the field; Add opens Create Tool with the Name focused and typing reaching it, OK off. Dark and light both; the folder history window in light too.
 
+### D-840 · `$Password$` is never shown or kept; Rerun asks it again (corrects D-818, D-820)
+
+A review found D-818's password in plain text: the command line printed at the top of the Run tab carried it, so did what agents read (`Run::output_of`, `execute_run_configuration`), the tab's `RunConfig`, `Run::last`, Safe Mode's `Held::External` and Rerun's replay. IntelliJ shows no password in its command line and asks for it again when the tool is run again.
+
+- **Masked:** `Run::start_tool` takes the answer as `secret`; what's shown and kept is `run::masked(config, secret)` (each occurrence `******`, `run::MASK`, in the program and arguments). The real command is kept only in the pending run (`PendingRun::real`) and dropped once spawned, on pipes or a pseudo-terminal. A tool without a console that fails to start names the masked program.
+- **Rerun:** a tool that had a password keeps the tool and its context without it (`ToolRun::again`); Rerun hands them to the workbench (`Run::tool_reruns`, taken by `poll_tool_runs`), which asks only what isn't answered (`ask_and_run_tool`: the password; a `$Prompt$`'s answer stays, as the command's other macros do).
+- **Safe Mode:** a tool is held before anything is asked (`start_external_tool`), so a password is never kept while it waits; a held tool let go asks then. `run_external_tool` called while Safe Mode is on drops a password from what it holds.
+- **Verified:** `tool_runs::tests::prompts_are_asked_and_safe_mode_holds_it` (the process's arguments have the password, the shown and last ones `******`, the tab's config and `ToolRun` have none, Rerun asks the password again and not the prompt, a held tool asks nothing). Failed before: the last run's arguments were `["s3cret", …]`.
+
+### D-841 · A tool's run is apart from a run configuration of its name (corrects D-818)
+
+D-818 keyed Run tabs and exit codes by the configuration's name, so a tool named as a run configuration ("Build", "Test") replaced that configuration's tab (stopping its process), and `poll_tool_runs` could take the configuration's exit for the tool's end. Runs now have a `run::RunKey`, `Config(name)` or `Tool(name)`: tab reuse (`tab_for`), exits (`exit_code` for configurations, `tool_exit_code`), waiting (`is_pending`, `tool_pending`), and what's asked by a configuration's name (`busy`, `is_running`, `stop_named`, `output_of`, Rerun Automatically, the toolbar's Edit and Debug) use it; the tab's title is still the name. Verified: `run::tests::a_tools_run_is_apart_from_a_configurations_of_its_name` and `tool_runs::tests::a_tool_ends_with_its_own_run_not_a_configurations` (failed before: the configuration's exit ended the tool).
+
+### D-845 · External Tools' group files compared without case (corrects D-818)
+
+`external_tools::save` named a group's file after the group and checked for a clash by exact path, so groups `Tools` and `tools` wrote one file on macOS's (and Windows') file systems, the second overwriting the first, and the stale-file sweep could delete a kept one. The clash check and the sweep now compare names lowercased (`same_file_name`), so the second gets `tools (2).xml`, on every file system (the same names everywhere). The Create/Edit Tool dialog still lets groups differ only in case: they are different groups in IntelliJ too, with their own menus, and now their own files. Verified: `external_tools::tests::groups_differing_in_case_keep_their_own_files` (failed before on APFS: one group came back).
+
+### D-846 · External Tools reload when a group's file is deleted (corrects D-818)
+
+The folder's stamp was its newest file time, which doesn't change when another window deletes a group's (older) file; this window then wrote the group back on its next save. The stamp is now the folder's file names with their times (`tool_runs::stamp`). Verified: `tool_runs::tests::a_deleted_group_file_changes_the_stamp` (failed before).
+
+### D-849 · Tools' columns are IntelliJ's logical columns (corrects D-818)
+
+`$ColumnNumber$`, `$SelectionStartColumn$` and `$SelectionEndColumn$` counted characters; IntelliJ's are logical columns, a tab reaching the next tab stop. They're now `logical_column(line, col, tab)` + 1, the tab width the file's (`Indent::width`, the editor's). Verified: `tool_runs::tests::columns_expand_tabs` (a line starting with a tab: column 4 + width, was 2).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

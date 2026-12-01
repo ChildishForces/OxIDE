@@ -27,7 +27,7 @@ The **+** beside **Program**, **Arguments** and **Working directory** opens **Ma
 ### Advanced options
 
 - **Synchronize files after execution** (on by default): when the tool ends, files it changed are read again. Open files without unsaved changes reload; one with unsaved changes asks which to keep, as any change from outside OxIDE does. Turn it off for a tool that doesn't change your files.
-- **Open console for tool output** (on by default): the tool's output shows in the [Run](doc:run-configurations) window, in a tab named after it. Off, the tool runs without a window, and OxIDE says so only if it fails.
+- **Open console for tool output** (on by default): the tool's output shows in the [Run](doc:run-configurations) window, in a tab named after it (a tab of its own even when a run configuration has the same name). Off, the tool runs without a window, and OxIDE says so only if it fails.
 - **Make console active on message in stdout** and **in stderr**: the Run window comes up when the tool prints, to its standard output or its standard error. Otherwise it comes up when the tool starts.
 - **Output filters**: regular expressions that make places in the tool's output into links. In a filter, `$FILE_PATH$` stands for an absolute path, `$LINE$` for a line number and `$COLUMN$` for a column, as in `$FILE_PATH$:$LINE$:$COLUMN$.*`. Click a link to open the file there. Paths printed as `file:line` are links anyway, as in any run.
 
@@ -40,9 +40,9 @@ A tool runs on what you're working on: the file in the editor (its caret and sel
 - {{action:ide.findAction}}: type the tool's name.
 - Keys of its own: each tool is an action, so you can give it keys in **Settings ▸ Keymap** (search for its name). See [Keymap](doc:keymap).
 
-Before a tool runs, OxIDE saves your files, so the tool sees what you see. A tool with `$Prompt$`, `$Password$` or `$FilePrompt$` in it asks for them first (a password is typed as `*`s); cancel to not run it.
+Before a tool runs, OxIDE saves your files, so the tool sees what you see. A tool with `$Prompt$`, `$Password$` or `$FilePrompt$` in it asks for them first (a password is typed as `*`s); cancel to not run it. A password is never shown or kept: the command line at the top of the Run tab, and what agents read of the run, show `******` in its place.
 
-Running the tool again from its Run tab's **Rerun** button runs the same command again, with its macros as they were.
+Running the tool again from its Run tab's **Rerun** button runs the same command again, with its macros as they were, except that a password is asked for again.
 
 ## The list of tools
 
@@ -69,7 +69,7 @@ Nothing changes until you click **Apply** or **OK**; **Cancel** drops your chang
 | `$FileRelativeDir$`, `$FileDirRelativeToProjectRoot$` | Its folder's path from the project's folder |
 | `$FileDirPathFromParent(dir)$` | Its folder's path from the nearest folder above it named `dir` |
 | `$FileEncoding$` | Its encoding, such as `UTF-8` |
-| `$LineNumber$`, `$ColumnNumber$` | The caret's line and column, from 1 |
+| `$LineNumber$`, `$ColumnNumber$` | The caret's line and column, from 1 (a tab counts to the next tab stop, as the status bar's column) |
 | `$SelectedText$` | The text selected in the editor |
 | `$SelectionStartLine$`, `$SelectionStartColumn$`, `$SelectionEndLine$`, `$SelectionEndColumn$` | Where the selection starts and ends |
 | `$ProjectFileDir$`, `$PROJECT_DIR$`, `$ContentRoot$` | The project's folder |
@@ -87,7 +87,7 @@ A macro with nothing to stand for (the file's macros when no file is open) is em
 
 ## In a project you haven't trusted
 
-A project you haven't trusted opens in Safe Mode (see [Project security](doc:project-security)). An external tool runs in the project's folder, on its files, so in Safe Mode it doesn't run straight away: OxIDE asks whether to trust the project first, and runs the tool once you do.
+A project you haven't trusted opens in Safe Mode (see [Project security](doc:project-security)). An external tool runs in the project's folder, on its files, so in Safe Mode it doesn't run straight away: OxIDE asks whether to trust the project first, and runs the tool once you do (asking its `$Prompt$` or `$Password$` then).
 
 ## Where tools are kept
 
