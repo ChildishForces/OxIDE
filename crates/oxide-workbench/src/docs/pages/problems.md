@@ -13,7 +13,7 @@ Problems are the diagnostics your project's language servers report: compiler er
 
 The same problems are underlined with a wavy line in the editor and marked on the editor's scrollbar. Hover over an underline to read the message.
 
-The Problems window lists errors and warnings only, not hints or informational messages.
+The Problems window lists errors, warnings and weak warnings (typos among them), not hints. Which problems show, and at what severity, is up to the project's inspection profile; see [Inspections](doc:inspections).
 
 ## File and Project Errors
 
@@ -21,6 +21,8 @@ Two tabs in the window's header choose what's listed:
 
 - **File** lists the active editor's errors and warnings. It follows you as you switch tabs.
 - **Project Errors** lists the errors in every file the language servers have reported on, open or not. For open files, the errors shown are their current ones, as you've edited them. Warnings aren't listed here.
+
+Two more come and go: **Code Analysis**, with what a commit's Analyze code found (see [Git](doc:git)), and **Inspection Results**, with what Inspect Code found (see [Inspections](doc:inspections#inspection-results)). Each closes with its ×.
 
 ## Reading the list
 
@@ -41,6 +43,7 @@ The buttons down the window's left side:
 | **View Options** (the eye) | A menu: **Show Errors** and **Show Warnings** choose which severities the File tab lists (one always stays on), and **Group by Severity** puts an **Errors** group and a **Warnings** group above the files. Project Errors lists errors only, so its severities can't be changed |
 | **Show Quick Fixes** (the light bulb) | With a problem selected, goes to it in the editor and lists the fixes the language server offers there, as {{action:editor.showIntentionActions}} does |
 | **Preview Source** | Opens a pane at the right showing the selected problem's file, read-only, at the problem. Click again to close it |
+| **Rerun Inspection**, **Exclude / Include**, **Export** | In the Inspection Results tab only: see [Inspection Results](doc:inspections#inspection-results) |
 
 ## Filtering problems
 

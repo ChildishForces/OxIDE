@@ -1698,6 +1698,7 @@ impl Engine {
                     badge: None,
                     icon: None,
                     inline: Vec::new(),
+                    submenu: false,
                 }
             })
             .collect();

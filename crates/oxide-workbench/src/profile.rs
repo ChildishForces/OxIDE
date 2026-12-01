@@ -155,6 +155,15 @@ pub struct Contributions {
     /// them, for agents (D-692: `get_project_modules`,
     /// `get_project_dependencies`).
     pub project_model: Option<ProjectModel>,
+    /// Its inspections (D-710): a manifest's checks.
+    pub inspections: Vec<crate::inspections::InspectionContribution>,
+    /// Completion in the tool's files (D-720: a manifest's names and
+    /// versions), asked beside the language server's and taking over
+    /// where it answers.
+    pub completions: Vec<CompletionSource>,
+    /// Go to Declaration in the tool's files (D-720: a manifest's paths
+    /// and features), asked before the language server.
+    pub definitions: Vec<DefinitionSource>,
 }
 
 /// A profile's environment from the settings (see
@@ -224,6 +233,63 @@ pub struct ProjectModel {
     pub modules: fn(&Path) -> Result<String, String>,
     pub dependencies: fn(&Path) -> Result<String, String>,
 }
+
+/// Whether a file is one of these: by name, or by extension (both
+/// empty: any).
+pub fn file_is(names: &[&str], extensions: &[&str], path: &Path) -> bool {
+    if names.is_empty() && extensions.is_empty() {
+        return true;
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    names.contains(&name) || extensions.contains(&ext)
+}
+
+/// A profile's completion (see [`Contributions::completions`]): given the
+/// file, its text and the caret (bytes), the items there, or `None` when
+/// the caret isn't somewhere it completes (the language server's then
+/// show). Runs off the UI thread, and may wait (a download).
+#[derive(Clone)]
+pub struct CompletionSource {
+    pub names: Vec<&'static str>,
+    pub extensions: Vec<&'static str>,
+    pub complete: CompleteFn,
+}
+
+/// See [`CompletionSource::complete`].
+pub type CompleteFn =
+    std::sync::Arc<dyn Fn(&Path, &str, usize) -> Option<Vec<SourceItem>> + Send + Sync>;
+
+/// A completion item a profile gives: what it shows, what it inserts over
+/// `replace` (bytes in the text it was given), and how it sorts (`sort`,
+/// ascending; ties by label).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SourceItem {
+    pub label: String,
+    pub detail: String,
+    pub documentation: Option<String>,
+    pub insert: String,
+    pub replace: std::ops::Range<usize>,
+    /// LSP `CompletionItemKind`.
+    pub kind: Option<u32>,
+    pub sort: String,
+    pub preselect: bool,
+}
+
+/// A profile's Go to Declaration (see [`Contributions::definitions`]):
+/// given the file, its text and the caret (bytes), where to go (a file,
+/// its 0-based line and column), or `None` (the language server's then).
+/// Runs off the UI thread.
+#[derive(Clone)]
+pub struct DefinitionSource {
+    pub names: Vec<&'static str>,
+    pub extensions: Vec<&'static str>,
+    pub find: FindDefinition,
+}
+
+/// See [`DefinitionSource::find`].
+pub type FindDefinition =
+    std::sync::Arc<dyn Fn(&Path, &str, usize) -> Option<(PathBuf, usize, usize)> + Send + Sync>;
 
 /// A profile's commit check (D-652), as a `CheckinHandlerFactory`: its
 /// title in Commit Options, the per-project setting that turns it on, and

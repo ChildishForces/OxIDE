@@ -461,6 +461,47 @@ impl Settings {
         self.version += 1;
     }
 
+    /// A table of the global file's that no setting declares (the
+    /// inspection profiles, D-710): its keys nested again; `Null` when
+    /// there's none.
+    pub fn global_value(&self, key: &str) -> Value {
+        let under = format!("{key}.");
+        let found: BTreeMap<String, Value> = self
+            .unknown
+            .iter()
+            .chain(&self.global)
+            .filter_map(|(k, v)| {
+                if k == key {
+                    return Some((String::new(), v.clone()));
+                }
+                k.strip_prefix(&under).map(|r| (r.to_string(), v.clone()))
+            })
+            .collect();
+        match found.get("") {
+            Some(v) => v.clone(),
+            None if found.is_empty() => Value::Null,
+            None => nest(&found),
+        }
+    }
+
+    /// Replace it (`None`: remove it).
+    pub fn set_global_value(&mut self, key: &str, value: Option<Value>) {
+        let under = format!("{key}.");
+        let before = self.global_value(key);
+        self.unknown
+            .retain(|k, _| k != key && !k.starts_with(&under));
+        self.global
+            .retain(|k, _| k != key && !k.starts_with(&under));
+        if let Some(v) = &value {
+            let mut flat = BTreeMap::new();
+            flatten(key, v, &mut flat);
+            self.global.extend(flat);
+        }
+        if before != value.unwrap_or(Value::Null) {
+            self.version += 1;
+        }
+    }
+
     /// The user's live templates and changes to the built-in ones
     /// (D-627; `live_templates::from_json` reads them).
     pub fn live_templates(&self) -> Value {
@@ -1141,6 +1182,14 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .help("Set for everything OxIDE runs for the project: run configurations, tests, builds, debugging, language servers and the build tools' syncs. `NAME=value` pairs separated by `;`, e.g. `LOG_LEVEL=debug;TARGET_DIR=out`; a configuration's own variables win.")
         .per_project(),
+        // Commit Checks' Cleanup (D-713), IntelliJ's "Cleanup".
+        SettingDef::bool("commit.check.cleanup", "Cleanup", "Version Control/Commit", false)
+            .section("Commit Checks")
+            .help("Applies Code Cleanup's fixes (the cleanup inspections of the profile in use) to the files being committed.")
+            .per_project(),
+        SettingDef::bool("save.cleanup", "Run code cleanup", "Tools/Actions on Save", false)
+            .help("When you save with ⌘S, the changed file's problems whose inspections are cleanup ones (Settings ▸ Editor ▸ Inspections) are fixed first.")
+            .per_project(),
         // Builds (D-614): IntelliJ's Compiler page's option.
         SettingDef::bool(
             "build.show_first_error",
@@ -1265,6 +1314,43 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .section("Commit Checks")
         .help("Analyze code and Check TODO run after the commit: failed checks will not prevent a commit.")
+        .per_project(),
+        // Spelling (D-725): the Typo inspection's options, IntelliJ's,
+        // and the project's words; edited on Settings ▸ Editor ▸ Natural
+        // Languages ▸ Spelling.
+        SettingDef::bool(crate::spell::CODE_KEY, "Process code", crate::spell::PAGE, true)
+            .help("Checks declared names: functions, types, fields, parameters."),
+        SettingDef::bool(
+            crate::spell::LITERALS_KEY,
+            "Process literals",
+            crate::spell::PAGE,
+            true,
+        )
+        .help("Checks string literals."),
+        SettingDef::bool(
+            crate::spell::COMMENTS_KEY,
+            "Process comments",
+            crate::spell::PAGE,
+            true,
+        )
+        .help("Checks comments."),
+        SettingDef::text(crate::spell::PROJECT_KEY, "Project words", crate::spell::PAGE, "")
+            .per_project(),
+        // The inspection profile in use and Project Default (D-710),
+        // edited on Settings ▸ Editor ▸ Inspections.
+        SettingDef::text(
+            crate::inspections::CURRENT_KEY,
+            "Inspection profile",
+            crate::inspections::PAGE,
+            "",
+        )
+        .per_project(),
+        SettingDef::text(
+            crate::inspections::PROJECT_KEY,
+            "Project Default",
+            crate::inspections::PAGE,
+            "",
+        )
         .per_project(),
         // The commit message (D-651), IntelliJ's Version Control ▸
         // Commit: its inspections (off to start, as IntelliJ's), its right

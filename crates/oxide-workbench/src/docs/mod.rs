@@ -178,6 +178,8 @@ platform_pages![
     "scopes",
     "terminal",
     "problems",
+    "inspections",
+    "spelling",
     "git",
     "run-configurations",
     "tests",

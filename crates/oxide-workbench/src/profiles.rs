@@ -277,6 +277,21 @@ impl Workbench {
             .iter()
             .filter_map(|p| p.contributions.project_model)
             .collect();
+        // Inspections (D-710): the resolver made again on the next frame.
+        self.profile_inspections = parts
+            .iter()
+            .flat_map(|p| p.contributions.inspections.iter().cloned())
+            .collect();
+        self.inspections_dirty = true;
+        // Completion and Go to Declaration in the tools' files (D-720).
+        self.analysis.completion_sources = parts
+            .iter()
+            .flat_map(|p| p.contributions.completions.iter().cloned())
+            .collect();
+        self.definition_sources = parts
+            .iter()
+            .flat_map(|p| p.contributions.definitions.iter().cloned())
+            .collect();
         let live: Vec<live_preview::LivePreviewContribution> = parts
             .iter()
             .flat_map(|p| p.contributions.live_previews.iter().cloned())

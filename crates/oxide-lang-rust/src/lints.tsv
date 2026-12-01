@@ -1,0 +1,245 @@
+rustc	absolute_paths_not_starting_with_crate	allow	rust-2018-compatibility	fully qualified paths that start with a module name instead of `crate`, `self`, or an extern crate name
+rustc	ambiguous_negative_literals	allow	other	ambiguous negative literals operations
+rustc	closure_returning_async_block	allow	other	closure that returns `async {}` could be rewritten as an async closure
+rustc	dead_code_pub_in_binary	allow	other	detect public items in executable crates that are never used
+rustc	deprecated_in_future	allow	other	detects use of items that will be deprecated in a future version
+rustc	deprecated_llvm_intrinsic	allow	other	detects uses of deprecated LLVM intrinsics
+rustc	deprecated_safe_2024	allow	rust-2024-compatibility	detects unsafe functions being used as safe functions
+rustc	deref_into_dyn_supertrait	allow	other	`Deref` implementation with a supertrait trait object for output is shadowed by trait upcasting
+rustc	edition_2024_expr_fragment_specifier	allow	rust-2024-compatibility	The `expr` fragment specifier will accept more expressions in the 2024 edition. To keep the existing behavior, use the `expr_2021` fragment specifier.
+rustc	elided_lifetimes_in_paths	allow	rust-2018-idioms	hidden lifetime parameters in types are deprecated
+rustc	explicit_outlives_requirements	allow	rust-2018-idioms	outlives requirements can be inferred
+rustc	ffi_unwind_calls	allow	other	call to foreign functions or function pointers with FFI-unwind ABI
+rustc	if_let_rescope	allow	rust-2024-compatibility	`if let` assigns a shorter lifetime to temporary values being pattern-matched against in Edition 2024 and rewriting in `match` is an option to preserve the semantics up to Edition 2021
+rustc	implicit_provenance_casts	allow	other	an `as` cast relying on exposed provenance is used
+rustc	impl_trait_overcaptures	allow	rust-2024-compatibility	`impl Trait` will capture more lifetimes than possibly intended in edition 2024
+rustc	impl_trait_redundant_captures	allow	other	redundant precise-capturing `use<...>` syntax on an `impl Trait`
+rustc	keyword_idents_2018	allow	rust-2018-compatibility	detects edition keywords being used as an identifier
+rustc	keyword_idents_2024	allow	rust-2024-compatibility	detects edition keywords being used as an identifier
+rustc	let_underscore_drop	allow	let-underscore	non-binding let on a type that has a destructor
+rustc	linker_info	allow	other	linker warnings known to be informational-only and not indicative of a problem
+rustc	macro_use_extern_crate	allow	other	the `#[macro_use]` attribute is now deprecated in favor of using macros via the module system
+rustc	meta_variable_misuse	allow	other	possible meta-variable misuse at macro definition
+rustc	missing_copy_implementations	allow	other	detects potentially-forgotten implementations of `Copy`
+rustc	missing_debug_implementations	allow	other	detects missing implementations of Debug
+rustc	missing_docs	allow	other	detects missing documentation for public members
+rustc	missing_unsafe_on_extern	allow	rust-2024-compatibility	detects missing unsafe keyword on extern declarations
+rustc	multiple_supertrait_upcastable	allow	other	detect when a dyn-compatible trait has multiple supertraits
+rustc	must_not_suspend	allow	other	use of a `#[must_not_suspend]` value across a yield point
+rustc	non_ascii_idents	allow	other	detects non-ASCII identifiers
+rustc	non_exhaustive_omitted_patterns	allow	other	detect when patterns of types marked `non_exhaustive` are missed
+rustc	redundant_imports	allow	other	imports that are redundant due to being imported already
+rustc	redundant_lifetimes	allow	other	detects lifetime parameters that are redundant because they are equal to some other named lifetime
+rustc	resolving_to_items_shadowing_supertrait_items	allow	other	detects when a supertrait item is shadowed by a subtrait item
+rustc	rust_2021_incompatible_closure_captures	allow	rust-2021-compatibility	detects closures affected by Rust 2021 changes
+rustc	rust_2021_incompatible_or_patterns	allow	rust-2021-compatibility	detects usage of old versions of or-patterns
+rustc	rust_2021_prefixes_incompatible_syntax	allow	rust-2021-compatibility	identifiers that will be parsed as a prefix in Rust 2021
+rustc	rust_2021_prelude_collisions	allow	rust-2021-compatibility	detects the usage of trait methods which are ambiguous with traits added to the prelude in future editions
+rustc	rust_2024_guarded_string_incompatible_syntax	allow	rust-2024-compatibility	will be parsed as a guarded string in Rust 2024
+rustc	rust_2024_incompatible_pat	allow	rust-2024-compatibility	detects patterns whose meaning will change in Rust 2024
+rustc	rust_2024_prelude_collisions	allow	rust-2024-compatibility	detects the usage of trait methods which are ambiguous with traits added to the prelude in future editions
+rustc	shadowing_supertrait_items	allow	other	detects when a supertrait item is shadowed by a subtrait item
+rustc	single_use_lifetimes	allow	other	detects lifetime parameters that are only used once
+rustc	tail_expr_drop_order	allow	rust-2024-compatibility	Detect and warn on significant change in drop order in tail expression location
+rustc	trivial_casts	allow	other	detects trivial casts which could be removed
+rustc	trivial_numeric_casts	allow	other	detects trivial casts of numeric types which could be removed
+rustc	unit_bindings	allow	other	binding is useless because it has the unit `()` type
+rustc	unnameable_types	allow	other	effective visibility of a type is larger than the area in which it can be named
+rustc	unqualified_local_imports	allow	other	`use` of a local item without leading `self::`, `super::`, or `crate::`
+rustc	unreachable_pub	allow	other	`pub` items not reachable from crate root
+rustc	unsafe_attr_outside_unsafe	allow	rust-2024-compatibility	detects unsafe attributes outside of unsafe
+rustc	unsafe_code	allow	other	usage of `unsafe` code and other potentially unsound constructs
+rustc	unsafe_op_in_unsafe_fn	allow	rust-2024-compatibility	unsafe operations in unsafe functions without an explicit unsafe block are deprecated
+rustc	unstable_features	allow	other	enabling unstable features
+rustc	unused_crate_dependencies	allow	other	crate dependencies that are never used
+rustc	unused_extern_crates	allow	unused	extern crates that are never used
+rustc	unused_import_braces	allow	other	unnecessary braces around an imported item
+rustc	unused_lifetimes	allow	other	detects lifetime parameters that are never used
+rustc	unused_macro_rules	allow	unused	detects macro rules that were not used
+rustc	unused_qualifications	allow	other	detects unnecessarily qualified names
+rustc	unused_results	allow	other	unused result of an expression in a statement
+rustc	variant_size_differences	allow	other	detects enums with widely varying variant sizes
+rustc	aarch64_softfloat_neon	warn	future-incompatible	detects code that could be affected by ABI issues on aarch64 softfloat targets
+rustc	ambiguous_derive_helpers	warn	future-incompatible	detects derive helper attributes that are ambiguous with built-in attributes
+rustc	ambiguous_glob_imported_traits	warn	future-incompatible	detects uses of ambiguously glob imported traits
+rustc	ambiguous_glob_reexports	warn	other	ambiguous glob re-exports
+rustc	ambiguous_import_visibilities	warn	future-incompatible	detects certain glob imports that require reporting an ambiguity error
+rustc	ambiguous_panic_imports	warn	future-incompatible	detects ambiguous core and std panic imports
+rustc	ambiguous_wide_pointer_comparisons	warn	other	detects ambiguous wide pointer comparisons
+rustc	anonymous_parameters	warn	rust-2018-compatibility	detects anonymous parameters
+rustc	array_into_iter	warn	rust-2021-compatibility	detects calling `into_iter` on arrays in Rust 2015 and 2018
+rustc	asm_sub_register	warn	other	using only a subset of a register for inline asm inputs
+rustc	async_fn_in_trait	warn	other	use of `async fn` in definition of a publicly-reachable trait
+rustc	bad_asm_style	warn	other	incorrect use of inline assembly
+rustc	bare_trait_objects	warn	rust-2018-idioms	suggest using `dyn Trait` for trait objects
+rustc	boxed_slice_into_iter	warn	rust-2024-compatibility	detects calling `into_iter` on boxed slices in Rust 2015, 2018, and 2021
+rustc	break_with_label_and_loop	warn	other	`break` expression with label and unlabeled loop as value expression
+rustc	clashing_extern_declarations	warn	other	detects when an extern fn has been declared with the same name but different types
+rustc	coherence_leak_check	warn	future-incompatible	distinct impls distinguished only by the leak-check code
+rustc	confusable_idents	warn	other	detects visually confusable pairs between identifiers
+rustc	const_evaluatable_unchecked	warn	future-incompatible	detects a generic constant is used in a type without a emitting a warning
+rustc	const_item_interior_mutations	warn	other	checks for calls which mutates a interior mutable const-item
+rustc	const_item_mutation	warn	other	detects attempts to mutate a `const` item
+rustc	c_void_returns	warn	other	detects use of `c_void` as a return type
+rustc	dangling_pointers_from_locals	warn	other	detects returning a pointer from a local variable
+rustc	dangling_pointers_from_temporaries	warn	other	detects getting a pointer from a temporary
+rustc	dead_code	warn	unused	detect unused, unexported items
+rustc	deprecated	warn	other	detects use of deprecated items
+rustc	deprecated_where_clause_location	warn	other	deprecated where clause location
+rustc	double_negations	warn	other	detects expressions of the form `--x`
+rustc	dropping_copy_types	warn	other	calls to `std::mem::drop` with a value that implements Copy
+rustc	dropping_references	warn	other	calls to `std::mem::drop` with a reference instead of an owned value
+rustc	drop_bounds	warn	other	bounds of the form `T: Drop` are most likely incorrect
+rustc	duplicate_macro_attributes	warn	other	duplicated attribute
+rustc	dyn_drop	warn	other	trait objects of the form `dyn Drop` are useless
+rustc	ellipsis_inclusive_range_patterns	warn	rust-2018-idioms	`...` range patterns are deprecated
+rustc	exported_private_dependencies	warn	other	public interface leaks type from a private dependency
+rustc	float_literal_f32_fallback	warn	future-incompatible	detects unsuffixed floating point literals whose type fallback to `f32`
+rustc	forbidden_lint_groups	warn	future-incompatible	applying forbid to lint-groups
+rustc	forgetting_copy_types	warn	other	calls to `std::mem::forget` with a value that implements Copy
+rustc	forgetting_references	warn	other	calls to `std::mem::forget` with a reference instead of an owned value
+rustc	for_loops_over_fallibles	warn	other	for-looping over an `Option` or a `Result`, which is more clearly expressed as an `if let`
+rustc	function_casts_as_integer	warn	other	casting a function into an integer
+rustc	function_item_references	warn	other	suggest casting to a function pointer when attempting to take references to function items
+rustc	hidden_glob_reexports	warn	other	name introduced by a private item shadows a name introduced by a public glob re-export
+rustc	improper_ctypes	warn	other	proper use of libc types in foreign modules
+rustc	improper_ctypes_definitions	warn	other	proper use of libc types in foreign item definitions
+rustc	improper_gpu_kernel_arg	warn	other	GPU kernel entry points have a limited ABI
+rustc	incomplete_features	warn	other	incomplete features that may function improperly in some or all cases
+rustc	inline_no_sanitize	warn	other	detects incompatible use of `#[inline(always)]` and `#[sanitize(... = "off")]`
+rustc	integer_to_ptr_transmutes	warn	other	detects integer to pointer transmutes
+rustc	internal_eq_trait_method_impls	warn	future-incompatible	manual implementation of the internal `Eq::assert_receiver_is_total_eq` method
+rustc	internal_features	warn	other	internal features are not supposed to be used
+rustc	invalid_doc_attributes	warn	other	detects invalid `#[doc(...)]` attributes
+rustc	invalid_from_utf8	warn	other	using a non UTF-8 literal in `std::str::from_utf8`
+rustc	invalid_nan_comparisons	warn	other	detects invalid floating point NaN comparisons
+rustc	invalid_value	warn	other	an invalid value is being created (such as a null reference)
+rustc	irrefutable_let_patterns	warn	other	detects irrefutable patterns in `if let` and `while let` statements
+rustc	large_assignments	warn	other	detects large moves or copies
+rustc	late_bound_lifetime_arguments	warn	future-incompatible	detects generic lifetime arguments in path segments with late bound lifetime parameters
+rustc	linker_messages	warn	other	warnings emitted at runtime by the target-specific linker program
+rustc	malformed_diagnostic_attributes	warn	unknown-or-malformed-diagnostic-attributes	detects malformed diagnostic attributes
+rustc	malformed_diagnostic_format_literals	warn	unknown-or-malformed-diagnostic-attributes	detects diagnostic attribute with malformed diagnostic format literals
+rustc	map_unit_fn	warn	unused	`Iterator::map` call that discard the iterator's values
+rustc	mismatched_lifetime_syntaxes	warn	other	detects when a lifetime uses different syntax between arguments and return values
+rustc	misplaced_diagnostic_attributes	warn	unknown-or-malformed-diagnostic-attributes	detects diagnostic attributes that are placed on the wrong item
+rustc	missing_abi	warn	other	No declared ABI for extern declaration
+rustc	missing_gpu_kernel_export_name	warn	other	mangled gpu-kernel function
+rustc	mixed_script_confusables	warn	other	detects Unicode scripts whose mixed script confusables codepoints are solely used
+rustc	named_arguments_used_positionally	warn	other	named arguments in format used positionally
+rustc	non_camel_case_types	warn	nonstandard-style	types, variants, traits and type parameters should have camel case names
+rustc	non_contiguous_range_endpoints	warn	other	detects off-by-one errors with exclusive range patterns
+rustc	non_fmt_panics	warn	rust-2021-compatibility	detect single-argument panic!() invocations in which the argument is not a format string
+rustc	non_local_definitions	warn	other	checks for non-local definitions
+rustc	non_shorthand_field_patterns	warn	other	using `Struct { x: x }` instead of `Struct { x }` in a pattern
+rustc	non_snake_case	warn	nonstandard-style	variables, methods, functions, lifetime parameters and modules should have snake case names
+rustc	non_upper_case_globals	warn	nonstandard-style	static constants should have uppercase identifiers
+rustc	noop_method_call	warn	other	detects the use of well-known noop methods
+rustc	no_mangle_generic_items	warn	other	generic items must be mangled
+rustc	opaque_hidden_inferred_bound	warn	other	detects the use of nested `impl Trait` types in associated type bounds that are not general enough
+rustc	overlapping_range_endpoints	warn	other	detects range patterns with overlapping endpoints
+rustc	path_statements	warn	unused	path statements with no effect
+rustc	private_bounds	warn	other	private type in secondary interface of an item
+rustc	private_interfaces	warn	other	private type in primary interface of an item
+rustc	ptr_to_integer_transmute_in_consts	warn	other	detects pointer to integer transmutes in const functions and associated constants
+rustc	redundant_semicolons	warn	unused	detects unnecessary trailing semicolons
+rustc	refining_impl_trait_internal	warn	refining-impl-trait	impl trait in impl method signature does not match trait method signature
+rustc	refining_impl_trait_reachable	warn	refining-impl-trait	impl trait in impl method signature does not match trait method signature
+rustc	renamed_and_removed_lints	warn	other	lints that have been renamed or removed
+rustc	repr_c_enums_larger_than_int	warn	future-incompatible	repr(C) enums with discriminant values that do not fit into a C int
+rustc	rtsan_nonblocking_async	warn	other	detects incompatible uses of `#[sanitize(realtime = "nonblocking")]` on async functions
+rustc	self_constructor_from_outer_item	warn	future-incompatible	detect unsupported use of `Self` from outer item
+rustc	special_module_name	warn	other	module declarations for files with a special meaning
+rustc	stable_features	warn	other	stable features found in `#[feature]` directive
+rustc	static_mut_refs	warn	rust-2024-compatibility	creating a shared reference to mutable static
+rustc	suspicious_double_ref_op	warn	other	suspicious call of trait method on `&&T`
+rustc	suspicious_runtime_symbol_definitions	warn	other	suspicious definition of a symbol used by the standard library
+rustc	tail_call_track_caller	warn	other	detects tail calls of functions marked with `#[track_caller]`
+rustc	trivial_bounds	warn	other	these bounds don't depend on an type parameters
+rustc	type_alias_bounds	warn	other	bounds in type aliases are not enforced
+rustc	tyvar_behind_raw_pointer	warn	rust-2018-compatibility	raw pointer to an inference variable
+rustc	uncommon_codepoints	warn	other	detects uncommon Unicode codepoints in identifiers
+rustc	unconditional_recursion	warn	other	functions that cannot return without calling themselves
+rustc	uncovered_param_in_projection	warn	future-incompatible	impl contains type parameters that are not covered
+rustc	unexpected_cfgs	warn	other	detects unexpected names and values in `#[cfg]` conditions
+rustc	unfulfilled_lint_expectations	warn	other	unfulfilled lint expectation
+rustc	ungated_async_fn_track_caller	warn	other	enabling track_caller on an async fn is a no-op unless the async_fn_track_caller feature is enabled
+rustc	unknown_diagnostic_attributes	warn	unknown-or-malformed-diagnostic-attributes	detects unknown diagnostic attributes
+rustc	unknown_lints	warn	other	unrecognized lint attribute
+rustc	unnameable_test_items	warn	other	detects an item that cannot be named being marked as `#[test_case]`
+rustc	unnecessary_transmutes	warn	other	detects transmutes that can also be achieved by other operations
+rustc	unpredictable_function_pointer_comparisons	warn	other	detects unpredictable function pointer comparisons
+rustc	unreachable_cfg_select_predicates	warn	other	detects unreachable configuration predicates in the cfg_select macro
+rustc	unreachable_code	warn	unused	detects unreachable code paths
+rustc	unreachable_patterns	warn	unused	detects unreachable patterns
+rustc	unstable_name_collisions	warn	future-incompatible	detects name collision with an existing but unstable method
+rustc	unstable_syntax_pre_expansion	warn	future-incompatible	unstable syntax can change at any point in the future, causing a hard error!
+rustc	unsupported_calling_conventions	warn	future-incompatible	use of unsupported calling convention
+rustc	unused_allocation	warn	unused	detects unnecessary allocations that can be eliminated
+rustc	unused_assignments	warn	unused	detect assignments that will never be read
+rustc	unused_associated_type_bounds	warn	other	detects unused `Foo = Bar` bounds in `dyn Trait<Foo = Bar>`
+rustc	unused_attributes	warn	unused	detects attributes that were not used by the compiler
+rustc	unused_braces	warn	unused	unnecessary braces around an expression
+rustc	unused_comparisons	warn	other	comparisons made useless by limits of the types involved
+rustc	unused_doc_comments	warn	unused	detects doc comments that aren't used by rustdoc
+rustc	unused_features	warn	unused	unused features found in crate-level `#[feature]` directives
+rustc	unused_imports	warn	unused	imports that are never used
+rustc	unused_labels	warn	unused	detects labels that are never used
+rustc	unused_macros	warn	unused	detects macros that were not used
+rustc	unused_must_use	warn	unused	unused result of a type flagged as `#[must_use]`
+rustc	unused_mut	warn	unused	detect mut variables which don't need to be mutable
+rustc	unused_parens	warn	unused	`if`, `match`, `while` and `return` do not need parentheses
+rustc	unused_unsafe	warn	unused	unnecessary use of an `unsafe` block
+rustc	unused_variables	warn	unused	detect variables which are not used in any way
+rustc	unused_visibilities	warn	unused	detect visibility qualifiers on `const _` items
+rustc	useless_ptr_null_checks	warn	other	useless checking of non-null-typed pointer
+rustc	uses_power_alignment	warn	other	Structs do not follow the power alignment rule under repr(C)
+rustc	warnings	warn	other	mass-change the level for lints which produce warnings
+rustc	while_true	warn	other	suggest using `loop { }` instead of `while true { }`
+rustc	ambiguous_associated_items	deny	future-incompatible	ambiguous associated items
+rustc	ambiguous_glob_imports	deny	future-incompatible	detects certain glob imports that require reporting an ambiguity error
+rustc	arithmetic_overflow	deny	other	arithmetic operation overflows
+rustc	binary_asm_labels	deny	other	labels in inline assembly containing only 0 or 1 digits
+rustc	bindings_with_variant_name	deny	other	detects pattern bindings with the same name as one of the matched variants
+rustc	conflicting_repr_hints	deny	future-incompatible	conflicts between `#[repr(..)]` hints that were previously accepted and used in practice
+rustc	dangerous_implicit_autorefs	deny	other	implicit reference to a dereference of a raw pointer
+rustc	default_overrides_default_fields	deny	other	detect `Default` impl that should use the type's default field values
+rustc	dependency_on_unit_never_type_fallback	deny	rust-2024-compatibility	never type fallback affecting unsafe function calls
+rustc	deref_nullptr	deny	other	detects when an null pointer is dereferenced
+rustc	duplicate_features	deny	other	duplicate features found in crate-level `#[feature]` directives
+rustc	elided_lifetimes_in_associated_constant	deny	future-incompatible	elided lifetimes cannot be used in associated constants in impls
+rustc	enum_intrinsics_non_enums	deny	other	detects calls to `core::mem::discriminant` and `core::mem::variant_count` with non-enum types
+rustc	explicit_builtin_cfgs_in_flags	deny	other	detects builtin cfgs set via the `--cfg`
+rustc	ill_formed_attribute_input	deny	future-incompatible	ill-formed attribute inputs that were previously accepted and used in practice
+rustc	incomplete_include	deny	other	trailing content in included file
+rustc	ineffective_unstable_trait_impl	deny	other	detects `#[unstable]` on stable trait implementations for stable types
+rustc	invalid_atomic_ordering	deny	other	usage of invalid atomic ordering in atomic operations and memory fences
+rustc	invalid_from_utf8_unchecked	deny	other	using a non UTF-8 literal in `std::str::from_utf8_unchecked`
+rustc	invalid_macro_export_arguments	deny	future-incompatible	"invalid_parameter" isn't a valid argument for `#[macro_export]`
+rustc	invalid_null_arguments	deny	other	invalid null pointer in arguments
+rustc	invalid_reference_casting	deny	other	casts of `&T` to `&mut T` without interior mutability
+rustc	invalid_runtime_symbol_definitions	deny	other	invalid definition of a symbol used by the standard library
+rustc	invalid_type_param_default	deny	future-incompatible	type parameter default erroneously allowed in invalid location
+rustc	legacy_derive_helpers	deny	future-incompatible	detects derive helper attributes that are used before they are introduced
+rustc	let_underscore_lock	deny	let-underscore	non-binding let on a synchronization lock
+rustc	long_running_const_eval	deny	other	detects long const eval operations
+rustc	macro_expanded_macro_exports_accessed_by_absolute_paths	deny	future-incompatible	macro-expanded `macro_export` macros from the current crate cannot be referred to by absolute paths
+rustc	mutable_transmutes	deny	other	transmuting &T to &mut T is undefined behavior, even if the reference is unused
+rustc	named_asm_labels	deny	other	named labels in inline assembly
+rustc	never_type_fallback_flowing_into_unsafe	deny	rust-2024-compatibility	never type fallback affecting unsafe function calls
+rustc	no_mangle_const_items	deny	other	const items will not have their symbols exported
+rustc	out_of_scope_macro_calls	deny	future-incompatible	detects out of scope calls to `macro_rules` in key-value attributes
+rustc	overflowing_literals	deny	other	literal out of range for its type
+rustc	patterns_in_fns_without_body	deny	future-incompatible	patterns in functions without body were erroneously allowed
+rustc	proc_macro_derive_resolution_fallback	deny	future-incompatible	detects proc macro derives using inaccessible names from parent modules
+rustc	pub_use_of_private_extern_crate	deny	future-incompatible	detect public re-exports of private extern crates
+rustc	semicolon_in_expressions_from_macros	deny	future-incompatible	trailing semicolon in macro body used as expression
+rustc	test_unstable_lint	deny	other	this unstable lint is only for testing
+rustc	text_direction_codepoint_in_comment	deny	other	invisible directionality-changing codepoints in comment
+rustc	text_direction_codepoint_in_literal	deny	other	detect special Unicode codepoints that affect the visual representation of text on screen, changing the direction in which text flows
+rustc	unconditional_panic	deny	other	operation will cause a panic at runtime
+rustc	undropped_manually_drops	deny	other	calls to `std::mem::drop` with `std::mem::ManuallyDrop` instead of it's inner value
+rustc	uninhabited_static	deny	future-incompatible	uninhabited static
+rustc	unknown_crate_types	deny	other	unknown crate type found in `#[crate_type]` directive
+rustc	useless_deprecated	deny	other	detects deprecation attributes with no effect
+rustc	varargs_without_pattern	deny	future-incompatible	detects usage of `...` arguments without a pattern in non-foreign items

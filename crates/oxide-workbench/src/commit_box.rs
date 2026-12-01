@@ -4,7 +4,8 @@
 //! marked as you type, ⌥⏎'s fixes, ⌥⌘L's Reformat commit message), the
 //! body's right margin and wrapping while typing, completion of the
 //! changed files' names (⌃Space), the `commit.template`, and Commit
-//! Options (the gear: Author, Sign-off commit, Run Git hooks).
+//! Options (the gear: Author, Sign-off commit, Run Git hooks). Its typos
+//! are marked too, with the Typo inspection's fixes (D-727).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -16,6 +17,44 @@ use oxide_ui::kit::{Action, Placement, Widget, WidgetId, WidgetTree, actions};
 
 use crate::commit_message::{self, Checks, Fix};
 use crate::{Workbench, git, workbench_actions};
+
+/// A fix ⌥⏎ offers in the message: an inspection's, a typo's change
+/// (bytes of the text, and the word), or saving a word (to the project's
+/// dictionary or not).
+#[derive(Clone, Debug, PartialEq)]
+pub enum MessageFix {
+    Message(Fix),
+    Change(std::ops::Range<usize>, String),
+    Save(String, bool),
+}
+
+impl MessageFix {
+    fn title(&self) -> String {
+        match self {
+            MessageFix::Message(f) => f.title().to_string(),
+            MessageFix::Change(_, w) => format!("Typo: Change to '{w}'"),
+            MessageFix::Save(w, false) => format!("Save '{w}' to dictionary"),
+            MessageFix::Save(w, true) => format!("Save '{w}' to project-level dictionary"),
+        }
+    }
+}
+
+/// The message's typos (bytes), when the Typo inspection is on and the
+/// dictionary has loaded (never waited for on the UI thread).
+fn message_typos(wb: &Workbench, text: &str) -> Vec<std::ops::Range<usize>> {
+    let resolver = &wb.analysis.resolver;
+    if !crate::spell::ready()
+        || !resolver.defs.contains_key(crate::spell::TYPO)
+        || !resolver.enabled(crate::spell::TYPO)
+    {
+        return Vec::new();
+    }
+    wb.spelling
+        .typos(std::path::Path::new("COMMIT_EDITMSG.txt"), text)
+        .into_iter()
+        .map(|(r, _)| r)
+        .collect()
+}
 
 /// The messages the history keeps (`VcsConfiguration.MAX_STORED_MESSAGES`).
 pub const MAX_MESSAGES: usize = 25;
@@ -287,18 +326,35 @@ impl Workbench {
                 }
             }
         }
-        if fixes.is_empty() {
+        // Reformat last, as IntelliJ lists the inspection's own fix first.
+        fixes.sort_by_key(|f| matches!(f, Fix::Reformat));
+        let mut all: Vec<MessageFix> = Vec::new();
+        // The typo at the caret first (D-727).
+        let byte = text
+            .char_indices()
+            .nth(caret)
+            .map_or(text.len(), |(b, _)| b);
+        for r in message_typos(self, &text) {
+            if r.start <= byte && byte <= r.end {
+                let word = text[r.clone()].to_string();
+                for s in self.spelling.suggestions(&word) {
+                    all.push(MessageFix::Change(r.clone(), s));
+                }
+                all.push(MessageFix::Save(word.to_lowercase(), false));
+                all.push(MessageFix::Save(word.to_lowercase(), true));
+            }
+        }
+        all.extend(fixes.into_iter().map(MessageFix::Message));
+        if all.is_empty() {
             self.notice = Some("No fixes here".into());
             return;
         }
-        // Reformat last, as IntelliJ lists the inspection's own fix first.
-        fixes.sort_by_key(|f| matches!(f, Fix::Reformat));
-        let rows = fixes
+        let rows = all
             .into_iter()
             .map(|f| {
                 (
                     PopupItem {
-                        label: f.title().to_string(),
+                        label: f.title(),
                         icon: Some(oxide_ui::icons::intention_bulb().clone()),
                         ..Default::default()
                     },
@@ -374,8 +430,23 @@ impl Workbench {
             && let Some(fix) = self.message_fixes.chosen(tree)
             && let Some((text, _)) = self.message_text(tree)
         {
-            let fixed = commit_message::apply(&text, fix, self.message_checks());
-            self.edit_message(tree, &fixed, None);
+            match fix {
+                MessageFix::Message(fix) => {
+                    let fixed = commit_message::apply(&text, fix, self.message_checks());
+                    self.edit_message(tree, &fixed, None);
+                }
+                MessageFix::Change(r, w) => {
+                    if text.get(r.clone()).is_some() {
+                        let fixed = format!("{}{w}{}", &text[..r.start], &text[r.end..]);
+                        self.edit_message(tree, &fixed, None);
+                    }
+                }
+                MessageFix::Save(w, project) => {
+                    self.spelling.save(&w, project);
+                    // Marked again.
+                    self.message_seen = (u64::MAX, u64::MAX);
+                }
+            }
         }
         if self.message_completion.is_open()
             && let Some(c) = self.message_completion.chosen(tree)
@@ -411,7 +482,11 @@ impl Workbench {
         let Some(e) = tree.get_mut_quiet::<EditorView>(id) else {
             return;
         };
-        let key = (e.buffer.version(), self.settings.version());
+        // The dictionary's loading counts as a change (typos then).
+        let key = (
+            e.buffer.version(),
+            self.settings.version() * 2 + u64::from(crate::spell::ready()),
+        );
         if key == self.message_seen {
             return;
         }
@@ -435,23 +510,46 @@ impl Workbench {
                 return;
             };
             self.message_chars = e.buffer.len_chars();
-            self.message_seen = (e.buffer.version(), self.settings.version());
+            self.message_seen = (
+                e.buffer.version(),
+                self.settings.version() * 2 + u64::from(crate::spell::ready()),
+            );
         }
         let Some(e) = tree.get_mut_quiet::<EditorView>(id) else {
             return;
         };
         let text = e.buffer.text();
-        let marks: Vec<oxide_editor::EditorDiagnostic> = commit_message::problems(&text, checks)
-            .into_iter()
-            .map(|p| oxide_editor::EditorDiagnostic {
-                line: p.line,
-                start: p.range.start,
-                end: p.range.end,
-                message: p.message,
+        let mut marks: Vec<oxide_editor::EditorDiagnostic> =
+            commit_message::problems(&text, checks)
+                .into_iter()
+                .map(|p| oxide_editor::EditorDiagnostic {
+                    line: p.line,
+                    start: p.range.start,
+                    end: p.range.end,
+                    message: p.message,
+                    error: false,
+                    runtime: false,
+                    look: Default::default(),
+                })
+                .collect();
+        // Typos (D-727), in the Typo inspection's look.
+        let typos = message_typos(self, &text);
+        let Some(e) = tree.get_mut_quiet::<EditorView>(id) else {
+            return;
+        };
+        for r in typos {
+            let line = text[..r.start].matches('\n').count();
+            let line_start = text[..r.start].rfind('\n').map_or(0, |i| i + 1);
+            marks.push(oxide_editor::EditorDiagnostic {
+                line,
+                start: r.start - line_start,
+                end: r.end - line_start,
+                message: format!("Typo: In word '{}'", &text[r]),
                 error: false,
                 runtime: false,
-            })
-            .collect();
+                look: oxide_editor::Look::Typo,
+            });
+        }
         let mut rects = e.set_extra_diagnostics(marks);
         // The body's margin, shown (`showRightMargin`); a problem's text
         // isn't drawn after its line in so small a box.
@@ -621,6 +719,7 @@ impl Workbench {
         let mut checks = vec![
             item("commit.check.reformat", "Reformat code"),
             item("commit.check.imports", "Optimize imports"),
+            item("commit.check.cleanup", "Cleanup"),
         ];
         checks.extend(
             self.profile_commit_checks

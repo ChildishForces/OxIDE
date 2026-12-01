@@ -176,6 +176,9 @@ pub struct CheckRun {
     since: Instant,
     reformat: bool,
     imports: bool,
+    /// Cleanup (D-713): Code Cleanup on the files first; started yet.
+    cleanup: bool,
+    cleaning: bool,
     profile: Vec<crate::profile::CommitCheck>,
     analyze: bool,
     todo: bool,
@@ -226,6 +229,7 @@ impl Workbench {
         let s = &self.settings;
         let reformat = s.bool("commit.check.reformat");
         let imports = s.bool("commit.check.imports");
+        let cleanup = s.bool("commit.check.cleanup");
         let profile: Vec<crate::profile::CommitCheck> = self
             .profile_commit_checks
             .iter()
@@ -236,7 +240,9 @@ impl Workbench {
         let analyze = before && s.bool("commit.check.analyze");
         let todo = before && s.bool("commit.check.todo");
         let files: Vec<PathBuf> = req.files.iter().filter(|p| p.is_file()).cloned().collect();
-        if files.is_empty() || !(reformat || imports || analyze || todo || !profile.is_empty()) {
+        if files.is_empty()
+            || !(reformat || imports || cleanup || analyze || todo || !profile.is_empty())
+        {
             self.do_commit(tree, req);
             return;
         }
@@ -248,6 +254,8 @@ impl Workbench {
             since: Instant::now(),
             reformat,
             imports,
+            cleanup,
+            cleaning: false,
             profile,
             analyze,
             todo,
@@ -281,6 +289,8 @@ impl Workbench {
             since: Instant::now(),
             reformat: false,
             imports: false,
+            cleanup: false,
+            cleaning: false,
             profile: Vec::new(),
             analyze,
             todo,
@@ -296,7 +306,7 @@ impl Workbench {
 
     fn begin_checks(&mut self, tree: &mut WidgetTree, mut run: CheckRun) {
         // Editors for the files the servers are needed for.
-        if run.reformat || run.imports || run.analyze {
+        if run.reformat || run.imports || run.cleanup || run.analyze {
             run.editors = run
                 .files
                 .iter()
@@ -423,6 +433,36 @@ impl Workbench {
                 if !ready && waited < SERVER_WAIT {
                     self.wake_checks_later(tree);
                     return true;
+                }
+                // Cleanup (D-713), IntelliJ's commit option: Code Cleanup
+                // on the files, saving them; the hidden editors read them
+                // again after.
+                if run.cleanup && !run.cleaning {
+                    if self.inspect_run.is_some() {
+                        self.wake_checks_later(tree);
+                        return true;
+                    }
+                    run.cleaning = true;
+                    self.show_progress(tree, "Running commit checks: Cleaning up code…");
+                    let req = crate::inspect_code::InspectRequest {
+                        scope: crate::inspect_code::InspectScope::Files(run.files.clone()),
+                        tests: true,
+                        profile: crate::inspections::Store::from_settings(&self.settings).current,
+                        only: None,
+                        cleanup: true,
+                        then_save: Some((false, false)),
+                    };
+                    self.start_inspection(tree, req);
+                    return true;
+                }
+                if run.cleaning {
+                    if self.inspect_run.is_some() {
+                        self.wake_checks_later(tree);
+                        return true;
+                    }
+                    run.cleaning = false;
+                    run.cleanup = false;
+                    self.reload_check_docs(tree);
                 }
                 run.stage = Stage::Formatting;
                 run.since = Instant::now();

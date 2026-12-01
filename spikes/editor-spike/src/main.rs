@@ -111,6 +111,7 @@ fn analysis_thread(
                 .into_iter()
                 .map(|d| EditorDiagnostic {
                     runtime: false,
+                    look: Default::default(),
                     line: d.line as usize,
                     start: d.start as usize,
                     end: d.end as usize,
@@ -1145,6 +1146,7 @@ mod verify {
         let line_y = move |line: f32| ef.y + (line + 0.5) * oxide_editor::LINE_HEIGHT;
         let diag = |line, start, end| EditorDiagnostic {
             runtime: false,
+            look: Default::default(),
             line,
             start,
             end,

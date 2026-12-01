@@ -155,6 +155,126 @@ fn completion_entries(
     (entries, selected)
 }
 
+/// A profile's completion answer: editor, version, caret, items.
+type SourceDone = (
+    WidgetId,
+    u64,
+    usize,
+    Option<Vec<crate::profile::SourceItem>>,
+);
+
+impl Analysis {
+    /// Ask the profiles' completion for `editor`'s caret, if one serves
+    /// its file (D-720), on a worker. Returns whether one was asked.
+    fn ask_completion_source(&mut self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
+        self.source_asked = None;
+        self.held_lookup = None;
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return false;
+        };
+        let Some(path) = e.path.clone() else {
+            return false;
+        };
+        let Some(source) = self
+            .completion_sources
+            .iter()
+            .find(|s| crate::profile::file_is(&s.names, &s.extensions, &path))
+            .cloned()
+        else {
+            return false;
+        };
+        let (version, caret) = (e.buffer.version(), e.buffer.caret());
+        let text = e.buffer.text();
+        let byte = e.buffer.rope().char_to_byte(caret);
+        let tx = self.source_done.0.clone();
+        let waker = self.waker.clone();
+        let work = move || {
+            let items = (source.complete)(&path, &text, byte);
+            let _ = tx.send((editor, version, caret, items));
+            if let Some(w) = waker {
+                w.wake();
+            }
+        };
+        if self.waker.is_some() {
+            std::thread::spawn(work);
+        } else {
+            work();
+        }
+        self.source_asked = Some((editor, version, caret, None));
+        true
+    }
+
+    /// A profile's completion answered: its items shown, else the server's
+    /// held lookup.
+    fn poll_completion_sources(&mut self, tree: &mut WidgetTree) {
+        while let Ok((editor, version, caret, items)) = self.source_done.1.try_recv() {
+            let Some((e, v, c, None)) = self.source_asked else {
+                continue;
+            };
+            if (e, v, c) != (editor, version, caret) {
+                continue;
+            }
+            let Some(view) = tree.get_mut_quiet::<EditorView>(editor) else {
+                continue;
+            };
+            if view.buffer.version() != version || view.buffer.caret() != caret {
+                continue;
+            }
+            let items = items.unwrap_or_default();
+            if items.is_empty() {
+                self.source_asked = Some((e, v, c, Some(false)));
+                if let Some((he, start, entries, selected, language)) = self.held_lookup.take()
+                    && he == editor
+                {
+                    self.completion.language = language;
+                    self.completion
+                        .present(tree, editor, start, entries, selected);
+                }
+                continue;
+            }
+            self.source_asked = Some((e, v, c, Some(true)));
+            self.held_lookup = None;
+            let b = &view.buffer;
+            let rope = b.rope().clone();
+            let pos = |byte: usize| {
+                let (line, character) =
+                    b.utf16_position(rope.byte_to_char(byte.min(rope.len_bytes())));
+                oxide_lsp::Position { line, character }
+            };
+            let start_byte = items.iter().map(|i| i.replace.start).min().unwrap_or(0);
+            let start = rope
+                .byte_to_char(start_byte.min(rope.len_bytes()))
+                .min(caret);
+            let lsp: Vec<oxide_lsp::CompletionItem> = items
+                .into_iter()
+                .map(|i| oxide_lsp::CompletionItem {
+                    filter_text: i.label.clone(),
+                    sort_text: i.sort.clone(),
+                    detail: (!i.detail.is_empty()).then(|| i.detail.clone()),
+                    kind: i.kind,
+                    insert: i.insert.clone(),
+                    replace: Some(oxide_lsp::Range {
+                        start: pos(i.replace.start),
+                        end: pos(i.replace.end),
+                    }),
+                    snippet: false,
+                    additional: Vec::new(),
+                    documentation: i.documentation.clone(),
+                    label_detail: None,
+                    preselect: i.preselect,
+                    resolve: None,
+                    label: i.label,
+                })
+                .collect();
+            let prefix: String = rope.slice(start..caret).to_string();
+            let (entries, selected) = completion_entries(b, lsp, &prefix, start..caret);
+            self.completion.language = String::new();
+            self.completion
+                .present(tree, editor, start, entries, selected);
+        }
+    }
+}
+
 /// A semantic token's look: its capture's style, always with a colour (a
 /// token is the server's word on what the text is, so it replaces the
 /// grammar's colour), struck through if deprecated (LSP's standard
@@ -381,6 +501,65 @@ pub(crate) fn char_at_utf16(text: &ropey::Rope, at: oxide_lsp::Position) -> usiz
 /// Where a diagnostic's wavy underline goes: its line, and the byte
 /// range in that line from its start to its end (or the line's end, if it
 /// ends on another line), at least one character.
+/// Problems through the inspection profile (D-710): those whose
+/// inspection is off or suppressed dropped, the others at their profile's
+/// severity; and the editor's underlines for those shown.
+pub fn resolve(
+    resolver: &crate::inspections::Resolver,
+    path: &std::path::Path,
+    rope: &ropey::Rope,
+    all: Vec<oxide_lsp::Diagnostic>,
+) -> (Vec<oxide_lsp::Diagnostic>, Vec<EditorDiagnostic>) {
+    // Suppression comments are looked for only when the file has one.
+    let text = rope
+        .chunks()
+        .any(|c| c.contains("noinspection"))
+        .then(|| rope.to_string());
+    let mut kept = Vec::with_capacity(all.len());
+    let mut converted = Vec::new();
+    for mut d in all {
+        let Some(level) = resolver.level(path, &d) else {
+            continue;
+        };
+        if let Some(text) = &text
+            && let Some(id) = resolver.id_of(path, &d)
+        {
+            let line = (d.range.start.line as usize).min(rope.len_lines().saturating_sub(1));
+            let offset = rope.line_to_byte(line);
+            if resolver.suppressed(path, text, offset, &id) {
+                continue;
+            }
+        }
+        // Hints stay hints (fixes at the caret, not shown) unless the
+        // profile shows them.
+        let shown = level.shown()
+            && !(d.severity == Severity::Hint && level == crate::inspections::Level::Information);
+        d.severity = level.lsp();
+        if shown {
+            let (line, start, end) = underline(rope, &d.range);
+            converted.push(EditorDiagnostic {
+                runtime: false,
+                look: resolver.look(&level),
+                line,
+                start,
+                end,
+                message: d.message.clone(),
+                error: d.severity == Severity::Error,
+            });
+        }
+        kept.push(d);
+    }
+    (kept, converted)
+}
+
+/// Fix All's requests (D-710): (server, request, problem) still out.
+struct FixAllAsk {
+    editor: WidgetId,
+    version: u64,
+    asks: Vec<(usize, RequestId, usize)>,
+    got: Vec<Vec<CodeAction>>,
+}
+
 fn underline(rope: &ropey::Rope, range: &oxide_lsp::Range) -> (usize, usize, usize) {
     let line = (range.start.line as usize).min(rope.len_lines().saturating_sub(1));
     let text = rope.line(line);
@@ -462,6 +641,9 @@ const LONG_WORK: Duration = Duration::from_secs(1);
 type PendingCompletion = (usize, RequestId, WidgetId, usize, usize, u64);
 
 pub struct Analysis {
+    /// Inspection profiles' say over problems (D-710): which show, at
+    /// what severity, and which are suppressed.
+    pub resolver: std::rc::Rc<crate::inspections::Resolver>,
     specs: Vec<LanguageServer>,
     /// Safe Mode (D-750): no server starts until the project is trusted
     /// (they run its build scripts and macros, or tools it names).
@@ -480,6 +662,24 @@ pub struct Analysis {
     /// Typing opens completion (D-590); off, only ⌃Space does (and typing
     /// refines a lookup already open).
     pub auto_completion: bool,
+    /// Profiles' completion in their files (D-720), what they answered
+    /// (editor, version, caret, items), the request asked of them and
+    /// whether it took over (`None`: not answered yet), and the server's
+    /// lookup held meanwhile (editor, start, rows, selected, language).
+    pub completion_sources: Vec<crate::profile::CompletionSource>,
+    source_done: (
+        std::sync::mpsc::Sender<SourceDone>,
+        std::sync::mpsc::Receiver<SourceDone>,
+    ),
+    source_asked: Option<(WidgetId, u64, usize, Option<bool>)>,
+    #[allow(clippy::type_complexity)]
+    held_lookup: Option<(
+        WidgetId,
+        usize,
+        Vec<crate::completion::Entry>,
+        usize,
+        String,
+    )>,
     /// Files outside it are served by an existing server (D-082).
     pub project_root: Option<PathBuf>,
     /// The in-process servers have been started for the project (D-671).
@@ -560,6 +760,10 @@ pub struct Analysis {
     pub bulb_result: Option<(WidgetId, u64, usize, Vec<CodeAction>)>,
     /// Its answer, for the text and caret on screen.
     pub actions_result: Option<(WidgetId, Vec<CodeAction>)>,
+    /// Fix All (D-710): the quick fixes asked for each problem, and what
+    /// came back (per problem, for the version asked).
+    fix_all_pending: Option<FixAllAsk>,
+    pub fix_all_result: Option<(WidgetId, u64, Vec<Vec<CodeAction>>)>,
     /// A code action being resolved: server, id, editor, version.
     action_resolving: Option<(usize, RequestId, WidgetId, u64)>,
     /// The resolved action, if nothing changed meanwhile.
@@ -694,6 +898,10 @@ impl Analysis {
             waker: None,
             inlay_hints: true,
             auto_completion: true,
+            completion_sources: Vec::new(),
+            source_done: std::sync::mpsc::channel(),
+            source_asked: None,
+            held_lookup: None,
             project_root: None,
             in_process_started: false,
             notices: Vec::new(),
@@ -743,6 +951,8 @@ impl Analysis {
             bulb_pending: None,
             bulb_result: None,
             actions_result: None,
+            fix_all_pending: None,
+            fix_all_result: None,
             action_resolving: None,
             action_resolved: None,
             preview_resolving: None,
@@ -767,6 +977,7 @@ impl Analysis {
             download_failed: Default::default(),
             local: HashMap::new(),
             inspected: HashMap::new(),
+            resolver: Default::default(),
             missing_companions: Default::default(),
             commands_pending: Vec::new(),
             applied_edits: Vec::new(),
@@ -1254,6 +1465,8 @@ impl Analysis {
                 self.resolving = Some((doc.server, id, editor, version, start));
             }
         }
+        // Profiles' completion answered (D-720).
+        self.poll_completion_sources(tree);
         // Completion for the active editor (as you type, or ⌃Space).
         let Some(active) = active else { return };
         let explicit = std::mem::take(&mut self.complete_now);
@@ -1270,6 +1483,7 @@ impl Analysis {
         if !typed {
             return;
         }
+        let sourced = self.ask_completion_source(tree, active);
         let Some(doc) = self.docs.get(&self.primary(active)) else {
             return;
         };
@@ -1300,6 +1514,8 @@ impl Analysis {
                 (caret, before(1).chars().next())
             }
             None if explicit => (caret, None),
+            // A profile's completion may still answer (D-720).
+            None if sourced => return,
             None => {
                 self.completion.close(tree);
                 return;
@@ -1453,73 +1669,20 @@ impl Analysis {
     /// Show a document's problems (pulled and checked, without
     /// duplicates) in its editor and the other views of it.
     fn show_diagnostics(&mut self, tree: &mut WidgetTree, id: WidgetId) {
+        let Some(all) = self.raw_of(tree, id) else {
+            return;
+        };
         let Some(doc) = self.docs.get_mut(&id) else {
             return;
         };
         let Some(editor) = tree.get_mut_quiet::<EditorView>(id) else {
             return;
         };
-        let mut all = doc.pulled.clone();
-        for c in &doc.companions {
-            all.extend(c.pulled.iter().cloned());
-        }
-        if let Some(found) = self.inspected.get(&id) {
-            all.extend(found.iter().cloned());
-        }
-        // Without duplicates: by range and message (hashed, not copied).
-        let key = |d: &oxide_lsp::Diagnostic| {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            d.message.hash(&mut h);
-            let r = &d.range;
-            (
-                r.start.line,
-                r.start.character,
-                r.end.line,
-                r.end.character,
-                h.finish(),
-            )
-        };
-        let mut shown: std::collections::HashSet<_> = all.iter().map(key).collect();
-        for (m, d) in &doc.checked {
-            let Some(r) = editor.buffer.marker(*m) else {
-                continue;
-            };
-            let (a, b) = (
-                editor.buffer.utf16_position(r.start),
-                editor.buffer.utf16_position(r.end),
-            );
-            let mut d = d.clone();
-            d.range.start = oxide_lsp::Position {
-                line: a.0,
-                character: a.1,
-            };
-            d.range.end = oxide_lsp::Position {
-                line: b.0,
-                character: b.1,
-            };
-            if shown.insert(key(&d)) {
-                all.push(d);
-            }
-        }
         self.diagnostics_generation += 1;
         // Where each shows: one line lookup each (D-206).
         let rope = editor.buffer.rope().clone();
-        let converted = all
-            .iter()
-            .filter(|d| matches!(d.severity, Severity::Error | Severity::Warning))
-            .map(|d| {
-                let (line, start, end) = underline(&rope, &d.range);
-                EditorDiagnostic {
-                    runtime: false,
-                    line,
-                    start,
-                    end,
-                    message: d.message.clone(),
-                    error: d.severity == Severity::Error,
-                }
-            })
-            .collect::<Vec<_>>();
+        let path = editor.path.clone().unwrap_or_default();
+        let (all, converted) = resolve(&self.resolver, &path, &rope, all);
         self.marks.push((id, mark_rows(&rope, &all)));
         doc.diagnostics = all;
         let others: Vec<WidgetId> = self
@@ -1717,6 +1880,71 @@ impl Analysis {
             version: e.buffer.version(),
             caret: e.buffer.caret(),
         });
+        true
+    }
+
+    /// Fix All (D-710): ask the editor's server for the quick fixes of
+    /// each of `problems` (one request each, the problem its context);
+    /// the answers land in `fix_all_result`. False if no server serves it.
+    pub fn fix_all(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        problems: &[oxide_lsp::Diagnostic],
+    ) -> bool {
+        let Some(doc) = self.docs.get(&self.primary(editor)) else {
+            return false;
+        };
+        let Some(c) = self.servers[doc.server].client.as_ref() else {
+            return false;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return false;
+        };
+        let asks = problems
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                let range = (
+                    (d.range.start.line, d.range.start.character),
+                    (d.range.end.line, d.range.end.character),
+                );
+                (
+                    doc.server,
+                    c.code_actions(&doc.uri, range, std::slice::from_ref(d)),
+                    i,
+                )
+            })
+            .collect();
+        self.fix_all_pending = Some(FixAllAsk {
+            editor,
+            version: e.buffer.version(),
+            asks,
+            got: vec![Vec::new(); problems.len()],
+        });
+        true
+    }
+
+    /// A Fix All request answered (or failed: no fixes).
+    fn fix_all_answered(&mut self, s: usize, id: RequestId, actions: Vec<CodeAction>) -> bool {
+        let Some(f) = self.fix_all_pending.as_mut() else {
+            return false;
+        };
+        let Some(k) = f.asks.iter().position(|a| (a.0, a.1) == (s, id)) else {
+            return false;
+        };
+        let (_, _, i) = f.asks.remove(k);
+        f.got[i] = actions
+            .into_iter()
+            .map(|mut a| {
+                a.server = s;
+                a
+            })
+            .collect();
+        if f.asks.is_empty() {
+            let f = self.fix_all_pending.take().expect("there");
+            self.fix_all_result = Some((f.editor, f.version, f.got));
+        }
         true
     }
 
@@ -2899,7 +3127,23 @@ impl Analysis {
                 let prefix: String = editor.buffer.rope().slice(start..caret).to_string();
                 let (entries, selected) =
                     completion_entries(&editor.buffer, items, &prefix, start..caret);
-                self.completion.language = self.specs[self.servers[s].spec].language_id.to_string();
+                let language = self.specs[self.servers[s].spec].language_id.to_string();
+                // A profile's completion asked for the same: it goes
+                // first (D-720); held until it says whether it answers.
+                if let Some((e, v, c, took)) = self.source_asked
+                    && (e, v, c) == (editor_id, version, caret)
+                {
+                    match took {
+                        Some(true) => return,
+                        None => {
+                            self.held_lookup =
+                                Some((editor_id, start, entries, selected, language));
+                            return;
+                        }
+                        Some(false) => {}
+                    }
+                }
+                self.completion.language = language;
                 self.completion
                     .present(tree, editor_id, start, entries, selected);
             }
@@ -3100,6 +3344,14 @@ impl Analysis {
                     .is_some_and(|e| e.buffer.version() == version);
                 let found = current.then(|| imports_action(actions, title)).flatten();
                 self.imports_result = Some((editor, found));
+            }
+            LspEvent::CodeActions { id, actions }
+                if self
+                    .fix_all_pending
+                    .as_ref()
+                    .is_some_and(|f| f.asks.iter().any(|a| (a.0, a.1) == (s, id))) =>
+            {
+                self.fix_all_answered(s, id, actions);
             }
             LspEvent::CodeActions { id, actions } => self.actions_answered(tree, s, id, actions),
             LspEvent::ApplyEdit { edit } => self.applied_edits.push(edit),
@@ -3340,6 +3592,7 @@ impl Analysis {
                     self.goto_result = None;
                 }
                 // A failed request: as if that server had no actions.
+                self.fix_all_answered(s, id, Vec::new());
                 let asked = |a: &Option<ActionsAsk>| a.as_ref().is_some_and(|a| a.is(s, id));
                 if asked(&self.actions_pending) || asked(&self.bulb_pending) {
                     self.actions_answered(tree, s, id, Vec::new());
@@ -3643,21 +3896,9 @@ impl Analysis {
             return;
         };
         let rope = editor.buffer.rope().clone();
-        let converted: Vec<EditorDiagnostic> = self.inspected[&id]
-            .iter()
-            .filter(|d| matches!(d.severity, Severity::Error | Severity::Warning))
-            .map(|d| {
-                let (line, start, end) = underline(&rope, &d.range);
-                EditorDiagnostic {
-                    runtime: false,
-                    line,
-                    start,
-                    end,
-                    message: d.message.clone(),
-                    error: d.severity == Severity::Error,
-                }
-            })
-            .collect();
+        let path = editor.path.clone().unwrap_or_default();
+        let (kept, converted) = resolve(&self.resolver, &path, &rope, self.inspected[&id].clone());
+        self.inspected.insert(id, kept);
         let views: Vec<WidgetId> = std::iter::once(id)
             .chain(
                 self.aliases
@@ -3672,6 +3913,100 @@ impl Analysis {
                     tree.invalidate(r);
                 }
             }
+        }
+    }
+
+    /// A document's problems before the inspection profile has its say
+    /// (D-710): its servers' (pulled, and checked on save at their
+    /// current places, without duplicates) and OxIDE's own inspections'.
+    fn raw_of(&self, tree: &mut WidgetTree, id: WidgetId) -> Option<Vec<oxide_lsp::Diagnostic>> {
+        let doc = self.docs.get(&id)?;
+        let editor = tree.get_mut_quiet::<EditorView>(id)?;
+        let mut all = doc.pulled.clone();
+        for c in &doc.companions {
+            all.extend(c.pulled.iter().cloned());
+        }
+        if let Some(sources) = self.local.get(&id) {
+            all.extend(sources.iter().flat_map(|(_, f)| f.iter().cloned()));
+        }
+        // Without duplicates: by range and message (hashed, not copied).
+        let key = |d: &oxide_lsp::Diagnostic| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            d.message.hash(&mut h);
+            let r = &d.range;
+            (
+                r.start.line,
+                r.start.character,
+                r.end.line,
+                r.end.character,
+                h.finish(),
+            )
+        };
+        let mut shown: std::collections::HashSet<_> = all.iter().map(key).collect();
+        for (m, d) in &doc.checked {
+            let Some(r) = editor.buffer.marker(*m) else {
+                continue;
+            };
+            let (a, b) = (
+                editor.buffer.utf16_position(r.start),
+                editor.buffer.utf16_position(r.end),
+            );
+            let mut d = d.clone();
+            d.range.start = oxide_lsp::Position {
+                line: a.0,
+                character: a.1,
+            };
+            d.range.end = oxide_lsp::Position {
+                line: b.0,
+                character: b.1,
+            };
+            if shown.insert(key(&d)) {
+                all.push(d);
+            }
+        }
+        Some(all)
+    }
+
+    /// The editor's document's problems before the profile's say (D-712:
+    /// Inspect Code with another profile; Code Cleanup).
+    pub fn raw_diagnostics_of(
+        &self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+    ) -> Vec<oxide_lsp::Diagnostic> {
+        let primary = self.primary(editor);
+        self.raw_of(tree, primary).unwrap_or_else(|| {
+            self.local
+                .get(&primary)
+                .map(|s| s.iter().flat_map(|(_, f)| f.iter().cloned()).collect())
+                .unwrap_or_default()
+        })
+    }
+
+    /// The extensions some language server serves (D-712: the files
+    /// Inspect Code takes).
+    pub fn served_extensions(&self) -> Vec<String> {
+        self.specs
+            .iter()
+            .flat_map(|s| s.extensions.iter().map(|e| e.to_string()))
+            .collect()
+    }
+
+    /// Every document's problems shown again (D-710): the inspection
+    /// profile changed.
+    pub fn reresolve(&mut self, tree: &mut WidgetTree) {
+        let docs: Vec<WidgetId> = self.docs.keys().copied().collect();
+        for id in docs {
+            self.show_diagnostics(tree, id);
+        }
+        let local: Vec<(WidgetId, &'static str, Vec<oxide_lsp::Diagnostic>)> = self
+            .local
+            .iter()
+            .filter_map(|(id, s)| s.first().map(|(n, f)| (*id, *n, f.clone())))
+            .collect();
+        for (id, source, found) in local {
+            self.set_local(tree, id, source, found);
         }
     }
 

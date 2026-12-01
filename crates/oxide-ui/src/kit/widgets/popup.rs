@@ -111,7 +111,13 @@ pub struct PopupItem {
     /// row (IntelliJ's inline actions, D-641: a run configuration's Run
     /// and Debug), each an icon and what it does (its accessible name).
     pub inline: Vec<(oxide_render::Icon, String)>,
+    /// It opens a submenu (D-710: ⌥⏎'s options for a fix): a chevron at
+    /// its end; → or a click on the chevron opens it (`on_submenu`).
+    pub submenu: bool,
 }
+
+/// A submenu's chevron's room at a row's end.
+const SUBMENU: f32 = 20.0;
 
 const ICON: f32 = 16.0;
 /// Between a label and its hint.
@@ -193,6 +199,9 @@ pub struct PopupList {
     max_rows: usize,
     width: f32,
     on_accept: Option<OnAccept>,
+    #[allow(clippy::type_complexity)]
+    on_submenu: Option<Box<dyn FnMut(&mut EventCx, usize, Rect)>>,
+    left_closes: bool,
     on_inline: Option<OnInline>,
     /// The row under the mouse, whose inline buttons show (D-641).
     hover_row: Option<usize>,
@@ -240,6 +249,8 @@ impl PopupList {
             width: 0.0,
             on_accept: None,
             on_inline: None,
+            on_submenu: None,
+            left_closes: false,
             hover_row: None,
             overlay: None,
             shaped: Vec::new(),
@@ -471,6 +482,36 @@ impl PopupList {
         self
     }
 
+    /// Called when a row's submenu is asked for (→, or its chevron
+    /// clicked), with the row's item and its rect (window px).
+    pub fn on_submenu(mut self, f: impl FnMut(&mut EventCx, usize, Rect) + 'static) -> Self {
+        self.on_submenu = Some(Box::new(f));
+        self
+    }
+
+    /// ← closes it (a submenu's list).
+    pub fn left_closes(mut self) -> Self {
+        self.left_closes = true;
+        self
+    }
+
+    /// Open the selected row's submenu, if it has one.
+    fn open_submenu(&mut self, cx: &mut EventCx) -> bool {
+        let row = self.selected;
+        if !self.items.get(row).is_some_and(|i| i.submenu) {
+            return false;
+        }
+        let r = self.row_rect(cx.bounds(), row);
+        let i = self.original(row);
+        match &mut self.on_submenu {
+            Some(f) => {
+                f(cx, i, r);
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn on_accept(mut self, f: impl FnMut(&mut EventCx, usize) + 'static) -> Self {
         self.on_accept = Some(Box::new(f));
         self
@@ -517,6 +558,9 @@ impl PopupList {
     /// The room a row's inline buttons take at its end.
     fn inline_room(&self, row: usize) -> f32 {
         let shown = row == self.selected || self.hover_row == Some(row);
+        if self.items.get(row).is_some_and(|i| i.submenu) {
+            return SUBMENU;
+        }
         match self.items.get(row) {
             Some(i) if shown && !i.inline.is_empty() => i.inline.len() as f32 * INLINE + 4.0,
             _ => 0.0,
@@ -685,7 +729,12 @@ impl PopupList {
             })
             .fold(0.0, f32::max)
             + 56.0
-            + if badges { 22.0 } else { 0.0 };
+            + if badges { 22.0 } else { 0.0 }
+            + if self.items.iter().any(|i| i.submenu) {
+                SUBMENU
+            } else {
+                0.0
+            };
         // A filterable list keeps its width as rows go (D-448).
         if self.filter.is_some() {
             self.width = self.width.max(width_before);
@@ -859,6 +908,17 @@ impl Widget for PopupList {
             }
             cx.scene.pop_clip();
             cx.text.paint_line(cx.scene, detail, (dx, y));
+            if self.items[row].submenu {
+                let ix = r.x + r.w - 4.0 - self.thumb_room() - SUBMENU + (SUBMENU - ICON) / 2.0;
+                let iy = r.y + (r.h - ICON) / 2.0;
+                cx.text.paint_icon(
+                    cx.scene,
+                    crate::icons::chevron_right(),
+                    ((ix * s).round() / s, (iy * s).round() / s),
+                    ICON,
+                    1.0,
+                );
+            }
             for (k, br) in self.inline_rects(b, row).into_iter().enumerate() {
                 let icon = &self.items[row].inline[k].0;
                 let (ix, iy) = (br.x + (INLINE - ICON) / 2.0, br.y + (br.h - ICON) / 2.0);
@@ -901,6 +961,14 @@ impl Widget for PopupList {
                         return true;
                     }
                     self.select(cx, row);
+                    // A submenu's chevron opens it.
+                    let r = self.row_rect(cx.bounds(), row);
+                    if self.items[row].submenu
+                        && pos.0 >= r.x + r.w - 4.0 - self.thumb_room() - SUBMENU
+                        && self.open_submenu(cx)
+                    {
+                        return true;
+                    }
                     self.accept(cx);
                 }
                 true
@@ -960,6 +1028,12 @@ impl Widget for PopupList {
             if let Some(o) = self.overlay {
                 cx.close_overlay(o);
             }
+        } else if *action == actions::MOVE_RIGHT {
+            return self.open_submenu(cx);
+        } else if *action == actions::MOVE_LEFT && self.left_closes {
+            if let Some(o) = self.overlay {
+                cx.close_overlay(o);
+            }
         } else {
             return false;
         }
@@ -967,6 +1041,13 @@ impl Widget for PopupList {
     }
 
     fn validate(&self, action: &Action) -> bool {
+        if *action == actions::MOVE_RIGHT {
+            return self.on_submenu.is_some()
+                && self.items.get(self.selected).is_some_and(|i| i.submenu);
+        }
+        if *action == actions::MOVE_LEFT {
+            return self.left_closes;
+        }
         !self.items.is_empty()
             && [
                 actions::MOVE_DOWN,

@@ -1800,21 +1800,34 @@ pub fn project_build(root: &Path, profile: &str) -> BuildCommand {
 }
 
 /// The Cargo window's Run External Linter (D-619), RustRover's: Clippy
-/// over the workspace, all targets, its messages in the Build window.
-pub fn lint_build(root: &Path, profile: &str) -> BuildCommand {
+/// (or `cargo check`) over the workspace, all targets, with the External
+/// Linters page's arguments and environment (D-711), its messages in the
+/// Build window.
+pub fn lint_build(
+    root: &Path,
+    profile: &str,
+    linter: &crate::tooling::rust::linter::Linter,
+) -> BuildCommand {
+    let tool = if linter.clippy { "clippy" } else { "check" };
+    let mut args: Vec<String> = with_profile(
+        [tool, "--workspace", "--all-targets", JSON_MESSAGES]
+            .map(String::from)
+            .into(),
+        profile,
+    );
+    // Its own arguments before `--`, the compiler's after.
+    let split = linter.args.iter().position(|a| a == "--");
+    let (mine, rest) = linter.args.split_at(split.unwrap_or(linter.args.len()));
+    args.extend(mine.iter().cloned());
+    args.extend(rest.iter().cloned());
     BuildCommand {
-        title: "Clippy".into(),
+        title: linter.name().into(),
         config: RunConfig {
             name: String::new(),
             program: "cargo".into(),
-            args: with_profile(
-                ["clippy", "--workspace", "--all-targets", JSON_MESSAGES]
-                    .map(String::from)
-                    .into(),
-                profile,
-            ),
+            args,
             cwd: root.to_path_buf(),
-            env: Vec::new(),
+            env: linter.env.clone(),
             ..Default::default()
         },
         reader: Some(messages_reader(root.to_path_buf())),
@@ -2515,12 +2528,28 @@ mod tests {
         assert!(anything("cargo").is_none());
         assert!(anything("cargofmt").is_none());
         assert!(anything("make all").is_none());
-        let lint = lint_build(Path::new("/w"), "release");
+        let linter = crate::tooling::rust::linter::Linter {
+            clippy: true,
+            args: ["--all-features", "--", "-W", "clippy::unwrap_used"]
+                .map(String::from)
+                .into(),
+            env: vec![("RUSTUP_TOOLCHAIN".into(), "nightly".into())],
+            on_the_fly: true,
+        };
+        let lint = lint_build(Path::new("/w"), "release", &linter);
         assert_eq!(
             lint.config.args[..3],
             ["clippy", "--workspace", "--all-targets"]
         );
-        assert!(lint.config.args.contains(&"--release".to_string()));
+        let release = lint.config.args.iter().position(|a| a == "--release");
+        let dashes = lint.config.args.iter().position(|a| a == "--");
+        assert!(release.is_some() && release < dashes);
+        assert!(
+            lint.config
+                .args
+                .ends_with(&["-W".into(), "clippy::unwrap_used".into()])
+        );
+        assert_eq!(lint.config.env, linter.env);
     }
 
     #[test]

@@ -51,18 +51,71 @@ OxIDE also configures rust-analyzer in these ways:
 
 {{action:editor.showIntentionActions}} lists rust-analyzer's assists (invert if, imports, missing match arms, extract and many more). {{action:editor.surroundWith}} puts the selected lines in an if, if/else, while, for, loop, block or `unsafe` block; {{action:editor.unwrap}} removes an if, else, loop or `unsafe` block around the caret, keeping its contents.
 
-## Clippy on save
+## Inspections
 
-After every save, autosaves included, rust-analyzer runs `cargo clippy` over the workspace. Its warnings and errors appear in the editor and in the [Problems](doc:problems) tool window, and they stay attached to the right code while you keep editing. The check's progress shows among the background tasks.
+Rust's problems are [inspections](doc:inspections) you can turn off, re-rank and suppress in **Settings ▸ Editor ▸ Inspections**. Under **Rust** the list shows:
 
-To change this behaviour, open **Settings ▸ Languages & Frameworks ▸ Rust ▸ Cargo**:
+- **Compiler** ▸ **Compiler errors**: every error with an error code (`E0308`…), as one inspection;
+- **rust-analyzer**: its own diagnostics (unresolved names, missing fields, inactive code…);
+- **Lints**: rustc's lints by their groups (Unused, Future incompatible, Rust 2024 compatibility…);
+- **Clippy**: Clippy's lints by their groups (Style, Complexity, Perf, Correctness, Suspicious, Pedantic, Restriction, Nursery, Cargo).
+
+A lint shows at the level the compiler or Clippy reports (your `#![deny(…)]` makes it an error) until you choose a severity. Lints allowed by default start off; turn one on (a pedantic lint, say) and the external linter is run with `-W lint`, and turn one off and it's run with `-A lint`.
+
+{{action:editor.showIntentionActions}} on a lint's problem offers **Suppress for statement**, **Suppress for function** (or impl, trait, item) and **Suppress for module**: `#[allow(lint)]` above the statement or item, or `#![allow(lint)]` after the file's leading comments and inner attributes. Any problem, a lint or not, can also be suppressed with a `// noinspection` comment.
+
+## Cargo.toml and crates.io
+
+In a `Cargo.toml`, OxIDE knows your dependencies the way RustRover does. It asks crates.io (the sparse index for versions and features, the crates.io search for names) in the background, and keeps the answers for an hour in OxIDE's data folder, so the first lookup of a crate can take a moment.
+
+### Completion
+
+Completion ({{action:editor.completeCode}}, or as you type) offers:
+
+- **Crate names** in `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, `[target.….dependencies]` and `[workspace.dependencies]`: the crates crates.io finds for what you've typed, with their newest version and description. On a new line, picking one writes `name = "version"`.
+- **Versions** inside a dependency's version string: newest first, yanked versions last.
+- **Features** inside a dependency's `features = [...]`: those of the version its requirement picks (or, for a path dependency, those its own manifest declares), leaving out the ones already listed.
+- **Paths** inside `path = "…"`: folders, the ones holding a crate first.
+- **Feature values** in `[features]`: the package's other features, `dep:name` for optional dependencies and `name/` for a dependency's features (then that dependency's features after the `/`).
+
+### Version hints
+
+Beside each crates.io dependency, a hint shows the version Cargo.lock locks, such as `1.0.229`, followed by `(latest 1.0.230)` when crates.io has a newer one. A dependency not in Cargo.lock yet shows `latest …`.
+
+### Inspections
+
+These are inspections under **Rust ▸ Cargo.toml** in **Settings ▸ Editor ▸ Inspections**, each with a fix at {{action:editor.showIntentionActions}}:
+
+| Inspection | Severity | Finds | Fix |
+|---|---|---|---|
+| **Unknown crate** | Error | A dependency crates.io has no crate of that name for | **Change to '…'**, for the closest names the search finds |
+| **No matching version** | Error | A version requirement no published version meets, or one Cargo can't read | **Change to** the newest version |
+| **Outdated dependency** | Weak warning | A requirement that doesn't allow the newest version | **Update to** the newest version |
+| **Unknown feature** | Error | A feature the dependency's version doesn't have, or a `[features]` value naming no feature, optional dependency (`dep:`) or dependency (`name/`) | **Change to '…'**, the closest names |
+| **Cyclic features** | Error | Features that turn each other on in a cycle | **Remove '…' from '…'**, the step that closes it |
+| **Unused dependency** | Weak warning | A dependency no Rust file of the package names (`-sys`, derive and macro crates aren't checked) | **Remove dependency** |
+
+### Go to Declaration
+
+{{action:editor.gotoDeclaration}} (or ⌘-click) on a path dependency opens its `Cargo.toml`; on a crates.io dependency, the `Cargo.toml` of the version Cargo.lock locks, in Cargo's downloaded sources; on a feature (in a dependency's `features`, or in `[features]`), the line declaring it, here or in the dependency's manifest.
+
+## Clippy on save: the external linter
+
+After every save, autosaves included, rust-analyzer runs the **external linter**, `cargo clippy`, over the workspace. Its warnings and errors appear in the editor and in the [Problems](doc:problems) tool window, and they stay attached to the right code while you keep editing. The check's progress shows among the background tasks.
+
+To change it, open **Settings ▸ Languages & Frameworks ▸ Rust ▸ External Linters** (RustRover's page):
 
 | Setting | Default | What it does |
 |---|---|---|
-| **Check on save** | on | Runs the check command after every save, autosaves included |
-| **Check command** | cargo clippy | Choose **cargo clippy** or **cargo check** |
+| **External tool** | Clippy | **Clippy** (`cargo clippy`) or **Cargo Check** (`cargo check`) |
+| **Additional arguments** | none | Passed to the tool after its own: `--all-features`, or after `--` the compiler's, such as `-- -W clippy::pedantic` |
+| **Channel** | Default | The toolchain it runs with (`RUSTUP_TOOLCHAIN`): Default (the project's), Stable, Beta, Nightly or Dev |
+| **Environment variables** | none | `NAME=value` pairs, separated by spaces or semicolons |
+| **Run external linter on the fly** | on | Runs it after every save |
 
-Both settings apply per project.
+They all apply per project. The status bar shows the linter (**Clippy**, or **Clippy (off)** when it doesn't run on the fly); click it to switch to Cargo Check or back, or to turn running on the fly on or off.
+
+The [inspection profile](doc:inspections) adds to the arguments: a lint that's off by default but turned on there (a pedantic or restriction lint) is passed as `-W lint`, and one that's on by default but turned off as `-A lint`.
 
 ## The Cargo tool window
 
@@ -123,7 +176,7 @@ The whole tree expands while you filter. When you clear the filter, the packages
 | **Sync Cargo Project** | Runs Cargo sync again |
 | **Execute Cargo Command** | Opens Run Anything with `cargo ` typed: pick one of Cargo's commands or the workspace's targets, or type any Cargo command line and press Enter (see below) |
 | **Reformat Cargo Project with Rustfmt** | Runs `cargo fmt` (see [Formatting with rustfmt](doc:profile-rust#formatting-with-rustfmt)) |
-| **Run External Linter** | Runs `cargo clippy --workspace --all-targets` (with the profile chosen), its warnings and errors in the Build window's Build Output tab, each under its file, as a build's are |
+| **Run External Linter** | Runs the external linter (`cargo clippy --workspace --all-targets`, or `cargo check`, with the profile chosen and the External Linters page's arguments, channel and environment) now, its warnings and errors in the Build window's Build Output tab, each under its file, as a build's are |
 | **Expand All** ({{keys:tree.expandAll}}) | Expands every node |
 | **Collapse All** ({{keys:tree.collapseAll}}) | Collapses every node |
 
@@ -351,8 +404,9 @@ Coding agents you start in a Cargo project get `CARGO_TARGET_DIR` set to the pro
 | Languages & Frameworks ▸ Rust | **Postfix completion (.if, .match, .let, .ok …)** | on |
 | Build, Execution, Deployment ▸ Debugger ▸ Rust | **Debugger (lldb-dap)** | `lldb-dap` |
 | Build, Execution, Deployment ▸ Debugger ▸ Rust | **Break on panic** | on |
-| Languages & Frameworks ▸ Rust ▸ Cargo | **Check on save** (per project) | on |
-| Languages & Frameworks ▸ Rust ▸ Cargo | **Check command** (per project) | cargo clippy |
+| Languages & Frameworks ▸ Rust ▸ External Linters | **External tool** (per project) | Clippy |
+| Languages & Frameworks ▸ Rust ▸ External Linters | **Additional arguments**, **Channel**, **Environment variables** (per project) | none, Default, none |
+| Languages & Frameworks ▸ Rust ▸ External Linters | **Run external linter on the fly** (per project) | on |
 | Languages & Frameworks ▸ Rust ▸ Cargo | **Sync when Cargo.toml changes** | on |
 | Languages & Frameworks ▸ Rust ▸ Cargo | **Features** (per project) | none: the default features |
 | Languages & Frameworks ▸ Rust ▸ Cargo | **Without default features** (per project) | off |

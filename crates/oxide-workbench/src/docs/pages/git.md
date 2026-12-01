@@ -93,6 +93,7 @@ These run before the commit and may change the files:
 
 - **Reformat code** (off to start): formats each file, as {{action:editor.reformatCode}} does.
 - **Optimize imports** (off to start): optimizes each file's imports.
+- **Cleanup** (off to start): runs [Code Cleanup](doc:inspections#code-cleanup) on the files, saving them.
 - Checks a language adds, such as running its formatter. If one fails, OxIDE shows what it said and asks whether to commit anyway.
 
 These look for problems and don't change anything:

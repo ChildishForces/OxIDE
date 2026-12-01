@@ -187,8 +187,9 @@ Saving can tidy files first. In **Settings ▸ Tools ▸ Actions on Save**:
 |---|---|---|
 | **Reformat code** | off | Reformats each changed file when you save it |
 | **Optimize imports** | off | Optimizes each changed file's imports when you save it |
+| **Run code cleanup** | off | Fixes each changed file's problems whose inspections are cleanup ones, first (see [Code Cleanup](doc:inspections#code-cleanup)) |
 
-They run when you save with {{action:file.saveAll}}, which saves every changed file, each once its language server has answered. A server that doesn't answer within three seconds leaves the file as it is, saved. Saves made for you (switching to another app, closing a tab, quitting) don't run them. Both settings can differ per project.
+They run when you save with {{action:file.saveAll}}, which saves every changed file, each once its language server has answered. A server that doesn't answer within three seconds leaves the file as it is, saved. Saves made for you (switching to another app, closing a tab, quitting) don't run them. The settings can differ per project.
 
 ### Trailing spaces
 

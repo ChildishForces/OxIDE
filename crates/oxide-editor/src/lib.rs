@@ -285,6 +285,80 @@ pub struct EditorDiagnostic {
     /// `RUNTIME_ERROR`: a bold dotted underline in its own colour, and
     /// its own mark on the scrollbar, rather than a wave.
     pub runtime: bool,
+    /// How it's drawn (D-710): by its inspection's severity, else by
+    /// `error`.
+    pub look: Look,
+}
+
+/// How a problem is drawn (D-710), IntelliJ's severities' text
+/// attributes: an error's red wave, a warning's yellow one, a weak
+/// warning's grey one, a typo's green one, a grammar error's, or a
+/// user's severity's colour and effect.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Look {
+    /// By `error`: an error's, else a warning's.
+    #[default]
+    Auto,
+    Error,
+    Warning,
+    Weak,
+    Typo,
+    Grammar,
+    Custom {
+        color: Color,
+        effect: Effect,
+        stripe: bool,
+    },
+}
+
+/// An underline's shape (IntelliJ's effect types).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Effect {
+    #[default]
+    Wave,
+    Underline,
+    BoldUnderline,
+    Dotted,
+    BoldDotted,
+    None,
+}
+
+impl EditorDiagnostic {
+    /// Its look, `Auto` worked out.
+    pub fn look(&self) -> Look {
+        match self.look {
+            Look::Auto if self.error => Look::Error,
+            Look::Auto => Look::Warning,
+            l => l,
+        }
+    }
+
+    /// Counted as a warning in the problems widget (not weak, not a typo).
+    pub fn is_warning(&self) -> bool {
+        !self.error && matches!(self.look(), Look::Warning | Look::Custom { .. })
+    }
+
+    /// The underline's colour and shape.
+    fn underline(&self) -> (Color, Effect) {
+        match self.look() {
+            Look::Auto | Look::Error => (ERROR.get(), Effect::Wave),
+            Look::Warning => (theme::EDITOR_WARNING.get(), Effect::Wave),
+            Look::Weak => (theme::EDITOR_WEAK_WARNING.get(), Effect::Wave),
+            Look::Typo => (theme::EDITOR_TYPO.get(), Effect::Wave),
+            Look::Grammar => (theme::EDITOR_GRAMMAR.get(), Effect::Wave),
+            Look::Custom { color, effect, .. } => (color, effect),
+        }
+    }
+
+    /// Its mark's colour on the scrollbar, if it has one.
+    fn stripe(&self) -> Option<Color> {
+        match self.look() {
+            Look::Auto | Look::Error => Some(ERROR_STRIPE.get()),
+            Look::Warning => Some(theme::EDITOR_WARNING_STRIPE.get()),
+            Look::Custom { color, stripe, .. } => stripe.then_some(color),
+            Look::Weak | Look::Typo | Look::Grammar => None,
+        }
+    }
 }
 
 /// Which problems an editor shows (D-590), IntelliJ's highlighting
@@ -792,6 +866,9 @@ pub struct EditorView {
     /// Inlay hints (D-101), each held by a buffer marker so it follows
     /// edits until fresh ones arrive.
     inlays: Vec<(usize, Inlay)>,
+    /// Hints from elsewhere than the language server (D-720: a manifest's
+    /// versions), each held by a marker too, shown with its.
+    extra_inlays: Vec<(usize, Inlay)>,
     /// `inlays_by_line`, for the text version it was made for: drawing
     /// looks up each row's hints there, not by placing every hint for
     /// every row (D-204).
@@ -2273,6 +2350,7 @@ impl EditorView {
             hover_word: None,
             hover_asked: None,
             inlays: Vec::new(),
+            extra_inlays: Vec::new(),
             inlay_index: Default::default(),
             inlay_extra: 0,
             search: Vec::new(),
@@ -2412,15 +2490,64 @@ impl EditorView {
     /// Replace the inlay hints. Returns the rows to repaint (those whose
     /// hints changed).
     pub fn set_inlays(&mut self, inlays: Vec<Inlay>) -> Vec<Rect> {
+        self.replace_inlays(false, inlays)
+    }
+
+    /// Replace the hints from elsewhere than the language server (D-720),
+    /// shown with its. Returns the rows to repaint, as `set_inlays`.
+    pub fn set_extra_inlays(&mut self, inlays: Vec<Inlay>) -> Vec<Rect> {
+        let same = self.extra_inlays.len() == inlays.len()
+            && self.extra_inlays.iter().zip(&inlays).all(|((m, a), b)| {
+                a.label == b.label
+                    && self
+                        .buffer
+                        .marker(*m)
+                        .is_some_and(|r| r.start == b.at && r.end == b.at)
+            });
+        if same {
+            return Vec::new();
+        }
+        self.replace_inlays(true, inlays)
+    }
+
+    /// The hints from elsewhere, where they are now (chars) and their
+    /// labels.
+    pub fn extra_inlays(&self) -> Vec<(usize, String)> {
+        self.extra_inlays
+            .iter()
+            .filter_map(|(m, i)| Some((self.buffer.marker(*m)?.start, i.label.clone())))
+            .collect()
+    }
+
+    /// Where the hints from elsewhere show now (chars: after text typed
+    /// at their place).
+    pub fn extra_inlays_end(&self) -> Vec<usize> {
+        self.extra_inlays
+            .iter()
+            .filter_map(|(m, _)| Some(self.buffer.marker(*m)?.end))
+            .collect()
+    }
+
+    fn replace_inlays(&mut self, extra: bool, inlays: Vec<Inlay>) -> Vec<Rect> {
         let before = self.inlays_by_line();
-        for (id, _) in self.inlays.drain(..) {
+        let list = if extra {
+            &mut self.extra_inlays
+        } else {
+            &mut self.inlays
+        };
+        for (id, _) in list.drain(..) {
             self.buffer.remove_marker(id);
         }
         let len = self.buffer.len_chars();
         for i in inlays {
             let at = i.at.min(len);
             let id = self.buffer.add_marker(at..at);
-            self.inlays.push((id, i));
+            let list = if extra {
+                &mut self.extra_inlays
+            } else {
+                &mut self.inlays
+            };
+            list.push((id, i));
         }
         let after = self.inlays_by_line();
         self.inlay_index.replace(None);
@@ -2449,7 +2576,7 @@ impl EditorView {
     fn inlays_by_line(&self) -> InlaysByLine {
         let mut out: HashMap<usize, Vec<inlay::Insert>> = HashMap::new();
         let len = self.buffer.len_chars();
-        for (id, i) in &self.inlays {
+        for (id, i) in self.inlays.iter().chain(&self.extra_inlays) {
             let Some(m) = self.buffer.marker(*id) else {
                 continue;
             };
@@ -2466,7 +2593,7 @@ impl EditorView {
     fn display(&self, line: usize) -> inlay::Display {
         let text = self.buffer.line(line);
         let tabs = text.contains('\t');
-        if self.inlays.is_empty() && !tabs {
+        if self.inlays.is_empty() && self.extra_inlays.is_empty() && !tabs {
             return inlay::Display::default();
         }
         let version = self.buffer.version();
@@ -2680,7 +2807,11 @@ impl EditorView {
         );
         let style = oxide_ui::kit::widgets::ui_style(12.0);
         let errors = self.all_diagnostics.iter().filter(|d| d.error).count();
-        let warnings = self.all_diagnostics.len() - errors;
+        let warnings = self
+            .all_diagnostics
+            .iter()
+            .filter(|d| d.is_warning())
+            .count();
         let mid = |h: f32| ((r.y + (r.h - h) / 2.0) * s).round() / s;
         let mut x = r.x + 6.0;
         for (icon, n) in [
@@ -6613,10 +6744,10 @@ impl Widget for EditorView {
             // value.
             if let Some(d) = self.inline_problem(line) {
                 let msg = d.message.lines().next().unwrap_or("").trim();
-                let color = if d.error {
-                    ERROR.get()
-                } else {
-                    theme::WARNING.get()
+                let color = match d.look() {
+                    Look::Error | Look::Auto => ERROR.get(),
+                    Look::Warning => theme::WARNING.get(),
+                    _ => d.underline().0,
                 };
                 let after = self
                     .debug_values
@@ -6703,7 +6834,8 @@ impl Widget for EditorView {
                 if d.runtime {
                     dotted(cx, x0, x1, y + self.line_h - 3.0);
                 } else {
-                    wavy(cx, x0, x1, y + self.line_h - 3.0);
+                    let (color, effect) = d.underline();
+                    underline(cx, effect, color, x0, x1, y + self.line_h - 3.0);
                 }
                 self.diag_hitboxes
                     .push((Rect::new(x0, y, x1 - x0, self.line_h), i));
@@ -6817,16 +6949,22 @@ impl Widget for EditorView {
                 color.get(),
             ));
         }
-        for d in &self.diagnostics {
+        // Errors over warnings, drawn last.
+        let mut marks: Vec<&EditorDiagnostic> = self.diagnostics.iter().collect();
+        marks.sort_by_key(|d| d.error || d.runtime);
+        for d in marks {
             let m = self.stripe_mark(d.line);
             let color = if d.runtime {
-                theme::EDITOR_RUNTIME_ERROR_STRIPE
+                theme::EDITOR_RUNTIME_ERROR_STRIPE.get()
             } else {
-                ERROR_STRIPE
+                match d.stripe() {
+                    Some(c) => c,
+                    None => continue,
+                }
             };
             cx.scene.quad(Quad::fill(
                 Rect::new(track.x + 3.0, m.y + 1.0, 7.0, 3.0),
-                color.get(),
+                color,
             ));
         }
         if self.shows_thumb() {
@@ -7611,8 +7749,38 @@ impl Widget for EditorView {
     oxide_ui::impl_as_any!();
 }
 
+/// A problem's underline (D-710) in its colour and shape.
+fn underline(cx: &mut DrawCx, effect: Effect, color: Color, x0: f32, x1: f32, y: f32) {
+    match effect {
+        Effect::Wave => wavy(cx, x0, x1, y, color),
+        Effect::Underline | Effect::BoldUnderline => {
+            let h = if effect == Effect::BoldUnderline {
+                2.0
+            } else {
+                1.0
+            };
+            cx.scene
+                .quad(Quad::fill(Rect::new(x0, y + 1.0, x1 - x0, h), color));
+        }
+        Effect::Dotted | Effect::BoldDotted => {
+            let (w, gap): (f32, f32) = if effect == Effect::BoldDotted {
+                (2.0, 4.0)
+            } else {
+                (1.0, 2.0)
+            };
+            let mut x = x0;
+            while x < x1 {
+                cx.scene
+                    .quad(Quad::fill(Rect::new(x, y + 1.0, w.min(x1 - x), w), color));
+                x += gap;
+            }
+        }
+        Effect::None => {}
+    }
+}
+
 /// JetBrains-style waved underline from `x0` to `x1` at baseline `y`.
-fn wavy(cx: &mut DrawCx, x0: f32, x1: f32, y: f32) {
+fn wavy(cx: &mut DrawCx, x0: f32, x1: f32, y: f32, color: Color) {
     let step = 1.0;
     let mut x = x0;
     while x < x1 {
@@ -7626,7 +7794,7 @@ fn wavy(cx: &mut DrawCx, x0: f32, x1: f32, y: f32) {
             - 1.0;
         cx.scene.quad(Quad::fill(
             Rect::new(x, y + dy * 1.5, step + 0.5, 1.2),
-            ERROR.get(),
+            color,
         ));
         x += step;
     }
@@ -8730,6 +8898,7 @@ mod tests {
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
         let d = |line: usize, error: bool, message: &str| EditorDiagnostic {
             runtime: false,
+            look: Default::default(),
             line,
             start: 4,
             end: 5,
@@ -8812,6 +8981,7 @@ mod tests {
         let (mut tree, id) = in_tree(&text);
         let p = |line, error| EditorDiagnostic {
             runtime: false,
+            look: Default::default(),
             line,
             start: 0,
             end: 4,
@@ -8954,6 +9124,7 @@ mod tests {
         );
         let problem = |line, start, end, message: &str| EditorDiagnostic {
             runtime: false,
+            look: Default::default(),
             line,
             start,
             end,
@@ -9854,6 +10025,7 @@ mod tests {
         let mut e = editor("a\nb\nc\nd\n");
         let d = |line| EditorDiagnostic {
             runtime: false,
+            look: Default::default(),
             line,
             start: 0,
             end: 1,
@@ -9884,6 +10056,7 @@ mod tests {
         let mut e = editor("a\nb\nc\n");
         let d = |line, error| EditorDiagnostic {
             runtime: false,
+            look: Default::default(),
             line,
             start: 0,
             end: 1,
