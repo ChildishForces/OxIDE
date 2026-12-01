@@ -51,6 +51,11 @@ pub struct Component {
     pub search: Vec<&'static str>,
     /// Folders where a copy doesn't count (macOS's own Ruby 2.6, too old).
     pub not_in: Vec<&'static str>,
+    /// Where the language finds it, for a part that isn't a program on
+    /// the `PATH` (a toolchain's component, such as rustup's
+    /// llvm-tools-preview): when given, it alone says whether it's there.
+    /// It reads the disk only (it's asked on the UI thread).
+    pub locate: Option<fn() -> Option<PathBuf>>,
 }
 
 impl Default for Component {
@@ -68,6 +73,7 @@ impl Default for Component {
             provides: Vec::new(),
             search: Vec::new(),
             not_in: Vec::new(),
+            locate: None,
         }
     }
 }
@@ -314,6 +320,9 @@ pub fn program(command: &str) -> Option<PathBuf> {
 pub fn found(c: &Component) -> Option<PathBuf> {
     if let Some(i) = installed(c.id) {
         return Some(i.program);
+    }
+    if let Some(locate) = c.locate {
+        return locate();
     }
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let mut dirs: Vec<PathBuf> = c

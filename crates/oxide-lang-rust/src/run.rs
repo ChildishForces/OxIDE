@@ -1091,8 +1091,13 @@ fn cargo_run(root: &Path, v: &Values) -> Result<RunConfig, String> {
 /// LCOV report the Coverage window reads. Only Cargo's own `run`, `test`
 /// and nextest runs can be measured so.
 fn coverage_command(root: &Path, v: &Values, report: &Path) -> Result<RunConfig, String> {
-    if !installed("cargo-llvm-cov") {
-        return Err("Run with Coverage needs cargo-llvm-cov: `cargo install cargo-llvm-cov`, then `rustup component add llvm-tools-preview`".into());
+    // OxIDE's copy (Settings ▸ Components), else one on the PATH.
+    let ours = oxide_workbench::components::program("cargo-llvm-cov");
+    if ours.is_none() && !installed("cargo-llvm-cov") {
+        return Err("Run with Coverage needs cargo-llvm-cov: install it in Settings ▸ Components (Rust), or with `cargo install cargo-llvm-cov`".into());
+    }
+    if crate::llvm_tools().is_none() {
+        return Err("Run with Coverage needs rustup's llvm-tools-preview: install it in Settings ▸ Components (Rust), or with `rustup component add llvm-tools-preview`".into());
     }
     let mut c = cargo_run(root, v)?;
     if c.program != "cargo" {
@@ -1119,6 +1124,11 @@ fn coverage_command(root: &Path, v: &Values, report: &Path) -> Result<RunConfig,
             );
         }
     };
+    // Cargo's subcommand, or OxIDE's copy run as Cargo runs it (its first
+    // argument the subcommand's name).
+    if let Some(p) = ours {
+        c.program = p.to_string_lossy().into_owned();
+    }
     let mut args = vec!["llvm-cov".to_string()];
     args.extend(sub);
     args.extend([
@@ -2254,6 +2264,38 @@ fn pretty_printers(dir: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// cargo-llvm-cov from its real releases (S14; the network): this
+    /// machine's archive, checked against GitHub's digest, unpacked into a
+    /// temporary folder, and run. `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn cargo_llvm_cov_installs_from_its_releases() {
+        let c = oxide_workbench::language::Language::contributions(&crate::Rust)
+            .components
+            .into_iter()
+            .find(|c| c.id == "cargo-llvm-cov")
+            .unwrap();
+        let r = oxide_workbench::components::latest(&c).expect("a release for this machine");
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!("oxide-components-{stamp}"));
+        let got = oxide_workbench::components::install(&c, &r, &root, &|_| {}).expect("installed");
+        assert!(
+            got.program.ends_with("cargo-llvm-cov"),
+            "{}",
+            got.program.display()
+        );
+        assert!(got.program.is_file());
+        // Run as Run with Coverage runs it: its subcommand's name first.
+        let out = std::process::Command::new(&got.program)
+            .args(["llvm-cov", "--version"])
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(String::from_utf8_lossy(&out.stdout).starts_with("cargo-llvm-cov"));
+    }
 
     /// Run with Coverage (S14): Cargo's `run` and `test` through
     /// cargo-llvm-cov, writing the report asked for; other commands, and

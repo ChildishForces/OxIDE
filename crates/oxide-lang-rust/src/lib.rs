@@ -139,7 +139,42 @@ impl Language for Rust {
                 "rust-live-templates",
                 include_str!("../docs/rust-live-templates.md"),
             )],
-            components: Vec::new(),
+            // Run with Coverage's tools (S14): cargo-llvm-cov, from its
+            // releases, and rustup's llvm-tools-preview, which it needs.
+            components: vec![
+                oxide_workbench::components::Component {
+                    id: "llvm-tools-preview",
+                    name: "llvm-tools-preview",
+                    description: "LLVM's coverage tools for Rust's toolchain (rustup's component)",
+                    language: "Rust",
+                    command: "llvm-profdata",
+                    source: oxide_workbench::components::Source::Command {
+                        program: "rustup",
+                        args: vec!["component", "add", "llvm-tools-preview"],
+                        env: Vec::new(),
+                    },
+                    home: "https://rust-lang.github.io/rustup/concepts/components.html",
+                    kind: oxide_workbench::components::Kind::Tool,
+                    locate: Some(llvm_tools),
+                    ..Default::default()
+                },
+                oxide_workbench::components::Component {
+                    id: "cargo-llvm-cov",
+                    name: "cargo-llvm-cov",
+                    description: "Code coverage for Cargo (Run with Coverage)",
+                    language: "Rust",
+                    command: "cargo-llvm-cov",
+                    source: oxide_workbench::components::Source::GitHub {
+                        repo: "taiki-e/cargo-llvm-cov",
+                        assets: llvm_cov_assets(),
+                    },
+                    home: "https://github.com/taiki-e/cargo-llvm-cov",
+                    kind: oxide_workbench::components::Kind::Tool,
+                    requires: vec!["llvm-tools-preview"],
+                    search: vec!["~/.cargo/bin"],
+                    ..Default::default()
+                },
+            ],
             comments: vec![CommentContribution {
                 extensions: vec!["rs"],
                 line: Some("//"),
@@ -346,6 +381,112 @@ impl Language for Rust {
                     .expect("our own SVG"),
             ))],
         }
+    }
+}
+
+/// cargo-llvm-cov's release archives (S14), the program at their top.
+fn llvm_cov_assets() -> Vec<oxide_workbench::components::Asset> {
+    use oxide_workbench::components::Asset;
+    let a = |os, arch, name| Asset {
+        os,
+        arch,
+        name,
+        bin: if os == "windows" {
+            "cargo-llvm-cov.exe"
+        } else {
+            "cargo-llvm-cov"
+        },
+    };
+    vec![
+        a(
+            "macos",
+            "aarch64",
+            "cargo-llvm-cov-aarch64-apple-darwin.tar.gz",
+        ),
+        a(
+            "macos",
+            "x86_64",
+            "cargo-llvm-cov-x86_64-apple-darwin.tar.gz",
+        ),
+        a(
+            "linux",
+            "x86_64",
+            "cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz",
+        ),
+        a(
+            "linux",
+            "aarch64",
+            "cargo-llvm-cov-aarch64-unknown-linux-gnu.tar.gz",
+        ),
+        a(
+            "windows",
+            "x86_64",
+            "cargo-llvm-cov-x86_64-pc-windows-msvc.zip",
+        ),
+        a(
+            "windows",
+            "aarch64",
+            "cargo-llvm-cov-aarch64-pc-windows-msvc.zip",
+        ),
+    ]
+}
+
+/// Where rustup's llvm-tools-preview is for the default toolchain
+/// (S14): its `llvm-profdata`, under the toolchain's
+/// `lib/rustlib/<target>/bin`. From the disk alone (no `rustup` run):
+/// `RUSTUP_HOME` (else `~/.rustup`), its `settings.toml`'s default
+/// toolchain, else any toolchain that has it.
+pub fn llvm_tools() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("RUSTUP_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".rustup"))
+        })?;
+    llvm_tools_in(&home)
+}
+
+/// [`llvm_tools`] in rustup's folder `home`.
+fn llvm_tools_in(home: &std::path::Path) -> Option<std::path::PathBuf> {
+    let toolchains = home.join("toolchains");
+    let default = std::fs::read_to_string(home.join("settings.toml"))
+        .ok()
+        .and_then(|t| {
+            t.lines()
+                .find_map(|l| l.trim().strip_prefix("default_toolchain"))
+                .and_then(|r| r.split('"').nth(1))
+                .map(str::to_string)
+        });
+    let profdata = |toolchain: &std::path::Path| {
+        std::fs::read_dir(toolchain.join("lib/rustlib"))
+            .ok()?
+            .flatten()
+            .map(|t| {
+                t.path().join("bin").join(if cfg!(windows) {
+                    "llvm-profdata.exe"
+                } else {
+                    "llvm-profdata"
+                })
+            })
+            .find(|p| p.is_file())
+    };
+    // `stable` names `stable-<host>`.
+    let named = default.and_then(|d| {
+        std::fs::read_dir(&toolchains)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n == d || n.starts_with(&format!("{d}-")))
+            })
+    });
+    match named {
+        Some(t) => profdata(&t),
+        None => std::fs::read_dir(&toolchains)
+            .ok()?
+            .flatten()
+            .find_map(|e| profdata(&e.path())),
     }
 }
 
@@ -634,6 +775,67 @@ mod tests {
         let v = spec(&settings);
         assert_eq!(v["completion"]["postfix"]["enable"], false);
         assert_eq!(v["completion"]["autoimport"]["exclude"][1]["path"], "c::D");
+    }
+
+    /// Run with Coverage's tools (S14): cargo-llvm-cov from its releases
+    /// for this machine, after rustup's llvm-tools-preview, found in the
+    /// default toolchain (`stable` naming `stable-<host>`), else any.
+    #[test]
+    fn coverage_tools_are_components() {
+        let c = Rust.contributions();
+        let bundle = oxide_workbench::components::bundle("Rust", &c.components);
+        let ids: Vec<&str> = bundle.iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["llvm-tools-preview", "cargo-llvm-cov"]);
+        let oxide_workbench::components::Source::GitHub { assets, .. } = &bundle[1].source else {
+            panic!("a GitHub release");
+        };
+        for (os, arch) in [
+            ("macos", "aarch64"),
+            ("macos", "x86_64"),
+            ("linux", "x86_64"),
+            ("windows", "x86_64"),
+        ] {
+            assert!(
+                assets.iter().any(|a| a.os == os && a.arch == arch),
+                "{os} {arch}"
+            );
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let home = std::env::temp_dir().join(format!("oxide-rustup-{stamp}"));
+        let _ = std::fs::remove_dir_all(&home);
+        let bin = |t: &str| {
+            let b = home
+                .join("toolchains")
+                .join(t)
+                .join("lib/rustlib/aarch64-apple-darwin/bin");
+            std::fs::create_dir_all(&b).unwrap();
+            b
+        };
+        assert_eq!(llvm_tools_in(&home), None);
+        bin("stable-aarch64-apple-darwin");
+        let nightly = bin("nightly-aarch64-apple-darwin").join("llvm-profdata");
+        std::fs::write(&nightly, "").unwrap();
+        assert_eq!(
+            llvm_tools_in(&home),
+            Some(nightly.clone()),
+            "any, with no default"
+        );
+        std::fs::write(
+            home.join("settings.toml"),
+            "default_toolchain = \"stable\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            llvm_tools_in(&home),
+            None,
+            "the default's own, which lacks it"
+        );
+        let stable = bin("stable-aarch64-apple-darwin").join("llvm-profdata");
+        std::fs::write(&stable, "").unwrap();
+        assert_eq!(llvm_tools_in(&home), Some(stable));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// Do not step into stdlib (S14): intellij-rust's stepping filter goes

@@ -322,7 +322,7 @@ The debugger stops when the program panics, as RustRover's **Break on panic** do
 
 ### Code coverage
 
-**Run with Coverage** on a Cargo `run` or `test` configuration (or a nextest run) measures it with [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) (`cargo llvm-cov run|test … --lcov`), which builds your code instrumented by LLVM's source-based coverage; see [Code coverage](doc:coverage). It needs installing once: `cargo install cargo-llvm-cov`, then `rustup component add llvm-tools-preview`; until then, Run with Coverage says so. Configurations with a custom Cargo command or running with root privileges can't be measured.
+**Run with Coverage** on a Cargo `run` or `test` configuration (or a nextest run) measures it with [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) (`cargo llvm-cov run|test … --lcov`), which builds your code instrumented by LLVM's source-based coverage; see [Code coverage](doc:coverage). It needs two tools, both in Rust's card in **Settings ▸ Components**: **cargo-llvm-cov** (downloaded from its releases, checked against the checksum it publishes) and rustup's **llvm-tools-preview** (installed with `rustup component add llvm-tools-preview` for your default toolchain); **Install All** installs both, in that order. Copies you installed yourself (`cargo install cargo-llvm-cov`) are used too. Until both are there, Run with Coverage says which is missing. Configurations with a custom Cargo command or running with root privileges can't be measured.
 
 ### The LLDB console
 

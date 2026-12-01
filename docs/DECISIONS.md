@@ -11447,6 +11447,12 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
 - **Not built:** IntelliJ's Generate Coverage Report (an HTML export; cargo-llvm-cov's own `--html` does it), per-test coverage (Java's "Track per test").
 - **Checked live:** a Rust program with a branch never taken and a function never called, run with coverage from a headless OxIDE: the gutter showed them red and the rest green, the Coverage window 66% lines (8/12), 66% functions (2/3).
 
+### D-879 · cargo-llvm-cov and llvm-tools-preview in Rust's components (user)
+
+- **What:** Chris asked for cargo-llvm-cov in Rust's components. Rust's bundle in Settings ▸ Components now has **llvm-tools-preview** (rustup's component, installed by running `rustup component add llvm-tools-preview`, the user's say-so as for other package-manager commands) and **cargo-llvm-cov** (its GitHub releases, `taiki-e/cargo-llvm-cov`: macOS, Linux and Windows archives on aarch64 and x86_64, checked against GitHub's digest, as other downloaded components; it requires llvm-tools-preview, which installs first). Run with Coverage uses OxIDE's copy (run as Cargo runs a subcommand: `cargo-llvm-cov llvm-cov run …`), else one on the `PATH` or in `~/.cargo/bin`; it says which tool is missing, and where to install it, before running.
+- **Finding llvm-tools-preview:** it isn't a program on the `PATH`, so a component may now say how its language finds it (`Component::locate`, which alone decides when given, and reads only the disk, since the Components page asks on the UI thread). Rust's reads rustup's folder (`RUSTUP_HOME`, else `~/.rustup`): its `settings.toml`'s default toolchain (`stable` naming `stable-<host>`), else any toolchain, and `lib/rustlib/<target>/bin/llvm-profdata` there. A project's `rust-toolchain.toml` isn't followed (revisit if a project's pinned toolchain lacks it while the default has it).
+- **Checked:** the real release installed for this Mac by the installer and run as Run with Coverage runs it (an ignored test, `cargo test -p oxide-lang-rust -- --ignored cargo_llvm_cov`).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
