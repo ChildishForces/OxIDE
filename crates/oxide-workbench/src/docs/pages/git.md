@@ -193,11 +193,21 @@ While an operation runs, it shows among the background tasks at the right of the
 
 If `git` isn't on your path, set **Settings ▸ Version Control ▸ Git ▸ Path to Git executable**.
 
+## Remotes
+
+{{action:git.manageRemotes}} opens **Git Remotes**: the repository's remotes, each with its URL. Above the list:
+
+- **+** opens **Define Remote**: a name (`origin` for the first) and a URL;
+- **−** removes the selected remote, with its remote branches, once you confirm;
+- **Edit** (or double-click a remote) changes its name or URL. Renaming it renames its remote branches too, and the branches tracking them follow.
+
+A new or changed URL is tried before it's saved: if Git can't reach a repository there, the dialog stays open with Git's reason under the fields. Git never asks for a password here, so a URL that needs one you haven't saved with your credential helper fails the check.
+
 ## Pushing
 
 {{action:git.push}}, **Push…** in a branch's menu, and **Commit and Push…** open the **Push Commits** dialog:
 
-- **The target** at the top: the branch, the remote (a list when there are several) and the branch it goes to there, which you can change. **New** means it doesn't exist there yet; pushing it sets it as the branch's upstream. Without a remote, **Define remote** adds one (a name and a URL).
+- **The target** at the top: the branch, the remote (a list when there are several) and the branch it goes to there, which you can change. **New** means it doesn't exist there yet; pushing it sets it as the branch's upstream. Without a remote, **Define remote** adds one (a name and a URL, which is tried first, as in [Remotes](#remotes)).
 - **The commits** that would be pushed, and the files the selected one changes; double-click a file to see its diff.
 - A warning when the push would be rejected because the remote has commits your branch doesn't (as last fetched).
 - **Push tags:** with **All** (every tag) or **Current Branch** (the tags on the commits pushed). **Run Git hooks** appears when the repository has a pre-push hook; turn it off to skip it.

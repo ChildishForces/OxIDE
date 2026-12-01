@@ -149,6 +149,13 @@ pub enum Done {
     },
     /// The stashes (D-666), for Unstash Changes.
     StashList(Result<Vec<oxide_git::stash::Stash>, String>),
+    /// The remotes (Manage Remotes, S15): for the dialog to open with
+    /// (`open`), or after a change it asked for (the change's error, if
+    /// it failed).
+    Remotes {
+        result: Result<Vec<oxide_git::remotes::Remote>, String>,
+        open: bool,
+    },
     /// A stash's files (D-666).
     StashFiles {
         name: String,

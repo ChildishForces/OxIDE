@@ -11464,6 +11464,12 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
 - **Ignored files are read with each status** (`git status --ignored=matching`, a folder ignored whole listed once without looking inside: 40 ms on OxIDE's own checkout with its `target`, on the Git reader's thread). They take the new `vcs.ignored` colour (olive, IntelliJ's) in the Project view and on editor tabs, everything in an ignored folder too (the tree's new subtree colours, `TreeView::set_subtree_colors`); and the Commit window's **Show Ignored Files** toggle (the toolbar's eye, remembered with the project) lists them in an **Ignored Files** group (also with the staging area), without checkboxes, never committed, rolled back or put on a changelist; double-click opens one.
 - **Checked live:** a headless OxIDE on a scratch repository (`/target/`, `*.log` ignored): the Commit window's group with `build.log` and the `target` folder, the toggle remembered across a restart, the Project view's olive names, and Git ▸ Add to .gitignore ▸ `.gitignore` on `src/new.rs` writing `/src/new.rs` and turning it olive at once.
 
+### D-882 · Manage Remotes (S15)
+
+- **What:** Git ▸ Manage Remotes… opens IntelliJ's **Git Remotes** dialog (`remotes_dialog.rs`): the remotes with their URLs (`git remote -v`, a push URL kept apart when it differs), and +, − and Edit (or a double-click). + and Edit open Define Remote / Edit Remote (Name, URL; `origin` suggested for the first); Remove asks first. Edit renames with `git remote rename` (remote branches and tracking follow) and sets the URL with `git remote set-url`. Each change runs off the UI thread (`oxide_git::remotes`), and the list reloads after it.
+- **A new or changed URL is tried first**, as IntelliJ's "Checking URL…": `git ls-remote --heads -- <url>`, never prompting (`GIT_TERMINAL_PROMPT=0`). If it fails, the form opens again with the values kept and git's reason under them ("Remote URL test failed: …"). Push's **Define remote** link now goes the same way (it used to run `git remote add` on the UI thread unchecked) and opens the push for the new remote once it's added.
+- **Checked:** `remotes::tests` and `manage_remotes_adds_edits_and_removes` (a bare repository as the remote: refused URL with the form open again, then add, rename, remove); live in a headless OxIDE, the dialog with two remotes and Edit Remote's failed check ("Could not resolve host: example.invalid").
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

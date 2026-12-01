@@ -109,6 +109,7 @@ mod project_widget;
 mod push_dialog;
 mod rebase_dialog;
 pub mod reformat_dialog;
+mod remotes_dialog;
 mod rename;
 mod review_notes;
 mod run;
@@ -252,6 +253,8 @@ pub mod workbench_actions {
     pub const GIT_FETCH: Action = Action::new("git.fetch");
     pub const GIT_PULL: Action = Action::new("git.pull");
     pub const GIT_PUSH: Action = Action::new("git.push");
+    /// Git ▸ Manage Remotes… (S15): the Git Remotes dialog.
+    pub const GIT_MANAGE_REMOTES: Action = Action::new("git.manageRemotes");
     /// Git ▸ Commit… (⌘K): the Commit tool window, its message focused.
     pub const GIT_COMMIT: Action = Action::new("git.commit");
     /// Commit Message History (⌃M in the message box, D-651).
@@ -2051,6 +2054,10 @@ pub struct Workbench {
     list_dialog: Option<(history_dialogs::TextDialog, ListName)>,
     /// Stash Changes or Unstash Changes open (D-666).
     stash_dialog: Option<StashDialogs>,
+    /// Git ▸ Manage Remotes… (S15), open.
+    remotes_dialog: Option<remotes_dialog::RemotesDialog>,
+    /// Push's Define remote: the remote being added, pushed to once it is.
+    push_define: Option<String>,
     /// Patches (D-667): one to save (its text, the name suggested), a
     /// file to apply asked for, and what the system's panels answered.
     save_patch: Option<(String, String)>,
@@ -2699,6 +2706,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (GIT_APPLY_PATCH_CLIPBOARD, "Apply Patch from Clipboard"),
         (GIT_FETCH, "Fetch"),
         (GIT_PULL, "Pull"),
+        (GIT_MANAGE_REMOTES, "Manage Remotes…"),
         (GIT_ANNOTATE, "Annotate with Git Blame"),
         (GIT_RESOLVE, "Resolve Conflicts…"),
         (GIT_BRANCHES, "Branches…"),
@@ -3674,6 +3682,8 @@ impl Workbench {
             history_dialog: None,
             list_dialog: None,
             stash_dialog: None,
+            remotes_dialog: None,
+            push_define: None,
             save_patch: None,
             shelf_store,
             open_patch: false,
@@ -17053,6 +17063,7 @@ impl Workbench {
                             MenuItem::Action(GIT_PULL),
                             MenuItem::Action(GIT_PUSH),
                             MenuItem::Separator,
+                            MenuItem::Action(GIT_MANAGE_REMOTES),
                             MenuItem::Action(GIT_INIT),
                         ],
                     ),
@@ -18133,6 +18144,27 @@ impl Workbench {
                     head,
                     shelved,
                 } => self.open_diff_texts(tree, &path, head, shelved, "HEAD", "Shelved"),
+                git::Done::Remotes { result, open } => {
+                    if open {
+                        match result {
+                            Ok(list) => {
+                                self.remotes_dialog =
+                                    Some(remotes_dialog::RemotesDialog::show(tree, list));
+                            }
+                            Err(e) => self.notice = Some(format!("Git remotes: {e}")),
+                        }
+                    } else {
+                        if result.is_ok() {
+                            // Remote branches came or went.
+                            self.git.refresh();
+                        }
+                        if let Some(d) = self.remotes_dialog.as_mut()
+                            && let Some(e) = d.checked(tree, result)
+                        {
+                            self.notice = Some(e);
+                        }
+                    }
+                }
                 git::Done::StashList(result) => match result {
                     Ok(list) => match self.stash_dialog.as_mut() {
                         Some(StashDialogs::Unstash(d)) => d.set_stashes(tree, list),
@@ -18219,6 +18251,13 @@ impl Workbench {
                     {
                         self.start_push(None, None, true);
                     }
+                    // Push's Define remote (S15): on to the push.
+                    if title == "Define Remote"
+                        && let Some(name) = self.push_define.take()
+                        && result.is_ok()
+                    {
+                        self.start_push(Some(name), None, false);
+                    }
                     // The Worktrees page's list after its own operations.
                     if title.ends_with("Worktree") {
                         self.git.worktrees();
@@ -18250,6 +18289,7 @@ impl Workbench {
         self.git_log.set_repository(tree, has);
         self.run_commit(tree);
         self.run_commit_box(tree);
+        self.run_remotes_dialog(tree);
         // The Log asks once it's built (the window opened).
         if self.git_log.built() && !self.log_asked {
             self.log_asked = true;
@@ -19367,17 +19407,12 @@ impl Workbench {
                         self.notice = Some("Enter the remote's name and URL".into());
                         return;
                     }
-                    if let Some(root) = self.git.repo.as_ref().map(|r| r.root().to_path_buf()) {
-                        match oxide_git::push::add_remote(&root, &n, &u) {
-                            Ok(_) => self.start_push(Some(n), None, false),
-                            Err(e) => {
-                                self.notice = Some(format!(
-                                    "Could not add remote: {}",
-                                    e.lines().next().unwrap_or("")
-                                ))
-                            }
-                        }
-                    }
+                    // The URL tried first (S15, as Manage Remotes), off the
+                    // UI thread; then the push dialog for it.
+                    self.push_define = Some(n.clone());
+                    self.git.run("Define Remote", move |root| {
+                        oxide_git::remotes::add(root, &n, &u)
+                    });
                 }
             }
             PushFlow::Rejected {
@@ -21531,6 +21566,34 @@ impl Workbench {
         self.show_ctx_menu(tree, entries, acts, at);
     }
 
+    /// Git ▸ Manage Remotes… (S15): what the dialog asks, each change run
+    /// off the UI thread and answered with the remotes again.
+    fn run_remotes_dialog(&mut self, tree: &mut WidgetTree) {
+        let Some(d) = self.remotes_dialog.as_mut() else {
+            return;
+        };
+        for ask in d.sync(tree) {
+            use oxide_git::remotes as r;
+            use remotes_dialog::RemotesAsk;
+            let after = |change: Result<String, String>, root: &Path| git::Done::Remotes {
+                result: change.and_then(|_| r::list(root)),
+                open: false,
+            };
+            match ask {
+                RemotesAsk::Add { name, url } => self
+                    .git
+                    .spawn(move |root| after(r::add(root, &name, &url), root)),
+                RemotesAsk::Edit { old, name, url } => self
+                    .git
+                    .spawn(move |root| after(r::edit(root, &old, &name, &url), root)),
+                RemotesAsk::Remove(name) => self
+                    .git
+                    .spawn(move |root| after(r::remove(root, &name), root)),
+                RemotesAsk::Close => self.remotes_dialog = None,
+            }
+        }
+    }
+
     /// Show Ignored Files (S15), the Commit window's toggle: on, each
     /// status read lists the ignored files too.
     fn set_show_ignored(&mut self, tree: &mut WidgetTree, on: bool) {
@@ -23472,6 +23535,13 @@ impl Workbench {
             self.git.run("Pull", oxide_git::cli::pull);
         } else if *action == GIT_PUSH {
             self.start_push(None, None, false);
+        } else if *action == GIT_MANAGE_REMOTES {
+            if self.remotes_dialog.is_none() {
+                self.git.spawn(|root| git::Done::Remotes {
+                    result: oxide_git::remotes::list(root),
+                    open: true,
+                });
+            }
         } else if *action == GOTO_LINE {
             self.show_goto_line(tree);
         } else if *action == debug::ATTACH_TO_PROCESS {
@@ -24327,7 +24397,15 @@ impl WindowDelegate for Workbench {
             .contains(action)
             || (*action == GIT_INIT && self.git.repo.is_none())
             || (self.git.repo.is_some()
-                && [GIT_FETCH, GIT_PULL, GIT_PUSH, GIT_COMMIT, GIT_BRANCHES].contains(action))
+                && [
+                    GIT_FETCH,
+                    GIT_PULL,
+                    GIT_PUSH,
+                    GIT_COMMIT,
+                    GIT_BRANCHES,
+                    GIT_MANAGE_REMOTES,
+                ]
+                .contains(action))
             || (*action == GIT_RESOLVE && self.git.repo.is_some())
             || (*action == GIT_ANNOTATE
                 && self.git.repo.is_some()
@@ -26770,6 +26848,86 @@ mod tests {
             std::fs::read_to_string(dir.join("b.txt")).unwrap() == "b1\n"
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Git ▸ Manage Remotes… (S15) on a real repository, a bare one as
+    /// the remote: a URL that doesn't answer is refused with Define Remote
+    /// open again; then Add, Edit (renamed) and Remove (asked first).
+    #[test]
+    fn manage_remotes_adds_edits_and_removes() {
+        let base = std::env::temp_dir().join(format!("oxide-remotes-wb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (dir, bare) = (base.join("repo"), base.join("bare.git"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&bare).unwrap();
+        oxide_git::cli::git(&dir, &["init", "-q"]).unwrap();
+        oxide_git::cli::git(&bare, &["init", "-q", "--bare"]).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let url = bare.canonicalize().unwrap().to_string_lossy().into_owned();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let pump = |wb: &mut Workbench,
+                    tree: &mut WidgetTree,
+                    until: &dyn Fn(&remotes_dialog::RemotesDialog) -> bool| {
+            for _ in 0..500 {
+                wb.run_git(tree);
+                if wb.remotes_dialog.as_ref().is_some_and(until) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("timed out");
+        };
+        wb.perform_action_without_cx(&mut tree, &GIT_MANAGE_REMOTES);
+        pump(&mut wb, &mut tree, &|d| d.remotes_for_tests().is_empty());
+        // Add, with a URL that isn't a repository: refused, asked again.
+        wb.remotes_dialog.as_ref().unwrap().press_for_tests(0);
+        pump(&mut wb, &mut tree, &|d| d.defining_for_tests());
+        let nowhere = base.join("nowhere").to_string_lossy().into_owned();
+        wb.remotes_dialog
+            .as_ref()
+            .unwrap()
+            .define_for_tests("origin", &nowhere);
+        pump(&mut wb, &mut tree, &|d| d.is_checking());
+        pump(&mut wb, &mut tree, &|d| {
+            !d.is_checking() && d.defining_for_tests()
+        });
+        assert!(oxide_git::remotes::list(&dir).unwrap().is_empty());
+        wb.remotes_dialog
+            .as_ref()
+            .unwrap()
+            .define_for_tests("origin", &url);
+        pump(&mut wb, &mut tree, &|d| d.remotes_for_tests().len() == 1);
+        assert_eq!(
+            wb.remotes_dialog.as_ref().unwrap().remotes_for_tests()[0].url,
+            url
+        );
+        // Edit: renamed.
+        let d = wb.remotes_dialog.as_ref().unwrap();
+        d.select_for_tests(0);
+        d.press_for_tests(2);
+        pump(&mut wb, &mut tree, &|d| d.defining_for_tests());
+        wb.remotes_dialog
+            .as_ref()
+            .unwrap()
+            .define_for_tests("upstream", &url);
+        pump(&mut wb, &mut tree, &|d| {
+            d.remotes_for_tests()
+                .first()
+                .is_some_and(|r| r.name == "upstream")
+        });
+        // Remove, once confirmed.
+        wb.remotes_dialog.as_ref().unwrap().press_for_tests(1);
+        wb.run_git(&mut tree);
+        wb.remotes_dialog.as_ref().unwrap().confirm_for_tests();
+        pump(&mut wb, &mut tree, &|d| d.remotes_for_tests().is_empty());
+        assert!(oxide_git::remotes::list(&dir).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Git ▸ Add to .gitignore, Add to .git/info/exclude and Add (S15)

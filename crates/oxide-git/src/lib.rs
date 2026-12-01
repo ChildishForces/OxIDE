@@ -24,6 +24,7 @@ pub mod merge;
 pub mod patch;
 pub mod push;
 pub mod refs;
+pub mod remotes;
 pub mod rewrite;
 pub mod shelf;
 pub mod stage;

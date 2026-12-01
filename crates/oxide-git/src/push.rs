@@ -305,11 +305,6 @@ pub fn github_repo(url: &str) -> Option<String> {
     (!owner.is_empty() && !name.is_empty()).then(|| format!("{owner}/{name}"))
 }
 
-/// Define remote (IntelliJ's link when there's none): `git remote add`.
-pub fn add_remote(root: &Path, name: &str, url: &str) -> Result<String, String> {
-    git(root, &["remote", "add", name, url])
-}
-
 /// After a rejection, update the branch from its target (IntelliJ's
 /// Merge or Rebase in Push Rejected), then push again.
 pub fn update_and_push(root: &Path, r: &PushRequest, rebase: bool) -> Result<String, PushError> {
