@@ -737,6 +737,13 @@ fn project_window(
     if snapshot.is_some() && std::env::var_os("OXIDE_STATE_DIR").is_none() {
         oxide_workbench::state::use_ephemeral_cache();
     }
+    // Requests name the app's version (D-767).
+    oxide_net::set_version(env!("CARGO_PKG_VERSION"));
+    // Previews fetch web images (D-768); headless snapshots only when
+    // asked (`OXIDE_WEB_IMAGES=1`).
+    oxide_workbench::web_images::set_enabled(
+        snapshot.is_none() || std::env::var_os("OXIDE_WEB_IMAGES").is_some_and(|v| v == "1"),
+    );
     // Coding agents (ADR 0014), after `persist`: their sessions are
     // remembered state.
     wb.set_agents(vec![

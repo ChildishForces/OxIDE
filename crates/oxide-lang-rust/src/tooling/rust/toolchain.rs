@@ -263,15 +263,28 @@ pub fn new_project_details(wake: Waker) -> Option<Vec<(String, String)>> {
     })
 }
 
-/// The commands Install Rustup and Download via Rustup run, as RustRover's.
-pub fn install_rustup_command() -> (String, Vec<String>) {
-    (
-        "sh".into(),
-        vec![
-            "-c".into(),
-            "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y".into(),
-        ],
-    )
+/// rustup's installer, as RustRover fetches it: downloaded over HTTPS
+/// through OxIDE's HTTP client (D-767; RustRover's command pipes `curl`
+/// into `sh`), then run.
+pub const RUSTUP_INIT: &str = "https://sh.rustup.rs";
+
+/// The commands Install Rustup and Download via Rustup run, as RustRover's:
+/// the installer `script` downloaded, with `sh`, without its questions.
+pub fn install_rustup_command(script: &std::path::Path) -> (String, Vec<String>) {
+    ("sh".into(), vec![script.display().to_string(), "-y".into()])
+}
+
+/// Download rustup's installer into a file of its own (on a worker).
+fn fetch_rustup_init() -> Result<std::path::PathBuf, String> {
+    let dir = std::env::temp_dir().join(format!("oxide-rustup-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let script = dir.join("rustup-init.sh");
+    oxide_net::Request::get(RUSTUP_INIT)
+        .https_only(true)
+        .max_bytes(4 << 20)
+        .download(&script, &mut |_| {})
+        .map_err(|e| e.to_string())?;
+    Ok(script)
 }
 
 pub fn download_stdlib_command(choice: &str) -> (String, Vec<String>) {
@@ -304,6 +317,13 @@ pub fn run_env(s: &oxide_workbench::settings::Settings) -> Vec<(String, String)>
     }
 }
 
+/// What a [`ToolchainTask`] runs.
+enum Run {
+    Command(String, Vec<String>),
+    /// rustup's installer, downloaded first.
+    Rustup,
+}
+
 /// Runs Install Rustup and Download via Rustup (D-754) in the Build
 /// window's Toolchain tab, then finds the toolchain again.
 pub struct ToolchainTask {
@@ -323,9 +343,10 @@ impl ToolchainTask {
         }
     }
 
-    fn spawn(&mut self, title: &str, command: (String, Vec<String>), waker: oxide_ui::Waker) {
+    /// Run `command` in the Build window; `Run::Rustup`: rustup's
+    /// installer downloaded first, then run.
+    fn spawn(&mut self, title: &str, run: Run, waker: oxide_ui::Waker) {
         use oxide_workbench::profile::{BuildEvent, OutputKind};
-        let (program, args) = command;
         let (tx, rx) = std::sync::mpsc::channel();
         let root = self.root.clone();
         let title = title.to_string();
@@ -343,15 +364,49 @@ impl ToolchainTask {
                     stop: None,
                 });
                 send(BuildEvent::Step { id: 1, title });
+                let t = std::time::Instant::now();
+                let (program, args, script) = match run {
+                    Run::Command(program, args) => (program, args, None),
+                    Run::Rustup => {
+                        send(BuildEvent::Output {
+                            text: format!("Downloading {RUSTUP_INIT}\n"),
+                            kind: OutputKind::Command,
+                        });
+                        match fetch_rustup_init() {
+                            Ok(script) => {
+                                let (program, args) = install_rustup_command(&script);
+                                (program, args, Some(script))
+                            }
+                            Err(e) => {
+                                send(BuildEvent::Output {
+                                    text: format!("{e}\n"),
+                                    kind: OutputKind::Err,
+                                });
+                                send(BuildEvent::StepDone {
+                                    id: 1,
+                                    ok: false,
+                                    ms: t.elapsed().as_secs_f32() * 1000.0,
+                                });
+                                send(BuildEvent::Finished {
+                                    ok: false,
+                                    message: Some("Downloading rustup failed".into()),
+                                });
+                                return;
+                            }
+                        }
+                    }
+                };
                 send(BuildEvent::Output {
                     text: format!("{program} {}\n", args.join(" ")),
                     kind: OutputKind::Command,
                 });
-                let t = std::time::Instant::now();
                 let out = std::process::Command::new(&program)
                     .args(&args)
                     .current_dir(&root)
                     .output();
+                if let Some(dir) = script.as_deref().and_then(std::path::Path::parent) {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
                 let ok = matches!(&out, Ok(o) if o.status.success());
                 match &out {
                     Ok(o) => {
@@ -413,12 +468,16 @@ impl oxide_workbench::profile::BackgroundTask for ToolchainTask {
 
     fn perform(&mut self, action: &oxide_ui::kit::Action, waker: &oxide_ui::Waker) -> bool {
         if *action == INSTALL_RUSTUP {
-            self.spawn("Install Rustup", install_rustup_command(), waker.clone());
+            self.spawn("Install Rustup", Run::Rustup, waker.clone());
             return true;
         }
         if *action == DOWNLOAD_STDLIB {
             let cmd = download_stdlib_command(&self.choice);
-            self.spawn("Download the standard library", cmd, waker.clone());
+            self.spawn(
+                "Download the standard library",
+                Run::Command(cmd.0, cmd.1),
+                waker.clone(),
+            );
             return true;
         }
         false

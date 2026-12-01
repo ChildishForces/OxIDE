@@ -1,7 +1,7 @@
 //! Servers' downloads (D-463): an archive a language names
 //! ([`ServerDownload`]) fetched into the cache once the user agrees, on a
-//! worker: `curl` (macOS, Linux and Windows 10+ ship it; Rust's HTTP
-//! clients need a C TLS library), checked against its SHA-256, unpacked
+//! worker: through OxIDE's HTTP client (`oxide-net`, D-767; `curl` before),
+//! streamed to a file with its progress, checked against its SHA-256, unpacked
 //! (zip, tar, tar.gz or tar.bz2) into a folder beside the final one, a
 //! lone top folder flattened, unused parts pruned, then moved into place
 //! and marked complete. Analysis starts the server on the wake after it's done.
@@ -81,43 +81,27 @@ fn fetch(
     let parent = dir.parent().ok_or("no folder for downloads")?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let archive = parent.join(format!("{}.download", d.folder));
-    let mut child = std::process::Command::new("curl")
-        .args([
-            "--fail",
-            "--location",
-            "--silent",
-            "--show-error",
-            "--output",
-        ])
-        .arg(&archive)
-        .arg(file.url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("can't run curl: {e}"))?;
-    // Progress from the file's size, twice a second.
-    let ok = loop {
-        if let Some(code) = child.try_wait().map_err(|e| e.to_string())? {
-            break code.success();
-        }
-        if file.bytes > 0 {
-            let got = std::fs::metadata(&archive).map_or(0, |m| m.len());
+    // Progress from the size the server gives, else the one the language
+    // gives; the UI woken at most twice a second.
+    let mut shown: Option<std::time::Instant> = None;
+    download(file.url)
+        .download(&archive, &mut |p| {
+            let total = p.total.or((file.bytes > 0).then_some(file.bytes));
+            let Some(total) = total.filter(|t| *t > 0) else {
+                return;
+            };
+            if shown.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500))
+                && p.got < total
+            {
+                return;
+            }
+            shown = Some(std::time::Instant::now());
             if let Ok(mut s) = status.lock() {
-                *s = Status::Running(Some((got as f32 / file.bytes as f32).min(1.0)));
+                *s = Status::Running(Some((p.got as f32 / total as f32).min(1.0)));
             }
             tick();
-        }
-        std::thread::sleep(std::time::Duration::from_millis(500));
-    };
-    if !ok {
-        let mut err = String::new();
-        if let Some(mut e) = child.stderr.take() {
-            let _ = e.read_to_string(&mut err);
-        }
-        let _ = std::fs::remove_file(&archive);
-        return Err(format!("downloading {} failed: {}", file.url, err.trim()));
-    }
+        })
+        .map_err(|e| format!("downloading {} failed: {e}", file.url))?;
     let digest = digest(&archive, file.checksum.len() == 128)?;
     if !digest.eq_ignore_ascii_case(file.checksum) {
         let _ = std::fs::remove_file(&archive);
@@ -139,6 +123,17 @@ fn fetch(
     std::fs::rename(&top, dir).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::write(dir.join(".complete"), file.checksum).map_err(|e| e.to_string())
+}
+
+/// A download's request (servers, components, agents): redirects
+/// followed, no overall limit but a minute without a byte ends it, 4 GB
+/// at most; a `file://` URL read (local mirrors, tests).
+pub fn download(url: &str) -> oxide_net::Request {
+    oxide_net::Request::get(url)
+        .allow_file(true)
+        .timeout(None)
+        .stall_timeout(Some(std::time::Duration::from_secs(60)))
+        .max_bytes(4 << 30)
 }
 
 /// The file's SHA-256, in lower-case hex.
@@ -328,7 +323,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// The whole way, through curl (a `file://` URL): fetched, checked,
+    /// The whole way, through the HTTP client (a `file://` URL): fetched, checked,
     /// unpacked, flattened, pruned, placed and marked complete; a wrong
     /// checksum leaves nothing behind.
     #[test]

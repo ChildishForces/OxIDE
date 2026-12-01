@@ -113,8 +113,9 @@ pub enum PreviewLink {
 }
 
 /// The images a preview shows (D-672): files beside the document, read
-/// and decoded on a worker thread, kept once loaded. Web images aren't
-/// fetched.
+/// and decoded on a worker thread, and images on the web, fetched through
+/// [`web_images`](crate::web_images) and decoded on its workers (D-768);
+/// kept once loaded. Until one comes, and if it can't, its alt text shows.
 pub struct PreviewImages {
     dir: PathBuf,
     loaded:
@@ -150,9 +151,23 @@ impl PreviewImages {
             return i.clone();
         }
         self.loaded.borrow_mut().insert(src.to_string(), None);
-        let path = local_target(&self.dir, src)?;
         let done = self.done.clone();
         let wake = self.wake.borrow().clone();
+        if let Some(url) = crate::web_images::web_url(src) {
+            if !crate::web_images::enabled() {
+                return None;
+            }
+            let src = src.to_string();
+            crate::web_images::WebImages::shared().request(url, move |r| {
+                let decoded = r.ok().and_then(|bytes| decode_bytes(&bytes, None));
+                done.lock().unwrap().push((src, decoded));
+                if let Some(w) = wake {
+                    w();
+                }
+            });
+            return None;
+        }
+        let path = local_target(&self.dir, src)?;
         let src = src.to_string();
         let _ = std::thread::Builder::new()
             .name("preview-image".into())
@@ -240,10 +255,16 @@ fn decode_image(path: &Path) -> Option<Decoded> {
     let svg = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
-    if svg {
-        return String::from_utf8(data).ok().map(Decoded::Svg);
+    decode_bytes(&data, Some(svg))
+}
+
+/// An image's bytes decoded; whether they're an SVG as `svg` says, else
+/// as they look (a web image's name and type can't be trusted).
+fn decode_bytes(data: &[u8], svg: Option<bool>) -> Option<Decoded> {
+    if svg.unwrap_or_else(|| crate::web_images::looks_svg(data)) {
+        return String::from_utf8(data.to_vec()).ok().map(Decoded::Svg);
     }
-    let img = image::load_from_memory(&data).ok()?.into_rgba8();
+    let img = image::load_from_memory(data).ok()?.into_rgba8();
     let (width, height) = img.dimensions();
     Some(Decoded::Pixels(oxide_render::Frame {
         width,
@@ -1038,9 +1059,29 @@ impl EditorArea {
             {
                 *images.wake.borrow_mut() = Some(w.clone());
             }
-            // Images loaded since: rendered again with them (D-672).
+            // Images loaded since: taken in without parsing the text
+            // again; only their own rects painted when they fit their
+            // placeholders, else laid out again (D-768).
             if images.take_done() {
-                *version_seen = None;
+                let arrived = tree
+                    .get_mut_quiet::<oxide_ui::kit::widgets::DocPopup>(view)
+                    .map(|d| d.images_arrived());
+                match arrived {
+                    Some(oxide_ui::kit::widgets::ImagesArrived::Repaint(rects)) => {
+                        let (f, clip) = (tree.frame(view), tree.frame(*scroll));
+                        for r in rects {
+                            let r = oxide_render::Rect::new(f.x + r.x, f.y + r.y, r.w, r.h)
+                                .intersect(&clip);
+                            if r.w > 0.0 && r.h > 0.0 {
+                                tree.invalidate(r);
+                            }
+                        }
+                    }
+                    Some(oxide_ui::kit::widgets::ImagesArrived::Relayout) => {
+                        let _ = tree.get_mut::<oxide_ui::kit::widgets::DocPopup>(view);
+                    }
+                    _ => {}
+                }
             }
             if !shown {
                 continue;

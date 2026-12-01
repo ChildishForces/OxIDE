@@ -138,6 +138,7 @@ pub mod trust;
 mod usages;
 pub mod viewers;
 mod watch;
+pub mod web_images;
 pub mod welcome;
 mod workspace_edit;
 

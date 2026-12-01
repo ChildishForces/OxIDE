@@ -1,7 +1,7 @@
 //! crates.io for Cargo.toml (D-720): a crate's published versions and
 //! their features from the sparse index (`index.crates.io`), and crate
-//! names from the API's search, fetched with `curl` off the UI thread (as
-//! OxIDE's downloads are, D-463: no C TLS library in the app), under a
+//! names from the API's search, fetched off the UI thread through OxIDE's
+//! HTTP client (`oxide-net`, D-767; `curl` before), over HTTPS only, under a
 //! User-Agent naming OxIDE and its version, at most one API request a
 //! second (crates.io's crawler policy) and four fetches at once. Answers
 //! are kept in memory and in OxIDE's cache folder (`cache/crates-io/`,
@@ -233,25 +233,20 @@ pub fn parse_search(text: &str) -> Option<Vec<Found>> {
     )
 }
 
-/// `curl` for a URL (see [`Fetch`]).
-pub fn curl(url: &str) -> Result<Option<String>, String> {
-    let out = std::process::Command::new("curl")
-        .args(["--silent", "--show-error", "--location", "--max-time", "15"])
-        .args(["--user-agent", USER_AGENT, "--write-out", "\n%{http_code}"])
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("can't run curl: {e}"))?;
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let (body, code) = text.rsplit_once('\n').unwrap_or(("", text.as_str()));
-    match code.trim() {
-        "200" => Ok(Some(body.to_string())),
-        "404" | "410" | "451" => Ok(None),
-        c => Err(if out.status.success() {
-            format!("crates.io answered {c}")
-        } else {
-            String::from_utf8_lossy(&out.stderr).trim().to_string()
-        }),
+/// A URL fetched through OxIDE's HTTP client (see [`Fetch`]): over HTTPS
+/// only, 15 s at most, 32 MB at most (the largest index files are a few).
+pub fn http(url: &str) -> Result<Option<String>, String> {
+    let r = oxide_net::Request::get(url)
+        .header("User-Agent", USER_AGENT)
+        .https_only(true)
+        .timeout(Some(Duration::from_secs(15)))
+        .max_bytes(32 << 20)
+        .send()
+        .map_err(|e| e.to_string())?;
+    match r.status {
+        200 => Ok(Some(r.text())),
+        404 | 410 | 451 => Ok(None),
+        c => Err(format!("crates.io answered {c}")),
     }
 }
 
@@ -329,12 +324,12 @@ impl Client {
         self.jobs.lock().unwrap_or_else(|e| e.into_inner()).1
     }
 
-    /// The app's client: `curl`, cached in OxIDE's data folder.
+    /// The app's client: [`http`], cached in OxIDE's data folder.
     pub fn shared() -> &'static Client {
         static CLIENT: OnceLock<Client> = OnceLock::new();
         CLIENT.get_or_init(|| {
             Client::new(
-                Arc::new(curl),
+                Arc::new(http),
                 oxide_workbench::state::cache_dir().map(|d| d.join("crates-io")),
             )
         })

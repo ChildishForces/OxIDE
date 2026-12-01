@@ -34,7 +34,7 @@ Anchors are written as GitHub writes them: the heading's words in lower case, jo
 
 The preview draws the whole document as GitHub does, as far as OxIDE's renderer draws it (there's no web browser inside OxIDE):
 
-- **Images** from files beside the document (PNG, JPEG, GIF, WebP, BMP, ICO and SVG), at their own size or the size an `<img>` asks for, and no wider than the preview. Images on the same line (badges) sit side by side. An image that isn't found, or one on the web, shows its alt text in a box: images aren't downloaded.
+- **Images** from files beside the document (PNG, JPEG, GIF, WebP, BMP, ICO and SVG), at their own size or the size an `<img>` asks for, and no wider than the preview. Images on the same line (badges) sit side by side. Images on the web (`https://…`, badges and screenshots in READMEs) are downloaded, as a browser would, and kept for a while so they show offline too; until one arrives, and if it can't be fetched, its alt text shows in a box, as it does for an image that isn't found. Downloading an image sends only its address, and runs nothing of the project's, so it happens in Safe Mode too.
 - **Block quotes**, with a bar down their side for each level.
 - **Task lists**: `- [ ]` and `- [x]` items with checkboxes.
 - **HTML** written in the document: images, line breaks, bold, italic, struck-out and underlined text, code and keys, links, headings, paragraphs (and centring with `align="center"`), rules, lists and quotes. Comments and other tags aren't shown; their text is.

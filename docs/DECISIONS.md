@@ -10826,6 +10826,79 @@ Chris's answers to the questions left open after S10, S11 and S13's review (D-75
 - **The Markdown preview fetches web images (user).** It fetches them as IntelliJ's browser-based preview does, through the in-process HTTP client. Built under D-767 onwards.
 - **An in-process HTTP client, with TLS from rustls and ring (user).** It replaces every `curl` process: downloads, the agent registry, components and crates.io (D-720). ring contains some C and assembly; Chris approves it as an exception to the pure-Rust rule, as for tree-sitter. Certificates are checked against the operating system's trust store (`rustls-platform-verifier`). The other options were each platform's own TLS (OpenSSL on Linux) and rustls with the younger pure-Rust RustCrypto provider. Built under D-767 onwards.
 
+### D-767 · An in-process HTTP client: `oxide-net` (ureq, rustls with ring, the system's trust store)
+
+Built on Chris's answer in D-766. It supersedes the `curl` parts of D-463, D-570, D-695/D-707, D-720/D-728 and D-754, and D-672's "web images aren't fetched" (D-768).
+
+- **What:** a new platform crate, `oxide-net`, naming no language or tool (`profile_boundary.rs` checks it). It offers a blocking `Request::get(url)`, run on the caller's worker thread, with three ways to finish: `send` (any status), `bytes`/`text` (a 2xx, else an error) and `download(path, progress)` (streamed to a file, progress at most every 100 ms; a failure leaves no file).
+  - **Sent:** the URL, `User-Agent: OxIDE/<version>` (the app sets its version at start, `oxide_net::set_version`, the platform crate naming no build tool; or a caller's generic one, as crates.io's), and the caller's headers. No cookies, no `Accept-Encoding` (a download's bytes are the file's, for its checksum), nothing about the user.
+  - **Schemes:** `https` and `http`. `https_only` refuses `http`, also after a redirect. `file://` only with `allow_file` (local mirrors, tests), and never as a redirect's target.
+  - **Redirects** are followed by `oxide-net` itself, each hop checked as the first, up to 10 by default.
+  - **Timeouts:** to connect (30 s), the whole request (60 s by default; none for downloads), and a stall (downloads: a minute without a byte).
+  - **Size limits:** a `Content-Length` over the limit is refused before reading, a body when it passes it. 64 MB by default; downloads 4 GB, catalogues 16 MB, crates.io 32 MB.
+  - **Proxies** from the environment, as curl reads them, chosen per hop. `https_proxy`/`HTTPS_PROXY` for HTTPS, `http_proxy` for HTTP (not `HTTP_PROXY`, which curl ignores because of httpoxy), else `all_proxy`/`ALL_PROXY`. `no_proxy`/`NO_PROXY` names hosts and their subdomains, or `*`. An HTTP proxy is used through a `CONNECT` tunnel; SOCKS proxies are taken too.
+  - **Errors** say what was asked and what went wrong: `… answered 404 Not Found`, `refused http://…: redirected to plain HTTP; only HTTPS is allowed`, `… is larger than the 16 MB allowed`, `couldn't reach …: invalid peer certificate: …`, `… took too long to answer`.
+- **Crates:**
+  - `ureq` 3.5.2 (MIT OR Apache-2.0; HTTP/1.1, blocking, with `ureq-proto` 0.7.1 and `http` 1.5), features `rustls-no-provider` and `platform-verifier` only;
+  - `rustls` 0.23.46 (Apache-2.0 OR ISC OR MIT), features `ring`, `std`, `tls12`;
+  - `ring` 0.17.14 (Apache-2.0 AND ISC; C and assembly, approved in D-766);
+  - `rustls-platform-verifier` 0.7.1 (MIT OR Apache-2.0). It uses Security.framework on macOS (`security-framework` 3.7), the Windows certificate store (`schannel`/`windows-sys`), and the system's bundle on Linux (`rustls-native-certs` and `openssl-probe`: pure Rust, it only finds the files);
+  - `rustls-webpki` 0.103.17 (ISC).
+  - All support macOS, Windows and Linux. Nothing else in the workspace used rustls before.
+- **Why ureq:** it's small, blocking and synchronous (OxIDE's network calls already run on workers; no async runtime), and it takes the crypto provider and the platform verifier as options. Writing HTTP/1.1 over rustls ourselves would mean chunked bodies, keep-alive, proxies and CONNECT, all of which ureq has. `reqwest` would bring tokio and hyper.
+- **Replaced** (every `curl` process in OxIDE):
+  - `downloads.rs` (servers' archives; progress from the server's size, else the language's);
+  - `agent_registry.rs` (the catalogue, and agents' archives streamed to their file: HTTPS only, `file://` only for a local catalogue, as `--proto =https[,file]` did);
+  - `components.rs` (GitHub's and HashiCorp's APIs, and Go's listing through `components::json`; the releases' downloads with progress);
+  - `crates_io.rs` (`http`, the injectable `Fetch` unchanged: HTTPS only, 15 s, 200/404/410/451 as before);
+  - the Rust profile's **Install Rustup**: it piped `curl` into `sh`. Now `https://sh.rustup.rs` is downloaded through the client into a temporary folder, run with `sh rustup-init.sh -y`, and the folder is deleted. The Build window shows the download and the command.
+- **Tests** (no network: a server on 127.0.0.1 in `oxide-net`'s tests):
+  - a GET's head (OxIDE's User-Agent, no cookies, no compression);
+  - statuses, relative redirects, the limit on redirects, HTTPS only (first or after a redirect);
+  - a redirect to `file://` refused;
+  - size limits by length and as a chunked body passes them;
+  - an overall timeout and a stall;
+  - a download with progress, where a 404 or a limit leaves no file;
+  - `file://` only when allowed;
+  - a request through a proxy (`CONNECT`, then the request);
+  - curl's environment rules (`HTTPS_PROXY` vs `HTTP_PROXY`, `no_proxy` domains, `*`, ports, `all_proxy`);
+  - errors for a bad URL, a scheme and a closed port.
+  - The workbench's tests that went through curl with `file://` now go through the client. The registry's test also checks that plain HTTP is refused, local catalogue or not.
+- **Live** (the release build, scratch state folders under `/tmp`):
+  - **TLS:** `index.crates.io` and shields.io answered over TLS checked by the Keychain. `expired.`, `self-signed.` and `wrong.host.badssl.com` were refused with the verifier's reason. `http://example.com` and an HTTPS redirect to it were refused with `https_only`.
+  - **crates.io:** a scratch Cargo.toml showed `latest 0.10.4` after `rand = "0.7"` and `latest 1.0.229` after `serde = "1"`.
+  - **Agent registry:** Settings ▸ Agent Registry listed the ACP registry's 46 agents.
+  - **Components:** the ignored test that installs every downloadable component from its real source (`cargo test -p oxide-app -- --ignored components_install_from_their_sources`, into a temporary folder) installed and ran uv, wgsl-analyzer, glsl_analyzer, Go, lua-language-server, starpls and terraform-ls.
+- **Bug found on the way:** terraform-ls failed with a 406. `components::get` sent GitHub's `Accept: application/vnd.github+json` to HashiCorp's API too, which refuses it now; `curl` with that header gets the same 406. That header now goes to `api.github.com` only.
+- **Not verified live:** a proxy from the environment (its choice is unit-tested and a request through a local proxy is tested; a run with a dead `HTTPS_PROXY` fetched nothing, so the variable was honoured, D-768); Install Rustup (it would install a toolchain on this machine); Windows and Linux (the crates support both; not built here).
+- **Revisit:** HTTP/2 (ureq has none; not needed for these GETs); the Windows system proxy (ureq's `win-system-proxy` feature, if users behind one ask; curl didn't read it either).
+
+### D-768 · The Markdown preview fetches web images
+
+Built on Chris's answer in D-766. It completes D-672's "web images aren't fetched".
+
+- **What:** `![…](https://…)`, `<img src="https://…">` and `//host/…` (as HTTPS) in a preview are fetched as IntelliJ's browser-based preview fetches them (`web_images.rs`).
+  - **Fetching:** through `oxide-net` on workers, at most four at once, never on the UI thread. A GET with OxIDE's User-Agent and `Accept: image/*`; nothing about the user or the document. 16 MB an image, 30 s a request, 10 redirects. HTTP is allowed (a browser shows such images too).
+  - **Decoding:** as local images are. SVG is told by its bytes, not the URL or type: badges are often extension-less. Rasters are decoded with `image` on the worker; SVG is parsed on the UI thread, as before.
+  - **While loading, and on failure:** the alt text in its box with the picture icon (D-672's placeholder).
+  - **Kept:**
+    - in memory for the session (64 MB, oldest let go first; previews share it);
+    - on disk in the cache folder, `cache/web-images/<sha256 of the URL>`, written whole and renamed. The disk copy is used without asking for an hour. Offline, any copy is used, so a README shows the images it showed before. The folder is kept within 32 MB, oldest removed first.
+- **Off until the app turns it on** (`web_images::set_enabled`): tests never fetch. Headless snapshots fetch only with `OXIDE_WEB_IMAGES=1`, into their temporary cache unless `OXIDE_STATE_DIR` is set (D-728).
+- **Safe Mode** doesn't stop it: fetching and decoding an image runs none of the project's code (Safe Mode holds what runs project code, D-750). A README's images are as safe as a browser's.
+- **Live** (`--snapshot` of a README in a scratch project, `OXIDE_WEB_IMAGES=1`, a scratch state folder): two shields.io SVG badges side by side, the Rust logo PNG from rust-lang.org, a centred extension-less shields.io badge (an SVG known by its bytes), and an unreachable `example.invalid` image as its alt text. The same run with the cache's files dated a year back and `HTTPS_PROXY` pointing at a closed port drew every image from the stale disk copies. With a fresh state folder and that proxy, every image showed its alt text. Without `OXIDE_WEB_IMAGES`, nothing was fetched.
+- **Not built:** a setting to turn it off (IntelliJ has none either); HTTP caching headers (a fixed hour instead); animated GIFs (the first frame, as for local files).
+
+### D-769 · Images that arrive repaint only their own place
+
+- **Before:** an image decoded after the preview was shown set the document's version aside, so the whole text was parsed again. Every block from the image's on lost its shaping, and the whole preview was repainted and laid out.
+- **Now:** `DocPopup::images_arrived` asks the loader again for the images that had none and puts them in place. Nothing is parsed or shaped again, and the image's surface is made afresh. It answers:
+  - `Repaint(rects)` when each new image is the size its placeholder was laid out at (its width and height given in HTML, or the same size by chance). The workbench invalidates only those rects, clipped to the preview's scroll view.
+  - `Relayout` otherwise: what follows moves, so the document is measured again (`tree.get_mut`), its text's shaping kept.
+  - `Nothing` when none came.
+- `Laid::Images` keeps the width its images were fitted to, so a new image's size can be worked out as the layout would (`fit_image`, shared with it). A later parse of the same text compares equal (the images are the loader's), so nothing is shaped again then either.
+- **Tested:** `images_arriving_repaint_or_relayout`. A sized image repaints only its rect (42 × 22 for 40 × 20, a px around it); a badge of another size lays out again with every text block's shaping kept; the images are placed at their sizes; a new parse keeps the shaping.
+
 ### D-777 · One MCP token per client app (Chris's D-766)
 
 - **What:** in place of D-691's single token, each client app OxIDE sets up gets its own (`mcp_tokens.rs`): 32 bytes from the system's random source (`getrandom`), hex, kept in `mcp-tokens.json` in the data folder with the client's id, name, how it was set up (Auto-Configure, stdio or HTTP copied by hand), when it was set up and last used; written 0600 through a temporary file renamed over it. Ids: the agent crates' `McpClient::id` (`claude-code`, `codex`, `gemini-cli`, `opencode`, a new field: names may change, ids never), or, for a client named in the Copy dialog, the name made a slug (`Cursor` → `cursor`).
