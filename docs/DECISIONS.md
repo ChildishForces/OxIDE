@@ -9936,171 +9936,6 @@ IntelliJ's changelists in the Commit window when the staging area is off, as Int
   - **Workbench test:** `b.txt` moved to a new list "Later" (named through the dialog), and the commit took `a.txt` only; Later made active, and a new change went there ticked; the lists through JSON and back; renamed to "Soon"; deleted, its files back on Changes, active again.
   - **Live snapshot:** the menu on a file, with Set Active and Delete greyed out for the only list.
 
-### D-730 · Project view behaviour options
-
-IntelliJ's Project view **Options ▸ Behavior**: Always Select Opened File, Open Files with Single Click, Open Directories with Single Click and Enable Preview Tab (S13).
-
-- **Kept as settings:** `project_view.autoscroll_from_source`, `project_view.single_click_open`, `project_view.single_click_dirs` (all off, as IntelliJ ships them), on Appearance & Behavior ▸ Appearance ▸ Project View; Enable Preview Tab is the existing `editor.preview_tab`. The header's Options (⋮) has Behavior ▸ with each ticked when on (`ToolMenuAct::Toggle`). IntelliJ keeps these per project; here they're global, as the other view settings are.
-- **Always Select Opened File:** `sync_project_view` (each frame) selects the active editor's file when the active file changes, with the existing Select Opened File. It compares one path, so nothing grows with the project (D-367).
-- **Single-click files:** the tree's existing preview callback opens the file instead when the setting is on and the preview tab is off, the focus put back on the tree.
-- **Single-click folders:** `TreeView::set_single_click_dirs`. The toggle happens on release unless the row was dragged, so folders can still be dragged; the second click of a double-click doesn't undo the first.
-- **Where:** `oxide-workbench/src/project_view.rs` (new; holds everything in this group of entries), `oxide-ui/src/tree.rs`.
-- **Verified:**
-  - Workbench and tree tests (`behavior_options_follow_their_settings`, `a_single_click_opens_a_folder_when_asked`), also under `OXIDE_VERIFY_LAYOUT=panic`.
-  - A live snapshot of Options ▸ Behavior.
-  - `--verify-partial`: editor-spike and ui-spike 0 differing pixels. kit-spike reports 5382 differing pixels in its table story ("table: committed", "sorted by a header", x 1192–1198). That's code this work doesn't touch; I didn't check whether the base shows it too.
-
-### D-731 · Problem files in the Project view
-
-IntelliJ's "problem files": a file with errors and every folder holding it get a red wave under their names.
-
-- **What counts:** Error-severity diagnostics from the language servers' project-wide checks (`analysis.checked`) and the open files' own (newer), as the Problems window's Project scope takes them. Warnings don't count, as in IntelliJ.
-- **Drawn:** `TreeView::set_problems` (paths from the root); the editor's wave shape in `EDITOR_ERROR`, inside the row (no overdraw). Worked out again only when `diagnostics_generation`, the open file count or the setting changes.
-- **Setting:** `project_view.highlight_problems` (on).
-- **Verified:** workbench test (file and both folders marked; a warning-only file not; cleared when fixed). **Live snapshot** (a copy of `fixtures/axum-service`, an error added to `src/models.rs`, rust-analyzer's check done after about 4 minutes from a cold start): `models.rs` and `src` waved; the root isn't marked (by design here; IntelliJ marks the module).
-
-### D-732 · Ignored files and folders by pattern
-
-IntelliJ's Settings ▸ Editor ▸ File Types ▸ Ignored Files and Folders.
-
-- **The setting:** `files.ignored`, a `;`-separated list of names with `*` and `?`, defaulting to IntelliJ's own list (`*.pyc;…;.DS_Store;.git;…`). It's a global setting, as IntelliJ's is.
-- **Applied everywhere through the existing excluded list:** `Folders::ignored` becomes `=pattern` entries in `excluded`. `oxide_index::is_excluded` matches them against a file's or folder's name, and `walk_in` drops ignored files, so search, Go to File, Find in Files' index and the watcher all leave them out. `ScanRules::ignored` keeps them out of the tree.
-- **No second scan at startup:** the app scans the tree before settings are read. The first application prunes the tree in memory (`FileTree::pruned`); a later change reads it again from the disk.
-- **Verified:** workbench test (`.DS_Store` and `*.pyc` gone from the tree and from `walk`; changing the setting brings them back and hides `*.md`); index and tree unit tests.
-
-### D-733 · Project view context menu: Find Usages, Find in Files, Refactor, Bookmarks
-
-IntelliJ's tree menu rows that map onto what OxIDE has.
-
-- **Find Usages of a file or folder:** there's no LSP request for "references to this file", so OxIDE asks every server what renaming it to a probe name would change (`workspace/willRenameFiles`, as moves do, D-248). It adds the languages' own file references (`file_refs`, D-649). Each edited range is a usage, shown in the Find window. For Rust this is RustRover's module usages (`mod` lines and paths); for TypeScript, imports. `poll_move` now leaves other requests' answers in place. Not tested end to end with a server (unit tests have none); the empty case says "No usages of … found". *(D-739 adds an end-to-end test through a language's file references, and drops servers' answers that come after the wait instead of keeping them.)*
-- **Find in Files… / Replace in Files…** on a folder open the popup on its Directory tab (`FindInFiles::set_directory`).
-- **Refactor ▸** Rename…, Move… (existing) and Copy… (F5: a copy beside it, named through the existing CopyAs prompt). The top-level Rename/Move/Delete rows stay.
-- **Bookmarks ▸ Add/Remove Bookmark, Show All Bookmarks:** a bookmark on the file or folder itself is `(path, usize::MAX)` (`project_view::WHOLE`) in the existing list, so it's saved, moves with renames and shows in Show All Bookmarks. Choosing a folder bookmark there selects it in the tree. The tree shows a bookmark badge after the name (`TreeView::set_badges`).
-- **Keys on the tree's selection:** F3, ⌥F7, ⌥⌘L, ⌃⌥O, ⇧⌘F and ⇧⌘R act on the selection when the Project view has the focus (`project_tree_action`), as IntelliJ's do.
-- **Verified:** workbench test `the_menu_rows_do_their_work`; a live snapshot of the menu on `src` (the new rows in IntelliJ's order).
-
-### D-734 · Project view context menu: Inspect Code, Reformat, Override File Type, Local History, Reload, Compare
-
-- **Inspect Code…:** this run's base has no Inspect Code (another S13 agent builds it). The row shows the errors and warnings OxIDE already has for the files or folders (servers' checks and open files) in the Problems window's Code Analysis tab (`review_analysis`, D-652). When that agent's Inspect Code lands, this row (`Act::InspectCode`) should call it instead.
-- **Reformat Code / Optimize Imports:** on one file, at once, as the editor's. On folders or several items, IntelliJ's dialog first (`reformat_dialog::FilesDialog`: Include subdirectories, Optimize imports, File mask(s)). Then every file whose extension has a language server is opened in hidden editors (commit checks' `editor_for_check`, D-652), 16 at a time. Each batch waits for its server to settle (at most 20 s), then runs the saving format run (D-593); the batch is closed, and a notice counts the files. *(Corrected by D-739: files whose save failed were counted too.)* Not built: IntelliJ's Rearrange code, Code cleanup and Only VCS changed text.
-- **Override File Type:** a searchable list of Plain text and each language's highlighted kinds of file (`language::file_type_choices`, filled from `contributions()`). The override goes first in `file_ext`, so highlighting, comments, the language server and run markers all follow. Open tabs of the file are saved, closed and opened again. Overrides are kept in the workspace state. Revert File Type Override takes it away.
-- **Local History ▸ Show History** opens the file and its existing history popup. Folders' history is S12's ("History of folders"), so the row is greyed for folders.
-- **Reload from Disk:** the open files under the item are read again (`load_from_disk`), after "Unsaved changes will be lost" if any are modified; a folder's tree is read again too.
-- **Compare With…** (a native file chooser, then a diff of the document against the chosen file), **Compare Files** (two files selected) and **Compare File with Editor**, with the existing diff tab.
-- **Not built:**
-  - **External Tools:** that's S12's own item, and there are no external tools to list yet.
-  - **Diagrams:** a whole subsystem OxIDE doesn't have (IntelliJ Ultimate's UML diagrams).
-- **Verified:** workbench test (rows present per item kind; override to `txt` and back, kept in state; reload, with the confirmation for unsaved edits; Compare Files opens a diff; Inspect Code finds the folder's problems).
-
-### D-735 · Named scopes and the scope language
-
-IntelliJ's scopes: named sets of files, local or shared, written in its scope language and used where IntelliJ uses them.
-
-- **The language** (`scopes.rs`): `file:`, `src:`, `test:` and `lib:` patterns, `&&`, `||`, `!`, parentheses and `$Name`. File patterns are compiled as IntelliJ's `FilePatternPackageSet.convertToRegexp` does (`*` then more is `.*`, a final `*` stays in its folder, `//` is any depth), matched against the path from the root, case-insensitively on macOS and Windows.
-  - OxIDE has no Java packages, so `src:` and `test:` take file patterns too (`test:*/` is every test file): production and tests are told apart by the folder kinds (D-382).
-  - `lib:` holds nothing, since library files aren't in the project; `file[module]:` reads as `file:`.
-  - A `$Name` cycle matches nothing. Errors say what's wrong and where. *(Corrected by D-738: cycles were cut off at depth 16, so a scope naming itself three times took 3^17 evaluations per file, 1.68 s in release, on the UI thread. References are now resolved once, a cycle is an error shown on the page, and each scope is worked out once per file.)*
-- **Predefined scopes:** Project Files, Project Production Files, Project Test Files, Open Files, Current File and Changed Files (Git's status).
-- **Kept:** shared scopes in `.oxide/scopes.toml` (a team can commit it, as `.oxide/run.toml`), local ones in the workspace state (`Workspace::project_view`).
-- **Settings ▸ Appearance & Behavior ▸ Scopes** (a custom settings page, through a new generic `PageEvent::ShowCustom`):
-  - Add, Copy and Remove; the name and "Share through the project"; the pattern, checked as it's typed (a file count, or the error and where).
-  - The project's files as a tree, with the scope's files tinted, and Include, Include Recursively, Exclude and Exclude Recursively building the pattern from the selection.
-  - It edits a working copy, kept by Apply or OK and dropped by Cancel. *(Corrected by D-738: visiting another ordinary page before OK dropped it; and Exclude on a pattern holding `||` wrote a pattern that didn't exclude.)*
-- **Used by:**
-  - Find in Files' Scope tab lists the scopes after Open Files and Current File (`Scope::Named`).
-  - The Project window's title (Project ▾) offers them after the profiles' views. Choosing one shows a tree of only its files (`FileTree::keeping`), updated as files open, change or appear; Project brings the whole tree back. *(Corrected by D-739: worked out again, it read the folders' kinds from the part on screen, so Production Files showed `tests/` again after a file opened; and it's now worked out again only when what the scope reads changes.)*
-- **Not built:**
-  - Scopes in inspections and refactorings: OxIDE's inspections come from the servers (another agent's Inspect Code may take a scope).
-  - IntelliJ's Scratches and Recently Viewed/Changed scopes: Scratches are S12's.
-- **Verified:** live snapshots of Settings ▸ Scopes ("Handlers (shared)", "6 files in the scope", the project's tree) and File Colors; scope language unit tests; workbench tests (Find in Files narrowed by a scope; the Project view's scope view; the Scopes page's Add, live status, Exclude Recursively, a shared scope written to `.oxide/scopes.toml`).
-
-### D-736 · File colours by scope
-
-IntelliJ's Settings ▸ Appearance & Behavior ▸ File Colors.
-
-- **Rows of a scope and a colour,** local or shared (kept with the scopes, D-735). The first row whose scope holds a file gives its colour; the page has Add, Remove, Move Up and Move Down. There's also the page's "Enable file colors", "Use in editor tabs" and "Use in project view" (settings `file_colors.*`, on).
-- **Colours:** IntelliJ's names (Blue, Green, Orange, Rose, Violet, Yellow, Gray) as new theme tokens `file_colors.*` in both themes. IntelliJ also offers custom colours; those aren't built.
-- **Drawn:**
-  - In the tree, as the row's background under the selection: `TreeView::set_tints`, asked only for rows drawn and cached per node.
-  - In the editor tabs, as the pill's background when not selected: `TabItem::tint`.
-  - Worked out again only when scopes, Git status, the open files or the settings change. *(Corrected by D-739: it repainted the whole tree on every save and tab opened, colours or not, and read the folders' kinds from a scope view's part of the tree; tints also kept the old theme's colours.)*
-- **Not built:** colours in search results (IntelliJ's Find window rows). IntelliJ's default rows (Non-Project Files, Tests) aren't added; the list starts empty.
-- **Verified:** workbench test (the tab of a file in a coloured scope tinted, another not). **Live snapshot:** with a shared scope "Handlers" (`file:src//*&&!file:src/main.rs`) coloured Blue in `.oxide/scopes.toml`, its files' rows tinted and `main.rs` not; Project ▾ listed Project, the predefined scopes and Handlers, and choosing Handlers showed only `src/routes/*`, `error.rs`, `models.rs`, `state.rs` and `store.rs`.
-### D-750 · Project trust and Safe Mode (for Chris to check before it ships)
-
-IntelliJ's project security (RustRover's `project-security.html`): a project OxIDE doesn't know opens in Safe Mode and asks "Trust and Open Project 'name'?" with **Don't Open**, **Preview in Safe Mode** and **Trust Project**, and "Trust all projects in '…' folder". Closes S13's three entries for it (§1, §2 Project security, §5 JavaScript).
-
-- **What's trusted** (`oxide_workbench::trust`): projects trusted one by one in the data folder's `trusted.json`; Trusted Locations, the global setting `trust.locations` (Settings ▸ Appearance & Behavior ▸ Trusted Locations, folders separated by `;`, `~` allowed); and a linked Git worktree of a trusted repository (read from its `.git` file and `commondir`, running nothing; *corrected by D-756*: as first built, any folder's `.git` file could claim a trusted repository and be trusted, now only a worktree git made, whose admin folder points back at it, counts), so agents' worktrees and Git ▸ New Worktree don't ask. A project New Project makes is trusted. Cloned projects ask, as IntelliJ's.
-- **The question** is asked by the project's own window (`safe_mode.rs`): the window opens in Safe Mode with nothing run, and the dialog shows on its first frame. Don't Open closes the window (the welcome screen shows if it was the last).
-- **What Safe Mode holds** (`Workbench::enter_safe_mode`), what IntelliJ's holds for OxIDE's parts (*corrected by D-757 to D-759*: as first built, opening an untrusted project still ran programs it chose: the run configuration types' detection, Cargo's `cargo metadata` under its `rust-toolchain.toml` among them; Settings ▸ Rust's toolchain lines ran `rustc` and `rustup` there; a debug plan was made, and a launch's steps run, before the hold; preview links opened any scheme; Inspect Code's Uncommitted Files read the repository past `Git::hold`):
-  - **profiles:** none active (`apply_profiles` chooses none), so no sync, no build tool, no profile tool window, commit check, Run Anything command, live preview or build;
-  - **language servers:** none start (`Analysis::hold`); rust-analyzer runs build scripts and proc macros, and others run what the project names;
-  - **runs, tests, builds and debugging:** held where they start (`start_run`, `start_build`, and since D-757 a launch with its steps before launch in `launch_top` and debugging before its plan in `debug_now`), each asking "Trust Project?"; Trust Project does what was asked, Cancel drops it (and launches waiting on it);
-  - **version control:** off entirely, as IntelliJ's (`Git::hold`; a repository's config can name programs git runs); its actions and the Git and Commit windows ask to trust first;
-  - **coding agents:** their processes don't start (`Agents::held`; they read the project's own settings, hooks and MCP servers); a chat opened asks once.
-  - Not held: the terminal (yours, as in IntelliJ; it starts your shell in the project's folder, whose setup may run things there: D-763), syntax colours, search, Local History, the plugins (none come from a project: they're installed in OxIDE's data folder).
-- **Showing it:** "Safe Mode" in the title bar (a click asks to trust), and a banner over the editors (IntelliJ's editor notification) with **Trust Project…** and **Read more** (the new `project-security` page). Find Action has **Trust Project…** (`ide.trustProject`). The banner is a platform mechanism a profile can use too (`profile::EditorNotice`, D-753).
-- **Trusting** leaves Safe Mode in place, no reopening: the profiles are applied (their tasks get the settings, then start: a fix for D-345's switch too, which started a task without them), servers start on the next sync, Git reads the repository, held things run.
-- **Tests and snapshots aren't asked:** the trust store is never read or written under `cfg(test)`, the workbench is trusted unless `enter_safe_mode` is called, and snapshots trust their project unless `OXIDE_SNAPSHOT_TRUST=ask` (the store decides and asks, as live) or `safe` (Safe Mode, not asked). Live runs with a scratch `OXIDE_STATE_DIR` ask once per project.
-- **For Chris to decide:**
-  - Projects you've already opened ask once each the first time; IntelliJ trusted those opened before the feature. Grandfathering the recent projects would be one line in `trust::load` (not done: the task said not to add any of your projects to a real store).
-  - Trusted Locations are a `;`-separated field, as configurations' environment variables are; IntelliJ's page is a list with + and −. OxIDE's settings have no list editor yet.
-  - Safe Mode holds language servers entirely. IntelliJ's own analysis still works in Safe Mode; OxIDE's is the servers', so in Safe Mode there's no completion or errors (syntax colours only).
-- **Not built:** IntelliJ's Startup Tasks review (OxIDE has no startup tasks a project can carry), File Watchers and database connections (OxIDE has neither).
-- **Verified:**
-  - **Workbench test** `safe_mode_holds_what_runs_until_trusted`: the banner; a run held and asked, Cancel dropping it; Git ▸ Fetch and a run held together, Trust Project running the run; the banner gone; "Trust and Open Project?"'s Don't Open closing the window. `trust` tests: projects, locations (and their text), worktrees of trusted and untrusted repositories.
-  - **Live snapshots** (a copy of `fixtures/axum-service`, a scratch state folder, `OXIDE_SNAPSHOT_TRUST=ask`): the dialog over the window, Safe Mode in the title bar and the banner, no rust-analyzer started (the first run showed one started: `set_language_servers` replaced the held `Analysis`; fixed); Preview in Safe Mode then Run asking "Trust Project?" for the build before launch; Trust Project writing `trusted.json` and starting the Rust profile (Cargo window, its status bar choices) and rust-analyzer, the banner gone.
-  - Not verified live: Git held in a repository (the copy has none; the test covers the action), an agent's chat asking.
-  - *Corrected by D-757:* that live check counted only rust-analyzer's processes, so it missed what else ran (`cargo metadata` for the run configurations, under the project's own toolchain). D-764 re-verified it counting every child process through stub tools.
-
-### D-751 · The project's environment variables
-
-RustRover's Rust ▸ Environment variables, as a platform setting: `project.env` (per project, Settings ▸ Build, Execution, Deployment ▸ Environment Variables), `NAME=value` pairs separated by `;` as configurations' are (`run_configs::parse_env`), read with `settings::project_env`.
-
-- **Where they go, under each command's own** (which win): runs and tests (`start_run`), builds (`start_build_now`), debugging (the debug plan's build, and the launch's `env`: an object for adapters that take one, else `NAME=value` strings, `debug::with_env`), every language server (`Analysis::set_env`; changing them restarts the running ones), and the profiles' tools, which read the setting themselves: Rust's Cargo sync and rustfmt (a change syncs again).
-- **Why the platform's:** every language's tools want it, and a profile can't put a platform mechanism on its own page; the Rust page in the docs points to it.
-- **Verified:** the workspace's tests; not run live with a variable set.
-
-### D-752 · New Rust File, Rust Module and Cargo Crate
-
-RustRover's New ▸ items (`rust-add-files-and-crates.html`).
-
-- **The platform's part:** `language::NewItem`, an item New ▸ makes from a name and a choice (titles under the field, ↑ and ↓ or a click choose, `status::GoToLine::show_kinds`), contributed by languages (`LanguageContributions::new_items`) and profiles (`Contributions::new_items`, while active); listed with the kinds of file by title. It writes files and runs no tool.
-- **Rust's** (`new_items.rs`): **Rust File** (Attach to module, as public, Don't attach) replaces D-426's plain Rust File; a path `a/b/c` makes `mod.rs` modules between, each declared above; `x/mod` makes a folder's module. **Rust Module**: public or private, `x.rs` or `x/mod.rs`. The parent module is the folder's `mod.rs`, `lib.rs` or `main.rs`, else the `dir.rs` beside it; `mod x;` goes after the last top-level `mod` line, else after the header's doc comments and inner attributes (intellij-rust's placement; read with the grammar since D-760). A file whose module isn't found isn't declared, as RustRover's.
-- **Cargo's** (`tooling/rust/new_crate.rs`, the profile's): **Cargo Crate**, Binary or Library, written as `cargo new` writes (D-376's templates, without `.gitignore`), added to the nearest `[workspace]`'s `members` in the manifest's own style (one line or one a line; edited with `toml_edit` since D-761) unless a glob there or `exclude` covers it, as `cargo new` does; `edition.workspace = true` when the workspace sets one.
-- **The banner for a file in no module** came with D-753's notifications: "This file isn't in the module tree" with **Attach file to …** (`new_items::unattached`: not a crate root, not named by a `#[path]`, its parent module found and not declaring it).
-- **Also in the tree's menu:** New ▸ there lists the languages' kinds and items too, as the header's New does (it had File and Directory only).
-- **Not built:** New ▸ on a file making a child module of it (here it's the file's folder, as for every New ▸).
-- **Verified:** tests for the placements (after the last `mod`, after the header, comments after a declaration, nested `mod` inside items ignored), files attached privately, publicly and not, nested paths, 2018-style folders, modules of each kind, members added and covered, crates in a workspace.
-
-### D-753 · Attach and detach Cargo projects; notifications over the editors
-
-RustRover's Attach / Detach Cargo Projects (`rust-attach-cargo-projects.html`), and the platform's editor notifications they need.
-
-- **The platform's:** `profile::EditorNotice` (IntelliJ's `EditorNotificationProvider`): a profile's notice for the active file, shown in D-750's banner when Safe Mode's isn't, asked again only when the active file, the settings or its `generation` change. `FileAction` rows in the Project view's menu; `BackgroundTask::take_settings` and `take_file_choices` (a task sets project settings, or asks for a file with the window's panel and gets an action carrying its path). An `Action`'s id carries a path after a prefix (`cargo.attachProject:/…/Cargo.toml`): actions' ids may be owned strings.
-- **Rust's:** the Cargo projects are the project's own `Cargo.toml` unless detached, then the attached ones (`cargo.attached`, `cargo.detached`, per project, relative paths separated by `;`); each syncs with its own `cargo metadata --manifest-path` as a step. The Cargo window shows each as a node with its packages under it when there's more than the project's own (unchanged otherwise); + attaches (a file panel), − and a project's menu detach; a `Cargo.toml`'s menu in the Project view has Attach Cargo Project. The profile now also turns on for a folder holding Cargo projects (a subfolder with a `Cargo.toml`).
-- **Banners:** a Rust file in no attached Cargo project: "Attach Cargo.toml" (the nearest manifest above it, or a file panel); a file in no module (D-752).
-- **Not built:** RustRover's "Attach Cargo Projects" dialog on first open of an unusual layout (the banner and the profile turning on cover finding them) and its two Advanced Settings; detaching doesn't stop rust-analyzer serving a detached project's files (each file's server is its own workspace's, D-065).
-- **Verified:** tests (projects attached, detached, missing; attach and detach writing the settings; the window's rows grouped by project with their parents, depths and projects; files found unattached and attached). Live snapshots (a folder of two Cargo projects, copied to `/tmp`): the banner on `a/src/main.rs`; its link wrote `cargo.attached = "a/Cargo.toml"` and the banner went. The Cargo window itself didn't show in snapshots (neither `action:toolwindow.cargo` nor a click on its stripe button opened it, in this project or in `axum-service`; not looked into further).
-
-### D-754 · The Rust toolchain in Settings
-
-RustRover's Settings ▸ Rust toolchain fields (`rust-toolchain.html`).
-
-- **What's shown** (Languages & Frameworks ▸ Rust ▸ Toolchain; the Cargo profile's settings since D-758, as finding it runs the project's toolchain): **Toolchain** (rustup's own choice, or one rustup has installed, per project), **Toolchain version**, **Toolchain location**, **Standard library**, and **Install Rustup** and **Download via Rustup** buttons.
-- **The platform's:** settings `Kind::Info` (a line worked out as the page draws; it mustn't wait) and `Kind::Button` (performs an action), never stored; `Contributions::run_env`, a profile's environment from the settings, under the user's `project.env` everywhere D-751's goes (runs, builds, debugging, servers).
-- **Rust's** (`tooling/rust/toolchain.rs`): `rustc --version`, `--print sysroot`, `rustup which cargo`, `rustup toolchain list` and `show active-toolchain` run on a thread once per project and choice and kept; lines say "Looking…" until then. The choice becomes `RUSTUP_TOOLCHAIN`. The buttons run `curl … sh.rustup.rs | sh -s -- -y` and `rustup component add rust-src [--toolchain]` in the Build window's Toolchain tab (the profile's task), then look again. Banners: no toolchain ("Set up toolchain", opening the page), no standard library sources ("Download via Rustup").
-- **Not built:** the buttons work while the Rust profile is active (its task runs them), not on a project without Cargo; the toolchain update notification and WSL toolchains (Low, separate gaps).
-- **Verified:** tests (rustup's list parsed, the commands, this machine's toolchain found once and kept, read-only; a page's Info line and Button drawn and not stored). The New Project dialog showed this machine's toolchain live (below). Not run: Install Rustup and Download via Rustup (they'd change this machine's toolchains). The Settings window isn't in snapshots (a window of its own).
-
-### D-755 · More Rust project templates, with the toolchain
-
-RustRover's New Project for Rust (`create-new-rust-project.html`, `rust-project-templates.html`).
-
-- **Templates:** Procedural Macro (intellij-rust's proc-macro quickstart: `syn`, `quote`, `proc-macro2`, a `#[derive(HelloMacro)]`) and WebAssembly Lib (the wasm-pack template: `cdylib` and `rlib`, `wasm-bindgen`, the panic hook, a browser test, its `.gitignore`), beside Binary and Library. Written directly, as D-376's are: RustRover runs cargo-generate for these two.
-- **The toolchain:** `ProjectTemplate::details`, lines under the template found off the UI thread (the window woken when they are): Rust's say the toolchain's version, its location and whether the standard library's sources are installed, or "N/A" and how to install it.
-- **Not built:** custom cargo-generate templates from a Git URL and installing cargo-generate: New Project's templates write files and run no tool (D-376), and running `cargo generate` (from the network) is Chris's call to make. Install Rustup inside New Project (the dialog says where it is: Settings ▸ Rust, D-754).
-- **Verified:** tests (the templates' files); live snapshot of New Project with the Procedural Macro and WebAssembly Lib templates chosen, showing "Toolchain: rustc 1.98.0 …", the location and "Standard library: installed (rust-src)" (first attempt's lines overflowed the dialog: shortened, the form widened to 460 px).
 ### D-670 · Markdown headings in Structure, File Structure and breadcrumbs; sections fold
 
 S10's first gap (GAPS.md §5 Markdown, High). Re-verified first: `markdown_grammar()` had no symbols or scopes, so nothing listed or folded.
@@ -10280,6 +10115,79 @@ The rest of the same gap.
 - **Verified:** unit tests (a comment filled at 14 columns, plain text joined, nothing on a blank line; a Markdown paragraph joined and filled at two margins, nothing on a heading).
 
 **S10 done** (D-670 to D-680). One question for Chris: whether the preview should fetch web images (D-672).
+### D-681 · Markdown's Reformat Code reads blocks as the preview does, and formats only what a range touches
+
+A review of S10 (D-670 to D-680) found Reformat Code changing code and meaning: fenced code in a quote collapsed (`> echo   a    b`), indented code in a list item collapsed, a ```` ````md ```` fence closed by the ```` ``` ```` inside it, `+++` TOML front matter and `$$` math reformatted, consecutive link definitions joined when wrapping, a `(` that never closes gluing the rest of a paragraph into one word, and `rangeFormatting` formatting the whole document.
+
+- **Lines are classified from pulldown-cmark's blocks** (`format::classify`, with the preview's options plus `+++` front matter and math), not line heuristics: code blocks, HTML blocks, front matter and paragraphs holding display math are left as they are, wherever they are; tables, rules and headings inside a quote or list item are too (a heading in an item stays text at its indent); link reference definitions (`Kind::Definition`) are kept as written and spaced as text.
+- **No blank line is added inside a quote or list item**, and none is ever taken away where there was one (that would join two blocks).
+- **Code spans** are a backtick run to the next run of the same length (`code_spans`), so ``` ``a ` b`` ``` keeps its spaces; **a link's destination** is kept whole only from `](` to its matching `)`.
+- **Line endings** (CRLF) and a missing last newline are kept.
+- **Range formatting** formats the top-level blocks the range touches (a whole paragraph, list, quote or table; `format::top_blocks`) as a document of their own, and nothing else.
+- **Verified:** tests `code_and_verbatim_blocks_are_kept`, `definitions_and_parens_when_wrapping`, `range_formatting_is_its_blocks`; the reviewer's scratch tests (formatting cases, idempotence, a fuzz of every command at every offset) ran clean and weren't kept.
+
+### D-682 · Markdown's keys don't read the document on each keystroke
+
+Each keystroke in a Markdown file scanned every line above the caret for fences on the UI thread (34 ms at the end of 100,000 lines, the review measured).
+
+- **`keys::handle` first asks the line alone** whether the key could do anything of its own (a table row, a list item, a quote, Wrap on typing past the margin); a letter in prose returns at once.
+- **When it must know whether a fence holds the line**, `fence_open` reads the rope's chunks, passing over each line that can't be a fence after its first bytes (`memchr` to the next line; `memchr` added, pure Rust). Fences are read as CommonMark reads them: the closing one has the opening's character and is at least as long, and a backtick fence's info string has no backticks.
+- **Measured** (test profile, optimized; 100,001 lines, caret at the end): a letter 2.5 µs, Enter in a list item 0.57 ms (was 34 ms for any key).
+- **Not done:** asking the syntax tree instead. The key hook (D-674) gets only the text; the scan is fast enough that it isn't needed.
+- **Verified:** tests `keys_are_cheap_in_long_documents`, `fences_are_read_as_commonmark_does` (every chunk split of a document).
+
+### D-683 · Languages' editor commands act only in the editor with the focus; the floating toolbar moves as it scrolls
+
+- **Focus:** a language's command, its Insert popup on Generate and Fill Paragraph run and validate only when the active editor has the focus (`tree.focused()`; for validating, which has no tree, `EditorCommands::focused`, kept each frame). Before, ⌘B with the Project view or a search field focused made text bold in the last Markdown editor.
+- **The toolbar** (`sync_toolbar`) is keyed by (editor, selection, version): its buttons, and the copy of the text their `applies` needs, are worked out only when those change. Scrolling moves it (`move_overlay`, its old and new places repainted with its shadow); while the selection's start is out of the editor's view it's hidden, and shown again when it's back. Before, it was closed and made again every frame while scrolling, copying the whole buffer each time, and could sit outside the editor.
+- **Verified:** test `language_commands_need_the_focus_and_the_toolbar_moves` (focus elsewhere: no edit, no validation; toolbar moved 6 px with the same overlay, hidden scrolled out, back again), and `language_editor_commands` (now laid out and drawn, as the toolbar needs the editor's place).
+
+### D-684 · Markdown's Bold, Italic, Strikethrough and Code don't apply in links and code, as IntelliJ's
+
+D-675 bound ⌘B to Bold ahead of Go to Declaration, so in Markdown ⌘B never reached a link's target, though the user docs said to press it.
+
+- **IntelliJ** (`BaseToggleStateAction.isSelected`) disables the toggles when the caret or selection is in link text, a label, a destination, an autolink, a code span or a code fence; with no selection elsewhere they apply to the word at the caret. A disabled action lets the keymap's next one run.
+- **Here:** the commands have `applies` (`styles_apply`; `code_apply` allows a code span, where Code takes the backticks off), reading the paragraph around each end of the selection with pulldown-cmark (any `[x][y]` counted as a link) and the text above for fences. The workbench's `perform_action_without_cx` now asks a command's `applies` and returns false when it doesn't apply, so the keymap goes on: ⌘B on a link is Go to Declaration.
+- **Not as IntelliJ:** menus (validated without the tree or text) still show these enabled on a link; choosing one there does nothing.
+- **Verified:** tests `styles_apply_outside_links_and_code`, and the workbench test of D-683 (a command that doesn't apply returns false).
+
+### D-685 · Completion opens again after an item that asks for it
+
+The Markdown server's folder items carried `editor.action.triggerSuggest` (D-671 said "folders re-trigger"), but nothing handled it.
+
+- **`oxide_lsp::CompletionItem::retrigger`** is set for an item whose `command` is `editor.action.triggerSuggest` (VS Code's, which servers use for this); `completion::Choice` carries it, accepting such an item sets `Completion::take_retrigger`, and the workbench asks for completion again in that editor as ⌃Space would (`complete_now`). Generic: any server's items get it.
+- **Verified:** tests `completion_items_that_ask_again` (oxide-lsp) and `an_accepted_folder_asks_again` (accepting through the lookup).
+
+### D-686 · Enter on an empty nested list item moves it out a level
+
+IntelliJ's `MarkdownListEnterHandlerDelegate`: an empty top-level item is removed; an empty nested one is unindented, as ⇧Tab. D-674 deleted the whole line, indent included.
+
+- **Now** the item goes level with its parent, keeping its marker and task box, numbered after the parent when both are numbered; Enter again on a top-level empty item ends the list as before.
+- **Verified:** test `enter_on_an_empty_nested_item_outdents`.
+
+### D-687 · Commands run from Markdown: as written, under a POSIX shell for several, settings per project
+
+- **Commands are kept as written:** D-678 collapsed runs of spaces, which changed quoted arguments (`echo "a  b"`). Only `\` continuations are joined.
+- **Several lines** run under `set -e`, which only POSIX shells know: when `$SHELL` isn't one (fish, csh, nu…) they run in `/bin/sh`. A single command still runs in the user's shell.
+- **The two settings** commands need (detect, run from) were statics shared by every window: they're kept per project root now (`run::observe` reads `Settings::root`), a file taking its project's.
+- **Verified:** test `commands_settings_and_shells` (spaces kept, two projects' settings, which shells are POSIX).
+
+### D-688 · The Markdown server: explicit ids, links in headings, what it reads from disk; the preview's scroll and theme
+
+- **Renaming a heading with an explicit id** (`{#custom}`) renames its text only: links name the id, which doesn't change (`Heading::explicit_id`). Before, they were changed to the new text's anchor and broke.
+- **A link inside a heading** is followed (definition, usages): the link is looked for before the heading.
+- **What it reads:** the list of documents and their texts are kept (`Disk`) and read again only when the client says files changed: the language server now has `watch_files` (D-478's `didChangeWatchedFiles`), and closing a document drops its kept text. The walk deduplicates with a `HashSet` (it was O(n²) up to 20,000 files). Before, every Find Usages, rename and moved file walked and read the repository again.
+- **Never the home folder:** a `.git` in the home folder (dotfiles) made it the repository root, and the server walked the whole home folder. Markdown's `root_for` uses the document's folder then, and the server never walks the home folder or one above it.
+- **The preview's scroll sync** scrolls with `ScrollView::scroll_to_y` (new, `oxide-ui`): the drawn pixels move and only the exposed strip and the scrollbar repaint, as a gesture does. D-673 invalidated the whole pane on every scrolled frame.
+- **The preview's colours on a theme switch:** a `DocPopup`'s link, quote and text colours were fixed when its Markdown was read. It keeps its Markdown and reads it again in `theme_changed`.
+- **Verified:** tests `explicit_ids_links_in_headings_and_the_disk` (also: walked once for two searches, a new file found after `didChangeWatchedFiles`, a changed one read again; the home folder not searchable), `scrolled_from_outside_with_a_blit`, `theme_changes_read_the_text_again`. Server tests now delete their folders.
+
+### D-689 · Fill Paragraph fills only comments and plain text; toolbar and picker shadows and accessibility
+
+- **Fill Paragraph in a file without a fill of its own** (D-680) joined code lines and mangled `///` doc comments. As IntelliJ's, it now fills only a line comment (every line of the paragraph starting, after its indent, with the same marker; the longest one: the language's token, more of its last character, then `!`: `///`, `//!`, `//`, `##`, `#`), or a paragraph in a plain-text file (one no grammar reads). Elsewhere it says "Nothing to fill here: only comments and plain text".
+- **`FloatingToolbar` and `GridPicker` declare `overdraw()`** for their shadows (16 px), which they drew outside their bounds. The toolbar exposes each button to accessibility (a pressable button, with "has menu" for Set Heading Level).
+- **Nits:** `EditorView::select_range`'s doc comment was on `is_dragging`; the user docs write ⇧Enter as `{{keys:editor.startNewLine}}` (Enter, Tab and Backspace stay words, as on the other pages: they are no actions with titles); the platform's Editor and File previews pages no longer name Markdown.
+- **Verified:** test `fill_never_touches_code`.
 ### D-690 · S11 (Agents and MCP): the gaps checked first
 
 - **Checked against the code before building:** none of S11's nine gaps already existed. The in-IDE `oxide` server (MCP over ACP, D-368) had only the Preview and docs tools; `oxide mcp` served only the docs over stdio; `set_mcp_servers` passed only OxIDE's own server; attachments were files, selections and images; Review diffs took no notes; there was no registry.
@@ -10481,6 +10389,42 @@ The rest of the same gap.
 - **Not as hoped:** one Inspect Code run found 2 problems rather than 3 (Clippy's lint missing after the save-triggered check, with the shared `CARGO_TARGET_DIR` this shell had set); the next runs, with a target folder of their own, found all 3. A run waits for rust-analyzer to go idle after the check, so a check that reports late is a risk, as for D-652's Analyze code.
 - **Not checked live:** the Settings page (covered by its test) and Code Cleanup on a server's fixes (the workbench test covers local fixes). (Corrected by D-719: this said Clippy's suggestions go "through the same Fix All path checked above", but Fix All wasn't run above, only Suppress for statement; D-719 checked live what rust-analyzer sends for Fix All.) The submenu listed above said "Suppress for … module" for the file's `#![allow]`; it's "Suppress for file" since D-715.
 
+### D-715 · Suppression comments: one parse a text, kept; Rust's file and module suppressions
+
+- **What:** fixes to D-710's suppressing, after S13's review:
+  - **One parse a text** (`Resolver::suppressor`, `Suppressor`): the `noinspection` comments are found with a scan of the text, and only those naming an id among the problems (or `ALL`) count. The language's scopes for all of them come from one call (`InspectionContribution::scopes` now takes every offset: `fn(&str, &[usize]) -> Vec<Vec<SuppressScope>>`), and each comment covers the lines of the scopes starting on the line after it. A problem is then suppressed by a line lookup. The result is kept per file and the text's hash (`suppressor_cached`), so a text's problems shown again cost no parse. Before, each problem of a file with any `noinspection` comment called `Resolver::suppressed`, which parsed the whole file with tree-sitter: 5 ms a call on 5,000 lines, about 7 s for 1,430 typos, on the UI thread.
+  - **Big files on a worker:** a text over 5,000 lines (`BIG_TEXT`, as D-209's syntax thread) is parsed on a worker when the analysis asks; meanwhile the file's last suppressor is used, and when the new one is in the file's problems are shown again (`Analysis::show_resuppressed`).
+  - **Rust's scopes** (`oxide-lang-rust/src/inspections.rs`): the file's items found with a binary search and the rest with a cursor, not tree-sitter's `parent`/`prev_named_sibling`, which walk a node's siblings from the first (1,000 lookups on a 6,000-line file were 16.6 ms that way). A scope's first line is its first attribute's, so a comment above `#[test]` is above the function.
+  - **Comments cover their scope:** a comment above a statement covers the lines it spans (nested statements too), as IntelliJ's does. Before, only the innermost statement around a problem was looked at.
+  - **The file's `#![allow]`** goes after the file's leading comments and inner attributes as the tree has them (`inner_attribute_item`), so a `#![cfg_attr(…)]` over several lines is one; it went inside it before. It's named **Suppress for file**; an inline `mod`'s `#[allow]` is **Suppress for module** (both were "Suppress for module", twice in an inline module).
+- **Measured** (release test, a 6,002-line file with 1,001 comments and 1,500 problems looked up, machine under load): first suppressor 7.8 ms, the same text again 30 µs; over 5,000 lines with a worker, asking returns in 0.14 ms. Tests: `suppressing_many_problems_parses_once`, `the_file_attribute_goes_after_a_multi_line_inner_attribute`, `an_inline_module_and_the_file_are_named_apart`, `a_comment_above_attributes_is_above_their_item`, `comments_suppress_before_a_scope_or_at_the_top`.
+- **Revisit:** if the editor's own syntax tree can be lent to the analysis, the parse could go.
+
+### D-716 · Cargo Check takes no lint flags
+
+- **What:** D-711 put the inspection profile's lints after `--` for either tool. With Cargo Check, turning off a lint that's on by default (`dead_code`) gave `cargo check -- -A dead_code`, which cargo refuses: rust-analyzer's check and Run External Linter failed. Now only Clippy gets them (`lint_flags` returns none for Cargo Check). With Cargo Check, the profile still hides a lint turned off (as it hides any inspection), and a lint off by default and turned on isn't reported.
+- **Why not `RUSTFLAGS`:** changing it rebuilds every crate, and it replaces the project's own (`.cargo/config.toml`'s `rustflags` and the environment's). RustRover's Cargo Check takes no lint flags either.
+- **Also:** only a profile's setting for everywhere becomes a flag; settings in scopes (D-724) can't be said on a command line.
+- **Test:** `a_default_on_lint_turned_off_never_breaks_cargo_check`.
+
+### D-717 · No "Fix all" for typos
+
+- **What:** `InspectionDef::batch` (default on): ⌥⏎ offers "Fix all '…' problems in file" only for inspections whose fixes need no choice. Typo's is off: Fix all applied each typo's first suggestion, which is often wrong. `fix_local_all` refuses such an inspection too (Code Cleanup never takes Typo: it isn't a cleanup inspection).
+- **Why:** IntelliJ doesn't offer it either. Its `CleanupInspectionIntention` ("Fix all … problems in file") is available only for a fix that starts in a write action, is a `BatchQuickFix` or a `ModCommandQuickFix` (`platform/lang-impl/…/CleanupInspectionIntention.java`, read on GitHub). The spellchecker's fixes are none of these: `ChangeTo` is an intention with a choice of words (`DefaultIntentionActionWithChoice`), and `RenameTo` and `SaveTo` return false from `startInWriteAction` (`spellchecker/src/com/intellij/spellchecker/quickfixes/`).
+
+### D-718 · Inspect Code reads its files on the worker and opens them a few a frame
+
+- **What:** D-712's run found its files on a worker but then read up to 1,000 of them, made their editors (a parse each) and opened them all in one frame on the UI thread. Now the worker also reads the texts of the files no editor has open (`FoundFiles`), and each frame opens hidden editors for 4 ms at most (at least one), the rest the next frame, before the run goes on to wait for the servers.
+- **Test:** `inspect_code_opens_its_files_over_frames` (one a frame in tests: the six files' editors opened over six frames, all their problems found).
+
+### D-719 · Fix All resolves a chosen fix without its edit; Code Cleanup's rounds
+
+- **What:**
+  - **Resolving:** OxIDE advertises `codeAction.resolveSupport` for `edit`, so a server may send an action without its edit. Fix All (and Code Cleanup through it) kept only actions with an edit. Now each problem's fix is chosen first (`choose_fixes`: a quick fix with an edit, or with `data` to resolve it), and a chosen one without its edit is resolved (`codeAction/resolve`) before the edits are merged. A failed resolve counts as no fix.
+  - **Checked live first:** rust-analyzer 1.98 on a copy of axum-service (`/tmp/oxide-s1/fix-s13a/axum`, `src/probe.rs` with two unused `mut`s), through `LspClient` with OxIDE's capabilities. For each `unused_mut` problem, both quick fixes came with their edits: rust-analyzer's own "Remove unnecessary `mut`" and rustc's "remove this `mut`". Only the assists ("Remove `mut` keyword", kind `refactor`; "Insert explicit type", `refactor.rewrite`) came without edits, and Fix All leaves those out anyway. So the review's case (rust-analyzer's quick fixes dropped) **didn't reproduce**. Resolving stays, for servers that send quick fixes lazily, as LSP allows. Then in the release app (headless snapshot, state and target folders of its own): **Silent Code Cleanup** on `probe.rs` removed both `mut`s through the server's fixes ("Code Cleanup: 2 problems fixed"). Not checked live: `unused_braces` (neither the probe's pulled problems nor the app's run had it in the time they waited; the braces stayed).
+  - **Code Cleanup's rounds:** after OxIDE's own fixes change a file, the run waits until its server has been sent the new text and has answered with its problems, and the local passes have run on it (up to 10 s), before asking for the server's fixes (they were asked with the problems of the text before). A local fix that changes nothing (`Some(0)`: all its fixes overlap) no longer counts as a change, which had re-queued the file for ever, and a file gets at most eight rounds (`MAX_ROUNDS`).
+- **Tests:** `fixes_without_edits_are_chosen_for_resolving`, `fix_all_takes_one_fix_per_problem_and_skips_overlaps`, `inspect_code_and_cleanup_over_the_project`.
+
 ### D-720 · crates.io for Cargo.toml, and the platform's hooks for a profile's completion, hints and Go to Declaration
 
 - **What:**
@@ -10512,6 +10456,23 @@ The rest of the same gap.
 - **Live:** on the copy with `serdo = "1"`, `rand = "0.7"`, `hashbrown = { version = "0.15", features = ["serdee"] }` and features `a = ["b"]`, `b = ["a"]`: hints `0.8.9`, `1.54.1`, `1.0.229` … and `latest 0.10.4`; `0.7` and `0.15` marked outdated, `serdee` unknown, `a` and `b` cyclic, `rand` and `hashbrown` unused (weak), and `serdo` (a real crate, newest 0.1.9) flagged for `"1"` matching no version and for being unused; ⌥⏎ on `0.7` listed **Update to 0.10.4** with D-710's options, and choosing it wrote `rand = "0.10.4"`.
 - **Differs from RustRover:** its unused-dependency check uses its own name resolution; OxIDE's is textual, hence the crates it leaves out. (Corrected by D-728: it looked for the package name, so `md-5` (used as `md5`) and `rust-ini` (`ini`) were "unused"; it now reads the library's name from the dependency's own manifest, and doesn't judge one whose manifest isn't downloaded.) Not built: the docs.rs gutter icon (a Low gap, not S13's).
 
+### D-723 · Languages' words for the spellchecker; dictionaries read on a worker
+
+- **What:**
+  - **`LanguageContributions::dictionary`:** a language's words (one a line, `#` comments) that the spellchecker knows in any file, merged on a worker (`Spelling::set_language_words`). The platform's `programming.dic` named Rust's tools and types (`rustc`, `rustfmt`, `rustup`, `cargo`, `clippy`, `serde`, `usize`, `isize`…) and other languages' (`javascript`, `tsx`, `jdk`, `jvm`, `py`, `kwargs`, `constexpr`, `docker`, `dockerfile`); those moved to `dictionary.dic` in `oxide-lang-rust` (with `rustdoc`, `tokio`, `borrowck`, `cdylib`…), `-typescript`, `-java`, `-python`, `-c` and `-docker`. `profile_boundary`'s `platform_dictionary_names_no_language` checks the platform's list against its forbidden words and those names. Plugins don't get it yet (no manifest field): no plugin language has needed one.
+  - **No disk on the UI thread:** the user's dictionaries and the languages' words are read and merged on a worker when they change (the settings name others, a language's list is set), and swapped in under a brief write lock; the files' times are looked at again on the passes' workers every 5 s at most. Checking a word only reads what's merged (`Spelling::extra`), so the commit message box no longer reads files or asks their times on the UI thread, nor waits on the lock the passes held while reading. A reload has the files inspected again.
+- **Tests:** `custom_dictionaries_plain_or_hunspell` (not read until a worker reads them; kept when the files go until a worker looks again), `dictionaries_and_language_words_load_on_a_worker`, `platform_dictionary_names_no_language`.
+- **Not moved:** ⌥⏎'s suggestions in the commit box are still worked out on the UI thread when asked (a search of the dictionary by length, kept per word); that's once per ⌥⏎, not per keystroke.
+
+### D-724 · Inspection settings in scopes
+
+- **What:** IntelliJ's per-scope tool states, now that named scopes exist (D-735; D-710 and D-737 left them out):
+  - **The model:** `Entry::scopes`, an inspection's settings in scopes in order (`ScopedEntry`: the scope's name, on or off, a severity). The first scope holding a file decides for it; else the inspection's own setting ("everywhere else"). Kept in profiles' JSON and in `.oxide/inspections.toml` (`scopes = [{ scope = "…", enabled = …, level = "…" }]`).
+  - **Resolving:** the resolver has the project's scopes, every predefined and named one, matched as the project is now (`Resolver::with_scopes`, from the Project view's facts); `enabled_in` and `level_of_in` are asked per file by the analysis, the local passes (their `enabled`) and Inspect Code (its run's profile). When the profile has settings in scopes, a change of what scopes are matched against (the project's folders and scopes, the version control's changes, the open and current files) matches them anew; files' problems are shown again only if a file's deciding scopes changed (`sync_inspection_scopes`).
+  - **Settings ▸ Editor ▸ Inspections:** under the selected inspection, its scope rows (checkbox with the scope's name, severity, ↑, ↓, Remove), then its own severity, labelled **Everywhere else** once there are rows, and **Add scope…** listing the scopes it has no row for; a new row starts as the inspection is everywhere else. Renaming a severity carries scope rows along.
+- **Differs from IntelliJ:** its list shows a checkbox per scope under an inspection, and its "In All Scopes" menu edits the scopes' order for all inspections at once; OxIDE's rows are in the description pane, ordered per inspection. ⌥⏎'s Disable inspection and Disable highlighting, keep fix change the setting for everywhere, as the list's checkbox does. Only the setting for everywhere becomes a linter flag (D-716).
+- **Tests:** `settings_in_scopes_decide_for_their_files` (the first scope decides, else its own; round trips through the settings and TOML), the page's test (added as the inspection is, changed, ordered, removed).
+
 ### D-725 · Spellchecking: the dictionary, what's checked, the Typo inspection
 
 - **What:** S13's spellchecker, IntelliJ's, in the platform (`oxide-workbench/src/spell/`; it names no language):
@@ -10539,6 +10500,116 @@ The rest of the same gap.
   - Live (headless snapshots, `/tmp/oxide-s1/s13a/spell-live`): in `src/main.rs`, "Recieve" and "retrun" in a comment, "Sucessfully" in a string, `calculte_total` and its parameter `itmes` underlined green, `let mesage` not (see D-725); ⌥⏎ on "Recieve" listed Change to Receive, Relieve, Recede, Received, Receiver and the two Saves, each with D-710's options; `NOTES.md` marked "servise", "memry", "dokumentation", "sentense" but not the code span, the URL or the code block.
 - **Seen, not mine:** while rust-analyzer indexes, ⌥⏎'s list waits for its answer before showing, local fixes included (D-710's merge); and the preview beside a local fix was an empty box (fixed in D-714: it shows the code the fix leaves).
 
+### D-728 · crates.io, Cargo.toml and spelling: the review's smaller fixes
+
+- **What:**
+  - **Crate names checked first:** a name that can't be a crate's (`[A-Za-z0-9_-]`, up to 64 bytes, `valid_name`) isn't looked up (no such crate). `index_path` slices by characters: a non-ASCII dependency name (`"café" = "1"`) panicked the pass's worker before.
+  - **Offline and captive portals:** a failed fetch uses the answer kept on disk however old, trusted for a minute before trying again. A 200 answer that isn't the index's lines or the search's JSON (a portal's page) is a failure, never kept as "no such crate" or an empty search.
+  - **Cache file names:** escaped (`%XX`) rather than replaced, so `serde json` and `serde_json` no longer share a file.
+  - **User-Agent:** `OxIDE/<version> (Cargo.toml completion and version hints)`. crates.io's data access policy asks for a User-Agent naming the application and recommends contact details. OxIDE has no public address yet, so there's none (Chris's to add when there is).
+  - **At most four fetches at once** (a queue and up to four workers), where every dependency started a thread and a `curl` before.
+  - **One file looked at again:** a download a pass waited for wakes that file's passes alone (`LocalRunner::again_handle_for`), a moment (250 ms) after the last such answer. Before, each answer re-inspected every open file: 100 dependencies made 100 rounds.
+  - **CRLF:** a bare value (`true`) ends at `\r` too; read from disk with Windows line endings, `optional = true` wasn't true.
+  - **Unused dependencies:** the name a dependency goes by in the sources is its key when renamed (`package = …`), else its library's name from its own manifest (`[lib] name`: `md-5` is `md5`, `rust-ini` is `ini`); a dependency whose manifest isn't there (not downloaded) isn't judged, rather than wrongly offered for removal.
+  - **Snapshots:** without `OXIDE_STATE_DIR`, caches go to a temporary folder of the run's (`state::cache_dir`), not the data folder.
+  - **Spelling:** runs of letters and digits that are numbers (`0x…`, hexadecimal digits with a digit among them: hashes, UUIDs' parts) aren't checked (`0xdeadbeef` was the typo `xdeadbeef`); a Hunspell cross product applies the prefix's strip and condition to the suffixed form.
+- **Tests:** `names_are_checked_before_any_lookup`, `offline_and_portal_answers`, `fetches_are_capped`, `names_outside_ascii_dont_panic`, `crlf_and_lib_names`, `inspections_with_their_fixes` (`md-5` used as `md5`, `rust-ini` not judged), `a_download_reinspects_only_its_file`, `hex_hashes_and_uuids_are_left_alone`, `cross_products_strip_and_check_the_prefix`.
+
+### D-729 · The status bar's choices' labels, asked for when the settings change
+
+- **What:** the status bar asked each profile's choice for its label every frame in `will_draw`; Rust's external linter's built the inspection store and walked about 1,067 lints for it (94 µs a frame, the review measured). Labels are now kept with the settings' version they're for (`status_labels`), and asked for again when it changes or the choices do. The linter's label also reads only its two settings.
+- **Test:** `status_choices_switch_settings` (asked once over three frames, again after a setting changed).
+
+### D-730 · Project view behaviour options
+
+IntelliJ's Project view **Options ▸ Behavior**: Always Select Opened File, Open Files with Single Click, Open Directories with Single Click and Enable Preview Tab (S13).
+
+- **Kept as settings:** `project_view.autoscroll_from_source`, `project_view.single_click_open`, `project_view.single_click_dirs` (all off, as IntelliJ ships them), on Appearance & Behavior ▸ Appearance ▸ Project View; Enable Preview Tab is the existing `editor.preview_tab`. The header's Options (⋮) has Behavior ▸ with each ticked when on (`ToolMenuAct::Toggle`). IntelliJ keeps these per project; here they're global, as the other view settings are.
+- **Always Select Opened File:** `sync_project_view` (each frame) selects the active editor's file when the active file changes, with the existing Select Opened File. It compares one path, so nothing grows with the project (D-367).
+- **Single-click files:** the tree's existing preview callback opens the file instead when the setting is on and the preview tab is off, the focus put back on the tree.
+- **Single-click folders:** `TreeView::set_single_click_dirs`. The toggle happens on release unless the row was dragged, so folders can still be dragged; the second click of a double-click doesn't undo the first.
+- **Where:** `oxide-workbench/src/project_view.rs` (new; holds everything in this group of entries), `oxide-ui/src/tree.rs`.
+- **Verified:**
+  - Workbench and tree tests (`behavior_options_follow_their_settings`, `a_single_click_opens_a_folder_when_asked`), also under `OXIDE_VERIFY_LAYOUT=panic`.
+  - A live snapshot of Options ▸ Behavior.
+  - `--verify-partial`: editor-spike and ui-spike 0 differing pixels. kit-spike reports 5382 differing pixels in its table story ("table: committed", "sorted by a header", x 1192–1198). That's code this work doesn't touch; I didn't check whether the base shows it too.
+
+### D-731 · Problem files in the Project view
+
+IntelliJ's "problem files": a file with errors and every folder holding it get a red wave under their names.
+
+- **What counts:** Error-severity diagnostics from the language servers' project-wide checks (`analysis.checked`) and the open files' own (newer), as the Problems window's Project scope takes them. Warnings don't count, as in IntelliJ.
+- **Drawn:** `TreeView::set_problems` (paths from the root); the editor's wave shape in `EDITOR_ERROR`, inside the row (no overdraw). Worked out again only when `diagnostics_generation`, the open file count or the setting changes.
+- **Setting:** `project_view.highlight_problems` (on).
+- **Verified:** workbench test (file and both folders marked; a warning-only file not; cleared when fixed). **Live snapshot** (a copy of `fixtures/axum-service`, an error added to `src/models.rs`, rust-analyzer's check done after about 4 minutes from a cold start): `models.rs` and `src` waved; the root isn't marked (by design here; IntelliJ marks the module).
+
+### D-732 · Ignored files and folders by pattern
+
+IntelliJ's Settings ▸ Editor ▸ File Types ▸ Ignored Files and Folders.
+
+- **The setting:** `files.ignored`, a `;`-separated list of names with `*` and `?`, defaulting to IntelliJ's own list (`*.pyc;…;.DS_Store;.git;…`). It's a global setting, as IntelliJ's is.
+- **Applied everywhere through the existing excluded list:** `Folders::ignored` becomes `=pattern` entries in `excluded`. `oxide_index::is_excluded` matches them against a file's or folder's name, and `walk_in` drops ignored files, so search, Go to File, Find in Files' index and the watcher all leave them out. `ScanRules::ignored` keeps them out of the tree.
+- **No second scan at startup:** the app scans the tree before settings are read. The first application prunes the tree in memory (`FileTree::pruned`); a later change reads it again from the disk.
+- **Verified:** workbench test (`.DS_Store` and `*.pyc` gone from the tree and from `walk`; changing the setting brings them back and hides `*.md`); index and tree unit tests.
+
+### D-733 · Project view context menu: Find Usages, Find in Files, Refactor, Bookmarks
+
+IntelliJ's tree menu rows that map onto what OxIDE has.
+
+- **Find Usages of a file or folder:** there's no LSP request for "references to this file", so OxIDE asks every server what renaming it to a probe name would change (`workspace/willRenameFiles`, as moves do, D-248). It adds the languages' own file references (`file_refs`, D-649). Each edited range is a usage, shown in the Find window. For Rust this is RustRover's module usages (`mod` lines and paths); for TypeScript, imports. `poll_move` now leaves other requests' answers in place. Not tested end to end with a server (unit tests have none); the empty case says "No usages of … found". *(D-739 adds an end-to-end test through a language's file references, and drops servers' answers that come after the wait instead of keeping them.)*
+- **Find in Files… / Replace in Files…** on a folder open the popup on its Directory tab (`FindInFiles::set_directory`).
+- **Refactor ▸** Rename…, Move… (existing) and Copy… (F5: a copy beside it, named through the existing CopyAs prompt). The top-level Rename/Move/Delete rows stay.
+- **Bookmarks ▸ Add/Remove Bookmark, Show All Bookmarks:** a bookmark on the file or folder itself is `(path, usize::MAX)` (`project_view::WHOLE`) in the existing list, so it's saved, moves with renames and shows in Show All Bookmarks. Choosing a folder bookmark there selects it in the tree. The tree shows a bookmark badge after the name (`TreeView::set_badges`).
+- **Keys on the tree's selection:** F3, ⌥F7, ⌥⌘L, ⌃⌥O, ⇧⌘F and ⇧⌘R act on the selection when the Project view has the focus (`project_tree_action`), as IntelliJ's do.
+- **Verified:** workbench test `the_menu_rows_do_their_work`; a live snapshot of the menu on `src` (the new rows in IntelliJ's order).
+
+### D-734 · Project view context menu: Inspect Code, Reformat, Override File Type, Local History, Reload, Compare
+
+- **Inspect Code…:** this run's base has no Inspect Code (another S13 agent builds it). The row shows the errors and warnings OxIDE already has for the files or folders (servers' checks and open files) in the Problems window's Code Analysis tab (`review_analysis`, D-652). When that agent's Inspect Code lands, this row (`Act::InspectCode`) should call it instead.
+- **Reformat Code / Optimize Imports:** on one file, at once, as the editor's. On folders or several items, IntelliJ's dialog first (`reformat_dialog::FilesDialog`: Include subdirectories, Optimize imports, File mask(s)). Then every file whose extension has a language server is opened in hidden editors (commit checks' `editor_for_check`, D-652), 16 at a time. Each batch waits for its server to settle (at most 20 s), then runs the saving format run (D-593); the batch is closed, and a notice counts the files. *(Corrected by D-739: files whose save failed were counted too.)* Not built: IntelliJ's Rearrange code, Code cleanup and Only VCS changed text.
+- **Override File Type:** a searchable list of Plain text and each language's highlighted kinds of file (`language::file_type_choices`, filled from `contributions()`). The override goes first in `file_ext`, so highlighting, comments, the language server and run markers all follow. Open tabs of the file are saved, closed and opened again. Overrides are kept in the workspace state. Revert File Type Override takes it away.
+- **Local History ▸ Show History** opens the file and its existing history popup. Folders' history is S12's ("History of folders"), so the row is greyed for folders.
+- **Reload from Disk:** the open files under the item are read again (`load_from_disk`), after "Unsaved changes will be lost" if any are modified; a folder's tree is read again too.
+- **Compare With…** (a native file chooser, then a diff of the document against the chosen file), **Compare Files** (two files selected) and **Compare File with Editor**, with the existing diff tab.
+- **Not built:**
+  - **External Tools:** that's S12's own item, and there are no external tools to list yet.
+  - **Diagrams:** a whole subsystem OxIDE doesn't have (IntelliJ Ultimate's UML diagrams).
+- **Verified:** workbench test (rows present per item kind; override to `txt` and back, kept in state; reload, with the confirmation for unsaved edits; Compare Files opens a diff; Inspect Code finds the folder's problems).
+
+### D-735 · Named scopes and the scope language
+
+IntelliJ's scopes: named sets of files, local or shared, written in its scope language and used where IntelliJ uses them.
+
+- **The language** (`scopes.rs`): `file:`, `src:`, `test:` and `lib:` patterns, `&&`, `||`, `!`, parentheses and `$Name`. File patterns are compiled as IntelliJ's `FilePatternPackageSet.convertToRegexp` does (`*` then more is `.*`, a final `*` stays in its folder, `//` is any depth), matched against the path from the root, case-insensitively on macOS and Windows.
+  - OxIDE has no Java packages, so `src:` and `test:` take file patterns too (`test:*/` is every test file): production and tests are told apart by the folder kinds (D-382).
+  - `lib:` holds nothing, since library files aren't in the project; `file[module]:` reads as `file:`.
+  - A `$Name` cycle matches nothing. Errors say what's wrong and where. *(Corrected by D-738: cycles were cut off at depth 16, so a scope naming itself three times took 3^17 evaluations per file, 1.68 s in release, on the UI thread. References are now resolved once, a cycle is an error shown on the page, and each scope is worked out once per file.)*
+- **Predefined scopes:** Project Files, Project Production Files, Project Test Files, Open Files, Current File and Changed Files (Git's status).
+- **Kept:** shared scopes in `.oxide/scopes.toml` (a team can commit it, as `.oxide/run.toml`), local ones in the workspace state (`Workspace::project_view`).
+- **Settings ▸ Appearance & Behavior ▸ Scopes** (a custom settings page, through a new generic `PageEvent::ShowCustom`):
+  - Add, Copy and Remove; the name and "Share through the project"; the pattern, checked as it's typed (a file count, or the error and where).
+  - The project's files as a tree, with the scope's files tinted, and Include, Include Recursively, Exclude and Exclude Recursively building the pattern from the selection.
+  - It edits a working copy, kept by Apply or OK and dropped by Cancel. *(Corrected by D-738: visiting another ordinary page before OK dropped it; and Exclude on a pattern holding `||` wrote a pattern that didn't exclude.)*
+- **Used by:**
+  - Find in Files' Scope tab lists the scopes after Open Files and Current File (`Scope::Named`).
+  - The Project window's title (Project ▾) offers them after the profiles' views. Choosing one shows a tree of only its files (`FileTree::keeping`), updated as files open, change or appear; Project brings the whole tree back. *(Corrected by D-739: worked out again, it read the folders' kinds from the part on screen, so Production Files showed `tests/` again after a file opened; and it's now worked out again only when what the scope reads changes.)*
+- **Not built:**
+  - Scopes in inspections and refactorings: OxIDE's inspections come from the servers (another agent's Inspect Code may take a scope).
+  - IntelliJ's Scratches and Recently Viewed/Changed scopes: Scratches are S12's.
+- **Verified:** live snapshots of Settings ▸ Scopes ("Handlers (shared)", "6 files in the scope", the project's tree) and File Colors; scope language unit tests; workbench tests (Find in Files narrowed by a scope; the Project view's scope view; the Scopes page's Add, live status, Exclude Recursively, a shared scope written to `.oxide/scopes.toml`).
+
+### D-736 · File colours by scope
+
+IntelliJ's Settings ▸ Appearance & Behavior ▸ File Colors.
+
+- **Rows of a scope and a colour,** local or shared (kept with the scopes, D-735). The first row whose scope holds a file gives its colour; the page has Add, Remove, Move Up and Move Down. There's also the page's "Enable file colors", "Use in editor tabs" and "Use in project view" (settings `file_colors.*`, on).
+- **Colours:** IntelliJ's names (Blue, Green, Orange, Rose, Violet, Yellow, Gray) as new theme tokens `file_colors.*` in both themes. IntelliJ also offers custom colours; those aren't built.
+- **Drawn:**
+  - In the tree, as the row's background under the selection: `TreeView::set_tints`, asked only for rows drawn and cached per node.
+  - In the editor tabs, as the pill's background when not selected: `TabItem::tint`.
+  - Worked out again only when scopes, Git status, the open files or the settings change. *(Corrected by D-739: it repainted the whole tree on every save and tab opened, colours or not, and read the folders' kinds from a scope view's part of the tree; tints also kept the old theme's colours.)*
+- **Not built:** colours in search results (IntelliJ's Find window rows). IntelliJ's default rows (Non-Project Files, Tests) aren't added; the list starts empty.
+- **Verified:** workbench test (the tab of a file in a coloured scope tinted, another not). **Live snapshot:** with a shared scope "Handlers" (`file:src//*&&!file:src/main.rs`) coloured Blue in `.oxide/scopes.toml`, its files' rows tinted and `main.rs` not; Project ▾ listed Project, the predefined scopes and Handlers, and choosing Handlers showed only `src/routes/*`, `error.rs`, `models.rs`, `state.rs` and `store.rs`.
 ### D-737 · Inspect Code from the Project view, and on named scopes
 
 Joins two parallel S13 branches once both had merged (D-712's Inspect Code, D-735's scopes):
@@ -10548,79 +10619,6 @@ Joins two parallel S13 branches once both had merged (D-712's Inspect Code, D-73
 - **Still not built:** per-scope severities in inspection profiles (built since in D-724).
 - **Verified:** the Project view's test. Inspect Code on `src` offered Directory(`src`) first and Project Files among the scopes. A `file:src/handlers//*` scope gave only the files under `src/handlers`.
 
-### D-681 · Markdown's Reformat Code reads blocks as the preview does, and formats only what a range touches
-
-A review of S10 (D-670 to D-680) found Reformat Code changing code and meaning: fenced code in a quote collapsed (`> echo   a    b`), indented code in a list item collapsed, a ```` ````md ```` fence closed by the ```` ``` ```` inside it, `+++` TOML front matter and `$$` math reformatted, consecutive link definitions joined when wrapping, a `(` that never closes gluing the rest of a paragraph into one word, and `rangeFormatting` formatting the whole document.
-
-- **Lines are classified from pulldown-cmark's blocks** (`format::classify`, with the preview's options plus `+++` front matter and math), not line heuristics: code blocks, HTML blocks, front matter and paragraphs holding display math are left as they are, wherever they are; tables, rules and headings inside a quote or list item are too (a heading in an item stays text at its indent); link reference definitions (`Kind::Definition`) are kept as written and spaced as text.
-- **No blank line is added inside a quote or list item**, and none is ever taken away where there was one (that would join two blocks).
-- **Code spans** are a backtick run to the next run of the same length (`code_spans`), so ``` ``a ` b`` ``` keeps its spaces; **a link's destination** is kept whole only from `](` to its matching `)`.
-- **Line endings** (CRLF) and a missing last newline are kept.
-- **Range formatting** formats the top-level blocks the range touches (a whole paragraph, list, quote or table; `format::top_blocks`) as a document of their own, and nothing else.
-- **Verified:** tests `code_and_verbatim_blocks_are_kept`, `definitions_and_parens_when_wrapping`, `range_formatting_is_its_blocks`; the reviewer's scratch tests (formatting cases, idempotence, a fuzz of every command at every offset) ran clean and weren't kept.
-
-### D-682 · Markdown's keys don't read the document on each keystroke
-
-Each keystroke in a Markdown file scanned every line above the caret for fences on the UI thread (34 ms at the end of 100,000 lines, the review measured).
-
-- **`keys::handle` first asks the line alone** whether the key could do anything of its own (a table row, a list item, a quote, Wrap on typing past the margin); a letter in prose returns at once.
-- **When it must know whether a fence holds the line**, `fence_open` reads the rope's chunks, passing over each line that can't be a fence after its first bytes (`memchr` to the next line; `memchr` added, pure Rust). Fences are read as CommonMark reads them: the closing one has the opening's character and is at least as long, and a backtick fence's info string has no backticks.
-- **Measured** (test profile, optimized; 100,001 lines, caret at the end): a letter 2.5 µs, Enter in a list item 0.57 ms (was 34 ms for any key).
-- **Not done:** asking the syntax tree instead. The key hook (D-674) gets only the text; the scan is fast enough that it isn't needed.
-- **Verified:** tests `keys_are_cheap_in_long_documents`, `fences_are_read_as_commonmark_does` (every chunk split of a document).
-
-### D-683 · Languages' editor commands act only in the editor with the focus; the floating toolbar moves as it scrolls
-
-- **Focus:** a language's command, its Insert popup on Generate and Fill Paragraph run and validate only when the active editor has the focus (`tree.focused()`; for validating, which has no tree, `EditorCommands::focused`, kept each frame). Before, ⌘B with the Project view or a search field focused made text bold in the last Markdown editor.
-- **The toolbar** (`sync_toolbar`) is keyed by (editor, selection, version): its buttons, and the copy of the text their `applies` needs, are worked out only when those change. Scrolling moves it (`move_overlay`, its old and new places repainted with its shadow); while the selection's start is out of the editor's view it's hidden, and shown again when it's back. Before, it was closed and made again every frame while scrolling, copying the whole buffer each time, and could sit outside the editor.
-- **Verified:** test `language_commands_need_the_focus_and_the_toolbar_moves` (focus elsewhere: no edit, no validation; toolbar moved 6 px with the same overlay, hidden scrolled out, back again), and `language_editor_commands` (now laid out and drawn, as the toolbar needs the editor's place).
-
-### D-684 · Markdown's Bold, Italic, Strikethrough and Code don't apply in links and code, as IntelliJ's
-
-D-675 bound ⌘B to Bold ahead of Go to Declaration, so in Markdown ⌘B never reached a link's target, though the user docs said to press it.
-
-- **IntelliJ** (`BaseToggleStateAction.isSelected`) disables the toggles when the caret or selection is in link text, a label, a destination, an autolink, a code span or a code fence; with no selection elsewhere they apply to the word at the caret. A disabled action lets the keymap's next one run.
-- **Here:** the commands have `applies` (`styles_apply`; `code_apply` allows a code span, where Code takes the backticks off), reading the paragraph around each end of the selection with pulldown-cmark (any `[x][y]` counted as a link) and the text above for fences. The workbench's `perform_action_without_cx` now asks a command's `applies` and returns false when it doesn't apply, so the keymap goes on: ⌘B on a link is Go to Declaration.
-- **Not as IntelliJ:** menus (validated without the tree or text) still show these enabled on a link; choosing one there does nothing.
-- **Verified:** tests `styles_apply_outside_links_and_code`, and the workbench test of D-683 (a command that doesn't apply returns false).
-
-### D-685 · Completion opens again after an item that asks for it
-
-The Markdown server's folder items carried `editor.action.triggerSuggest` (D-671 said "folders re-trigger"), but nothing handled it.
-
-- **`oxide_lsp::CompletionItem::retrigger`** is set for an item whose `command` is `editor.action.triggerSuggest` (VS Code's, which servers use for this); `completion::Choice` carries it, accepting such an item sets `Completion::take_retrigger`, and the workbench asks for completion again in that editor as ⌃Space would (`complete_now`). Generic: any server's items get it.
-- **Verified:** tests `completion_items_that_ask_again` (oxide-lsp) and `an_accepted_folder_asks_again` (accepting through the lookup).
-
-### D-686 · Enter on an empty nested list item moves it out a level
-
-IntelliJ's `MarkdownListEnterHandlerDelegate`: an empty top-level item is removed; an empty nested one is unindented, as ⇧Tab. D-674 deleted the whole line, indent included.
-
-- **Now** the item goes level with its parent, keeping its marker and task box, numbered after the parent when both are numbered; Enter again on a top-level empty item ends the list as before.
-- **Verified:** test `enter_on_an_empty_nested_item_outdents`.
-
-### D-687 · Commands run from Markdown: as written, under a POSIX shell for several, settings per project
-
-- **Commands are kept as written:** D-678 collapsed runs of spaces, which changed quoted arguments (`echo "a  b"`). Only `\` continuations are joined.
-- **Several lines** run under `set -e`, which only POSIX shells know: when `$SHELL` isn't one (fish, csh, nu…) they run in `/bin/sh`. A single command still runs in the user's shell.
-- **The two settings** commands need (detect, run from) were statics shared by every window: they're kept per project root now (`run::observe` reads `Settings::root`), a file taking its project's.
-- **Verified:** test `commands_settings_and_shells` (spaces kept, two projects' settings, which shells are POSIX).
-
-### D-688 · The Markdown server: explicit ids, links in headings, what it reads from disk; the preview's scroll and theme
-
-- **Renaming a heading with an explicit id** (`{#custom}`) renames its text only: links name the id, which doesn't change (`Heading::explicit_id`). Before, they were changed to the new text's anchor and broke.
-- **A link inside a heading** is followed (definition, usages): the link is looked for before the heading.
-- **What it reads:** the list of documents and their texts are kept (`Disk`) and read again only when the client says files changed: the language server now has `watch_files` (D-478's `didChangeWatchedFiles`), and closing a document drops its kept text. The walk deduplicates with a `HashSet` (it was O(n²) up to 20,000 files). Before, every Find Usages, rename and moved file walked and read the repository again.
-- **Never the home folder:** a `.git` in the home folder (dotfiles) made it the repository root, and the server walked the whole home folder. Markdown's `root_for` uses the document's folder then, and the server never walks the home folder or one above it.
-- **The preview's scroll sync** scrolls with `ScrollView::scroll_to_y` (new, `oxide-ui`): the drawn pixels move and only the exposed strip and the scrollbar repaint, as a gesture does. D-673 invalidated the whole pane on every scrolled frame.
-- **The preview's colours on a theme switch:** a `DocPopup`'s link, quote and text colours were fixed when its Markdown was read. It keeps its Markdown and reads it again in `theme_changed`.
-- **Verified:** tests `explicit_ids_links_in_headings_and_the_disk` (also: walked once for two searches, a new file found after `didChangeWatchedFiles`, a changed one read again; the home folder not searchable), `scrolled_from_outside_with_a_blit`, `theme_changes_read_the_text_again`. Server tests now delete their folders.
-
-### D-689 · Fill Paragraph fills only comments and plain text; toolbar and picker shadows and accessibility
-
-- **Fill Paragraph in a file without a fill of its own** (D-680) joined code lines and mangled `///` doc comments. As IntelliJ's, it now fills only a line comment (every line of the paragraph starting, after its indent, with the same marker; the longest one: the language's token, more of its last character, then `!`: `///`, `//!`, `//`, `##`, `#`), or a paragraph in a plain-text file (one no grammar reads). Elsewhere it says "Nothing to fill here: only comments and plain text".
-- **`FloatingToolbar` and `GridPicker` declare `overdraw()`** for their shadows (16 px), which they drew outside their bounds. The toolbar exposes each button to accessibility (a pressable button, with "has menu" for Set Heading Level).
-- **Nits:** `EditorView::select_range`'s doc comment was on `is_dragging`; the user docs write ⇧Enter as `{{keys:editor.startNewLine}}` (Enter, Tab and Backspace stay words, as on the other pages: they are no actions with titles); the platform's Editor and File previews pages no longer name Markdown.
-- **Verified:** test `fill_never_touches_code`.
 ### D-738 · Scopes reviewed: references resolved once, Exclude bracketed, names and the shared file
 
 A review of D-735 found a freeze, a wrong pattern and lost edits.
@@ -10652,6 +10650,81 @@ A review of D-733 to D-737 and their hand merges found these. Each is fixed with
 - **Reformat Code on folders counts honestly:** a file still unsaved after its batch is a failure, named in the notice ("Reformatted 1 file; 1 file couldn't be saved (README.md)").
 - **Find Usages of a file:** requests given up on when the wait ends are remembered, and their late answers are dropped from `will_rename_results` as they come. Before, they lingered, put back by `poll_move` each frame.
 - **Verified:** workbench tests `a_scope_view_stays_right_when_worked_out_again` (fails with the old `scope_facts`), `file_colours_repaint_only_when_they_change` (paint damage), `a_whole_file_bookmark_survives_an_edit`, `the_menu_rows_do_their_work` (the selection scope), `find_usages_of_a_file_shows_what_names_it` (end to end through a language's `file_refs`; no server), `reformatting_a_folder_counts_honestly`, `behavior_options_follow_their_settings` (a real click on a row with `on_preview` installed opens the file with Open Files with Single Click on, the focus staying in the tree; off, it doesn't); `inspect_code` `scopes_find_their_files` (Selection); `oxide-ui` `tints_follow_a_theme_switch`.
+### D-750 · Project trust and Safe Mode (for Chris to check before it ships)
+
+IntelliJ's project security (RustRover's `project-security.html`): a project OxIDE doesn't know opens in Safe Mode and asks "Trust and Open Project 'name'?" with **Don't Open**, **Preview in Safe Mode** and **Trust Project**, and "Trust all projects in '…' folder". Closes S13's three entries for it (§1, §2 Project security, §5 JavaScript).
+
+- **What's trusted** (`oxide_workbench::trust`): projects trusted one by one in the data folder's `trusted.json`; Trusted Locations, the global setting `trust.locations` (Settings ▸ Appearance & Behavior ▸ Trusted Locations, folders separated by `;`, `~` allowed); and a linked Git worktree of a trusted repository (read from its `.git` file and `commondir`, running nothing; *corrected by D-756*: as first built, any folder's `.git` file could claim a trusted repository and be trusted, now only a worktree git made, whose admin folder points back at it, counts), so agents' worktrees and Git ▸ New Worktree don't ask. A project New Project makes is trusted. Cloned projects ask, as IntelliJ's.
+- **The question** is asked by the project's own window (`safe_mode.rs`): the window opens in Safe Mode with nothing run, and the dialog shows on its first frame. Don't Open closes the window (the welcome screen shows if it was the last).
+- **What Safe Mode holds** (`Workbench::enter_safe_mode`), what IntelliJ's holds for OxIDE's parts (*corrected by D-757 to D-759*: as first built, opening an untrusted project still ran programs it chose: the run configuration types' detection, Cargo's `cargo metadata` under its `rust-toolchain.toml` among them; Settings ▸ Rust's toolchain lines ran `rustc` and `rustup` there; a debug plan was made, and a launch's steps run, before the hold; preview links opened any scheme; Inspect Code's Uncommitted Files read the repository past `Git::hold`):
+  - **profiles:** none active (`apply_profiles` chooses none), so no sync, no build tool, no profile tool window, commit check, Run Anything command, live preview or build;
+  - **language servers:** none start (`Analysis::hold`); rust-analyzer runs build scripts and proc macros, and others run what the project names;
+  - **runs, tests, builds and debugging:** held where they start (`start_run`, `start_build`, and since D-757 a launch with its steps before launch in `launch_top` and debugging before its plan in `debug_now`), each asking "Trust Project?"; Trust Project does what was asked, Cancel drops it (and launches waiting on it);
+  - **version control:** off entirely, as IntelliJ's (`Git::hold`; a repository's config can name programs git runs); its actions and the Git and Commit windows ask to trust first;
+  - **coding agents:** their processes don't start (`Agents::held`; they read the project's own settings, hooks and MCP servers); a chat opened asks once.
+  - Not held: the terminal (yours, as in IntelliJ; it starts your shell in the project's folder, whose setup may run things there: D-763), syntax colours, search, Local History, the plugins (none come from a project: they're installed in OxIDE's data folder).
+- **Showing it:** "Safe Mode" in the title bar (a click asks to trust), and a banner over the editors (IntelliJ's editor notification) with **Trust Project…** and **Read more** (the new `project-security` page). Find Action has **Trust Project…** (`ide.trustProject`). The banner is a platform mechanism a profile can use too (`profile::EditorNotice`, D-753).
+- **Trusting** leaves Safe Mode in place, no reopening: the profiles are applied (their tasks get the settings, then start: a fix for D-345's switch too, which started a task without them), servers start on the next sync, Git reads the repository, held things run.
+- **Tests and snapshots aren't asked:** the trust store is never read or written under `cfg(test)`, the workbench is trusted unless `enter_safe_mode` is called, and snapshots trust their project unless `OXIDE_SNAPSHOT_TRUST=ask` (the store decides and asks, as live) or `safe` (Safe Mode, not asked). Live runs with a scratch `OXIDE_STATE_DIR` ask once per project.
+- **For Chris to decide:**
+  - Projects you've already opened ask once each the first time; IntelliJ trusted those opened before the feature. Grandfathering the recent projects would be one line in `trust::load` (not done: the task said not to add any of your projects to a real store).
+  - Trusted Locations are a `;`-separated field, as configurations' environment variables are; IntelliJ's page is a list with + and −. OxIDE's settings have no list editor yet.
+  - Safe Mode holds language servers entirely. IntelliJ's own analysis still works in Safe Mode; OxIDE's is the servers', so in Safe Mode there's no completion or errors (syntax colours only).
+- **Not built:** IntelliJ's Startup Tasks review (OxIDE has no startup tasks a project can carry), File Watchers and database connections (OxIDE has neither).
+- **Verified:**
+  - **Workbench test** `safe_mode_holds_what_runs_until_trusted`: the banner; a run held and asked, Cancel dropping it; Git ▸ Fetch and a run held together, Trust Project running the run; the banner gone; "Trust and Open Project?"'s Don't Open closing the window. `trust` tests: projects, locations (and their text), worktrees of trusted and untrusted repositories.
+  - **Live snapshots** (a copy of `fixtures/axum-service`, a scratch state folder, `OXIDE_SNAPSHOT_TRUST=ask`): the dialog over the window, Safe Mode in the title bar and the banner, no rust-analyzer started (the first run showed one started: `set_language_servers` replaced the held `Analysis`; fixed); Preview in Safe Mode then Run asking "Trust Project?" for the build before launch; Trust Project writing `trusted.json` and starting the Rust profile (Cargo window, its status bar choices) and rust-analyzer, the banner gone.
+  - Not verified live: Git held in a repository (the copy has none; the test covers the action), an agent's chat asking.
+  - *Corrected by D-757:* that live check counted only rust-analyzer's processes, so it missed what else ran (`cargo metadata` for the run configurations, under the project's own toolchain). D-764 re-verified it counting every child process through stub tools.
+
+### D-751 · The project's environment variables
+
+RustRover's Rust ▸ Environment variables, as a platform setting: `project.env` (per project, Settings ▸ Build, Execution, Deployment ▸ Environment Variables), `NAME=value` pairs separated by `;` as configurations' are (`run_configs::parse_env`), read with `settings::project_env`.
+
+- **Where they go, under each command's own** (which win): runs and tests (`start_run`), builds (`start_build_now`), debugging (the debug plan's build, and the launch's `env`: an object for adapters that take one, else `NAME=value` strings, `debug::with_env`), every language server (`Analysis::set_env`; changing them restarts the running ones), and the profiles' tools, which read the setting themselves: Rust's Cargo sync and rustfmt (a change syncs again).
+- **Why the platform's:** every language's tools want it, and a profile can't put a platform mechanism on its own page; the Rust page in the docs points to it.
+- **Verified:** the workspace's tests; not run live with a variable set.
+
+### D-752 · New Rust File, Rust Module and Cargo Crate
+
+RustRover's New ▸ items (`rust-add-files-and-crates.html`).
+
+- **The platform's part:** `language::NewItem`, an item New ▸ makes from a name and a choice (titles under the field, ↑ and ↓ or a click choose, `status::GoToLine::show_kinds`), contributed by languages (`LanguageContributions::new_items`) and profiles (`Contributions::new_items`, while active); listed with the kinds of file by title. It writes files and runs no tool.
+- **Rust's** (`new_items.rs`): **Rust File** (Attach to module, as public, Don't attach) replaces D-426's plain Rust File; a path `a/b/c` makes `mod.rs` modules between, each declared above; `x/mod` makes a folder's module. **Rust Module**: public or private, `x.rs` or `x/mod.rs`. The parent module is the folder's `mod.rs`, `lib.rs` or `main.rs`, else the `dir.rs` beside it; `mod x;` goes after the last top-level `mod` line, else after the header's doc comments and inner attributes (intellij-rust's placement; read with the grammar since D-760). A file whose module isn't found isn't declared, as RustRover's.
+- **Cargo's** (`tooling/rust/new_crate.rs`, the profile's): **Cargo Crate**, Binary or Library, written as `cargo new` writes (D-376's templates, without `.gitignore`), added to the nearest `[workspace]`'s `members` in the manifest's own style (one line or one a line; edited with `toml_edit` since D-761) unless a glob there or `exclude` covers it, as `cargo new` does; `edition.workspace = true` when the workspace sets one.
+- **The banner for a file in no module** came with D-753's notifications: "This file isn't in the module tree" with **Attach file to …** (`new_items::unattached`: not a crate root, not named by a `#[path]`, its parent module found and not declaring it).
+- **Also in the tree's menu:** New ▸ there lists the languages' kinds and items too, as the header's New does (it had File and Directory only).
+- **Not built:** New ▸ on a file making a child module of it (here it's the file's folder, as for every New ▸).
+- **Verified:** tests for the placements (after the last `mod`, after the header, comments after a declaration, nested `mod` inside items ignored), files attached privately, publicly and not, nested paths, 2018-style folders, modules of each kind, members added and covered, crates in a workspace.
+
+### D-753 · Attach and detach Cargo projects; notifications over the editors
+
+RustRover's Attach / Detach Cargo Projects (`rust-attach-cargo-projects.html`), and the platform's editor notifications they need.
+
+- **The platform's:** `profile::EditorNotice` (IntelliJ's `EditorNotificationProvider`): a profile's notice for the active file, shown in D-750's banner when Safe Mode's isn't, asked again only when the active file, the settings or its `generation` change. `FileAction` rows in the Project view's menu; `BackgroundTask::take_settings` and `take_file_choices` (a task sets project settings, or asks for a file with the window's panel and gets an action carrying its path). An `Action`'s id carries a path after a prefix (`cargo.attachProject:/…/Cargo.toml`): actions' ids may be owned strings.
+- **Rust's:** the Cargo projects are the project's own `Cargo.toml` unless detached, then the attached ones (`cargo.attached`, `cargo.detached`, per project, relative paths separated by `;`); each syncs with its own `cargo metadata --manifest-path` as a step. The Cargo window shows each as a node with its packages under it when there's more than the project's own (unchanged otherwise); + attaches (a file panel), − and a project's menu detach; a `Cargo.toml`'s menu in the Project view has Attach Cargo Project. The profile now also turns on for a folder holding Cargo projects (a subfolder with a `Cargo.toml`).
+- **Banners:** a Rust file in no attached Cargo project: "Attach Cargo.toml" (the nearest manifest above it, or a file panel); a file in no module (D-752).
+- **Not built:** RustRover's "Attach Cargo Projects" dialog on first open of an unusual layout (the banner and the profile turning on cover finding them) and its two Advanced Settings; detaching doesn't stop rust-analyzer serving a detached project's files (each file's server is its own workspace's, D-065).
+- **Verified:** tests (projects attached, detached, missing; attach and detach writing the settings; the window's rows grouped by project with their parents, depths and projects; files found unattached and attached). Live snapshots (a folder of two Cargo projects, copied to `/tmp`): the banner on `a/src/main.rs`; its link wrote `cargo.attached = "a/Cargo.toml"` and the banner went. The Cargo window itself didn't show in snapshots (neither `action:toolwindow.cargo` nor a click on its stripe button opened it, in this project or in `axum-service`; not looked into further).
+
+### D-754 · The Rust toolchain in Settings
+
+RustRover's Settings ▸ Rust toolchain fields (`rust-toolchain.html`).
+
+- **What's shown** (Languages & Frameworks ▸ Rust ▸ Toolchain; the Cargo profile's settings since D-758, as finding it runs the project's toolchain): **Toolchain** (rustup's own choice, or one rustup has installed, per project), **Toolchain version**, **Toolchain location**, **Standard library**, and **Install Rustup** and **Download via Rustup** buttons.
+- **The platform's:** settings `Kind::Info` (a line worked out as the page draws; it mustn't wait) and `Kind::Button` (performs an action), never stored; `Contributions::run_env`, a profile's environment from the settings, under the user's `project.env` everywhere D-751's goes (runs, builds, debugging, servers).
+- **Rust's** (`tooling/rust/toolchain.rs`): `rustc --version`, `--print sysroot`, `rustup which cargo`, `rustup toolchain list` and `show active-toolchain` run on a thread once per project and choice and kept; lines say "Looking…" until then. The choice becomes `RUSTUP_TOOLCHAIN`. The buttons run `curl … sh.rustup.rs | sh -s -- -y` and `rustup component add rust-src [--toolchain]` in the Build window's Toolchain tab (the profile's task), then look again. Banners: no toolchain ("Set up toolchain", opening the page), no standard library sources ("Download via Rustup").
+- **Not built:** the buttons work while the Rust profile is active (its task runs them), not on a project without Cargo; the toolchain update notification and WSL toolchains (Low, separate gaps).
+- **Verified:** tests (rustup's list parsed, the commands, this machine's toolchain found once and kept, read-only; a page's Info line and Button drawn and not stored). The New Project dialog showed this machine's toolchain live (below). Not run: Install Rustup and Download via Rustup (they'd change this machine's toolchains). The Settings window isn't in snapshots (a window of its own).
+
+### D-755 · More Rust project templates, with the toolchain
+
+RustRover's New Project for Rust (`create-new-rust-project.html`, `rust-project-templates.html`).
+
+- **Templates:** Procedural Macro (intellij-rust's proc-macro quickstart: `syn`, `quote`, `proc-macro2`, a `#[derive(HelloMacro)]`) and WebAssembly Lib (the wasm-pack template: `cdylib` and `rlib`, `wasm-bindgen`, the panic hook, a browser test, its `.gitignore`), beside Binary and Library. Written directly, as D-376's are: RustRover runs cargo-generate for these two.
+- **The toolchain:** `ProjectTemplate::details`, lines under the template found off the UI thread (the window woken when they are): Rust's say the toolchain's version, its location and whether the standard library's sources are installed, or "N/A" and how to install it.
+- **Not built:** custom cargo-generate templates from a Git URL and installing cargo-generate: New Project's templates write files and run no tool (D-376), and running `cargo generate` (from the network) is Chris's call to make. Install Rustup inside New Project (the dialog says where it is: Settings ▸ Rust, D-754).
+- **Verified:** tests (the templates' files); live snapshot of New Project with the Procedural Macro and WebAssembly Lib templates chosen, showing "Toolchain: rustc 1.98.0 …", the location and "Standard library: installed (rust-src)" (first attempt's lines overflowed the dialog: shortened, the form widened to 460 px).
 ### D-756 · A worktree is trusted only if git made it (corrects D-750)
 
 The review of D-750 found that any folder could make itself trusted: its `.git` file said `gitdir: meta`, its `meta/commondir` named a trusted repository's `.git`, and `trust::main_worktree` took that repository as its main working tree, checking only that the path ended in `.git`. Paths that didn't exist were compared as text, so `…/trusted/x/../../elsewhere` passed `starts_with`.
@@ -10719,79 +10792,6 @@ Closes the review's C3: D-750's live check counted only rust-analyzer's processe
 - **Trusted at that question:** `trusted.json` written; then `cargo --version` and `cargo metadata` (Cargo's sync), `cargo metadata --no-deps` (detection), `rustc -vV`, the git filter (six times: the status read) and the Markdown command all ran. Things start.
 - **The spoof:** a scratch store trusting a real repository; a folder whose `.git` is `gitdir: meta`, `meta/commondir` naming that repository's `.git` and `meta/gitdir` pointing back at the folder opened with the trust dialog (untrusted); a worktree `git worktree add` made of that repository opened trusted, no dialog.
 - **Not verified live:** Settings ▸ Rust in Safe Mode (the Settings window isn't in snapshots, D-754; the settings aren't declared while the profile is off, which the profile switch's code covers); Swift, Go and Xcode detection (no such project here; the same `detect_run_configs` gate); the debug hold (the test).
-### D-715 · Suppression comments: one parse a text, kept; Rust's file and module suppressions
-
-- **What:** fixes to D-710's suppressing, after S13's review:
-  - **One parse a text** (`Resolver::suppressor`, `Suppressor`): the `noinspection` comments are found with a scan of the text, and only those naming an id among the problems (or `ALL`) count. The language's scopes for all of them come from one call (`InspectionContribution::scopes` now takes every offset: `fn(&str, &[usize]) -> Vec<Vec<SuppressScope>>`), and each comment covers the lines of the scopes starting on the line after it. A problem is then suppressed by a line lookup. The result is kept per file and the text's hash (`suppressor_cached`), so a text's problems shown again cost no parse. Before, each problem of a file with any `noinspection` comment called `Resolver::suppressed`, which parsed the whole file with tree-sitter: 5 ms a call on 5,000 lines, about 7 s for 1,430 typos, on the UI thread.
-  - **Big files on a worker:** a text over 5,000 lines (`BIG_TEXT`, as D-209's syntax thread) is parsed on a worker when the analysis asks; meanwhile the file's last suppressor is used, and when the new one is in the file's problems are shown again (`Analysis::show_resuppressed`).
-  - **Rust's scopes** (`oxide-lang-rust/src/inspections.rs`): the file's items found with a binary search and the rest with a cursor, not tree-sitter's `parent`/`prev_named_sibling`, which walk a node's siblings from the first (1,000 lookups on a 6,000-line file were 16.6 ms that way). A scope's first line is its first attribute's, so a comment above `#[test]` is above the function.
-  - **Comments cover their scope:** a comment above a statement covers the lines it spans (nested statements too), as IntelliJ's does. Before, only the innermost statement around a problem was looked at.
-  - **The file's `#![allow]`** goes after the file's leading comments and inner attributes as the tree has them (`inner_attribute_item`), so a `#![cfg_attr(…)]` over several lines is one; it went inside it before. It's named **Suppress for file**; an inline `mod`'s `#[allow]` is **Suppress for module** (both were "Suppress for module", twice in an inline module).
-- **Measured** (release test, a 6,002-line file with 1,001 comments and 1,500 problems looked up, machine under load): first suppressor 7.8 ms, the same text again 30 µs; over 5,000 lines with a worker, asking returns in 0.14 ms. Tests: `suppressing_many_problems_parses_once`, `the_file_attribute_goes_after_a_multi_line_inner_attribute`, `an_inline_module_and_the_file_are_named_apart`, `a_comment_above_attributes_is_above_their_item`, `comments_suppress_before_a_scope_or_at_the_top`.
-- **Revisit:** if the editor's own syntax tree can be lent to the analysis, the parse could go.
-
-### D-716 · Cargo Check takes no lint flags
-
-- **What:** D-711 put the inspection profile's lints after `--` for either tool. With Cargo Check, turning off a lint that's on by default (`dead_code`) gave `cargo check -- -A dead_code`, which cargo refuses: rust-analyzer's check and Run External Linter failed. Now only Clippy gets them (`lint_flags` returns none for Cargo Check). With Cargo Check, the profile still hides a lint turned off (as it hides any inspection), and a lint off by default and turned on isn't reported.
-- **Why not `RUSTFLAGS`:** changing it rebuilds every crate, and it replaces the project's own (`.cargo/config.toml`'s `rustflags` and the environment's). RustRover's Cargo Check takes no lint flags either.
-- **Also:** only a profile's setting for everywhere becomes a flag; settings in scopes (D-724) can't be said on a command line.
-- **Test:** `a_default_on_lint_turned_off_never_breaks_cargo_check`.
-
-### D-717 · No "Fix all" for typos
-
-- **What:** `InspectionDef::batch` (default on): ⌥⏎ offers "Fix all '…' problems in file" only for inspections whose fixes need no choice. Typo's is off: Fix all applied each typo's first suggestion, which is often wrong. `fix_local_all` refuses such an inspection too (Code Cleanup never takes Typo: it isn't a cleanup inspection).
-- **Why:** IntelliJ doesn't offer it either. Its `CleanupInspectionIntention` ("Fix all … problems in file") is available only for a fix that starts in a write action, is a `BatchQuickFix` or a `ModCommandQuickFix` (`platform/lang-impl/…/CleanupInspectionIntention.java`, read on GitHub). The spellchecker's fixes are none of these: `ChangeTo` is an intention with a choice of words (`DefaultIntentionActionWithChoice`), and `RenameTo` and `SaveTo` return false from `startInWriteAction` (`spellchecker/src/com/intellij/spellchecker/quickfixes/`).
-
-### D-718 · Inspect Code reads its files on the worker and opens them a few a frame
-
-- **What:** D-712's run found its files on a worker but then read up to 1,000 of them, made their editors (a parse each) and opened them all in one frame on the UI thread. Now the worker also reads the texts of the files no editor has open (`FoundFiles`), and each frame opens hidden editors for 4 ms at most (at least one), the rest the next frame, before the run goes on to wait for the servers.
-- **Test:** `inspect_code_opens_its_files_over_frames` (one a frame in tests: the six files' editors opened over six frames, all their problems found).
-
-### D-719 · Fix All resolves a chosen fix without its edit; Code Cleanup's rounds
-
-- **What:**
-  - **Resolving:** OxIDE advertises `codeAction.resolveSupport` for `edit`, so a server may send an action without its edit. Fix All (and Code Cleanup through it) kept only actions with an edit. Now each problem's fix is chosen first (`choose_fixes`: a quick fix with an edit, or with `data` to resolve it), and a chosen one without its edit is resolved (`codeAction/resolve`) before the edits are merged. A failed resolve counts as no fix.
-  - **Checked live first:** rust-analyzer 1.98 on a copy of axum-service (`/tmp/oxide-s1/fix-s13a/axum`, `src/probe.rs` with two unused `mut`s), through `LspClient` with OxIDE's capabilities. For each `unused_mut` problem, both quick fixes came with their edits: rust-analyzer's own "Remove unnecessary `mut`" and rustc's "remove this `mut`". Only the assists ("Remove `mut` keyword", kind `refactor`; "Insert explicit type", `refactor.rewrite`) came without edits, and Fix All leaves those out anyway. So the review's case (rust-analyzer's quick fixes dropped) **didn't reproduce**. Resolving stays, for servers that send quick fixes lazily, as LSP allows. Then in the release app (headless snapshot, state and target folders of its own): **Silent Code Cleanup** on `probe.rs` removed both `mut`s through the server's fixes ("Code Cleanup: 2 problems fixed"). Not checked live: `unused_braces` (neither the probe's pulled problems nor the app's run had it in the time they waited; the braces stayed).
-  - **Code Cleanup's rounds:** after OxIDE's own fixes change a file, the run waits until its server has been sent the new text and has answered with its problems, and the local passes have run on it (up to 10 s), before asking for the server's fixes (they were asked with the problems of the text before). A local fix that changes nothing (`Some(0)`: all its fixes overlap) no longer counts as a change, which had re-queued the file for ever, and a file gets at most eight rounds (`MAX_ROUNDS`).
-- **Tests:** `fixes_without_edits_are_chosen_for_resolving`, `fix_all_takes_one_fix_per_problem_and_skips_overlaps`, `inspect_code_and_cleanup_over_the_project`.
-
-### D-723 · Languages' words for the spellchecker; dictionaries read on a worker
-
-- **What:**
-  - **`LanguageContributions::dictionary`:** a language's words (one a line, `#` comments) that the spellchecker knows in any file, merged on a worker (`Spelling::set_language_words`). The platform's `programming.dic` named Rust's tools and types (`rustc`, `rustfmt`, `rustup`, `cargo`, `clippy`, `serde`, `usize`, `isize`…) and other languages' (`javascript`, `tsx`, `jdk`, `jvm`, `py`, `kwargs`, `constexpr`, `docker`, `dockerfile`); those moved to `dictionary.dic` in `oxide-lang-rust` (with `rustdoc`, `tokio`, `borrowck`, `cdylib`…), `-typescript`, `-java`, `-python`, `-c` and `-docker`. `profile_boundary`'s `platform_dictionary_names_no_language` checks the platform's list against its forbidden words and those names. Plugins don't get it yet (no manifest field): no plugin language has needed one.
-  - **No disk on the UI thread:** the user's dictionaries and the languages' words are read and merged on a worker when they change (the settings name others, a language's list is set), and swapped in under a brief write lock; the files' times are looked at again on the passes' workers every 5 s at most. Checking a word only reads what's merged (`Spelling::extra`), so the commit message box no longer reads files or asks their times on the UI thread, nor waits on the lock the passes held while reading. A reload has the files inspected again.
-- **Tests:** `custom_dictionaries_plain_or_hunspell` (not read until a worker reads them; kept when the files go until a worker looks again), `dictionaries_and_language_words_load_on_a_worker`, `platform_dictionary_names_no_language`.
-- **Not moved:** ⌥⏎'s suggestions in the commit box are still worked out on the UI thread when asked (a search of the dictionary by length, kept per word); that's once per ⌥⏎, not per keystroke.
-
-### D-724 · Inspection settings in scopes
-
-- **What:** IntelliJ's per-scope tool states, now that named scopes exist (D-735; D-710 and D-737 left them out):
-  - **The model:** `Entry::scopes`, an inspection's settings in scopes in order (`ScopedEntry`: the scope's name, on or off, a severity). The first scope holding a file decides for it; else the inspection's own setting ("everywhere else"). Kept in profiles' JSON and in `.oxide/inspections.toml` (`scopes = [{ scope = "…", enabled = …, level = "…" }]`).
-  - **Resolving:** the resolver has the project's scopes, every predefined and named one, matched as the project is now (`Resolver::with_scopes`, from the Project view's facts); `enabled_in` and `level_of_in` are asked per file by the analysis, the local passes (their `enabled`) and Inspect Code (its run's profile). When the profile has settings in scopes, a change of what scopes are matched against (the project's folders and scopes, the version control's changes, the open and current files) matches them anew; files' problems are shown again only if a file's deciding scopes changed (`sync_inspection_scopes`).
-  - **Settings ▸ Editor ▸ Inspections:** under the selected inspection, its scope rows (checkbox with the scope's name, severity, ↑, ↓, Remove), then its own severity, labelled **Everywhere else** once there are rows, and **Add scope…** listing the scopes it has no row for; a new row starts as the inspection is everywhere else. Renaming a severity carries scope rows along.
-- **Differs from IntelliJ:** its list shows a checkbox per scope under an inspection, and its "In All Scopes" menu edits the scopes' order for all inspections at once; OxIDE's rows are in the description pane, ordered per inspection. ⌥⏎'s Disable inspection and Disable highlighting, keep fix change the setting for everywhere, as the list's checkbox does. Only the setting for everywhere becomes a linter flag (D-716).
-- **Tests:** `settings_in_scopes_decide_for_their_files` (the first scope decides, else its own; round trips through the settings and TOML), the page's test (added as the inspection is, changed, ordered, removed).
-
-### D-728 · crates.io, Cargo.toml and spelling: the review's smaller fixes
-
-- **What:**
-  - **Crate names checked first:** a name that can't be a crate's (`[A-Za-z0-9_-]`, up to 64 bytes, `valid_name`) isn't looked up (no such crate). `index_path` slices by characters: a non-ASCII dependency name (`"café" = "1"`) panicked the pass's worker before.
-  - **Offline and captive portals:** a failed fetch uses the answer kept on disk however old, trusted for a minute before trying again. A 200 answer that isn't the index's lines or the search's JSON (a portal's page) is a failure, never kept as "no such crate" or an empty search.
-  - **Cache file names:** escaped (`%XX`) rather than replaced, so `serde json` and `serde_json` no longer share a file.
-  - **User-Agent:** `OxIDE/<version> (Cargo.toml completion and version hints)`. crates.io's data access policy asks for a User-Agent naming the application and recommends contact details. OxIDE has no public address yet, so there's none (Chris's to add when there is).
-  - **At most four fetches at once** (a queue and up to four workers), where every dependency started a thread and a `curl` before.
-  - **One file looked at again:** a download a pass waited for wakes that file's passes alone (`LocalRunner::again_handle_for`), a moment (250 ms) after the last such answer. Before, each answer re-inspected every open file: 100 dependencies made 100 rounds.
-  - **CRLF:** a bare value (`true`) ends at `\r` too; read from disk with Windows line endings, `optional = true` wasn't true.
-  - **Unused dependencies:** the name a dependency goes by in the sources is its key when renamed (`package = …`), else its library's name from its own manifest (`[lib] name`: `md-5` is `md5`, `rust-ini` is `ini`); a dependency whose manifest isn't there (not downloaded) isn't judged, rather than wrongly offered for removal.
-  - **Snapshots:** without `OXIDE_STATE_DIR`, caches go to a temporary folder of the run's (`state::cache_dir`), not the data folder.
-  - **Spelling:** runs of letters and digits that are numbers (`0x…`, hexadecimal digits with a digit among them: hashes, UUIDs' parts) aren't checked (`0xdeadbeef` was the typo `xdeadbeef`); a Hunspell cross product applies the prefix's strip and condition to the suffixed form.
-- **Tests:** `names_are_checked_before_any_lookup`, `offline_and_portal_answers`, `fetches_are_capped`, `names_outside_ascii_dont_panic`, `crlf_and_lib_names`, `inspections_with_their_fixes` (`md-5` used as `md5`, `rust-ini` not judged), `a_download_reinspects_only_its_file`, `hex_hashes_and_uuids_are_left_alone`, `cross_products_strip_and_check_the_prefix`.
-
-### D-729 · The status bar's choices' labels, asked for when the settings change
-
-- **What:** the status bar asked each profile's choice for its label every frame in `will_draw`; Rust's external linter's built the inspection store and walked about 1,067 lints for it (94 µs a frame, the review measured). Labels are now kept with the settings' version they're for (`status_labels`), and asked for again when it changes or the choices do. The linter's label also reads only its two settings.
-- **Test:** `status_choices_switch_settings` (asked once over three frames, again after a setting changed).
-
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
