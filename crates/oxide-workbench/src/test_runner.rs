@@ -53,6 +53,13 @@ pub trait TestOutput {
         None
     }
 
+    /// Where a test is, when its reader knows (the tests a task reports
+    /// with their places, D-830): a file and its 0-based line. Go to
+    /// Source uses it before looking the name up among the ▶s.
+    fn location(&self, _name: &str) -> Option<(std::path::PathBuf, usize)> {
+        None
+    }
+
     /// The tree's levels for a test's name (its groups, then the test);
     /// by default its `::`-separated segments.
     fn segments(&self, name: &str) -> Vec<String> {

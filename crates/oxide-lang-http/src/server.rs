@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use crate::client::env::Environments;
 use crate::client::parse::parse;
-use crate::client::vars::{DYNAMIC, Resolver, completions, variable_at};
+use crate::client::vars::{DYNAMIC, Resolver, variable_at};
 
 /// The command that starts it.
 pub const COMMAND: &str = "oxide-http";
@@ -128,7 +128,7 @@ impl Server {
                         "hoverProvider": true,
                         "definitionProvider": true,
                         "semanticTokensProvider": {
-                            "legend": { "tokenTypes": ["responseReference"], "tokenModifiers": [] },
+                            "legend": { "tokenTypes": TOKEN_TYPES, "tokenModifiers": [] },
                             "full": true,
                         },
                     },
@@ -173,7 +173,7 @@ impl Server {
             }
             "textDocument/semanticTokens/full" => {
                 let (_, text, _) = self.at(p)?;
-                json!({ "data": reference_tokens(&text) })
+                json!({ "data": tokens(&text) })
             }
             _ => return None,
         })
@@ -224,7 +224,27 @@ impl Server {
         if let Some((range, _)) = variable_at(text, at) {
             let file = parse(text);
             let (_, env) = self.env_vars(path);
-            return completions(&file, &env)
+            // Variables scripts set: this session's globals (with their
+            // values), and the names the file's scripts set.
+            let globals = crate::scripts::globals_for_file(path);
+            let (set_global, set_request) = crate::scripts::names_set(text);
+            let mut scripted: Vec<(String, String)> = globals
+                .vars
+                .iter()
+                .map(|(k, v)| (k.clone(), format!("Global: {}", crate::scripts::as_text(v))))
+                .collect();
+            scripted.extend(
+                set_global
+                    .into_iter()
+                    .map(|n| (n, "Global variable, set by a script".into())),
+            );
+            scripted.extend(set_request.into_iter().map(|n| {
+                (
+                    n,
+                    "The request's variable, set by its pre-request script".into(),
+                )
+            }));
+            return crate::client::vars::completions_with(&file, &env, &scripted)
                 .into_iter()
                 .map(|(name, detail)| {
                     let kind = if name.starts_with('$') { 3 } else { 6 };
@@ -341,10 +361,23 @@ impl Server {
                 lines.push(format!("`{n}`{mark}: `{v}`"));
             }
         }
+        let globals = crate::scripts::globals_for_file(path);
+        if let Some(v) = globals.vars.get(name.as_str()) {
+            lines.push(format!(
+                "Global (set by a script): `{}`",
+                crate::scripts::as_text(v)
+            ));
+        }
+        let global_vars: Vec<(String, String)> = globals
+            .vars
+            .iter()
+            .map(|(k, v)| (k.clone(), crate::scripts::as_text(v)))
+            .collect();
         if lines.is_empty() {
             lines.push(format!("**{name}**: unresolved variable"));
         } else if let Ok(v) =
             Resolver::new(&file, envs.vars(chosen.as_deref()), Resolver::system_env())
+                .with_globals(global_vars)
                 .resolve(&format!("{{{{{name}}}}}"))
             && !name.starts_with('$')
         {
@@ -400,6 +433,266 @@ impl Server {
         }
         found.sort_by_key(|(c, _)| !*c);
         found.into_iter().next().map(|(_, l)| l)
+    }
+}
+
+/// The semantic tokens' types: `<>` references, and scripts' JavaScript
+/// (D-830; the grammar doesn't read scripts).
+pub const TOKEN_TYPES: &[&str] = &[
+    "responseReference",
+    "keyword",
+    "string",
+    "number",
+    "function",
+    "property",
+    "variable",
+    "scriptComment",
+];
+
+/// The file's semantic tokens: references and scripts, in order.
+pub fn tokens(text: &str) -> Vec<u32> {
+    // (line, UTF-16 column, length, type), absolute.
+    let mut all: Vec<(u32, u32, u32, u32)> = Vec::new();
+    let refs = reference_tokens(text);
+    let (mut line, mut col) = (0u32, 0u32);
+    for t in refs.chunks(5) {
+        if t[0] > 0 {
+            col = 0;
+        }
+        line += t[0];
+        col += t[1];
+        all.push((line, col, t[2], t[3]));
+    }
+    all.extend(script_tokens(text));
+    all.sort();
+    let mut out = Vec::with_capacity(all.len() * 5);
+    let (mut pl, mut pc) = (0u32, 0u32);
+    for (l, c, len, ty) in all {
+        let dc = if l == pl { c - pc } else { c };
+        out.extend([l - pl, dc, len, ty, 0]);
+        pl = l;
+        pc = c;
+    }
+    out
+}
+
+const JS_KEYWORDS: &[&str] = &[
+    "async",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "export",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "from",
+    "function",
+    "if",
+    "import",
+    "in",
+    "instanceof",
+    "let",
+    "new",
+    "null",
+    "of",
+    "return",
+    "static",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typeof",
+    "undefined",
+    "var",
+    "void",
+    "while",
+    "with",
+    "yield",
+];
+
+/// Scripts' JavaScript as tokens: keywords, strings, numbers, calls,
+/// properties, names and comments (absolute line, UTF-16 column, length,
+/// type).
+fn script_tokens(text: &str) -> Vec<(u32, u32, u32, u32)> {
+    use crate::client::parse::Script;
+    let f = parse(text);
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out = Vec::new();
+    let scripts = f.shared.iter().chain(
+        f.requests
+            .iter()
+            .flat_map(|r| r.pre_scripts.iter().chain(&r.handlers)),
+    );
+    for s in scripts {
+        let Script::Inline {
+            text: src,
+            line,
+            column,
+        } = s
+        else {
+            continue;
+        };
+        // Back to bytes in the line: the column is in chars.
+        let first = lines.get(*line).copied().unwrap_or("");
+        let start_byte = first
+            .char_indices()
+            .nth(*column)
+            .map_or(first.len(), |(b, _)| b);
+        lex_js(src, *line, start_byte, &lines, &mut out);
+    }
+    out
+}
+
+fn lex_js(
+    src: &str,
+    line0: usize,
+    col0: usize,
+    lines: &[&str],
+    out: &mut Vec<(u32, u32, u32, u32)>,
+) {
+    let b = src.as_bytes();
+    let (mut line, mut line_start) = (line0, 0isize - col0 as isize);
+    let mut i = 0;
+    let mut prev_dot = false;
+    let utf16 = |line: usize, from: usize, to: usize| -> (u32, u32) {
+        let l = lines.get(line).copied().unwrap_or("");
+        let from = from.min(l.len());
+        let to = to.min(l.len());
+        let col: usize = l
+            .get(..from)
+            .unwrap_or("")
+            .chars()
+            .map(char::len_utf16)
+            .sum();
+        let len: usize = l
+            .get(from..to)
+            .unwrap_or("")
+            .chars()
+            .map(char::len_utf16)
+            .sum();
+        (col as u32, len as u32)
+    };
+    // A token from `a` to `e` (bytes in `src`), split at line breaks.
+    let push = |a: usize,
+                e: usize,
+                ty: u32,
+                line: usize,
+                line_start: isize,
+                out: &mut Vec<(u32, u32, u32, u32)>| {
+        let (mut l, mut ls, mut x) = (line, line_start, a);
+        while x < e {
+            let end = src[x..e].find('\n').map_or(e, |n| x + n);
+            let (c, len) = utf16(l, (x as isize - ls) as usize, (end as isize - ls) as usize);
+            if len > 0 {
+                out.push((l as u32, c, len, ty));
+            }
+            if end < e {
+                l += 1;
+                ls = end as isize + 1;
+            }
+            x = end + 1;
+        }
+    };
+    while i < b.len() {
+        let c = b[i];
+        if c == b'\n' {
+            line += 1;
+            line_start = i as isize + 1;
+            i += 1;
+            continue;
+        }
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let (s_line, s_ls) = (line, line_start);
+        if src[i..].starts_with("//") {
+            i = src[i..].find('\n').map_or(b.len(), |n| i + n);
+            push(start, i, 7, s_line, s_ls, out);
+            continue;
+        }
+        if src[i..].starts_with("/*") {
+            i = src[i + 2..].find("*/").map_or(b.len(), |n| i + 2 + n + 2);
+            push(start, i, 7, s_line, s_ls, out);
+            for (n, ch) in src[start..i].char_indices() {
+                if ch == '\n' {
+                    line += 1;
+                    line_start = (start + n) as isize + 1;
+                }
+            }
+            continue;
+        }
+        if c == b'"' || c == b'\'' || c == b'`' {
+            i += 1;
+            while i < b.len() && b[i] != c {
+                if b[i] == b'\\' {
+                    i += 1;
+                } else if b[i] == b'\n' && c != b'`' {
+                    break;
+                }
+                i += 1;
+            }
+            i = (i + 1).min(b.len());
+            push(start, i, 2, s_line, s_ls, out);
+            for (n, ch) in src[start..i].char_indices() {
+                if ch == '\n' {
+                    line += 1;
+                    line_start = (start + n) as isize + 1;
+                }
+            }
+            prev_dot = false;
+            continue;
+        }
+        if c.is_ascii_digit() {
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'.' || b[i] == b'_') {
+                i += 1;
+            }
+            push(start, i, 3, s_line, s_ls, out);
+            prev_dot = false;
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == b'_' || c == b'$' || c >= 0x80 {
+            while i < b.len()
+                && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'$' || b[i] >= 0x80)
+            {
+                i += 1;
+            }
+            while !src.is_char_boundary(i) {
+                i += 1;
+            }
+            let word = &src[start..i];
+            let call = src[i..].trim_start().starts_with('(');
+            let ty = if !prev_dot && JS_KEYWORDS.contains(&word) {
+                1
+            } else if call {
+                4
+            } else if prev_dot {
+                5
+            } else {
+                6
+            };
+            push(start, i, ty, s_line, s_ls, out);
+            prev_dot = false;
+            continue;
+        }
+        prev_dot = c == b'.';
+        i += 1;
+        while !src.is_char_boundary(i) {
+            i += 1;
+        }
     }
 }
 
@@ -515,6 +808,39 @@ mod tests {
     fn response_references_are_tokens() {
         let t = "GET http://x/\n\n<> b.json\n<> a.json\n";
         assert_eq!(reference_tokens(t), [2, 3, 6, 0, 0, 1, 3, 6, 0, 0]);
+    }
+
+    /// Scripts' JavaScript is coloured by semantic tokens (D-830): the
+    /// grammar doesn't read scripts.
+    #[test]
+    fn scripts_are_tokens() {
+        let t = "GET http://x/\n\n> {%\n  const s = \"a\"; // note\n  client.log(s.length, 1);\n%}\n<> b.json\n";
+        let data = tokens(t);
+        let mut abs = Vec::new();
+        let (mut l, mut c) = (0, 0);
+        for k in data.chunks(5) {
+            if k[0] > 0 {
+                c = 0;
+            }
+            l += k[0];
+            c += k[1];
+            abs.push((l, c, k[2], TOKEN_TYPES[k[3] as usize]));
+        }
+        assert_eq!(
+            abs,
+            [
+                (3, 2, 5, "keyword"),
+                (3, 8, 1, "variable"),
+                (3, 12, 3, "string"),
+                (3, 17, 7, "scriptComment"),
+                (4, 2, 6, "variable"),
+                (4, 9, 3, "function"),
+                (4, 13, 1, "variable"),
+                (4, 15, 6, "property"),
+                (4, 23, 1, "number"),
+                (6, 3, 6, "responseReference"),
+            ]
+        );
     }
 
     #[test]

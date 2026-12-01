@@ -47,6 +47,11 @@ pub type EnvLookup = Box<dyn Fn(&str) -> Option<String>>;
 pub struct Resolver {
     file: Vec<(String, String)>,
     env: Vec<(String, String)>,
+    /// `client.global`'s (D-830).
+    globals: Vec<(String, String)>,
+    /// The request's own (`request.variables.set` in its pre-request
+    /// script).
+    request: Vec<(String, String)>,
     system: EnvLookup,
     /// `$projectRoot`, `$historyFolder` and the like.
     predefined: Vec<(String, String)>,
@@ -74,6 +79,8 @@ impl Resolver {
                 .map(|v| (v.name.clone(), v.value.clone()))
                 .collect(),
             env,
+            globals: Vec::new(),
+            request: Vec::new(),
             system,
             predefined: Vec::new(),
             seed: Cell::new(seed | 1),
@@ -84,6 +91,24 @@ impl Resolver {
     /// The system's environment as it is.
     pub fn system_env() -> EnvLookup {
         Box::new(|k| std::env::var(k).ok())
+    }
+
+    /// Scripts' global variables (`client.global.set`).
+    pub fn with_globals(mut self, globals: Vec<(String, String)>) -> Self {
+        self.globals = globals;
+        self
+    }
+
+    /// The request's own variables (`request.variables.set`).
+    pub fn set_request_vars(&mut self, vars: Vec<(String, String)>) {
+        self.request = vars;
+    }
+
+    /// Whether `name` is a variable it knows (not a dynamic one).
+    pub fn knows(&self, name: &str) -> bool {
+        [&self.env, &self.globals, &self.file, &self.request]
+            .iter()
+            .any(|l| l.iter().any(|(k, _)| k == name))
     }
 
     /// Add a predefined variable (`$projectRoot`).
@@ -139,6 +164,29 @@ impl Resolver {
         }
     }
 
+    /// `text` with the variables it knows replaced and the others left
+    /// as written (`tryGetSubstituted`, D-830).
+    pub fn resolve_known(&self, text: &str) -> String {
+        self.substitute(text, 0, &mut Vec::new())
+    }
+
+    /// The variables `text` names (`{{name}}`), in order, once each.
+    pub fn names_in(text: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut rest = text;
+        while let Some(open) = rest.find("{{") {
+            let Some(close) = rest[open + 2..].find("}}") else {
+                break;
+            };
+            let name = rest[open + 2..open + 2 + close].trim().to_string();
+            if !out.contains(&name) {
+                out.push(name);
+            }
+            rest = &rest[open + 4 + close..];
+        }
+        out
+    }
+
     fn substitute(&self, text: &str, depth: usize, missing: &mut Vec<String>) -> String {
         let mut out = String::with_capacity(text.len());
         let mut rest = text;
@@ -170,12 +218,16 @@ impl Resolver {
             }
             return self.dynamic(d);
         }
+        // IntelliJ's order (http-client-variables): the environment's,
+        // then scripts' globals, then the file's in-place ones, then the
+        // request's own.
         let raw = self
-            .file
+            .env
             .iter()
-            .rev()
             .find(|(k, _)| k == name)
-            .or_else(|| self.env.iter().find(|(k, _)| k == name))
+            .or_else(|| self.globals.iter().find(|(k, _)| k == name))
+            .or_else(|| self.file.iter().rev().find(|(k, _)| k == name))
+            .or_else(|| self.request.iter().find(|(k, _)| k == name))
             .map(|(_, v)| v.clone())?;
         // Values may use other variables (not forever).
         if depth > 16 {
@@ -309,7 +361,22 @@ pub fn civil(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
 /// What completion offers in `{{ }}`: in-place variables, the
 /// environment's, then the dynamic ones: (name, detail).
 pub fn completions(file: &HttpFile, env_vars: &[(String, String)]) -> Vec<(String, String)> {
+    completions_with(file, env_vars, &[])
+}
+
+/// [`completions`] with variables scripts set (D-830): their names and
+/// what they are.
+pub fn completions_with(
+    file: &HttpFile,
+    env_vars: &[(String, String)],
+    scripted: &[(String, String)],
+) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
+    for (k, d) in scripted {
+        if !out.iter().any(|(n, _)| n == k) {
+            out.push((k.clone(), d.clone()));
+        }
+    }
     for v in &file.vars {
         if !out.iter().any(|(n, _)| *n == v.name) {
             out.push((v.name.clone(), format!("File variable: {}", v.value)));
@@ -367,16 +434,28 @@ mod tests {
         .seeded(42)
     }
 
+    /// IntelliJ's order: environment, globals, in-place, per-request.
     #[test]
-    fn file_then_env_then_dynamic() {
+    fn env_then_globals_then_file_then_request() {
         let r = resolver(
-            "@host = {{scheme}}://example.org\n@id = 7\nGET {{host}}\n",
+            "@host = {{scheme}}://example.org\n@id = 7\n@g = file\n@r = file\nGET {{host}}\n",
             &[("scheme", "https"), ("id", "8"), ("token", "t")],
-        );
+        )
+        .with_globals(vec![
+            ("g".into(), "global".into()),
+            ("id".into(), "9".into()),
+        ]);
+        let mut r = r;
+        r.set_request_vars(vec![
+            ("r".into(), "request".into()),
+            ("only".into(), "mine".into()),
+        ]);
         assert_eq!(
-            r.resolve("{{host}}/u/{{ id }}?t={{token}}").unwrap(),
-            "https://example.org/u/7?t=t"
+            r.resolve("{{host}}/u/{{ id }}?t={{token}}&g={{g}}&r={{r}}&o={{only}}")
+                .unwrap(),
+            "https://example.org/u/8?t=t&g=global&r=file&o=mine"
         );
+        assert!(r.knows("only") && !r.knows("$uuid"));
         assert_eq!(r.resolve("{{$env.HOME_X}}").unwrap(), "/home/x");
         assert_eq!(r.resolve("{{$processEnv.HOME_X}}").unwrap(), "/home/x");
         assert_eq!(

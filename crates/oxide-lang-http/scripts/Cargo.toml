@@ -1,0 +1,48 @@
+[package]
+name = "oxide-http-scripts"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "LicenseRef-Proprietary"
+
+# The HTTP Client's script engine (D-830): Boa, a JavaScript engine in pure
+# Rust, with IntelliJ's script API around it, compiled to a WebAssembly
+# component that oxide-lang-http runs on wasmtime (no files, network,
+# processes or clock beyond what the component model gives it; a deadline
+# and a memory limit). Its own workspace, built for wasm32-wasip2 by
+# ./build.sh into dist/, which is committed: OxIDE's own build doesn't
+# build it, and oxide-lang-http's tests fail if the sources changed since.
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.63"
+boa_engine = { version = "0.22", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+# XPath 1.0 over XML (IntelliJ's `xpath()`).
+sxd-document = "0.3"
+sxd-xpath = "0.4"
+# The crypto API (http-client-crypto-api-reference): hashes, HMAC, RSA,
+# ECDSA, JWT. RustCrypto's pure-Rust crates.
+md-5 = "0.10"
+sha1 = { version = "0.10", features = ["oid"] }
+sha2 = "0.10"
+sha3 = "0.10"
+hmac = "0.12"
+rsa = { version = "0.9", features = ["sha2"] }
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8", "pem", "jwk"] }
+p384 = { version = "0.13", features = ["ecdsa", "pkcs8", "pem", "jwk"] }
+p521 = { version = "0.13", features = ["ecdsa", "pkcs8", "pem", "jwk"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+getrandom = "0.2"
+base64 = "0.22"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"
+
+[workspace]

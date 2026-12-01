@@ -15,17 +15,23 @@
 
 use std::path::{Path, PathBuf};
 
+use std::collections::HashMap;
+
+use serde_json::{Map, Value, json};
+
 use oxide_workbench::console::{RunTask, TaskOut};
 use oxide_workbench::language::{Runnable, RunnableKind};
 use oxide_workbench::profile::RunConfig;
 use oxide_workbench::run_configs::{ConfigField, ConfigType, FieldKind, Values};
+use oxide_workbench::test_runner::{Failure, TestEvent, TestOutput};
 
 use crate::client::env::Environments;
-use crate::client::exec::{Exchange, prepare, send_cancellable, write_redirect};
+use crate::client::exec::{Exchange, Prepared, prepare, send_cancellable, write_redirect};
 use crate::client::format::{self, BodyKind};
 use crate::client::history::{self, Stamp};
-use crate::client::parse::{RequestBlock, parse};
+use crate::client::parse::{BodyPart, HttpFile, RequestBlock, Script, parse};
 use crate::client::vars::Resolver;
+use crate::scripts;
 
 /// The configuration type's id.
 pub const KIND: &str = "http-request";
@@ -132,7 +138,9 @@ pub fn config_type() -> ConfigType {
         )),
         upgrade: None,
         detect: None,
-        tests: None,
+        tests: Some(|v| {
+            tests_in(v).then_some(|| Box::new(HttpTests::default()) as Box<dyn TestOutput>)
+        }),
         for_tests: None,
         test_id: None,
         destination: None,
@@ -156,6 +164,7 @@ fn command(root: &Path, v: &Values) -> Result<RunConfig, String> {
     let root = root.to_path_buf();
     let history = history_dir(&root);
     let scratch = is_scratch(&file);
+    let tests = tests_in(v);
     let title = config_name(&file, &request);
     let task = {
         let file = file.clone();
@@ -169,6 +178,7 @@ fn command(root: &Path, v: &Values) -> Result<RunConfig, String> {
                     root: &root,
                     history: history.as_deref(),
                     scratch,
+                    tests,
                 },
             )
         })
@@ -193,6 +203,9 @@ pub struct Job<'a> {
     pub history: Option<&'a Path>,
     /// The file is a scratch: its requests get `<>` references.
     pub scratch: bool,
+    /// Its tests go to the Run window's test tree (else they're lines of
+    /// output).
+    pub tests: bool,
 }
 
 /// Run a job's requests in turn, writing to `out`; the exit code is 1 if
@@ -234,56 +247,592 @@ pub fn run(out: &TaskOut, job: &Job) -> Option<i32> {
         ));
         return Some(1);
     }
-    let mut resolver = Resolver::new(&file, envs.vars(job.env), Resolver::system_env())
-        .with("$projectRoot", job.root.display().to_string());
-    if let Some(h) = job.history {
-        resolver = resolver.with("$historyFolder", h.display().to_string());
-    }
+    let env_vars = envs.vars(job.env);
+    let env_collections = envs.collections(job.env);
     let base = job.file.parent().unwrap_or(job.root);
+    // Modules scripts import: from the request file's folder or the
+    // project's.
+    let allowed = vec![base.to_path_buf(), job.root.to_path_buf()];
+    let cx = Cx {
+        job,
+        file: &file,
+        env_vars: &env_vars,
+        env_collections: &env_collections,
+        base,
+        allowed: &allowed,
+    };
     let mut failed = false;
-    for (n, block) in blocks.iter().enumerate() {
+    let mut first = true;
+    for block in &blocks {
         if out.cancelled() {
             return None;
         }
-        if n > 0 {
+        failed |= !run_block(out, &cx, block, &mut first)?;
+    }
+    Some(i32::from(failed))
+}
+
+/// What every request of a run shares.
+struct Cx<'a> {
+    job: &'a Job<'a>,
+    file: &'a HttpFile,
+    env_vars: &'a [(String, String)],
+    env_collections: &'a [(String, Vec<Value>)],
+    base: &'a Path,
+    allowed: &'a [PathBuf],
+}
+
+impl Cx<'_> {
+    /// A resolver for an iteration: the environment's values (a
+    /// collection's element for this iteration), scripts' globals and
+    /// the request's own variables.
+    fn resolver(&self, env: Vec<(String, String)>, request: &Map<String, Value>) -> Resolver {
+        let g = scripts::globals(self.job.root);
+        let mut r = Resolver::new(self.file, env, Resolver::system_env())
+            .with("$projectRoot", self.job.root.display().to_string())
+            .with_globals(
+                g.vars
+                    .iter()
+                    .map(|(k, v)| (k.clone(), scripts::as_text(v)))
+                    .collect(),
+            );
+        if let Some(h) = self.job.history {
+            r = r.with("$historyFolder", h.display().to_string());
+        }
+        r.set_request_vars(
+            request
+                .iter()
+                .map(|(k, v)| (k.clone(), scripts::as_text(v)))
+                .collect(),
+        );
+        r
+    }
+
+    /// The scripts of a list, read: the file's shared block first.
+    fn sources(&self, list: &[Script]) -> Result<Vec<scripts::Source>, String> {
+        let mut out = Vec::new();
+        for (s, shared) in self
+            .file
+            .shared
+            .iter()
+            .map(|s| (s, true))
+            .chain(list.iter().map(|s| (s, false)))
+        {
+            out.push(match s {
+                Script::Inline { text, line, column } => scripts::Source {
+                    text: text.clone(),
+                    path: self.job.file.to_path_buf(),
+                    line: *line as u32 + 1,
+                    column: *column as u32 + 1,
+                    shared,
+                },
+                Script::File { path, .. } => {
+                    let p = self.base.join(path);
+                    let text = std::fs::read_to_string(&p)
+                        .map_err(|e| format!("Can't read the script {}: {e}", p.display()))?;
+                    scripts::Source {
+                        text,
+                        path: p,
+                        line: 1,
+                        column: 1,
+                        shared,
+                    }
+                }
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// Run a request (once per element of a collection it uses): its
+/// pre-request scripts, the request, its response handlers. `Some(ok)`,
+/// `None` when stopped.
+fn run_block(out: &TaskOut, cx: &Cx, block: &RequestBlock, first: &mut bool) -> Option<bool> {
+    let mut ok = true;
+    let mut iteration = 0usize;
+    let mut total = 1usize;
+    let mut collections: Vec<(String, Vec<Value>)> = Vec::new();
+    loop {
+        if out.cancelled() {
+            return None;
+        }
+        if !std::mem::take(first) {
             out.system("\n###\n\n");
         }
-        if block.has_scripts {
-            out.system(
-                "This request's scripts (> {% %}, < {% %}) are JavaScript, which OxIDE doesn't run: they were skipped.\n\n",
-            );
+        let template_values: Vec<Value> = collections
+            .iter()
+            .map(|(_, a)| a.get(iteration).cloned().unwrap_or(Value::Null))
+            .collect();
+        // Pre-request scripts: they may set the request's variables.
+        let mut request_vars = Map::new();
+        if !block.pre_scripts.is_empty() {
+            let resolver = cx.resolver(cx.env_vars.to_vec(), &request_vars);
+            let state = json!({
+                "kind": "pre",
+                "iteration": iteration,
+                "templateValues": template_values,
+                "request": request_state(block, &resolver, None),
+            });
+            match run_scripts(
+                out,
+                cx,
+                &block.pre_scripts,
+                state,
+                "Pre-request script",
+                &block.title(),
+            ) {
+                ScriptRun::Stopped => return None,
+                ScriptRun::Failed => return Some(false),
+                ScriptRun::Done(vars, tests_ok) => {
+                    request_vars = vars;
+                    ok &= tests_ok;
+                }
+            }
         }
-        let prepared = prepare(block, &file, &resolver, base);
+        // Collections the request uses: one request per element.
+        let used = used_names(block);
+        if iteration == 0 {
+            collections = used
+                .iter()
+                .filter_map(|n| match request_vars.get(n) {
+                    Some(Value::Array(a)) => Some((n.clone(), a.clone())),
+                    Some(_) => None,
+                    None => cx.env_collections.iter().find(|(k, _)| k == n).cloned(),
+                })
+                .collect();
+            total = collections
+                .iter()
+                .map(|(_, a)| a.len())
+                .min()
+                .unwrap_or(1)
+                .max(1);
+            if collections.iter().any(|(_, a)| a.is_empty()) {
+                out.system("A collection the request uses is empty: it's sent once, without it.\n");
+            }
+        }
+        let template_values: Vec<Value> = collections
+            .iter()
+            .map(|(_, a)| a.get(iteration).cloned().unwrap_or(Value::Null))
+            .collect();
+        let mut env = cx.env_vars.to_vec();
+        for (name, values) in &collections {
+            let Some(v) = values.get(iteration) else {
+                continue;
+            };
+            if request_vars.contains_key(name) {
+                request_vars.insert(name.clone(), v.clone());
+            } else {
+                match env.iter_mut().find(|(k, _)| k == name) {
+                    Some(e) => e.1 = scripts::as_text(v),
+                    None => env.push((name.clone(), scripts::as_text(v))),
+                }
+            }
+        }
+        if total > 1 {
+            out.system(&format!(
+                "{} ({} of {total})\n",
+                block.title(),
+                iteration + 1
+            ));
+        }
+        let resolver = cx.resolver(env, &request_vars);
+        let prepared = prepare(block, cx.file, &resolver, cx.base);
         for note in resolver.take_notes() {
             out.system(&format!("{note}\n"));
         }
-        let p = match prepared {
+        let mut p = match prepared {
             Ok(p) => p,
             Err(e) => {
                 out.err(&format!("{}: {e}\n", block.title()));
-                failed = true;
-                continue;
+                return Some(false);
             }
         };
+        // Headers scripts set for every request (`client.global.headers`),
+        // unless the request sets its own.
+        for (k, v) in scripts::globals(cx.job.root).headers {
+            if p.header(&k).is_none() {
+                p.headers.push((k, v));
+            }
+        }
         out.styled(&format!("{} {}", p.method, p.url), "http");
         out.out("\n\n");
         // Stop returns at once, mid-request too; nothing is written for
         // a request stopped.
-        match send_cancellable(&p, &out.cancel_flag()) {
+        let ex = match send_cancellable(&p, &out.cancel_flag()) {
             None => return None,
             Some(Err(e)) => {
                 out.err(&format!("{e}\n"));
-                failed = true;
+                return Some(false);
             }
-            Some(Ok(ex)) => {
-                if out.cancelled() {
-                    return None;
+            Some(Ok(ex)) => ex,
+        };
+        if out.cancelled() {
+            return None;
+        }
+        show(out, cx.job, block, &ex);
+        if !block.handlers.is_empty() {
+            let state = json!({
+                "kind": "handler",
+                "iteration": iteration,
+                "templateValues": template_values,
+                "variables": request_vars,
+                "request": request_state(block, &resolver, Some(&p)),
+                "response": response_state(&ex),
+            });
+            match run_scripts(
+                out,
+                cx,
+                &block.handlers,
+                state,
+                "Response handler",
+                &block.title(),
+            ) {
+                ScriptRun::Stopped => return None,
+                ScriptRun::Failed => ok = false,
+                ScriptRun::Done(_, tests_ok) => ok &= tests_ok,
+            }
+        }
+        iteration += 1;
+        if iteration >= total {
+            return Some(ok);
+        }
+    }
+}
+
+/// How a request's scripts ended.
+enum ScriptRun {
+    /// The request's variables they left, and whether their tests passed.
+    Done(Map<String, Value>, bool),
+    /// An error stopped them (said in the console).
+    Failed,
+    Stopped,
+}
+
+/// Run `list` (with the file's shared block) with `state`, its globals
+/// and environment added; show what they logged, their errors and tests;
+/// keep the globals they left.
+fn run_scripts(
+    out: &TaskOut,
+    cx: &Cx,
+    list: &[Script],
+    mut state: Value,
+    heading: &str,
+    request: &str,
+) -> ScriptRun {
+    let sources = match cx.sources(list) {
+        Ok(s) => s,
+        Err(e) => {
+            out.err(&format!("{e}\n"));
+            return ScriptRun::Failed;
+        }
+    };
+    let g = scripts::globals(cx.job.root);
+    state["globals"] = Value::Object(g.vars.clone());
+    state["globalHeaders"] = json!(g.headers);
+    state["environment"] = Value::Object(
+        cx.env_vars
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+            .collect(),
+    );
+    if state.get("variables").is_none() {
+        state["variables"] = json!({});
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let allowed = cx.allowed.to_vec();
+    let spawned = std::thread::Builder::new()
+        .name("http script".into())
+        .spawn(move || {
+            let _ = tx.send(scripts::run(&sources, state, &allowed));
+        });
+    if let Err(e) = spawned {
+        out.err(&format!("{e}\n"));
+        return ScriptRun::Failed;
+    }
+    // Stop returns at once; the script ends within its deadline.
+    let result = loop {
+        if out.cancelled() {
+            return ScriptRun::Stopped;
+        }
+        match rx.recv_timeout(std::time::Duration::from_millis(25)) {
+            Ok(r) => break r,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                break Err("The script's thread ended".to_string());
+            }
+        }
+    };
+    let o = match result {
+        Ok(o) => o,
+        Err(e) => {
+            out.system(&format!("\n{heading}:\n"));
+            out.err(&format!("{e}\n"));
+            return ScriptRun::Failed;
+        }
+    };
+    scripts::set_globals(
+        cx.job.root,
+        scripts::Globals {
+            vars: o.globals.clone(),
+            headers: o.global_headers.clone(),
+        },
+    );
+    let mut tests_ok = true;
+    let shows = o
+        .events
+        .iter()
+        .any(|e| !matches!(e, scripts::Event::Test(_)) || !cx.job.tests);
+    if shows {
+        out.system(&format!("\n{heading}:\n"));
+    }
+    for e in &o.events {
+        match e {
+            scripts::Event::Log(t) => {
+                out.out(t);
+                out.out("\n");
+            }
+            scripts::Event::Error(e) => out.err(&format!("{}\n", describe_error(e))),
+            scripts::Event::Test(t) => {
+                tests_ok &= t.passed;
+                if cx.job.tests {
+                    out.out(&test_line(request, t));
+                } else if t.passed {
+                    out.system(&format!("Test '{}' passed\n", t.name));
+                } else {
+                    out.err(&format!(
+                        "Test '{}' failed: {}\n",
+                        t.name,
+                        t.message.as_deref().unwrap_or("")
+                    ));
                 }
-                show(out, job, block, &ex)
             }
         }
     }
-    Some(i32::from(failed))
+    if o.error.is_some() {
+        return ScriptRun::Failed;
+    }
+    ScriptRun::Done(o.variables, tests_ok)
+}
+
+fn describe_error(e: &scripts::ScriptError) -> String {
+    match (&e.path, e.line) {
+        (Some(p), Some(l)) => {
+            let name = Path::new(p)
+                .file_name()
+                .map_or_else(|| p.clone(), |n| n.to_string_lossy().into_owned());
+            format!("{} ({name}:{l})", e.message)
+        }
+        _ => e.message.clone(),
+    }
+}
+
+/// The variables a request names (its URL, headers and body).
+fn used_names(block: &RequestBlock) -> Vec<String> {
+    let mut text = block.url.clone();
+    for (k, v) in &block.headers {
+        text.push_str(k);
+        text.push_str(v);
+    }
+    for part in &block.body {
+        match part {
+            BodyPart::Text(t) => text.push_str(t),
+            BodyPart::File { path, .. } => text.push_str(path),
+        }
+    }
+    Resolver::names_in(&text)
+}
+
+/// `request` as scripts read it: as written, and with what's known
+/// substituted (before it's sent); or as it was sent (`p`).
+fn request_state(block: &RequestBlock, r: &Resolver, p: Option<&Prepared>) -> Value {
+    let body_raw: Option<String> = (!block.body.is_empty()).then(|| {
+        block
+            .body
+            .iter()
+            .map(|b| match b {
+                BodyPart::Text(t) => t.clone(),
+                BodyPart::File { path, substitute } => {
+                    format!("{} {path}", if *substitute { "<@" } else { "<" })
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    match p {
+        None => json!({
+            "method": block.method,
+            "urlRaw": block.url,
+            "url": r.resolve_known(&block.url),
+            "headers": block.headers.iter().map(|(k, v)| json!({
+                "name": k, "raw": v, "value": r.resolve_known(v),
+            })).collect::<Vec<_>>(),
+            "bodyRaw": body_raw,
+            "body": body_raw.as_deref().map(|b| r.resolve_known(b)),
+        }),
+        Some(p) => json!({
+            "method": p.method,
+            "urlRaw": block.url,
+            "url": p.url,
+            "headers": p.headers.iter().map(|(k, v)| json!({
+                "name": k,
+                "raw": block.headers.iter().find(|(n, _)| n == k).map_or(v.as_str(), |(_, raw)| raw.as_str()),
+                "value": v,
+            })).collect::<Vec<_>>(),
+            "bodyRaw": body_raw,
+            "body": p.body.as_ref().map(|b| String::from_utf8_lossy(b).into_owned()),
+        }),
+    }
+}
+
+/// `response` as scripts read it: its body JSON (parsed by the script's
+/// side), XML (a DOM document), a stream (Server-Sent Events, NDJSON) or
+/// text, as IntelliJ hands it over by its content type.
+fn response_state(ex: &Exchange) -> Value {
+    let ct = ex.content_type.as_deref().unwrap_or("");
+    let mut parts = ct.split(';');
+    let mime = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+    let charset = parts.find_map(|p| {
+        let (k, v) = p.split_once('=')?;
+        k.trim()
+            .eq_ignore_ascii_case("charset")
+            .then(|| v.trim().trim_matches('"').to_string())
+    });
+    let kind = if mime == "application/json" || mime.ends_with("+json") {
+        "json"
+    } else if mime == "application/xml" || mime == "text/xml" || mime.ends_with("+xml") {
+        "xml"
+    } else if mime == "text/event-stream" {
+        "sse"
+    } else if matches!(
+        mime.as_str(),
+        "application/x-ndjson"
+            | "application/stream+json"
+            | "application/jsonl"
+            | "application/x-jsonlines"
+    ) {
+        "ndjson"
+    } else {
+        "text"
+    };
+    json!({
+        "status": ex.status,
+        "headers": ex.headers.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>(),
+        "contentType": { "mimeType": (!mime.is_empty()).then_some(mime.clone()), "charset": charset },
+        "body": String::from_utf8_lossy(&ex.body),
+        "bodyKind": kind,
+    })
+}
+
+/// A test's line for the Run window's test tree (`TESTS`, read by
+/// [`HttpTests`]).
+fn test_line(request: &str, t: &scripts::TestResult) -> String {
+    let v = json!({
+        "request": request,
+        "name": t.name,
+        "passed": t.passed,
+        "message": t.message,
+        "at": t.at,
+        "failedAt": t.failed_at,
+    });
+    format!("{TEST_MARK}{v}\n")
+}
+
+/// Marks a test's line in a run's output (never shown).
+const TEST_MARK: &str = "\u{1}oxide-http-test ";
+/// Between a test's request and its name in the tree's names.
+const SEP: char = '\u{1f}';
+
+/// Reads an HTTP run's tests (D-830): a node per request, its tests
+/// under it, each knowing its `client.test` line.
+#[derive(Default)]
+pub struct HttpTests {
+    places: HashMap<String, (PathBuf, usize)>,
+}
+
+impl TestOutput for HttpTests {
+    fn line(&mut self, line: &str) -> Option<Vec<TestEvent>> {
+        let v: Value = serde_json::from_str(line.strip_prefix(TEST_MARK)?).ok()?;
+        let name = format!(
+            "{}{SEP}{}",
+            v["request"].as_str().unwrap_or(""),
+            v["name"].as_str().unwrap_or("")
+        );
+        if let (Some(p), Some(l)) = (v["at"][0].as_str(), v["at"][1].as_u64()) {
+            self.places.insert(
+                name.clone(),
+                (PathBuf::from(p), (l as usize).saturating_sub(1)),
+            );
+        }
+        let mut events = vec![TestEvent::Started(name.clone())];
+        if v["passed"].as_bool().unwrap_or(false) {
+            events.push(TestEvent::Passed {
+                name,
+                secs: None,
+                output: String::new(),
+            });
+        } else {
+            let mut output = format!("{}\n", v["message"].as_str().unwrap_or("Failed"));
+            if let (Some(p), Some(l)) = (v["failedAt"][0].as_str(), v["failedAt"][1].as_u64()) {
+                output.push_str(&format!("\tat {p}:{l}\n"));
+            }
+            events.push(TestEvent::Failed {
+                name,
+                secs: None,
+                output,
+            });
+        }
+        Some(events)
+    }
+
+    fn failure(&self, _name: &str, output: &str, _cwd: &Path) -> Option<Failure> {
+        let message = output.lines().next().unwrap_or("").to_string();
+        let at = output.lines().find_map(|l| {
+            let (p, line) = l.trim().strip_prefix("at ")?.rsplit_once(':')?;
+            Some((p.to_string(), line.parse().ok()?, 1))
+        });
+        Some(Failure {
+            at,
+            message,
+            ..Default::default()
+        })
+    }
+
+    fn segments(&self, name: &str) -> Vec<String> {
+        name.split(SEP).map(str::to_string).collect()
+    }
+
+    fn location(&self, name: &str) -> Option<(PathBuf, usize)> {
+        self.places.get(name).cloned()
+    }
+}
+
+/// Whether a configuration's run reports tests (its file is named in
+/// full: the ▶'s and Run All's are).
+fn tests_in(v: &Values) -> bool {
+    let file = v.get(FILE).map(|f| f.trim()).unwrap_or("");
+    Path::new(file).is_absolute()
+        && has_tests(Path::new(file), v.get(REQUEST).map_or("", String::as_str))
+}
+
+/// Whether running `request` (empty: all) of `file` reports tests: a
+/// request with a response handler (its tests show in a tree, as
+/// IntelliJ's Tests tab).
+pub fn has_tests(file: &Path, request: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return false;
+    };
+    let f = parse(&text);
+    let base = file.parent().unwrap_or(Path::new(""));
+    let tests_in = |s: &Script| match s {
+        Script::Inline { text, .. } => text.contains("client.test"),
+        Script::File { path, .. } => {
+            std::fs::read_to_string(base.join(path)).is_ok_and(|t| t.contains("client.test"))
+        }
+    };
+    f.requests
+        .iter()
+        .filter(|r| request.is_empty() || r.title() == request)
+        .any(|r| r.handlers.iter().chain(&r.pre_scripts).any(tests_in))
 }
 
 /// How much of a response's body the Run window shows (D-838); the
@@ -457,6 +1006,7 @@ mod tests {
                 root: &dir,
                 history: Some(&history),
                 scratch: true,
+                tests: false,
             },
         );
         assert_eq!(code, Some(0));
@@ -535,6 +1085,7 @@ mod tests {
             root: &dir,
             history: None,
             scratch: false,
+            tests: false,
         };
         assert_eq!(run(&out, &job), Some(1));
         assert!(rx.try_iter().any(|c| matches!(c, Chunk::Err(_))));
@@ -621,6 +1172,7 @@ mod tests {
                 root: &dir,
                 history: Some(&history),
                 scratch: true,
+                tests: false,
             },
         );
         assert_eq!(code, None);
@@ -657,6 +1209,7 @@ mod tests {
             root: &dir,
             history: None,
             scratch: false,
+            tests: false,
         };
         assert_eq!(run(&out, &job), Some(0));
         let chunks: Vec<Chunk> = rx.try_iter().collect();
@@ -694,6 +1247,155 @@ mod tests {
             t.elapsed() < std::time::Duration::from_secs(30),
             "{:?}",
             t.elapsed()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A server answering with what it was asked: `{"path", "auth"}`.
+    fn echo() -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { continue };
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut head = String::new();
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    head.push_str(&line);
+                }
+                let path = head.split(' ').nth(1).unwrap_or("").to_string();
+                let auth = head
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("x-token: ")
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_default();
+                let body =
+                    serde_json::json!({"path": path, "auth": auth, "token": "t0k"}).to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = c.write_all(resp.as_bytes());
+            }
+        });
+        base
+    }
+
+    /// Scripts end to end (D-830): a pre-request script's variables (a
+    /// collection: one request per element), a handler's tests (to the
+    /// test tree's reader, with their lines), logs and globals, a global
+    /// header and variable used by the next request, and an error.
+    #[test]
+    fn scripts_run_around_requests() {
+        let base = echo();
+        let dir = tmp("scripts");
+        let file = dir.join("api.http");
+        let text = format!(
+            "### login\nGET {base}/login\n\n> {{%\n  client.global.set(\"token\", response.body.token);\n  client.global.headers.set(\"X-Token\", response.body.token);\n  client.test(\"logged in\", () => client.assert(response.status === 200));\n%}}\n\n### items\n< {{% request.variables.set(\"id\", [1, 2]) %}}\nGET {base}/items/{{{{id}}}}?t={{{{token}}}}\n\n> {{%\n  client.log(\"item\", request.iteration(), response.body.path, response.body.auth);\n  client.test(\"has auth\", () => {{\n    client.assert(response.body.auth === \"nope\", \"no auth\");\n  }});\n%}}\n\n### broken\nGET {base}/x\n\n> {{% client.log(1); notAFunction(); %}}\n"
+        );
+        std::fs::write(&file, &text).unwrap();
+        assert!(has_tests(&file, ""));
+        assert!(!has_tests(&file, "broken"));
+        let (out, rx) = TaskOut::channel();
+        let code = run(
+            &out,
+            &Job {
+                file: &file,
+                request: "",
+                env: None,
+                root: &dir,
+                history: None,
+                scratch: false,
+                tests: true,
+            },
+        );
+        assert_eq!(code, Some(1), "a test failed and a script broke");
+        let chunks: Vec<Chunk> = rx.try_iter().collect();
+        let outs: String = chunks
+            .iter()
+            .filter_map(|c| match c {
+                Chunk::Out(b) => Some(String::from_utf8_lossy(b).into_owned()),
+                _ => None,
+            })
+            .collect();
+        let styled: Vec<String> = chunks
+            .iter()
+            .filter_map(|c| match c {
+                Chunk::Styled(t, e) if e == "http" && !t.starts_with("HTTP/") => Some(t.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            styled,
+            [
+                format!("GET {base}/login"),
+                format!("GET {base}/items/1?t=t0k"),
+                format!("GET {base}/items/2?t=t0k"),
+                format!("GET {base}/x"),
+            ]
+        );
+        assert!(outs.contains("item 0 /items/1?t=t0k t0k\n"), "{outs}");
+        assert!(outs.contains("item 1 /items/2?t=t0k t0k\n"), "{outs}");
+        let errs: String = chunks
+            .iter()
+            .filter_map(|c| match c {
+                Chunk::Err(b) => Some(String::from_utf8_lossy(b).into_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            errs.contains("notAFunction is not defined (api.http:"),
+            "{errs}"
+        );
+        // The tests, as the tree reads them.
+        let mut reader = HttpTests::default();
+        let events: Vec<TestEvent> = outs
+            .lines()
+            .filter_map(|l| reader.line(l))
+            .flatten()
+            .collect();
+        let passed: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                TestEvent::Passed { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(passed, ["login\u{1f}logged in"]);
+        let failed: Vec<(&str, &str)> = events
+            .iter()
+            .filter_map(|e| match e {
+                TestEvent::Failed { name, output, .. } => Some((name.as_str(), output.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(failed.len(), 2);
+        assert_eq!(failed[0].0, "items\u{1f}has auth");
+        assert!(
+            failed[0].1.starts_with("AssertionError: no auth\n\tat "),
+            "{failed:?}"
+        );
+        let f = reader.failure(failed[0].0, failed[0].1, &dir).unwrap();
+        assert_eq!(f.at.as_ref().map(|a| a.1), Some(17));
+        assert_eq!(
+            reader.location("login\u{1f}logged in"),
+            Some((file.clone(), 6))
+        );
+        assert_eq!(
+            reader.segments("items\u{1f}has auth"),
+            ["items", "has auth"]
+        );
+        // Globals live on for the session.
+        assert_eq!(
+            scripts::globals(&dir).vars.get("token"),
+            Some(&serde_json::json!("t0k"))
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -3,7 +3,7 @@ id: http-client
 title: HTTP Client
 group: Languages
 order: 62
-summary: Request files (.http, .rest) as IntelliJ's HTTP Client runs them: a ▶ per request and Run All, the response in the Run window formatted and highlighted, the response history and Compare with Previous, environments and variables with completion, cURL both ways, and HTTP scratch files.
+summary: Request files (.http, .rest) as IntelliJ's HTTP Client runs them: a ▶ per request and Run All, response handler and pre-request scripts in JavaScript with tests, the response in the Run window formatted and highlighted, the response history and Compare with Previous, environments and variables with completion, cURL both ways, and HTTP scratch files.
 ---
 A request file (`.http` or `.rest`) holds HTTP requests to send from the editor, written as IntelliJ's HTTP Client writes them. OxIDE sends them itself: there's nothing to install, and nothing about you goes with them but what the file says (OxIDE's own `User-Agent` unless you set one).
 
@@ -30,6 +30,7 @@ Content-Type: application/json
 - `###` separates requests; the text after it names the request, as does a `# @name` comment.
 - A body can come from a file: `< ./body.json`, or `<@ ./body.json` to put variables into it first. Multipart bodies take `< file` parts too.
 - `>> ./out.json` writes the response to a file as well (`>>!` replaces it).
+- `Authorization: Basic user password` is sent encoded, as IntelliJ does; `Authorization: Digest user password` isn't sent as written: OxIDE answers the server's Digest challenge (MD5 or SHA-256) with them.
 - Comment tags before the request change how it's sent: `# @no-redirect` (show the 3xx itself), `# @no-log` (keep it out of the history), `# @timeout 5 s`, `# @connection-timeout 2 s`, `# @no-auto-encoding` (send the URL as written).
 - {{action:http.addRequest}} (the toolbar's **Add Request**) adds one of IntelliJ's templates: GET, POST with JSON, text or form bodies, multipart, with authorization.
 
@@ -39,11 +40,50 @@ Completion offers methods at the start of a request, header names, common `Conte
 
 - Click the ▶ beside a request (or press {{action:run.runContext}} with the caret in it) to send it. It becomes a temporary **HTTP Request** run configuration named `file | request`, which you can save and edit like any other (see [Run configurations](doc:run-configurations)): its file, its request (empty for all) and its environment (empty for the one chosen in the editor).
 - The toolbar over a request file's editor has **Run All Requests in File** (the ▶ on its left), which sends them one after another.
-- Stop ends a run between requests.
+- Stop ends a run at once, even mid-request; nothing of a stopped request is written. A request takes at most 10 minutes altogether, besides its `@timeout` between packets.
 
-The answer shows in the Run window as IntelliJ shows it: the request, the status line and headers, the body (JSON, XML and HTML formatted and highlighted; binary bodies by their size), where the response file went (a link that opens it), and the summary line: `Response code: 200 (OK); Time: 45ms (45 ms); Content length: 289 bytes (289 B)`. A request that can't be sent (a variable nothing defines, a host that can't be reached) says why in red.
+The answer shows in the Run window as IntelliJ shows it: the request, the status line and headers, the body (JSON, XML and HTML formatted and highlighted; binary bodies by their size), where the response file went (a link that opens it), and the summary line: `Response code: 200 (OK); Time: 45ms (45 ms); Content length: 289 bytes (289 B)`. A body over 1 MB shows its first megabyte and says so: all of it is in the response file. A request that can't be sent (a variable nothing defines, a host that can't be reached) says why in red.
 
-Handler and pre-request scripts (`> {% … %}`, `< {% … %}`) are JavaScript, which OxIDE doesn't run: a request with one is sent, and the run says its scripts were skipped.
+## Scripts
+
+A request can have JavaScript run before it's sent (a **pre-request script**, `<`) and after its answer comes (a **response handler**, `>`), written in place between `{%` and `%}` or kept in a `.js` file, as IntelliJ's HTTP Client runs them:
+
+```http
+< {%
+  request.variables.set("id", "42")
+%}
+GET {{=host}}/users/{{=id}}
+
+> {%
+  client.test("Found", () => {
+    client.assert(response.status === 200, "Expected 200")
+  })
+  client.global.set("token", response.body.token)
+%}
+
+### Another, with its handler in a file
+GET {{=host}}/me
+Authorization: Bearer {{=token}}
+
+> ./check-me.js
+```
+
+What scripts can use (IntelliJ's API):
+
+- **`client`:** `client.global.set(name, value)`, `get`, `isEmpty`, `clear`, `clearAll`: variables kept until OxIDE quits, usable in later requests as `{{=name}}`. `client.global.headers.set(name, value)` and `clear(name)`: a header sent with every later request (one a request writes itself wins). `client.test(name, function)` and `client.assert(condition, message)`; `client.log(…)` (and `console.log`); `client.exit()` ends the script.
+- **`response`** (handlers): `status`; `body`: parsed JSON for a JSON response, a DOM document for XML, a stream for Server-Sent Events and NDJSON (`response.body.onEachLine((item, unsubscribe) => …, onFinish)`), else text; `headers.valueOf(name)`, `headers.valuesOf(name)`; `contentType.mimeType`, `contentType.charset`; `cookies()`, `cookiesByName(name)`.
+- **`request`:** `method`; `url`, `body` and each of `headers.all` / `headers.findByName(name)` as written (`getRaw()`, `getRawValue()`) and with the variables known filled in (`tryGetSubstituted()`, `tryGetSubstitutedValue()`, or `request.url()` in a handler); `environment.get(name)`; `variables.set(name, value)` and `get(name)`: the request's own variables (a pre-request script's); `iteration()` and `templateValue(i)` when a request is sent once per element of a collection.
+- **`jsonPath(object, "$.path")`** and **`xpath(xml, "//path")`**; **`DOMParser`** for XML and HTML; **`URLSearchParams`**; **`btoa`** and **`atob`**.
+- **`crypto`:** hashes and HMAC (`crypto.sha256().updateWithText("…").digest().toHex()`, `crypto.hmac.sha256().withTextSecret(secret)…`, MD5, SHA-1, SHA-2 and SHA-3), `crypto.subtle` (RSA-OAEP, RSASSA-PKCS1-v1_5, RSA-PSS and ECDSA keys: generate, import and export as PKCS #8, SPKI or JWK, sign, verify, encrypt, decrypt; its answers come at once, not as promises), `crypto.getRandomValues`, `crypto.randomUUID`. **`jwt.sign`**, **`jwt.verify`** and **`jwt.decode`** (HS, RS, PS and ES algorithms).
+- **Modules:** `import { f } from "./lib"` in a script loads `lib.js` from beside the request file (or anywhere in the project). A `={% import … %}` block at the top of the file makes its imports usable by every script in the file.
+
+**Variables in order:** a name the environment defines wins, then scripts' globals, then the file's `@name =` variables, then the request's own.
+
+**Collections:** when a request uses a variable whose value is a list (an environment's array, or `request.variables.set("id", [1, 2, 3])`), it's sent once for each element.
+
+**What shows:** a script's logs and errors (with their line) show in the Run window under the response; tests show in a tree beside it, a node per request, failed ones with their message. Double-click a test to go to its `client.test` line.
+
+**Limits:** a script runs apart from OxIDE and from your computer: no files (but the modules it imports), network, processes or timers; at most 10 seconds and 256 MB. A script past them is stopped and the run says so. IntelliJ's shell commands (`exec`, `spawn`) aren't there, and sending back on a stream (`onEachMessage`'s `output`) needs a WebSocket request, which OxIDE doesn't send. In [Safe Mode](doc:project-security#safe-mode) nothing runs, scripts included.
 
 ## The response history
 
@@ -54,6 +94,7 @@ In a scratch file, each run adds a `<> file` line under its request, newest firs
 ## Environments and variables
 
 - **In-place variables:** `@name = value` lines in the file, usable below them as `{{=name}}`.
+- **Globals:** what scripts set with `client.global.set`, kept until OxIDE quits (see [Scripts](#scripts)).
 - **Environments:** `http-client.env.json` beside the request file (or in a folder above it, up to the project's root; the nearest wins) defines named environments of variables; environments defined elsewhere in the project are offered too, so a scratch file can use the project's. `http-client.private.env.json` beside it holds secrets (keep it out of version control) and wins over it. A `$shared` environment's variables are in every environment.
 
   ```json
@@ -63,7 +104,7 @@ In a scratch file, each run adds a `<> file` line under its request, newest firs
   }
   ```
 
-- **Choosing one:** the toolbar's **Run with:** lists No Environment and the environments the files define; the choice is kept for each file. The toolbar's **Environments** and **Private** open the two files (made from a template when missing).
+- **Choosing one:** the toolbar at the top of each request file's editor (each editor of a split has its own) has **Run with:**, listing No Environment and the environments the files define, kept up to date as you edit them; the choice is kept for each file and project. The toolbar's **Environments** and **Private** open the two files (made from a template when missing).
 - **Dynamic variables:** `{{=$uuid}}` (or `$random.uuid`), `{{=$timestamp}}`, `{{=$isoTimestamp}}`, `{{=$randomInt}}`, `{{=$random.integer(1, 10)}}`, `{{=$random.float(0, 1)}}`, `{{=$random.alphabetic(8)}}`, `{{=$random.alphanumeric(8)}}`, `{{=$random.hexadecimal(8)}}`, `{{=$random.email}}`, and the system's environment: `{{=$env.HOME}}` (or `$processEnv.HOME`). `{{=$projectRoot}}` and `{{=$historyFolder}}` are the project's folder and its history's.
 - A request with a variable nothing defines isn't sent: the run says which.
 

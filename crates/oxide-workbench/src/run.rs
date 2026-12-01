@@ -175,7 +175,8 @@ pub type Results = Rc<std::collections::HashMap<String, Status>>;
 pub enum TestMenu {
     Run(usize, Vec<String>, String),
     Debug(usize, Vec<String>, String),
-    GoTo(String),
+    /// Go to Source: a test's name, and its place if its reader knows it.
+    GoTo(String, Option<(std::path::PathBuf, usize)>),
     /// View Difference (D-623): the test's name and its two sides.
     Diff(Diff),
 }
@@ -323,6 +324,9 @@ pub struct Outcome {
     /// test's (or module's) source (D-185).
     pub run_tests: Option<RunTests>,
     pub goto_test: Option<String>,
+    /// A place to show (a test's, from its reader): a file and its 0-based
+    /// line.
+    pub goto_place: Option<(std::path::PathBuf, usize)>,
     /// View Difference (D-623).
     pub diff: Option<Diff>,
     /// Set Auto-Test Delay chose this many seconds (D-634).
@@ -1318,7 +1322,12 @@ impl Run {
                         4 => settings_at = Some(run.toggles),
                         _ => run.tree.borrow_mut().set_all_expanded(i == 2),
                     },
-                    Some(TestAsk::Open(name)) => out.goto_test = Some(name),
+                    // Where the reader says the test is, else found by
+                    // its name.
+                    Some(TestAsk::Open(name)) => match run.reader.location(&name) {
+                        Some(place) => out.goto_place = Some(place),
+                        None => out.goto_test = Some(name),
+                    },
                     Some(TestAsk::Diff(node)) => out.diff = node_diff(&run.tree.borrow(), node),
                     Some(TestAsk::Menu(node, pos)) => {
                         let tree_ = run.tree.borrow();
@@ -1336,7 +1345,8 @@ impl Run {
                         let full = n.full.clone();
                         let diff = node_diff(&tree_, node);
                         drop(tree_);
-                        menus.push((pos, tests, label, full, diff));
+                        let place = run.reader.location(&full);
+                        menus.push((pos, tests, label, full, diff, place));
                     }
                     None => {}
                 }
@@ -1368,8 +1378,9 @@ impl Run {
                 );
             }
             for (node_console, row, line, col) in clicks {
-                // A task's own links (D-801): a file to open.
-                if t.tests.is_none() {
+                // A task's own links (D-801): a file to open (a run with
+                // tests too: an HTTP run's response file).
+                if !node_console {
                     let target = t.doc.borrow().hyperlink_at(row, col).map(str::to_string);
                     if let Some(p) = target.as_deref().and_then(|s| s.strip_prefix("open:")) {
                         out.open.push(std::path::PathBuf::from(p));
@@ -1440,7 +1451,7 @@ impl Run {
             self.settings_menu = Some((menu, chosen));
         }
         // A test's menu: Run, Debug, Go to Source.
-        if let Some((pos, tests, label, full, diff)) = menus.pop()
+        if let Some((pos, tests, label, full, diff, place)) = menus.pop()
             && let Some(tab) = self.selected
         {
             let item =
@@ -1463,7 +1474,7 @@ impl Run {
                         label: "Go to Source".into(),
                         ..Default::default()
                     },
-                    TestMenu::GoTo(full),
+                    TestMenu::GoTo(full, place),
                 ),
             ];
             // A failed equality's View Difference (D-623), IntelliJ's.
@@ -1486,8 +1497,11 @@ impl Run {
             let (debug, tab, tests, label) = match choice {
                 TestMenu::Run(tab, tests, label) => (false, tab, tests, label),
                 TestMenu::Debug(tab, tests, label) => (true, tab, tests, label),
-                TestMenu::GoTo(name) => {
-                    out.goto_test = Some(name);
+                TestMenu::GoTo(name, place) => {
+                    match place {
+                        Some(p) => out.goto_place = Some(p),
+                        None => out.goto_test = Some(name),
+                    }
                     (false, usize::MAX, Vec::new(), String::new())
                 }
                 TestMenu::Diff(d) => {

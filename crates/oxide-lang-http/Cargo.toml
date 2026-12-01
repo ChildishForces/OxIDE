@@ -20,6 +20,12 @@ oxide-ui.workspace = true
 serde_json = "1"
 # Digest authentication (RFC 7616): MD5 and SHA-256.
 md-5 = "0.10"
+# Response handler and pre-request scripts (D-830): Boa compiled to a
+# WebAssembly component (scripts/, built into scripts/dist/), run on the
+# wasmtime the plugin host already brings (D-380), with a deadline and a
+# memory limit, and WASI with no files, network or environment.
+wasmtime = { version = "48", default-features = false, features = ["component-model", "cranelift", "runtime", "parallel-compilation", "std"] }
+wasmtime-wasi = "48"
 sha2 = "0.10"
 tree-sitter-language = "0.1"
 

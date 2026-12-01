@@ -11607,6 +11607,9 @@ impl Workbench {
         if let Some(r) = out.run_tests {
             self.run_tests(tree, r);
         }
+        if let Some((path, line)) = out.goto_place {
+            self.jump(tree, &path, Some((line as u32, 0)));
+        }
         if let Some(name) = out.goto_test {
             self.goto_test(tree, &name);
         }
