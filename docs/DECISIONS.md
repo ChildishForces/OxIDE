@@ -10792,6 +10792,29 @@ Closes the review's C3: D-750's live check counted only rust-analyzer's processe
 - **Trusted at that question:** `trusted.json` written; then `cargo --version` and `cargo metadata` (Cargo's sync), `cargo metadata --no-deps` (detection), `rustc -vV`, the git filter (six times: the status read) and the Markdown command all ran. Things start.
 - **The spoof:** a scratch store trusting a real repository; a folder whose `.git` is `gitdir: meta`, `meta/commondir` naming that repository's `.git` and `meta/gitdir` pointing back at the folder opened with the trust dialog (untrusted); a worktree `git worktree add` made of that repository opened trusted, no dialog.
 - **Not verified live:** Settings ▸ Rust in Safe Mode (the Settings window isn't in snapshots, D-754; the settings aren't declared while the profile is off, which the profile switch's code covers); Swift, Go and Xcode detection (no such project here; the same `detect_run_configs` gate); the debug hold (the test).
+### D-765 · Agent Sessions lists subagents; a subagent opens in a tab of its own
+
+(Made on `phase-4` as D-650, which this branch had also used; renumbered when the branches were joined.)
+
+- **What (Chris):** "the Agent Session view doesn't show subagents, nor allow opening subagents in another tab." Before this, subagents (D-368) showed only folded under their launch in the chat.
+- **The list:** under an open session in Agent Sessions, its subagents in the order they were launched, each with the sparkle, "Kind: what it was asked", and "Working" (while it runs during a turn) or "Failed" (in `ERROR_TEXT`) beside it. A subagent that launched its own has them under it. The rows come from `Log::subagent_rows`, kept per chat and found again only when its log's version moves. The panel is rebuilt only when they change (`Agents::shown_subs`), as with the sessions' states (D-474).
+- **Closed sessions list none:** a closed session's log isn't in memory, and loading it to list its subagents would start its agent. Reopening the session lists them again, once it has replayed.
+- **A subagent's tab:** opening one (double-click, or Enter) shows a read-only transcript in a tab of its own, titled "Kind: what it was asked" with the sparkle:
+  - first, the launch's `prompt`, signed by the session's agent ("Claude Code"; `Log::asker`) rather than "You";
+  - then its work, its own subagents with theirs;
+  - then, once it's done, its report (the launch's text content, else its output).
+  - It's a `Log` of its own drawn by `Log::sync`. It's copied again from the session's log when that log's version moves, and rows whose signatures didn't change aren't rebuilt.
+  - Folds, Review and Copy work. There's no composer or Quote Reply (`Log::read_only`): a subagent takes no messages.
+  - Opening it again selects the same tab. If its session's tab closes, the subagent's tab keeps what it last showed.
+- **Double-click:** a session with subagents has children, and `TreeView` expanded such a row on a double-click instead of opening it. `TreeView::double_click_opens` (opt-in, used here) makes a double-click open it; its arrow still expands it. The other trees with `on_open_node` (symbols, the profiles' windows) keep expanding.
+- **Not done:** the subagent's line in the chat has no way to open its tab; only Agent Sessions has one.
+- **Verified:**
+  - a test (`subagents_are_listed_and_open_in_their_own_tab`): the rows (project, session, subagent, nested subagent), the tab's text (the prompt signed by the agent, its message, its nested subagent), the same tab opened again, the report once done, and the tab forgotten once closed;
+  - a test of `double_click_opens`, with and without it;
+  - headless snapshots of the app with a stand-in `claude-agent-acp` on `PATH` (a script answering a prompt with two subagents, one of them launching a third, stamped as the adapter stamps them). Agent Sessions showed the session, "Explore: Find the parser" (Working) with "Plan: Sketch a fix" under it, and "General-purpose: Check the tests". Opening Explore showed its prompt, its message, "Read 1 file · Sketch a fix" and a working line. Opening General-purpose showed its folded work and its report "All 42 tests pass.", with Copy only.
+- **Not verified:** a real Claude Code session, which would use Chris's account; a double-click in a live window (snapshot input has no double-click, so the snapshots opened rows with a click and Enter); a session with many subagents.
+- **Revisit:** if the tool window is too narrow for "Kind: what it was asked" next to the state (it's cut short at the default width).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

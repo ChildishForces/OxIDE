@@ -634,6 +634,10 @@ pub struct TreeView {
     /// hierarchy, D-596): those expanded, for `take_loads`.
     owner_loads: bool,
     loads: Vec<u32>,
+    /// A double-click opens a node with children rather than expanding
+    /// it (its arrow still expands it): for trees whose parents are
+    /// things to open themselves (a session and its subagents).
+    double_click_opens: bool,
     /// A right-click on a row: its menu (D-244).
     on_menu: Option<MenuCallback>,
     /// The selected node changed by input (D-433): a click, keys, or
@@ -853,6 +857,7 @@ impl TreeView {
             on_open_node: None,
             owner_loads: false,
             loads: Vec::new(),
+            double_click_opens: false,
             on_menu: None,
             on_select: None,
             on_drop: None,
@@ -1207,6 +1212,13 @@ impl TreeView {
     /// Open nodes by id (any node, with children or not), not by path.
     pub fn on_open_node(mut self, f: impl FnMut(&mut EventCx, u32) + 'static) -> Self {
         self.on_open_node = Some(Box::new(f));
+        self
+    }
+
+    /// A double-click opens nodes with children too (to `on_open_node`),
+    /// rather than expanding them; their arrow still does.
+    pub fn double_click_opens(mut self) -> Self {
+        self.double_click_opens = true;
         self
     }
 
@@ -2620,6 +2632,9 @@ impl Widget for TreeView {
                     && !m.super_key()
                     && !m.shift_key();
                 let single_open = single && is_dir && node != 0 && !on_arrow;
+                // A double-click opens a node with children when its owner
+                // asks (`double_click_opens`), rather than expanding it.
+                let opens = self.double_click_opens && self.on_open_node.is_some();
                 if single_open && *click_count == 2 {
                     // Done by the first click.
                 } else if single_open && self.on_drop.is_some() {
@@ -2631,7 +2646,9 @@ impl Widget for TreeView {
                         target: None,
                     });
                     self.toggle_on_up = Some(node);
-                } else if is_dir && ((*click_count == 2 && !single) || on_arrow || single_open) {
+                } else if is_dir
+                    && ((*click_count == 2 && !single && !opens) || on_arrow || single_open)
+                {
                     let expanded = self.is_expanded(row);
                     self.set_expanded(row, !expanded);
                     changed_from = Some(row);
@@ -3187,6 +3204,41 @@ mod tests {
         v.tints.insert(3, Some(oxide_render::Color::hex(0x112233)));
         v.theme_changed();
         assert!(v.tints.is_empty());
+    }
+
+    /// `double_click_opens`: a double-click on a node with children opens
+    /// it rather than expanding it; without, it expands.
+    #[test]
+    fn a_double_click_opens_a_parent_when_asked() {
+        use crate::kit::WidgetTree;
+        for opens in [false, true] {
+            let opened: std::rc::Rc<std::cell::RefCell<Vec<u32>>> = Default::default();
+            let o = opened.clone();
+            let mut view = sample().on_open_node(move |_, n| o.borrow_mut().push(n));
+            if opens {
+                view = view.double_click_opens();
+            }
+            let mut t = WidgetTree::new();
+            let id = t.add(view);
+            t.set_root(id);
+            t.layout((300.0, 300.0), 1.0, &mut oxide_render::TextSystem::new());
+            // Row 1 is `a` (the root is row 0); clicked well right of its
+            // arrow.
+            let r = t.get_mut_quiet::<TreeView>(id).unwrap().row_rect(1);
+            let at = (r.x + 150.0, r.y + r.h / 2.0);
+            t.mouse_down(at, winit::event::MouseButton::Left, 1);
+            t.mouse_up(at, winit::event::MouseButton::Left);
+            t.mouse_down(at, winit::event::MouseButton::Left, 2);
+            t.mouse_up(at, winit::event::MouseButton::Left);
+            let v = t.get_mut_quiet::<TreeView>(id).unwrap();
+            if opens {
+                assert_eq!(*opened.borrow(), [1]);
+                assert!(!v.is_expanded(1), "not expanded");
+            } else {
+                assert!(opened.borrow().is_empty());
+                assert!(v.is_expanded(1), "expanded");
+            }
+        }
     }
 
     /// root/{a/{x, y}, b/{z}, f}
