@@ -1054,32 +1054,31 @@ impl Workbench {
     /// Inspect Code on files and folders: their errors and warnings, from
     /// their language servers' checks and the open files' own, in the
     /// Problems window's Code Analysis tab.
+    /// Inspect Code… on the tree's files or folders (D-737): IntelliJ's
+    /// dialog, its scope set to them.
     fn inspect_paths(&mut self, tree: &mut WidgetTree, paths: &[PathBuf]) {
-        let mut all: std::collections::BTreeMap<PathBuf, Vec<oxide_lsp::Diagnostic>> = self
-            .analysis
-            .checked
-            .iter()
-            .map(|(p, d)| (p.clone(), d.clone()))
-            .collect();
-        for (e, p) in self.all_docs() {
-            all.insert(p, self.analysis.diagnostics_of(e).to_vec());
-        }
-        let found: Vec<(PathBuf, Vec<oxide_lsp::Diagnostic>)> = all
-            .into_iter()
-            .filter(|(p, _)| paths.iter().any(|q| p.starts_with(q)))
-            .map(|(p, d)| {
-                let kept = d
-                    .into_iter()
-                    .filter(|d| matches!(d.severity, Severity::Error | Severity::Warning))
-                    .collect::<Vec<_>>();
-                (p, kept)
-            })
-            .filter(|(_, d)| !d.is_empty())
-            .collect();
-        if found.is_empty() {
-            self.notice = Some("No problems found".into());
-        }
-        self.review_analysis(tree, found);
+        use crate::inspect_code::InspectScope;
+        let preset = match paths {
+            [] => return,
+            [p] if p.is_dir() => InspectScope::Directory(p.clone()),
+            [p] => InspectScope::File(p.clone()),
+            many => {
+                let mut files = Vec::new();
+                for p in many {
+                    if p.is_dir() {
+                        files.extend(
+                            oxide_index::walk_in(&self.root_dir, p, &[])
+                                .into_iter()
+                                .map(|r| p.join(r)),
+                        );
+                    } else {
+                        files.push(p.clone());
+                    }
+                }
+                InspectScope::Files(files)
+            }
+        };
+        self.show_inspect_dialog(tree, None, false, Some(preset));
     }
 
     // ── Reformat Code and Optimize Imports (D-734) ──────────────────────
@@ -1740,15 +1739,30 @@ mod tests {
             Act::CompareFiles(main.clone(), dir.join("README.md")),
         );
         assert_eq!(wb.diffs.len(), before + 1);
-        // Inspect Code: the folder's problems, in Problems.
-        let a = src.join("handlers/a.rs");
-        wb.analysis.checked.insert(a, vec![error_at(0)]);
-        wb.analysis
-            .checked
-            .insert(dir.join("README.md"), vec![error_at(0)]);
-        wb.notice = None;
+        // Inspect Code (D-737): IntelliJ's dialog, the folder its scope,
+        // first; the named scopes offered after the others.
         wb.run_project_act(&mut tree, Act::InspectCode(vec![src.clone()]));
-        assert_eq!(wb.notice, None, "problems found");
+        let offered = wb.inspect_dialog.as_ref().unwrap().scopes_for_tests();
+        assert_eq!(
+            offered[0],
+            crate::inspect_code::InspectScope::Directory(src.clone())
+        );
+        assert!(offered.iter().any(|s| matches!(
+            s,
+            crate::inspect_code::InspectScope::Named(m) if m.name == "Project Files"
+        )));
+        // A pattern scope's files: only those it matches.
+        let facts = wb.scope_facts(&mut tree);
+        let m = crate::scopes::Matcher::pattern("file:src/handlers//*", facts).unwrap();
+        let files = crate::inspect_code::scope_files(
+            &dir,
+            &[],
+            &crate::inspect_code::InspectScope::Named(m),
+            true,
+            &|_| true,
+        );
+        assert!(!files.is_empty());
+        assert!(files.iter().all(|f| f.starts_with(src.join("handlers"))));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -60,6 +60,8 @@ pub(crate) enum InspectScope {
     Directory(PathBuf),
     /// Files given (Actions on Save's changed ones).
     Files(Vec<PathBuf>),
+    /// A named scope's files (D-737: the scopes D-735 added).
+    Named(crate::scopes::Matcher),
 }
 
 impl InspectScope {
@@ -76,6 +78,7 @@ impl InspectScope {
             InspectScope::File(p) => format!("File '{}'", name(p)),
             InspectScope::Directory(p) => format!("Directory '{}'", name(p)),
             InspectScope::Files(f) => format!("{} files", f.len()),
+            InspectScope::Named(m) => format!("Scope '{}'", m.name),
         }
     }
 }
@@ -169,6 +172,11 @@ pub fn scope_files(
             .collect(),
         InspectScope::File(f) => vec![f.clone()],
         InspectScope::Files(f) => f.clone(),
+        InspectScope::Named(m) => oxide_index::walk(root, excluded)
+            .into_iter()
+            .filter(|r| m.matches(&r.replace('\\', "/")))
+            .map(|r| root.join(r))
+            .collect(),
         InspectScope::Uncommitted => oxide_git::Repo::discover(root)
             .and_then(|r| r.status().ok())
             .map(|s| {
@@ -256,6 +264,12 @@ pub(crate) struct ScopeDialog {
 }
 
 impl ScopeDialog {
+    /// The scopes offered, in order (tests).
+    #[cfg(test)]
+    pub fn scopes_for_tests(&self) -> Vec<InspectScope> {
+        self.scopes.iter().map(|(_, s)| s.clone()).collect()
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn show(
         tree: &mut WidgetTree,
@@ -265,22 +279,34 @@ impl ScopeDialog {
         only: Option<(String, String)>,
         cleanup: bool,
         last: Option<&InspectRequest>,
+        preset: Option<InspectScope>,
+        named: Vec<crate::scopes::Matcher>,
     ) -> Self {
-        let mut scopes: Vec<(String, InspectScope)> = vec![
-            ("project".into(), InspectScope::Project),
-            ("uncommitted".into(), InspectScope::Uncommitted),
-        ];
+        let mut scopes: Vec<(String, InspectScope)> = Vec::new();
+        // The Project view's file or folder (D-737), first and chosen.
+        if let Some(p) = &preset {
+            scopes.push(("selection".into(), p.clone()));
+        }
+        scopes.push(("project".into(), InspectScope::Project));
+        scopes.push(("uncommitted".into(), InspectScope::Uncommitted));
         if let Some(f) = active {
             scopes.push(("file".into(), InspectScope::File(f.to_path_buf())));
             if let Some(d) = f.parent().filter(|d| d.starts_with(root)) {
                 scopes.push(("directory".into(), InspectScope::Directory(d.to_path_buf())));
             }
         }
-        let initial = last
-            .and_then(|l| scopes.iter().find(|(_, s)| *s == l.scope))
-            .map(|(k, _)| k.clone())
-            .or_else(|| active.map(|_| "file".to_string()))
-            .unwrap_or_else(|| "project".into());
+        // The named scopes (D-737).
+        for m in named {
+            scopes.push((format!("scope:{}", m.name), InspectScope::Named(m)));
+        }
+        let initial = if preset.is_some() {
+            "selection".to_string()
+        } else {
+            last.and_then(|l| scopes.iter().find(|(_, s)| *s == l.scope))
+                .map(|(k, _)| k.clone())
+                .or_else(|| active.map(|_| "file".to_string()))
+                .unwrap_or_else(|| "project".into())
+        };
         let handles: Rc<RefCell<Handles>> = Rc::default();
         let form = Form {
             scopes: scopes
@@ -379,6 +405,7 @@ impl Workbench {
         tree: &mut WidgetTree,
         only: Option<(String, String)>,
         cleanup: bool,
+        preset: Option<InspectScope>,
     ) {
         // Asked again while one runs: that one stops.
         if self.inspect_run.is_some() {
@@ -388,6 +415,14 @@ impl Workbench {
         }
         let store = Store::from_settings(&self.settings);
         let active = self.editors.active().map(|d| d.path.clone());
+        let facts = self.scope_facts(tree);
+        let named: Vec<crate::scopes::Matcher> = self
+            .pv
+            .scopes
+            .names()
+            .iter()
+            .filter_map(|n| crate::scopes::Matcher::named(n, facts.clone()))
+            .collect();
         self.inspect_dialog = Some(ScopeDialog::show(
             tree,
             &self.root_dir,
@@ -396,6 +431,8 @@ impl Workbench {
             only,
             cleanup,
             self.last_inspect.as_ref(),
+            preset,
+            named,
         ));
     }
 
@@ -459,7 +496,7 @@ impl Workbench {
         if let Some(i) = chosen.take() {
             tree.close_overlay(popup);
             if let Some((id, title, _)) = items.get(i) {
-                self.show_inspect_dialog(tree, Some((id.clone(), title.clone())), false);
+                self.show_inspect_dialog(tree, Some((id.clone(), title.clone())), false, None);
             }
             return;
         }

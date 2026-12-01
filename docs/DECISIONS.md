@@ -10461,6 +10461,15 @@ The rest of the same gap.
   - Live (headless snapshots, `/tmp/oxide-s1/s13a/spell-live`): in `src/main.rs`, "Recieve" and "retrun" in a comment, "Sucessfully" in a string, `calculte_total` and its parameter `itmes` underlined green, `let mesage` not (see D-725); ⌥⏎ on "Recieve" listed Change to Receive, Relieve, Recede, Received, Receiver and the two Saves, each with D-710's options; `NOTES.md` marked "servise", "memry", "dokumentation", "sentense" but not the code span, the URL or the code block.
 - **Seen, not mine:** while rust-analyzer indexes, ⌥⏎'s list waits for its answer before showing, local fixes included (D-710's merge); and the preview beside a local fix was an empty box (fixed in D-714: it shows the code the fix leaves).
 
+### D-737 · Inspect Code from the Project view, and on named scopes
+
+Joins two parallel S13 branches once both had merged (D-712's Inspect Code, D-735's scopes):
+
+- **From the Project view:** Inspect Code… on files or folders opens Inspect Code's dialog with them as its first, chosen scope. One folder is a Directory scope, one file a File scope, and several are their files. Before the merge, the row could only list the problems OxIDE already had (D-734).
+- **On named scopes:** the dialog offers every scope, predefined and the user's (`InspectScope::Named`, a `scopes::Matcher`). Their files are the project's files that the scope matches, walked off the UI thread like the others. This was one of D-712's "not built" items.
+- **Still not built:** per-scope severities in inspection profiles.
+- **Verified:** the Project view's test. Inspect Code on `src` offered Directory(`src`) first and Project Files among the scopes. A `file:src/handlers//*` scope gave only the files under `src/handlers`.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

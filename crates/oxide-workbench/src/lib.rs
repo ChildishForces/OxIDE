@@ -22228,9 +22228,9 @@ impl Workbench {
                 self.notice = Some("No language server for this file".into());
             }
         } else if *action == actions::INSPECT_CODE {
-            self.show_inspect_dialog(tree, None, false);
+            self.show_inspect_dialog(tree, None, false, None);
         } else if *action == actions::CODE_CLEANUP {
-            self.show_inspect_dialog(tree, None, true);
+            self.show_inspect_dialog(tree, None, true, None);
         } else if *action == actions::RUN_INSPECTION {
             self.show_inspection_by_name(tree);
         } else if *action == actions::SILENT_CLEANUP {
