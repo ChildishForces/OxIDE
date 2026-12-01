@@ -11,12 +11,14 @@ pub fn all() -> Vec<ProjectTemplate> {
             name: "Application",
             description: "A package with src/index.ts and a tsconfig.json; Node 23.6 or later runs it as it is.",
             files: typescript,
+            details: None,
         },
         ProjectTemplate {
             group: "JavaScript",
             name: "Application",
             description: "A package with src/index.js, as an ES module.",
             files: javascript,
+            details: None,
         },
     ]
 }

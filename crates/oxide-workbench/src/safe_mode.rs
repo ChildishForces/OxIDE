@@ -695,6 +695,10 @@ impl Workbench {
                     }
                 }
                 Some(NoticeLink::Doc(page)) => self.show_docs(tree, Some(page)),
+                Some(NoticeLink::Settings(page)) => {
+                    self.settings_dialog.show(tree, &self.settings, true);
+                    self.settings_dialog.select_page(tree, page);
+                }
                 None => {}
             }
         }

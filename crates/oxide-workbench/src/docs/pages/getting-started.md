@@ -106,7 +106,7 @@ Click a stripe button to show its tool window, and click it again to hide it. Ea
 
 ### The editor area
 
-Each open file is a tab. Opening a file that's already open selects its tab. See [The editor](doc:editor) for tabs, splits and everything you can do in a file.
+Each open file is a tab. Opening a file that's already open selects its tab. A banner over the editors tells you about the project or the file you're in, with links to act on it: that the project is in [Safe Mode](doc:project-security), say, or that a file isn't part of the project's build. See [The editor](doc:editor) for tabs, splits and everything you can do in a file.
 
 ### The status bar
 

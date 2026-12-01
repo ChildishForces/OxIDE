@@ -171,6 +171,53 @@ fn attach(file: &Path, public: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `file` is a crate's root (a target's file: `src/main.rs`,
+/// `src/lib.rs`, `src/bin/x.rs`, `build.rs`, `tests/x.rs`…), which no
+/// module declares.
+fn is_crate_root(file: &Path) -> bool {
+    let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let dir = |p: Option<&Path>| {
+        p.and_then(|d| d.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let parent = dir(file.parent());
+    let grand = dir(file.parent().and_then(Path::parent));
+    let package = |d: Option<&Path>| d.is_some_and(|d| d.join("Cargo.toml").is_file());
+    (parent == "src" && (name == "main.rs" || name == "lib.rs"))
+        || (name == "build.rs" && package(file.parent()))
+        || ["bin", "tests", "examples", "benches"].contains(&parent.as_str())
+        || (name == "main.rs" && ["bin", "tests", "examples", "benches"].contains(&grand.as_str()))
+}
+
+/// The module that should declare `file`, if it's a Rust file in no
+/// module (RustRover's "file is not included in the module tree"): its
+/// parent module, found but not declaring it. A crate's root, a file a
+/// `#[path]` names, or one whose module can't be found isn't.
+pub fn unattached(file: &Path) -> Option<PathBuf> {
+    if file.extension().is_none_or(|e| e != "rs") || is_crate_root(file) {
+        return None;
+    }
+    let parent = parent_module(file)?;
+    let name = module_name(file)?;
+    let text = std::fs::read_to_string(&parent).ok()?;
+    let file_name = file.file_name()?.to_str()?;
+    if text.contains("#[path") && text.contains(file_name) {
+        return None;
+    }
+    declare_mod(&text, &name, false).map(|_| parent)
+}
+
+/// Attach `file` to its module (the banner's Attach file to module):
+/// `mod name;` in its parent module.
+pub fn attach_file(file: &Path) -> Result<(), String> {
+    if parent_module(file).is_none() {
+        return Err(format!("No module to attach {} to", file.display()));
+    }
+    attach(file, false)
+}
+
 /// Make `path` (empty), failing if it exists.
 fn make(path: &Path) -> Result<(), String> {
     if path.exists() {
@@ -347,6 +394,31 @@ mod tests {
                 .contains("already exists")
         );
         assert!(new_file(&src, "bad-name", 0).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn unattached_files_are_found_and_attached() {
+        let d = tmp("unattached");
+        let src = d.join("src");
+        std::fs::write(d.join("Cargo.toml"), "[package]\nname = \"p\"\n").unwrap();
+        std::fs::write(src.join("lib.rs"), "mod a;\n").unwrap();
+        std::fs::write(src.join("a.rs"), "").unwrap();
+        std::fs::write(src.join("b.rs"), "").unwrap();
+        std::fs::create_dir_all(src.join("bin")).unwrap();
+        std::fs::write(src.join("bin/tool.rs"), "").unwrap();
+        std::fs::write(d.join("build.rs"), "").unwrap();
+        assert_eq!(unattached(&src.join("a.rs")), None);
+        assert_eq!(unattached(&src.join("lib.rs")), None);
+        assert_eq!(unattached(&src.join("bin/tool.rs")), None);
+        assert_eq!(unattached(&d.join("build.rs")), None);
+        assert_eq!(unattached(&src.join("b.rs")), Some(src.join("lib.rs")));
+        attach_file(&src.join("b.rs")).unwrap();
+        assert_eq!(unattached(&src.join("b.rs")), None);
+        assert_eq!(
+            std::fs::read_to_string(src.join("lib.rs")).unwrap(),
+            "mod a;\nmod b;\n"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 

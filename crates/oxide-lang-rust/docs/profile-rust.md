@@ -10,7 +10,7 @@ OxIDE's Rust support comes in two parts. The **Rust language** is always on. It 
 
 ## When the Rust profile is active
 
-The profile is active when the project's folder has a `Cargo.toml`. When you open a single Rust file, OxIDE opens the Cargo workspace the file belongs to, the same one rust-analyzer would load. To find it, OxIDE walks up from the file's folder looking for `Cargo.toml` files. It stops at the first manifest that declares `[workspace]`. If no manifest declares one, it takes the outermost folder with a `Cargo.toml`.
+The profile is active when the project's folder has a `Cargo.toml`, or a folder in it does (a folder of Cargo projects, which you [attach](#cargo-projects-attach-and-detach)). When you open a single Rust file, OxIDE opens the Cargo workspace the file belongs to, the same one rust-analyzer would load. To find it, OxIDE walks up from the file's folder looking for `Cargo.toml` files. It stops at the first manifest that declares `[workspace]`. If no manifest declares one, it takes the outermost folder with a `Cargo.toml`.
 
 While the profile is active:
 
@@ -72,7 +72,19 @@ The Cargo tool window is on the right-hand side of the window. Open it from its 
 - under each package, its **targets**, each with an icon and a label for its kind: binary, library, test, bench, example, proc macro or build script;
 - then a **Dependencies** folder, with the number of dependencies on the right. Normal dependencies come first, then build dependencies, then dev dependencies, each group sorted by name. Each dependency shows the version `Cargo.lock` resolved it to, or its version requirement if the lock file doesn't say. A path dependency shows `path`. A build, dev or optional dependency is labelled as such, for example `^1 · dev` or `2.0.1 · build, optional`.
 
-The window shows "Syncing…" until the first sync finishes. If the sync fails, the window shows why.
+The window shows "Syncing…" until the first sync finishes. If the sync fails, the window shows why. With several [Cargo projects](#cargo-projects-attach-and-detach), each is a node with its packages under it (a project whose sync failed says why on its row).
+
+## Cargo projects: attach and detach
+
+A project's Cargo projects are its own `Cargo.toml` and those you attach, as in RustRover. Attach one that isn't found on its own (in a folder of the project, or outside the workspace):
+
+- right-click its `Cargo.toml` in the Project view and choose **Attach Cargo Project**;
+- click **Attach Cargo Project** (+) in the Cargo window's header and choose a `Cargo.toml`;
+- or, in a Rust file that's in no attached Cargo project, click **Attach Cargo.toml** in the banner over the editor (it attaches the nearest `Cargo.toml` above the file, or asks for one).
+
+To detach one, select it in the Cargo window and click **Detach Cargo Project** (−), or right-click its row and choose **Detach Cargo Project**. The project's own can be detached too. Each Cargo project syncs with its own `cargo metadata`, as a step of the sync. They're kept per project in **Settings ▸ Languages & Frameworks ▸ Rust ▸ Cargo ▸ Attached Cargo projects** and **Detached Cargo projects** (manifests relative to the project, separated by `;`).
+
+A Rust file that isn't declared in its module (no `mod name;` in the module above it) gets a banner too: **Attach file to …** adds `mod name;` to that module, as RustRover's.
 
 ### Running targets and opening files
 
@@ -255,12 +267,16 @@ To use a different lldb-dap, set **Debugger (lldb-dap)** in **Settings ▸ Build
 
 ## New Rust projects
 
-{{action:ide.newProject}} offers two Rust templates. Each one writes the files `cargo new` would create, without running Cargo:
+{{action:ide.newProject}} offers four Rust templates, as RustRover's. Each one writes its files without running a tool:
 
 | Template | Files |
 |---|---|
-| **Binary (application)** | `Cargo.toml`, `src/main.rs` (a "Hello, world!" `main`) and `.gitignore` |
-| **Library** | `Cargo.toml`, `src/lib.rs` (an `add` function and a test) and `.gitignore` |
+| **Binary (application)** | `Cargo.toml`, `src/main.rs` (a "Hello, world!" `main`) and `.gitignore`, as `cargo new` |
+| **Library** | `Cargo.toml`, `src/lib.rs` (an `add` function and a test) and `.gitignore`, as `cargo new --lib` |
+| **Procedural Macro** | a `proc-macro = true` crate using `syn`, `quote` and `proc-macro2`, with a `#[derive(HelloMacro)]`, as RustRover's proc-macro template |
+| **WebAssembly Lib** | a `cdylib` crate for wasm-pack: `wasm-bindgen`, a `greet` function, the panic hook (`src/utils.rs`) and a browser test (`tests/web.rs`), as the wasm-pack template |
+
+Under the template, the dialog shows the toolchain it'll use, where it is, and whether the standard library's sources are installed.
 
 The package name comes from the folder name: lower case, with other characters turned into `-`. For example, "My App" becomes `my-app`. The manifest uses edition 2024, and `.gitignore` ignores `/target`.
 
@@ -273,6 +289,17 @@ The Project view's **New** menu (right-click a folder, or the header's +) has Ru
 - **Cargo Crate** (while the Rust profile is active) makes a **Binary** or **Library** crate in the folder, written as `cargo new` would, and adds it to the workspace's `members` unless a pattern there (or `exclude`) covers it already. It inherits the workspace's edition when the workspace sets one.
 
 The folder's module is the module file there: `mod.rs`, `lib.rs` or `main.rs`, or the file of the folder's name beside it (`net.rs` for `net/`). The declaration goes after the module's last `mod` line, or after its doc comments and inner attributes. A file whose module can't be found is made but not declared.
+
+## Rust toolchain
+
+**Settings ▸ Languages & Frameworks ▸ Rust ▸ Toolchain** shows the toolchain the project uses, as RustRover's Rust page does:
+
+- **Toolchain**: rustup's own choice (the project's `rust-toolchain.toml`, else rustup's default), or one of the toolchains rustup has installed. A chosen one is the project's: Cargo, rustc and rust-analyzer run with it (`RUSTUP_TOOLCHAIN`), for syncs, builds, runs, tests and debugging.
+- **Toolchain version** and **Toolchain location**: `rustc --version`, and where its `cargo` is; "N/A" when there's none.
+- **Standard library**: where its sources are, or that they aren't installed.
+- **Install Rustup** downloads rustup from rustup.rs and installs the stable toolchain; **Download via Rustup** installs the standard library's sources (`rustup component add rust-src`). Each runs in the Build window's **Toolchain** tab, and the page shows the new toolchain once it's done.
+
+A Rust file's editor says so when there's no toolchain (**Set up toolchain** opens the page) or the standard library's sources are missing (**Download via Rustup**).
 
 ## Formatting with rustfmt
 

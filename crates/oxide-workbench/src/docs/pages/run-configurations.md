@@ -79,7 +79,7 @@ At the bottom, **Run** and **Debug** apply your changes, close the dialog and ru
 
 ## The project's environment variables
 
-**Settings ▸ Build, Execution, Deployment ▸ Environment Variables** holds variables for everything OxIDE runs for the project: run configurations and tests, builds, debugging (the build and the program), language servers, and the profiles' syncs and tools. Write them as a configuration's are, `NAME=value` pairs separated by `;`: `RUST_LOG=debug;TARGET_DIR=out`. They're the project's own (not every project's). A configuration's own variables win over them. Changing them starts the language servers again, and syncs again, with the new ones.
+**Settings ▸ Build, Execution, Deployment ▸ Environment Variables** holds variables for everything OxIDE runs for the project: run configurations and tests, builds, debugging (the build and the program), language servers, and the profiles' syncs and tools. Write them as a configuration's are, `NAME=value` pairs separated by `;`: `LOG_LEVEL=debug;TARGET_DIR=out`. They're the project's own (not every project's). A configuration's own variables win over them. Changing them starts the language servers again, and syncs again, with the new ones.
 
 ## Configurations the project suggests
 

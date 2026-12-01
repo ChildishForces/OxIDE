@@ -104,6 +104,8 @@ struct NewHandles {
     name: Option<State<String>>,
     location: Option<State<String>>,
     git: Option<State<bool>>,
+    /// The template's lines (D-755), once found: `label\tvalue` each.
+    details: Option<State<String>>,
 }
 
 #[derive(Clone)]
@@ -129,6 +131,22 @@ impl NewForm {
     }
 }
 
+/// A template's lines (D-755): `label: value` each, in a column.
+fn details_view(text: String) -> impl View {
+    let lines: Vec<(String, String)> = text
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    oxide_ui::kit::view::vstack(
+        lines
+            .into_iter()
+            .map(|(k, v)| label(format!("{k}: {v}")).size(12.0).secondary())
+            .collect::<Vec<_>>(),
+    )
+    .spacing(2.0)
+}
+
 /// The folder a new project named `name` in `location` gets.
 fn new_folder(location: &str, name: &str) -> PathBuf {
     expand(location).join(name.trim())
@@ -151,8 +169,10 @@ impl Component for NewForm {
         let name = cx.state(|| "untitled".to_string());
         let location = cx.state(|| self.location.clone());
         let git = cx.state(|| true);
+        let details = cx.state(String::new);
         {
             let mut h = self.handles.borrow_mut();
+            h.details = Some(details);
             h.template = Some(template);
             h.name = Some(name);
             h.location = Some(location);
@@ -182,6 +202,8 @@ impl Component for NewForm {
             label("Template:").size(12.0).secondary(),
             picker(options, template).width(392.0),
             label(description).size(12.0).secondary(),
+            // Its toolchain (D-755), as RustRover's New Project shows it.
+            details_view(details.get()),
             label("Name:").size(12.0).secondary(),
             text_field("", name).width(392.0),
             label("Location:").size(12.0).secondary(),
@@ -200,7 +222,7 @@ impl Component for NewForm {
         ]
         .spacing(8.0)
         .padding(4.0)
-        .frame(Some(400.0), None)
+        .frame(Some(460.0), None)
     }
 }
 
@@ -223,6 +245,7 @@ impl NewProjectDialog {
             name: "Empty project",
             description: "An empty folder.",
             files: |_| Vec::new(),
+            details: None,
         }];
         all.extend(templates);
         let templates = Rc::new(all);
@@ -270,6 +293,34 @@ impl NewProjectDialog {
             (h.template?, h.name?, h.location?, h.git?)
         };
         self.chooser.sync(cx, Some(location));
+        // The template's lines (D-755): worked out off the UI thread,
+        // the window woken when they're found.
+        if let Some(details) = self.handles.borrow().details {
+            let t = template
+                .get()
+                .parse::<usize>()
+                .ok()
+                .and_then(|i| self.templates.get(i))
+                .and_then(|t| t.details);
+            let text = t.map_or_else(String::new, |f| {
+                let w = cx.waker();
+                let wake: std::sync::Arc<dyn Fn() + Send + Sync> =
+                    std::sync::Arc::new(move || w.wake());
+                f(wake).map_or_else(
+                    || "Toolchain\tLooking…".to_string(),
+                    |lines| {
+                        lines
+                            .iter()
+                            .map(|(k, v)| format!("{k}\t{v}"))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    },
+                )
+            });
+            if details.get() != text {
+                details.set(text);
+            }
+        }
         let dir = new_folder(&location.get(), &name.get());
         let ok = name_error(&name.get()).is_none() && folder_error(&dir).is_none();
         Dialog::set_default_enabled(tree, self.overlay, ok);
@@ -543,6 +594,7 @@ mod tests {
             name: "App",
             description: "",
             files: |name| vec![("src/main.txt".into(), format!("hello {name}"))],
+            details: None,
         };
         assert_eq!(folder_error(&dir), None);
         create(&dir, &t, " demo ", true).unwrap();

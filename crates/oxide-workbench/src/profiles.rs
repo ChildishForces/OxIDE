@@ -251,6 +251,16 @@ impl Workbench {
                     .flat_map(|p| p.contributions.new_items.iter().cloned()),
             )
             .collect();
+        // The Project view's rows for files (D-753), and the profiles'
+        // environment (D-754).
+        self.file_actions = parts
+            .iter()
+            .flat_map(|p| p.contributions.file_actions.iter().cloned())
+            .collect();
+        self.profile_env = parts
+            .iter()
+            .filter_map(|p| p.contributions.run_env)
+            .collect();
         // Notifications over the editors (D-753).
         self.editor_notices = parts
             .iter()
@@ -336,6 +346,8 @@ impl Workbench {
                 self.rescan_project(tree);
             }
         }
+        // The profiles' environment for the servers (D-754).
+        self.sync_env();
         let ids = self.profile_state.active.clone();
         if let Some(f) = self.profile_state.on_switch.as_mut() {
             f(tree, &ids);

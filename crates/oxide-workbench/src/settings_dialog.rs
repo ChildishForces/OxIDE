@@ -40,6 +40,16 @@ use serde_json::Value;
 
 use crate::settings::{Kind, Scope, SettingDef, Settings};
 
+thread_local! {
+    /// Actions pages' buttons asked for (D-754), for the workbench.
+    static ASKED: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The actions settings' buttons asked for since the last call (D-754).
+pub fn take_asked_actions() -> Vec<Action> {
+    ASKED.with(|q| std::mem::take(&mut *q.borrow_mut()))
+}
+
 /// The page that isn't generated from declarations.
 pub const KEYMAP_PAGE: &str = "Keymap";
 /// The installed plugins (ADR 0018, D-381): built by the workbench, as
@@ -399,10 +409,59 @@ impl Component for Row {
         let on: State<bool> = cx.state(|| current.as_bool().unwrap_or(false));
         let text: State<String> = cx.state(|| as_text(&current));
         // The control's value into the draft, in the page's scope.
+        // Read-only text and buttons (D-754): nothing stored.
+        match &d.kind {
+            Kind::Info(info) => {
+                let t = (info.0)(self.draft.0.borrow().root());
+                let help = (!d.help.is_empty()).then(|| {
+                    let h = d.help.to_string();
+                    embed(move || Help { text: h.clone() })
+                });
+                return oxide_ui::vstack![
+                    oxide_ui::hstack![
+                        label(format!("{}:", d.title))
+                            .color(TEXT)
+                            .width(self.label_w),
+                        label(t).color(MUTED),
+                    ]
+                    .spacing(8.0)
+                    .alignment(view::Alignment::Center),
+                    help.map(|h| oxide_ui::hstack![label("").width(self.label_w + 8.0), h]),
+                ]
+                .spacing(4.0)
+                .alignment(view::Alignment::Stretch)
+                .padding(2.0)
+                .boxed();
+            }
+            Kind::Button(action) => {
+                let a = action.clone();
+                let help = (!d.help.is_empty()).then(|| {
+                    let h = d.help.to_string();
+                    embed(move || Help { text: h.clone() })
+                });
+                return oxide_ui::vstack![
+                    oxide_ui::hstack![
+                        label("").width(self.label_w),
+                        view::button(d.title).on_click(move || {
+                            ASKED.with(|q| q.borrow_mut().push(a.clone()));
+                        }),
+                    ]
+                    .spacing(8.0)
+                    .alignment(view::Alignment::Center),
+                    help.map(|h| oxide_ui::hstack![label("").width(self.label_w + 8.0), h]),
+                ]
+                .spacing(4.0)
+                .alignment(view::Alignment::Stretch)
+                .padding(2.0)
+                .boxed();
+            }
+            _ => {}
+        }
         let value = match &d.kind {
             Kind::Bool => Some(Value::Bool(on.get())),
             Kind::Int { .. } => text.get().trim().parse::<i64>().ok().map(Value::from),
             Kind::Text | Kind::Choice(_) | Kind::Computed(_) => Some(Value::from(text.get())),
+            Kind::Info(_) | Kind::Button(_) => None,
         };
         let invalid = value.is_none();
         if let Some(v) = value {
@@ -2535,6 +2594,54 @@ mod tests {
     /// The window: titled, Escape clearing a search first then
     /// cancelling, ⌘W cancelling, the scope switch on a page a project
     /// can override, Apply only with edits, Reset putting a page back.
+    /// Read-only lines and buttons on a page (D-754): the line's text
+    /// worked out as the page shows, the button titled as its setting.
+    #[test]
+    fn info_lines_and_buttons() {
+        let mut main = WidgetTree::new();
+        let root = main.add(Panel::new(Style::default()));
+        main.set_root(root);
+        let mut d = defs();
+        d.push(SettingDef::info(
+            "lang.version",
+            "Version",
+            "Languages & Frameworks/Lang",
+            |_| "lang 1.2.3".into(),
+        ));
+        d.push(SettingDef::button(
+            "lang.install",
+            "Install Lang",
+            "Languages & Frameworks/Lang",
+            Action::new("lang.install"),
+        ));
+        let settings = Settings::new(d);
+        let mut dlg = SettingsDialog::default();
+        dlg.show(&mut main, &settings, true);
+        let win = dlg.window().unwrap();
+        dlg.select_page(&mut main, "Languages & Frameworks/Lang");
+        dlg.poll(&mut main);
+        view::flush(main.window_tree(win).unwrap());
+        let t = main.window_tree(win).unwrap();
+        let mut texts = Vec::new();
+        let mut stack: Vec<WidgetId> = t.root().into_iter().collect();
+        while let Some(id) = stack.pop() {
+            if let Some(l) = t.get_mut_quiet::<Label>(id) {
+                texts.push(l.text().to_string());
+            }
+            if let Some(b) = t.get_mut_quiet::<Button>(id) {
+                texts.push(b.title().to_string());
+            }
+            stack.extend(t.children(id).iter().copied());
+        }
+        assert!(texts.iter().any(|t| t == "lang 1.2.3"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Version:"));
+        assert!(texts.iter().any(|t| t == "Install Lang"));
+        // Neither is stored.
+        let draft = dlg.draft().unwrap();
+        assert_eq!(draft.borrow().get_in("lang.version", Scope::Global), None);
+        dlg.close(&mut main);
+    }
+
     #[test]
     fn the_window_keys_scope_and_apply() {
         let mut main = WidgetTree::new();

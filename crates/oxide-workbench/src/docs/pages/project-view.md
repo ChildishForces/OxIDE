@@ -109,7 +109,7 @@ Right-click a file or folder to select it and open its menu:
 
 | Item | What it does |
 |---|---|
-| New ▸ File / Directory | Creates a file or folder there |
+| New ▸ File / Directory, and your languages' kinds | Creates a file or folder there, or one of the kinds the header's New offers |
 | Cut, Copy, Paste | Moves or copies files (see above) |
 | Copy Path/Reference… ▸ | Copies the Absolute Path, the Path From Project Root, or the File Name |
 | Rename… | Renames the file or folder |
@@ -120,6 +120,7 @@ Right-click a file or folder to select it and open its menu:
 | Open In ▸ Finder | Shows it in the Finder (the file manager on other systems) |
 | Open In ▸ Terminal | Opens a new [terminal](doc:terminal) session in that folder |
 | Mark Directory as ▸ | Sets a folder's kind (folders only) |
+| A profile's rows | What the active profiles do with that file, such as attaching a build tool's project file as a project of its own. Your profiles' pages say what theirs are |
 
 The project's own folder has no Cut, Copy, Rename, Move, Delete or Mark Directory as.
 

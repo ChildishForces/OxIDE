@@ -1449,6 +1449,13 @@ pub struct Workbench {
     notices_key: Option<(Option<PathBuf>, bool, u64, u64)>,
     /// The active profiles' notifications over the editors (D-753).
     editor_notices: Vec<profile::EditorNotice>,
+    /// The active profiles' rows for files in the Project view's menu
+    /// (D-753), their environment (D-754), and files their tasks asked to
+    /// choose, waiting for the window (and chosen).
+    file_actions: Vec<profile::FileAction>,
+    profile_env: Vec<profile::RunEnv>,
+    file_choices: Vec<profile::ChooseFile>,
+    files_chosen: Rc<RefCell<Vec<Action>>>,
     /// A configuration waiting for its debugger's download (D-525): its
     /// name and the download; the question's dialog and answer while it's
     /// asked; the downloads.
@@ -3117,6 +3124,10 @@ impl Workbench {
             banner_clicks,
             notices_key: None,
             editor_notices: Vec::new(),
+            file_actions: Vec::new(),
+            profile_env: Vec::new(),
+            file_choices: Vec::new(),
+            files_chosen: Rc::default(),
             debug_waiting: None,
             debug_consent: None,
             debug_downloads: Default::default(),
@@ -3538,6 +3549,12 @@ impl Workbench {
         // The Settings window (D-324): its page built and synced in its
         // own tree.
         let (outcome, page) = self.settings_dialog.poll(tree);
+        // A page's buttons (D-754): their actions, as from a menu.
+        for a in settings_dialog::take_asked_actions() {
+            if tree.perform_action(&a).is_none() {
+                self.perform_action_without_cx(tree, &a);
+            }
+        }
         match page {
             Some(settings_dialog::PageEvent::ShowKeymap(parent)) => {
                 self.build_keymap_page(tree, parent);
@@ -4064,11 +4081,7 @@ impl Workbench {
 
     fn apply_settings(&mut self, tree: &mut WidgetTree) {
         self.settings_gen += 1;
-        // The project's environment (D-751): servers started again with it.
-        let env = settings::project_env(&self.settings);
-        if env != *self.analysis.env() {
-            self.analysis.set_env(env, self.waker.as_ref());
-        }
+        self.sync_env();
         self.apply_agent_settings();
         // Zoom IDE and the UI font (D-591): everything laid out and
         // shaped again.
@@ -4201,6 +4214,27 @@ impl Workbench {
 
     /// Save the global settings (the dialog applied, a toggle), reporting
     /// a failure.
+    /// The project's environment variables (D-751): the active profiles'
+    /// (D-754: the toolchain chosen), then the user's.
+    pub(crate) fn project_env(&self) -> Vec<(String, String)> {
+        let mut env: Vec<(String, String)> = self
+            .profile_env
+            .iter()
+            .flat_map(|f| f(&self.settings))
+            .collect();
+        env.extend(settings::project_env(&self.settings));
+        env
+    }
+
+    /// The language servers get the project's environment (D-751): those
+    /// running start again when it changed.
+    pub(crate) fn sync_env(&mut self) {
+        let env = self.project_env();
+        if env != *self.analysis.env() {
+            self.analysis.set_env(env, self.waker.as_ref());
+        }
+    }
+
     pub fn save_settings(&mut self) {
         if let Err(e) = self.settings.save() {
             self.notice = Some(format!("Can't save settings: {e}"));
@@ -5433,10 +5467,39 @@ impl Workbench {
                 acts.push(act);
                 MenuRow::new(title, acts.len() - 1)
             };
-            let new = vec![
+            let mut new: Vec<MenuEntry> = vec![
                 row("File", CtxAct::NewFile(dir.clone())).into(),
                 row("Directory", CtxAct::NewDir(dir.clone())).into(),
             ];
+            // The languages' kinds of file and items (D-426, D-752), as
+            // the header's New has them.
+            let icons = self.file_icons.borrow().clone();
+            let mut kinds: Vec<(&'static str, String, CtxAct)> = self
+                .new_file_types
+                .iter()
+                .map(|t| {
+                    (
+                        t.title,
+                        format!("new.{}", t.extension),
+                        CtxAct::NewTyped(dir.clone(), t.title, t.extension),
+                    )
+                })
+                .chain(self.new_items.iter().enumerate().map(|(i, item)| {
+                    (
+                        item.title,
+                        item.icon_for.to_string(),
+                        CtxAct::NewItem(dir.clone(), i),
+                    )
+                }))
+                .collect();
+            kinds.sort_by_key(|k| k.0);
+            if !kinds.is_empty() {
+                new.push(MenuEntry::Separator);
+            }
+            for (title, icon_for, act) in kinds {
+                let icon = language::icon_for_name(&icons, &icon_for);
+                new.push(row(title, act).icon(&icon).into());
+            }
             entries.push(MenuRow::submenu("New", new).into());
         }
         entries.push(MenuEntry::Separator);
@@ -5529,6 +5592,27 @@ impl Workbench {
                         .keys("⌃⇧D")
                         .into(),
                 );
+            }
+        }
+        // The profiles' rows for this file (D-753): Attach Cargo Project
+        // on a `Cargo.toml`.
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let file_rows: Vec<(&'static str, Action)> = self
+            .file_actions
+            .iter()
+            .filter(|f| one && path.is_file() && f.names.contains(&name))
+            .map(|f| {
+                (
+                    f.title,
+                    Action(format!("{}{}", f.prefix, path.display()).into()),
+                )
+            })
+            .collect();
+        if !file_rows.is_empty() {
+            entries.push(MenuEntry::Separator);
+            for (title, a) in file_rows {
+                acts.push(CtxAct::Action(a));
+                entries.push(MenuRow::new(title, acts.len() - 1).into());
             }
         }
         entries.push(MenuEntry::Separator);
@@ -8724,7 +8808,7 @@ impl Workbench {
     ) {
         // The project's environment first (D-751): the command's wins.
         let mut config = config;
-        let mut env = settings::project_env(&self.settings);
+        let mut env = self.project_env();
         env.append(&mut config.env);
         config.env = env;
         if let Some(safe_mode::Held::Run(c, t, o)) =
@@ -8971,7 +9055,7 @@ impl Workbench {
             return;
         };
         // The project's environment first (D-751): the build's wins.
-        let mut env = settings::project_env(&self.settings);
+        let mut env = self.project_env();
         env.append(&mut b.config.env);
         b.config.env = env;
         self.build_shown = false;
@@ -9194,7 +9278,7 @@ impl Workbench {
         // The project's environment (D-751) under the build's and the
         // program's own.
         let mut plan = plan;
-        let project_env = settings::project_env(&self.settings);
+        let project_env = self.project_env();
         if !project_env.is_empty() {
             if let Some(b) = &mut plan.build {
                 let mut env = project_env.clone();
@@ -14890,10 +14974,13 @@ impl Workbench {
             let mut runs = Vec::new();
             let mut asks_run = Vec::new();
             let mut builds = Vec::new();
+            let mut set = Vec::new();
             for (t, status) in &mut self.tasks {
                 if let Some(s) = t.poll(tree) {
                     *status = Some(s);
                 }
+                set.extend(t.take_settings());
+                self.file_choices.extend(t.take_file_choices());
                 opens.extend(t.take_opens());
                 asked.extend(t.take_actions());
                 runs.extend(t.take_runs());
@@ -14908,6 +14995,15 @@ impl Workbench {
             }
             if failed {
                 self.show_tool_window(tree, &build::action(), false);
+            }
+            // Project settings a profile set (D-753): saved, and the
+            // tasks told.
+            if !set.is_empty() {
+                for (key, value) in set {
+                    self.settings
+                        .set(key, Some(value), settings::Scope::Project);
+                }
+                self.save_settings();
             }
             // Builds a profile asked for (D-619), as Build Project's.
             for b in builds {
@@ -22039,6 +22135,23 @@ impl WindowDelegate for Workbench {
         let answers: Vec<PatchAnswer> = self.patch_answers.borrow_mut().drain(..).collect();
         for a in answers {
             self.patch_answer(tree, a);
+        }
+        // Files a profile's task asked to choose (D-753): the window's
+        // panel, then the task's action on the file chosen.
+        for c in std::mem::take(&mut self.file_choices) {
+            let (chosen, waker, prefix) = (self.files_chosen.clone(), cx.waker(), c.prefix);
+            oxide_ui::choose_files(&cx.window, &c.title, &c.extensions, move |paths| {
+                chosen.borrow_mut().extend(
+                    paths
+                        .into_iter()
+                        .map(|p| Action(format!("{prefix}{}", p.display()).into())),
+                );
+                waker.wake();
+            });
+        }
+        let chosen: Vec<Action> = self.files_chosen.borrow_mut().drain(..).collect();
+        for a in chosen {
+            self.perform_action_without_cx(tree, &a);
         }
         if let Some(chat) = self.choose_files.take() {
             let (chosen, waker) = (self.chosen.clone(), cx.waker());

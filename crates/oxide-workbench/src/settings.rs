@@ -35,6 +35,23 @@ pub enum Kind {
     /// (installed toolchains, D-331). Any value is kept: one no longer
     /// found shows as missing rather than being dropped.
     Computed(Options),
+    /// Read-only text worked out when the page is shown (D-754: the
+    /// toolchain's version); never stored.
+    Info(Info),
+    /// A button, titled as the setting, performing an action (D-754:
+    /// Install Rustup); never stored.
+    Button(oxide_ui::kit::Action),
+}
+
+/// Works out a [`Kind::Info`] setting's text, given the project's folder
+/// if one is open. Must not wait on anything (it runs as the page draws).
+#[derive(Clone, Copy, Debug)]
+pub struct Info(pub fn(Option<&Path>) -> String);
+
+impl PartialEq for Info {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::fn_addr_eq(self.0, other.0)
+    }
 }
 
 /// Finds a [`Kind::Computed`] setting's (value, label) pairs, given the
@@ -145,6 +162,32 @@ impl SettingDef {
         Self {
             kind: Kind::Computed(Options(options)),
             ..Self::text(key, title, page, default)
+        }
+    }
+
+    /// Read-only text on its page (D-754).
+    pub fn info(
+        key: &'static str,
+        title: &'static str,
+        page: &'static str,
+        text: fn(Option<&Path>) -> String,
+    ) -> Self {
+        Self {
+            kind: Kind::Info(Info(text)),
+            ..Self::text(key, title, page, "")
+        }
+    }
+
+    /// A button on its page performing `action` (D-754).
+    pub fn button(
+        key: &'static str,
+        title: &'static str,
+        page: &'static str,
+        action: oxide_ui::kit::Action,
+    ) -> Self {
+        Self {
+            kind: Kind::Button(action),
+            ..Self::text(key, title, page, "")
         }
     }
 
@@ -1036,7 +1079,7 @@ pub fn platform() -> Vec<SettingDef> {
             "Build, Execution, Deployment/Environment Variables",
             "",
         )
-        .help("Set for everything OxIDE runs for the project: run configurations, tests, builds, debugging, language servers and the build tools' syncs. `NAME=value` pairs separated by `;`, e.g. `RUST_LOG=debug;TARGET_DIR=out`; a configuration's own variables win.")
+        .help("Set for everything OxIDE runs for the project: run configurations, tests, builds, debugging, language servers and the build tools' syncs. `NAME=value` pairs separated by `;`, e.g. `LOG_LEVEL=debug;TARGET_DIR=out`; a configuration's own variables win.")
         .per_project(),
         // Builds (D-614): IntelliJ's Compiler page's option.
         SettingDef::bool(

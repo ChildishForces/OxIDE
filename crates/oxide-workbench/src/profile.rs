@@ -145,6 +145,37 @@ pub struct Contributions {
     pub editor_notices: Vec<EditorNotice>,
     /// Items New ▸ makes (D-752): a tool's project (a new crate).
     pub new_items: Vec<crate::language::NewItem>,
+    /// Rows in the Project view's menu for files of these names (D-753:
+    /// Attach Cargo Project on a `Cargo.toml`).
+    pub file_actions: Vec<FileAction>,
+    /// Environment variables for everything run for the project, from the
+    /// settings, under the user's own (D-754: the toolchain chosen).
+    pub run_env: Option<RunEnv>,
+}
+
+/// A profile's environment from the settings (see
+/// [`Contributions::run_env`]).
+pub type RunEnv = fn(&Settings) -> Vec<(String, String)>;
+
+/// A row in the Project view's menu for files named so (D-753): its title,
+/// and the action performed, its id `prefix` and the file's path (a
+/// profile's task handles it in `perform`).
+#[derive(Clone, Debug)]
+pub struct FileAction {
+    pub names: Vec<&'static str>,
+    pub title: &'static str,
+    pub prefix: &'static str,
+}
+
+/// A file a task asks the user to choose (D-753), with the window's file
+/// panel: the action performed on it, its id `prefix` and the path.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChooseFile {
+    pub title: String,
+    /// Extensions it may have (none: any file); `names` given, only those
+    /// names (a `Cargo.toml`).
+    pub extensions: Vec<&'static str>,
+    pub prefix: String,
 }
 
 /// A notification over the editors for the active file (D-753): what it
@@ -177,6 +208,8 @@ pub enum NoticeLink {
     Action(Action),
     /// A page (and section) of the documentation.
     Doc(&'static str),
+    /// A page of Settings (D-754: Set up toolchain).
+    Settings(&'static str),
 }
 
 /// A profile's commit check (D-652), as a `CheckinHandlerFactory`: its
@@ -503,6 +536,16 @@ pub trait BackgroundTask {
     /// as a temporary configuration, as `take_runs`'. Polled on the UI
     /// thread.
     fn take_run_asks(&mut self) -> Vec<(RunRequest, RunAsk)> {
+        Vec::new()
+    }
+    /// Project settings to set, asked for since the last call (D-753: a
+    /// Cargo project attached or detached): set and saved by the
+    /// workbench, which then calls `settings_changed`.
+    fn take_settings(&mut self) -> Vec<(&'static str, serde_json::Value)> {
+        Vec::new()
+    }
+    /// Files to ask the user to choose (D-753), since the last call.
+    fn take_file_choices(&mut self) -> Vec<ChooseFile> {
         Vec::new()
     }
     /// Builds to run, asked for since the last call (D-619: the linter

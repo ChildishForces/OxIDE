@@ -15,6 +15,15 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 └─────────────────────────────────────────────────────────┘
 ```
 
+## Safe Mode and editor notifications (D-750, D-753)
+
+- **Trust** (`trust.rs`): `trusted.json` holds projects trusted one by one; the global `trust.locations` setting holds Trusted Locations; a linked worktree of a trusted repository is trusted. Never read or written under `cfg(test)`.
+- **Safe Mode** (`safe_mode.rs`): `Workbench::enter_safe_mode` (the app calls it for an untrusted project, before the profiles and servers are set) holds the profiles (`apply_profiles` picks none), the servers (`Analysis::hold`), Git (`Git::hold`) and agents (`Agents::held`); runs, builds and debugging are held where they start (`start_run`, `start_build`, before `debug.start`) as `Held`, and version control's actions in `perform_action_without_cx`. The trust question is a `Dialog` on the window's first frame; trusting replays what was held. Title bar: `SafeModeButton` in the left group.
+- **The banner over the editors** (`safe_mode::Banner`, first child of `groups_box`, 0 high when empty): Safe Mode's notice, else the first `profile::EditorNotice` with one for the active file. Worked out only when the active file, Safe Mode, the settings version or a notice's `generation` change (D-367). Links are actions (performed as from a menu), docs pages or Settings pages.
+- **Profiles' other hooks:** `FileAction` rows in the Project view's menu (an action id with the file's path after a prefix, handled by a task's `perform`); `BackgroundTask::take_settings` (project settings a task sets) and `take_file_choices` (a file panel, then an action on the path); `Contributions::run_env` (environment from the settings, before the user's `project.env`, D-751).
+- **New ▸ items** (`language::NewItem`, D-752): a name and a choice (`status::GoToLine::show_kinds`), from languages and active profiles, in the header's New and the tree's New ▸.
+- **Settings' read-only lines and buttons** (`Kind::Info`, `Kind::Button`, D-754): drawn by the page; buttons' actions go through `settings_dialog::take_asked_actions` to the workbench.
+
 ## Layout
 
 - **Docking areas.** Three `kit` splits (`split`, D-073), nested:

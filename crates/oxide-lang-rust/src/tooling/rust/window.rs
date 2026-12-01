@@ -58,7 +58,27 @@ pub(crate) struct View {
     pub menu: RefCell<Option<OpenMenu>>,
     /// Debugs and edits asked for from the menu (D-640).
     pub asks: RefCell<Vec<(RunRequest, oxide_workbench::profile::RunAsk)>>,
+    /// Each Cargo project (D-753): its name, manifest, and packages (or
+    /// why not); only the project's own: its packages at the top.
+    pub projects: RefCell<Vec<CargoProject>>,
+    pub own_only: Cell<bool>,
+    /// The last sync had no Cargo project to read (D-753).
+    pub no_projects: Cell<bool>,
+    /// The projects' manifests as the settings have them (before a sync).
+    pub manifests: RefCell<Vec<PathBuf>>,
+    /// Detach asked for: the header's − (the selected project), or a
+    /// project's menu (that one).
+    pub detach_asked: Cell<bool>,
+    pub detach: RefCell<Option<PathBuf>>,
+    /// Each node's Cargo project (its manifest).
+    pub node_projects: RefCell<Vec<Option<PathBuf>>>,
+    /// Bumped when what the editors' notifications read changes (D-753).
+    pub notices_gen: Cell<u64>,
 }
+
+/// A Cargo project (D-753): its name, its manifest, and its packages or
+/// why not.
+pub(crate) type CargoProject = (String, PathBuf, Result<Vec<Package>, String>);
 
 /// An open menu: its overlay, the row chosen, the target's node.
 pub(crate) type OpenMenu = (WidgetId, Rc<Cell<Option<usize>>>, u32);
@@ -68,6 +88,7 @@ const MENU_RUN: usize = 0;
 const MENU_DEBUG: usize = 1;
 const MENU_EDIT: usize = 2;
 const MENU_SOURCE: usize = 3;
+const MENU_DETACH: usize = 4;
 
 /// A target's context menu (D-640), as RustRover's (IntelliJ's run
 /// context actions on it): Run '…' and Debug '…' (Debug for what runs a
@@ -82,6 +103,11 @@ fn show_menu(cx: &mut oxide_ui::kit::EventCx, view: &View, node: u32, at: (f32, 
         .flatten();
     let src = view.srcs.borrow().get(node as usize).cloned().flatten();
     let mut entries: Vec<MenuEntry> = Vec::new();
+    // A Cargo project's node (D-753): Detach Cargo Project.
+    if view.project_nodes(node) {
+        entries.push(MenuRow::new("Detach Cargo Project", MENU_DETACH).into());
+        entries.push(MenuEntry::Separator);
+    }
     if let Some(r) = &run {
         let debuggable = r
             .values
@@ -153,6 +179,11 @@ pub(crate) fn poll_menu(tree: &mut WidgetTree, view: &View) {
             .asks
             .borrow_mut()
             .push((r, oxide_workbench::profile::RunAsk::Edit)),
+        (MENU_DETACH, _) => {
+            if let Some(Some(m)) = view.node_projects.borrow().get(node as usize) {
+                *view.detach.borrow_mut() = Some(m.clone());
+            }
+        }
         (MENU_SOURCE, _) => {
             if let Some(Some(src)) = view.srcs.borrow().get(node as usize) {
                 view.opens.borrow_mut().push(src.clone());
@@ -271,6 +302,8 @@ pub(crate) struct Rows {
     pub srcs: Vec<Option<PathBuf>>,
     /// Each node's run (D-619): a target's.
     pub runs: Vec<Option<RunRequest>>,
+    /// Each node's Cargo project (D-753).
+    pub projects: Vec<Option<PathBuf>>,
 }
 
 /// Where `query` is in `name` (bytes), ignoring case.
@@ -296,6 +329,7 @@ pub(crate) fn rows(packages: &[Package], query: &str, root_name: &str) -> Rows {
         spans: vec![None],
         srcs: vec![None],
         runs: vec![None],
+        projects: Vec::new(),
     };
     let hit = |name: &str| {
         found(name, query).map(|range| {
@@ -436,6 +470,33 @@ pub(crate) fn sync(tree: &mut WidgetTree, view: &View) {
         return;
     };
     let query = view.query.borrow().clone();
+    // Several Cargo projects (D-753): each a node with its packages.
+    let projects = view.projects.borrow();
+    if !view.own_only.get() && !projects.is_empty() {
+        let r = project_rows(&projects, &query);
+        drop(projects);
+        let empty = r.nodes.len() == 1;
+        set_note(
+            tree,
+            note,
+            (empty && !query.is_empty()).then_some("Nothing matches"),
+        );
+        tree.set_hidden(list, empty);
+        show_rows(tree, view, list, r, &query);
+        return;
+    }
+    if view.no_projects.get() {
+        set_note(
+            tree,
+            note,
+            Some(
+                "No Cargo projects. Attach one with + above, or a Cargo.toml's Attach Cargo Project in the Project view.",
+            ),
+        );
+        tree.set_hidden(list, true);
+        return;
+    }
+    drop(projects);
     let packages = view.packages.borrow();
     let shown = match packages.as_ref() {
         None => Err("Syncing…".to_string()),
@@ -462,6 +523,15 @@ pub(crate) fn sync(tree: &mut WidgetTree, view: &View) {
         },
     );
     tree.set_hidden(list, empty);
+    let own = view.manifests.borrow().first().cloned();
+    let mut r = r;
+    r.projects = vec![own; r.nodes.len()];
+
+    show_rows(tree, view, list, r, &query);
+}
+
+/// Put `r` in the tree, keeping what was open (see [`sync`]).
+fn show_rows(tree: &mut WidgetTree, view: &View, list: WidgetId, r: Rows, query: &str) {
     let Some(v) = tree.get_mut::<TreeView>(list) else {
         return;
     };
@@ -503,7 +573,95 @@ pub(crate) fn sync(tree: &mut WidgetTree, view: &View) {
     }
     *view.srcs.borrow_mut() = r.srcs;
     *view.node_runs.borrow_mut() = r.runs;
+    *view.node_projects.borrow_mut() = r.projects;
     tree.set_needs_layout();
+}
+
+/// The Cargo project of the tree's selected row (D-753), or the only one.
+pub(crate) fn selected_project(tree: &mut WidgetTree, view: &View) -> Option<PathBuf> {
+    if view.own_only.get() {
+        return view.manifests.borrow().first().cloned();
+    }
+    let list = view.tree.get()?;
+    let v = tree.get_mut_quiet::<TreeView>(list)?;
+    let n = v.selected_node();
+    view.node_projects
+        .borrow()
+        .get(n as usize)
+        .cloned()
+        .flatten()
+}
+
+impl View {
+    /// Whether `node` is a Cargo project's own row (D-753).
+    fn project_nodes(&self, node: u32) -> bool {
+        !self.own_only.get()
+            && self
+                .node_paths
+                .borrow()
+                .get(node as usize)
+                .is_some_and(|p| p.components().count() == 1)
+            && self
+                .node_projects
+                .borrow()
+                .get(node as usize)
+                .is_some_and(Option::is_some)
+    }
+}
+
+/// The rows for several Cargo projects (D-753): each project a node (a
+/// failed one says why), its packages under it as [`rows`] has them.
+pub(crate) fn project_rows(projects: &[CargoProject], query: &str) -> Rows {
+    let mut r = Rows {
+        nodes: vec![node("", 0, 0, true)],
+        icons: vec![None],
+        details: vec![None],
+        spans: vec![None],
+        srcs: vec![None],
+        runs: vec![None],
+        projects: vec![None],
+    };
+    for (name, manifest, packages) in projects {
+        let pid = r.nodes.len() as u32;
+        r.nodes[0].children.push(pid);
+        r.nodes.push(node(name, 0, 1, true));
+        r.icons
+            .push(Some(icon(include_bytes!("../../../icons/cargo.svg"))));
+        r.details.push(Some(vec![match packages {
+            Ok(_) => String::new(),
+            Err(e) => format!("sync failed: {e}"),
+        }]));
+        r.spans.push(None);
+        r.srcs.push(Some(manifest.clone()));
+        r.runs.push(None);
+        r.projects.push(Some(manifest.clone()));
+        let Ok(packages) = packages else { continue };
+        let sub = rows(packages, query, name);
+        // Its packages and what's under them, one level down.
+        let base = r.nodes.len() as u32;
+        for (i, mut n) in sub.nodes.into_iter().enumerate().skip(1) {
+            n.depth += 1;
+            n.parent = if n.parent == 0 {
+                pid
+            } else {
+                n.parent - 1 + base
+            };
+            n.children = n.children.iter().map(|c| c - 1 + base).collect();
+            if n.parent == pid {
+                r.nodes[pid as usize].children.push(base + i as u32 - 1);
+            }
+            r.nodes.push(n);
+        }
+        r.icons.extend(sub.icons.into_iter().skip(1));
+        r.details.extend(sub.details.into_iter().skip(1));
+        r.spans.extend(sub.spans.into_iter().skip(1));
+        r.srcs.extend(sub.srcs.into_iter().skip(1));
+        r.runs.extend(sub.runs.into_iter().skip(1));
+        let added = r.nodes.len() - r.projects.len();
+        r.projects
+            .extend(std::iter::repeat_n(Some(manifest.clone()), added));
+    }
+    r
 }
 
 fn set_note(tree: &mut WidgetTree, note: WidgetId, text: Option<&str>) {
@@ -520,6 +678,54 @@ fn set_note(tree: &mut WidgetTree, note: WidgetId, text: Option<&str>) {
 mod tests {
     use super::*;
     use crate::tooling::rust::Target;
+
+    /// Several Cargo projects (D-753): each a node, its packages and
+    /// their targets one level down, each row knowing its project; a
+    /// failed one says why.
+    #[test]
+    fn projects_group_their_packages() {
+        let projects = vec![
+            (
+                "w".to_string(),
+                PathBuf::from("/w/Cargo.toml"),
+                Ok(packages()),
+            ),
+            (
+                "tools/gen".to_string(),
+                PathBuf::from("/w/tools/gen/Cargo.toml"),
+                Err("cargo metadata failed".to_string()),
+            ),
+        ];
+        let r = project_rows(&projects, "");
+        let tree = FileTree {
+            root: PathBuf::new(),
+            nodes: r.nodes.clone(),
+        };
+        let paths: Vec<String> = (1..r.nodes.len() as u32).map(|n| tree.path(n)).collect();
+        assert_eq!(paths[0], "w");
+        assert!(paths.contains(&"w/app".to_string()));
+        assert!(paths.contains(&"w/app/smoke".to_string()));
+        assert!(paths.contains(&"w/core/parse_speed".to_string()));
+        assert_eq!(paths.last().unwrap(), "tools/gen");
+        let gen_node = r.nodes.len() - 1;
+        assert_eq!(
+            r.details[gen_node],
+            Some(vec!["sync failed: cargo metadata failed".to_string()])
+        );
+        assert_eq!(r.nodes[gen_node].depth, 1);
+        assert_eq!(r.nodes.len(), r.projects.len());
+        let app = paths.iter().position(|p| p == "w/app").unwrap() + 1;
+        assert_eq!(r.nodes[app].depth, 2);
+        assert_eq!(r.projects[app], Some(PathBuf::from("/w/Cargo.toml")));
+        assert_eq!(
+            r.projects[gen_node],
+            Some(PathBuf::from("/w/tools/gen/Cargo.toml"))
+        );
+        // Children and parents agree.
+        for (i, n) in r.nodes.iter().enumerate().skip(1) {
+            assert!(r.nodes[n.parent as usize].children.contains(&(i as u32)));
+        }
+    }
 
     fn packages() -> Vec<Package> {
         let t = |kind: &str, name: &str| Target {

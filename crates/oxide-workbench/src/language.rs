@@ -275,7 +275,15 @@ pub struct ProjectTemplate {
     /// The files for a project named `name`: paths relative to its folder
     /// (`/`-separated), and their text.
     pub files: fn(name: &str) -> Vec<(String, String)>,
+    /// Lines New Project shows under it (D-755: RustRover's toolchain and
+    /// standard library), once found; `wake` is called when they are.
+    pub details: Option<TemplateDetails>,
 }
+
+/// Works out a template's lines (see [`ProjectTemplate::details`]): never
+/// waits; `None` until found.
+pub type TemplateDetails =
+    fn(wake: std::sync::Arc<dyn Fn() + Send + Sync>) -> Option<Vec<(String, String)>>;
 
 /// A preview of a language's files (D-316): their editor tab can show it
 /// beside the text, or alone (a view menu at its top right, as
