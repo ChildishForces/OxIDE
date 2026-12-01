@@ -1759,6 +1759,7 @@ mod tests {
             &[],
             &crate::inspect_code::InspectScope::Named(m),
             true,
+            &[],
             &|_| true,
         );
         assert!(!files.is_empty());
