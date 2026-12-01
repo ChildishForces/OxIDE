@@ -25,6 +25,9 @@ pub struct Document {
     pub host: Option<WidgetId>,
     /// Its preview, if its language has one.
     pub preview: Option<Preview>,
+    /// Its language's toolbar at the top of its frame (D-832), in `host`
+    /// above the editor.
+    pub toolbar: Option<WidgetId>,
     /// Its tab's icon, over the file's (an agent's chat, D-262).
     pub icon: Option<oxide_render::Icon>,
     /// Something runs for it: a spinner on its tab (an agent working).
@@ -493,6 +496,10 @@ pub struct EditorArea {
     pub icons: Rc<Vec<crate::language::FileIcon>>,
     /// Languages' previews (D-316), by extension.
     pub previews: Rc<Vec<crate::language::PreviewContribution>>,
+    /// Extensions whose editors have a language's toolbar (D-832), and
+    /// where every group's toolbars' clicks go.
+    pub toolbar_exts: Rc<Vec<&'static str>>,
+    pub toolbar_clicks: crate::editor_toolbar::ToolbarClicks,
     /// Links clicked in previews (D-672).
     preview_links: PreviewLinks,
     /// Shader previews (D-555), by extension.
@@ -762,6 +769,8 @@ impl EditorArea {
             requests,
             icons: Rc::default(),
             previews: Rc::default(),
+            toolbar_exts: Rc::default(),
+            toolbar_clicks: Rc::default(),
             preview_links: Rc::default(),
             tables: Rc::default(),
             shaders: Rc::default(),
@@ -839,18 +848,37 @@ impl EditorArea {
                         )
                     })
             });
-        let (editor, host, preview) = match kind {
+        let toolbar_file = self
+            .toolbar_exts
+            .iter()
+            .any(|x| x.eq_ignore_ascii_case(ext));
+        let (editor, host, preview, toolbar) = match kind {
             Some(kind) => {
                 let (editor, host, preview) = previewed(tree, self.deck, view, kind);
-                (editor, Some(host), Some(preview))
+                (editor, Some(host), Some(preview), None)
             }
-            None => (tree.add_child(self.deck, view), None, None),
+            // The language's toolbar at the top of the editor's frame
+            // (D-832): a column of the toolbar, then the editor, which
+            // scrolls under it, never it.
+            None if toolbar_file => {
+                let editor = tree.add(view);
+                let toolbar = tree.add(crate::editor_toolbar::EditorToolbar::new(
+                    editor,
+                    self.toolbar_clicks.clone(),
+                ));
+                let host = tree.add_child(self.deck, Panel::new(fill_column()));
+                tree.append(host, toolbar);
+                tree.append(host, editor);
+                (editor, Some(host), None, Some(toolbar))
+            }
+            None => (tree.add_child(self.deck, view), None, None, None),
         };
         self.docs.push(Document {
             path: path.to_path_buf(),
             editor,
             host,
             preview,
+            toolbar,
             icon: None,
             working: false,
             needs_input: false,
@@ -874,6 +902,7 @@ impl EditorArea {
             editor: widget,
             host: None,
             preview: None,
+            toolbar: None,
             icon: None,
             working: false,
             needs_input: false,

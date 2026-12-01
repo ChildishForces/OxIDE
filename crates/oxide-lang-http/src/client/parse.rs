@@ -14,6 +14,23 @@ pub struct HttpFile {
     pub requests: Vec<RequestBlock>,
     /// In-place variables (`@name = value`), in the order written.
     pub vars: Vec<FileVar>,
+    /// `={% … %}`: the block every script of the file sees first (its
+    /// imports, D-830).
+    pub shared: Option<Script>,
+}
+
+/// A pre-request or response handler script (D-830): written in place
+/// between `{%` and `%}`, or a JavaScript file's path.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Script {
+    /// Its text, and the 0-based line and column (in chars) it starts at.
+    Inline {
+        text: String,
+        line: usize,
+        column: usize,
+    },
+    /// `< ./pre.js`, `> ./handler.js`: the path as written, and its line.
+    File { path: String, line: usize },
 }
 
 /// An in-place variable: `@name = value`, on 0-based `line`.
@@ -75,9 +92,12 @@ pub struct RequestBlock {
     pub response_refs: Vec<(usize, String)>,
     /// `>> file` (false) or `>>! file` (true: overwrite).
     pub redirect: Option<(String, bool)>,
-    /// A pre-request or response handler script (JavaScript, which
-    /// OxIDE doesn't run).
+    /// Whether it has a pre-request or response handler script.
     pub has_scripts: bool,
+    /// Its pre-request scripts (`< {% %}`, `< file.js`), in order.
+    pub pre_scripts: Vec<Script>,
+    /// Its response handlers (`> {% %}`, `> file.js`), in order.
+    pub handlers: Vec<Script>,
     /// The last line of its request, headers or body (0-based): where a
     /// response reference goes after.
     pub content_end_line: usize,
@@ -151,7 +171,9 @@ pub fn parse_duration(s: &str) -> Option<std::time::Duration> {
         "m" | "min" => n * 60.0,
         _ => return None,
     };
-    Some(std::time::Duration::from_secs_f64(secs))
+    // A number too big for a duration is no duration (never a panic:
+    // this runs on each edit).
+    std::time::Duration::try_from_secs_f64(secs).ok()
 }
 
 /// Whether `word` is a method: upper-case letters (custom ones too,
@@ -198,7 +220,14 @@ pub fn parse(text: &str) -> HttpFile {
     }
     for (s, &start) in starts.iter().enumerate() {
         let end = starts.get(s + 1).copied().unwrap_or(lines.len());
-        if let Some(r) = section(&lines, start, end, &mut file.vars, file.requests.len()) {
+        if let Some(r) = section(
+            &lines,
+            start,
+            end,
+            &mut file.vars,
+            &mut file.shared,
+            file.requests.len(),
+        ) {
             file.requests.push(r);
         }
     }
@@ -219,6 +248,7 @@ fn section(
     start: usize,
     end: usize,
     vars: &mut Vec<FileVar>,
+    shared: &mut Option<Script>,
     index: usize,
 ) -> Option<RequestBlock> {
     let mut name = None;
@@ -231,7 +261,8 @@ fn section(
         i += 1;
     }
     let mut directives = Directives::default();
-    let mut has_scripts = false;
+    let mut pre_scripts = Vec::new();
+    let mut handlers = Vec::new();
     // Before the request line: comments (with tags), variables, blank
     // lines, a pre-request script.
     let method_line = loop {
@@ -275,10 +306,32 @@ fn section(
             i += 1;
             continue;
         }
-        if t.starts_with("< {%") || t.starts_with("<{%") {
-            has_scripts = true;
-            i = skip_script(lines, i, end);
+        if t.starts_with("={%") || t.starts_with("= {%") {
+            let (script, next) = read_script(lines, i, end);
+            if shared.is_none() {
+                *shared = Some(script);
+            }
+            i = next;
             continue;
+        }
+        if let Some(rest) = t.strip_prefix('<')
+            && !rest.starts_with(['>', '@'])
+        {
+            let rest = rest.trim_start();
+            if rest.starts_with("{%") {
+                let (script, next) = read_script(lines, i, end);
+                pre_scripts.push(script);
+                i = next;
+                continue;
+            }
+            if !rest.is_empty() {
+                pre_scripts.push(Script::File {
+                    path: rest.to_string(),
+                    line: i,
+                });
+                i += 1;
+                continue;
+            }
         }
         break i;
     };
@@ -370,10 +423,18 @@ fn section(
         } else if let Some(p) = t.strip_prefix(">>") {
             redirect = Some((p.trim().to_string(), false));
         } else if let Some(h) = t.strip_prefix('>') {
-            has_scripts = true;
-            if h.trim_start().starts_with("{%") {
-                i = skip_script(lines, i, end);
+            let h = h.trim_start();
+            if h.starts_with("{%") {
+                let (script, next) = read_script(lines, i, end);
+                handlers.push(script);
+                i = next;
                 continue;
+            }
+            if !h.is_empty() {
+                handlers.push(Script::File {
+                    path: h.to_string(),
+                    line: i,
+                });
             }
         }
         i += 1;
@@ -392,26 +453,47 @@ fn section(
         directives,
         response_refs,
         redirect,
-        has_scripts,
+        has_scripts: !pre_scripts.is_empty() || !handlers.is_empty(),
+        pre_scripts,
+        handlers,
         content_end_line: content_end,
     })
 }
 
-/// Past a `{% … %}` script starting on line `i`.
-fn skip_script(lines: &[&str], i: usize, end: usize) -> usize {
+/// The `{% … %}` script starting on line `i` (after its `<`, `>` or
+/// `=`), and the line after it.
+fn read_script(lines: &[&str], i: usize, end: usize) -> (Script, usize) {
+    let first = lines[i];
+    let open = first.find("{%").map_or(0, |p| p + 2);
+    let column = first[..open].chars().count();
+    let mut text = String::new();
     let mut j = i;
     while j < end {
-        let from = if j == i {
-            lines[j].find("{%").map_or(0, |p| p + 2)
-        } else {
-            0
-        };
-        if lines[j][from..].contains("%}") {
-            return j + 1;
+        let from = if j == i { open } else { 0 };
+        let l = &lines[j][from..];
+        if let Some(close) = l.find("%}") {
+            text.push_str(&l[..close]);
+            return (
+                Script::Inline {
+                    text,
+                    line: i,
+                    column,
+                },
+                j + 1,
+            );
         }
+        text.push_str(l);
+        text.push('\n');
         j += 1;
     }
-    end
+    (
+        Script::Inline {
+            text,
+            line: i,
+            column,
+        },
+        end,
+    )
 }
 
 #[cfg(test)]
@@ -509,6 +591,56 @@ mod tests {
         assert_eq!(f.requests[0].headers[0].1, "1");
     }
 
+    /// Scripts are read with where they start (their errors' lines are
+    /// the file's): in place or files, before the request or after it,
+    /// and the file's shared block.
+    #[test]
+    fn scripts_and_their_places() {
+        let text = "={% import { f } from \"./lib\" %}\n\n###\n< {%\n  request.variables.set(\"id\", 1)\n%}\n< ./pre.js\nGET http://x/{{id}}\n\n> {% client.test(\"ok\", () => {}) %}\n> ./after.js\n";
+        let f = parse(text);
+        assert_eq!(
+            f.shared,
+            Some(Script::Inline {
+                text: " import { f } from \"./lib\" ".into(),
+                line: 0,
+                column: 3
+            })
+        );
+        assert_eq!(f.requests.len(), 1);
+        let r = &f.requests[0];
+        assert_eq!(r.url, "http://x/{{id}}");
+        assert_eq!(
+            r.pre_scripts,
+            vec![
+                Script::Inline {
+                    text: "\n  request.variables.set(\"id\", 1)\n".into(),
+                    line: 3,
+                    column: 4
+                },
+                Script::File {
+                    path: "./pre.js".into(),
+                    line: 6
+                }
+            ]
+        );
+        assert_eq!(
+            r.handlers,
+            vec![
+                Script::Inline {
+                    text: " client.test(\"ok\", () => {}) ".into(),
+                    line: 9,
+                    column: 4
+                },
+                Script::File {
+                    path: "./after.js".into(),
+                    line: 10
+                }
+            ]
+        );
+        assert!(r.has_scripts);
+        assert!(r.body.is_empty());
+    }
+
     #[test]
     fn durations() {
         assert_eq!(
@@ -524,5 +656,39 @@ mod tests {
             Some(std::time::Duration::from_secs(120))
         );
         assert_eq!(parse_duration("x"), None);
+        // Too big for a duration: none, not a panic (parsed on each edit).
+        assert_eq!(parse_duration("99999999999999999999999"), None);
+        assert_eq!(parse_duration("99999999999999999999999 m"), None);
+        assert_eq!(parse_duration(&"9".repeat(400)), None);
+        let f = parse(
+            "# @timeout 99999999999999999999999 m\n# @connection-timeout 1e9999\nGET http://x\n",
+        );
+        assert_eq!(f.requests[0].directives.timeout, None);
+    }
+
+    /// Whatever is typed, reading the file doesn't panic: every prefix of
+    /// a file with every construct, and odd lines.
+    #[test]
+    fn any_text_parses() {
+        let text = "@a = {{b}}\n### x\n# @name n\n< {% client.x %}\nPOST http://h/{{a}}\n  ?q=1 HTTP/1.1\nA: b\n\n<@ ./f\n< ./g\n{\"x\": 1}\n> {%\n x\n%}\n>>! out\n<> 2020.200.json\n###\n> {%\n###\n{%\n%}\n";
+        for end in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
+            let _ = parse(&text[..end]);
+        }
+        for odd in [
+            "{%",
+            "> {%",
+            "< {%",
+            "###",
+            "@",
+            "@=",
+            "#@timeout",
+            "GET",
+            " ",
+            "\r\n\r\n",
+            ">>",
+            "<>",
+        ] {
+            let _ = parse(odd);
+        }
     }
 }

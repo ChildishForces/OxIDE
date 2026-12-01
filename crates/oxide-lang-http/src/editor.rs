@@ -25,7 +25,7 @@ use oxide_workbench::profile::RunRequest;
 
 use crate::client::curl;
 use crate::client::env::{Environments, PRIVATE, PUBLIC};
-use crate::client::exec::prepare;
+use crate::client::exec::prepare_unread;
 use crate::client::parse::parse;
 use crate::client::vars::Resolver;
 use crate::run;
@@ -40,9 +40,11 @@ pub const ADD_REQUEST: Action = Action::new("http.addRequest");
 /// "No Environment", the choice of none.
 pub const NO_ENV: &str = "No Environment";
 
-/// Each file's chosen environment (D-803), loaded from and kept in its
-/// project's history folder.
-static CHOSEN: Mutex<Option<HashMap<PathBuf, String>>> = Mutex::new(None);
+/// Each project's files' chosen environments (D-803), by project root
+/// (D-837: a window's choices never reach another's), each loaded from
+/// and kept in that project's history folder.
+type Choices = HashMap<PathBuf, HashMap<PathBuf, String>>;
+static CHOSEN: Mutex<Option<Choices>> = Mutex::new(None);
 
 fn choices_file(root: &Path) -> Option<PathBuf> {
     run::history_dir(root).map(|d| d.join("environments.json"))
@@ -70,28 +72,41 @@ fn load_chosen(root: &Path) -> HashMap<PathBuf, String> {
 /// read from the disk if they haven't been).
 pub fn chosen_env_in(file: &Path, root: &Path) -> Option<String> {
     let mut g = CHOSEN.lock().unwrap_or_else(|e| e.into_inner());
-    g.get_or_insert_with(|| load_chosen(root))
+    g.get_or_insert_with(HashMap::new)
+        .entry(root.to_path_buf())
+        .or_insert_with(|| load_chosen(root))
         .get(file)
         .cloned()
 }
 
-/// The environment chosen for `file`, if any.
-pub fn chosen_env(file: &Path) -> Option<String> {
+/// The environment chosen for `file` in whichever project's choices
+/// are loaded and hold it (the deepest root that holds the file), for
+/// the language server, which doesn't know the window's root.
+pub fn chosen_env_for(file: &Path) -> Option<String> {
     let g = CHOSEN.lock().unwrap_or_else(|e| e.into_inner());
-    g.as_ref()?.get(file).cloned()
+    g.as_ref()?
+        .iter()
+        .filter(|(_, files)| files.contains_key(file))
+        .max_by_key(|(root, _)| {
+            file.starts_with(root.as_path()) as usize * 10_000 + root.as_os_str().len()
+        })
+        .and_then(|(_, files)| files.get(file).cloned())
 }
 
-/// Choose `env` for `file` (`NO_ENV`: none), kept in `root`'s history
-/// folder.
-pub fn choose_env(file: &Path, env: &str, root: Option<&Path>) {
+/// Choose `env` for `file` (`NO_ENV`: none) in project `root`, kept in
+/// its history folder.
+pub fn choose_env(file: &Path, root: &Path, env: &str) {
     let mut g = CHOSEN.lock().unwrap_or_else(|e| e.into_inner());
-    let map = g.get_or_insert_with(|| root.map(load_chosen).unwrap_or_default());
+    let map = g
+        .get_or_insert_with(HashMap::new)
+        .entry(root.to_path_buf())
+        .or_insert_with(|| load_chosen(root));
     if env == NO_ENV || env.is_empty() {
         map.remove(file);
     } else {
         map.insert(file.to_path_buf(), env.to_string());
     }
-    if let Some(f) = root.and_then(choices_file).filter(|_| !cfg!(test)) {
+    if let Some(f) = choices_file(root).filter(|_| !cfg!(test)) {
         let o: serde_json::Map<String, serde_json::Value> = map
             .iter()
             .map(|(k, v)| (k.display().to_string(), serde_json::json!(v)))
@@ -103,35 +118,27 @@ pub fn choose_env(file: &Path, env: &str, root: Option<&Path>) {
     }
 }
 
-/// The project a toolbar's last items were made for (where choices are
-/// kept).
-static ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
-
-fn chosen_for_toolbar(file: &Path, root: &Path) -> Option<String> {
-    {
-        let mut r = ROOT.lock().unwrap_or_else(|e| e.into_inner());
-        *r = Some(root.to_path_buf());
-    }
-    let mut g = CHOSEN.lock().unwrap_or_else(|e| e.into_inner());
-    g.get_or_insert_with(|| load_chosen(root))
-        .get(file)
-        .cloned()
-}
-
-fn on_choose(file: &Path, option: &str) {
-    let root = ROOT.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    choose_env(file, option, root.as_deref());
+fn on_choose(file: &Path, root: &Path, option: &str) {
+    choose_env(file, root, option);
 }
 
 /// IntelliJ's template for a new environment file.
 const ENV_TEMPLATE: &str = "{\n  \"dev\": {\n    \"host\": \"http://localhost:8080\"\n  }\n}\n";
 const PRIVATE_TEMPLATE: &str = "{\n  \"dev\": {\n    \"token\": \"\"\n  }\n}\n";
 
-/// The toolbar over a request file (D-803).
+/// The toolbar in a request file's editor (D-803, D-832), asked on a
+/// worker: it reads the environment files. A choice whose environment
+/// is gone shows as No Environment, and the run uses none (D-837).
 pub fn toolbar(file: &Path, root: &Path) -> Vec<ToolbarItem> {
+    // A file with scripts: their engine compiled ahead of the first run.
+    if std::fs::read_to_string(file)
+        .is_ok_and(|t| t.contains("{%") || t.contains("> ./") || t.contains("< ./"))
+    {
+        crate::scripts::warm_up();
+    }
     let envs = Environments::load(file, Some(root));
     let names = envs.names();
-    let chosen = chosen_for_toolbar(file, root).filter(|c| names.contains(c));
+    let chosen = chosen_env_in(file, root).filter(|c| names.contains(c));
     let mut options = vec![NO_ENV.to_string()];
     options.extend(names.iter().cloned());
     let selected = chosen
@@ -261,7 +268,10 @@ pub fn paste(text: &str) -> Option<String> {
 }
 
 /// The request at the caret, as a cURL command (IntelliJ's Convert to
-/// cURL and Copy), with the file's chosen environment.
+/// cURL and Copy), with the file's chosen environment in the window's
+/// project (D-837). Bodies from files aren't read (`--data-binary @file`,
+/// a multipart part's `-F "name=@file"`): nothing is read from the disk
+/// but the environment files beside the request.
 fn copy_as_curl(cx: &CommandCx) -> Result<(String, String), String> {
     let f = parse(cx.text);
     let line = cx.text[..cx.selection.start.min(cx.text.len())]
@@ -270,16 +280,24 @@ fn copy_as_curl(cx: &CommandCx) -> Result<(String, String), String> {
     let block = f
         .request_at_line(line)
         .ok_or_else(|| "Put the caret in a request to copy it as cURL".to_string())?;
-    let root = ROOT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-        .unwrap_or_else(|| cx.path.parent().unwrap_or(Path::new("/")).to_path_buf());
-    let envs = Environments::load(cx.path, Some(&root));
-    let env = chosen_env_in(cx.path, &root);
+    let root = if cx.root.as_os_str().is_empty() {
+        cx.path.parent().unwrap_or(Path::new("/"))
+    } else {
+        cx.root
+    };
+    let env = chosen_env_in(cx.path, root);
+    // The folders up to the root only (no scan of the project) unless
+    // the chosen environment is defined elsewhere in it.
+    let mut envs = Environments::load_near(cx.path, Some(root));
+    if let Some(e) = &env
+        && !envs.names().contains(e)
+    {
+        envs = Environments::load(cx.path, Some(root));
+    }
+    let env = env.filter(|e| envs.names().contains(e));
     let resolver = Resolver::new(&f, envs.vars(env.as_deref()), Resolver::system_env());
-    let base = cx.path.parent().unwrap_or(&root);
-    let p = prepare(block, &f, &resolver, base)?;
+    let base = cx.path.parent().unwrap_or(root);
+    let p = prepare_unread(block, &f, &resolver, base)?;
     Ok((
         curl::to_curl(&p),
         "Copied the request as a cURL command".into(),
@@ -438,6 +456,8 @@ pub fn toolbars() -> EditorToolbarContribution {
     EditorToolbarContribution {
         extensions: EXTENSIONS.to_vec(),
         items: toolbar,
+        // Its Run with: follows the environment files (D-837).
+        watch: vec![PUBLIC, PRIVATE],
     }
 }
 
@@ -466,6 +486,7 @@ mod tests {
         s: &'a oxide_workbench::settings::Settings,
     ) -> CommandCx<'a> {
         CommandCx {
+            root: Path::new("/p"),
             path,
             text,
             selection: at..at,
@@ -523,6 +544,45 @@ mod tests {
             "{curl}"
         );
         assert!(copy_as_curl(&cx(p, "# nothing\n", 0, &s)).is_err());
+    }
+
+    /// A multipart request copies as curl's `-F` parts, its file named
+    /// and not read (it needn't exist), its form's Content-Type left to
+    /// curl (D-837).
+    #[test]
+    fn multipart_copies_as_form_parts_without_reading_files() {
+        let s = oxide_workbench::settings::Settings::default();
+        let p = Path::new("/nowhere/a.http");
+        let text = "POST http://x/up\nContent-Type: multipart/form-data; boundary=WebAppBoundary\n\n--WebAppBoundary\nContent-Disposition: form-data; name=\"field\"\n\nvalue\n--WebAppBoundary\nContent-Disposition: form-data; name=\"data\"; filename=\"data.json\"\nContent-Type: application/json\n\n< ./missing.json\n--WebAppBoundary--\n";
+        let (curl, _) = copy_as_curl(&cx(p, text, 0, &s)).unwrap();
+        assert_eq!(
+            curl,
+            "curl -X POST --location \"http://x/up\" \\\n    -F \"field=value\" \\\n    -F \"data=@/nowhere/./missing.json;filename=data.json;type=application/json\""
+        );
+        // A body from one file: named, not read.
+        let text = "POST http://x/up\nContent-Type: application/json\n\n< ./missing.json\n";
+        let (curl, _) = copy_as_curl(&cx(p, text, 0, &s)).unwrap();
+        assert!(
+            curl.ends_with("--data-binary \"@/nowhere/./missing.json\""),
+            "{curl}"
+        );
+    }
+
+    /// Choices are kept per project (D-837): one made in a window's
+    /// project is never another's.
+    #[test]
+    fn environment_choices_are_per_project() {
+        let f = Path::new("/shared/scratch.http");
+        let (a, b) = (Path::new("/projects/a"), Path::new("/projects/b"));
+        choose_env(f, a, "dev");
+        assert_eq!(chosen_env_in(f, a).as_deref(), Some("dev"));
+        assert_eq!(chosen_env_in(f, b), None);
+        choose_env(f, b, "prod");
+        assert_eq!(chosen_env_in(f, a).as_deref(), Some("dev"));
+        assert_eq!(chosen_env_in(f, b).as_deref(), Some("prod"));
+        choose_env(f, a, NO_ENV);
+        assert_eq!(chosen_env_in(f, a), None);
+        assert_eq!(toolbars().watch, [PUBLIC, PRIVATE]);
     }
 
     #[test]

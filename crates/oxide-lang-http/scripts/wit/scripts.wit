@@ -1,0 +1,17 @@
+package oxide:http-scripts;
+
+/// What the IDE gives a script beyond the engine: a module's source.
+interface host {
+    /// The text of the JavaScript module at `path` (absolute, as the
+    /// script's import resolved it); an error if it can't be read or
+    /// isn't one the request file may import.
+    load-module: func(path: string) -> result<string, string>;
+}
+
+world scripts {
+    import host;
+    /// Run a request's script (JSON in: the request, response, variables
+    /// and scripts; JSON out: what it logged and tested, the variables it
+    /// left).
+    export run: func(input: string) -> string;
+}

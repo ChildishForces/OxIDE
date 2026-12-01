@@ -1040,6 +1040,7 @@ pub fn table_intentions(
 ) -> Vec<oxide_workbench::language::Intention> {
     let settings = oxide_workbench::settings::Settings::default();
     let cx = CommandCx {
+        root: std::path::Path::new(""),
         path: std::path::Path::new(""),
         text,
         selection: sel,
@@ -1095,6 +1096,7 @@ mod tests {
         let clean = clean.replacen('›', "", 1);
         let settings = oxide_workbench::settings::Settings::default();
         let cx = CommandCx {
+            root: std::path::Path::new(""),
             path: std::path::Path::new("a.md"),
             text: &clean,
             selection: start..end,
@@ -1126,6 +1128,7 @@ mod tests {
             let end = clean.find('›').unwrap();
             let clean = clean.replacen('›', "", 1);
             f(&CommandCx {
+                root: std::path::Path::new(""),
                 path: std::path::Path::new("a.md"),
                 text: &clean,
                 selection: start..end,
@@ -1174,6 +1177,7 @@ mod tests {
     fn headings_and_lists() {
         let settings = oxide_workbench::settings::Settings::default();
         let cx = CommandCx {
+            root: std::path::Path::new(""),
             path: std::path::Path::new("a.md"),
             text: "## Title\ntext",
             selection: 3..5,
@@ -1205,6 +1209,7 @@ mod tests {
     fn inserts() {
         let settings = oxide_workbench::settings::Settings::default();
         let cx = CommandCx {
+            root: std::path::Path::new(""),
             path: std::path::Path::new("a.md"),
             text: "Intro\n",
             selection: 5..5,
@@ -1247,6 +1252,7 @@ mod tests {
         assert_eq!(img.edits[0].1, "<img src=\"a.png\" width=\"100\" />");
         let doc = "# A\n\n## B <!-- omit from toc -->\n\n## C\n";
         let cx = CommandCx {
+            root: std::path::Path::new(""),
             text: doc,
             selection: 0..0,
             ..cx

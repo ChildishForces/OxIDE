@@ -781,14 +781,18 @@ pub struct PasteContribution {
     pub convert: fn(&str) -> Option<String>,
 }
 
-/// A toolbar over the editor of files of `extensions` (D-803), as
-/// IntelliJ's over a request file: its items for a file and the project's
-/// root, asked again when the active file or the settings change, or
-/// after a choice.
+/// A toolbar in each editor of files of `extensions` (D-803, D-832), as
+/// IntelliJ's in a request file's editor: its items for a file and the
+/// project's root, asked on a worker thread (they may read the disk)
+/// again when the file, the project or the settings change, after a
+/// choice, or when a file named in `watch` changes on disk.
 #[derive(Clone)]
 pub struct EditorToolbarContribution {
     pub extensions: Vec<&'static str>,
     pub items: fn(&Path, &Path) -> Vec<ToolbarItem>,
+    /// File names whose changes (anywhere in the project) ask for every
+    /// toolbar's items again (a language's configuration files).
+    pub watch: Vec<&'static str>,
 }
 
 /// An editor toolbar's button or choice (D-803).
@@ -811,11 +815,12 @@ pub enum ToolbarClick {
     /// Open a file, made with this text if it isn't there.
     Open(PathBuf, String),
     /// Choose one of `options` from a menu (`title` is the item's label,
-    /// the selected option shown after it): `choose(file, option)`.
+    /// the selected option shown after it): `choose(file, project root,
+    /// option)`.
     Choice {
         options: Vec<String>,
         selected: usize,
-        choose: fn(&Path, &str),
+        choose: fn(&Path, &Path, &str),
     },
 }
 
@@ -889,6 +894,8 @@ pub struct KeysContribution {
 /// settings.
 pub struct CommandCx<'a> {
     pub path: &'a Path,
+    /// The project's folder (the window's).
+    pub root: &'a Path,
     pub text: &'a str,
     pub selection: std::ops::Range<usize>,
     pub clipboard: Option<String>,

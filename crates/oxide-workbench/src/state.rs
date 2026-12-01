@@ -23,6 +23,11 @@ pub fn data_dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("OXIDE_STATE_DIR") {
         return Some(PathBuf::from(d));
     }
+    // The workbench's tests never write the real data folder (the
+    // workspace state of their scratch projects, the docs' index).
+    if cfg!(test) {
+        return Some(std::env::temp_dir().join(format!("oxide-test-state-{}", std::process::id())));
+    }
     platform_dir()
 }
 
@@ -75,6 +80,17 @@ pub fn scratches_dir() -> Option<PathBuf> {
         data_dir()?.join("scratches")
     };
     let _ = std::fs::create_dir_all(&d);
+    Some(std::fs::canonicalize(&d).unwrap_or(d))
+}
+
+/// Where scratch files are, without making the folder (to ask whether a
+/// file is one: nothing is written to answer it).
+pub fn scratches_path() -> Option<PathBuf> {
+    let d = if EPHEMERAL_CACHE.get().is_some() {
+        std::env::temp_dir().join(format!("oxide-scratches-{}", std::process::id()))
+    } else {
+        data_dir()?.join("scratches")
+    };
     Some(std::fs::canonicalize(&d).unwrap_or(d))
 }
 

@@ -4,6 +4,7 @@
 //! its own; the workbench glue is in the crate's `lib.rs` and `run.rs`.
 
 pub mod curl;
+pub mod digest;
 pub mod env;
 pub mod exec;
 pub mod format;

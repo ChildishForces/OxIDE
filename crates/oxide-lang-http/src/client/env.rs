@@ -26,16 +26,26 @@ struct Folder {
     /// (environment, variables) from the public file, then the private.
     public: Vec<Env>,
     private: Vec<Env>,
+    /// Variables whose values are arrays (collections: a request using
+    /// one is sent for each element, D-833), as (environment, name).
+    arrays: Vec<(String, String)>,
 }
 
 impl Folder {
     fn read(dir: &Path) -> Option<Self> {
         let public = read_file(&dir.join(PUBLIC));
         let private = read_file(&dir.join(PRIVATE));
+        let mut arrays = Vec::new();
+        for name in [PUBLIC, PRIVATE] {
+            if let Ok(text) = std::fs::read_to_string(dir.join(name)) {
+                arrays.extend(array_vars(&text));
+            }
+        }
         (public.is_some() || private.is_some()).then(|| Folder {
             dir: dir.to_path_buf(),
             public: public.unwrap_or_default(),
             private: private.unwrap_or_default(),
+            arrays,
         })
     }
 
@@ -109,6 +119,21 @@ pub fn parse_env(text: &str) -> Option<Vec<Env>> {
     Some(envs.into_iter().map(|(_, e)| e).collect())
 }
 
+/// An environment file's variables whose values are arrays.
+pub fn array_vars(text: &str) -> Vec<(String, String)> {
+    let Ok(Value::Object(o)) = serde_json::from_str::<Value>(text) else {
+        return Vec::new();
+    };
+    o.iter()
+        .filter_map(|(env, vars)| Some((env, vars.as_object()?)))
+        .flat_map(|(env, vars)| {
+            vars.iter()
+                .filter(|(_, v)| v.is_array())
+                .map(move |(k, _)| (env.clone(), k.clone()))
+        })
+        .collect()
+}
+
 fn key_pos(text: &str, key: &str) -> usize {
     text.find(&format!("\"{key}\"")).unwrap_or(usize::MAX)
 }
@@ -157,6 +182,28 @@ impl Environments {
         Self { chain, others }
     }
 
+    /// For `file`: its folder's and its parents' up to the root only
+    /// (no search of the rest of the project; Copy as cURL, D-837).
+    pub fn load_near(file: &Path, project_root: Option<&Path>) -> Self {
+        let mut chain = Vec::new();
+        let mut dir = file.parent();
+        while let Some(d) = dir {
+            if let Some(f) = Folder::read(d) {
+                chain.push(f);
+            }
+            if project_root.is_none_or(|r| d == r)
+                || project_root.is_some_and(|r| !d.starts_with(r))
+            {
+                break;
+            }
+            dir = d.parent();
+        }
+        Self {
+            chain,
+            others: Vec::new(),
+        }
+    }
+
     /// The environments' names (not `$shared`): the nearest folders'
     /// first, then the rest of the project's.
     pub fn names(&self) -> Vec<String> {
@@ -181,6 +228,27 @@ impl Environments {
             .find(|f| f.has(name))
             .map(|f| f.vars(name))
             .unwrap_or_default()
+    }
+
+    /// The environment's variables that are collections (arrays), with
+    /// their elements.
+    pub fn collections(&self, env: Option<&str>) -> Vec<(String, Vec<Value>)> {
+        let name = env.unwrap_or(SHARED);
+        let Some(f) = self.chain.iter().chain(&self.others).find(|f| f.has(name)) else {
+            return Vec::new();
+        };
+        f.vars(name)
+            .into_iter()
+            .filter(|(k, _)| {
+                f.arrays
+                    .iter()
+                    .any(|(e, n)| n == k && (e == name || e == SHARED))
+            })
+            .filter_map(|(k, v)| match serde_json::from_str::<Value>(&v) {
+                Ok(Value::Array(a)) => Some((k, a)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The files read (to know when to read them again).

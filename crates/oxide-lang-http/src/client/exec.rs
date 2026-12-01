@@ -40,6 +40,12 @@ pub struct Prepared {
     /// `>> file` (resolved): where to write the response, and whether to
     /// overwrite it.
     pub redirect: Option<(PathBuf, bool)>,
+    /// A multipart body's parts (Copy as cURL's `-F`), when it is one.
+    pub form: Option<Vec<FormPart>>,
+    /// `Authorization: Digest user password`: the user and password to
+    /// answer a server's Digest challenge with (the header itself is
+    /// never sent).
+    pub digest: Option<(String, String)>,
 }
 
 impl Prepared {
@@ -69,6 +75,9 @@ pub struct Exchange {
 /// IntelliJ's defaults.
 pub const TIMEOUT: Duration = Duration::from_secs(60);
 pub const CONNECTION_TIMEOUT: Duration = Duration::from_secs(60);
+/// The most a request may take altogether, however its packets trickle
+/// in (`@timeout` is the gap allowed between them).
+pub const TOTAL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 fn unresolved(names: Vec<String>) -> String {
     if names.len() == 1 {
@@ -82,9 +91,32 @@ fn unresolved(names: Vec<String>) -> String {
 /// `base_dir` (the request file's folder).
 pub fn prepare(
     block: &RequestBlock,
+    file: &HttpFile,
+    resolver: &Resolver,
+    base_dir: &Path,
+) -> Result<Prepared, String> {
+    prepare_with(block, file, resolver, base_dir, true)
+}
+
+/// [`prepare`] without reading `< file` bodies (Copy as cURL, on the UI
+/// thread, D-837): a body from one file is named (`BodySource::File`),
+/// a multipart body's parts are kept apart (`Prepared::form`); only
+/// `<@` files, whose variables must be filled in, are read.
+pub fn prepare_unread(
+    block: &RequestBlock,
+    file: &HttpFile,
+    resolver: &Resolver,
+    base_dir: &Path,
+) -> Result<Prepared, String> {
+    prepare_with(block, file, resolver, base_dir, false)
+}
+
+fn prepare_with(
+    block: &RequestBlock,
     _file: &HttpFile,
     resolver: &Resolver,
     base_dir: &Path,
+    read: bool,
 ) -> Result<Prepared, String> {
     let mut missing: Vec<String> = Vec::new();
     let mut res = |s: &str| -> String {
@@ -132,8 +164,12 @@ pub fn prepare(
             BodyPart::File { path, substitute } => {
                 let p = res(path);
                 let full = base_dir.join(&p);
-                let bytes = std::fs::read(&full)
-                    .map_err(|e| format!("Can't read {}: {e}", full.display()))?;
+                let bytes = if read || *substitute {
+                    std::fs::read(&full)
+                        .map_err(|e| format!("Can't read {}: {e}", full.display()))?
+                } else {
+                    Vec::new()
+                };
                 if *substitute {
                     let t = res(&String::from_utf8_lossy(&bytes));
                     body.extend_from_slice(t.as_bytes());
@@ -151,10 +187,12 @@ pub fn prepare(
         .redirect
         .as_ref()
         .map(|(p, force)| (base_dir.join(res(p)), *force));
+    let form = multipart.then(|| form_parts(block, &mut res, base_dir));
     if !missing.is_empty() {
         return Err(unresolved(missing));
     }
     let url = full_url(&raw_url, &headers, !block.directives.no_auto_encoding);
+    let (headers, digest) = credentials(headers);
     let has_body = !block.body.is_empty();
     Ok(Prepared {
         index: block.index,
@@ -174,7 +212,139 @@ pub fn prepare(
             .connection_timeout
             .unwrap_or(CONNECTION_TIMEOUT),
         redirect,
+        digest,
+        form,
     })
+}
+
+/// A multipart body's part (D-837).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FormPart {
+    pub name: String,
+    pub value: FormValue,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FormValue {
+    Text(String),
+    /// From a file: its path, the file name sent and its content type.
+    File {
+        path: PathBuf,
+        filename: Option<String>,
+        content_type: Option<String>,
+    },
+}
+
+/// A multipart body's parts, from the request as written (its boundary
+/// lines, each part's headers, its text or `< file`).
+fn form_parts(
+    block: &RequestBlock,
+    res: &mut dyn FnMut(&str) -> String,
+    base_dir: &Path,
+) -> Vec<FormPart> {
+    enum Line {
+        Text(String),
+        File(String),
+    }
+    let mut lines = Vec::new();
+    for part in &block.body {
+        match part {
+            BodyPart::Text(t) => lines.extend(t.split('\n').map(|l| Line::Text(res(l)))),
+            BodyPart::File { path, .. } => lines.push(Line::File(res(path))),
+        }
+    }
+    let quoted = |h: &str, key: &str| -> Option<String> {
+        let i = h.find(&format!("{key}=\""))? + key.len() + 2;
+        Some(h[i..].split('"').next()?.to_string())
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        // A boundary line starts a part.
+        if !matches!(&lines[i], Line::Text(t) if t.trim_start().starts_with("--")) {
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let (mut name, mut filename, mut ct) = (None, None, None);
+        while let Some(Line::Text(h)) = lines.get(i) {
+            i += 1;
+            if h.trim().is_empty() {
+                break;
+            }
+            let lower = h.to_ascii_lowercase();
+            if lower.starts_with("content-disposition:") {
+                name = quoted(h, "name");
+                filename = quoted(h, "filename");
+            } else if let Some(v) = lower.strip_prefix("content-type:") {
+                ct = Some(h[h.len() - v.len()..].trim().to_string());
+            }
+        }
+        let mut text: Vec<String> = Vec::new();
+        let mut file = None;
+        while let Some(l) = lines.get(i) {
+            match l {
+                Line::Text(t) if t.trim_start().starts_with("--") => break,
+                Line::Text(t) => text.push(t.clone()),
+                Line::File(p) => file = Some(base_dir.join(p)),
+            }
+            i += 1;
+        }
+        let Some(name) = name else { continue };
+        let value = match file {
+            Some(path) => FormValue::File {
+                path,
+                filename,
+                content_type: ct,
+            },
+            None => {
+                while text.last().is_some_and(|l| l.is_empty()) {
+                    text.pop();
+                }
+                FormValue::Text(text.join("\n"))
+            }
+        };
+        out.push(FormPart { name, value });
+    }
+    out
+}
+
+/// A user and password.
+pub type UserPass = (String, String);
+
+/// IntelliJ's `Authorization` shorthands: `Basic user password` is sent
+/// as `Basic base64(user:password)` (one word after `Basic` is taken as
+/// already encoded); `Digest user password` isn't sent at all, but kept
+/// to answer the server's challenge with.
+pub fn credentials(headers: Vec<(String, String)>) -> (Vec<(String, String)>, Option<UserPass>) {
+    let mut digest = None;
+    let mut out = Vec::with_capacity(headers.len());
+    for (k, v) in headers {
+        if !k.eq_ignore_ascii_case("authorization") {
+            out.push((k, v));
+            continue;
+        }
+        let t = v.trim();
+        let (scheme, rest) = t.split_once(char::is_whitespace).unwrap_or((t, ""));
+        let rest = rest.trim();
+        let pair = rest
+            .split_once(char::is_whitespace)
+            .map(|(u, p)| (u.to_string(), p.trim().to_string()));
+        if scheme.eq_ignore_ascii_case("basic")
+            && let Some((user, pass)) = &pair
+        {
+            let encoded = super::curl::base64(format!("{user}:{pass}").as_bytes());
+            out.push((k, format!("Basic {encoded}")));
+        } else if scheme.eq_ignore_ascii_case("digest")
+            && let Some(pair) = pair
+            && !rest.contains('=')
+        {
+            digest = Some(pair);
+        } else {
+            out.push((k, v));
+        }
+    }
+    (out, digest)
 }
 
 /// The URL to ask: a path alone goes to its `Host` header's host; no
@@ -210,16 +380,77 @@ pub fn encode_url(u: &str) -> String {
     out
 }
 
-/// Send it (blocking: a worker thread's call).
+/// Send it (blocking: a worker thread's call). With Digest credentials,
+/// the request goes once without them and, if the server asks
+/// (`401` with `WWW-Authenticate: Digest …`), again with its answer
+/// (RFC 7616: MD5 or SHA-256, `qop=auth`).
 pub fn send(p: &Prepared) -> Result<Exchange, String> {
+    let first = send_with(p, None)?;
+    let Some((user, pass)) = &p.digest else {
+        return Ok(first);
+    };
+    if first.status != 401 {
+        return Ok(first);
+    }
+    let Some(challenge) = first
+        .headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("www-authenticate"))
+        .find_map(|(_, v)| super::digest::Challenge::parse(v))
+    else {
+        return Ok(first);
+    };
+    let uri = super::digest::request_uri(&p.url);
+    let cnonce = super::digest::cnonce();
+    match challenge.answer(user, pass, &p.method, &uri, &cnonce, p.body.as_deref()) {
+        Some(auth) => send_with(p, Some(auth)),
+        None => Ok(first),
+    }
+}
+
+/// [`send`] on a thread of its own, returning as soon as `cancel` turns
+/// on (`None`: stopped; the connection is left to end on its own, within
+/// its timeouts, and its answer dropped).
+pub fn send_cancellable(
+    p: &Prepared,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Option<Result<Exchange, String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let p2 = p.clone();
+    let spawned = std::thread::Builder::new()
+        .name("http request".into())
+        .spawn(move || {
+            let _ = tx.send(send(&p2));
+        });
+    if let Err(e) = spawned {
+        return Some(Err(e.to_string()));
+    }
+    loop {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        match rx.recv_timeout(Duration::from_millis(25)) {
+            Ok(r) => return Some(r),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Some(Err("the request's thread ended".into()));
+            }
+        }
+    }
+}
+
+fn send_with(p: &Prepared, authorization: Option<String>) -> Result<Exchange, String> {
     let mut r = oxide_net::Request::new(&p.method, p.url.clone())
         .follow_redirects(p.follow_redirects)
         .connect_timeout(p.connection_timeout)
-        .timeout(None)
+        .timeout(Some(TOTAL_TIMEOUT))
         .stall_timeout(Some(p.timeout))
         .max_bytes(256 << 20);
     for (k, v) in &p.headers {
         r = r.header(k.clone(), v.clone());
+    }
+    if let Some(a) = authorization {
+        r = r.header("Authorization", a);
     }
     if let Some(b) = &p.body {
         r = r.body(b.clone());
@@ -382,6 +613,92 @@ mod tests {
         assert_eq!(e.status, 302);
         assert_eq!(go(5).unwrap_err(), "Unresolved variable: missing");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// IntelliJ's `Basic user password` is sent encoded; `Digest user
+    /// password` is never sent as written: the request goes without it,
+    /// and the server's challenge is answered (checked by the server
+    /// with the RFC's computation).
+    #[test]
+    fn basic_and_digest_authorization() {
+        use std::io::{BufRead, BufReader, Write};
+        let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let s = seen.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { continue };
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut head = String::new();
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    head.push_str(&line);
+                }
+                let auth = head
+                    .lines()
+                    .find_map(|l| {
+                        l.strip_prefix("authorization: ")
+                            .or(l.strip_prefix("Authorization: "))
+                    })
+                    .unwrap_or("")
+                    .to_string();
+                s.lock().unwrap().push(auth.clone());
+                let ok = if head.contains("/basic") {
+                    auth == "Basic dXNlcjpwYXNz"
+                } else {
+                    let c = crate::client::digest::Challenge {
+                        realm: "r".into(),
+                        nonce: "n0nce".into(),
+                        qop: vec!["auth".into()],
+                        algorithm: "SHA-256".into(),
+                        ..Default::default()
+                    };
+                    let cnonce = auth
+                        .split("cnonce=\"")
+                        .nth(1)
+                        .and_then(|x| x.split('"').next())
+                        .unwrap_or("");
+                    !cnonce.is_empty()
+                        && Some(auth.clone())
+                            == c.answer("user", "pass", "GET", "/digest?x=1", cnonce, None)
+                };
+                let resp = if ok {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                        .to_string()
+                } else {
+                    "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"r\", nonce=\"n0nce\", qop=\"auth\", algorithm=SHA-256\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                };
+                let _ = c.write_all(resp.as_bytes());
+            }
+        });
+        let dir = temp("auth");
+        let text = format!(
+            "GET {base}/basic\nAuthorization: Basic user pass\n\n###\nGET {base}/digest?x=1\nAuthorization: Digest user pass\n"
+        );
+        let f = parse(&text);
+        let res = Resolver::new(&f, Vec::new(), Box::new(|_| None));
+        let basic = send(&prepare(&f.requests[0], &f, &res, &dir).unwrap()).unwrap();
+        assert_eq!(basic.status, 200);
+        let p = prepare(&f.requests[1], &f, &res, &dir).unwrap();
+        assert!(p.header("authorization").is_none());
+        assert_eq!(p.digest, Some(("user".into(), "pass".into())));
+        let digest = send(&p).unwrap();
+        assert_eq!(digest.status, 200);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3, "{seen:?}");
+        assert_eq!(seen[1], "", "the first try goes without credentials");
+        assert!(seen.iter().all(|a| !a.contains("pass")), "{seen:?}");
+        assert!(seen[2].starts_with("Digest username=\"user\""), "{seen:?}");
+        // One word after Basic is already encoded; Copy as cURL hands
+        // Digest to curl.
+        let (h, d) = credentials(vec![("Authorization".into(), "Basic dXNlcjpwYXNz".into())]);
+        assert_eq!(h[0].1, "Basic dXNlcjpwYXNz");
+        assert!(d.is_none());
+        assert!(crate::client::curl::to_curl(&p).contains("--digest --user \"user:pass\""));
     }
 
     #[test]

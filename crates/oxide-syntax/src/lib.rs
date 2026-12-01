@@ -363,6 +363,7 @@ pub struct Span {
 
 /// The spans of one highlight layer: the document's own grammar, or every
 /// injection of one grammar at one depth.
+#[derive(Clone)]
 pub struct Layer {
     pub grammar: Arc<Grammar>,
     pub rows: Vec<Vec<Span>>,
@@ -1478,29 +1479,40 @@ fn owners_for(rope: &Rope, rows: &Range<usize>) -> Vec<(usize, Vec<Option<u32>>)
 }
 
 /// Paint `found` captures into the rows' slots, only inside `clip` if
-/// given (an injection's ranges).
+/// given (an injection's ranges). Each capture fills only the rows it
+/// covers (found by a binary search of the rows' starts), in `found`'s
+/// order so later ones overwrite: the work grows with what's painted,
+/// not with rows × captures (which made a 3.5 MB document take minutes).
 fn paint(
     found: &[(Range<usize>, usize, u32)],
     clip: Option<&[Range<usize>]>,
     owners: &mut [(usize, Vec<Option<u32>>)],
 ) {
-    for (line_start, owner) in owners.iter_mut() {
-        let line_end = *line_start + owner.len();
-        for (range, _, capture) in found {
-            let mut fill = |a: usize, b: usize| {
-                let (a, b) = (a.max(*line_start), b.min(line_end));
-                if a < b {
-                    for slot in &mut owner[a - *line_start..b - *line_start] {
-                        *slot = Some(*capture);
-                    }
+    let mut fill = |a: usize, b: usize, capture: u32| {
+        if a >= b {
+            return;
+        }
+        // The first row ending after `a`.
+        let first = owners.partition_point(|(start, o)| start + o.len() <= a);
+        for (line_start, owner) in &mut owners[first..] {
+            if *line_start >= b {
+                break;
+            }
+            let line_end = *line_start + owner.len();
+            let (x, y) = (a.max(*line_start), b.min(line_end));
+            if x < y {
+                for slot in &mut owner[x - *line_start..y - *line_start] {
+                    *slot = Some(capture);
                 }
-            };
-            match clip {
-                None => fill(range.start, range.end),
-                Some(clip) => {
-                    for c in clip {
-                        fill(range.start.max(c.start), range.end.min(c.end));
-                    }
+            }
+        }
+    };
+    for (range, _, capture) in found {
+        match clip {
+            None => fill(range.start, range.end, *capture),
+            Some(clip) => {
+                for c in clip {
+                    fill(range.start.max(c.start), range.end.min(c.end), *capture);
                 }
             }
         }

@@ -1552,13 +1552,10 @@ pub struct Workbench {
     notices_key: Option<(Option<PathBuf>, bool, u64, u64)>,
     /// The active profiles' notifications over the editors (D-753).
     editor_notices: Vec<profile::EditorNotice>,
-    /// Languages' toolbars over the editor (D-803): the contributions,
-    /// the widget, its clicks, and what its items were asked for.
-    editor_toolbars: Vec<language::EditorToolbarContribution>,
-    editor_toolbar: WidgetId,
-    toolbar_clicks: Rc<std::cell::Cell<Option<(usize, oxide_render::Rect)>>>,
-    toolbar_key: Option<(Option<PathBuf>, u64, u64)>,
-    toolbar_generation: u64,
+    /// Languages' toolbars in editors (D-803, D-832): the contributions,
+    /// and the toolbars' clicks, keys and items being worked out.
+    editor_toolbar_contribs: Vec<language::EditorToolbarContribution>,
+    toolbars: editor_toolbar::Toolbars,
     /// Languages' pastes (D-804).
     pastes: Vec<language::PasteContribution>,
     /// The active profiles' rows for files in the Project view's menu
@@ -2788,20 +2785,14 @@ impl Workbench {
             })
             .collect();
         let editors = EditorArea::new(tree);
+        // Every group's editors' toolbars' clicks (D-832).
+        let toolbar_clicks = editors.toolbar_clicks.clone();
         // The groups: one, or splits of them nested either way, islands
         // with the shell between (D-340).
         let groups_box = tree.add(Panel::new(column(true)));
         // The notification over the editors (D-750): hidden without one.
         let banner_clicks: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
         let banner = tree.add_child(groups_box, safe_mode::Banner::new(banner_clicks.clone()));
-        // A language's toolbar for the active file (D-803): hidden
-        // without one.
-        let toolbar_clicks: Rc<std::cell::Cell<Option<(usize, oxide_render::Rect)>>> =
-            Rc::default();
-        let editor_toolbar = tree.add_child(
-            groups_box,
-            editor_toolbar::EditorToolbar::new(toolbar_clicks.clone()),
-        );
         tree.append(groups_box, editors.container);
         // (left | editors | right) over bottom, between the stripes: the
         // bottom tool windows span every column and push them all up, as
@@ -3396,11 +3387,8 @@ impl Workbench {
             banner_clicks,
             notices_key: None,
             editor_notices: Vec::new(),
-            editor_toolbars: Vec::new(),
-            editor_toolbar,
-            toolbar_clicks,
-            toolbar_key: None,
-            toolbar_generation: 0,
+            editor_toolbar_contribs: Vec::new(),
+            toolbars: editor_toolbar::Toolbars::new(toolbar_clicks),
             pastes: Vec::new(),
             file_actions: Vec::new(),
             profile_env: Vec::new(),
@@ -11551,6 +11539,7 @@ impl Workbench {
         if self.run.task_pending() && self.waker.is_some() {
             self.save_all(tree);
             self.run.styler = Some(self.syntax.code_styler());
+            self.run.highlighter = Some(self.syntax.highlighter());
         }
         let out = self.run.sync(tree, self.waker.as_ref());
         for p in &out.open {
@@ -11600,6 +11589,9 @@ impl Workbench {
         // a test's (or module's) Run or Debug as a configuration of its own.
         if let Some(r) = out.run_tests {
             self.run_tests(tree, r);
+        }
+        if let Some((path, line)) = out.goto_place {
+            self.jump(tree, &path, Some((line as u32, 0)));
         }
         if let Some(name) = out.goto_test {
             self.goto_test(tree, &name);
@@ -12570,10 +12562,17 @@ impl Workbench {
         Ok(before)
     }
 
-    /// Languages' toolbars over the editor (D-803) and pastes (D-804).
+    /// Languages' toolbars in editors (D-803, D-832), for files opened
+    /// from now, and pastes (D-804).
     pub fn set_editor_toolbars(&mut self, toolbars: Vec<language::EditorToolbarContribution>) {
-        self.editor_toolbars = toolbars;
-        self.toolbar_key = None;
+        let exts: Rc<Vec<&'static str>> =
+            Rc::new(toolbars.iter().flat_map(|t| t.extensions.clone()).collect());
+        self.editor_toolbar_contribs = toolbars;
+        self.editors.toolbar_exts = exts.clone();
+        for g in &mut self.other_groups {
+            g.toolbar_exts = exts.clone();
+        }
+        self.toolbars.generation += 1;
     }
 
     pub fn set_pastes(&mut self, pastes: Vec<language::PasteContribution>) {
@@ -14981,9 +14980,10 @@ impl Workbench {
             v
         });
         let mut group = self.new_group(tree, direction);
+        let mut shared = None;
         match view {
             Some(view) => {
-                group.add_view(tree, &path, view);
+                shared = Some(group.add_view(tree, &path, view));
             }
             None => {
                 let icon = self.editors.docs[i].icon.clone();
@@ -14997,6 +14997,11 @@ impl Workbench {
         // The new group is current; the old one joins the others.
         std::mem::swap(&mut self.editors, &mut group);
         self.other_groups.push(group);
+        // The new view is set up as an opened file's is (its language's
+        // paste, comments, pairs, indent): it had none of it.
+        if let Some(j) = shared {
+            self.set_up_editor(tree, j, &path);
+        }
         true
     }
 
@@ -15010,6 +15015,8 @@ impl Workbench {
         let mut group = EditorArea::new(tree);
         group.icons = self.editors.icons.clone();
         group.previews = self.editors.previews.clone();
+        group.toolbar_exts = self.editors.toolbar_exts.clone();
+        group.toolbar_clicks = self.editors.toolbar_clicks.clone();
         group.tables = self.editors.tables.clone();
         group.shaders = self.editors.shaders.clone();
         group.table_menus = self.editors.table_menus.clone();
@@ -15700,6 +15707,9 @@ impl Workbench {
         }
         // Local History: deletions and changes to files it knows (D-815).
         self.history_watch(&paths);
+        // Editors' toolbars whose languages watch a file that changed
+        // (environment files, D-832).
+        self.toolbar_files_changed(&paths);
         self.reload_changed(tree, &paths);
         self.analysis.files_changed(&paths);
         // Rerun Automatically (D-625).
@@ -23782,7 +23792,7 @@ impl WindowDelegate for Workbench {
         // the notification over the editors.
         self.run_safe_mode(tree);
         self.sync_banner(tree);
-        self.sync_editor_toolbar(tree);
+        self.sync_editor_toolbars(tree);
         self.debugger_download(tree);
         // Restart OxIDE (Settings ▸ Plugins, D-381): the app quits (every
         // window saved, the open projects remembered) and starts again
@@ -28246,9 +28256,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A language's toolbar over the editor (D-803): its items for the
-    /// active file, asked again after a choice; a choice's menu tells
-    /// the language; a language's gutter links (D-802) show and open; a
+    /// A language's toolbar in each editor of its files (D-803, D-832):
+    /// at the top of the editor's frame, above its text; its items asked
+    /// again after a choice or a watched file's change; a choice's menu
+    /// tells the language (with the project's root); split editors each
+    /// have their own; a language's gutter links (D-802) show and open; a
     /// language's paste (D-804) converts what's pasted; a run's edit
     /// (D-801) goes into the open editor as one undo step.
     #[test]
@@ -28275,7 +28287,7 @@ mod tests {
                     click: language::ToolbarClick::Choice {
                         options: vec!["none".into(), "dev".into()],
                         selected,
-                        choose: |_, o| CHOSEN.store(usize::from(o == "dev"), Ordering::SeqCst),
+                        choose: |_, _, o| CHOSEN.store(usize::from(o == "dev"), Ordering::SeqCst),
                     },
                 },
             ]
@@ -28283,6 +28295,7 @@ mod tests {
         wb.set_editor_toolbars(vec![language::EditorToolbarContribution {
             extensions: vec!["tpl2"],
             items,
+            watch: vec!["tpl2.env"],
         }]);
         wb.set_gutter_links(vec![language::GutterLinksContribution {
             extensions: vec!["tpl2"],
@@ -28303,12 +28316,16 @@ mod tests {
             extensions: vec!["tpl2"],
             convert: |t| t.starts_with("curl ").then(|| "converted".to_string()),
         }]);
-        wb.open(&mut tree, &file).unwrap();
-        wb.sync_editor_toolbar(&mut tree);
+        let i = wb.open(&mut tree, &file).unwrap();
+        wb.sync_editor_toolbars(&mut tree);
         tree.layout((1200.0, 800.0), 1.0, &mut text);
-        let shown = |tree: &mut WidgetTree, wb: &Workbench| -> Vec<String> {
+        let (toolbar, editor) = (
+            wb.editors.docs[i].toolbar.unwrap(),
+            wb.editors.docs[i].editor,
+        );
+        let shown = |tree: &mut WidgetTree, toolbar: WidgetId| -> Vec<String> {
             let t = tree
-                .get_mut_quiet::<editor_toolbar::EditorToolbar>(wb.editor_toolbar)
+                .get_mut_quiet::<editor_toolbar::EditorToolbar>(toolbar)
                 .unwrap();
             t.items()
                 .iter()
@@ -28322,26 +28339,56 @@ mod tests {
                 })
                 .collect()
         };
-        assert_eq!(shown(&mut tree, &wb), ["Open", "Run with: none"]);
-        assert!(
-            tree.frame(wb.editor_toolbar).h > 0.0,
-            "shown over the editors"
-        );
+        assert_eq!(shown(&mut tree, toolbar), ["Open", "Run with: none"]);
+        // In the editor's frame, above its text.
+        let (tf, ef) = (tree.frame(toolbar), tree.frame(editor));
+        assert_eq!(tf.h, editor_toolbar::H);
+        assert_eq!((tf.x, tf.w), (ef.x, ef.w));
+        assert_eq!(tf.y + tf.h, ef.y, "the text starts under it");
+        assert_eq!(tree.parent(toolbar), tree.parent(editor));
         // The choice: a menu; its row tells the language.
-        wb.toolbar_clicks
-            .set(Some((1, oxide_render::Rect::new(0.0, 0.0, 10.0, 10.0))));
-        wb.sync_editor_toolbar(&mut tree);
+        wb.toolbars.clicks.set(Some((
+            editor,
+            1,
+            oxide_render::Rect::new(0.0, 0.0, 10.0, 10.0),
+        )));
+        wb.sync_editor_toolbars(&mut tree);
         let acts = wb.ctx_menu.as_ref().map(|m| m.2.clone()).unwrap();
         assert_eq!(acts.len(), 2);
         wb.run_ctx_act(&mut tree, acts[1].clone());
-        wb.sync_editor_toolbar(&mut tree);
-        assert_eq!(shown(&mut tree, &wb), ["Open", "Run with: dev"]);
-        // Another file: no toolbar.
-        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
-        wb.sync_editor_toolbar(&mut tree);
+        wb.sync_editor_toolbars(&mut tree);
+        assert_eq!(shown(&mut tree, toolbar), ["Open", "Run with: dev"]);
+        // A watched file changed elsewhere: asked again.
+        CHOSEN.store(0, Ordering::SeqCst);
+        wb.sync_editor_toolbars(&mut tree);
+        assert_eq!(
+            shown(&mut tree, toolbar),
+            ["Open", "Run with: dev"],
+            "nothing changed"
+        );
+        wb.toolbar_files_changed(&[dir.join("sub/tpl2.env")]);
+        wb.sync_editor_toolbars(&mut tree);
+        assert_eq!(shown(&mut tree, toolbar), ["Open", "Run with: none"]);
+        // Split: the other group's editor of the file has its own.
+        assert!(wb.split_editor(&mut tree, FlexDirection::Row));
+        wb.sync_editor_toolbars(&mut tree);
         tree.layout((1200.0, 800.0), 1.0, &mut text);
-        assert!(shown(&mut tree, &wb).is_empty());
-        assert_eq!(tree.frame(wb.editor_toolbar).h, 0.0);
+        let toolbars: Vec<(WidgetId, WidgetId)> = std::iter::once(&wb.editors)
+            .chain(&wb.other_groups)
+            .flat_map(|g| &g.docs)
+            .filter(|d| d.path == file)
+            .map(|d| (d.toolbar.unwrap(), d.editor))
+            .collect();
+        assert_eq!(toolbars.len(), 2, "one per editor");
+        assert_ne!(toolbars[0].0, toolbars[1].0);
+        for (t, e) in &toolbars {
+            assert_eq!(shown(&mut tree, *t), ["Open", "Run with: none"]);
+            assert_eq!(tree.frame(*t).y + editor_toolbar::H, tree.frame(*e).y);
+        }
+        assert_ne!(tree.frame(toolbars[0].0).x, tree.frame(toolbars[1].0).x);
+        // Another file: no toolbar.
+        let j = wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        assert!(wb.editors.docs[j].toolbar.is_none());
         // The gutter link: on its line, after nothing else; it opens b.txt.
         let i = wb.open(&mut tree, &file).unwrap();
         let editor = wb.editors.docs[i].editor;

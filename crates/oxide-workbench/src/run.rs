@@ -217,7 +217,8 @@ pub type Results = Rc<std::collections::HashMap<String, Status>>;
 pub enum TestMenu {
     Run(usize, Vec<String>, String),
     Debug(usize, Vec<String>, String),
-    GoTo(String),
+    /// Go to Source: a test's name, and its place if its reader knows it.
+    GoTo(String, Option<(std::path::PathBuf, usize)>),
     /// View Difference (D-623): the test's name and its two sides.
     Diff(Diff),
 }
@@ -386,6 +387,9 @@ pub struct Outcome {
     /// test's (or module's) source (D-185).
     pub run_tests: Option<RunTests>,
     pub goto_test: Option<String>,
+    /// A place to show (a test's, from its reader): a file and its 0-based
+    /// line.
+    pub goto_place: Option<(std::path::PathBuf, usize)>,
     /// View Difference (D-623).
     pub diff: Option<Diff>,
     /// Set Auto-Test Delay chose this many seconds (D-634).
@@ -487,6 +491,17 @@ pub struct Run {
     pub styler: Option<crate::console::Styler>,
     /// The theme the styled output was highlighted in.
     styled_theme: u64,
+    /// Works out styled output's highlighting on a worker (D-838), set by
+    /// the workbench; without it, `styler` does on the UI thread.
+    pub highlighter: Option<crate::console::Highlighter>,
+    /// Highlighting being worked out: a job's number, its console and
+    /// region; and where the workers' answers arrive.
+    highlighting: Vec<(u64, std::rc::Weak<RefCell<ConsoleDoc>>, u64)>,
+    highlight_jobs: u64,
+    highlighted: Option<(
+        std::sync::mpsc::Sender<Highlighted>,
+        std::sync::mpsc::Receiver<Highlighted>,
+    )>,
     /// The tab bar and the deck of outputs, once built.
     ids: Rc<Cell<Option<(WidgetId, WidgetId)>>>,
     /// The toolbar, its clicks, and which buttons were last enabled.
@@ -538,6 +553,9 @@ pub struct Run {
     pub autotest_delay: u64,
     settings_menu: Option<(WidgetId, Rc<Cell<Option<usize>>>)>,
 }
+
+/// A highlighting job's number and its layers (D-838).
+type Highlighted = (u64, Vec<oxide_syntax::Layer>);
 
 /// Set Auto-Test Delay's choices: 1 to this many seconds (IntelliJ's
 /// `AdjustAutotestDelayActionGroup.MAX_DELAY`).
@@ -1285,6 +1303,21 @@ impl Run {
                 | TabRequest::Drag(_) => {}
             }
         }
+        // Highlighting worked out on workers (D-838).
+        if let Some((_, rx)) = &self.highlighted {
+            for (job, layers) in rx.try_iter() {
+                let Some(i) = self.highlighting.iter().position(|(j, _, _)| *j == job) else {
+                    continue;
+                };
+                let (_, doc, region) = self.highlighting.remove(i);
+                if let Some(doc) = doc.upgrade() {
+                    doc.borrow_mut().apply_layers(region, layers);
+                    if let Some(t) = self.tabs.iter().find(|t| Rc::ptr_eq(&t.doc, &doc)) {
+                        show_changes(tree, t.editor, &t.doc);
+                    }
+                }
+            }
+        }
         // Highlighted output follows a theme change (D-801).
         let theme = oxide_ui::theme::generation();
         if theme != self.styled_theme {
@@ -1376,7 +1409,29 @@ impl Run {
                         out.show |= t.tool.as_ref().is_some_and(|t| t.on_err);
                     }
                     Chunk::System(s) => doc.write(&s, Kind::System),
-                    Chunk::Styled(text, ext) => doc.write_styled(&text, &ext, self.styler.as_ref()),
+                    Chunk::Styled(text, ext) => match (&self.highlighter, waker) {
+                        // Plain now, its colours from a worker (D-838):
+                        // a big response never holds the UI thread.
+                        (Some(h), Some(w)) => {
+                            let region = doc.write_styled_later(&text, &ext);
+                            self.highlight_jobs += 1;
+                            let job = self.highlight_jobs;
+                            self.highlighting.push((job, Rc::downgrade(&t.doc), region));
+                            let tx = self
+                                .highlighted
+                                .get_or_insert_with(std::sync::mpsc::channel)
+                                .0
+                                .clone();
+                            let (h, w) = (h.clone(), w.clone());
+                            let _ = std::thread::Builder::new()
+                                .name("console highlight".into())
+                                .spawn(move || {
+                                    let _ = tx.send((job, h(&ext, &text)));
+                                    w.wake();
+                                });
+                        }
+                        _ => doc.write_styled(&text, &ext, self.styler.as_ref()),
+                    },
                     Chunk::Link(text, target) => doc.write_hyperlink(&text, &target),
                     Chunk::Edit(path, f) => out.edits.push((path, f)),
                     Chunk::Exit(code) => {
@@ -1436,7 +1491,12 @@ impl Run {
                         4 => settings_at = Some(run.toggles),
                         _ => run.tree.borrow_mut().set_all_expanded(i == 2),
                     },
-                    Some(TestAsk::Open(name)) => out.goto_test = Some(name),
+                    // Where the reader says the test is, else found by
+                    // its name.
+                    Some(TestAsk::Open(name)) => match run.reader.location(&name) {
+                        Some(place) => out.goto_place = Some(place),
+                        None => out.goto_test = Some(name),
+                    },
                     Some(TestAsk::Diff(node)) => out.diff = node_diff(&run.tree.borrow(), node),
                     Some(TestAsk::Menu(node, pos)) => {
                         let tree_ = run.tree.borrow();
@@ -1454,7 +1514,8 @@ impl Run {
                         let full = n.full.clone();
                         let diff = node_diff(&tree_, node);
                         drop(tree_);
-                        menus.push((pos, tests, label, full, diff));
+                        let place = run.reader.location(&full);
+                        menus.push((pos, tests, label, full, diff, place));
                     }
                     None => {}
                 }
@@ -1486,8 +1547,9 @@ impl Run {
                 );
             }
             for (node_console, row, line, col) in clicks {
-                // A task's own links (D-801): a file to open.
-                if t.tests.is_none() {
+                // A task's own links (D-801): a file to open (a run with
+                // tests too: an HTTP run's response file).
+                if !node_console {
                     let target = t.doc.borrow().hyperlink_at(row, col).map(str::to_string);
                     if let Some(p) = target.as_deref().and_then(|s| s.strip_prefix("open:")) {
                         out.open.push(std::path::PathBuf::from(p));
@@ -1558,7 +1620,7 @@ impl Run {
             self.settings_menu = Some((menu, chosen));
         }
         // A test's menu: Run, Debug, Go to Source.
-        if let Some((pos, tests, label, full, diff)) = menus.pop()
+        if let Some((pos, tests, label, full, diff, place)) = menus.pop()
             && let Some(tab) = self.selected
         {
             let item =
@@ -1581,7 +1643,7 @@ impl Run {
                         label: "Go to Source".into(),
                         ..Default::default()
                     },
-                    TestMenu::GoTo(full),
+                    TestMenu::GoTo(full, place),
                 ),
             ];
             // A failed equality's View Difference (D-623), IntelliJ's.
@@ -1604,8 +1666,11 @@ impl Run {
             let (debug, tab, tests, label) = match choice {
                 TestMenu::Run(tab, tests, label) => (false, tab, tests, label),
                 TestMenu::Debug(tab, tests, label) => (true, tab, tests, label),
-                TestMenu::GoTo(name) => {
-                    out.goto_test = Some(name);
+                TestMenu::GoTo(name, place) => {
+                    match place {
+                        Some(p) => out.goto_place = Some(p),
+                        None => out.goto_test = Some(name),
+                    }
                     (false, usize::MAX, Vec::new(), String::new())
                 }
                 TestMenu::Diff(d) => {

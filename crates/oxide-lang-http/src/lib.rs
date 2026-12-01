@@ -10,7 +10,9 @@
 //! D-801), their answers in the Run window and the history; environments
 //! and variables (`client/`); the toolbar, Compare with Previous, cURL
 //! both ways (`editor.rs`, D-802 to D-804); completion, hover and Go to
-//! Declaration from its own in-process server (`server.rs`, D-805).
+//! Declaration from its own in-process server (`server.rs`, D-805);
+//! response handler and pre-request scripts in JavaScript, run by Boa in
+//! a WebAssembly sandbox (`scripts.rs`, `scripts/`, D-830, D-833).
 
 use std::sync::Arc;
 
@@ -22,6 +24,7 @@ use oxide_workbench::language::{
 pub mod client;
 pub mod editor;
 pub mod run;
+pub mod scripts;
 pub mod server;
 
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
@@ -85,6 +88,8 @@ impl Language for Http {
                 // `<> file` references as links (D-801).
                 semantic_capture: |ty, m| match ty {
                     "responseReference" => Some("markup.link.url"),
+                    // Scripts' comments (the grammar doesn't read them).
+                    "scriptComment" => Some("comment"),
                     _ => oxide_workbench::language::standard_semantic_capture(ty, m),
                 },
                 consent: None,
