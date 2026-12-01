@@ -77,6 +77,10 @@ pub struct AgentContribution {
 /// A coding agent's CLI as an MCP client of the IDE (D-693).
 #[derive(Clone, Copy)]
 pub struct McpClient {
+    /// Its id, which its configuration names to the bridge (`oxide mcp
+    /// --client claude-code`) and its token is kept under (D-777): never
+    /// changed once released.
+    pub id: &'static str,
     /// "Claude Code".
     pub name: &'static str,
     /// The programs that are it, as the Terminal shows them running (its

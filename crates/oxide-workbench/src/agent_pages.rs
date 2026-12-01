@@ -267,6 +267,14 @@ pub fn bridge_command() -> (String, Vec<String>) {
     (exe, vec!["mcp".into()])
 }
 
+/// The bridge for client `id` (D-777): `oxide mcp --client <id>`, which
+/// sends that client's own token, read from OxIDE's data folder.
+pub fn client_bridge_command(id: &str) -> (String, Vec<String>) {
+    let (exe, mut args) = bridge_command();
+    args.extend(["--client".to_string(), id.to_string()]);
+    (exe, args)
+}
+
 /// The name clients know the IDE's server by (D-693): not the in-IDE
 /// server's `oxide`, so an agent given both doesn't see one name twice.
 pub const CLIENT_SERVER_NAME: &str = "oxide-ide";
@@ -337,13 +345,51 @@ pub fn home() -> Option<PathBuf> {
 /// meanwhile), and written to a temporary file renamed over it, so it's
 /// never half-written. A link is written through, to what it names. The
 /// file written.
+///
+/// Configuring gives the client its own token (D-777), kept in OxIDE's
+/// data folder, and its configuration names the client to the bridge
+/// (`oxide mcp --client <id>`); removing revokes the token first.
 pub fn configure_client(
     client: &crate::agents::McpClient,
     home: &Path,
     on: bool,
 ) -> Result<PathBuf, String> {
+    let data = crate::state::data_dir().ok_or("there's no data folder")?;
+    configure_client_in(client, home, &data, on)
+}
+
+/// [`configure_client`], its tokens kept in `data`.
+pub fn configure_client_in(
+    client: &crate::agents::McpClient,
+    home: &Path,
+    data: &Path,
+    on: bool,
+) -> Result<PathBuf, String> {
+    use crate::mcp_tokens;
+    if !on {
+        // Revoked first: even if its file can't be changed, it can't
+        // connect.
+        mcp_tokens::forget(data, client.id)?;
+        return write_client_config(client, home, false);
+    }
+    let had = mcp_tokens::load(data)
+        .get(client.id)
+        .is_some_and(|c| c.token.is_some());
+    mcp_tokens::issue(data, client.id, client.name, mcp_tokens::Kind::Auto)?;
+    let written = write_client_config(client, home, true);
+    if written.is_err() && !had {
+        let _ = mcp_tokens::forget(data, client.id);
+    }
+    written
+}
+
+fn write_client_config(
+    client: &crate::agents::McpClient,
+    home: &Path,
+    on: bool,
+) -> Result<PathBuf, String> {
     let path = (client.config_path)(home);
-    let (command, args) = bridge_command();
+    let (command, args) = client_bridge_command(client.id);
     let entry = crate::agents::McpEntry {
         name: CLIENT_SERVER_NAME.into(),
         command,
@@ -426,17 +472,17 @@ pub fn client_configured(client: &crate::agents::McpClient, home: &Path) -> bool
         .is_ok_and(|t| (client.has)(&t, CLIENT_SERVER_NAME))
 }
 
-/// The server's config for a client set up by hand: the stdio bridge, or
-/// the HTTP endpoint with its token.
-pub fn manual_config(stdio: bool) -> String {
+/// The server's config for a client set up by hand (D-777): the stdio
+/// bridge naming client `id`, or the HTTP endpoint with `token`, the
+/// client's own.
+pub fn manual_config(stdio: bool, id: &str, token: &str) -> String {
     let v = if stdio {
-        let (command, args) = bridge_command();
+        let (command, args) = client_bridge_command(id);
         json!({ "mcpServers": { CLIENT_SERVER_NAME: { "type": "stdio", "command": command, "args": args } } })
     } else {
         let port = crate::mcp_server::running_port()
             .or_else(|| crate::mcp_server::read_info().map(|i| i.port))
             .unwrap_or(crate::mcp_server::DEFAULT_PORT);
-        let token = crate::mcp_server::token().unwrap_or_default();
         json!({ "mcpServers": { CLIENT_SERVER_NAME: {
             "type": "http",
             "url": format!("http://127.0.0.1:{port}/mcp"),
@@ -594,6 +640,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("client.json"), r#"{"keep": 1}"#).unwrap();
         let c = crate::agents::McpClient {
+            id: "client",
             name: "Client",
             programs: &["client"],
             config_path: |h| h.join("client.json"),
@@ -605,16 +652,44 @@ mod tests {
             has: |t, n| json_has(t, &["mcpServers"], n),
         };
         assert!(!client_configured(&c, &home));
-        configure_client(&c, &home, true).unwrap();
+        let data = home.join("data");
+        configure_client_in(&c, &home, &data, true).unwrap();
         assert!(client_configured(&c, &home));
         let v: Value =
             serde_json::from_str(&std::fs::read_to_string(home.join("client.json")).unwrap())
                 .unwrap();
         assert_eq!(v["keep"], 1);
-        assert_eq!(v["mcpServers"][CLIENT_SERVER_NAME]["args"][0], "mcp");
-        configure_client(&c, &home, false).unwrap();
+        // The bridge names the client; its token stays in OxIDE's folder.
+        assert_eq!(
+            v["mcpServers"][CLIENT_SERVER_NAME]["args"],
+            json!(["mcp", "--client", "client"])
+        );
+        let token = crate::mcp_tokens::token_for(&data, Some("client")).unwrap();
+        assert!(
+            !std::fs::read_to_string(home.join("client.json"))
+                .unwrap()
+                .contains(&token)
+        );
+        // Configured again: the same token.
+        configure_client_in(&c, &home, &data, true).unwrap();
+        assert_eq!(
+            crate::mcp_tokens::token_for(&data, Some("client")).unwrap(),
+            token
+        );
+        // Removed: unconfigured and revoked.
+        configure_client_in(&c, &home, &data, false).unwrap();
         assert!(!client_configured(&c, &home));
-        assert!(manual_config(true).contains("\"args\": [\n        \"mcp\""));
+        assert!(crate::mcp_tokens::token_for(&data, Some("client")).is_err());
+        let stdio: Value = serde_json::from_str(&manual_config(true, "cursor", "x")).unwrap();
+        assert_eq!(
+            stdio["mcpServers"][CLIENT_SERVER_NAME]["args"],
+            json!(["mcp", "--client", "cursor"])
+        );
+        let http: Value = serde_json::from_str(&manual_config(false, "cursor", "tok")).unwrap();
+        assert_eq!(
+            http["mcpServers"][CLIENT_SERVER_NAME]["headers"]["Authorization"],
+            "Bearer tok"
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -630,6 +705,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(home.join("dotfiles")).unwrap();
         let c = crate::agents::McpClient {
+            id: "client",
             name: "Client",
             programs: &["client"],
             config_path: |h| h.join("client.json"),
@@ -642,7 +718,7 @@ mod tests {
         };
         // Not valid: left as it is.
         std::fs::write(home.join("client.json"), "{ broken").unwrap();
-        assert!(configure_client(&c, &home, true).is_err());
+        assert!(configure_client_in(&c, &home, &home.join("data"), true).is_err());
         assert_eq!(
             std::fs::read_to_string(home.join("client.json")).unwrap(),
             "{ broken"
@@ -650,14 +726,14 @@ mod tests {
         // Can't be read (a folder in its place): an error, nothing made.
         std::fs::remove_file(home.join("client.json")).unwrap();
         std::fs::create_dir(home.join("client.json")).unwrap();
-        assert!(configure_client(&c, &home, true).is_err());
+        assert!(configure_client_in(&c, &home, &home.join("data"), true).is_err());
         std::fs::remove_dir(home.join("client.json")).unwrap();
         // Through a link to the real file, which keeps its permissions.
         let real = home.join("dotfiles/client.json");
         std::fs::write(&real, r#"{"keep": 1}"#).unwrap();
         std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
         std::os::unix::fs::symlink(&real, home.join("client.json")).unwrap();
-        configure_client(&c, &home, true).unwrap();
+        configure_client_in(&c, &home, &home.join("data"), true).unwrap();
         assert!(
             std::fs::symlink_metadata(home.join("client.json"))
                 .unwrap()
@@ -682,7 +758,7 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty());
         // Removing keeps the first backup as it was.
-        configure_client(&c, &home, false).unwrap();
+        configure_client_in(&c, &home, &home.join("data"), false).unwrap();
         assert_eq!(
             std::fs::read_to_string(backup_path(&real)).unwrap(),
             r#"{"keep": 1}"#

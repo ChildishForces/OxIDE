@@ -32,6 +32,7 @@ pub fn agent() -> AgentContribution {
 /// (stdio) server.
 pub fn mcp_client() -> agents::McpClient {
     agents::McpClient {
+        id: "opencode",
         name: "OpenCode",
         programs: &["opencode"],
         config_path: |home| home.join(".config/opencode/opencode.json"),

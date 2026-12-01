@@ -23,6 +23,7 @@ use crate::agent_pages::{
     servers_json,
 };
 use crate::agents::McpClient;
+use crate::mcp_tokens::{ClientToken, Kind, Tokens};
 use crate::settings::Scope;
 use crate::settings_dialog::Draft;
 
@@ -123,7 +124,25 @@ enum ServerReq {
     Banner(bool),
     Port(String),
     Configure(usize, bool),
+    /// Copy Stdio Config (`true`) or Copy HTTP Stream Config: the client's
+    /// name asked first (D-777).
     Copy(bool),
+    /// A client's token (D-777): revoked, made anew, or the client
+    /// forgotten.
+    Revoke(String),
+    Regenerate(String),
+    Forget(String),
+    /// The token of before per-app tokens revoked (D-779).
+    RevokeLegacy,
+}
+
+/// The client's name being asked for, to copy a configuration (D-777):
+/// its dialog, the answer, the name typed, and which configuration.
+struct Naming {
+    overlay: WidgetId,
+    choice: Rc<Cell<Option<usize>>>,
+    text: Rc<RefCell<String>>,
+    stdio: bool,
 }
 
 /// Settings ▸ Tools ▸ MCP Server.
@@ -132,28 +151,65 @@ pub struct ServerPage {
     draft: Draft,
     clients: Vec<McpClient>,
     home: Option<PathBuf>,
+    /// OxIDE's data folder, where the clients' tokens are (D-777).
+    data: Option<PathBuf>,
     reqs: Rc<RefCell<Vec<ServerReq>>>,
     /// Enabling: the consent dialog and its answer.
     consent: Option<(WidgetId, Rc<Cell<Option<usize>>>)>,
+    naming: Option<Naming>,
     status: Option<(String, bool)>,
     /// What the page was built from.
     shown: Option<String>,
-    /// Each client's installed and configured, as last read; the read
-    /// under way on a worker, its answer, and when the last began
-    /// (D-709: never the disk on the UI thread, which looks through
-    /// `PATH` and reads each client's configuration).
+    /// Each client's installed and configured, and the clients' tokens,
+    /// as last read; the read under way on a worker, its answer, and when
+    /// the last began (D-709: never the disk on the UI thread, which looks
+    /// through `PATH` and reads each client's configuration).
     clients_state: Vec<(bool, bool)>,
+    tokens: Tokens,
     probe: Probe,
     probing: bool,
     probed: Option<std::time::Instant>,
+    /// The local time zone, for "set up" and "last used" (asked once).
+    offset: i32,
     wake: Option<oxide_ui::Waker>,
 }
 
-/// The clients' states as a worker read them.
-type Probe = std::sync::Arc<std::sync::Mutex<Option<Vec<(bool, bool)>>>>;
+/// The clients' states and tokens as a worker read them.
+type Probe = std::sync::Arc<std::sync::Mutex<Option<(Vec<(bool, bool)>, Tokens)>>>;
 
 /// How often the clients' states are read again while the page shows.
 const PROBE_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// When `t` was, for a client's row: "moments ago", "12 minutes ago",
+/// else as the log shows times ("Today 14:02", "22/11/2026").
+fn when(t: u64, now: u64, offset: i32) -> String {
+    let ago = now.saturating_sub(t);
+    match ago {
+        0..60 => "moments ago".into(),
+        60..3600 => {
+            let m = ago / 60;
+            format!("{m} minute{} ago", if m == 1 { "" } else { "s" })
+        }
+        _ => oxide_git::when(t as i64, offset, now as i64),
+    }
+}
+
+/// A client's row's detail: its token's state, when it was set up and
+/// last used.
+fn token_detail(c: &ClientToken, now: u64, offset: i32) -> String {
+    if c.token.is_none() {
+        return "Revoked: it can't connect until you regenerate its token or configure it again"
+            .into();
+    }
+    format!(
+        "Set up {} · {}",
+        when(c.created, now, offset),
+        match c.last_used {
+            Some(t) => format!("last used {}", when(t, now, offset)),
+            None => "not used yet".into(),
+        }
+    )
+}
 
 impl ServerPage {
     pub fn build(
@@ -162,6 +218,7 @@ impl ServerPage {
         draft: Draft,
         clients: Vec<McpClient>,
         home: Option<PathBuf>,
+        data: Option<PathBuf>,
         wake: Option<oxide_ui::Waker>,
     ) -> Self {
         let mut p = Self {
@@ -170,13 +227,17 @@ impl ServerPage {
             clients_state: vec![(false, false); clients.len()],
             clients,
             home,
+            data,
             reqs: Rc::default(),
             consent: None,
+            naming: None,
             status: None,
             shown: None,
+            tokens: Tokens::default(),
             probe: Default::default(),
             probing: false,
             probed: None,
+            offset: oxide_ui::local_utc_offset(),
             wake,
         };
         p.start_probe();
@@ -191,9 +252,10 @@ impl ServerPage {
         }
         self.probing = true;
         self.probed = Some(std::time::Instant::now());
-        let (clients, home, out, wake) = (
+        let (clients, home, data, out, wake) = (
             self.clients.clone(),
             self.home.clone(),
+            self.data.clone(),
             self.probe.clone(),
             self.wake.clone(),
         );
@@ -205,8 +267,12 @@ impl ServerPage {
                     None => (false, false),
                 })
                 .collect();
+            let tokens = data
+                .as_deref()
+                .map(crate::mcp_tokens::load)
+                .unwrap_or_default();
             if let Ok(mut o) = out.lock() {
-                *o = Some(states);
+                *o = Some((states, tokens));
             }
             if let Some(w) = wake {
                 w.wake();
@@ -214,10 +280,18 @@ impl ServerPage {
         });
     }
 
+    /// Read again at once (after a change).
+    fn reprobe(&mut self) {
+        self.probing = false;
+        *self.probe.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.start_probe();
+    }
+
     /// The worker's answer taken; another read started if it's time.
     fn take_probe(&mut self) {
-        if let Some(states) = self.probe.lock().ok().and_then(|mut o| o.take()) {
+        if let Some((states, tokens)) = self.probe.lock().ok().and_then(|mut o| o.take()) {
             self.clients_state = states;
+            self.tokens = tokens;
             self.probing = false;
         }
         if !self.probing && self.probed.is_none_or(|t| t.elapsed() >= PROBE_EVERY) {
@@ -225,18 +299,100 @@ impl ServerPage {
         }
     }
 
+    /// The clients set up by hand (copied configurations), not the ones
+    /// Auto-Configure knows.
+    fn manual_clients(&self) -> Vec<&ClientToken> {
+        self.tokens
+            .listed()
+            .filter(|c| !self.clients.iter().any(|k| k.id == c.id))
+            .collect()
+    }
+
+    /// The tokens' rows as shown (their details at this minute).
+    fn token_rows(&self) -> Vec<String> {
+        let now = crate::mcp_tokens::now();
+        let mut rows: Vec<String> = self
+            .tokens
+            .listed()
+            .map(|c| {
+                format!(
+                    "{}:{}:{:?}:{}",
+                    c.id,
+                    c.name,
+                    c.kind,
+                    token_detail(c, now, self.offset)
+                )
+            })
+            .collect();
+        if self.tokens.legacy.is_some() {
+            rows.push(format!(
+                "legacy:{:?}",
+                self.tokens
+                    .legacy_last_used
+                    .map(|t| when(t, now, self.offset))
+            ));
+        }
+        rows
+    }
+
     /// What the page shows, besides text fields being typed in.
     fn key(&self) -> String {
         let s = self.draft.0.borrow();
         format!(
-            "{}|{}|{}|{:?}|{:?}|{:?}",
+            "{}|{}|{}|{:?}|{:?}|{:?}|{:?}",
             s.bool(ENABLED_KEY),
             s.bool(crate::ide_tools::BRAVE_KEY),
             s.bool(agent_pages::BANNER_KEY),
             crate::mcp_server::running_port(),
             self.clients_state,
+            self.token_rows(),
             self.status
         )
+    }
+
+    /// A row's buttons: compact, outlined unless `filled`.
+    fn button(
+        &self,
+        tree: &mut WidgetTree,
+        line: WidgetId,
+        title: &str,
+        filled: bool,
+        req: ServerReq,
+    ) {
+        let r = self.reqs.clone();
+        let mut b = Button::new(title).size(ButtonSize::Compact);
+        if !filled {
+            b = b.outlined();
+        }
+        tree.add_child(line, b.on_click(move |_| r.borrow_mut().push(req.clone())));
+    }
+
+    /// A client's row: its name, its state, then its buttons.
+    fn client_row(&self, tree: &mut WidgetTree, b: WidgetId, name: &str, state: &str) -> WidgetId {
+        let line = tree.add_child(b, Panel::new(row(10.0)));
+        tree.add_child(
+            line,
+            Label::new(name).with_style(Style {
+                size: Size {
+                    width: Dimension::length(130.0),
+                    height: Dimension::auto(),
+                },
+                flex_shrink: 0.0,
+                ..Default::default()
+            }),
+        );
+        tree.add_child(
+            line,
+            Label::new(state)
+                .elide()
+                .color(theme::UI_TEXT_SECONDARY)
+                .with_style(Style {
+                    flex_grow: 1.0,
+                    flex_shrink: 1.0,
+                    ..Default::default()
+                }),
+        );
+        line
     }
 
     fn rebuild(&mut self, tree: &mut WidgetTree) {
@@ -263,7 +419,7 @@ impl ServerPage {
         note(
             tree,
             b,
-            "MCP clients on this computer (coding agents' command-line tools, and others) can use the IDE's tools: its problems, symbols, refactorings, builds, runs and Terminal, files, search and version control. Only clients with the server's token connect, and only from this computer.",
+            "MCP clients on this computer (coding agents' command-line tools, and others) can use the IDE's tools: its problems, symbols, refactorings, builds, runs and Terminal, files, search and version control. Each client app has its own token, which you can revoke below; only clients with a valid token connect, and only from this computer.",
             false,
         );
         let running = crate::mcp_server::running_port();
@@ -300,50 +456,64 @@ impl ServerPage {
         note(
             tree,
             b,
-            "Auto-Configure adds the IDE's server to a client's own settings, as `oxide-ide`: the client starts `oxide mcp`, which connects to the IDE that's running. Restart the client to load it.",
+            "Auto-Configure adds the IDE's server to a client's own settings, as `oxide-ide`, and gives the client its own token, kept in OxIDE's data folder: the client starts `oxide mcp --client <its id>`, which connects to the IDE that's running with that token. Restart the client to load it. Revoke cuts a client off until you regenerate its token or configure it again; Regenerate replaces its token; Remove takes the server out of its settings and revokes its token.",
             false,
         );
+        let now = crate::mcp_tokens::now();
         for (i, c) in self.clients.iter().enumerate() {
-            let line = tree.add_child(b, Panel::new(row(10.0)));
-            tree.add_child(
-                line,
-                Label::new(c.name).with_style(Style {
-                    size: Size {
-                        width: Dimension::length(130.0),
-                        height: Dimension::auto(),
-                    },
-                    ..Default::default()
-                }),
-            );
             let (installed, configured) = self.clients_state.get(i).copied().unwrap_or_default();
-            let (state, error) = match (installed, configured) {
-                (_, true) => ("Configured", false),
-                (true, false) => ("Not configured", false),
-                (false, false) => ("Not installed", false),
+            let token = self.tokens.get(c.id);
+            let state = match (configured, token) {
+                (true, Some(t)) => format!(
+                    "{} · {}",
+                    if t.token.is_some() {
+                        "Configured"
+                    } else {
+                        "Revoked"
+                    },
+                    token_detail(t, now, self.offset)
+                ),
+                (true, None) => {
+                    "Configured before per-app tokens: configure it again to give it its own".into()
+                }
+                (false, _) if installed => "Not configured".into(),
+                (false, _) => "Not installed".into(),
             };
-            tree.add_child(
-                line,
-                Label::new(state).color(if error {
-                    theme::ERROR_TEXT
-                } else {
-                    theme::UI_TEXT_SECONDARY
-                }),
-            );
-            tree.add_child(line, spacer());
-            let r = self.reqs.clone();
-            let title = if configured {
-                "Remove"
-            } else {
-                "Auto-Configure"
-            };
-            let mut button = Button::new(title).size(ButtonSize::Compact);
-            if configured {
-                button = button.outlined();
+            let line = self.client_row(tree, b, c.name, &state);
+            match (configured, token) {
+                (true, Some(t)) => {
+                    if t.token.is_some() {
+                        self.button(tree, line, "Revoke", false, ServerReq::Revoke(c.id.into()));
+                    }
+                    self.button(
+                        tree,
+                        line,
+                        "Regenerate",
+                        false,
+                        ServerReq::Regenerate(c.id.into()),
+                    );
+                    self.button(tree, line, "Remove", false, ServerReq::Configure(i, false));
+                }
+                (true, None) => {
+                    self.button(
+                        tree,
+                        line,
+                        "Auto-Configure",
+                        true,
+                        ServerReq::Configure(i, true),
+                    );
+                    self.button(tree, line, "Remove", false, ServerReq::Configure(i, false));
+                }
+                (false, _) => {
+                    self.button(
+                        tree,
+                        line,
+                        "Auto-Configure",
+                        true,
+                        ServerReq::Configure(i, true),
+                    );
+                }
             }
-            tree.add_child(
-                line,
-                button.on_click(move |_| r.borrow_mut().push(ServerReq::Configure(i, !configured))),
-            );
         }
         if self.clients.is_empty() {
             note(
@@ -360,13 +530,13 @@ impl ServerPage {
         note(
             tree,
             b,
-            "For other clients: the stdio command (`oxide mcp`, which reaches the running IDE), or the Streamable HTTP endpoint with its token.",
+            "For other clients: the stdio command (`oxide mcp --client <its id>`, which reaches the running IDE), or the Streamable HTTP endpoint with the client's token. You name the client first: it gets its own token.",
             false,
         );
         let copy = tree.add_child(b, Panel::new(row(8.0)));
         for (title, stdio) in [
-            ("Copy Stdio Config", true),
-            ("Copy HTTP Stream Config", false),
+            ("Copy Stdio Config…", true),
+            ("Copy HTTP Stream Config…", false),
         ] {
             let r = self.reqs.clone();
             tree.add_child(
@@ -375,6 +545,44 @@ impl ServerPage {
                     .size(ButtonSize::Compact)
                     .outlined()
                     .on_click(move |_| r.borrow_mut().push(ServerReq::Copy(stdio))),
+            );
+        }
+        for c in self.manual_clients() {
+            let state = format!(
+                "{} · {}",
+                if c.kind == Kind::Http {
+                    "HTTP"
+                } else {
+                    "stdio"
+                },
+                token_detail(c, now, self.offset)
+            );
+            let line = self.client_row(tree, b, &c.name, &state);
+            if c.token.is_some() {
+                self.button(tree, line, "Revoke", false, ServerReq::Revoke(c.id.clone()));
+            }
+            self.button(
+                tree,
+                line,
+                "Regenerate",
+                false,
+                ServerReq::Regenerate(c.id.clone()),
+            );
+            self.button(tree, line, "Remove", false, ServerReq::Forget(c.id.clone()));
+        }
+        if self.tokens.legacy.is_some() {
+            let state = match self.tokens.legacy_last_used {
+                Some(t) => format!("One shared token · last used {}", when(t, now, self.offset)),
+                None => "One shared token · not used since this version".into(),
+            };
+            section(tree, b, "Clients Configured Before Per-App Tokens");
+            let line = self.client_row(tree, b, "Earlier clients", &state);
+            self.button(tree, line, "Revoke", false, ServerReq::RevokeLegacy);
+            note(
+                tree,
+                b,
+                "Clients configured before OxIDE gave each app its own token share the old token. It works until you revoke it; then configure those clients again, each getting its own.",
+                false,
             );
         }
         section(tree, b, "Terminal");
@@ -391,6 +599,106 @@ impl ServerPage {
 
     fn set(&self, key: &str, v: Value) {
         self.draft.0.borrow_mut().set(key, Some(v), Scope::Global);
+    }
+
+    /// Ask the name of the client a configuration is copied for.
+    fn ask_name(
+        &mut self,
+        tree: &mut WidgetTree,
+        stdio: bool,
+        text: String,
+        problem: Option<&str>,
+    ) {
+        let shared: Rc<RefCell<String>> = Rc::new(RefCell::new(text.clone()));
+        let s2 = shared.clone();
+        let content: oxide_ui::kit::widgets::DialogContent = Box::new(move |tree, body| {
+            let mut f = TextField::new("Cursor").width(320.0);
+            f.set_text(text);
+            let id = tree.add_child(
+                body,
+                f.on_change(move |_, t| *s2.borrow_mut() = t.to_string()),
+            );
+            tree.set_focus(Some(id));
+        });
+        let mut lines = vec![
+            "Name the app this configuration is for. It gets its own token,",
+            "which you can revoke on this page without affecting other apps.",
+        ];
+        lines.extend(problem);
+        let (overlay, choice) = Dialog::show_with(
+            tree,
+            if stdio {
+                "Copy Stdio Config"
+            } else {
+                "Copy HTTP Stream Config"
+            },
+            &lines,
+            Some(content),
+            &["Copy", "Cancel"],
+            0,
+            1,
+        );
+        self.naming = Some(Naming {
+            overlay,
+            choice,
+            text: shared,
+            stdio,
+        });
+    }
+
+    /// The client named in the dialog: its token, its configuration
+    /// copied.
+    fn copy_for(&mut self, tree: &mut WidgetTree, stdio: bool, name: String) -> Option<String> {
+        let id = crate::mcp_tokens::slug(&name);
+        if id.is_empty() {
+            self.ask_name(
+                tree,
+                stdio,
+                name,
+                Some("Name it with at least a letter or digit."),
+            );
+            return None;
+        }
+        let Some(data) = &self.data else {
+            self.status = Some(("There's no data folder to keep the token in.".into(), true));
+            return None;
+        };
+        let kind = if stdio { Kind::Stdio } else { Kind::Http };
+        match crate::mcp_tokens::issue(data, &id, name.trim(), kind) {
+            Ok(token) => {
+                self.status = Some((
+                    if stdio {
+                        format!("Copied the stdio configuration for {}.", name.trim())
+                    } else {
+                        format!(
+                            "Copied the HTTP configuration for {}, with its token: keep it private.",
+                            name.trim()
+                        )
+                    },
+                    false,
+                ));
+                self.reprobe();
+                Some(agent_pages::manual_config(stdio, &id, &token))
+            }
+            Err(e) => {
+                self.status = Some((format!("Couldn't make a token: {e}"), true));
+                None
+            }
+        }
+    }
+
+    /// A client's name for messages.
+    fn name_of(&self, id: &str) -> String {
+        self.tokens
+            .get(id)
+            .map(|c| c.name.clone())
+            .or_else(|| {
+                self.clients
+                    .iter()
+                    .find(|c| c.id == id)
+                    .map(|c| c.name.to_string())
+            })
+            .unwrap_or_else(|| id.to_string())
     }
 
     /// Each frame while it shows.
@@ -412,6 +720,24 @@ impl ServerPage {
                 None => {}
             }
         }
+        if let Some(n) = &self.naming {
+            let (overlay, choice, stdio) = (n.overlay, n.choice.get(), n.stdio);
+            match choice {
+                Some(0) => {
+                    tree.close_overlay(overlay);
+                    let name = self.naming.take().map(|n| n.text.borrow().clone());
+                    if let Some(text) = self.copy_for(tree, stdio, name.unwrap_or_default()) {
+                        out.push(ServerOutcome::Copy(text));
+                    }
+                }
+                Some(_) => {
+                    tree.close_overlay(overlay);
+                    self.naming = None;
+                }
+                None if !tree.is_overlay(overlay) => self.naming = None,
+                None => {}
+            }
+        }
         let reqs: Vec<ServerReq> = self.reqs.borrow_mut().drain(..).collect();
         for r in reqs {
             match r {
@@ -425,7 +751,7 @@ impl ServerPage {
                             "the project's, and files open in the editor), run commands, run configurations and",
                             "builds (asking you first unless brave mode is on; in Safe Mode only once the project",
                             "is trusted), and see your project's problems, history and changes.",
-                            "Only programs on this computer that have its token can connect.",
+                            "Only programs on this computer that have a client's token can connect.",
                         ],
                         &["Enable", "Cancel"],
                         0,
@@ -447,10 +773,14 @@ impl ServerPage {
                     let (Some(c), Some(home)) = (self.clients.get(i), &self.home) else {
                         continue;
                     };
-                    self.status = Some(match agent_pages::configure_client(c, home, on) {
+                    let done = match &self.data {
+                        Some(d) => agent_pages::configure_client_in(c, home, d, on),
+                        None => Err("there's no data folder to keep its token in".into()),
+                    };
+                    self.status = Some(match done {
                         Ok(path) if on => (
                             format!(
-                                "{} is configured ({}). Restart it to load the server.",
+                                "{} is configured ({}), with its own token. Restart it to load the server.",
                                 c.name,
                                 crate::welcome::recent::tilde(&path)
                             ),
@@ -458,7 +788,7 @@ impl ServerPage {
                         ),
                         Ok(path) => (
                             format!(
-                                "Removed the server from {} ({}).",
+                                "Removed the server from {} ({}) and revoked its token.",
                                 c.name,
                                 crate::welcome::recent::tilde(&path)
                             ),
@@ -467,24 +797,85 @@ impl ServerPage {
                         Err(e) => (format!("Couldn't configure {}: {e}", c.name), true),
                     });
                     // Its state read again at once.
-                    self.probing = false;
-                    *self.probe.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                    self.start_probe();
+                    self.reprobe();
                 }
-                ServerReq::Copy(stdio) => {
-                    out.push(ServerOutcome::Copy(agent_pages::manual_config(stdio)));
+                ServerReq::Copy(stdio) => self.ask_name(tree, stdio, String::new(), None),
+                ServerReq::Revoke(id) | ServerReq::Regenerate(id) | ServerReq::Forget(id)
+                    if self.data.is_none() =>
+                {
                     self.status = Some((
-                        if stdio {
-                            "Copied the stdio configuration.".into()
-                        } else {
-                            "Copied the HTTP configuration, with its token: keep it private.".into()
-                        },
-                        false,
+                        format!("Can't change {id}'s token: there's no data folder."),
+                        true,
                     ));
+                }
+                ServerReq::Revoke(id) => {
+                    let name = self.name_of(&id);
+                    let data = self.data.clone().unwrap_or_default();
+                    self.status = Some(match crate::mcp_tokens::revoke(&data, &id) {
+                        Ok(()) => (
+                            format!(
+                                "Revoked {name}'s token: it can't connect until you regenerate its token or configure it again."
+                            ),
+                            false,
+                        ),
+                        Err(e) => (format!("Couldn't revoke {name}'s token: {e}"), true),
+                    });
+                    self.reprobe();
+                }
+                ServerReq::Regenerate(id) => {
+                    let name = self.name_of(&id);
+                    let data = self.data.clone().unwrap_or_default();
+                    let http = self.tokens.get(&id).is_some_and(|c| c.kind == Kind::Http);
+                    self.status = Some(match crate::mcp_tokens::regenerate(&data, &id) {
+                        Ok(token) if http => {
+                            out.push(ServerOutcome::Copy(agent_pages::manual_config(
+                                false, &id, &token,
+                            )));
+                            (
+                                format!(
+                                    "Made {name} a new token and copied its HTTP configuration: give it to {name} and keep it private. The old token no longer works."
+                                ),
+                                false,
+                            )
+                        }
+                        Ok(_) => (
+                            format!(
+                                "Made {name} a new token: its `oxide mcp` uses it from its next message. The old token no longer works."
+                            ),
+                            false,
+                        ),
+                        Err(e) => (format!("Couldn't make {name} a new token: {e}"), true),
+                    });
+                    self.reprobe();
+                }
+                ServerReq::Forget(id) => {
+                    let name = self.name_of(&id);
+                    let data = self.data.clone().unwrap_or_default();
+                    self.status = Some(match crate::mcp_tokens::forget(&data, &id) {
+                        Ok(()) => (format!("Removed {name} and revoked its token."), false),
+                        Err(e) => (format!("Couldn't remove {name}: {e}"), true),
+                    });
+                    self.reprobe();
+                }
+                ServerReq::RevokeLegacy => {
+                    self.status = Some(match &self.data {
+                        Some(d) => match crate::mcp_tokens::revoke_legacy(d) {
+                            Ok(()) => (
+                                "Revoked the token clients configured before per-app tokens shared: configure them again to connect.".into(),
+                                false,
+                            ),
+                            Err(e) => (format!("Couldn't revoke the old token: {e}"), true),
+                        },
+                        None => ("There's no data folder.".into(), true),
+                    });
+                    self.reprobe();
                 }
             }
         }
-        if self.consent.is_none() && self.shown.as_deref() != Some(&self.key()) {
+        if self.consent.is_none()
+            && self.naming.is_none()
+            && self.shown.as_deref() != Some(&self.key())
+        {
             self.rebuild(tree);
         }
         out
@@ -779,7 +1170,7 @@ impl ServersPage {
 
 /// The page of the Settings window the workbench builds and shows.
 pub(crate) enum CustomPage {
-    Server(ServerPage),
+    Server(Box<ServerPage>),
     Servers(ServersPage),
     Registry(Box<crate::agent_registry::RegistryPage>),
 }
@@ -807,14 +1198,17 @@ impl crate::Workbench {
         let (clients, home) = self.mcp_clients();
         let t = self.settings_dialog.tree(tree)?;
         Some(match path {
-            crate::settings_dialog::MCP_SERVER_PAGE => CustomPage::Server(ServerPage::build(
-                t,
-                parent,
-                draft,
-                clients,
-                home,
-                self.waker.clone(),
-            )),
+            crate::settings_dialog::MCP_SERVER_PAGE => {
+                CustomPage::Server(Box::new(ServerPage::build(
+                    t,
+                    parent,
+                    draft,
+                    clients,
+                    home,
+                    self.client_data.clone().or_else(crate::state::data_dir),
+                    self.waker.clone(),
+                )))
+            }
             crate::settings_dialog::AGENT_MCP_PAGE => {
                 CustomPage::Servers(ServersPage::build(t, parent, draft))
             }
@@ -852,5 +1246,175 @@ impl crate::Workbench {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp_tokens::{self, LEGACY_FILE};
+    use serde_json::json;
+
+    fn texts(tree: &mut WidgetTree, id: WidgetId, out: &mut Vec<String>) {
+        if let Some(l) = tree.get_mut_quiet::<Label>(id) {
+            out.push(l.text().to_string());
+        }
+        if let Some(b) = tree.get_mut_quiet::<Button>(id) {
+            out.push(format!("[{}]", b.title()));
+        }
+        for c in tree.children(id).to_vec() {
+            texts(tree, c, out);
+        }
+    }
+
+    /// The labels and buttons of the row whose name is `name`.
+    fn row_of(tree: &mut WidgetTree, root: WidgetId, name: &str) -> Vec<String> {
+        let mut all = Vec::new();
+        texts(tree, root, &mut all);
+        let Some(i) = all.iter().position(|t| t == name) else {
+            panic!("no row {name}: {all:?}");
+        };
+        all[i + 1..].iter().take(4).cloned().collect()
+    }
+
+    /// The worker's read waited for, then a frame.
+    fn settle(page: &mut ServerPage, tree: &mut WidgetTree) -> Vec<ServerOutcome> {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut out = page.sync(tree);
+        while page.probing && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            out.extend(page.sync(tree));
+        }
+        out
+    }
+
+    fn client() -> McpClient {
+        McpClient {
+            id: "client",
+            name: "Client",
+            programs: &["client"],
+            config_path: |h| h.join("client.json"),
+            installed: |_| true,
+            edit: |t, e| {
+                let v = e.map(|e| json!({ "command": e.command, "args": e.args }));
+                agent_pages::json_set(t, &["mcpServers"], agent_pages::CLIENT_SERVER_NAME, v)
+            },
+            has: |t, n| agent_pages::json_has(t, &["mcpServers"], n),
+        }
+    }
+
+    /// Settings ▸ Tools ▸ MCP Server lists each client's token (D-778):
+    /// configured, revoked and hand-made clients, and the old token
+    /// (D-779), with Revoke, Regenerate and Remove doing what they say.
+    #[test]
+    fn the_server_page_lists_clients_tokens() {
+        let home = std::env::temp_dir().join(format!("oxide-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let data = home.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        // Configured before per-app tokens: the old entry, the old token.
+        std::fs::write(
+            home.join("client.json"),
+            r#"{"mcpServers": {"oxide-ide": {"command": "oxide", "args": ["mcp"]}}}"#,
+        )
+        .unwrap();
+        std::fs::write(data.join(LEGACY_FILE), "ab".repeat(24)).unwrap();
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let draft = Draft(Rc::new(RefCell::new(crate::settings::Settings::default())));
+        let mut page = ServerPage::build(
+            &mut tree,
+            root,
+            draft,
+            vec![client()],
+            Some(home.clone()),
+            Some(data.clone()),
+            None,
+        );
+        settle(&mut page, &mut tree);
+        let row = row_of(&mut tree, root, "Client");
+        assert!(
+            row[0].starts_with("Configured before per-app tokens"),
+            "{row:?}"
+        );
+        assert!(row.contains(&"[Auto-Configure]".to_string()), "{row:?}");
+        let old = row_of(&mut tree, root, "Earlier clients");
+        assert!(old[0].contains("not used"), "{old:?}");
+        assert_eq!(old[1], "[Revoke]");
+
+        // Configured again: its own token, set up just now.
+        page.reqs.borrow_mut().push(ServerReq::Configure(0, true));
+        settle(&mut page, &mut tree);
+        let row = row_of(&mut tree, root, "Client");
+        assert!(
+            row[0].starts_with("Configured · Set up moments ago · not used yet"),
+            "{row:?}"
+        );
+        assert_eq!(&row[1..4], ["[Revoke]", "[Regenerate]", "[Remove]"]);
+        let token = mcp_tokens::token_for(&data, Some("client")).unwrap();
+
+        // Revoked: listed as such, Regenerate and Remove left.
+        page.reqs
+            .borrow_mut()
+            .push(ServerReq::Revoke("client".into()));
+        settle(&mut page, &mut tree);
+        let row = row_of(&mut tree, root, "Client");
+        assert!(row[0].starts_with("Revoked"), "{row:?}");
+        assert_eq!(&row[1..3], ["[Regenerate]", "[Remove]"]);
+        assert!(mcp_tokens::token_for(&data, Some("client")).is_err());
+        page.reqs
+            .borrow_mut()
+            .push(ServerReq::Regenerate("client".into()));
+        settle(&mut page, &mut tree);
+        let new = mcp_tokens::token_for(&data, Some("client")).unwrap();
+        assert_ne!(new, token);
+
+        // Copy HTTP Stream Config…: named first, then copied with the
+        // named client's own token, and listed.
+        page.reqs.borrow_mut().push(ServerReq::Copy(false));
+        settle(&mut page, &mut tree);
+        let n = page.naming.as_ref().expect("the name is asked");
+        *n.text.borrow_mut() = "My Editor".into();
+        n.choice.set(Some(0));
+        let out = settle(&mut page, &mut tree);
+        let theirs = mcp_tokens::token_for(&data, Some("my-editor")).unwrap();
+        let [ServerOutcome::Copy(copied)] = out.as_slice() else {
+            panic!("{out:?}");
+        };
+        assert!(copied.contains(&format!("Bearer {theirs}")), "{copied}");
+        let row = row_of(&mut tree, root, "My Editor");
+        assert!(row[0].starts_with("HTTP · Set up"), "{row:?}");
+        // Regenerating an HTTP client copies its new configuration.
+        page.reqs
+            .borrow_mut()
+            .push(ServerReq::Regenerate("my-editor".into()));
+        let out = settle(&mut page, &mut tree);
+        let again = mcp_tokens::token_for(&data, Some("my-editor")).unwrap();
+        assert!(matches!(out.as_slice(), [ServerOutcome::Copy(c)] if c.contains(&again)));
+        page.reqs
+            .borrow_mut()
+            .push(ServerReq::Forget("my-editor".into()));
+        settle(&mut page, &mut tree);
+        let mut all = Vec::new();
+        texts(&mut tree, root, &mut all);
+        assert!(!all.contains(&"My Editor".to_string()));
+        assert!(mcp_tokens::token_for(&data, Some("my-editor")).is_err());
+
+        // The old token revoked: its section gone.
+        page.reqs.borrow_mut().push(ServerReq::RevokeLegacy);
+        settle(&mut page, &mut tree);
+        let mut all = Vec::new();
+        texts(&mut tree, root, &mut all);
+        assert!(!all.contains(&"Earlier clients".to_string()), "{all:?}");
+        assert!(!data.join(LEGACY_FILE).exists());
+
+        // Remove: unconfigured and revoked.
+        page.reqs.borrow_mut().push(ServerReq::Configure(0, false));
+        settle(&mut page, &mut tree);
+        let row = row_of(&mut tree, root, "Client");
+        assert_eq!(row[0], "Not configured", "{row:?}");
+        assert!(mcp_tokens::token_for(&data, Some("client")).is_err());
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

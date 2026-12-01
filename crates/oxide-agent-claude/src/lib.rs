@@ -46,6 +46,7 @@ pub fn agent() -> AgentContribution {
 /// sessions see; the server as a stdio one.
 pub fn mcp_client() -> agents::McpClient {
     agents::McpClient {
+        id: "claude-code",
         name: "Claude Code",
         programs: &["claude"],
         config_path: |home| home.join(".claude.json"),

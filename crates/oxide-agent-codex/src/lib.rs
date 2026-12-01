@@ -30,6 +30,7 @@ pub fn agent() -> AgentContribution {
 /// file (comments too) kept as it is.
 pub fn mcp_client() -> agents::McpClient {
     agents::McpClient {
+        id: "codex",
         name: "Codex",
         programs: &["codex"],
         config_path: |home| home.join(".codex/config.toml"),

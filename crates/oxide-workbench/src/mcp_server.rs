@@ -6,10 +6,12 @@
 //!   (every project window), started when Settings ▸ Tools ▸ MCP Server
 //!   turns it on. The port is the setting's, or the next free one; what
 //!   it is and the token are written to `mcp-server.json` in OxIDE's data
-//!   folder (owner-only), where `oxide mcp` (the stdio bridge) reads them.
+//!   folder (owner-only), where `oxide mcp` (the stdio bridge) reads it.
 //! - **Security:** it listens on the loopback interface only; every
-//!   request needs `Authorization: Bearer <token>` (a random token kept
-//!   in the data folder); a request whose `Origin` or `Host` isn't this
+//!   request needs `Authorization: Bearer <token>`, one of the client
+//!   apps' tokens (`mcp_tokens`, D-777): the server knows which app calls,
+//!   and a revoked token is refused from its next request on (its open
+//!   connections closed); a request whose `Origin` or `Host` isn't this
 //!   machine's is refused (MCP's guard against DNS rebinding).
 //! - **The transport:** each `POST` carries one JSON-RPC message (or a
 //!   batch) and is answered with JSON (`application/json`), which the
@@ -40,6 +42,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+pub use crate::mcp_tokens::Client;
+
 /// The port tried first (then the next nineteen).
 pub const DEFAULT_PORT: u16 = 64_360;
 /// The MCP revisions served, oldest first; the newest unless the client
@@ -62,6 +66,8 @@ const MAX_HEAD: usize = 64 * 1024;
 /// A call from outside, for a project window to run.
 pub struct RemoteCall {
     pub id: u64,
+    /// The client app that called (D-777).
+    pub client: Client,
     pub name: String,
     pub arguments: Value,
     pub reply: Sender<Value>,
@@ -128,42 +134,16 @@ pub fn info_path() -> Option<PathBuf> {
     crate::state::data_dir().map(|d| d.join("mcp-server.json"))
 }
 
-/// The token clients must send: made once (random), kept in the data
-/// folder, readable by its owner only.
-pub fn token() -> Result<String, String> {
-    let dir = crate::state::data_dir().ok_or("there's no data folder")?;
-    let path = dir.join("mcp-token");
-    if let Ok(t) = std::fs::read_to_string(&path)
-        && t.trim().len() >= 32
-    {
-        return Ok(t.trim().to_string());
-    }
-    let mut bytes = [0u8; 24];
-    getrandom::fill(&mut bytes).map_err(|e| format!("no randomness: {e}"))?;
-    let t: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    write_private(&path, &t)?;
-    Ok(t)
-}
-
 /// Write `text` to `path`, readable and writable by its owner only.
 fn write_private(path: &Path, text: &str) -> Result<(), String> {
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
-    }
-    let mut f = o.open(path).map_err(|e| e.to_string())?;
-    f.write_all(text.as_bytes()).map_err(|e| e.to_string())
+    crate::mcp_tokens::write_private(path, text)
 }
 
-/// What `mcp-server.json` says: the port and token of a running server.
+/// What `mcp-server.json` says: the port of a running server (each
+/// client's token is its own, in `mcp_tokens`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Info {
     pub port: u16,
-    pub token: String,
     pub pid: u32,
 }
 
@@ -178,7 +158,6 @@ pub fn read_info() -> Option<Info> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(info_path()?).ok()?).ok()?;
     Some(Info {
         port: v["port"].as_u64()? as u16,
-        token: v["token"].as_str()?.to_string(),
         pid: v["pid"].as_u64().unwrap_or(0) as u32,
     })
 }
@@ -209,7 +188,19 @@ pub fn ensure(on: bool, port: u16) -> Result<Option<u16>, String> {
     if let Some(r) = server.as_ref() {
         return Ok(Some(r.port));
     }
-    let token = token()?;
+    let dir = crate::state::data_dir().ok_or("there's no data folder")?;
+    // OxIDE's own agent sessions' bridge: a token of its own, new each
+    // time the server starts.
+    match crate::mcp_tokens::load(&dir).get(crate::mcp_tokens::SESSION_CLIENT) {
+        Some(_) => crate::mcp_tokens::regenerate(&dir, crate::mcp_tokens::SESSION_CLIENT)?,
+        None => crate::mcp_tokens::issue(
+            &dir,
+            crate::mcp_tokens::SESSION_CLIENT,
+            "OxIDE's agent sessions",
+            crate::mcp_tokens::Kind::Stdio,
+        )?,
+    };
+    let verifier = Arc::new(crate::mcp_tokens::Verifier::new(dir));
     let base = if port == 0 { DEFAULT_PORT } else { port };
     let listener = (0..20u16)
         .filter_map(|i| base.checked_add(i))
@@ -217,23 +208,28 @@ pub fn ensure(on: bool, port: u16) -> Result<Option<u16>, String> {
         .ok_or_else(|| format!("ports {base} to {} are all taken", base.saturating_add(19)))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let stop = Arc::new(AtomicBool::new(false));
-    let info = json!({ "port": port, "token": token, "pid": std::process::id() });
+    let info = json!({ "port": port, "pid": std::process::id() });
     if let Some(p) = info_path() {
         if let Some(d) = p.parent() {
             let _ = std::fs::create_dir_all(d);
         }
         write_private(&p, &info.to_string())?;
     }
-    let (s, t) = (stop.clone(), token.clone());
+    let s = stop.clone();
     std::thread::Builder::new()
         .name("mcp-server".into())
-        .spawn(move || serve(listener, port, t, s))
+        .spawn(move || serve(listener, port, verifier, s))
         .map_err(|e| e.to_string())?;
     *server = Some(Running { port, stop });
     Ok(Some(port))
 }
 
-fn serve(listener: TcpListener, port: u16, token: String, stop: Arc<AtomicBool>) {
+fn serve(
+    listener: TcpListener,
+    port: u16,
+    verifier: Arc<crate::mcp_tokens::Verifier>,
+    stop: Arc<AtomicBool>,
+) {
     let sessions: Arc<Mutex<HashMap<String, String>>> = Arc::default();
     let live = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     for stream in listener.incoming() {
@@ -247,11 +243,12 @@ fn serve(listener: TcpListener, port: u16, token: String, stop: Arc<AtomicBool>)
             let _ = Response::status(503, "too many connections").write(&mut stream);
             continue;
         }
-        let (token, sessions, done) = (token.clone(), sessions.clone(), live.clone());
+        let (verifier, sessions, done) = (verifier.clone(), sessions.clone(), live.clone());
         let spawned = std::thread::Builder::new()
             .name("mcp-connection".into())
             .spawn(move || {
-                let _ = connection(stream, port, &token, &sessions);
+                let auth = |t: &str| verifier.check(t);
+                let _ = connection(stream, port, &auth, &sessions);
                 done.fetch_sub(1, Ordering::SeqCst);
             });
         if spawned.is_err() {
@@ -333,11 +330,13 @@ pub fn read_request(r: &mut impl BufRead) -> std::io::Result<Option<Request>> {
     Ok(Some(req))
 }
 
-/// A response: status, extra headers, body (JSON when not empty).
+/// A response: status, extra headers, body (JSON when not empty); and
+/// the client whose token the request had (not sent).
 pub struct Response {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: String,
+    pub client: Option<Client>,
 }
 
 impl Response {
@@ -346,6 +345,7 @@ impl Response {
             status: 200,
             headers: Vec::new(),
             body: v.to_string(),
+            client: None,
         }
     }
 
@@ -358,6 +358,7 @@ impl Response {
             } else {
                 json!({ "error": why }).to_string()
             },
+            client: None,
         }
     }
 
@@ -391,26 +392,87 @@ impl Response {
     }
 }
 
+/// The connections open now, by the client their last request was
+/// from: revoking a client's token closes its own (D-777).
+static OPEN: Mutex<Vec<(u64, String, TcpStream)>> = Mutex::new(Vec::new());
+
+/// Close client `id`'s open connections (its token was revoked or
+/// regenerated): a call it's waiting on is dropped, and it must connect
+/// again, with a token that's valid.
+pub fn disconnect(id: &str) {
+    if let Ok(mut open) = OPEN.lock() {
+        open.retain(|(_, client, s)| {
+            if client == id {
+                let _ = s.shutdown(std::net::Shutdown::Both);
+                false
+            } else {
+                true
+            }
+        });
+    }
+}
+
+/// How many connections client `id` has open.
+pub fn open_connections(id: &str) -> usize {
+    OPEN.lock()
+        .map(|o| o.iter().filter(|(_, c, _)| c == id).count())
+        .unwrap_or(0)
+}
+
+/// A connection's place in [`OPEN`], given up when it ends.
+struct Opened(u64);
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        if let Ok(mut open) = OPEN.lock() {
+            open.retain(|(k, _, _)| *k != self.0);
+        }
+    }
+}
+
 fn connection(
     stream: TcpStream,
     port: u16,
-    token: &str,
+    auth: &Auth<'_>,
     sessions: &Mutex<HashMap<String, String>>,
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(READ_TIMEOUT))?;
+    let key = next_id();
+    let _opened = Opened(key);
     let mut out = stream.try_clone()?;
-    let mut r = BufReader::new(stream);
+    let mut r = BufReader::new(stream.try_clone()?);
     while let Some(req) = read_request(&mut r)? {
         let close = req
             .header("connection")
             .is_some_and(|c| c.eq_ignore_ascii_case("close"));
-        let resp = handle(&req, port, token, sessions, &dispatch);
+        // Before the call runs, the connection is its client's, so
+        // revoking the client closes it even while the call waits.
+        let client = authorized(&req, auth);
+        if let Some(c) = &client
+            && let Ok(mut open) = OPEN.lock()
+        {
+            match open.iter_mut().find(|(k, _, _)| *k == key) {
+                Some(e) => e.1 = c.id.clone(),
+                None => open.push((key, c.id.clone(), stream.try_clone()?)),
+            }
+        }
+        let resp = handle(&req, port, &|_| client.clone(), sessions, &dispatch);
         resp.write(&mut out)?;
-        if close {
+        // A refused token ends the connection.
+        if close || resp.status == 401 {
             break;
         }
     }
     Ok(())
+}
+
+/// The client a request's token is from: `Authorization: Bearer <token>`,
+/// the scheme in any case (RFC 9110).
+fn authorized(req: &Request, auth: &Auth<'_>) -> Option<Client> {
+    req.header("authorization")
+        .and_then(|a| a.trim().split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .and_then(|(_, t)| auth(t.trim()))
 }
 
 /// Whether `host` (a `Host` or an `Origin`'s host) is this machine.
@@ -429,13 +491,17 @@ fn local(host: &str) -> bool {
 
 /// Runs a tool call somewhere: the project's window, in the app; a
 /// stand-in in tests.
-pub type Dispatch = dyn Fn(Option<&Path>, &str, &Value) -> Result<Value, String>;
+pub type Dispatch = dyn Fn(&Client, Option<&Path>, &str, &Value) -> Result<Value, String>;
+
+/// Which client a token is from, if it's valid now (`mcp_tokens::Verifier`
+/// in the app; a stand-in in tests).
+pub type Auth<'a> = dyn Fn(&str) -> Option<Client> + 'a;
 
 /// Answer one request (pure but for `dispatch`).
 pub fn handle(
     req: &Request,
     port: u16,
-    token: &str,
+    auth: &Auth<'_>,
     sessions: &Mutex<HashMap<String, String>>,
     dispatch: &Dispatch,
 ) -> Response {
@@ -450,22 +516,29 @@ pub fn handle(
     if path != "/mcp" && path != "/" {
         return Response::status(404, "the MCP endpoint is /mcp");
     }
-    // The scheme's name is case-insensitive (RFC 9110).
-    let authorized = req
-        .header("authorization")
-        .and_then(|a| a.trim().split_once(' '))
-        .is_some_and(|(scheme, t)| scheme.eq_ignore_ascii_case("bearer") && t.trim() == token);
-    if !authorized {
+    let Some(client) = authorized(req, auth) else {
         let mut r = Response::status(
             401,
-            "a bearer token is needed (Settings ▸ Tools ▸ MCP Server)",
+            "a valid bearer token is needed: this client's was revoked, or it isn't set up (Settings ▸ Tools ▸ MCP Server)",
         );
         r.headers.push((
             "WWW-Authenticate".into(),
             format!("Bearer realm=\"OxIDE\", port=\"{port}\""),
         ));
         return r;
-    }
+    };
+    let mut r = respond(req, &client, sessions, dispatch);
+    r.client = Some(client);
+    r
+}
+
+/// The answer to an authorized request.
+fn respond(
+    req: &Request,
+    client: &Client,
+    sessions: &Mutex<HashMap<String, String>>,
+    dispatch: &Dispatch,
+) -> Response {
     match req.method.as_str() {
         "POST" => {}
         "DELETE" => {
@@ -494,11 +567,11 @@ pub fn handle(
         if m["method"] == "initialize" {
             let id = session_id();
             if let Ok(mut s) = sessions.lock() {
-                s.insert(id.clone(), String::new());
+                s.insert(id.clone(), client.id.clone());
             }
             new_session = Some(id);
         }
-        answer(m, project.as_deref(), dispatch)
+        answer(m, client, project.as_deref(), dispatch)
     };
     let reply = match &msg {
         Value::Array(batch) => {
@@ -524,7 +597,12 @@ fn session_id() -> String {
 }
 
 /// The answer to one JSON-RPC message (`None` for a notification).
-pub fn answer(msg: &Value, project: Option<&Path>, dispatch: &Dispatch) -> Option<Value> {
+pub fn answer(
+    msg: &Value,
+    client: &Client,
+    project: Option<&Path>,
+    dispatch: &Dispatch,
+) -> Option<Value> {
     let id = msg.get("id")?.clone();
     let method = msg["method"].as_str().unwrap_or("");
     let ok = |result: Value| Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
@@ -555,7 +633,7 @@ pub fn answer(msg: &Value, project: Option<&Path>, dispatch: &Dispatch) -> Optio
                 .filter(|p| !p.is_empty())
                 .map(PathBuf::from)
                 .or_else(|| project.map(Path::to_path_buf));
-            match dispatch(project.as_deref(), &name, &args) {
+            match dispatch(client, project.as_deref(), &name, &args) {
                 Ok(r) => ok(r),
                 Err(e) => ok(crate::agent_tools::text(e, true)),
             }
@@ -607,7 +685,12 @@ fn choose<'a, E>(
 
 /// Send a call to the project window that should run it and wait for
 /// its answer.
-fn dispatch(project: Option<&Path>, name: &str, args: &Value) -> Result<Value, String> {
+fn dispatch(
+    client: &Client,
+    project: Option<&Path>,
+    name: &str,
+    args: &Value,
+) -> Result<Value, String> {
     let (tx, rx) = channel();
     {
         let endpoints = ENDPOINTS.lock().map_err(|_| "busy")?;
@@ -615,6 +698,7 @@ fn dispatch(project: Option<&Path>, name: &str, args: &Value) -> Result<Value, S
         let e = choose(&endpoints, wanted.as_deref(), |e| &e.root)?;
         e.tx.send(RemoteCall {
             id: next_id(),
+            client: client.clone(),
             name: name.to_string(),
             arguments: args.clone(),
             reply: tx,
@@ -626,17 +710,42 @@ fn dispatch(project: Option<&Path>, name: &str, args: &Value) -> Result<Value, S
         .map_err(|_| format!("{name} took more than 30 minutes, or its window closed"))
 }
 
+/// The client a stdio bridge is for, from its arguments (D-777): `--client
+/// <id>` (Auto-Configure and Copy Stdio Config write it), OxIDE's own
+/// sessions' for `--session`; `None` for a bridge configured before
+/// per-app tokens.
+pub fn bridge_client(args: &[String]) -> Option<String> {
+    if args.iter().any(|a| a == "--session") {
+        return Some(crate::mcp_tokens::SESSION_CLIENT.into());
+    }
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--client" {
+            return it.next().cloned();
+        }
+        if let Some(v) = a.strip_prefix("--client=") {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
 /// The stdio bridge (`oxide mcp`): send one JSON-RPC line to the server
-/// at `info` and give its answer (`None`: a notification). `project` is
-/// the folder the bridge runs in.
-pub fn forward(info: &Info, project: &Path, line: &str) -> Result<Option<String>, String> {
+/// at `info`, with its client's `token`, and give its answer (`None`: a
+/// notification). `project` is the folder the bridge runs in.
+pub fn forward(
+    info: &Info,
+    token: &str,
+    project: &Path,
+    line: &str,
+) -> Result<Option<String>, String> {
     let mut s = TcpStream::connect(("127.0.0.1", info.port)).map_err(|e| e.to_string())?;
     s.set_read_timeout(Some(CALL_TIMEOUT + Duration::from_secs(5)))
         .map_err(|e| e.to_string())?;
     let req = format!(
         "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\n{}: {}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{line}",
         info.port,
-        info.token,
+        token,
         PROJECT_HEADER,
         project.display(),
         line.len()
@@ -671,6 +780,9 @@ pub fn forward(info: &Info, project: &Path, line: &str) -> Result<Option<String>
     match code {
         200 => Ok(Some(String::from_utf8_lossy(&body).into_owned())),
         202 => Ok(None),
+        401 => Err(
+            "OxIDE refused this client's token: it was revoked. Configure the client again in OxIDE (Settings ▸ Tools ▸ MCP Server).".into(),
+        ),
         c => Err(format!(
             "the IDE answered {c}: {}",
             String::from_utf8_lossy(&body)
@@ -704,15 +816,34 @@ mod tests {
         }
     }
 
-    fn echo(project: Option<&Path>, name: &str, args: &Value) -> Result<Value, String> {
+    fn echo(
+        client: &Client,
+        project: Option<&Path>,
+        name: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
         Ok(crate::agent_tools::text(
             format!(
-                "{name} {} in {}",
+                "{name} {} in {} from {}",
                 args,
-                project.map_or("-".into(), |p| p.display().to_string())
+                project.map_or("-".into(), |p| p.display().to_string()),
+                client.name
             ),
             false,
         ))
+    }
+
+    /// Two clients' tokens: `secret` (App A) and `t` (App B).
+    fn tok(t: &str) -> Option<Client> {
+        let (id, name) = match t {
+            "secret" => ("app-a", "App A"),
+            "t" => ("app-b", "App B"),
+            _ => return None,
+        };
+        Some(Client {
+            id: id.into(),
+            name: name.into(),
+        })
     }
 
     #[test]
@@ -722,36 +853,29 @@ mod tests {
         let host = ("host", "127.0.0.1:64360");
         let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
         assert_eq!(
-            handle(&req("POST", &[host], ping), 1, "secret", &s, &echo).status,
+            handle(&req("POST", &[host], ping), 1, &tok, &s, &echo).status,
             401
         );
         let bad = ("authorization", "Bearer nope");
         assert_eq!(
-            handle(&req("POST", &[host, bad], ping), 1, "secret", &s, &echo).status,
+            handle(&req("POST", &[host, bad], ping), 1, &tok, &s, &echo).status,
             401
         );
         let evil = ("origin", "https://evil.example");
         assert_eq!(
-            handle(
-                &req("POST", &[host, auth, evil], ping),
-                1,
-                "secret",
-                &s,
-                &echo
-            )
-            .status,
+            handle(&req("POST", &[host, auth, evil], ping), 1, &tok, &s, &echo).status,
             403
         );
         let rebound = ("host", "evil.example:64360");
         assert_eq!(
-            handle(&req("POST", &[rebound, auth], ping), 1, "secret", &s, &echo).status,
+            handle(&req("POST", &[rebound, auth], ping), 1, &tok, &s, &echo).status,
             403
         );
-        let ok = handle(&req("POST", &[host, auth], ping), 1, "secret", &s, &echo);
+        let ok = handle(&req("POST", &[host, auth], ping), 1, &tok, &s, &echo);
         assert_eq!(ok.status, 200);
         assert!(ok.body.contains("\"result\":{}"), "{}", ok.body);
         assert_eq!(
-            handle(&req("GET", &[host, auth], ""), 1, "secret", &s, &echo).status,
+            handle(&req("GET", &[host, auth], ""), 1, &tok, &s, &echo).status,
             405
         );
         assert!(local("localhost:1") && local("[::1]:4") && local("http://127.0.0.1:9"));
@@ -768,7 +892,7 @@ mod tests {
                 r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
             ),
             1,
-            "t",
+            &tok,
             &s,
             &echo,
         );
@@ -782,7 +906,7 @@ mod tests {
                 r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
             ),
             1,
-            "t",
+            &tok,
             &s,
             &echo,
         );
@@ -794,7 +918,7 @@ mod tests {
                 r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
             ),
             1,
-            "t",
+            &tok,
             &s,
             &echo,
         );
@@ -815,7 +939,7 @@ mod tests {
                 r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"git_status","arguments":{}}}"#,
             ),
             1,
-            "t",
+            &tok,
             &s,
             &echo,
         );
@@ -827,7 +951,7 @@ mod tests {
                 r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"git_status","arguments":{"projectPath":"/x"}}}"#,
             ),
             1,
-            "t",
+            &tok,
             &s,
             &echo,
         );
@@ -840,7 +964,7 @@ mod tests {
                 r#"[{"jsonrpc":"2.0","id":5,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/x"}]"#,
             ),
             1,
-            "t",
+            &tok,
             &s,
             &echo,
         );
@@ -876,7 +1000,7 @@ mod tests {
             let r = handle(
                 &req("POST", &[("authorization", a)], ping),
                 1,
-                "t",
+                &tok,
                 &s,
                 &echo,
             );
@@ -885,7 +1009,7 @@ mod tests {
         let r = handle(
             &req("POST", &[("authorization", "Basic t")], ping),
             1,
-            "t",
+            &tok,
             &s,
             &echo,
         );
@@ -936,5 +1060,130 @@ mod tests {
         assert_eq!(pick(&one, None).unwrap(), "/p/a");
         assert!(pick(&two, None).unwrap_err().contains("projectPath"));
         assert!(pick(&[], Some("/p/a")).is_err());
+    }
+
+    /// Each app's token is accepted as that app's, and the call knows
+    /// which app made it (D-777).
+    #[test]
+    fn each_clients_token_is_its_own() {
+        let s = Mutex::default();
+        let call = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"git_status","arguments":{"projectPath":"/x"}}}"#;
+        for (token, name) in [("secret", "App A"), ("t", "App B")] {
+            let a = format!("Bearer {token}");
+            let r = handle(
+                &req("POST", &[("authorization", &a)], call),
+                1,
+                &tok,
+                &s,
+                &echo,
+            );
+            assert_eq!(r.status, 200);
+            assert!(r.body.contains(&format!("from {name}")), "{}", r.body);
+            assert_eq!(r.client.unwrap().name, name);
+        }
+        let r = handle(
+            &req("POST", &[("authorization", "Bearer secret2")], call),
+            1,
+            &tok,
+            &s,
+            &echo,
+        );
+        assert_eq!((r.status, r.client), (401, None));
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("oxide-mcp-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// One request on an open connection: its status, `None` if the
+    /// connection was closed.
+    fn ask(s: &mut TcpStream, port: u16, token: &str) -> Option<u16> {
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let head = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(head.as_bytes()).ok()?;
+        let mut r = BufReader::new(s.try_clone().ok()?);
+        let mut status = String::new();
+        if r.read_line(&mut status).ok()? == 0 {
+            return None;
+        }
+        let mut len = 0;
+        loop {
+            let mut h = String::new();
+            r.read_line(&mut h).ok()?;
+            let h = h.trim_end();
+            if h.is_empty() {
+                break;
+            }
+            if let Some(v) = h.strip_prefix("Content-Length: ") {
+                len = v.parse().unwrap_or(0);
+            }
+        }
+        let mut b = vec![0; len];
+        r.read_exact(&mut b).ok()?;
+        status.split_whitespace().nth(1)?.parse().ok()
+    }
+
+    /// Over real connections: two apps' tokens work; revoking one closes
+    /// its open connection at once and refuses it from then on, the other
+    /// untouched; the bridge sends its own client's token (D-777).
+    #[test]
+    fn a_revoked_token_is_refused_mid_connection() {
+        use crate::mcp_tokens::{Kind, Verifier, issue, revoke, token_for};
+        let dir = scratch("revoke");
+        let a = issue(&dir, "test-mid-a", "App A", Kind::Auto).unwrap();
+        let b = issue(&dir, "test-mid-b", "App B", Kind::Http).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (v, st) = (Arc::new(Verifier::new(dir.clone())), stop.clone());
+        std::thread::spawn(move || serve(listener, port, v, st));
+        let mut ca = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let mut cb = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        ca.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        cb.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        assert_eq!(ask(&mut ca, port, &a), Some(200));
+        assert_eq!(ask(&mut cb, port, &b), Some(200));
+        assert_eq!(ask(&mut ca, port, &a), Some(200), "kept alive");
+        assert_eq!(open_connections("test-mid-a"), 1);
+        // The bridge picks its own client's token.
+        let args = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let client = bridge_client(&args(&["mcp", "--client", "test-mid-b"]));
+        assert_eq!(client.as_deref(), Some("test-mid-b"));
+        let tb = token_for(&dir, client.as_deref()).unwrap();
+        assert_eq!(tb, b);
+        let info = Info { port, pid: 0 };
+        let ping = r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#;
+        let r = forward(&info, &tb, Path::new("/tmp"), ping)
+            .unwrap()
+            .unwrap();
+        assert!(r.contains("\"id\":7"), "{r}");
+        assert_eq!(
+            bridge_client(&args(&["mcp", "--session"])).as_deref(),
+            Some(crate::mcp_tokens::SESSION_CLIENT)
+        );
+        assert_eq!(bridge_client(&args(&["mcp"])), None);
+        // Revoked: its open connection is closed at once.
+        revoke(&dir, "test-mid-a").unwrap();
+        assert_eq!(open_connections("test-mid-a"), 0);
+        assert_eq!(ask(&mut ca, port, &a), None, "closed");
+        let mut again = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        assert_eq!(ask(&mut again, port, &a), Some(401));
+        assert_eq!(ask(&mut again, port, &a), None, "a 401 ends it");
+        assert!(
+            forward(&info, &a, Path::new("/tmp"), ping)
+                .unwrap_err()
+                .contains("revoked")
+        );
+        // The other app still works, on its open connection too.
+        assert_eq!(ask(&mut cb, port, &b), Some(200));
+        stop.store(true, Ordering::Relaxed);
+        let _ = TcpStream::connect(("127.0.0.1", port));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
