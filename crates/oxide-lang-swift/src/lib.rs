@@ -150,6 +150,10 @@ impl Language for Swift {
                 command: |s| tool(s, "lldb-dap"),
                 exception_filters: Vec::new(),
                 launch: |_| json!({ "sourceLanguages": ["swift"] }),
+                console: Some(oxide_workbench::language::DebugConsole {
+                    title: "LLDB",
+                    prompt: "(lldb) ",
+                }),
             }],
             runnables: vec![RunnablesContribution {
                 language: "swift",

@@ -125,6 +125,10 @@ pub const MUTE_BREAKPOINTS: Action = Action::new("debug.muteBreakpoints");
 /// (⇧F4), IntelliJ's `XDebugger.JumpToSource` and `JumpToTypeSource`.
 pub const JUMP_TO_SOURCE: Action = Action::new("debug.jumpToSource");
 pub const JUMP_TO_TYPE_SOURCE: Action = Action::new("debug.jumpToTypeSource");
+/// The editor's Add to Watches and Evaluate in Console while stopped (the
+/// selection, else the expression at the caret; S14).
+pub const ADD_TO_WATCHES: Action = Action::new("debug.addToWatches");
+pub const EVALUATE_IN_CONSOLE: Action = Action::new("debug.evaluateInConsole");
 
 /// The Variables tree's menu (IntelliJ's `XDebugger.ValueGroup`, and
 /// `XDebugger.Watches.Tree.Popup`'s watch rows above it), by row id.
@@ -607,6 +611,10 @@ enum Pending {
     /// An Inspect window's value evaluated again at a stop, for this
     /// refresh.
     InspectEval(u32, u64),
+    /// What the console's input gave (S14), and its completions for this
+    /// text.
+    Repl,
+    Completions(String),
     Other,
 }
 
@@ -650,6 +658,8 @@ pub struct AdapterSpec {
     pub launch: Value,
     /// It has exception breakpoints to send (D-476).
     pub offers_exceptions: bool,
+    /// Its console, if it has one (S14).
+    pub console: Option<crate::language::DebugConsole>,
 }
 
 pub struct Session {
@@ -697,6 +707,14 @@ pub struct Session {
     pub hover: Vec<VarRow>,
     /// The Inspect windows' trees (S14), by number.
     pub inspect: HashMap<u32, Vec<VarRow>>,
+    /// The debugger console's text (S14): what was typed, its answers and
+    /// the adapter's own messages.
+    pub repl: String,
+    /// It answers `completions` (`supportsCompletionsRequest`).
+    can_complete: bool,
+    /// The console's completions for the text asked about, new since the
+    /// window last took them.
+    completions: Option<(String, Vec<(String, String)>)>,
     /// Counts refreshes of the frame's tree, so late answers for an older
     /// one are dropped.
     refresh: u64,
@@ -794,6 +812,9 @@ impl Session {
             eval: Vec::new(),
             hover: Vec::new(),
             inspect: HashMap::new(),
+            repl: String::new(),
+            can_complete: false,
+            completions: None,
             refresh: 0,
             changed: true,
         }
@@ -936,6 +957,21 @@ impl Session {
         self.console.push_str(line);
         if !line.ends_with('\n') {
             self.console.push('\n');
+        }
+        self.changed = true;
+    }
+
+    /// Output from the adapter: the program's (`stdout`, `stderr`) to the
+    /// Console; the debugger's own messages (`console`, `important`) to
+    /// its console where it has one (S14), as IntelliJ's LLDB tab.
+    fn output(&mut self, category: &str, text: &str) {
+        if category == "telemetry" {
+            return;
+        }
+        if self.adapter.console.is_some() && matches!(category, "console" | "important") {
+            self.repl.push_str(text);
+        } else {
+            self.console.push_str(text);
         }
         self.changed = true;
     }
@@ -1147,6 +1183,13 @@ fn poll_session(
                             continue;
                         }
                         Pending::Hover(_) => continue,
+                        // The console's line failed: its reason, in the console.
+                        Pending::Repl => {
+                            s.repl.push_str(&format!("{why}\n"));
+                            s.changed = true;
+                            continue;
+                        }
+                        Pending::Completions(_) => continue,
                         Pending::Locations(name) => {
                             out.push(Effect::Notice(format!("No source for '{name}'")));
                             continue;
@@ -1190,6 +1233,7 @@ fn poll_session(
                 match what {
                     Pending::Initialize => {
                         s.can_set_values = body["supportsSetVariable"].as_bool() == Some(true);
+                        s.can_complete = body["supportsCompletionsRequest"].as_bool() == Some(true);
                         let mut args = s.launch_args.take().unwrap_or(json!({}));
                         // `"request": "attach"`: to a running program
                         // (D-458), as DAP's launch configurations say.
@@ -1341,6 +1385,33 @@ fn poll_session(
                         s.changed = true;
                         out.push(Effect::HoverValue);
                     }
+                    // The console's answer (S14).
+                    Pending::Repl => {
+                        if let Some(r) = body["result"].as_str().filter(|r| !r.is_empty()) {
+                            s.repl.push_str(r);
+                            if !r.ends_with('\n') {
+                                s.repl.push('\n');
+                            }
+                            s.changed = true;
+                        }
+                    }
+                    // Its completions: each target's label, and what it puts in.
+                    Pending::Completions(text) => {
+                        let items = body["targets"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|t| {
+                                let label = t["label"].as_str()?.to_string();
+                                let insert = t["text"]
+                                    .as_str()
+                                    .map_or_else(|| label.clone(), str::to_string);
+                                Some((label, insert))
+                            })
+                            .collect();
+                        s.completions = Some((text, items));
+                        s.changed = true;
+                    }
                     // Jump to Source's place (DAP's `locations`).
                     Pending::Locations(name) => match body["source"]["path"].as_str() {
                         Some(p) => out.push(Effect::GoTo(
@@ -1426,10 +1497,7 @@ fn poll_session(
                 }
                 "output" => {
                     let (category, text) = protocol::output(&body);
-                    if category != "telemetry" {
-                        s.console.push_str(&text);
-                        s.changed = true;
-                    }
+                    s.output(&category, &text);
                 }
                 "breakpoint" => {
                     // Placed (or not) later, e.g. when its library loads.
@@ -1511,10 +1579,7 @@ fn poll_session(
             }
             DapEvent::Event { event, body } if event == "output" => {
                 let (category, text) = protocol::output(&body);
-                if category != "telemetry" {
-                    s.console.push_str(&text);
-                    s.changed = true;
-                }
+                s.output(&category, &text);
             }
             // The first session's end is the program's.
             DapEvent::Event { event, .. } if event == "terminated" && i == 0 => {
@@ -1598,6 +1663,13 @@ pub enum Request {
     /// tree's window), and a row of it chosen (S14).
     RowMenu(VarTree, usize, (f32, f32)),
     RowAction(VarTree, usize, usize),
+    /// The console (S14): a line entered; its text as typed (completions
+    /// are asked for); an expression evaluated there from elsewhere
+    /// (Evaluate in Console), its tab shown.
+    ReplInput(String),
+    ReplTyped(String),
+    ReplComplete(String),
+    EvaluateInConsole(String),
 }
 
 type Requests = Rc<RefCell<Vec<Request>>>;
@@ -2086,12 +2158,21 @@ enum BoxKey {
     WatchEnter,
     EvalEnter,
     EvalEscape,
+    /// The console's input (S14): Enter, and ↑↓ through its history.
+    ReplEnter,
+    ReplUp,
+    ReplDown,
+    /// Tab: its completions asked for.
+    ReplComplete,
 }
 
 /// Turns Enter and Escape in the field inside it into `BoxKey`s.
 struct Keys {
     enter: BoxKey,
     escape: Option<BoxKey>,
+    /// ↑ and ↓ (the console's history), and Tab (its completions).
+    updown: Option<(BoxKey, BoxKey)>,
+    tab: Option<BoxKey>,
     keys: Rc<RefCell<Vec<BoxKey>>>,
     style: Style,
 }
@@ -2108,6 +2189,12 @@ impl Widget for Keys {
             Some(self.enter)
         } else if *action == actions::CANCEL {
             self.escape
+        } else if *action == actions::MOVE_UP {
+            self.updown.map(|k| k.0)
+        } else if *action == actions::MOVE_DOWN {
+            self.updown.map(|k| k.1)
+        } else if *action == actions::INSERT_TAB {
+            self.tab
         } else {
             None
         };
@@ -2121,7 +2208,11 @@ impl Widget for Keys {
     }
 
     fn validate(&self, action: &Action) -> bool {
-        *action == actions::INSERT_NEWLINE || (*action == actions::CANCEL && self.escape.is_some())
+        *action == actions::INSERT_NEWLINE
+            || (*action == actions::CANCEL && self.escape.is_some())
+            || ((*action == actions::MOVE_UP || *action == actions::MOVE_DOWN)
+                && self.updown.is_some())
+            || (*action == actions::INSERT_TAB && self.tab.is_some())
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
@@ -2194,6 +2285,9 @@ struct Ids {
     watch: WidgetId,
     console: WidgetId,
     debugger: WidgetId,
+    /// The debugger console's output and input (S14).
+    repl: WidgetId,
+    repl_field: WidgetId,
 }
 
 /// Evaluate Expression's popup: its overlay, field and result tree.
@@ -2260,6 +2354,18 @@ pub struct Debug {
     edit_wanted: Option<(EditKind, usize)>,
     /// Inspect windows closed by ⌘W or Escape.
     inspect_closes: Rc<RefCell<Vec<u32>>>,
+    /// The console (S14): its text already in its view, whether to scroll
+    /// to its end, what was entered (↑↓ go through it, newest last, and
+    /// where they are), the completions its field offers, and the views'
+    /// titles as last shown.
+    repl_shown: usize,
+    repl_end: bool,
+    history: Vec<String>,
+    history_at: Option<usize>,
+    repl_completions: Rc<RefCell<Vec<(String, String)>>>,
+    /// Tab asked for them and nothing's been typed since.
+    completions_armed: Rc<std::cell::Cell<bool>>,
+    shown_views: Vec<String>,
     /// The toolbar's More menu: asked for, and while open its overlay and
     /// the row chosen.
     more_wanted: bool,
@@ -2493,6 +2599,8 @@ impl Debug {
         let (empty_cell, empty_links) = (self.empty.clone(), self.empty_links.clone());
         let tab_for_bar = tab.clone();
         let session_requests = self.requests.clone();
+        let completions = self.repl_completions.clone();
+        let completions_armed = self.completions_armed.clone();
         ToolWindow {
             controls: crate::Controls::default(),
             id: "debug".into(),
@@ -2661,6 +2769,8 @@ impl Debug {
                     Keys {
                         enter: BoxKey::WatchEnter,
                         escape: None,
+                        updown: None,
+                        tab: None,
                         keys: keys.clone(),
                         style: Style {
                             flex_shrink: 0.0,
@@ -2700,6 +2810,69 @@ impl Debug {
                 console.set_minimap(false);
                 let console_view = tree.add_child(console_box, console);
                 tree.set_hidden(console_box, true);
+                // The debugger console (S14): its output over its input.
+                let repl_box = tree.add_child(col, Panel::new(fill(1.0, FlexDirection::Column)));
+                let mut repl = EditorView::new("", None, Box::new(|_| Vec::new()))
+                    .plain("")
+                    .read_only()
+                    .no_scroll_past_end();
+                repl.set_minimap(false);
+                let repl_view = tree.add_child(repl_box, repl);
+                let input_row = tree.add_child(
+                    repl_box,
+                    Keys {
+                        enter: BoxKey::ReplEnter,
+                        escape: None,
+                        updown: Some((BoxKey::ReplUp, BoxKey::ReplDown)),
+                        tab: Some(BoxKey::ReplComplete),
+                        keys: keys.clone(),
+                        style: Style {
+                            flex_shrink: 0.0,
+                            flex_direction: FlexDirection::Column,
+                            padding: oxide_ui::kit::taffy::Rect {
+                                left: pad(6.0),
+                                right: pad(6.0),
+                                top: pad(4.0),
+                                bottom: pad(4.0),
+                            },
+                            ..Default::default()
+                        },
+                    },
+                );
+                let (typed, offered, armed) = (
+                    requests.clone(),
+                    completions.clone(),
+                    completions_armed.clone(),
+                );
+                let repl_field = tree.add_child(
+                    input_row,
+                    TextField::new("A command or an expression, then Enter")
+                        .on_change(move |_, t| {
+                            typed.borrow_mut().push(Request::ReplTyped(t.to_string()))
+                        })
+                        // Only what Tab asked for (S14): offered as you type,
+                        // a list would take the Enter that runs the line.
+                        .completions(Rc::new(move |prefix: &str| {
+                            if !armed.get() {
+                                return Vec::new();
+                            }
+                            offered
+                                .borrow()
+                                .iter()
+                                .filter(|(label, _)| label.starts_with(prefix))
+                                .take(100)
+                                .map(|(label, insert)| oxide_ui::kit::widgets::Completion {
+                                    item: oxide_ui::kit::widgets::PopupItem {
+                                        label: label.clone(),
+                                        ..Default::default()
+                                    },
+                                    insert: insert.clone(),
+                                    on_pick: None,
+                                })
+                                .collect()
+                        })),
+                );
+                tree.set_hidden(repl_box, true);
                 *ids.borrow_mut() = Some(Ids {
                     root: col,
                     bar: views,
@@ -2710,6 +2883,8 @@ impl Debug {
                     watch,
                     console: console_view,
                     debugger,
+                    repl: repl_view,
+                    repl_field,
                 });
                 // Nothing to debug yet: how to start (D-239).
                 let content = empty_state(tree, &DEBUG_HINTS, &empty_links);
@@ -3061,6 +3236,7 @@ impl Debug {
             _ => {}
         }
         let files = self.breakpoints.files();
+        let to_console = matches!(req, Request::EvaluateInConsole(_));
         // An Inspect window's tree is its own session's.
         let si = match &req {
             Request::Toggle(tree, _) => self.session_for(*tree),
@@ -3187,6 +3363,59 @@ impl Debug {
                     Pending::Evaluate,
                 );
             }
+            // The debugger console (S14): the line echoed after its
+            // prompt, evaluated in the selected frame (if stopped).
+            Request::ReplInput(text) | Request::EvaluateInConsole(text) => {
+                let Some(c) = s.adapter.console else {
+                    return out;
+                };
+                let text = text.trim().to_string();
+                if text.is_empty() {
+                    return out;
+                }
+                if to_console {
+                    *self.tab.borrow_mut() = 2;
+                }
+                if self.history.last() != Some(&text) {
+                    self.history.push(text.clone());
+                }
+                self.history_at = None;
+                // On a line of its own, after output that didn't end one.
+                if !s.repl.is_empty() && !s.repl.ends_with('\n') {
+                    s.repl.push('\n');
+                }
+                s.repl.push_str(&format!("{}{text}\n", c.prompt));
+                s.changed = true;
+                let frame = if s.phase == Phase::Stopped {
+                    s.frame_id()
+                } else {
+                    None
+                };
+                s.send(
+                    "evaluate",
+                    protocol::evaluate(&text, frame, protocol::EvalContext::Repl),
+                    Pending::Repl,
+                );
+            }
+            // Typing closes what Tab offered.
+            Request::ReplTyped(_) => self.completions_armed.set(false),
+            Request::ReplComplete(text)
+                if s.can_complete
+                    && s.adapter.console.is_some()
+                    && matches!(s.phase, Phase::Running | Phase::Stopped) =>
+            {
+                if text.trim().is_empty() {
+                    s.completions = Some((text, Vec::new()));
+                } else {
+                    let mut args = json!({ "text": text, "column": text.chars().count() + 1 });
+                    if s.phase == Phase::Stopped
+                        && let Some(f) = s.frame_id()
+                    {
+                        args["frameId"] = json!(f);
+                    }
+                    s.send("completions", args, Pending::Completions(text));
+                }
+            }
             Request::RunToCursor => out.push(Effect::RunToCursor),
             Request::ShowEvaluate => out.push(Effect::ShowEvaluate),
             Request::SetValue(i, at) => {
@@ -3256,6 +3485,7 @@ impl Debug {
             ROW_COMPARE => out.push(Effect::CompareWithClipboard(v.value)),
             ROW_COPY_NAME => out.push(Effect::CopyText(v.name)),
             ROW_EVALUATE => out.push(Effect::Evaluate(expr)),
+            ROW_EVALUATE_IN_CONSOLE => return self.act(Request::EvaluateInConsole(expr)),
             ROW_ADD_WATCH => return self.act(Request::AddWatch(expr)),
             ROW_JUMP_SOURCE if v.declaration_location != 0 => {
                 s.send(
@@ -3671,31 +3901,75 @@ impl Debug {
         let Some(ids) = *self.ids.borrow() else {
             return;
         };
-        // The tab: the debugger or the Console.
-        let console_tab = *self.tab.borrow() == 1;
-        let console_box = tree.parent(ids.console);
-        if tree.is_hidden(ids.debugger) != console_tab {
-            tree.set_hidden(ids.debugger, console_tab);
-            if let Some(c) = console_box {
-                tree.set_hidden(c, !console_tab);
-            }
+        // The views: Threads & Variables, Console, and the debugger's
+        // console where the shown session's adapter has one (S14).
+        let debugger_console = self.session().and_then(|s| s.adapter.console);
+        let mut views: Vec<String> = VIEWS.iter().map(|v| v.to_string()).collect();
+        if let Some(c) = debugger_console {
+            views.push(c.title.to_string());
+        }
+        let mut tab = *self.tab.borrow();
+        if tab >= views.len() {
+            tab = 0;
+            *self.tab.borrow_mut() = 0;
+        }
+        if views != self.shown_views
+            && let Some(b) = tree.get_mut_quiet::<TabBar>(ids.bar)
+        {
+            self.shown_views = views.clone();
+            b.set_tabs(
+                views
+                    .iter()
+                    .map(|v| TabItem {
+                        title: v.clone(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                Some(tab),
+            );
+            tree.get_mut::<TabBar>(ids.bar);
             tree.set_needs_layout();
-            self.console_end = console_tab;
+        }
+        let boxes = [
+            Some(ids.debugger),
+            tree.parent(ids.console),
+            tree.parent(ids.repl),
+        ];
+        for (i, b) in boxes.into_iter().enumerate() {
+            if let Some(b) = b
+                && tree.is_hidden(b) != (i != tab)
+            {
+                tree.set_hidden(b, i != tab);
+                tree.set_needs_layout();
+                match i {
+                    1 => self.console_end = true,
+                    2 => {
+                        self.repl_end = true;
+                        tree.set_focus(Some(ids.repl_field));
+                    }
+                    _ => {}
+                }
+            }
         }
         // Follow the output, after the layout that sized the view.
-        let h = tree.frame(ids.console).h;
-        if self.console_end && console_tab && h > 0.0 {
-            self.console_end = false;
-            if let Some(e) = tree.get_mut::<EditorView>(ids.console) {
-                // The last line at the bottom (not scrolled past the end).
-                let all = e.buffer.line_count() as f32 * e.line_height();
-                e.set_scroll_y(all - h);
+        for (view, end, shown) in [
+            (ids.console, &mut self.console_end, tab == 1),
+            (ids.repl, &mut self.repl_end, tab == 2),
+        ] {
+            let h = tree.frame(view).h;
+            if *end && shown && h > 0.0 {
+                *end = false;
+                if let Some(e) = tree.get_mut::<EditorView>(view) {
+                    // The last line at the bottom (not scrolled past the end).
+                    let all = e.buffer.line_count() as f32 * e.line_height();
+                    e.set_scroll_y(all - h);
+                }
             }
         }
         if let Some(b) = tree.get_mut_quiet::<TabBar>(ids.bar)
-            && b.selected() != Some(console_tab as usize)
+            && b.selected() != Some(tab)
         {
-            let rects = b.set_selected(Some(console_tab as usize));
+            let rects = b.set_selected(Some(tab));
             for r in rects {
                 tree.invalidate(r);
             }
@@ -3726,6 +4000,43 @@ impl Debug {
                     }
                 }
                 BoxKey::EvalEscape => self.close_evaluate(tree),
+                // The console's line, and its history (newest last).
+                BoxKey::ReplEnter => {
+                    let text = tree
+                        .get_mut_quiet::<TextField>(ids.repl_field)
+                        .map(|f| f.text().to_string())
+                        .unwrap_or_default();
+                    if !text.trim().is_empty() {
+                        self.requests.borrow_mut().push(Request::ReplInput(text));
+                        if let Some(f) = tree.get_mut::<TextField>(ids.repl_field) {
+                            f.set_text("");
+                        }
+                    }
+                }
+                BoxKey::ReplUp | BoxKey::ReplDown if !self.history.is_empty() => {
+                    let last = self.history.len() - 1;
+                    let at = match (k, self.history_at) {
+                        (BoxKey::ReplUp, None) => Some(last),
+                        (BoxKey::ReplUp, Some(i)) => Some(i.saturating_sub(1)),
+                        (_, Some(i)) if i < last => Some(i + 1),
+                        _ => None,
+                    };
+                    self.history_at = at;
+                    let text = at.map_or_else(String::new, |i| self.history[i].clone());
+                    if let Some(f) = tree.get_mut::<TextField>(ids.repl_field) {
+                        let n = text.len();
+                        f.set_text(text);
+                        f.select(n..n);
+                    }
+                }
+                BoxKey::ReplUp | BoxKey::ReplDown => {}
+                BoxKey::ReplComplete => {
+                    let text = tree
+                        .get_mut_quiet::<TextField>(ids.repl_field)
+                        .map(|f| f.text().to_string())
+                        .unwrap_or_default();
+                    self.requests.borrow_mut().push(Request::ReplComplete(text));
+                }
             }
         }
         if let Some(e) = &self.eval
@@ -3851,9 +4162,18 @@ impl Debug {
             self.shown_session = Some(s.id);
             s.changed = true;
             self.console_shown = 0;
-            if let Some(e) = tree.get_mut::<EditorView>(ids.console) {
-                let len = e.buffer.len_chars();
-                e.apply_edits_keeping_caret(vec![(0..len, String::new())]);
+            self.repl_shown = 0;
+            for v in [ids.console, ids.repl] {
+                if let Some(e) = tree.get_mut::<EditorView>(v) {
+                    let len = e.buffer.len_chars();
+                    e.apply_edits_keeping_caret(vec![(0..len, String::new())]);
+                }
+            }
+            // The console's prompt, as the field's hint.
+            if let (Some(c), Some(f)) =
+                (s.adapter.console, tree.get_mut::<TextField>(ids.repl_field))
+            {
+                f.placeholder = format!("{}a command or an expression, then Enter", c.prompt);
             }
         }
         if !s.changed {
@@ -3869,6 +4189,30 @@ impl Debug {
                 e.buffer.mark_saved();
             }
             self.console_end = true;
+        }
+        // The debugger console's (S14).
+        if s.repl.len() > self.repl_shown {
+            let more = s.repl[self.repl_shown..].replace("\r\n", "\n");
+            self.repl_shown = s.repl.len();
+            if let Some(e) = tree.get_mut::<EditorView>(ids.repl) {
+                let len = e.buffer.len_chars();
+                e.apply_edits_keeping_caret(vec![(len..len, more)]);
+                e.buffer.mark_saved();
+            }
+            self.repl_end = true;
+        }
+        // Its completions: offered, the list opened again for the text
+        // they're for while the field's being typed in.
+        if let Some((text, items)) = s.completions.take() {
+            let any = !items.is_empty();
+            *self.repl_completions.borrow_mut() = items;
+            let current = tree
+                .get_mut_quiet::<TextField>(ids.repl_field)
+                .is_some_and(|f| f.text() == text);
+            if any && current && tree.focused() == Some(ids.repl_field) {
+                self.completions_armed.set(true);
+                tree.perform_action(&actions::CODE_COMPLETION);
+            }
         }
         if let Some(f) = tree.get_mut::<Frames>(ids.frames) {
             f.frames = s.frames.clone();
@@ -4110,9 +4454,30 @@ impl Debug {
         });
     }
 
+    /// What was entered in the console (tests).
+    #[cfg(test)]
+    pub fn history_for_tests(&self) -> &[String] {
+        &self.history
+    }
+
+    /// Show view `i` (as clicking its tab does; tests).
+    #[cfg(test)]
+    pub fn select_view_for_tests(&self, i: usize) {
+        *self.tab.borrow_mut() = i;
+    }
+
+    /// The console's input field and the views' tab bar (tests).
+    #[cfg(test)]
+    pub fn repl_ids_for_tests(&self) -> Option<(WidgetId, WidgetId, WidgetId)> {
+        self.ids
+            .borrow()
+            .map(|ids| (ids.repl_field, ids.repl, ids.bar))
+    }
+
     /// Is the shown session's console ready for expressions (S14)?
-    fn console_ready(&self) -> bool {
-        false
+    pub fn console_ready(&self) -> bool {
+        self.session()
+            .is_some_and(|s| s.adapter.console.is_some() && s.phase == Phase::Stopped)
     }
 
     /// The toolbar's More menu (IntelliJ's `TopToolbar3.Extra`), below
@@ -4228,6 +4593,8 @@ impl Debug {
             Keys {
                 enter: BoxKey::EvalEnter,
                 escape: Some(BoxKey::EvalEscape),
+                updown: None,
+                tab: None,
                 keys: self.keys.clone(),
                 style: Style {
                     flex_direction: FlexDirection::Column,

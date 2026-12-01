@@ -293,6 +293,15 @@ impl Language for Rust {
                     true,
                 )
                 .help("The debugger stops where a program panics (in std's `rust_panic`), before the panic unwinds."),
+                // intellij-rust's Debugger ▸ Stepping (S14), off as there.
+                SettingDef::bool(
+                    "rust.debugger.skip_stdlib",
+                    "Do not step into stdlib (std, core, alloc)",
+                    DEBUGGER_PAGE,
+                    false,
+                )
+                .help("Step Into goes past the standard library's functions to your code (lldb's `step-avoid-regexp`); applies to sessions started after it's changed.")
+                .section("Stepping"),
             ],
             server_config: vec![ServerConfig {
                 language: "rust",
@@ -318,7 +327,11 @@ impl Language for Rust {
                     // Turned on and off on Debugger ▸ Rust (D-635).
                     setting: Some("rust.debugger.break_on_panic"),
                 }],
-                launch: |_| json!({ "sourceLanguages": ["rust"] }),
+                launch: launch_settings,
+                console: Some(oxide_workbench::language::DebugConsole {
+                    title: "LLDB",
+                    prompt: "(lldb) ",
+                }),
             }],
             // Its run configuration templates (D-174): Cargo, which the
             // ▶ on mains and tests makes.
@@ -328,6 +341,18 @@ impl Language for Rust {
             ))],
         }
     }
+}
+
+/// The language's part of lldb-dap's `launch`: Rust's source language,
+/// and, with Do not step into stdlib (S14), intellij-rust's stepping
+/// filter (`^(std|core|alloc)::`) before the program runs.
+fn launch_settings(s: &Settings) -> serde_json::Value {
+    let mut v = json!({ "sourceLanguages": ["rust"] });
+    if s.bool("rust.debugger.skip_stdlib") {
+        v["preRunCommands"] =
+            json!(["settings set target.process.thread.step-avoid-regexp ^(std|core|alloc)::.*"]);
+    }
+    v
 }
 
 /// The Rust page in Settings (Languages & Frameworks).
@@ -603,6 +628,27 @@ mod tests {
         let v = spec(&settings);
         assert_eq!(v["completion"]["postfix"]["enable"], false);
         assert_eq!(v["completion"]["autoimport"]["exclude"][1]["path"], "c::D");
+    }
+
+    /// Do not step into stdlib (S14): intellij-rust's stepping filter goes
+    /// to lldb before the program runs, only when it's on.
+    #[test]
+    fn stepping_into_the_standard_library_is_avoided_when_asked() {
+        use oxide_workbench::settings::{Scope, Settings};
+        let lang = Rust.contributions();
+        let mut settings = Settings::default();
+        settings.declare(lang.settings.clone());
+        let launch = lang.debug_adapters[0].launch;
+        assert_eq!(launch(&settings), json!({ "sourceLanguages": ["rust"] }));
+        settings.set(
+            "rust.debugger.skip_stdlib",
+            Some(json!(true)),
+            Scope::Global,
+        );
+        assert_eq!(
+            launch(&settings)["preRunCommands"],
+            json!(["settings set target.process.thread.step-avoid-regexp ^(std|core|alloc)::.*"])
+        );
     }
 
     #[test]

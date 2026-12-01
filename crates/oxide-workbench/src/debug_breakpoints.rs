@@ -963,6 +963,7 @@ mod tests {
                 },
             ],
             launch: |_| serde_json::Value::Null,
+            console: None,
         }]);
         let r = rows(&bps, Path::new("/p"));
         assert_eq!(
@@ -1009,6 +1010,7 @@ mod tests {
                 setting: None,
             }],
             launch: |_| serde_json::Value::Null,
+            console: None,
         }]);
         assert!(bps.exception_filters("lldb").is_empty());
         assert_eq!(bps.function_breakpoints("lldb"), ["rust_panic"]);
@@ -1040,6 +1042,7 @@ mod tests {
                 setting: Some("x.break_on_panic"),
             }],
             launch: |_| serde_json::Value::Null,
+            console: None,
         }]);
         assert!(rows(&bps, Path::new("/p")).is_empty(), "no row");
         let mut s = crate::settings::Settings::new(vec![crate::settings::SettingDef::bool(

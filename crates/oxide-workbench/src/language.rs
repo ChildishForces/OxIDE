@@ -410,6 +410,17 @@ pub struct DebugAdapter {
     pub exception_filters: Vec<ExceptionFilter>,
     /// The language's part of `launch` (merged under the profile's).
     pub launch: fn(&crate::settings::Settings) -> serde_json::Value,
+    /// Its console (S14): a tab of the Debug window where you type what
+    /// the debugger evaluates (DAP's `evaluate` in the `repl` context), as
+    /// IntelliJ's LLDB tab; `None`: it has none (as IntelliJ's Java).
+    pub console: Option<DebugConsole>,
+}
+
+/// A debug adapter's console (S14): its tab's title and its prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DebugConsole {
+    pub title: &'static str,
+    pub prompt: &'static str,
 }
 
 /// An adapter's exception breakpoint (D-476): stop when an exception it

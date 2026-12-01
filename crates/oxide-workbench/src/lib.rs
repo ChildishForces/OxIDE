@@ -2634,6 +2634,8 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (debug::PAUSE, "Pause Program"),
         (debug::RELOAD_CLASSES, "Reload Changed Classes"),
         (debug::MUTE_BREAKPOINTS, "Mute Breakpoints"),
+        (debug::ADD_TO_WATCHES, "Add to Watches"),
+        (debug::EVALUATE_IN_CONSOLE, "Evaluate in Console"),
         (run::EDIT_CONFIGS, "Edit Configurations…"),
         (builds::BUILD_CONFIGURATION, "Build Selected Configuration"),
         (builds::BUILD_AGAIN, "Build Again"),
@@ -6291,6 +6293,24 @@ impl Workbench {
                         &format!("Debug '{name}'"),
                         "⌃⇧D",
                         debug::DEBUG_CONTEXT,
+                    )
+                    .into(),
+                );
+            }
+        }
+        // While stopped (IntelliJ's `EditorPopupMenuDebug`, S14).
+        if self.debug.stopped() {
+            entries.push(MenuEntry::Separator);
+            entries.push(row(tr, wb, "Evaluate Expression…", "⌥F8", debug::EVALUATE).into());
+            entries.push(row(tr, wb, "Add to Watches", "", debug::ADD_TO_WATCHES).into());
+            if self.debug.console_ready() {
+                entries.push(
+                    row(
+                        tr,
+                        wb,
+                        "Evaluate in Console",
+                        "",
+                        debug::EVALUATE_IN_CONSOLE,
                     )
                     .into(),
                 );
@@ -9981,6 +10001,7 @@ impl Workbench {
             adapter_id: a.adapter_id,
             launch: (a.launch)(&self.settings),
             offers_exceptions: !a.exception_filters.is_empty(),
+            console: a.console,
         };
         let Some(waker) = self.waker.clone() else {
             return;
@@ -10967,6 +10988,26 @@ impl Workbench {
             }
             None => self.notice = Some(format!("No source for type '{}'", j.ty)),
         }
+    }
+
+    /// The active editor's selection, else the expression at its caret.
+    fn expression_at_caret(&self, tree: &mut WidgetTree) -> String {
+        let Some(editor) = self.editors.active().map(|d| d.editor) else {
+            return String::new();
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return String::new();
+        };
+        let sel = e.buffer.selected_text();
+        if !sel.trim().is_empty() {
+            return sel;
+        }
+        let text = e.buffer.rope().to_string();
+        let at = e.buffer.caret();
+        let ci = text.char_indices().nth(at).map_or(text.len(), |(i, _)| i);
+        expression_at(&text, ci)
+            .map(|r| text[r].to_string())
+            .unwrap_or_default()
     }
 
     /// Evaluate Expression (⌥F8): the selection, else the expression at
@@ -22951,6 +22992,20 @@ impl Workbench {
             self.debug.push_request(r);
         } else if *action == debug::EVALUATE {
             self.show_evaluate(tree);
+        } else if *action == debug::ADD_TO_WATCHES || *action == debug::EVALUATE_IN_CONSOLE {
+            // The selection, else the expression at the caret (S14).
+            let expr = self.expression_at_caret(tree);
+            if !expr.trim().is_empty() {
+                self.debug
+                    .push_request(if *action == debug::ADD_TO_WATCHES {
+                        debug::Request::AddWatch(expr)
+                    } else {
+                        debug::Request::EvaluateInConsole(expr)
+                    });
+                if *action == debug::EVALUATE_IN_CONSOLE {
+                    self.show_tool_window(tree, &Action::new("toolwindow.debug"), false);
+                }
+            }
         } else if *action == debug::RELOAD_CLASSES {
             if let Some(w) = self.waker.clone() {
                 self.debug.reload_classes(&(&w).into());
@@ -23763,6 +23818,8 @@ impl WindowDelegate for Workbench {
                 && self.debug.stopped())
             || (*action == debug::PAUSE && self.debug.going())
             || (*action == debug::SHOW_EXECUTION_POINT && self.debug.stopped())
+            || (*action == debug::ADD_TO_WATCHES && self.debug.stopped())
+            || (*action == debug::EVALUATE_IN_CONSOLE && self.debug.console_ready())
             || (*action == debug::MUTE_BREAKPOINTS && self.debug.session().is_some())
             || (self.find_tool_window(action).is_some() && self.tool_window_available(action))
             || (*action == actions::FILE_STRUCTURE && self.editors.active().is_some())
@@ -32011,6 +32068,110 @@ mod tests {
         assert_eq!(tree.window_ids().len(), windows, "closed");
         wb.debug.stop_all();
         let _ = std::fs::remove_dir_all(src.parent().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The debugger console's tab and field (S14): its tab shows for an
+    /// adapter that has one; Enter in its field evaluates the line, ↑
+    /// brings it back; its completions open under the field.
+    #[test]
+    fn the_debugger_console_takes_lines_and_completes() {
+        use debug::session_tests as t;
+        let (mut tree, mut wb, dir) = bench();
+        let fake = t::Fake::start(t::rich);
+        let (p, s) = t::plan("A", &fake);
+        wb.debug.start(p, s, &debug::Waker::new(|| {}), false);
+        let until =
+            |wb: &mut Workbench, tree: &mut WidgetTree, done: &dyn Fn(&Workbench) -> bool| {
+                let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !done(wb) && std::time::Instant::now() < end {
+                    wb.run_debug(tree);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                wb.run_debug(tree);
+            };
+        until(&mut wb, &mut tree, &|wb| wb.debug.running());
+        until(&mut wb, &mut tree, &|_| {
+            !fake.requests("configurationDone").is_empty()
+        });
+        fake.event(
+            "stopped",
+            serde_json::json!({ "reason": "breakpoint", "threadId": 1 }),
+        );
+        until(&mut wb, &mut tree, &|wb| wb.debug.stopped());
+        let (field, view, bar) = wb.debug.repl_ids_for_tests().unwrap();
+        // Three views: Threads & Variables, Console, the console.
+        let titles = tree
+            .get_mut_quiet::<oxide_ui::kit::widgets::TabBar>(bar)
+            .map(|b| b.tabs().iter().map(|t| t.title.clone()).collect::<Vec<_>>())
+            .unwrap();
+        assert_eq!(titles, ["Threads & Variables", "Console", "Test"]);
+        // Choose the tab as a click would, then type a line.
+        wb.debug.select_view_for_tests(2);
+        wb.run_debug(&mut tree);
+        assert!(
+            !tree.is_hidden(tree.parent(view).unwrap()),
+            "its view shows"
+        );
+        assert_eq!(tree.focused(), Some(field));
+        tree.get_mut::<oxide_ui::kit::widgets::TextField>(field)
+            .unwrap()
+            .set_text("frame info");
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        until(&mut wb, &mut tree, &|wb| {
+            wb.debug
+                .session()
+                .is_some_and(|s| s.repl.contains("frame #0"))
+        });
+        let text = tree
+            .get_mut_quiet::<EditorView>(view)
+            .unwrap()
+            .buffer
+            .text();
+        assert!(text.contains("(test) frame info\nframe #0"), "{text}");
+        assert_eq!(
+            tree.get_mut_quiet::<oxide_ui::kit::widgets::TextField>(field)
+                .unwrap()
+                .text(),
+            ""
+        );
+        tree.perform_action(&actions::MOVE_UP);
+        wb.run_debug(&mut tree);
+        assert_eq!(
+            tree.get_mut_quiet::<oxide_ui::kit::widgets::TextField>(field)
+                .unwrap()
+                .text(),
+            "frame info"
+        );
+        // Completions: Tab asks for them, shown when they come; typing
+        // closes them.
+        tree.get_mut::<oxide_ui::kit::widgets::TextField>(field)
+            .unwrap()
+            .set_text("fr");
+        let overlays = tree.overlays().len();
+        tree.perform_action(&actions::INSERT_TAB);
+        wb.run_debug(&mut tree);
+        until(&mut wb, &mut tree, &|_| {
+            !fake.requests("completions").is_empty()
+        });
+        for _ in 0..30 {
+            wb.run_debug(&mut tree);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(tree.overlays().len(), overlays + 1, "the completions' list");
+        tree.perform_action(&actions::CANCEL);
+        // Enter runs the line, with no list to take it.
+        tree.get_mut::<oxide_ui::kit::widgets::TextField>(field)
+            .unwrap()
+            .set_text("frame variable");
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        wb.run_debug(&mut tree);
+        wb.run_debug(&mut tree);
+        assert_eq!(
+            wb.debug.history_for_tests().last().map(String::as_str),
+            Some("frame variable")
+        );
+        wb.debug.stop_all();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

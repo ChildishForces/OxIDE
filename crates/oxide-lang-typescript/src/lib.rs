@@ -336,6 +336,10 @@ impl Language for TypeScript {
                     },
                 ],
                 launch: |_| serde_json::json!({}),
+                console: Some(oxide_workbench::language::DebugConsole {
+                    title: "Debugger Console",
+                    prompt: "> ",
+                }),
             }],
             comments: vec![CommentContribution {
                 extensions: all,

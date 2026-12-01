@@ -320,6 +320,14 @@ So that values display as Rust (`vec![1, 2]` rather than raw pointers), OxIDE lo
 
 The debugger stops when the program panics, as RustRover's **Break on panic** does: in the standard library's `rust_panic`, after the panic's message has been printed, so the Frames list shows where the panic came from (a frame or two below the standard library's). It's on unless you turn it off, with **Break on panic** in **Settings ▸ Build, Execution, Deployment ▸ Debugger ▸ Rust**, as in RustRover; turning it off or on applies at once to a session that's running.
 
+### The LLDB console
+
+The Debug window's **LLDB** tab is lldb's own console, as RustRover's: type an lldb command (`frame variable`, `bt`, `memory read …`) or an expression and press Enter; Tab completes. See [The debugger's console](doc:debugger#the-debuggers-console).
+
+### Do not step into the standard library
+
+With **Do not step into stdlib (std, core, alloc)** on (**Settings ▸ Build, Execution, Deployment ▸ Debugger ▸ Rust**, under Stepping; off by default, as in RustRover), {{action:debug.stepInto}} goes past the standard library's functions (`std::`, `core::`, `alloc::`) instead of into them, as intellij-rust's stepping filter does (lldb's `step-avoid-regexp`). It applies to sessions started after you change it. Code of yours that the standard library calls back (a closure given to `map`, for example) is still stepped into.
+
 To use a different lldb-dap, set **Debugger (lldb-dap)** in **Settings ▸ Build, Execution, Deployment ▸ Debugger ▸ Rust**. It accepts a program name or a full path. On macOS, Xcode's lldb-dap is found first. For breakpoints, stepping and the Debug window, see [The debugger](doc:debugger).
 
 ## New Rust projects
@@ -408,6 +416,7 @@ Coding agents you start in a Cargo project get `CARGO_TARGET_DIR` set to the pro
 | Languages & Frameworks ▸ Rust | **Postfix completion (.if, .match, .let, .ok …)** | on |
 | Build, Execution, Deployment ▸ Debugger ▸ Rust | **Debugger (lldb-dap)** | `lldb-dap` |
 | Build, Execution, Deployment ▸ Debugger ▸ Rust | **Break on panic** | on |
+| Build, Execution, Deployment ▸ Debugger ▸ Rust | **Do not step into stdlib (std, core, alloc)** | off |
 | Languages & Frameworks ▸ Rust ▸ External Linters | **External tool** (per project) | Clippy |
 | Languages & Frameworks ▸ Rust ▸ External Linters | **Additional arguments**, **Channel**, **Environment variables** (per project) | none, Default, none |
 | Languages & Frameworks ▸ Rust ▸ External Linters | **Run external linter on the fly** (per project) | on |

@@ -59,7 +59,7 @@ A language's debugger may offer to stop wherever an exception is thrown, such as
 
 Each debug session is a tab in the Debug window's title row, named after its configuration; click one to show it, or its × to close it (which ends the session if it's still going). Several sessions can run at once: debugging another configuration opens another tab. Debugging a configuration that's already being debugged reuses its tab, after asking whether to stop the running one, unless the configuration allows multiple instances (**Allow multiple instances** in Edit Configurations). When a session that isn't shown stops at a breakpoint, its tab is shown.
 
-Within a session, **Threads & Variables** and **Console** are tabs at the start of the toolbar's row.
+Within a session, **Threads & Variables**, **Console** and, where the language's debugger has one, the debugger's own console (named as in the language's JetBrains IDE, such as **LLDB**) are tabs at the start of the toolbar's row.
 
 **The toolbar**, in IntelliJ's groups:
 
@@ -84,6 +84,14 @@ Each button is enabled only when it applies (stepping, for example, only while t
 
 **Console** shows the build's messages and your program's output, following the newest output.
 
+### The debugger's console
+
+The debugger's console tab (**LLDB**, for a debugger that's LLDB) is where you type to the debugger itself, as in IntelliJ: a debugger command (`frame variable`, `bt`, `memory read …`) or an expression, then Enter. What you typed appears after the debugger's prompt (`(lldb)`), and its answer under it; while the program is stopped, it's evaluated in the selected frame. The debugger's own messages (what it ran at start, warnings) appear here too, while your program's output stays in **Console**.
+
+- **History:** ↑ and ↓ in the field go back through what you've entered.
+- **Completion:** press Tab for the debugger's completions of what you've typed, in a list under the field; ↑↓ and Enter (or a click) put one in, and typing on closes it. (They aren't offered as you type: the list would take the Enter that runs your line.)
+- **From elsewhere:** **Evaluate in Console** (the Variables menu, and the editor's context menu while stopped, {{action:debug.evaluateInConsole}}) evaluates the variable or the selection there and shows the tab.
+
 ### The Variables menu
 
 Right-click a row of the Variables tree (or ⌃-click it) for what you can do with its value, as in IntelliJ:
@@ -97,6 +105,7 @@ Right-click a row of the Variables tree (or ⌃-click it) for what you can do wi
 | **Compare Value with Clipboard** | Opens a diff of the clipboard's text and the value. |
 | **Copy Name** | Copies the variable's name. |
 | **Evaluate Expression…** | Opens Evaluate Expression with the variable's expression (for a field, its whole path, such as `todo.id`). |
+| **Evaluate in Console** | Evaluates it in the debugger's console (see [The debugger's console](#the-debuggers-console)). |
 | **Add to Watches** | Adds the variable's expression as a watch. |
 | **Jump to Source** | Goes to where the variable is declared ({{action:debug.jumpToSource}}, or ⌘↓ in the tree): where the debugger says, else, for a local, its first mention in the function. |
 | **Jump to Type Source** | Goes to the declaration of the value's type ({{action:debug.jumpToTypeSource}}), found among the project's symbols by its language server. |
@@ -111,6 +120,7 @@ When the program stops at a breakpoint, the Debug window shows the stack with th
 - **Values on hover:** rest the mouse on an expression in the editor to see its value as a small tree, instead of its documentation.
 - **Stepping:** {{action:debug.stepOver}} runs the current line, {{action:debug.stepInto}} goes into the call on it, and {{action:debug.stepOut}} finishes the current function.
 - **Resume:** {{action:debug.resume}} goes on to the next breakpoint; {{action:debug.pause}} stops a running program wherever it is.
+- **From the editor:** right-click while stopped for **Evaluate Expression…**, **Add to Watches** ({{action:debug.addToWatches}}) and **Evaluate in Console**, each on the selection, else the expression at the caret.
 - **Show Execution Point:** after looking at other threads or frames, {{action:debug.showExecutionPoint}} goes back to where the program stopped: the thread that stopped, its top frame, and that line in the editor.
 
 To hear when the debugger stops at a breakpoint or exception, choose a sound for **Debugger stopped at a breakpoint or exception** in **Settings ▸ Appearance & Behavior ▸ Sounds**.

@@ -123,6 +123,10 @@ pub(crate) fn plan(name: &str, fake: &Fake) -> (DebugPlan, AdapterSpec) {
             adapter_id: "test",
             launch: json!({}),
             offers_exceptions: false,
+            console: Some(crate::language::DebugConsole {
+                title: "Test",
+                prompt: "(test) ",
+            }),
         },
     )
 }
@@ -152,7 +156,7 @@ pub(crate) fn settle(d: &mut Debug) -> Vec<Effect> {
 /// worker in `work.rs` line 7.
 pub(crate) fn program(command: &str, args: &Value) -> Value {
     match command {
-        "initialize" => json!({ "supportsSetVariable": true }),
+        "initialize" => json!({ "supportsSetVariable": true, "supportsCompletionsRequest": true }),
         "threads" => json!({ "threads": [
             { "id": 1, "name": "main" }, { "id": 2, "name": "worker" }
         ] }),
@@ -367,6 +371,15 @@ pub(crate) fn rich(command: &str, args: &Value) -> Value {
             "source": { "path": path }, "line": 2, "column": 9
         }),
         "locations" => json!({ "fail": "no such location" }),
+        "evaluate" if args["context"] == "repl" && args["expression"] == "nope" => {
+            json!({ "fail": "error: 'nope' is not a valid command." })
+        }
+        "evaluate" if args["context"] == "repl" => {
+            json!({ "result": format!("frame #0: app::main ({})", args["frameId"]) })
+        }
+        "completions" => json!({ "targets": [
+            { "label": "frame" }, { "label": "finish", "text": "finish" }
+        ] }),
         "evaluate" if args["expression"] == "todo" => {
             json!({ "result": "{id:2}", "type": "app::Todo", "variablesReference": 7 })
         }
@@ -495,4 +508,85 @@ fn types_are_named_as_their_declarations() {
     assert_eq!(t("Shop.Order"), ("Order".into(), "Shop".into()));
     assert_eq!(t("[i32; 4]"), (String::new(), String::new()));
     assert_eq!(t("i32"), ("i32".into(), String::new()));
+}
+
+/// The debugger console (S14): the adapter's own messages go there, the
+/// program's to the Console; a line is echoed after the prompt and
+/// evaluated in the stopped frame (DAP's `repl` context), its answer or
+/// error under it; lines are kept for ↑↓; completions are asked for the
+/// text as typed; Evaluate in Console shows its tab.
+#[test]
+fn the_console_evaluates_lines_and_completes() {
+    let a = Fake::start(rich);
+    let mut d = Debug::default();
+    let (p, s) = plan("A", &a);
+    d.start(p, s, &Waker::new(|| {}), false);
+    poll_until(&mut d, |d| running(d, "A"));
+    a.event(
+        "output",
+        json!({ "category": "console", "output": "Running initCommands:\nwarning: limited." }),
+    );
+    a.event(
+        "output",
+        json!({ "category": "stdout", "output": "hello\n" }),
+    );
+    a.event("stopped", json!({ "reason": "breakpoint", "threadId": 1 }));
+    poll_until(&mut d, |d| d.session().is_some_and(|s| s.vars.len() == 2));
+    let s = d.session().unwrap();
+    assert!(s.repl.contains("Running initCommands:"), "{}", s.repl);
+    assert!(s.console.contains("hello") && !s.console.contains("initCommands"));
+    assert!(d.console_ready());
+    d.act(Request::ReplInput("frame info".into()));
+    poll_until(&mut d, |d| {
+        d.session().is_some_and(|s| s.repl.contains("frame #0"))
+    });
+    assert!(
+        d.session()
+            .unwrap()
+            .repl
+            .contains("limited.\n(test) frame info"),
+        "the echo on a line of its own"
+    );
+    let asked = a.requests("evaluate");
+    let e = asked.iter().find(|e| e["context"] == "repl").unwrap();
+    assert_eq!(e["expression"], "frame info");
+    assert_eq!(e["frameId"], 11, "in the selected frame");
+    assert!(
+        d.session()
+            .unwrap()
+            .repl
+            .ends_with("(test) frame info\nframe #0: app::main (11)\n"),
+        "{}",
+        d.session().unwrap().repl
+    );
+    d.act(Request::ReplInput("nope".into()));
+    poll_until(&mut d, |d| {
+        d.session().is_some_and(|s| s.repl.contains("not a valid"))
+    });
+    assert_eq!(d.history, ["frame info", "nope"]);
+    // Completions for the text as typed, the column after it.
+    d.act(Request::ReplComplete("fr".into()));
+    poll_until(&mut d, |d| {
+        d.session().is_some_and(|s| s.completions.is_some())
+    });
+    assert_eq!(a.requests("completions")[0]["column"], 3);
+    let (text, items) = d.sessions[0].completions.take().unwrap();
+    assert_eq!(text, "fr");
+    assert_eq!(items[0], ("frame".to_string(), "frame".to_string()));
+    // From the Variables menu: its tab shown, the expression evaluated.
+    let count = d
+        .session()
+        .unwrap()
+        .vars
+        .iter()
+        .position(|r| r.var.name == "count")
+        .unwrap();
+    d.act(Request::RowAction(
+        VarTree::Frame,
+        count,
+        ROW_EVALUATE_IN_CONSOLE,
+    ));
+    assert_eq!(*d.tab.borrow(), 2);
+    assert!(d.session().unwrap().repl.contains("(test) count\n"));
+    d.stop_all();
 }

@@ -171,6 +171,7 @@ impl Language for Java {
                     ExceptionFilter { id: "caught", label: "Java: caught exceptions", default: false, function: None, setting: None },
                 ],
                 launch: |_| serde_json::json!({}),
+                console: None,
             }],
             config_types: vec![
                 run::config_type(Some(icon(include_bytes!("../icons/gradle.svg")))),

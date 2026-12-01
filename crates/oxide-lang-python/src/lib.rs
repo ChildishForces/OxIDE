@@ -203,6 +203,10 @@ impl Language for Python {
                     },
                 ],
                 launch: |_| serde_json::json!({}),
+                console: Some(oxide_workbench::language::DebugConsole {
+                    title: "Debug Console",
+                    prompt: ">>> ",
+                }),
             }],
             // uv (D-575): installs Python tools such as esbonio (and the
             // Python they run on) into OxIDE's folder.

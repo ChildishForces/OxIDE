@@ -11412,6 +11412,15 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
 - **Inspect** opens a titled window of its own (as IntelliJ's `XInspectDialog`), several at once, each a tree of the value; ⌘W, Escape or its button close it. While the program runs it keeps its value's row, closed; at the next stop a value with an expression is evaluated again (as a watch), so it follows the variable.
 - **Compare Value with Clipboard** opens a diff tab, "Clipboard vs Value", as IntelliJ's `createClipboardVsValue`.
 
+### D-873 · The debugger's console (S14)
+
+- **What:** a language's debug adapter may contribute a console (`DebugAdapter::console`: its tab's title and its prompt), shown as the third view of the Debug window, as IntelliJ's LLDB tab: Rust's and Swift's "LLDB" with `(lldb) ` (lldb-dap), TypeScript's "Debugger Console" (WebStorm's name), Python's "Debug Console" (PyCharm's); Go's, Java's and C#'s none (GoLand, IntelliJ and Rider offer no debugger prompt in their Debug windows; revisit with Rider's Immediate window).
+- **How:** a line is echoed after the prompt and sent as DAP's `evaluate` with the `repl` context (lldb-dap decides between a command and an expression), in the selected frame while stopped; the answer or error is written under it. The adapter's own output (`console`, `important`) goes there, the program's (`stdout`, `stderr`) to the Console. ↑↓ go through what was entered. Completion is on Tab: it asks the adapter (`completions`, when `supportsCompletionsRequest`) for the text typed and opens the field's list when the answer comes for the text still in it; typing closes it. Offered as you type (tried first), lldb-dap's completions for nearly every word kept a list open that took the Enter meant to run the line. **Evaluate in Console** (the Variables menu; the editor's context menu while stopped, with **Add to Watches**, IntelliJ's `EditorPopupMenuDebug`) shows the tab and evaluates there.
+
+### D-874 · Do not step into stdlib (S14)
+
+- **What:** Rust's **Do not step into stdlib (std, core, alloc)** setting (Debugger ▸ Rust, under Stepping; off by default, as intellij-rust's `skipStdlibInStepping`), in `oxide-lang-rust`: when on, the language's part of lldb-dap's `launch` gets intellij-rust's stepping filter as a `preRunCommands` entry, `settings set target.process.thread.step-avoid-regexp ^(std|core|alloc)::.*` (`preRunCommands`, so the Cargo plan's `initCommands`, the formatters, aren't replaced by the merge). Checked live: lldb reports the setting in a session started with it on. It applies to sessions started after a change, as in intellij-rust. The platform names nothing: it's the language's launch arguments.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
