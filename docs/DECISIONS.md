@@ -10815,6 +10815,17 @@ Closes the review's C3: D-750's live check counted only rust-analyzer's processe
 - **Not verified:** a real Claude Code session, which would use Chris's account; a double-click in a live window (snapshot input has no double-click, so the snapshots opened rows with a click and Enter); a session with many subagents.
 - **Revisit:** if the tool window is too narrow for "Kind: what it was asked" next to the state (it's cut short at the default width).
 
+### D-766 · Answers on Safe Mode, the MCP server, the preview and HTTP (user)
+
+Chris's answers to the questions left open after S10, S11 and S13's review (D-750, D-691, D-672, D-720):
+
+- **Projects already opened ask once (user).** When Safe Mode arrives, projects opened before it are not trusted silently, as IntelliJ did when it introduced Safe Mode. Each shows **Trust and Open Project?** the first time it opens. This is what D-750 already does; no change.
+- **Trusted Locations as a list (user).** The setting gets a list editor, + to add a folder and − to remove one, instead of a `;`-separated field. The editor is reusable for other list settings. Built under D-782 onwards.
+- **Language servers stay held in Safe Mode (user).** Servers aren't started with project-code execution switched off (rust-analyzer without build scripts and proc macros, for example). That would rest on each server honouring its switches. Safe Mode keeps syntax colours and the Project view; completion and problems come with trust. No change.
+- **One MCP token per app (user).** In place of D-691's single token, each client app gets its own, so one app's access can be revoked without affecting the others. Built under D-777 onwards.
+- **The Markdown preview fetches web images (user).** It fetches them as IntelliJ's browser-based preview does, through the in-process HTTP client. Built under D-767 onwards.
+- **An in-process HTTP client, with TLS from rustls and ring (user).** It replaces every `curl` process: downloads, the agent registry, components and crates.io (D-720). ring contains some C and assembly; Chris approves it as an exception to the pure-Rust rule, as for tree-sitter. Certificates are checked against the operating system's trust store (`rustls-platform-verifier`). The other options were each platform's own TLS (OpenSSL on Linux) and rustls with the younger pure-Rust RustCrypto provider. Built under D-767 onwards.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
