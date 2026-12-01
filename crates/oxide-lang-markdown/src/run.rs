@@ -3,8 +3,8 @@
 //! of them), run in the document's folder or the project's, through the
 //! user's shell, as a **Shell Command** configuration.
 
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use oxide_workbench::language::{Runnable, RunnableKind};
 use oxide_workbench::profile::RunConfig;
@@ -16,10 +16,34 @@ const DETECT: &str = "markdown.run.detect";
 /// Run commands from: the file's folder or the project's.
 const FROM: &str = "markdown.run.from";
 
-/// The settings as last seen (`observe`): a runnable or configuration is
-/// made without them, so they're kept here.
-static DETECTING: AtomicBool = AtomicBool::new(true);
-static FROM_PROJECT: AtomicBool = AtomicBool::new(false);
+/// The settings as last seen (`observe`), by project (D-687): a runnable
+/// or configuration is made without them, so they're kept here, each
+/// window's project with its own.
+static OBSERVED: Mutex<Vec<(Option<PathBuf>, Observed)>> = Mutex::new(Vec::new());
+
+/// The two settings commands need.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Observed {
+    detect: bool,
+    from_project: bool,
+}
+
+/// The settings for a file: its project's (the deepest root holding it),
+/// else those seen without a project, else the defaults.
+fn observed(file: &Path) -> Observed {
+    let list = OBSERVED.lock().unwrap_or_else(|e| e.into_inner());
+    list.iter()
+        .filter(|(root, _)| root.as_deref().is_some_and(|r| file.starts_with(r)))
+        .max_by_key(|(root, _)| root.as_ref().map_or(0, |r| r.components().count()))
+        .or_else(|| list.iter().find(|(root, _)| root.is_none()))
+        .map_or(
+            Observed {
+                detect: true,
+                from_project: false,
+            },
+            |(_, o)| *o,
+        )
+}
 
 pub fn settings(page: &'static str) -> Vec<SettingDef> {
     vec![
@@ -38,8 +62,16 @@ pub fn settings(page: &'static str) -> Vec<SettingDef> {
 
 /// Keep the settings a runnable and its configuration are made with.
 pub fn observe(s: &Settings) {
-    DETECTING.store(s.bool(DETECT), Ordering::Relaxed);
-    FROM_PROJECT.store(s.text(FROM) == "project", Ordering::Relaxed);
+    let o = Observed {
+        detect: s.bool(DETECT),
+        from_project: s.text(FROM) == "project",
+    };
+    let root = s.root().map(Path::to_path_buf);
+    let mut list = OBSERVED.lock().unwrap_or_else(|e| e.into_inner());
+    match list.iter_mut().find(|(r, _)| *r == root) {
+        Some(e) => e.1 = o,
+        None => list.push((root, o)),
+    }
 }
 
 /// Code block languages whose lines are commands.
@@ -56,8 +88,8 @@ const SHELLS: &[&str] = &[
 
 /// The commands in a document's shell code blocks: one per command
 /// (lines ending in `\` joined), and the whole block on its fence.
-pub fn runnables(_path: &Path, text: &str) -> Vec<Runnable> {
-    if !DETECTING.load(Ordering::Relaxed) {
+pub fn runnables(path: &Path, text: &str) -> Vec<Runnable> {
+    if !observed(path).detect {
         return Vec::new();
     }
     let lines: Vec<&str> = text.lines().collect();
@@ -112,10 +144,12 @@ pub fn runnables(_path: &Path, text: &str) -> Vec<Runnable> {
                 while cmd.ends_with('\\') && l + 1 < end {
                     l += 1;
                     cmd.pop();
+                    cmd.truncate(cmd.trim_end().len());
                     cmd.push(' ');
                     cmd.push_str(lines[l].trim());
                 }
-                cmds.push((first, cmd.split_whitespace().collect::<Vec<_>>().join(" ")));
+                // As written: spaces inside quotes matter (D-687).
+                cmds.push((first, cmd.trim().to_string()));
                 l += 1;
             }
             if cmds.len() > 1 {
@@ -177,7 +211,7 @@ pub fn command_type() -> ConfigType {
                 let RunnableKind::Command { command } = &r.kind else {
                     return None;
                 };
-                let dir = if FROM_PROJECT.load(Ordering::Relaxed) {
+                let dir = if observed(file).from_project {
                     String::new()
                 } else {
                     file.parent()?.to_string_lossy().into_owned()
@@ -221,18 +255,32 @@ fn shell() -> (String, &'static str) {
     }
 }
 
+/// Whether `shell` (a path) is a POSIX shell, one that knows `set -e`.
+fn posix(shell: &str) -> bool {
+    let name = Path::new(shell)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    ["sh", "bash", "zsh", "ksh", "dash", "ash", "mksh", "yash"].contains(&name)
+}
+
 fn command(root: &Path, v: &Values) -> Result<RunConfig, String> {
     let cmd = v.get(COMMAND).map(|s| s.trim()).unwrap_or("");
     if cmd.is_empty() {
         return Err("No command to run".into());
     }
-    let (program, flag) = shell();
-    // One a line: in turn, stopping at the first that fails.
+    let (mut program, flag) = shell();
+    // One a line: in turn, stopping at the first that fails. That's
+    // `set -e`, which only POSIX shells know: under another (fish, csh)
+    // the lines run in `/bin/sh` (D-687).
     let joined = if !cmd.contains('\n') {
         cmd.to_string()
     } else if cfg!(windows) {
         cmd.lines().collect::<Vec<_>>().join(" && ")
     } else {
+        if !posix(&program) {
+            program = "/bin/sh".into();
+        }
         format!("set -e\n{cmd}")
     };
     Ok(RunConfig {
@@ -252,6 +300,7 @@ mod tests {
 
     #[test]
     fn finds_commands_in_shell_blocks() {
+        defaults_for_p();
         let text = "# Build\n\n```sh\n# comment\ncargo build \\\n  --release\n$ cargo test\n```\n\n```console\n$ ls\noutput\n```\n\n```rust\nfn main() {}\n```\n";
         let r = runnables(Path::new("/p/README.md"), text);
         let got: Vec<(usize, String)> = r
@@ -272,8 +321,48 @@ mod tests {
         );
     }
 
+    /// Commands are kept as written, the settings are each project's,
+    /// and several lines run under a POSIX shell (D-687).
+    #[test]
+    fn commands_settings_and_shells() {
+        let text = "```sh\necho \"a  b\"   'c   d'\n```\n";
+        defaults_for_p();
+        let r = runnables(Path::new("/p/a.md"), text);
+        assert!(
+            matches!(&r[0].kind, RunnableKind::Command { command } if command == "echo \"a  b\"   'c   d'")
+        );
+        // Two projects' settings, each kept for its files.
+        let dir = std::env::temp_dir().join(format!("oxide-md-run-{}", std::process::id()));
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        let mut s = Settings::new(settings("Markdown"));
+        s.set_root(Some(a.clone()));
+        s.set(
+            DETECT,
+            Some(serde_json::json!(false)),
+            oxide_workbench::settings::Scope::Global,
+        );
+        observe(&s);
+        let mut s = Settings::new(settings("Markdown"));
+        s.set_root(Some(b.clone()));
+        observe(&s);
+        assert!(runnables(&a.join("x.md"), text).is_empty());
+        assert_eq!(runnables(&b.join("x.md"), text).len(), 1);
+        assert!(
+            posix("/bin/zsh") && posix("/usr/local/bin/bash") && !posix("/opt/homebrew/bin/fish")
+        );
+        assert!(!posix("/bin/csh") && !posix("/usr/bin/nu"));
+    }
+
+    /// `/p`'s settings: the defaults, whatever other tests observed.
+    fn defaults_for_p() {
+        let mut s = Settings::new(settings("Markdown"));
+        s.set_root(Some(PathBuf::from("/p")));
+        observe(&s);
+    }
+
     #[test]
     fn configurations() {
+        defaults_for_p();
         let t = command_type();
         let (_, from) = t.runnables.as_ref().unwrap();
         let r = Runnable {

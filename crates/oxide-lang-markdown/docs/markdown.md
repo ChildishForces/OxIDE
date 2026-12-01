@@ -50,17 +50,17 @@ These are the Smart Keys in Settings ▸ Editor ▸ Smart Keys ▸ Markdown, all
 
 **Lists:**
 
-- **Enter** in a list item starts the next item, with the same bullet, the next number, or an empty task box. In the middle of an item, the text after the caret goes to the new item. On an empty item, Enter takes its bullet off and ends the list. In a block quote, Enter starts the next line with the quote's `>`.
+- **Enter** in a list item starts the next item, with the same bullet, the next number, or an empty task box. In the middle of an item, the text after the caret goes to the new item. On an empty item, it takes the bullet off and ends the list; on an empty item nested in another, it moves the item out a level instead (press it again to go out further). In a block quote, it starts the next line with the quote's `>`.
 - **Backspace** just after a bullet takes the bullet off, leaving the item's text.
-- **Tab** at the start of an item moves it in under the item before it (a numbered item starts its own list at `1.`); **⇧Tab** moves it out a level.
+- **Tab** at the start of an item moves it in under the item before it (a numbered item starts its own list at `1.`); **Shift-Tab** moves it out a level.
 - **Renumber list when typing** numbers a list's items again as you add or take away items. **List numerating** chooses how: **Sequentially** (1., 2., 3.), **With '1.'** (every item 1.), or **With previous number** (each new item the number before it).
 
 **Tables:**
 
 - **Reformat table when typing**: the columns line up again as you type in a cell, each padded to its widest cell and aligned as its delimiter row says (`:--`, `:-:`, `--:`).
-- **Tab** goes to the next cell and **⇧Tab** to the one before; Tab in the last cell adds a row.
-- **⇧Enter** adds a row under the caret's.
-- **Enter** inside a cell writes `<br/>`, a line break the rendered table keeps (with **Insert HTML line break** off, Enter starts a new line).
+- **Tab** goes to the next cell and **Shift-Tab** to the one before; Tab in the last cell adds a row.
+- {{keys:editor.startNewLine}} adds a row under the caret's.
+- **Enter** inside a cell writes `<br/>`, a line break the rendered table keeps (with **Insert HTML line break** off, it starts a new line).
 
 ## Formatting text
 
@@ -76,7 +76,7 @@ Select text and a toolbar appears over it, as in IntelliJ:
 | **Link** | {{keys:markdown.createLink}} | makes it a link's text, with the URL on the clipboard as its destination; a selected URL becomes the destination instead |
 | **Unordered List**, **Ordered List**, **Checkmark List** | | make the selected lines a list of that kind, or take the list's markers off when they already are one |
 
-The keys work without a selection too: on the word at the caret. In Markdown files they come before what the same keys do elsewhere ({{keys:markdown.toggleBold}} is Bold here, and goes to a declaration in other files), as in IntelliJ. Bold and italic are written with `*`, or with `_` if you choose **Underscores** for **Emphasis style** in Settings ▸ Editor ▸ Smart Keys ▸ Markdown. To hide the toolbar, turn on **Markdown: hide floating toolbar** in Settings ▸ Advanced Settings.
+The keys work without a selection too: on the word at the caret. They work only in the editor that has the focus. In Markdown files they come before what the same keys do elsewhere ({{keys:markdown.toggleBold}} is Bold here, and goes to a declaration in other files), as in IntelliJ. As in IntelliJ, bold, italic and strikethrough don't apply in a link, a code span or a code block (nor Code in a link or a code block): there the keys do what they do elsewhere, so {{keys:markdown.toggleBold}} on a link goes to its target. Bold and italic are written with `*`, or with `_` if you choose **Underscores** for **Emphasis style** in Settings ▸ Editor ▸ Smart Keys ▸ Markdown. To hide the toolbar, turn on **Markdown: hide floating toolbar** in Settings ▸ Advanced Settings.
 
 ## Inserting
 
@@ -103,7 +103,7 @@ With the caret in a table, {{action:editor.showIntentionActions}} offers what to
 
 A shell code block (` ```sh `, `bash`, `zsh`, `shell` or `console`) gets a ▶ in the gutter beside each command, and one on its first line that runs all of them in turn. In a `console` block only the lines starting with `$ ` are commands; the others are output. A command continued with `\` on the next lines is run whole.
 
-Clicking ▶ (or {{action:run.runContext}} on the line) runs the command through your shell, in the document's folder, as a **Shell Command** configuration you can save and change in Edit Configurations. In Settings ▸ Languages & Frameworks ▸ Markdown, **Run commands from** chooses the document's folder or the project's, and **Detect commands that can be run right from Markdown files** turns the ▶s off.
+Clicking ▶ (or {{action:run.runContext}} on the line) runs the command as it's written (spaces in quotes kept) through your shell, in the document's folder, as a **Shell Command** configuration you can save and change in Edit Configurations. In Settings ▸ Languages & Frameworks ▸ Markdown, **Run commands from** chooses the document's folder or the project's, and **Detect commands that can be run right from Markdown files** turns the ▶s off; each project's windows keep their own. A block's ▶ runs its commands in turn and stops at the first that fails; when your shell isn't a POSIX one (fish, csh), they run in `/bin/sh`.
 
 ## Reformat, wrapping and Fill Paragraph
 
@@ -113,6 +113,6 @@ Clicking ▶ (or {{action:run.runContext}} on the line) runs the command through
 - **Blank lines:** around headings, around block elements (code blocks, tables, rules, HTML), and between paragraphs (the most kept).
 - **Spaces:** exactly one between words, after a heading's `#`s, after a list marker and after a quote's `>`.
 
-Code blocks, HTML and front matter are left as they are. With **Wrap on typing** on, a line breaks as you type past the margin, the next line starting where a list item's text starts or with a quote's `>`.
+Code blocks (in quotes and list items too), HTML, front matter (`---` YAML and `+++` TOML), `$$` math, setext headings and link definitions are left as they are, and so are tables and headings inside quotes and list items. A file's line endings, and whether it ends with a newline, are kept. Reformatting a selection ({{action:editor.reformatCode}} with text selected) formats only the blocks the selection touches: whole paragraphs, lists, quotes or tables. With **Wrap on typing** on, a line breaks as you type past the margin, the next line starting where a list item's text starts or with a quote's `>`.
 
-**Edit ▸ Fill Paragraph** joins the paragraph at the caret (or the list item, or the quote's paragraph) and fills it to the margin, whatever **Wrap long text** says.
+{{action:editor.fillParagraph}} (in the Edit menu) joins the paragraph at the caret (or the list item, or the quote's paragraph) and fills it to the margin, whatever **Wrap long text** says.

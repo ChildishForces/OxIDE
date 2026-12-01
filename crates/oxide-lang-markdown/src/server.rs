@@ -3,7 +3,8 @@
 //! complete, go to their target, are found as a heading's usages and
 //! follow it when it's renamed, and links follow files that move.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Read, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -60,6 +61,19 @@ pub struct Server {
     open: HashMap<PathBuf, String>,
     /// Formatting settings (D-679), from the client's.
     pub settings: Value,
+    /// The documents on disk and their text, read once and kept until
+    /// the client says they changed (D-688).
+    disk: RefCell<Disk>,
+}
+
+/// What the server read from the disk: the project's documents (`None`
+/// until listed, or after files came or went) and their text.
+#[derive(Default)]
+struct Disk {
+    files: Option<Vec<PathBuf>>,
+    texts: HashMap<PathBuf, Option<String>>,
+    /// How many times the project was walked (for tests).
+    walks: usize,
 }
 
 /// A place in a document a request is about.
@@ -112,6 +126,10 @@ impl Server {
                 }
                 return None;
             }
+            "workspace/didChangeWatchedFiles" => {
+                self.files_changed(p);
+                return None;
+            }
             "textDocument/didOpen" => {
                 if let Some(path) = uri(&p["textDocument"]) {
                     let text = p["textDocument"]["text"].as_str().unwrap_or("").to_string();
@@ -131,6 +149,8 @@ impl Server {
             }
             "textDocument/didClose" => {
                 if let Some(path) = uri(&p["textDocument"]) {
+                    // Saved or not, the disk's text is read again.
+                    self.disk.borrow_mut().texts.remove(&path);
                     self.open.remove(&path);
                 }
                 return None;
@@ -198,37 +218,87 @@ impl Server {
         Some((path, text, at))
     }
 
-    /// A document's text: as open, else from the disk.
+    /// A document's text: as open, else from the disk (read once, kept
+    /// until it changes).
     fn text(&self, path: &Path) -> Option<String> {
-        self.open
-            .get(path)
-            .cloned()
-            .or_else(|| std::fs::read_to_string(path).ok())
+        if let Some(t) = self.open.get(path) {
+            return Some(t.clone());
+        }
+        self.disk
+            .borrow_mut()
+            .texts
+            .entry(path.to_path_buf())
+            .or_insert_with(|| std::fs::read_to_string(path).ok())
+            .clone()
     }
 
-    /// The project's Markdown documents (open ones too).
-    fn documents(&self) -> Vec<PathBuf> {
-        let mut out: Vec<PathBuf> = self.open.keys().cloned().collect();
-        let mut stack = vec![self.root.clone()];
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
+    /// Files changed on disk (`workspace/didChangeWatchedFiles`): their
+    /// text read again, and the list of documents made again when one
+    /// came or went.
+    fn files_changed(&self, p: &Value) {
+        let mut disk = self.disk.borrow_mut();
+        for c in p["changes"].as_array().into_iter().flatten() {
+            let Some(path) = c["uri"].as_str().and_then(uri_to_path) else {
                 continue;
             };
-            for e in entries.flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                let Ok(kind) = e.file_type() else { continue };
-                if kind.is_dir() {
-                    if !name.starts_with('.') && !SKIPPED.contains(&name.as_str()) {
-                        stack.push(e.path());
-                    }
-                } else if crate::is_markdown(&e.path()) && !out.contains(&e.path()) {
-                    out.push(e.path());
-                }
-                if out.len() >= MAX_FILES {
-                    return out;
-                }
+            disk.texts.retain(|k, _| !k.starts_with(&path));
+            let listed = disk
+                .files
+                .as_ref()
+                .is_some_and(|f| f.binary_search(&path).is_ok());
+            let kind = c["type"].as_u64().unwrap_or(2);
+            // Created or deleted, or changed but not a document we know (a
+            // new one, or a folder).
+            if kind != 2 || !listed {
+                disk.files = None;
             }
         }
+    }
+
+    /// Whether `root` may be searched: never the home folder or one
+    /// above it (a `.git` there made it the repository root).
+    fn searchable(root: &Path) -> bool {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        root.parent().is_some() && !home.is_some_and(|h| h.starts_with(root))
+    }
+
+    /// The project's Markdown documents (open ones too), sorted.
+    fn documents(&self) -> Vec<PathBuf> {
+        let mut disk = self.disk.borrow_mut();
+        if disk.files.is_none() {
+            disk.walks += 1;
+            let mut found: HashSet<PathBuf> = HashSet::new();
+            let mut stack = if Self::searchable(&self.root) {
+                vec![self.root.clone()]
+            } else {
+                Vec::new()
+            };
+            'walk: while let Some(dir) = stack.pop() {
+                let Ok(entries) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
+                for e in entries.flatten() {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    let Ok(kind) = e.file_type() else { continue };
+                    if kind.is_dir() {
+                        if !name.starts_with('.') && !SKIPPED.contains(&name.as_str()) {
+                            stack.push(e.path());
+                        }
+                    } else if crate::is_markdown(&e.path()) {
+                        found.insert(e.path());
+                        if found.len() >= MAX_FILES {
+                            break 'walk;
+                        }
+                    }
+                }
+            }
+            let mut files: Vec<PathBuf> = found.into_iter().collect();
+            files.sort();
+            disk.files = Some(files);
+        }
+        let mut out: HashSet<PathBuf> = self.open.keys().cloned().collect();
+        out.extend(disk.files.iter().flatten().cloned());
+        let mut out: Vec<PathBuf> = out.into_iter().collect();
         out.sort();
         out
     }
@@ -244,14 +314,15 @@ impl Server {
     fn target_at(&self, path: &Path, text: &str, at: usize) -> Option<Target> {
         let doc = links::parse(text);
         let line = text[..at.min(text.len())].matches('\n').count();
-        if let Some(h) = doc
-            .headings
-            .iter()
-            .find(|h| h.line == line || (h.text_range.start <= at && at <= h.text_range.end))
-        {
+        // A link first: one in a heading is followed, not the heading
+        // (D-688).
+        let Some(link) = Self::link_at(&doc, at) else {
+            let h = doc
+                .headings
+                .iter()
+                .find(|h| h.line == line || (h.text_range.start <= at && at <= h.text_range.end))?;
             return Some(Target::Heading(path.to_path_buf(), h.anchor.clone()));
-        }
-        let link = Self::link_at(&doc, at)?;
+        };
         if let Some((label, r)) = &link.label
             && (r.start <= at && at <= r.end || link.kind == LinkKind::Reference)
             && !(link.kind == LinkKind::Definition && at >= link.dest_range.start)
@@ -443,6 +514,11 @@ impl Server {
                 let doc = links::parse(&t);
                 let h = doc.heading(anchor)?.clone();
                 add(file, &t, h.text_range.clone(), name.to_string());
+                // An explicit id (`{#id}`) stays, and so do the links to
+                // it (D-688).
+                if h.explicit_id {
+                    return Some(workspace_edit(edits));
+                }
                 // The new anchor: as GitHub would number it among the
                 // document's other headings.
                 let mut taken: Vec<String> = doc
@@ -795,7 +871,23 @@ mod tests {
         position(text, text.find(needle).unwrap() + k)
     }
 
-    fn project() -> (PathBuf, Server) {
+    /// A temporary project folder, deleted when dropped.
+    struct Tmp(PathBuf);
+
+    impl std::ops::Deref for Tmp {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn project() -> (Tmp, Server) {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "oxide-md-server-{}-{}",
@@ -819,7 +911,99 @@ mod tests {
         std::fs::write(dir.join("docs/img/logo.png"), "").unwrap();
         let mut s = Server::new(&dir);
         s.handle("initialize", &json!({ "rootUri": path_to_uri(&dir) }));
-        (dir, s)
+        (Tmp(dir), s)
+    }
+
+    /// A heading with an explicit id renamed: its links stay; a link in a
+    /// heading is followed; documents are listed once and read again only
+    /// once the client says files changed (D-688).
+    #[test]
+    fn explicit_ids_links_in_headings_and_the_disk() {
+        let (dir, mut s) = project();
+        let a = dir.join("a.md");
+        let text =
+            "# Title {#custom}\n\nSee [t](#custom).\n\n## See [b](docs/guide.md#install-it)\n";
+        std::fs::write(&a, text).unwrap();
+        s.handle(
+            "textDocument/didOpen",
+            &json!({ "textDocument": { "uri": path_to_uri(&a), "text": text } }),
+        );
+        let r = req(&mut s, "textDocument/rename", &a, text, "Title", 1);
+        let edits = &r["changes"][path_to_uri(&a)];
+        assert_eq!(edits.as_array().unwrap().len(), 1, "{r}");
+        assert_eq!(edits[0]["newText"], json!("Installing"));
+        assert_eq!(edits[0]["range"]["start"]["line"], json!(0));
+        // Go to Declaration on the link in the heading: the guide.
+        let d = req(&mut s, "textDocument/definition", &a, text, "guide.md", 2);
+        assert_eq!(d["uri"], json!(path_to_uri(&dir.join("docs/guide.md"))));
+        // Find Usages twice: the project walked once.
+        let readme = dir.join("README.md");
+        let rt = std::fs::read_to_string(&readme).unwrap();
+        req(
+            &mut s,
+            "textDocument/references",
+            &readme,
+            &rt,
+            "## Usage",
+            4,
+        );
+        req(
+            &mut s,
+            "textDocument/references",
+            &readme,
+            &rt,
+            "## Usage",
+            4,
+        );
+        assert_eq!(s.disk.borrow().walks, 1);
+        // A new document: found once the client says so.
+        let new = dir.join("new.md");
+        std::fs::write(&new, "[u](README.md#usage)\n").unwrap();
+        let n = req(
+            &mut s,
+            "textDocument/references",
+            &readme,
+            &rt,
+            "## Usage",
+            4,
+        );
+        assert!(!n.to_string().contains("new.md"));
+        s.handle(
+            "workspace/didChangeWatchedFiles",
+            &json!({ "changes": [{ "uri": path_to_uri(&new), "type": 1 }] }),
+        );
+        let n = req(
+            &mut s,
+            "textDocument/references",
+            &readme,
+            &rt,
+            "## Usage",
+            4,
+        );
+        assert!(n.to_string().contains("new.md"), "{n}");
+        assert_eq!(s.disk.borrow().walks, 2);
+        // Changed: read again.
+        std::fs::write(&new, "nothing\n").unwrap();
+        s.handle(
+            "workspace/didChangeWatchedFiles",
+            &json!({ "changes": [{ "uri": path_to_uri(&new), "type": 2 }] }),
+        );
+        let n = req(
+            &mut s,
+            "textDocument/references",
+            &readme,
+            &rt,
+            "## Usage",
+            4,
+        );
+        assert!(!n.to_string().contains("new.md"), "{n}");
+        assert_eq!(s.disk.borrow().walks, 2);
+        // The home folder is never searched.
+        if let Some(home) = std::env::var_os("HOME") {
+            assert!(!Server::searchable(Path::new(&home)));
+            assert!(!Server::searchable(Path::new("/")));
+        }
+        assert!(Server::searchable(&dir));
     }
 
     fn req(s: &mut Server, method: &str, file: &Path, text: &str, needle: &str, k: usize) -> Value {

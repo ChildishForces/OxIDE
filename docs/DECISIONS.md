@@ -10124,11 +10124,11 @@ GAPS.md §5 "Links to files and headers: completion, navigation, Find Usages, Re
   - Completion also triggers on a server's own `triggerCharacters` (`LspClient::trigger_characters`), not only `.` and `::`.
 - **Why a server and not marksman:** it's pure Rust, in the language's crate, with nothing to install. It reads links the way the preview reads Markdown (pulldown-cmark), and anchors the way GitHub writes them.
 - **The server (`oxide-lang-markdown/src/server.rs`, `links.rs`):**
-  - incremental sync of open documents; other documents read from disk, under the repository root, skipping hidden folders, `node_modules`, `target`, `build`, `dist`, `out` and `vendor`;
-  - completion of paths (relative, or `/` for the root; folders re-trigger), `#anchors` of the named file or this one, and reference labels;
+  - incremental sync of open documents; other documents read from disk (each search read them all again until D-688 kept them, and a `.git` in the home folder made it walk the home folder (corrected D-688)), under the repository root, skipping hidden folders, `node_modules`, `target`, `build`, `dist`, `out` and `vendor`;
+  - completion of paths (relative, or `/` for the root; folders re-trigger: nothing handled that until D-685 (corrected D-685)), `#anchors` of the named file or this one, and reference labels;
   - definition: a file, the heading an anchor names, or a reference's definition;
   - references: a heading's links in every document, or a file's;
-  - prepareRename and rename: a heading's text plus every link's anchor, GitHub's `-1` numbering kept; a reference label renamed across the document;
+  - prepareRename and rename: a heading's text plus every link's anchor, GitHub's `-1` numbering kept (a heading with an explicit `{#id}` broke its links until D-688 (corrected D-688)); a reference label renamed across the document;
   - `workspace/willRenameFiles`: links to moved files, and a moved document's own relative links.
 - **Verified:**
   - server tests on a temporary project: definition to another file's heading, to this one's, and through a path+anchor; three usages of a heading; rename edits in two files; completion of a folder's entries and another file's anchors; links after a move; UTF-16 positions round-trip.
@@ -10172,7 +10172,7 @@ GAPS.md §5 "Preview scroll sync" (Medium). D-316 said the preview didn't scroll
   - `sync_scroll`, the setting key that turns syncing on. Markdown's is **Sync scroll in the editor and preview** (Languages & Frameworks ▸ Markdown, on, as IntelliJ's).
   - `anchor_line` (D-672).
 - **`DocPopup::y_of_source(byte)`** gives the y of the block holding a source offset, interpolated within it toward the next block.
-- **`EditorArea::sync_previews`:** in Editor and Preview mode, when the editor's scroll or text changed, the byte at the editor's top row is found and the preview's `ScrollView` is set so that block sits at its top (at 0 when the editor is at the top). The whole pane is invalidated, which `set_offset_y` requires. It's computed only on a change, once the preview is laid out.
+- **`EditorArea::sync_previews`:** in Editor and Preview mode, when the editor's scroll or text changed, the byte at the editor's top row is found and the preview's `ScrollView` is set so that block sits at its top (at 0 when the editor is at the top). The whole pane is invalidated, which `set_offset_y` requires. It's computed only on a change, once the preview is laid out. (Corrected D-688: invalidating the whole pane on each scrolled frame was the cost, not a need; it now blits with `ScrollView::scroll_to_y`.)
 - **Not as IntelliJ:** it goes one way only, editor to preview.
 - **Verified:** live snapshot. With the editor scrolled to line 21 (the screenshot image), the preview showed the image at its top.
 
@@ -10185,11 +10185,11 @@ GAPS.md §5 "List smart keys" (Medium) and part of "Table editing".
   - The editor asks it for ⇧Enter (Start New Line) and ⇧Tab (which did nothing outside snippets).
 - **In the workbench:** `KeysContribution { extensions, make: fn(&Settings) -> Option<KeyHook> }` in `LanguageContributions::keys`. It's installed on open and again when settings change.
 - **Markdown (`keys.rs`, `table.rs`)**, following IntelliJ's Smart Keys ▸ Markdown (all eight settings, on by default; plus Emphasis style for D-675):
-  - Enter continues a list: the same bullet, the next number, an empty task box; it renumbers the items after it. On an empty item it ends the list, and it continues `>` quotes.
+  - Enter continues a list: the same bullet, the next number, an empty task box; it renumbers the items after it. On an empty item it ends the list (a nested one deleted its whole line; it moves out a level since D-686 (corrected D-686)), and it continues `>` quotes.
   - Backspace after a bullet removes it.
   - Tab and ⇧Tab move an item under the previous one, at its text column (a task box counts as text), and out again. A numbered item moved in restarts at 1.
   - Tables: typing realigns the table (IntelliJ's Aligned style: padded to the widest cell, by the delimiter's alignment). Tab and ⇧Tab move between cells (a new row past the last), ⇧Enter adds a row, and Enter in a cell writes `<br/>`.
-  - Nothing happens inside fenced code.
+  - Nothing happens inside fenced code (found by scanning every line above on each keystroke, 34 ms at 100,000 lines, until D-682 (corrected D-682)).
 - **Verified:**
   - tests: list Enter (bullets, tasks, numbers with renumbering, a split, an empty item, quotes, not in code); Backspace with renumbering; Tab and ⇧Tab nesting (one test caught task items nesting at 6 instead of 2 columns, which made the preview read them as text: fixed); table typing, Tab, ⇧Tab, Tab past the end, ⇧Enter and `<br/>`.
   - live snapshot: Enter continued a task list, and Tab nested the new item.
@@ -10203,8 +10203,8 @@ GAPS.md §5 "Floating formatting toolbar and shortcuts" (Medium). Nothing existe
   - It runs as a `CommandRun`: `Edit` (at once), `Grid` (after a size picker), `Form` (after a dialog), or `Choice` (after a menu).
   - It's given a `CommandCx` (path, text, byte selection, clipboard, settings) and returns a `CommandEdit` (byte edits and selections after them; several selections allowed).
 - **In the workbench (`editor_commands.rs`):**
-  - **Keys:** each command's keys are bound with `bind_first`, and the command validates only in its language's files. So ⌘B is Bold in Markdown and still Go to Declaration elsewhere, as in IntelliJ's macOS keymap. (Its plugin binds `control B` in `$default`, which the macOS keymap turns into ⌘B.)
-  - **The toolbar** (`FloatingToolbar`, an overlay above the selection) shows once a selection is made and the mouse has let go (`EditorView::is_dragging`), while the editor has focus. It goes when the selection does. It's checked each frame against (editor, selection, version, scroll), so it costs nothing when nothing changed. Buttons have tooltips with their keys; a `Choice` button opens its menu under it.
+  - **Keys:** each command's keys are bound with `bind_first`, and the command validates only in its language's files. So ⌘B is Bold in Markdown and still Go to Declaration elsewhere, as in IntelliJ's macOS keymap. (Corrected D-683, D-684: it also ran with another widget focused, and on a link ⌘B never reached Go to Declaration as IntelliJ's does.) (Its plugin binds `control B` in `$default`, which the macOS keymap turns into ⌘B.)
+  - **The toolbar** (`FloatingToolbar`, an overlay above the selection) shows once a selection is made and the mouse has let go (`EditorView::is_dragging`), while the editor has focus. It goes when the selection does. It's checked each frame against (editor, selection, version, scroll), so it costs nothing when nothing changed. (Corrected D-683: while scrolling with a selection it was closed and made again every frame, copying the buffer, and could sit outside the editor.) Buttons have tooltips with their keys; a `Choice` button opens its menu under it.
   - `Buffer::set_selections` / `EditorView::set_selections` (new) apply a command's selections.
   - The keys and titles also go into `oxide mcp`'s docs table.
 - **Markdown (`commands.rs`), as IntelliJ's `Markdown.Toolbar.Floating`:**
@@ -10249,7 +10249,7 @@ GAPS.md §5 (Medium).
 - **`RunnableKind::Command { command }`** (new): a command line written in a file. The other languages' `match`es over runnables say that it isn't theirs.
 - **Markdown (`run.rs`):**
   - **Runnables:** each command in ` ```sh `/`bash`/`zsh`/`shell`/`console`/`shell-session`/`fish`/`ksh` blocks, with `\` continuations joined and comments skipped. In `console` blocks only `$ ` lines are commands. The fence line gets all of the block's commands.
-  - **A Shell Command configuration type:** the command and a working directory, run through `$SHELL -c` (`cmd /C` on Windows). Several lines run in turn under `set -e`.
+  - **A Shell Command configuration type:** the command and a working directory, run through `$SHELL -c` (`cmd /C` on Windows). Several lines run in turn under `set -e` (which broke under fish or csh; `/bin/sh` then since D-687, and commands' spaces, collapsed here, are kept (corrected D-687)).
   - **Settings, as IntelliJ's:** Detect commands that can be run right from Markdown files (on); Run commands from: Markdown file parent directory (the default) or Project directory.
   - Neither a runnable nor `FromRunnable` is given the settings, so `run::observe` keeps the two it needs when the key hook is made (`KeysContribution::make` runs on open and on every settings change).
 - **Not as IntelliJ:** IntelliJ also matches commands against its Run Anything providers (`cargo build` becomes a Cargo configuration). Here every command runs as a shell command.
@@ -10263,7 +10263,7 @@ GAPS.md §5 "Reformat, hard wrap and Fill Paragraph" (Medium), first part.
   - **Wrapping:** Hard wrap at (0 means the editor's right margin), Wrap long text (off), Wrap on typing (off), Wrap text inside block quotes, Keep line breaks inside text blocks, Insert block quote arrows, Format tables, Table style (Aligned, Compact or Tight);
   - **Blank lines:** around header, around block elements, between paragraphs (1 each);
   - **Spaces:** between words, after the header symbol, after the list marker, after the blockquote marker.
-  - Code blocks, HTML, indented code, setext headings and front matter are left as they are.
+  - Code blocks, HTML, indented code, setext headings and front matter are left as they are. (Corrected D-681: only at the top level and only `---` front matter; code in quotes and list items, `+++` front matter and math were changed, and `rangeFormatting` formatted the whole document.)
 - **Through the server:** `textDocument/formatting` and `rangeFormatting`, answered with one edit for the lines that changed. The style is pushed by a `ServerConfig` (`format::configure`), so Reformat Code, reformat on save and commit checks all use it.
 - **Wrap on typing:** the key hook (D-674) breaks the line at the last space before the margin when a character goes past it. The new line starts at a list item's text column, or with a quote's `>`.
 - **Not as IntelliJ:** "Use fixed indents for sublists" and the Tabs and Indents group aren't Markdown settings here; the editor's indent applies. "Exactly one space after the list marker" is applied only to markers followed by 2–4 spaces, so nested items' content isn't moved.
@@ -10274,7 +10274,7 @@ GAPS.md §5 "Reformat, hard wrap and Fill Paragraph" (Medium), first part.
 The rest of the same gap.
 
 - **A platform action, `editor.fillParagraph`** ("Fill Paragraph", in the Edit menu after Join Lines; no keys, as IntelliJ's).
-- **In any file:** the plain text or line comment around the caret (lines sharing the indent and comment marker, up to blank ones) is joined and filled to the right margin (`editor_commands::fill_text`).
+- **In any file:** the plain text or line comment around the caret (lines sharing the indent and comment marker, up to blank ones) is joined and filled to the right margin (`editor_commands::fill_text`). (Corrected D-689: in code it joined code lines and mangled `///`; it fills only comments and plain-text files now.)
 - **A language may fill its own way:** a command on the same action wins in its files. Markdown's fills the paragraph, list item or quote's paragraph at the caret to its margin, keeping markers, list continuation indents and `>`s, whatever Wrap long text says.
 - **Verified:** unit tests (a comment filled at 14 columns, plain text joined, nothing on a blank line; a Markdown paragraph joined and filled at two margins, nothing on a heading).
 
@@ -10469,6 +10469,80 @@ Joins two parallel S13 branches once both had merged (D-712's Inspect Code, D-73
 - **On named scopes:** the dialog offers every scope, predefined and the user's (`InspectScope::Named`, a `scopes::Matcher`). Their files are the project's files that the scope matches, walked off the UI thread like the others. This was one of D-712's "not built" items.
 - **Still not built:** per-scope severities in inspection profiles.
 - **Verified:** the Project view's test. Inspect Code on `src` offered Directory(`src`) first and Project Files among the scopes. A `file:src/handlers//*` scope gave only the files under `src/handlers`.
+
+### D-681 · Markdown's Reformat Code reads blocks as the preview does, and formats only what a range touches
+
+A review of S10 (D-670 to D-680) found Reformat Code changing code and meaning: fenced code in a quote collapsed (`> echo   a    b`), indented code in a list item collapsed, a ```` ````md ```` fence closed by the ```` ``` ```` inside it, `+++` TOML front matter and `$$` math reformatted, consecutive link definitions joined when wrapping, a `(` that never closes gluing the rest of a paragraph into one word, and `rangeFormatting` formatting the whole document.
+
+- **Lines are classified from pulldown-cmark's blocks** (`format::classify`, with the preview's options plus `+++` front matter and math), not line heuristics: code blocks, HTML blocks, front matter and paragraphs holding display math are left as they are, wherever they are; tables, rules and headings inside a quote or list item are too (a heading in an item stays text at its indent); link reference definitions (`Kind::Definition`) are kept as written and spaced as text.
+- **No blank line is added inside a quote or list item**, and none is ever taken away where there was one (that would join two blocks).
+- **Code spans** are a backtick run to the next run of the same length (`code_spans`), so ``` ``a ` b`` ``` keeps its spaces; **a link's destination** is kept whole only from `](` to its matching `)`.
+- **Line endings** (CRLF) and a missing last newline are kept.
+- **Range formatting** formats the top-level blocks the range touches (a whole paragraph, list, quote or table; `format::top_blocks`) as a document of their own, and nothing else.
+- **Verified:** tests `code_and_verbatim_blocks_are_kept`, `definitions_and_parens_when_wrapping`, `range_formatting_is_its_blocks`; the reviewer's scratch tests (formatting cases, idempotence, a fuzz of every command at every offset) ran clean and weren't kept.
+
+### D-682 · Markdown's keys don't read the document on each keystroke
+
+Each keystroke in a Markdown file scanned every line above the caret for fences on the UI thread (34 ms at the end of 100,000 lines, the review measured).
+
+- **`keys::handle` first asks the line alone** whether the key could do anything of its own (a table row, a list item, a quote, Wrap on typing past the margin); a letter in prose returns at once.
+- **When it must know whether a fence holds the line**, `fence_open` reads the rope's chunks, passing over each line that can't be a fence after its first bytes (`memchr` to the next line; `memchr` added, pure Rust). Fences are read as CommonMark reads them: the closing one has the opening's character and is at least as long, and a backtick fence's info string has no backticks.
+- **Measured** (test profile, optimized; 100,001 lines, caret at the end): a letter 2.5 µs, Enter in a list item 0.57 ms (was 34 ms for any key).
+- **Not done:** asking the syntax tree instead. The key hook (D-674) gets only the text; the scan is fast enough that it isn't needed.
+- **Verified:** tests `keys_are_cheap_in_long_documents`, `fences_are_read_as_commonmark_does` (every chunk split of a document).
+
+### D-683 · Languages' editor commands act only in the editor with the focus; the floating toolbar moves as it scrolls
+
+- **Focus:** a language's command, its Insert popup on Generate and Fill Paragraph run and validate only when the active editor has the focus (`tree.focused()`; for validating, which has no tree, `EditorCommands::focused`, kept each frame). Before, ⌘B with the Project view or a search field focused made text bold in the last Markdown editor.
+- **The toolbar** (`sync_toolbar`) is keyed by (editor, selection, version): its buttons, and the copy of the text their `applies` needs, are worked out only when those change. Scrolling moves it (`move_overlay`, its old and new places repainted with its shadow); while the selection's start is out of the editor's view it's hidden, and shown again when it's back. Before, it was closed and made again every frame while scrolling, copying the whole buffer each time, and could sit outside the editor.
+- **Verified:** test `language_commands_need_the_focus_and_the_toolbar_moves` (focus elsewhere: no edit, no validation; toolbar moved 6 px with the same overlay, hidden scrolled out, back again), and `language_editor_commands` (now laid out and drawn, as the toolbar needs the editor's place).
+
+### D-684 · Markdown's Bold, Italic, Strikethrough and Code don't apply in links and code, as IntelliJ's
+
+D-675 bound ⌘B to Bold ahead of Go to Declaration, so in Markdown ⌘B never reached a link's target, though the user docs said to press it.
+
+- **IntelliJ** (`BaseToggleStateAction.isSelected`) disables the toggles when the caret or selection is in link text, a label, a destination, an autolink, a code span or a code fence; with no selection elsewhere they apply to the word at the caret. A disabled action lets the keymap's next one run.
+- **Here:** the commands have `applies` (`styles_apply`; `code_apply` allows a code span, where Code takes the backticks off), reading the paragraph around each end of the selection with pulldown-cmark (any `[x][y]` counted as a link) and the text above for fences. The workbench's `perform_action_without_cx` now asks a command's `applies` and returns false when it doesn't apply, so the keymap goes on: ⌘B on a link is Go to Declaration.
+- **Not as IntelliJ:** menus (validated without the tree or text) still show these enabled on a link; choosing one there does nothing.
+- **Verified:** tests `styles_apply_outside_links_and_code`, and the workbench test of D-683 (a command that doesn't apply returns false).
+
+### D-685 · Completion opens again after an item that asks for it
+
+The Markdown server's folder items carried `editor.action.triggerSuggest` (D-671 said "folders re-trigger"), but nothing handled it.
+
+- **`oxide_lsp::CompletionItem::retrigger`** is set for an item whose `command` is `editor.action.triggerSuggest` (VS Code's, which servers use for this); `completion::Choice` carries it, accepting such an item sets `Completion::take_retrigger`, and the workbench asks for completion again in that editor as ⌃Space would (`complete_now`). Generic: any server's items get it.
+- **Verified:** tests `completion_items_that_ask_again` (oxide-lsp) and `an_accepted_folder_asks_again` (accepting through the lookup).
+
+### D-686 · Enter on an empty nested list item moves it out a level
+
+IntelliJ's `MarkdownListEnterHandlerDelegate`: an empty top-level item is removed; an empty nested one is unindented, as ⇧Tab. D-674 deleted the whole line, indent included.
+
+- **Now** the item goes level with its parent, keeping its marker and task box, numbered after the parent when both are numbered; Enter again on a top-level empty item ends the list as before.
+- **Verified:** test `enter_on_an_empty_nested_item_outdents`.
+
+### D-687 · Commands run from Markdown: as written, under a POSIX shell for several, settings per project
+
+- **Commands are kept as written:** D-678 collapsed runs of spaces, which changed quoted arguments (`echo "a  b"`). Only `\` continuations are joined.
+- **Several lines** run under `set -e`, which only POSIX shells know: when `$SHELL` isn't one (fish, csh, nu…) they run in `/bin/sh`. A single command still runs in the user's shell.
+- **The two settings** commands need (detect, run from) were statics shared by every window: they're kept per project root now (`run::observe` reads `Settings::root`), a file taking its project's.
+- **Verified:** test `commands_settings_and_shells` (spaces kept, two projects' settings, which shells are POSIX).
+
+### D-688 · The Markdown server: explicit ids, links in headings, what it reads from disk; the preview's scroll and theme
+
+- **Renaming a heading with an explicit id** (`{#custom}`) renames its text only: links name the id, which doesn't change (`Heading::explicit_id`). Before, they were changed to the new text's anchor and broke.
+- **A link inside a heading** is followed (definition, usages): the link is looked for before the heading.
+- **What it reads:** the list of documents and their texts are kept (`Disk`) and read again only when the client says files changed: the language server now has `watch_files` (D-478's `didChangeWatchedFiles`), and closing a document drops its kept text. The walk deduplicates with a `HashSet` (it was O(n²) up to 20,000 files). Before, every Find Usages, rename and moved file walked and read the repository again.
+- **Never the home folder:** a `.git` in the home folder (dotfiles) made it the repository root, and the server walked the whole home folder. Markdown's `root_for` uses the document's folder then, and the server never walks the home folder or one above it.
+- **The preview's scroll sync** scrolls with `ScrollView::scroll_to_y` (new, `oxide-ui`): the drawn pixels move and only the exposed strip and the scrollbar repaint, as a gesture does. D-673 invalidated the whole pane on every scrolled frame.
+- **The preview's colours on a theme switch:** a `DocPopup`'s link, quote and text colours were fixed when its Markdown was read. It keeps its Markdown and reads it again in `theme_changed`.
+- **Verified:** tests `explicit_ids_links_in_headings_and_the_disk` (also: walked once for two searches, a new file found after `didChangeWatchedFiles`, a changed one read again; the home folder not searchable), `scrolled_from_outside_with_a_blit`, `theme_changes_read_the_text_again`. Server tests now delete their folders.
+
+### D-689 · Fill Paragraph fills only comments and plain text; toolbar and picker shadows and accessibility
+
+- **Fill Paragraph in a file without a fill of its own** (D-680) joined code lines and mangled `///` doc comments. As IntelliJ's, it now fills only a line comment (every line of the paragraph starting, after its indent, with the same marker; the longest one: the language's token, more of its last character, then `!`: `///`, `//!`, `//`, `##`, `#`), or a paragraph in a plain-text file (one no grammar reads). Elsewhere it says "Nothing to fill here: only comments and plain text".
+- **`FloatingToolbar` and `GridPicker` declare `overdraw()`** for their shadows (16 px), which they drew outside their bounds. The toolbar exposes each button to accessibility (a pressable button, with "has menu" for Set Heading Level).
+- **Nits:** `EditorView::select_range`'s doc comment was on `is_dragging`; the user docs write ⇧Enter as `{{keys:editor.startNewLine}}` (Enter, Tab and Backspace stay words, as on the other pages: they are no actions with titles); the platform's Editor and File previews pages no longer name Markdown.
+- **Verified:** test `fill_never_touches_code`.
 
 ## Open Phase 0 items
 

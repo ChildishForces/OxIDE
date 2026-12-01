@@ -29,9 +29,22 @@ use crate::language::{
 /// A command: its contribution and its index there.
 pub type CommandId = (usize, usize);
 
-/// What the toolbar was shown for: the editor, its selection (chars),
-/// its text's version and its scroll.
-type ToolbarKey = (WidgetId, (usize, usize), u64, u32);
+/// What the toolbar was made for: the editor, its selection (chars) and
+/// its text's version. Scrolling only moves it (D-683).
+type ToolbarKey = (WidgetId, (usize, usize), u64);
+
+/// The floating toolbar for a selection: its buttons (group and
+/// command), its overlay while the selection's start is in view, and the
+/// anchor it was put at.
+struct Toolbar {
+    key: ToolbarKey,
+    items: Vec<(u8, CommandId)>,
+    overlay: Option<WidgetId>,
+    anchor: Rect,
+}
+
+/// Room around the toolbar's frame its shadow takes.
+const BAR_SHADOW: f32 = 16.0;
 
 /// A size picker's answer: rows and columns.
 type GridChoice = Rc<Cell<Option<(usize, usize)>>>;
@@ -40,9 +53,8 @@ type GridChoice = Rc<Cell<Option<(usize, usize)>>>;
 #[derive(Default)]
 pub struct EditorCommands {
     pub contribs: Vec<CommandsContribution>,
-    /// The floating toolbar: its overlay, what it was shown for (editor,
-    /// selection, version, scroll), and its buttons' commands.
-    toolbar: Option<(WidgetId, ToolbarKey, Vec<CommandId>)>,
+    /// The floating toolbar, while there's a selection to show it for.
+    toolbar: Option<Toolbar>,
     clicked: Rc<Cell<Option<(usize, Rect)>>>,
     /// A table's size picker showing: its overlay, the choice, the command.
     grid: Option<(WidgetId, GridChoice, CommandId, WidgetId)>,
@@ -51,6 +63,9 @@ pub struct EditorCommands {
     /// Where a toolbar button that opens a menu was (its menu goes under
     /// it).
     pub menu_at: Option<Rect>,
+    /// The widget with the focus, as of this frame (for validating
+    /// commands, which is asked without the tree; D-683).
+    pub focused: Option<WidgetId>,
 }
 
 impl EditorCommands {
@@ -97,8 +112,11 @@ impl EditorCommands {
 
     /// Close the toolbar.
     pub fn close_toolbar(&mut self, tree: &mut WidgetTree) {
-        if let Some((overlay, ..)) = self.toolbar.take() {
-            tree.close_overlay(overlay);
+        if let Some(Toolbar {
+            overlay: Some(o), ..
+        }) = self.toolbar.take()
+        {
+            tree.close_overlay(o);
         }
     }
 
@@ -133,53 +151,91 @@ impl EditorCommands {
             if r.is_empty() || e.buffer.has_extra_carets() || e.is_dragging() {
                 return None;
             }
-            Some((
-                c,
-                (
-                    editor,
-                    (r.start, r.end),
-                    e.buffer.version(),
-                    e.scroll_y.to_bits(),
-                ),
-            ))
+            Some((c, (editor, (r.start, r.end), e.buffer.version())))
         });
-        match (&self.toolbar, want) {
-            (Some((_, shown, _)), Some((_, key))) if *shown == key => {}
-            (_, None) => self.close_toolbar(tree),
-            (_, Some((c, key))) => {
-                self.close_toolbar(tree);
-                let (editor, (start, end), ..) = key;
-                let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
-                    return clicked;
-                };
-                let text = e.buffer.text();
-                let rope = e.buffer.rope().clone();
-                let anchor = e.char_rect(start.min(end));
-                let selection = rope.char_to_byte(start)..rope.char_to_byte(end);
-                let cx = CommandCx {
-                    path: Path::new(""),
-                    text: &text,
-                    selection,
-                    clipboard: None,
-                    settings,
-                };
-                let mut items: Vec<(u8, CommandId)> = self.contribs[c]
-                    .commands
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, cmd)| {
-                        let g = cmd.toolbar?;
-                        cmd.applies.is_none_or(|f| f(&cx)).then_some((g, (c, i)))
-                    })
-                    .collect();
-                items.sort_by_key(|(g, _)| *g);
-                if items.is_empty() {
-                    return clicked;
+        let Some((c, key)) = want else {
+            self.close_toolbar(tree);
+            return clicked;
+        };
+        // A new selection or text: its buttons, from the commands that
+        // apply there. The text is read only then, not as it scrolls.
+        if self.toolbar.as_ref().is_none_or(|t| t.key != key) {
+            self.close_toolbar(tree);
+            let (editor, (start, end), _) = key;
+            let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+                return clicked;
+            };
+            let text = e.buffer.text();
+            let rope = e.buffer.rope().clone();
+            let selection = rope.char_to_byte(start)..rope.char_to_byte(end);
+            let cx = CommandCx {
+                path: Path::new(""),
+                text: &text,
+                selection,
+                clipboard: None,
+                settings,
+            };
+            let mut items: Vec<(u8, CommandId)> = self.contribs[c]
+                .commands
+                .iter()
+                .enumerate()
+                .filter_map(|(i, cmd)| {
+                    let g = cmd.toolbar?;
+                    cmd.applies.is_none_or(|f| f(&cx)).then_some((g, (c, i)))
+                })
+                .collect();
+            items.sort_by_key(|(g, _)| *g);
+            self.toolbar = Some(Toolbar {
+                key,
+                items,
+                overlay: None,
+                anchor: Rect::default(),
+            });
+        }
+        let Some(bar) = self.toolbar.as_mut() else {
+            return clicked;
+        };
+        if bar.items.is_empty() {
+            return clicked;
+        }
+        // Over the selection's start while that's in view; hidden while
+        // it's scrolled out (D-683).
+        let (editor, (start, end), _) = key;
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return clicked;
+        };
+        let anchor = e.char_rect(start.min(end));
+        let view = tree.frame(editor);
+        let visible = anchor.y >= view.y && anchor.y + anchor.h <= view.y + view.h;
+        match (bar.overlay, visible) {
+            (Some(o), false) => {
+                tree.close_overlay(o);
+                bar.overlay = None;
+            }
+            (Some(o), true) if anchor != bar.anchor => {
+                // Moved: where it was and where it goes repainted.
+                let before = tree.frame(o);
+                let (dx, dy) = (anchor.x - bar.anchor.x, anchor.y - bar.anchor.y);
+                tree.move_overlay(o, anchor);
+                for r in [
+                    before,
+                    Rect::new(before.x + dx, before.y + dy, before.w, before.h),
+                ] {
+                    tree.invalidate(Rect::new(
+                        r.x - BAR_SHADOW,
+                        r.y - BAR_SHADOW,
+                        r.w + 2.0 * BAR_SHADOW,
+                        r.h + 2.0 * BAR_SHADOW,
+                    ));
                 }
-                let buttons: Vec<Button> = items
+                bar.anchor = anchor;
+            }
+            (None, true) => {
+                let buttons: Vec<Button> = bar
+                    .items
                     .iter()
                     .map(|(g, id)| {
-                        let cmd = self.get(*id);
+                        let cmd = &self.contribs[id.0].commands[id.1];
                         let keys = cmd.keys.map(|k| {
                             oxide_ui::kit::Keystroke::parse(k)
                                 .map(|k| k.display_mac())
@@ -196,9 +252,9 @@ impl EditorCommands {
                         }
                     })
                     .collect();
-                let bar = FloatingToolbar::new(buttons, self.clicked.clone());
-                let overlay = tree.show_overlay(
-                    bar,
+                let widget = FloatingToolbar::new(buttons, self.clicked.clone());
+                bar.overlay = Some(tree.show_overlay(
+                    widget,
                     anchor,
                     OverlayOptions {
                         placement: Placement::Above,
@@ -206,16 +262,19 @@ impl EditorCommands {
                         takes_keys_first: false,
                         dismiss_on_outside_click: false,
                     },
-                );
-                self.toolbar = Some((overlay, key, items.into_iter().map(|(_, id)| id).collect()));
+                ));
+                bar.anchor = anchor;
             }
+            _ => {}
         }
         clicked
     }
 
     /// The command of toolbar button `i`.
     pub fn toolbar_command(&self, i: usize) -> Option<CommandId> {
-        self.toolbar.as_ref()?.2.get(i).copied()
+        let t = self.toolbar.as_ref()?;
+        t.overlay?;
+        t.items.get(i).map(|(_, id)| *id)
     }
 
     /// Show the size picker for `id` at `anchor`.
@@ -335,40 +394,62 @@ pub fn apply(tree: &mut WidgetTree, editor: WidgetId, text: &str, edit: CommandE
     tree.invalidate(f);
 }
 
-/// The paragraph around byte `at` (lines with the same indent and line
-/// comment marker, between blank ones) joined and filled to `margin`:
-/// the edit, or `None` when there's nothing to fill or it's filled.
+/// A line comment's marker at the start of `rest`: the language's token
+/// and any more of its last character, then a `!` (`//`, `///`, `//!`;
+/// `#`, `##`), as IntelliJ tells doc comments from plain ones.
+fn comment_marker<'a>(rest: &'a str, token: &str) -> Option<&'a str> {
+    if token.is_empty() || !rest.starts_with(token) {
+        return None;
+    }
+    let last = token.chars().last()?;
+    let mut end = token.len();
+    end += rest[end..].chars().take_while(|c| *c == last).count() * last.len_utf8();
+    if rest[end..].starts_with('!') {
+        end += 1;
+    }
+    Some(&rest[..end])
+}
+
+/// Fill Paragraph (D-680, D-689) in a file whose language fills no way
+/// of its own: the line comment around byte `at` (lines with the same
+/// indent and the same marker, between blank ones), or in a plain-text
+/// file (`plain`) the paragraph, joined and filled to `margin`. Code is
+/// never touched, as in IntelliJ: the caret must be in a comment or
+/// plain text. `None` when there's nothing to fill or it's filled.
 pub fn fill_text(
     text: &str,
     at: usize,
     comment: Option<&str>,
+    plain: bool,
     margin: usize,
 ) -> Option<(std::ops::Range<usize>, String)> {
     let lines: Vec<&str> = text.split('\n').collect();
     let line = text[..at.min(text.len())].matches('\n').count();
-    // A line's prefix (indent, and the comment marker with its space) and
-    // its words.
-    let split = |l: &str| -> (String, String) {
+    // A line's prefix (indent, and the comment marker with its space),
+    // its body, and whether it's a comment.
+    let split = |l: &str| -> (String, String, bool) {
+        let l = l.strip_suffix('\r').unwrap_or(l);
         let indent = l.len() - l.trim_start().len();
         let mut p = l[..indent].to_string();
         let mut rest = &l[indent..];
-        if let Some(c) = comment
-            && let Some(r) = rest.strip_prefix(c)
-        {
-            p.push_str(c);
+        let mut is_comment = false;
+        if let Some(m) = comment.and_then(|c| comment_marker(rest, c)) {
+            p.push_str(m);
+            let r = &rest[m.len()..];
             let sp = r.len() - r.trim_start().len();
             p.push_str(&r[..sp]);
             rest = &r[sp..];
+            is_comment = true;
         }
-        (p, rest.trim_end().to_string())
+        (p, rest.trim_end().to_string(), is_comment)
     };
-    let (prefix, body) = split(lines.get(line)?);
-    if body.is_empty() {
+    let (prefix, body, is_comment) = split(lines.get(line)?);
+    if body.is_empty() || !(is_comment || plain) {
         return None;
     }
     let same = |l: &str| {
-        let (p, b) = split(l);
-        p == prefix && !b.is_empty()
+        let (p, b, c) = split(l);
+        p == prefix && c == is_comment && !b.is_empty()
     };
     let mut a = line;
     while a > 0 && same(lines[a - 1]) {
@@ -405,7 +486,7 @@ pub fn fill_text(
     }
     out.push(cur);
     let start: usize = lines[..a].iter().map(|l| l.len() + 1).sum();
-    let end = start + lines[a..b].join("\n").len();
+    let end = start + lines[a..b].join("\n").trim_end_matches('\r').len();
     let filled = out.join("\n");
     (filled != text[start..end]).then_some((start..end, filled))
 }
@@ -573,9 +654,42 @@ impl Widget for FloatingToolbar {
             .map(|btn| btn.title.clone())
     }
 
+    fn overdraw(&self) -> f32 {
+        // The shadow: 3 px down, blurred 10 (D-689).
+        BAR_SHADOW
+    }
+
     fn accessibility(&mut self, cx: &mut AccessCx) {
         cx.node.set_role(accesskit::Role::Toolbar);
         cx.node.set_label("Formatting");
+        // Each button, pressable (D-689).
+        for (i, (btn, r)) in self.buttons.iter().zip(self.rects(cx.bounds)).enumerate() {
+            let mut n = accesskit::Node::new(accesskit::Role::Button);
+            n.set_label(btn.title.as_str());
+            n.set_bounds(cx.rect(r));
+            n.add_action(accesskit::Action::Click);
+            if btn.menu {
+                n.set_has_popup(accesskit::HasPopup::Menu);
+            }
+            cx.add_virtual_child(i as u32, n);
+        }
+    }
+
+    fn accessibility_action(
+        &mut self,
+        cx: &mut EventCx,
+        action: accesskit::Action,
+        virtual_child: Option<u32>,
+    ) -> bool {
+        let Some(i) = virtual_child.map(|i| i as usize) else {
+            return false;
+        };
+        if action != accesskit::Action::Click || i >= self.buttons.len() {
+            return false;
+        }
+        let r = self.rects(cx.bounds())[i];
+        self.clicked.set(Some((i, r)));
+        true
     }
 
     oxide_ui::impl_as_any!();
@@ -737,6 +851,11 @@ impl Widget for GridPicker {
         .contains(action)
     }
 
+    fn overdraw(&self) -> f32 {
+        // The shadow: 4 px down, blurred 12 (D-689).
+        16.0
+    }
+
     fn accessibility(&mut self, cx: &mut AccessCx) {
         cx.node.set_role(accesskit::Role::Dialog);
         cx.node.set_label(format!(
@@ -887,8 +1006,15 @@ impl EditorCommands {
         self.grid.as_ref().map(|(_, c, ..)| c.clone())
     }
 
-    pub fn toolbar_for_tests(&self) -> Option<&[CommandId]> {
-        self.toolbar.as_ref().map(|(.., ids)| ids.as_slice())
+    pub fn toolbar_for_tests(&self) -> Option<Vec<CommandId>> {
+        let t = self.toolbar.as_ref()?;
+        t.overlay?;
+        Some(t.items.iter().map(|(_, id)| *id).collect())
+    }
+
+    /// The toolbar's overlay, while it shows.
+    pub fn toolbar_overlay_for_tests(&self) -> Option<WidgetId> {
+        self.toolbar.as_ref()?.overlay
     }
 
     pub fn click_toolbar_for_tests(&self, i: usize) {
@@ -914,6 +1040,36 @@ impl crate::Workbench {
             rope.char_to_byte(r.start)..rope.char_to_byte(r.end),
             anchor,
         ))
+    }
+
+    /// Whether command `id` applies at `editor`'s selection (its
+    /// `applies`; D-684).
+    pub(crate) fn command_applies(
+        &self,
+        tree: &mut WidgetTree,
+        id: CommandId,
+        editor: WidgetId,
+    ) -> bool {
+        let Some(applies) = self.commands.get(id).applies else {
+            return true;
+        };
+        let path = self
+            .editors
+            .docs
+            .iter()
+            .find(|d| d.editor == editor)
+            .map(|d| d.path.clone())
+            .unwrap_or_default();
+        let Some((text, selection, _)) = self.command_input(tree, editor) else {
+            return false;
+        };
+        applies(&CommandCx {
+            path: &path,
+            text: &text,
+            selection,
+            clipboard: None,
+            settings: &self.settings,
+        })
     }
 
     /// Run a language's editor command in the active editor (D-675): at
@@ -1046,7 +1202,15 @@ impl crate::Workbench {
         };
         let tokens = crate::language::comment_tokens(&self.comments, &path);
         let margin = self.settings.int("editor.right_margin").max(10) as usize;
-        match fill_text(&text, selection.start, tokens.line.as_deref(), margin) {
+        // Plain text: a file no language reads (D-689).
+        let plain = !self.syntax.has_grammar(&path);
+        match fill_text(
+            &text,
+            selection.start,
+            tokens.line.as_deref(),
+            plain,
+            margin,
+        ) {
             Some((r, filled)) => {
                 let caret = r.start + filled.len();
                 apply(
@@ -1059,13 +1223,14 @@ impl crate::Workbench {
                     },
                 );
             }
-            None => self.notice = Some("Nothing to fill here".into()),
+            None => self.notice = Some("Nothing to fill here: only comments and plain text".into()),
         }
     }
 
     /// Each frame (D-675): the floating toolbar kept over the selection,
     /// its clicks, and pickers' and forms' answers.
     pub(crate) fn sync_editor_commands(&mut self, tree: &mut WidgetTree) {
+        self.commands.focused = tree.focused();
         if self.commands.contribs.is_empty() {
             return;
         }
@@ -1117,10 +1282,44 @@ mod tests {
     #[test]
     fn fills_text_and_comments() {
         let t = "// one two\n// three four five\n\nx";
-        let (r, s) = super::fill_text(t, 3, Some("//"), 14).unwrap();
+        let (r, s) = super::fill_text(t, 3, Some("//"), false, 14).unwrap();
         assert_eq!(&t[r], "// one two\n// three four five");
         assert_eq!(s, "// one two\n// three four\n// five");
-        assert_eq!(super::fill_text("a b\nc", 0, None, 80).unwrap().1, "a b c");
-        assert_eq!(super::fill_text("\n", 0, None, 80), None);
+        assert_eq!(
+            super::fill_text("a b\nc", 0, None, true, 80).unwrap().1,
+            "a b c"
+        );
+        assert_eq!(super::fill_text("\n", 0, None, true, 80), None);
+    }
+
+    /// Code is never filled, and doc comments keep their marker apart
+    /// from plain ones (D-689).
+    #[test]
+    fn fill_never_touches_code() {
+        let code = "fn main() {\n    let x = 1;\n    let y = 2;\n}\n";
+        assert_eq!(super::fill_text(code, 20, Some("//"), false, 80), None);
+        // JSON and other files without a line comment: nothing.
+        assert_eq!(
+            super::fill_text("{\n  \"a\": 1\n}", 3, None, false, 80),
+            None
+        );
+        // Code after a comment isn't pulled in.
+        let t = "// a b\nlet x = 1;\n";
+        assert_eq!(super::fill_text(t, 0, Some("//"), false, 80), None);
+        let t = "// a\n// b\nlet x = 1;\n";
+        let (r, s) = super::fill_text(t, 0, Some("//"), false, 80).unwrap();
+        assert_eq!((&t[r], s.as_str()), ("// a\n// b", "// a b"));
+        // `///` and `//!` lines are their own paragraphs, marker kept.
+        let t = "/// one\n/// two\n// three\n//! four\n";
+        let (r, s) = super::fill_text(t, 0, Some("//"), false, 80).unwrap();
+        assert_eq!((&t[r], s.as_str()), ("/// one\n/// two", "/// one two"));
+        assert_eq!(super::fill_text(t, 18, Some("//"), false, 80), None);
+        // `#` comments.
+        let t = "## a\n## b\n# c\nx = 1\n";
+        let (r, s) = super::fill_text(t, 0, Some("#"), false, 80).unwrap();
+        assert_eq!((&t[r], s.as_str()), ("## a\n## b", "## a b"));
+        assert_eq!(super::comment_marker("//! x", "//"), Some("//!"));
+        assert_eq!(super::comment_marker("//// x", "//"), Some("////"));
+        assert_eq!(super::comment_marker("/ x", "//"), None);
     }
 }

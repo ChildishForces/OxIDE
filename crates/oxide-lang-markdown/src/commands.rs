@@ -63,18 +63,21 @@ pub fn contribution(extensions: Vec<&'static str>) -> CommandsContribution {
             keys: Some("cmd+b"),
             icon: icon!("bold.svg"),
             toolbar: Some(1),
+            applies: Some(styles_apply),
             ..cmd("markdown.toggleBold", "Bold", CommandRun::Edit(bold))
         },
         EditorCommand {
             keys: Some("cmd+i"),
             icon: icon!("italic.svg"),
             toolbar: Some(1),
+            applies: Some(styles_apply),
             ..cmd("markdown.toggleItalic", "Italic", CommandRun::Edit(italic))
         },
         EditorCommand {
             keys: Some("cmd+shift+s"),
             icon: icon!("strikeThrough.svg"),
             toolbar: Some(1),
+            applies: Some(styles_apply),
             ..cmd(
                 "markdown.toggleStrikethrough",
                 "Strikethrough",
@@ -85,6 +88,7 @@ pub fn contribution(extensions: Vec<&'static str>) -> CommandsContribution {
             keys: Some("cmd+shift+c"),
             icon: icon!("codeSpan.svg"),
             toolbar: Some(1),
+            applies: Some(code_apply),
             ..cmd("markdown.toggleCode", "Code", CommandRun::Edit(code))
         },
         EditorCommand {
@@ -170,6 +174,61 @@ fn emphasis(cx: &CommandCx) -> char {
     } else {
         '*'
     }
+}
+
+/// Whether bold, italic and strikethrough apply at the selection: not
+/// in a link, a code span or a code block, as IntelliJ's (D-684). On a
+/// link, their keys go on to the next action's (⌘B: Go to Declaration).
+fn styles_apply(cx: &CommandCx) -> bool {
+    !in_link_or_code(cx.text, cx.selection.clone(), true)
+}
+
+/// Whether Code applies: not in a link or a code block (in a code span
+/// it takes the backticks off).
+fn code_apply(cx: &CommandCx) -> bool {
+    !in_link_or_code(cx.text, cx.selection.clone(), false)
+}
+
+/// Whether the selection's ends (or the caret) are in a link, a code
+/// block, or (`spans`) a code span. Only the paragraph around them is
+/// read, and the text above for fences.
+fn in_link_or_code(text: &str, sel: Range<usize>, spans: bool) -> bool {
+    use pulldown_cmark::{Event, Parser, Tag};
+    let ends = if sel.is_empty() {
+        vec![sel.start]
+    } else {
+        vec![sel.start, sel.end.saturating_sub(1).max(sel.start)]
+    };
+    for at in ends {
+        let at = at.min(text.len());
+        let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        if crate::keys::fence_open(std::iter::once(&text[..line])) {
+            return true;
+        }
+        // The paragraph: between blank lines.
+        let start = text[..line].rfind("\n\n").map_or(0, |i| i + 2);
+        let end = text[at..].find("\n\n").map_or(text.len(), |i| at + i + 1);
+        let part = &text[start..end];
+        let rel = at - start;
+        // Any reference is a link here: its definition may be elsewhere.
+        let mut any_ref = |_: pulldown_cmark::BrokenLink| Some(("".into(), "".into()));
+        let parser = Parser::new_with_broken_link_callback(
+            part,
+            crate::links::options(),
+            Some(&mut any_ref),
+        );
+        for (ev, r) in parser.into_offset_iter() {
+            let hit = r.contains(&rel);
+            match ev {
+                Event::Start(Tag::Link { .. } | Tag::Image { .. } | Tag::CodeBlock(_)) if hit => {
+                    return true;
+                }
+                Event::Code(_) if hit && spans => return true,
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 fn bold(cx: &CommandCx) -> Option<CommandEdit> {
@@ -1054,6 +1113,38 @@ mod tests {
             out.insert(s.start, '‹');
         }
         out
+    }
+
+    /// Bold and the others don't apply in a link, a code span or a code
+    /// block, so their keys go on to the next action (D-684).
+    #[test]
+    fn styles_apply_outside_links_and_code() {
+        let settings = oxide_workbench::settings::Settings::default();
+        let at = |text: &str, f: fn(&CommandCx) -> bool| {
+            let start = text.find('‹').unwrap();
+            let clean = text.replacen('‹', "", 1);
+            let end = clean.find('›').unwrap();
+            let clean = clean.replacen('›', "", 1);
+            f(&CommandCx {
+                path: std::path::Path::new("a.md"),
+                text: &clean,
+                selection: start..end,
+                clipboard: None,
+                settings: &settings,
+            })
+        };
+        assert!(at("a wo‹›rd here", styles_apply));
+        assert!(!at("see [the gu‹›ide](guide.md) now", styles_apply));
+        assert!(!at("see [x](gui‹›de.md) now", styles_apply));
+        assert!(!at("see [x][la‹›bel] now", styles_apply));
+        assert!(!at("see <https://exa‹›mple.com>", styles_apply));
+        assert!(!at("run `car‹›go` now", styles_apply));
+        assert!(at("run `car‹›go` now", code_apply));
+        assert!(!at("# T\n\n```sh\nec‹›ho\n```\n", styles_apply));
+        assert!(!at("# T\n\n```sh\nec‹›ho\n```\n", code_apply));
+        assert!(at("```sh\necho\n```\n\nwo‹›rd", styles_apply));
+        // A selection over plain words between links applies.
+        assert!(at("[a](x) ‹plain words› [b](y)", styles_apply));
     }
 
     #[test]

@@ -5100,6 +5100,7 @@ dependencies = [
 name = "oxide-lang-markdown"
 version = "0.1.0"
 dependencies = [
+ "memchr",
  "oxide-lsp",
  "oxide-render",
  "oxide-syntax",

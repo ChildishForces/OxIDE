@@ -151,7 +151,26 @@ pub fn handle(keys: &Keys, rope: &Rope, sel: std::ops::Range<usize>, key: Key) -
     }
     let at = sel.start;
     let line = rope.char_to_line(at);
-    if in_code_block(rope, line) {
+    // Whether the key could do anything of ours here, from the line alone
+    // (D-682): most keystrokes are letters in prose, and finding out
+    // whether a code block holds the line reads the text above it.
+    let row = rope.line(line);
+    let table_row = row.chars().any(|c| c == '|');
+    let ours = match key {
+        Key::Char(c) => {
+            table_row
+                || c == '|'
+                || keys
+                    .wrap_at
+                    .is_some_and(|m| row.len_chars() >= m && !c.is_whitespace())
+        }
+        Key::ShiftEnter => table_row,
+        Key::Enter | Key::Backspace | Key::Tab | Key::BackTab => {
+            let text = line_text(rope, line);
+            table_row || item(&text).is_some() || quote_prefix(&text) > 0
+        }
+    };
+    if !ours || in_code_block(rope, line) {
         return None;
     }
     if let Some(t) = table::Table::at(rope, line) {
@@ -201,28 +220,99 @@ fn wrap_on_typing(rope: &Rope, line: usize, at: usize, c: char, margin: usize) -
 
 /// Whether `line` is inside a fenced code block.
 fn in_code_block(rope: &Rope, line: usize) -> bool {
-    let mut fence: Option<(char, usize)> = None;
-    for l in 0..line.min(rope.len_lines()) {
-        let text = rope.line(l).to_string();
-        let t = text.trim_start();
-        if text.len() - t.len() > 3 {
-            continue;
-        }
-        let c = match t.chars().next() {
-            Some(c @ ('`' | '~')) => c,
-            _ => continue,
-        };
-        let n = t.chars().take_while(|x| *x == c).count();
-        if n < 3 {
-            continue;
-        }
-        match fence {
-            None => fence = Some((c, n)),
-            Some((fc, fnn)) if fc == c && n >= fnn && t[n..].trim().is_empty() => fence = None,
-            _ => {}
+    let end = rope.line_to_byte(line.min(rope.len_lines()));
+    fence_open(rope.byte_slice(..end).chunks())
+}
+
+/// Whether a fenced code block is open at the end of `chunks`, text that
+/// ends at a line's start (D-682). Lines that can't be fences are passed
+/// over without being read past their first bytes (`memchr` to the next
+/// line), so 100,000 lines take about a millisecond.
+pub(crate) fn fence_open<'a>(chunks: impl Iterator<Item = &'a str>) -> bool {
+    let mut fence: Option<(u8, usize)> = None;
+    // The line so far, while it may be a fence.
+    let mut head: Vec<u8> = Vec::new();
+    let mut skipping = false;
+    for chunk in chunks {
+        let b = chunk.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            if skipping {
+                match memchr::memchr(b'\n', &b[i..]) {
+                    Some(k) => {
+                        i += k + 1;
+                        skipping = false;
+                    }
+                    None => i = b.len(),
+                }
+                continue;
+            }
+            let c = b[i];
+            i += 1;
+            if c == b'\n' {
+                fence_line(&head, &mut fence);
+                head.clear();
+                continue;
+            }
+            head.push(c);
+            if !may_be_fence(&head) {
+                head.clear();
+                skipping = true;
+            }
         }
     }
+    if !skipping && !head.is_empty() {
+        fence_line(&head, &mut fence);
+    }
     fence.is_some()
+}
+
+/// Whether a line starting with `head` may be a fence: up to three
+/// spaces, then three or more backticks or tildes.
+fn may_be_fence(head: &[u8]) -> bool {
+    let spaces = head.iter().take_while(|c| **c == b' ').count();
+    if spaces > 3 {
+        return false;
+    }
+    let Some(&c) = head.get(spaces) else {
+        return true;
+    };
+    if c != b'`' && c != b'~' {
+        return false;
+    }
+    let run = head[spaces..].iter().take_while(|x| **x == c).count();
+    run >= 3 || spaces + run == head.len()
+}
+
+/// A line read for fences: one opening or closing changes `fence`.
+fn fence_line(line: &[u8], fence: &mut Option<(u8, usize)>) {
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let spaces = line.iter().take_while(|c| **c == b' ').count();
+    if spaces > 3 {
+        return;
+    }
+    let t = &line[spaces..];
+    let Some(&c) = t.first() else { return };
+    if c != b'`' && c != b'~' {
+        return;
+    }
+    let n = t.iter().take_while(|x| **x == c).count();
+    if n < 3 {
+        return;
+    }
+    let rest = &t[n..];
+    match *fence {
+        None => {
+            // A backtick fence's info string has no backticks.
+            if c != b'`' || !rest.contains(&b'`') {
+                *fence = Some((c, n));
+            }
+        }
+        Some((fc, fnn)) if fc == c && n >= fnn && rest.iter().all(u8::is_ascii_whitespace) => {
+            *fence = None
+        }
+        _ => {}
+    }
 }
 
 // ---- Lists ----
@@ -349,7 +439,10 @@ fn list_key(keys: &Keys, rope: &Rope, line: usize, at: usize, key: Key) -> Optio
                 let body: String = text.chars().skip(it.content).collect();
                 if body.trim().is_empty() && col >= len {
                     // An empty item ends the list: its bullet goes; nested,
-                    // it moves out a level.
+                    // it moves out a level, as IntelliJ's (D-686).
+                    if it.indent > 0 {
+                        return Some(outdent_empty(rope, line, &it, keys.numbering));
+                    }
                     return Some(Typed {
                         edits: vec![(start..start + len, String::new())],
                         caret: start,
@@ -444,6 +537,41 @@ fn list_key(keys: &Keys, rope: &Rope, line: usize, at: usize, key: Key) -> Optio
             })
         }
         _ => None,
+    }
+}
+
+/// An empty nested item (Enter on it) moved out a level: level with its
+/// parent, numbered after it when both are numbered; its marker and
+/// box kept, the caret after them.
+fn outdent_empty(rope: &Rope, line: usize, it: &Item, numbering: Numbering) -> Typed {
+    let start = rope.line_to_char(line);
+    let parent = previous_item(rope, line, it.indent, false);
+    let indent = parent.as_ref().map_or(0, |p| p.indent);
+    let marker = match (&parent, it.number) {
+        (Some(p), Some(_)) if p.number.is_some() && p.bullet == it.bullet => {
+            let mut m = p.next_marker(numbering);
+            if it.task.is_none() {
+                m = m.replace("[ ] ", "");
+            } else if !m.ends_with("[ ] ") {
+                m.push_str("[ ] ");
+            }
+            m
+        }
+        _ => {
+            let text = line_text(rope, line);
+            let m: String = text
+                .chars()
+                .skip(it.indent)
+                .take(it.content - it.indent)
+                .collect();
+            if m.ends_with(' ') { m } else { format!("{m} ") }
+        }
+    };
+    let new = format!("{}{marker}", " ".repeat(indent));
+    let len = line_text(rope, line).chars().count();
+    Typed {
+        caret: start + new.chars().count(),
+        edits: vec![(start..start + len, new)],
     }
 }
 
@@ -750,6 +878,82 @@ mod tests {
         assert_eq!(press("```\n- a‸\n```", Key::Enter), None);
         // Plain text: the usual.
         assert_eq!(press("text‸", Key::Enter), None);
+    }
+
+    /// Enter on an empty nested item moves it out a level (D-686).
+    #[test]
+    fn enter_on_an_empty_nested_item_outdents() {
+        assert_eq!(
+            press("- a\n  - b\n  - ‸", Key::Enter).unwrap(),
+            "- a\n  - b\n- ‸"
+        );
+        assert_eq!(
+            press("1. a\n   1. b\n   1. ‸", Key::Enter).unwrap(),
+            "1. a\n   1. b\n2. ‸"
+        );
+        assert_eq!(
+            press("- [ ] a\n  - [ ] ‸", Key::Enter).unwrap(),
+            "- [ ] a\n- [ ] ‸"
+        );
+        // Twice: out of the list.
+        assert_eq!(press("- a\n- ‸", Key::Enter).unwrap(), "- a\n‸");
+    }
+
+    /// Fences: the closing one matches the opening's character and is at
+    /// least as long; a backtick fence's info string has no backticks
+    /// (D-682).
+    #[test]
+    fn fences_are_read_as_commonmark_does() {
+        let open = |t: &str| fence_open(std::iter::once(t));
+        assert!(open("````md\n```\n"));
+        assert!(!open("````md\n```\n````\n"));
+        assert!(open("~~~\n```\n"));
+        assert!(!open("``` a ` b\n"));
+        assert!(!open("    ```\n"));
+        assert!(open("   ```rust\nlet x = 1;\n"));
+        // Split across chunks anywhere, as a rope's are.
+        let t = "text\n```sh\necho é\n```\n- item\n~~~\n";
+        for cut in (0..=t.len()).filter(|&i| t.is_char_boundary(i)) {
+            assert!(fence_open([&t[..cut], &t[cut..]].into_iter()), "{cut}");
+        }
+        assert_eq!(press("````\n```\n- a‸\n````", Key::Enter), None);
+        assert_eq!(
+            press("````\n```\n````\n- a‸", Key::Enter).unwrap(),
+            "````\n```\n````\n- a\n- ‸"
+        );
+    }
+
+    /// A keystroke costs nothing much at the end of a long document
+    /// (D-682): letters in prose don't read the text above, and Enter in
+    /// a list reads it fast.
+    #[test]
+    fn keys_are_cheap_in_long_documents() {
+        let doc = "## A heading\n\nSome prose with text in it here and there.\n- item one\n\n"
+            .repeat(20_000);
+        let mut doc = doc;
+        doc.push_str("- last");
+        let rope = Rope::from_str(&doc);
+        let at = rope.len_chars();
+        let t = std::time::Instant::now();
+        for _ in 0..10 {
+            assert_eq!(
+                handle(&Keys::default(), &rope, at..at, Key::Char('a')),
+                None
+            );
+        }
+        let letters = t.elapsed() / 10;
+        let t = std::time::Instant::now();
+        for _ in 0..10 {
+            assert!(handle(&Keys::default(), &rope, at..at, Key::Enter).is_some());
+        }
+        let enter = t.elapsed() / 10;
+        eprintln!(
+            "{} lines: a letter {letters:?}, Enter {enter:?}",
+            rope.len_lines()
+        );
+        assert!(letters < std::time::Duration::from_millis(1), "{letters:?}");
+        // Generous for debug builds and a busy machine; ~1 ms in release.
+        assert!(enter < std::time::Duration::from_millis(30), "{enter:?}");
     }
 
     #[test]

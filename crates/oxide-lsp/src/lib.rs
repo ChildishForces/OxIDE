@@ -106,6 +106,9 @@ pub struct CompletionItem {
     /// The item as sent, if its edits come later from
     /// [`LspClient::resolve_completion`] (e.g. an auto-import).
     pub resolve: Option<Value>,
+    /// Completion is asked for again once it's accepted (its command is
+    /// `editor.action.triggerSuggest`: a folder in a path, D-685).
+    pub retrigger: bool,
 }
 
 /// An inlay hint: a label shown at a position.
@@ -1111,6 +1114,7 @@ pub fn completion_items(result: &Value) -> Vec<CompletionItem> {
                 label_detail: (!label_detail.is_empty()).then_some(label_detail),
                 preselect: i["preselect"].as_bool().unwrap_or(false),
                 resolve: i.get("data").map(|_| i.clone()),
+                retrigger: i["command"]["command"].as_str() == Some("editor.action.triggerSuggest"),
                 detail: i["detail"]
                     .as_str()
                     .or(ld["description"].as_str())

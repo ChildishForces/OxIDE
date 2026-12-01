@@ -1084,13 +1084,18 @@ impl EditorArea {
                         } else {
                             (tree.frame(view).y - tree.frame(*page).y + y - 8.0).max(0.0)
                         };
-                        if let Some(sv) =
-                            tree.get_mut::<oxide_ui::kit::widgets::ScrollView>(*scroll)
-                            && (sv.offset().1 - offset).abs() >= 0.5
+                        // Scrolled as a gesture would scroll it: what's
+                        // drawn moved, only what comes into view painted
+                        // (D-688).
+                        if tree
+                            .get_mut_quiet::<oxide_ui::kit::widgets::ScrollView>(*scroll)
+                            .is_some_and(|sv| (sv.offset().1 - offset).abs() >= 0.5)
                         {
-                            sv.set_offset_y((offset * scale).round() / scale);
-                            let f = tree.frame(*scroll);
-                            tree.invalidate(f);
+                            oxide_ui::kit::widgets::ScrollView::scroll_to_y(
+                                tree,
+                                *scroll,
+                                (offset * scale).round() / scale,
+                            );
                         }
                         *synced = Some(key);
                     }

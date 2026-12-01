@@ -101,152 +101,198 @@ impl Style {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Blank,
-    /// Left as it is: code, HTML, front matter.
+    /// Left as it is: code, HTML, front matter, math, setext headings,
+    /// and anything other than text inside a quote or list item.
     Verbatim,
     Heading,
     Table,
     Rule,
     /// Text: a paragraph's, a list item's, a quote's.
     Text,
+    /// A link reference definition (`[a]: url`): left as it is, spaced
+    /// as text (D-681).
+    Definition,
 }
 
-/// The lines of `text` and what each is.
-fn classify(lines: &[&str]) -> Vec<Kind> {
-    let mut out = vec![Kind::Text; lines.len()];
-    let mut i = 0;
-    // Front matter.
-    if lines.first().is_some_and(|l| l.trim_end() == "---")
-        && let Some(end) = lines.iter().skip(1).position(|l| l.trim_end() == "---")
-    {
-        for k in out.iter_mut().take(end + 2) {
-            *k = Kind::Verbatim;
-        }
-        i = end + 2;
-    }
-    while i < lines.len() {
-        let l = lines[i];
-        let t = l.trim_start();
-        if t.is_empty() {
-            out[i] = Kind::Blank;
-            i += 1;
-            continue;
-        }
-        let fence = ["```", "~~~"].into_iter().find(|f| t.starts_with(f));
-        if let Some(f) = fence {
-            out[i] = Kind::Verbatim;
-            let mut j = i + 1;
-            while j < lines.len() && !lines[j].trim_start().starts_with(f) {
-                out[j] = Kind::Verbatim;
-                j += 1;
-            }
-            if j < lines.len() {
-                out[j] = Kind::Verbatim;
-            }
-            i = j + 1;
-            continue;
-        }
-        // Indented code (four spaces after a blank line, not in a list).
-        if l.starts_with("    ")
-            && (i == 0 || out[i - 1] == Kind::Blank || out[i - 1] == Kind::Verbatim)
-            && !in_list(lines, i)
-        {
-            out[i] = Kind::Verbatim;
-            i += 1;
-            continue;
-        }
-        // HTML: to the next blank line.
-        if t.starts_with('<')
-            && t[1..]
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || c == '!' || c == '/')
-        {
-            let mut j = i;
-            while j < lines.len() && !lines[j].trim().is_empty() {
-                out[j] = Kind::Verbatim;
-                j += 1;
-            }
-            i = j;
-            continue;
-        }
-        if crate::outline::atx(l).is_some() {
-            out[i] = Kind::Heading;
-            i += 1;
-            continue;
-        }
-        let rule = {
-            let c: String = t.chars().filter(|c| !c.is_whitespace()).collect();
-            c.len() >= 3
-                && (c.chars().all(|x| x == '-')
-                    || c.chars().all(|x| x == '*')
-                    || c.chars().all(|x| x == '_'))
-        };
-        // A setext underline belongs with its text.
-        if rule && i > 0 && out[i - 1] == Kind::Text && t.chars().all(|c| c == '-' || c == ' ') {
-            out[i] = Kind::Verbatim;
-            out[i - 1] = Kind::Verbatim;
-            i += 1;
-            continue;
-        }
-        if t.chars().all(|c| c == '=') && i > 0 && out[i - 1] == Kind::Text {
-            out[i] = Kind::Verbatim;
-            out[i - 1] = Kind::Verbatim;
-            i += 1;
-            continue;
-        }
-        if rule {
-            out[i] = Kind::Rule;
-            i += 1;
-            continue;
-        }
-        // A table: a header and its delimiter row.
-        if l.contains('|')
-            && let Some(next) = lines.get(i + 1)
-            && Table::parse(&format!("{l}\n{next}"), 0).is_some()
-        {
-            let mut j = i;
-            while j < lines.len() && lines[j].contains('|') && !lines[j].trim().is_empty() {
-                out[j] = Kind::Table;
-                j += 1;
-            }
-            i = j;
-            continue;
-        }
-        i += 1;
+/// The parser's options for formatting: the preview's, plus TOML front
+/// matter and math, which are left as they are.
+fn options() -> pulldown_cmark::Options {
+    crate::links::options()
+        | pulldown_cmark::Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS
+        | pulldown_cmark::Options::ENABLE_MATH
+}
+
+/// Each line's first byte in `text` (lines as `str::lines` splits them).
+fn line_starts(text: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut o = 0;
+    for l in text.split_inclusive('\n') {
+        out.push(o);
+        o += l.len();
     }
     out
 }
 
-/// Whether line `i` is inside a list item (an item above it, no
-/// unindented text between).
-fn in_list(lines: &[&str], i: usize) -> bool {
-    for l in (0..i).rev() {
-        let t = lines[l];
-        if t.trim().is_empty() {
-            continue;
-        }
-        if crate::keys::item(t).is_some() {
-            return true;
-        }
-        if !t.starts_with(' ') {
-            return false;
+/// The lines of `text` and what each is, and whether each is inside a
+/// container (a quote, a list item, a footnote), read as the preview
+/// reads them (pulldown-cmark's blocks, D-681).
+fn classify(text: &str, lines: &[&str]) -> (Vec<Kind>, Vec<bool>) {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    let starts = line_starts(text);
+    let n = lines.len();
+    let line_of = |b: usize| starts.partition_point(|&s| s <= b).saturating_sub(1);
+    let span = |r: &Range<usize>| {
+        let a = line_of(r.start);
+        let b = if r.end > r.start {
+            line_of(r.end - 1)
+        } else {
+            a
+        };
+        a.min(n)..(b + 1).min(n)
+    };
+    let mut out: Vec<Kind> = lines
+        .iter()
+        .map(|l| {
+            if l.trim().is_empty() {
+                Kind::Blank
+            } else {
+                Kind::Text
+            }
+        })
+        .collect();
+    let mut nested = vec![false; n];
+    let mut depth = 0usize;
+    // The paragraph open: its range, and whether it holds display math.
+    let mut para: Option<(Range<usize>, bool)> = None;
+    let mut parser = Parser::new_ext(text, options()).into_offset_iter();
+    for (ev, r) in parser.by_ref() {
+        let lines_of = span(&r);
+        match ev {
+            Event::Start(Tag::BlockQuote(_) | Tag::Item | Tag::FootnoteDefinition(_)) => {
+                for l in lines_of {
+                    nested[l] = true;
+                }
+                depth += 1;
+            }
+            Event::End(TagEnd::BlockQuote(_) | TagEnd::Item | TagEnd::FootnoteDefinition) => {
+                depth = depth.saturating_sub(1);
+            }
+            Event::Start(Tag::Paragraph) => para = Some((r, false)),
+            Event::DisplayMath(_) => {
+                if let Some(p) = &mut para {
+                    p.1 = true;
+                }
+            }
+            Event::End(TagEnd::Paragraph) => {
+                if let Some((r, true)) = para.take() {
+                    for l in span(&r) {
+                        out[l] = Kind::Verbatim;
+                    }
+                }
+            }
+            Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::MetadataBlock(_)) => {
+                for l in lines_of {
+                    out[l] = Kind::Verbatim;
+                }
+            }
+            Event::Start(Tag::Heading { .. }) => {
+                // An ATX heading at the top level; a setext one (two
+                // lines) or one in a container is left as it is.
+                let one = lines_of.len() == 1;
+                for l in lines_of {
+                    out[l] = if depth == 0 && one && crate::outline::atx(lines[l]).is_some() {
+                        Kind::Heading
+                    } else if depth == 0 {
+                        Kind::Verbatim
+                    } else {
+                        Kind::Text
+                    };
+                }
+            }
+            Event::Start(Tag::Table(_)) => {
+                let first = lines_of.start;
+                let parses = depth == 0
+                    && lines.get(first + 1).is_some_and(|next| {
+                        Table::parse(&format!("{}\n{next}", lines[first]), 0).is_some()
+                    });
+                for l in lines_of {
+                    out[l] = if parses { Kind::Table } else { Kind::Verbatim };
+                }
+            }
+            Event::Rule => {
+                for l in lines_of {
+                    out[l] = if depth == 0 {
+                        Kind::Rule
+                    } else {
+                        Kind::Verbatim
+                    };
+                }
+            }
+            _ => {}
         }
     }
-    false
+    for (_, def) in parser.reference_definitions().iter() {
+        for l in span(&def.span) {
+            if out[l] != Kind::Blank {
+                out[l] = if nested[l] {
+                    Kind::Verbatim
+                } else {
+                    Kind::Definition
+                };
+            }
+        }
+    }
+    (out, nested)
+}
+
+/// The byte ranges of `s`'s code spans (a run of backticks to the next
+/// run of the same length, as CommonMark reads them).
+fn code_spans(s: &str) -> Vec<Range<usize>> {
+    let b = s.as_bytes();
+    let run = |i: usize| b[i..].iter().take_while(|c| **c == b'`').count();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'`' {
+            i += 1;
+            continue;
+        }
+        let n = run(i);
+        let mut j = i + n;
+        let mut close = None;
+        while j < b.len() {
+            if b[j] == b'`' {
+                let m = run(j);
+                if m == n {
+                    close = Some(j + m);
+                    break;
+                }
+                j += m;
+            } else {
+                j += 1;
+            }
+        }
+        match close {
+            Some(end) => {
+                out.push(i..end);
+                i = end;
+            }
+            None => i += n,
+        }
+    }
+    out
 }
 
 /// `s` with runs of spaces inside it made one (not in code spans, not
 /// its indent).
 fn single_spaces(s: &str) -> String {
     let indent = s.len() - s.trim_start().len();
+    let code = code_spans(s);
     let mut out = s[..indent].to_string();
-    let mut code = false;
     let mut last_space = false;
-    for c in s[indent..].chars() {
-        if c == '`' {
-            code = !code;
-        }
-        if c == ' ' && !code {
+    for (i, c) in s[indent..].char_indices() {
+        let i = i + indent;
+        if c == ' ' && !code.iter().any(|r| r.contains(&i)) {
             if last_space {
                 continue;
             }
@@ -313,20 +359,45 @@ fn fill_words(text: &str, first: &str, cont: &str, margin: usize) -> Vec<String>
     out
 }
 
-/// A text's words, code spans and link destinations kept whole.
+/// A text's words, code spans and link destinations kept whole. A
+/// destination is a `](` with its `)` after it; a `(` of the text's own
+/// is only a character (D-681).
 fn words(text: &str) -> Vec<String> {
+    let code = code_spans(text);
+    // Link destinations: `](` to its matching `)`.
+    let mut dests: Vec<Range<usize>> = Vec::new();
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i + 1 < b.len() {
+        if b[i] == b']' && b[i + 1] == b'(' && !code.iter().any(|r| r.contains(&i)) {
+            let mut depth = 0i32;
+            let mut end = None;
+            for (j, c) in b.iter().enumerate().skip(i + 1) {
+                match c {
+                    b'(' => depth += 1,
+                    b')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = Some(j);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(e) = end {
+                dests.push(i + 1..e + 1);
+                i = e + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
     let mut out = Vec::new();
     let mut cur = String::new();
-    let mut code = false;
-    let mut paren = 0i32;
-    for c in text.chars() {
-        match c {
-            '`' => code = !code,
-            '(' if !code => paren += 1,
-            ')' if !code => paren = (paren - 1).max(0),
-            _ => {}
-        }
-        if c.is_whitespace() && !code && paren == 0 {
+    for (i, c) in text.char_indices() {
+        let whole = code.iter().chain(&dests).any(|r| r.contains(&i));
+        if c.is_whitespace() && !whole {
             if !cur.is_empty() {
                 out.push(std::mem::take(&mut cur));
             }
@@ -384,15 +455,20 @@ fn table_text(t: &Table, style: TableStyle) -> String {
 /// `text` formatted in `style`.
 pub fn formatted(text: &str, style: &Style) -> String {
     let lines: Vec<&str> = text.lines().collect();
-    let kinds = classify(&lines);
-    // Each block: its kind and its lines, formatted.
-    let mut blocks: Vec<(Kind, Vec<String>)> = Vec::new();
+    let (kinds, nested) = classify(text, &lines);
+    // Each block: its kind, its lines, formatted, and whether it's inside
+    // a quote or list item.
+    let mut blocks: Vec<(Kind, Vec<String>, bool)> = Vec::new();
     let mut i = 0;
     while i < lines.len() {
         let k = kinds[i];
         let mut j = i + 1;
         let joins = |a: Kind, b: Kind| {
-            a == b && matches!(a, Kind::Verbatim | Kind::Table | Kind::Text | Kind::Blank)
+            a == b
+                && matches!(
+                    a,
+                    Kind::Verbatim | Kind::Table | Kind::Text | Kind::Blank | Kind::Definition
+                )
         };
         while j < lines.len() && joins(k, kinds[j]) {
             j += 1;
@@ -428,14 +504,14 @@ pub fn formatted(text: &str, style: &Style) -> String {
             Kind::Text => format_text(&body, style),
             _ => body,
         };
-        blocks.push((k, body));
+        blocks.push((k, body, nested[i]));
         i = j;
     }
     // Blank lines between blocks.
     let mut out: Vec<String> = Vec::new();
     let mut prev: Option<Kind> = None;
     let mut pending_blank = 0usize;
-    for (k, body) in blocks {
+    for (k, body, inside) in blocks {
         if k == Kind::Blank {
             pending_blank += body.len();
             continue;
@@ -448,15 +524,20 @@ pub fn formatted(text: &str, style: &Style) -> String {
                 style
                     .around_header
                     .max(pending_blank.min(style.around_header))
-            } else if (block(p) || block(k)) && !indented {
+            } else if (block(p) || block(k)) && !indented && !inside {
                 style
                     .around_blocks
                     .max(pending_blank.min(style.around_blocks))
             } else {
-                pending_blank.min(style.between_paragraphs)
+                // Never none where there was one: that would join two
+                // blocks into one (or a quote's code into its text).
+                pending_blank
+                    .min(style.between_paragraphs)
+                    .max(pending_blank.min(1))
             };
             // Text straight after text stays one paragraph (or a list).
-            let want = if !header && pending_blank == 0 && p == Kind::Text && k == Kind::Text {
+            let text = |x: Kind| matches!(x, Kind::Text | Kind::Definition);
+            let want = if !header && pending_blank == 0 && text(p) && text(k) {
                 0
             } else {
                 want
@@ -467,9 +548,12 @@ pub fn formatted(text: &str, style: &Style) -> String {
         prev = Some(k);
         pending_blank = 0;
     }
-    let mut s = out.join("\n");
-    if !s.is_empty() {
-        s.push('\n');
+    // Line endings as the text has them, and its last newline only if it
+    // had one.
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut s = out.join(eol);
+    if !s.is_empty() && text.ends_with('\n') {
+        s.push_str(eol);
     }
     s
 }
@@ -577,19 +661,48 @@ fn format_text(body: &[String], style: &Style) -> Vec<String> {
     out
 }
 
-/// The edits that format `text` (within `range`, bytes, if given): the
-/// lines that changed, as one edit.
-pub fn format(
-    text: &str,
-    range: Option<Range<usize>>,
-    style: &Style,
-) -> Vec<(Range<usize>, String)> {
-    let new = formatted(text, style);
-    if new == text {
-        return Vec::new();
+/// The top-level blocks of `text`, as byte ranges (a heading, a
+/// paragraph, a whole list or quote, a code block, a definition).
+fn top_blocks(text: &str) -> Vec<Range<usize>> {
+    use pulldown_cmark::{Event, Parser};
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut open = 0;
+    let mut parser = Parser::new_ext(text, options()).into_offset_iter();
+    for (ev, r) in parser.by_ref() {
+        match ev {
+            Event::Start(_) => {
+                if depth == 0 {
+                    open = r.start;
+                }
+                depth += 1;
+            }
+            Event::End(_) => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    out.push(open..r.end);
+                }
+            }
+            _ if depth == 0 => out.push(r),
+            _ => {}
+        }
     }
-    // The changed part, whole lines.
-    let a: Vec<&str> = text.split_inclusive('\n').collect();
+    out.extend(
+        parser
+            .reference_definitions()
+            .iter()
+            .map(|(_, d)| d.span.clone()),
+    );
+    out
+}
+
+/// The changed lines between `old` and `new`, as one edit (bytes of
+/// `old`).
+fn changed_lines(old: &str, new: &str) -> Option<(Range<usize>, String)> {
+    if new == old {
+        return None;
+    }
+    let a: Vec<&str> = old.split_inclusive('\n').collect();
     let b: Vec<&str> = new.split_inclusive('\n').collect();
     let pre = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
     let post = a[pre..]
@@ -599,21 +712,53 @@ pub fn format(
         .take_while(|(x, y)| x == y)
         .count();
     let start: usize = a[..pre].iter().map(|l| l.len()).sum();
-    let end: usize = text.len() - a[a.len() - post..].iter().map(|l| l.len()).sum::<usize>();
-    let replacement: String = b[pre..b.len() - post].concat();
-    if let Some(r) = range
-        && (r.end < start || r.start > end)
-    {
+    let end: usize = old.len() - a[a.len() - post..].iter().map(|l| l.len()).sum::<usize>();
+    Some((start..end, b[pre..b.len() - post].concat()))
+}
+
+/// The edits that format `text`, or within `range` (bytes) the whole
+/// top-level blocks it touches and nothing else (D-681): the lines that
+/// changed, as one edit.
+pub fn format(
+    text: &str,
+    range: Option<Range<usize>>,
+    style: &Style,
+) -> Vec<(Range<usize>, String)> {
+    let Some(range) = range else {
+        return changed_lines(text, &formatted(text, style))
+            .into_iter()
+            .collect();
+    };
+    // The blocks the range touches, from their first line's start to
+    // their last line's end.
+    let touched: Vec<Range<usize>> = top_blocks(text)
+        .into_iter()
+        .filter(|b| b.start <= range.end && range.start < b.end.max(b.start + 1))
+        .collect();
+    let (Some(first), Some(last)) = (
+        touched.iter().map(|b| b.start).min(),
+        touched.iter().map(|b| b.end).max(),
+    ) else {
         return Vec::new();
-    }
-    vec![(start..end, replacement)]
+    };
+    let start = text[..first].rfind('\n').map_or(0, |i| i + 1);
+    let end = if last > start && text[..last].ends_with('\n') {
+        last
+    } else {
+        text[last..].find('\n').map_or(text.len(), |i| last + i + 1)
+    };
+    let part = &text[start..end];
+    changed_lines(part, &formatted(part, style))
+        .map(|(r, t)| (start + r.start..start + r.end, t))
+        .into_iter()
+        .collect()
 }
 
 /// Fill Paragraph (D-680): the paragraph (or list item, or quote's
 /// paragraph) at byte `at` joined and filled to `margin`.
 pub fn fill(text: &str, at: usize, margin: usize) -> Option<(Range<usize>, String)> {
     let lines: Vec<&str> = text.lines().collect();
-    let kinds = classify(&lines);
+    let (kinds, _) = classify(text, &lines);
     let line = text[..at.min(text.len())].matches('\n').count();
     if kinds.get(line) != Some(&Kind::Text) {
         return None;
@@ -872,6 +1017,97 @@ mod tests {
         let (_, s) = fill(text, 10, 16).unwrap();
         assert_eq!(s, "short lines here\nto be joined\ninto one");
         assert_eq!(fill(text, 0, 40), None);
+    }
+
+    /// Reformat Code never changes code, math, front matter or what the
+    /// document means (D-681).
+    #[test]
+    fn code_and_verbatim_blocks_are_kept() {
+        let same = |src: &str| assert_eq!(formatted(src, &Style::default()), src, "{src:?}");
+        same("> Example:\n>\n> ```sh\n> echo   a    b\n> ```\n");
+        same("- item\n\n      let  x  =  1;\n      foo(   )\n");
+        same("````md\n```\nkeep   spaces\n```\n````\n\nafter text\n");
+        same("+++\ntitle  =  \"x\"\n+++\n\n# T\n");
+        same("$$\na  =  b\n$$\n");
+        same("> | a | b |\n> |---|---|\n> | 1 | 2 |\n");
+        same("- item\n\n  ```\n  x   y\n  ```\n");
+        // A heading in a list item stays in it (its indent kept).
+        assert_eq!(
+            formatted("- item\n\n  # Heading  in   item\n", &Style::default()),
+            "- item\n\n  # Heading in item\n"
+        );
+        // The text after a long fence is still formatted.
+        assert_eq!(
+            formatted(
+                "````md\n```\nkeep   spaces\n```\n````\n\nafter   text\n",
+                &Style::default()
+            ),
+            "````md\n```\nkeep   spaces\n```\n````\n\nafter text\n"
+        );
+        // Code spans of two backticks keep their spaces.
+        assert_eq!(
+            formatted("Use ``a `  b`` then   c.\n", &Style::default()),
+            "Use ``a `  b`` then c.\n"
+        );
+        // Line endings and a missing last newline are kept.
+        assert_eq!(
+            formatted("# T\r\n\r\ntext   here\r\n", &Style::default()),
+            "# T\r\n\r\ntext here\r\n"
+        );
+        assert_eq!(formatted("# T\n\ntext", &Style::default()), "# T\n\ntext");
+        // Formatting twice changes nothing more.
+        for d in [
+            "# T\n\n- a\n- b\n\n| a | b |\n|-|-|\n| 1 | 2 |\n",
+            "> quote\nlazy\n\ntext\n",
+        ] {
+            let once = formatted(d, &Style::default());
+            assert_eq!(formatted(&once, &Style::default()), once);
+        }
+    }
+
+    /// Link definitions stay a line each, and an unclosed `(` doesn't
+    /// glue the rest of a paragraph into one word (D-681).
+    #[test]
+    fn definitions_and_parens_when_wrapping() {
+        let t = "[a]: https://a.example.com\n[b]: https://b.example.com\n";
+        assert_eq!(fill(t, 2, 80), None);
+        let style = Style {
+            wrap: true,
+            keep_line_breaks: false,
+            margin: 80,
+            ..Style::default()
+        };
+        assert_eq!(formatted(t, &style), t);
+        let t2 = "Some text (with an open paren that never closes and then a lot more words.\n";
+        let out = formatted(
+            t2,
+            &Style {
+                wrap: true,
+                margin: 40,
+                ..Style::default()
+            },
+        );
+        assert!(out.lines().all(|l| l.chars().count() <= 40), "{out}");
+        // A link's destination is still kept whole.
+        assert_eq!(
+            words("see [x](a (b) c) end"),
+            ["see", "[x](a (b) c)", "end"]
+        );
+    }
+
+    /// Range formatting formats the blocks the range touches, nothing
+    /// else (D-681).
+    #[test]
+    fn range_formatting_is_its_blocks() {
+        let messy = "#  One\ntext   one\n\n\n\n#  Two\ntext   two\n";
+        let at = messy.find("text   two").unwrap();
+        let e = format(messy, Some(at..at + 4), &Style::default());
+        assert_eq!(e, [(at..messy.len(), "text two\n".to_string())]);
+        let at = messy.find("#  Two").unwrap();
+        let e = format(messy, Some(at..at), &Style::default());
+        assert_eq!(e, [(at..at + 7, "# Two\n".to_string())]);
+        // Blank lines only: nothing.
+        assert!(format(messy, Some(19..20), &Style::default()).is_empty());
     }
 
     #[test]

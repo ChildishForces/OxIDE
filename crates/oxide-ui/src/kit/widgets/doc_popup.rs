@@ -1632,6 +1632,10 @@ fn lay_out_table(
 
 pub struct DocPopup {
     blocks: Vec<Block>,
+    /// The Markdown it was made from and its code colours, read again
+    /// when the theme changes: its text's colours are the theme's as it
+    /// was read (D-688).
+    source: Option<(String, Option<CodeStyler>)>,
     /// Draws diagrams' code blocks as pictures (D-384).
     diagrams: Option<DiagramRenderer>,
     on_link: Option<OnLink>,
@@ -1785,6 +1789,7 @@ impl DocPopup {
     pub fn new(markdown: &str, styler: Option<&CodeStyler>) -> Self {
         Self {
             blocks: parse(markdown, styler, None),
+            source: (!markdown.is_empty()).then(|| (markdown.to_string(), styler.cloned())),
             on_link: None,
             on_word: None,
             cmd_word: None,
@@ -1927,6 +1932,7 @@ impl DocPopup {
     }
 
     pub fn set_markdown(&mut self, markdown: &str, styler: Option<&CodeStyler>) {
+        self.source = Some((markdown.to_string(), styler.cloned()));
         let (blocks, sources) = parse_full(
             markdown,
             styler,
@@ -2994,6 +3000,13 @@ impl DocPopup {
 }
 
 impl Widget for DocPopup {
+    fn theme_changed(&mut self) {
+        // Its text read again in the new theme's colours (D-688).
+        if let Some((md, styler)) = self.source.take() {
+            self.set_markdown(&md, styler.as_ref());
+        }
+    }
+
     fn style(&self) -> Style {
         Style {
             size: taffy::Size {
@@ -3759,6 +3772,22 @@ mod tests {
     /// header bold); laid out with columns as wide as their widest cell
     /// when they fit, wrapping when they don't; right-aligned cells to the
     /// right; in fixed rows, columns padded to line up.
+    /// A theme change reads the text again (its colours are the theme's
+    /// as read, D-688); a popup made of blocks, not Markdown, keeps them.
+    #[test]
+    fn theme_changes_read_the_text_again() {
+        let mut p = DocPopup::new("Some [link](x) and > text", None);
+        let before = p.blocks.clone();
+        p.theme_changed();
+        assert!(p.source.is_some());
+        assert_eq!(p.blocks, before);
+        let mut sig = DocPopup::signatures(&[("fn f(a: u8)".into(), Some(5..10))], None);
+        let before = sig.blocks.clone();
+        sig.theme_changed();
+        assert_eq!(sig.blocks, before);
+        assert!(!sig.blocks.is_empty());
+    }
+
     #[test]
     fn tables_are_parsed_laid_out_and_rowed() {
         let blocks = parse(TABLE_MD, None, None);

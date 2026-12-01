@@ -56,6 +56,18 @@ fn settings() -> Vec<oxide_workbench::settings::SettingDef> {
     v
 }
 
+/// The folder a document's links are searched in (D-688): its
+/// repository's, unless that's the home folder or above it (a `.git` in
+/// the home folder, for dotfiles), when it's the document's own folder.
+fn markdown_root(file: &std::path::Path) -> Option<std::path::PathBuf> {
+    let root = oxide_workbench::language::repository_root(file)?;
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    if home.is_some_and(|h| h.starts_with(&root)) {
+        return file.parent().map(std::path::Path::to_path_buf);
+    }
+    Some(root)
+}
+
 /// Markdown documents' extensions.
 const EXTENSIONS: &[&str] = &["md", "markdown"];
 
@@ -92,11 +104,13 @@ impl Language for Markdown {
                 settings: serde_json::json!({}),
                 on_start: None,
                 runtime_download: None,
-                watch_files: false,
+                // Told of files changed on disk: it keeps what it read
+                // (D-688).
+                watch_files: true,
                 download: None,
                 env: Vec::new(),
                 reports_status: false,
-                root_for: oxide_workbench::language::repository_root,
+                root_for: markdown_root,
                 semantic_capture: oxide_workbench::language::standard_semantic_capture,
                 consent: None,
                 companion: None,

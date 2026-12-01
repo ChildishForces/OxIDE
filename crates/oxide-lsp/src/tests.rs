@@ -960,3 +960,15 @@ fn inlay_hints_keep_their_edits() {
     assert_eq!(hints[0].text_edits[0].1, ": Vec<String>");
     assert!(hints[1].text_edits.is_empty());
 }
+
+/// An item whose command asks for completion again (D-685).
+#[test]
+fn completion_items_that_ask_again() {
+    let items = completion_items(&serde_json::json!([
+        { "label": "docs", "command": { "title": "", "command": "editor.action.triggerSuggest" } },
+        { "label": "a.md" },
+        { "label": "x", "command": { "title": "", "command": "other.command" } },
+    ]));
+    let again: Vec<bool> = items.iter().map(|i| i.retrigger).collect();
+    assert_eq!(again, [true, false, false]);
+}

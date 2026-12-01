@@ -145,6 +145,21 @@ impl ScrollView {
         self.keep_from_end = None;
     }
 
+    /// Scroll view `id` to `y` now (clamped, snapped to device pixels) as
+    /// a scroll gesture would: what's drawn moves (`scroll_rect`) and only
+    /// the exposed strip and the bars repaint. For code that scrolls one
+    /// from outside, laid out already (a preview kept level with its
+    /// editor, D-688).
+    pub fn scroll_to_y(tree: &mut WidgetTree, id: WidgetId, y: f32) {
+        tree.call(id, |w, cx| {
+            if let Some(sv) = w.as_any_mut().downcast_mut::<ScrollView>() {
+                sv.sync(cx);
+                let x = sv.offset.0;
+                sv.scroll_to(cx, x, y);
+            }
+        });
+    }
+
     /// A hairline along its top while it's scrolled down (D-433), as a
     /// tool window's header has over its tree (D-227). Its device pixel's
     /// row isn't blitted (the line would ride along) but repainted with
@@ -637,6 +652,26 @@ mod tests {
 
     /// The top hairline (D-433): its device pixel's row is kept out of the
     /// blit and drawn only while scrolled down.
+    /// Scrolled from outside (D-688): a blit and the exposed strip, not a
+    /// repaint of the whole view.
+    #[test]
+    fn scrolled_from_outside_with_a_blit() {
+        let (mut tree, scroll, _, _) = fixture();
+        tree.take_blits();
+        ScrollView::scroll_to_y(&mut tree, scroll, 80.0);
+        assert_eq!(
+            tree.get_mut_quiet::<ScrollView>(scroll).unwrap().offset().1,
+            80.0
+        );
+        let blits = tree.take_blits();
+        assert_eq!(blits.len(), 1);
+        assert_eq!(blits[0].dy, -80.0);
+        // Clamped to the end.
+        ScrollView::scroll_to_y(&mut tree, scroll, 1e6);
+        let s = tree.get_mut_quiet::<ScrollView>(scroll).unwrap();
+        assert_eq!(s.offset().1, s.max_offset().1);
+    }
+
     #[test]
     fn the_top_hairline_shows_once_scrolled_and_never_rides_a_blit() {
         let (mut tree, scroll, _, _) = fixture();

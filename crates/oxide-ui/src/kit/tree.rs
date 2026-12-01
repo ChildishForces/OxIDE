@@ -1815,7 +1815,7 @@ impl WidgetTree {
 
     /// Run `f` with the widget borrowed out of the arena, so the context can
     /// reach other widgets.
-    fn call<R>(
+    pub(crate) fn call<R>(
         &mut self,
         id: WidgetId,
         f: impl FnOnce(&mut dyn Widget, &mut EventCx) -> R,

@@ -2464,8 +2464,6 @@ impl EditorView {
         vec![self.bounds]
     }
 
-    /// Select `range` (chars) and scroll it into view, as Find does with
-    /// the current match. Returns what to repaint.
     /// Whether the mouse is selecting text (a drag under way; D-675: the
     /// floating toolbar waits for it to finish).
     pub fn is_dragging(&self) -> bool {
@@ -2480,6 +2478,8 @@ impl EditorView {
         vec![self.bounds]
     }
 
+    /// Select `range` (chars) and scroll it into view, as Find does with
+    /// the current match. Returns what to repaint.
     pub fn select_range(&mut self, range: Range<usize>) -> Vec<Rect> {
         self.buffer.set_caret(range.start, false);
         self.buffer.set_caret(range.end, true);

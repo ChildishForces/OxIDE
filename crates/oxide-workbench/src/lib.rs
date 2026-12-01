@@ -14209,6 +14209,13 @@ impl Workbench {
         if let Some(editor) = self.analysis.completion.take_accepted_call() {
             self.params.after_completion(editor);
         }
+        // An item that asks for completion again (a folder in a path,
+        // D-685): asked as ⌃Space would.
+        if let Some(editor) = self.analysis.completion.take_retrigger()
+            && active == Some(editor)
+        {
+            self.analysis.complete_now = true;
+        }
         if let Some(msg) = self
             .params
             .run(tree, &mut self.analysis, active, synced, &styler)
@@ -21348,10 +21355,16 @@ impl Workbench {
             return true;
         }
         // A language's editor command in its files (D-675), and its Insert
-        // popup on Generate (D-676).
-        if let Some(d) = self.editors.active() {
-            let path = d.path.clone();
-            if let Some(id) = self.commands.find(action, &path) {
+        // popup on Generate (D-676): only in the editor that has the focus
+        // (D-683), and where the command applies (on a link, ⌘B is Go to
+        // Declaration's, not Bold's).
+        if let Some(d) = self.editors.active()
+            && tree.focused() == Some(d.editor)
+        {
+            let (path, editor) = (d.path.clone(), d.editor);
+            if let Some(id) = self.commands.find(action, &path)
+                && self.command_applies(tree, id, editor)
+            {
                 self.run_editor_command(tree, id, None);
                 return true;
             }
@@ -22656,12 +22669,17 @@ impl WindowDelegate for Workbench {
                     .any(|d| d.container == a.editor && d.partial().is_some())
             });
         }
-        // Fill Paragraph, in any editor (D-680).
+        // Fill Paragraph, in the editor with the focus (D-680, D-683).
+        let focused = self
+            .editors
+            .active()
+            .filter(|d| self.commands.focused == Some(d.editor));
         if *action == actions::FILL_PARAGRAPH {
-            return self.editors.active().is_some();
+            return focused.is_some();
         }
-        // A language's editor command, in its files (D-675).
-        if let Some(d) = self.editors.active()
+        // A language's editor command, in its files' editor with the
+        // focus (D-675, D-683).
+        if let Some(d) = focused
             && self.commands.find(action, &d.path).is_some()
         {
             return true;
@@ -28755,6 +28773,10 @@ mod tests {
         let md = dir.join("doc.md");
         std::fs::write(&md, "a word here\n").unwrap();
         wb.open(&mut tree, &md).unwrap();
+        // Laid out and drawn: the toolbar shows only over text in view.
+        let mut text_sys = oxide_render::TextSystem::new();
+        tree.layout((1200.0, 800.0), 1.0, &mut text_sys);
+        tree.paint(&mut oxide_render::Scene::new(1.0), &mut text_sys);
         let editor = wb.editors.active().unwrap().editor;
         tree.set_focus(Some(editor));
         {
@@ -28764,7 +28786,7 @@ mod tests {
         }
         // The toolbar over the selection, its buttons by group.
         wb.sync_editor_commands(&mut tree);
-        assert_eq!(wb.commands.toolbar_for_tests().map(<[_]>::len), Some(2));
+        assert_eq!(wb.commands.toolbar_for_tests().map(|v| v.len()), Some(2));
         assert!(wb.validate_action(&bold));
         assert!(wb.perform_action_without_cx(&mut tree, &bold));
         let text =
@@ -28798,6 +28820,109 @@ mod tests {
             .answer_for_tests(&["pic.png"]);
         wb.sync_editor_commands(&mut tree);
         assert!(text(&mut tree).contains("<pic.png>"), "{}", text(&mut tree));
+    }
+
+    /// Language commands act only in the editor with the focus, and only
+    /// where they apply, else their keys go on to the next action (D-683,
+    /// D-684); the toolbar moves as the editor scrolls, hides while the
+    /// selection is out of view, and isn't made again meanwhile (D-683).
+    #[test]
+    fn language_commands_need_the_focus_and_the_toolbar_moves() {
+        use language::{CommandCx, CommandEdit, CommandRun, CommandsContribution, EditorCommand};
+        let (mut tree, mut wb, dir) = bench();
+        let wrap = |cx: &CommandCx| {
+            let r = cx.selection.clone();
+            Some(CommandEdit {
+                edits: vec![(r.clone(), format!("**{}**", &cx.text[r]))],
+                selections: Vec::new(),
+            })
+        };
+        // Applies anywhere but on a `[`.
+        let applies = |cx: &CommandCx| !cx.text[cx.selection.start..].starts_with('[');
+        let bold = Action::new("lang.bold");
+        wb.set_commands(vec![CommandsContribution {
+            extensions: vec!["md"],
+            commands: vec![EditorCommand {
+                action: bold.clone(),
+                title: "Bold",
+                keys: Some("cmd+b"),
+                icon: None,
+                toolbar: Some(1),
+                insert: false,
+                run: CommandRun::Edit(wrap),
+                applies: Some(applies),
+            }],
+            hide_toolbar: None,
+        }]);
+        let md = dir.join("focus.md");
+        let body: String = (0..200).map(|i| format!("line {i} [x]\n")).collect();
+        std::fs::write(&md, &body).unwrap();
+        wb.open(&mut tree, &md).unwrap();
+        let mut text_sys = oxide_render::TextSystem::new();
+        tree.layout((1200.0, 800.0), 1.0, &mut text_sys);
+        tree.paint(&mut oxide_render::Scene::new(1.0), &mut text_sys);
+        let editor = wb.editors.active().unwrap().editor;
+        let text =
+            |tree: &mut WidgetTree| tree.get_mut::<EditorView>(editor).unwrap().buffer.text();
+        {
+            let e = tree.get_mut::<EditorView>(editor).unwrap();
+            e.buffer.set_caret(0, false);
+            e.buffer.set_caret(4, true);
+        }
+        // The focus elsewhere (the Project view, a search field): nothing.
+        tree.set_focus(None);
+        wb.sync_editor_commands(&mut tree);
+        assert!(!wb.validate_action(&bold));
+        assert!(!wb.validate_action(&actions::FILL_PARAGRAPH));
+        assert!(!wb.perform_action_without_cx(&mut tree, &bold));
+        assert_eq!(text(&mut tree), body);
+        // On a `[`: doesn't apply, so ⌘B goes on to Go to Declaration.
+        tree.set_focus(Some(editor));
+        {
+            let e = tree.get_mut::<EditorView>(editor).unwrap();
+            e.buffer.set_caret(7, false);
+        }
+        assert!(!wb.perform_action_without_cx(&mut tree, &bold));
+        assert_eq!(text(&mut tree), body);
+        // The toolbar over a selection near the top.
+        {
+            let e = tree.get_mut::<EditorView>(editor).unwrap();
+            let at = body.find("line 10").unwrap() + 5;
+            e.buffer.set_caret(at, false);
+            e.buffer.set_caret(at + 4, true);
+        }
+        wb.sync_editor_commands(&mut tree);
+        let shown = wb.commands.toolbar_overlay_for_tests().expect("toolbar");
+        tree.layout((1200.0, 800.0), 1.0, &mut text_sys);
+        let frame = tree.frame(shown);
+        // Scrolled a little: moved, the same overlay.
+        tree.get_mut::<EditorView>(editor)
+            .unwrap()
+            .set_scroll_y(6.0);
+        wb.sync_editor_commands(&mut tree);
+        tree.layout((1200.0, 800.0), 1.0, &mut text_sys);
+        assert_eq!(wb.commands.toolbar_overlay_for_tests(), Some(shown));
+        assert_eq!(tree.frame(shown).y, frame.y - 6.0);
+        // Scrolled so the selection is out of view: hidden; back: shown.
+        tree.get_mut::<EditorView>(editor)
+            .unwrap()
+            .set_scroll_y(2000.0);
+        wb.sync_editor_commands(&mut tree);
+        assert_eq!(wb.commands.toolbar_overlay_for_tests(), None);
+        assert!(wb.commands.toolbar_command(0).is_none());
+        tree.get_mut::<EditorView>(editor)
+            .unwrap()
+            .set_scroll_y(0.0);
+        wb.sync_editor_commands(&mut tree);
+        assert!(wb.commands.toolbar_overlay_for_tests().is_some());
+        // With the focus, it applies and edits.
+        assert!(wb.validate_action(&bold));
+        assert!(wb.perform_action_without_cx(&mut tree, &bold));
+        assert!(
+            text(&mut tree).contains("\nline **10 [**x]\n"),
+            "{}",
+            text(&mut tree)
+        );
     }
 
     #[test]

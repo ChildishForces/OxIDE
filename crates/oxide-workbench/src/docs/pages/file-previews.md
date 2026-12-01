@@ -15,7 +15,7 @@ A file whose language offers a preview opens split in two: the editor on the lef
 
 The preview renders headings at sizes by level, lists and task lists, emphasis and struck-out text, inline code, tables, block quotes, footnotes, images from files beside the document, and the HTML a document holds as far as OxIDE can draw it, and colours code blocks by their own language. It's drawn again as you type, so it always shows the text in the editor, saved or not. Only the parts you changed are redrawn, so typing stays fast in long documents.
 
-Links in the preview open: web pages in your browser, other files in the editor, and a link to a heading in the same document scrolls the preview there. A language may keep its preview scrolled level with the editor, as Markdown does; see its page in the Languages group.
+Links in the preview open: web pages in your browser, other files in the editor, and a link to a heading in the same document scrolls the preview there. A language may keep its preview scrolled level with the editor; its page in the Languages group says so.
 
 ## Choosing what the tab shows
 
@@ -42,7 +42,7 @@ A wide diagram is scaled down to fit the preview's width.
 
 ## SVG pictures
 
-An SVG file opens as its XML, with the picture beside it, as a Markdown file's preview is. The picture is redrawn as you edit. A small picture (an icon) is drawn larger than its own size so you can see it.
+An SVG file opens as its XML, with the picture beside it, as a document's preview is. The picture is redrawn as you edit. A small picture (an icon) is drawn larger than its own size so you can see it.
 
 ## Shaders
 

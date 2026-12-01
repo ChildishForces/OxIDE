@@ -148,6 +148,7 @@ fn completion_entries(
                     .map(|(r, t)| (chars(r), t.clone()))
                     .collect(),
                 resolve: i.resolve.clone(),
+                retrigger: i.retrigger,
             },
             label: i.label,
         })
@@ -263,6 +264,7 @@ impl Analysis {
                     label_detail: None,
                     preselect: i.preselect,
                     resolve: None,
+                    retrigger: false,
                     label: i.label,
                 })
                 .collect();
@@ -4252,6 +4254,7 @@ mod tests {
             label_detail: None,
             preselect,
             resolve: None,
+            retrigger: false,
         }
     }
 

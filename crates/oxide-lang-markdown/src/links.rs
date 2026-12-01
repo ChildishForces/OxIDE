@@ -17,6 +17,8 @@ pub struct Heading {
     pub anchor: String,
     pub line: usize,
     pub text_range: Range<usize>,
+    /// Whether its anchor is an explicit id (`{#id}`), not its text's.
+    pub explicit_id: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,6 +188,7 @@ pub fn parse(text: &str) -> Doc {
             }
             Event::End(TagEnd::Heading(_)) => {
                 if let Some((level, id, range, s)) = heading.take() {
+                    let explicit_id = id.is_some();
                     let base = id.unwrap_or_else(|| slug(&s));
                     let n = seen.entry(base.clone()).or_insert(0);
                     let anchor = if *n == 0 {
@@ -201,6 +204,7 @@ pub fn parse(text: &str) -> Doc {
                         anchor,
                         line,
                         text_range: heading_text_range(text, range),
+                        explicit_id,
                     });
                 }
             }

@@ -20,3 +20,5 @@ oxide-ui.workspace = true
 serde_json = "1"
 # Links and headings, read as the preview reads them (D-671).
 pulldown-cmark = { version = "0.13", default-features = false }
+# Finding fences fast as keys are typed (D-682).
+memchr = "2"

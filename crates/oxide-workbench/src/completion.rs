@@ -30,6 +30,8 @@ pub struct Choice {
     /// The item as the server sent it, if its other edits come later
     /// (resolved after accepting: an auto-import).
     pub resolve: Option<serde_json::Value>,
+    /// Completion opens again once it's in (D-685).
+    pub retrigger: bool,
 }
 
 /// An accepted item whose other edits are still to come: editor, the item,
@@ -67,6 +69,9 @@ pub struct Completion {
     /// The editor an accepted item inserted a call into (its text has a
     /// `(`): Parameter Info opens there.
     accepted_call: Rc<Cell<Option<WidgetId>>>,
+    /// The editor an accepted item asks completion to open again in (a
+    /// folder of a path, D-685).
+    accepted_retrigger: Rc<Cell<Option<WidgetId>>>,
     /// (editor, buffer version, caret) last seen.
     last: Option<(WidgetId, u64, usize)>,
     /// Each shown item's documentation (with its signature on top).
@@ -135,6 +140,12 @@ impl Completion {
     /// The editor an accepted item just inserted a call into, once.
     pub fn take_accepted_call(&mut self) -> Option<WidgetId> {
         self.accepted_call.take()
+    }
+
+    /// The editor an accepted item asked completion to open again in,
+    /// once.
+    pub fn take_retrigger(&mut self) -> Option<WidgetId> {
+        self.accepted_retrigger.take()
     }
 
     /// What the user just did in `editor`: `None` = nothing changed,
@@ -240,11 +251,12 @@ impl Completion {
                         ..Default::default()
                     },
                 );
-                let (shown, accepted, resolve, call) = (
+                let (shown, accepted, resolve, call, again) = (
                     self.shown.clone(),
                     self.just_accepted.clone(),
                     self.to_resolve.clone(),
                     self.accepted_call.clone(),
+                    self.accepted_retrigger.clone(),
                 );
                 let mut list = PopupList::new(items, 0).on_accept(move |cx, i| {
                     let Some(c) = shown.borrow().get(i).cloned() else {
@@ -260,7 +272,9 @@ impl Completion {
                             cx.invalidate(r);
                         }
                         accepted.set(true);
-                        if c.text.contains('(') {
+                        if c.retrigger {
+                            again.set(Some(editor_id));
+                        } else if c.text.contains('(') {
                             call.set(Some(editor_id));
                         }
                         if let Some(item) = c.resolve {
@@ -295,5 +309,55 @@ pub fn kind_badge(kind: u32) -> (char, Color) {
         21 => ('c', purple),
         25 => ('T', theme::syntax_fg("type")),
         _ => ('·', theme::TEXT_MUTED.get()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An item that asks for completion again (a folder in a path, D-685)
+    /// says so once it's accepted.
+    #[test]
+    fn an_accepted_folder_asks_again() {
+        let mut tree = WidgetTree::new();
+        let editor = tree.add(EditorView::new("[a](do", None, Box::new(|_| Vec::new())));
+        tree.set_root(editor);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((600.0, 400.0), 1.0, &mut text);
+        tree.set_focus(Some(editor));
+        tree.get_mut::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .set_caret(6, false);
+        let mut c = Completion::default();
+        let entry = |retrigger| Entry {
+            label: "docs".into(),
+            matches: Vec::new(),
+            label_detail: String::new(),
+            detail: String::new(),
+            kind: Some(19),
+            documentation: None,
+            choice: Choice {
+                range: 4..6,
+                text: "docs/".into(),
+                snippet: false,
+                others: Vec::new(),
+                resolve: None,
+                retrigger,
+            },
+        };
+        c.present(&mut tree, editor, 4, vec![entry(true)], 0);
+        assert!(
+            tree.perform_action(&oxide_ui::kit::actions::INSERT_NEWLINE)
+                .is_some()
+        );
+        assert_eq!(
+            tree.get_mut::<EditorView>(editor).unwrap().buffer.text(),
+            "[a](docs/"
+        );
+        assert_eq!(c.take_retrigger(), Some(editor));
+        assert_eq!(c.take_retrigger(), None);
+        assert_eq!(c.take_accepted_call(), None);
     }
 }
