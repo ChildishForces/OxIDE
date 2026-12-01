@@ -1406,6 +1406,10 @@ pub struct Workbench {
     ),
     /// The profiles' project models (D-692).
     project_models: Vec<profile::ProjectModel>,
+    /// The profiles' build files (D-703): an agent's write of one makes
+    /// the next check on saving ask first; the last it wrote.
+    build_files: Vec<&'static str>,
+    agent_build_file: Option<PathBuf>,
     /// This window's place in the network MCP server (D-693), and the
     /// replies its calls wait on.
     remote: Option<mcp_server::Registration>,
@@ -3224,6 +3228,8 @@ impl Workbench {
             tool_tag: 0,
             tool_results: std::sync::mpsc::channel(),
             project_models: Vec::new(),
+            build_files: Vec::new(),
+            agent_build_file: None,
             remote: None,
             remote_replies: RefCell::default(),
             mcp_applied: None,
@@ -11693,6 +11699,12 @@ impl Workbench {
     /// window driven. Calls that start a build answer once it's done.
     fn run_agent_tool(&mut self, tree: &mut WidgetTree, call: agent_tools::ToolCall) {
         use agent_tools::text;
+        // Safe Mode (D-704, the user's): a tool that runs the project's
+        // code waits for the project's trust, as OxIDE's own Run does.
+        if self.safe.on && safe_mode::held_tool(&call.name) {
+            let _ = self.unless_safe(safe_mode::Held::Tool(Box::new(call)));
+            return;
+        }
         let args = call.arguments.clone();
         let fail = |me: &Self, why: String| me.answer_tool(&call, text(why, true));
         if let Some(result) = agent_tools::docs_call(&self.docs, &call.name, &args) {
@@ -12224,34 +12236,40 @@ impl Workbench {
     }
 
     /// A file's text as the user sees it: an open editor's, else the
-    /// disk's.
+    /// disk's (a regular file of at most `ide_tools::MAX_READ`: never a
+    /// pipe or a device, which would hold the window; D-701).
     fn text_now(&self, tree: &mut WidgetTree, path: &Path) -> Option<String> {
         let open = self
             .all_docs()
             .into_iter()
             .find(|(_, p)| p == path)
             .and_then(|(e, _)| tree.get_mut_quiet::<EditorView>(e).map(|e| e.buffer.text()));
-        open.or_else(|| oxide_text::read_text(path).ok().map(|(t, _)| t))
+        open.or_else(|| {
+            ide_tools::readable_file(path).ok()?;
+            oxide_text::read_text(path).ok().map(|(t, _)| t)
+        })
     }
 
     /// An agent writes a file (D-260): Local History keeps what it was;
     /// it's written to disk and every editor showing it takes the new text
-    /// as one undoable edit. What it was (`None`: a new file).
+    /// as one undoable edit. What it was (`None`: a new file). Only inside
+    /// the project, through no link out of it, never over a folder or a
+    /// device (D-698: `ide_tools::write_target`).
     fn agent_write(
         &mut self,
         tree: &mut WidgetTree,
         path: &Path,
         content: &str,
     ) -> Result<Option<String>, String> {
+        let (path, real) = ide_tools::write_target(&self.root_dir, path)?;
+        let path = path.as_path();
         let before = self.text_now(tree, path);
         if let Some(b) = &before {
             self.history.record(path, b, "Before an agent's edit");
         }
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(path, content).map_err(|e| e.to_string())?;
-        if let Ok((disk, format)) = oxide_text::read_text(path) {
+        ide_tools::write_inside(&self.root_dir, &real, content.as_bytes())?;
+        self.agent_wrote(path);
+        if let Ok((disk, format)) = oxide_text::read_text(&real) {
             for (editor, p) in self.all_docs().into_iter().chain(self.tool_doc_list()) {
                 if p == path {
                     Self::load_from_disk(tree, editor, &disk, format);
@@ -23160,9 +23178,6 @@ impl WindowDelegate for Workbench {
         }
         self.run_preview_waits(tree);
         self.run_tool_waits(tree);
-        if let Some(r) = &self.remote {
-            r.set_focused(tree.is_window_focused());
-        }
         step.done("requests, tabs, menus");
         self.run_analysis(tree);
         step.done("run_analysis");

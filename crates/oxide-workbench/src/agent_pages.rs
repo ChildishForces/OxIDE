@@ -330,26 +330,94 @@ pub fn home() -> Option<PathBuf> {
 }
 
 /// Configure (`on`) or unconfigure a client: its file read, changed and
-/// written back. The file written.
+/// written back (D-709): only a missing file counts as empty (one that
+/// can't be read stops it); what it was is kept beside it once
+/// (`<name>.oxide-backup`); it's read again just before writing and the
+/// change made to what's there then (the client may have rewritten it
+/// meanwhile), and written to a temporary file renamed over it, so it's
+/// never half-written. A link is written through, to what it names. The
+/// file written.
 pub fn configure_client(
     client: &crate::agents::McpClient,
     home: &Path,
     on: bool,
 ) -> Result<PathBuf, String> {
     let path = (client.config_path)(home);
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
     let (command, args) = bridge_command();
     let entry = crate::agents::McpEntry {
         name: CLIENT_SERVER_NAME.into(),
         command,
         args,
     };
-    let text = (client.edit)(&existing, on.then_some(&entry))?;
-    if let Some(d) = path.parent() {
+    let existing = read_config(&path)?;
+    // Checked once on what's there now (an invalid file stops it here).
+    let first = (client.edit)(&existing, on.then_some(&entry))?;
+    if first == existing {
+        return Ok(path);
+    }
+    // Written through a link to its file (dotfiles kept elsewhere).
+    let target = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    if let Some(d) = target.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    if !existing.is_empty() {
+        let backup = backup_path(&target);
+        if !backup.exists() {
+            write_atomic(&backup, &existing)?;
+        }
+    }
+    // Read again just before writing: what the client wrote meanwhile
+    // is kept, only our entry changed.
+    let now = read_config(&path)?;
+    let text = if now == existing {
+        first
+    } else {
+        (client.edit)(&now, on.then_some(&entry))?
+    };
+    write_atomic(&target, &text)?;
     Ok(path)
+}
+
+/// A client's configuration's text: empty if there's no file; an error
+/// if there is one that can't be read (never taken as empty, D-709).
+fn read_config(path: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(t) => Ok(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("can't read {}: {e}", path.display())),
+    }
+}
+
+/// Where a client's configuration is kept as it was before OxIDE first
+/// changed it.
+pub fn backup_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".oxide-backup");
+    path.with_file_name(name)
+}
+
+/// Write `text` to `path` whole or not at all: a temporary file beside
+/// it (its permissions, if it exists), flushed, renamed over it.
+pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let dir = path.parent().ok_or("no folder to write in")?;
+    let mut name = std::ffi::OsString::from(".");
+    name.push(path.file_name().unwrap_or_default());
+    name.push(format!(".oxide-{}.tmp", std::process::id()));
+    let tmp = dir.join(name);
+    let write = || -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        if let Ok(m) = std::fs::metadata(path) {
+            f.set_permissions(m.permissions())?;
+        }
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    };
+    write().map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("can't write {}: {e}", path.display())
+    })
 }
 
 /// Whether a client's configuration names the IDE's server.
@@ -547,6 +615,78 @@ mod tests {
         configure_client(&c, &home, false).unwrap();
         assert!(!client_configured(&c, &home));
         assert!(manual_config(true).contains("\"args\": [\n        \"mcp\""));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Auto-Configure never loses a client's file (D-709): one that
+    /// can't be read isn't taken as empty, one that isn't valid is left
+    /// alone, what it was is kept once, a write leaves no temporary file,
+    /// and a link is written through.
+    #[cfg(unix)]
+    #[test]
+    fn client_configs_are_written_safely() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::temp_dir().join(format!("oxide-home-safe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("dotfiles")).unwrap();
+        let c = crate::agents::McpClient {
+            name: "Client",
+            programs: &["client"],
+            config_path: |h| h.join("client.json"),
+            installed: |_| true,
+            edit: |t, e| {
+                let v = e.map(|e| json!({ "command": e.command, "args": e.args }));
+                json_set(t, &["mcpServers"], CLIENT_SERVER_NAME, v)
+            },
+            has: |t, n| json_has(t, &["mcpServers"], n),
+        };
+        // Not valid: left as it is.
+        std::fs::write(home.join("client.json"), "{ broken").unwrap();
+        assert!(configure_client(&c, &home, true).is_err());
+        assert_eq!(
+            std::fs::read_to_string(home.join("client.json")).unwrap(),
+            "{ broken"
+        );
+        // Can't be read (a folder in its place): an error, nothing made.
+        std::fs::remove_file(home.join("client.json")).unwrap();
+        std::fs::create_dir(home.join("client.json")).unwrap();
+        assert!(configure_client(&c, &home, true).is_err());
+        std::fs::remove_dir(home.join("client.json")).unwrap();
+        // Through a link to the real file, which keeps its permissions.
+        let real = home.join("dotfiles/client.json");
+        std::fs::write(&real, r#"{"keep": 1}"#).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&real, home.join("client.json")).unwrap();
+        configure_client(&c, &home, true).unwrap();
+        assert!(
+            std::fs::symlink_metadata(home.join("client.json"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&real).unwrap()).unwrap();
+        assert_eq!(v["keep"], 1);
+        assert!(v["mcpServers"][CLIENT_SERVER_NAME].is_object());
+        assert_eq!(
+            std::fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::read_to_string(backup_path(&real)).unwrap(),
+            r#"{"keep": 1}"#
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(home.join("dotfiles"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+        // Removing keeps the first backup as it was.
+        configure_client(&c, &home, false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(backup_path(&real)).unwrap(),
+            r#"{"keep": 1}"#
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 

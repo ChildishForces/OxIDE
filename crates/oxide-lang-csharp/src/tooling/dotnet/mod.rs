@@ -89,6 +89,18 @@ impl LanguageProfile for DotnetProfile {
         );
         let shown = view.clone();
         Contributions {
+            // Build files (D-703): an agent's write of one makes the next
+            // check on saving ask first. MSBuild's project files and the files they import.
+            build_files: vec![
+                "*.csproj",
+                "*.fsproj",
+                "*.vbproj",
+                "*.props",
+                "*.targets",
+                "global.json",
+                "nuget.config",
+                "NuGet.Config",
+            ],
             // Build output and intermediate files.
             excluded_dirs: vec!["bin", "obj"],
             settings: vec![SettingDef::bool(

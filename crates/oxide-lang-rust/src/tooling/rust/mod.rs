@@ -109,6 +109,9 @@ impl LanguageProfile for RustProfile {
         let generation_view = view.clone();
         let notice_root = root.to_path_buf();
         Contributions {
+            // Build files (D-703): an agent's write of one makes the next
+            // check on saving ask first. Cargo's: a build script, the manifests, Cargo's configuration and the toolchain file (proc-macro crates' sources also run when checked; they aren't named here).
+            build_files: vec!["build.rs", "Cargo.toml", ".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"],
             // Cargo's build output.
             excluded_dirs: vec!["target"],
             folder_kinds: vec![folder_kind],

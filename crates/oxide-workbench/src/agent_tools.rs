@@ -132,7 +132,7 @@ pub fn remote_list() -> Value {
                 "projectPath".into(),
                 json!({
                     "type": "string",
-                    "description": "The project's folder, when several are open in OxIDE (default: the one the client runs in, else the one last used).",
+                    "description": "The project's folder, when several are open in OxIDE (default: the one the client runs in; a client in no open project must name one, and with several open a client that runs in none must too).",
                 }),
             );
         }

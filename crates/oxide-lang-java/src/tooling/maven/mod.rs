@@ -80,6 +80,14 @@ impl LanguageProfile for MavenProfile {
         *view.root.borrow_mut() = root.to_path_buf();
         let shown = view.clone();
         Contributions {
+            // Build files (D-703): an agent's write of one makes the next
+            // check on saving ask first. Maven's project files and its extensions.
+            build_files: vec![
+                "pom.xml",
+                ".mvn/extensions.xml",
+                ".mvn/maven.config",
+                ".mvn/wrapper/maven-wrapper.properties",
+            ],
             excluded_dirs: vec!["target"],
             settings: vec![SettingDef::bool(
                 "maven.sync_on_change",

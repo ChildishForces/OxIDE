@@ -6,14 +6,21 @@
 //!
 //! - **Fetching** runs on a worker through `curl`, as the servers'
 //!   downloads do (D-463): a plain GET of the catalogue and the archives,
-//!   with nothing about the user in it.
+//!   with nothing about the user in it, over HTTPS only (redirects too;
+//!   D-707). A catalogue read from a local file may name local archives.
 //! - **Installing** follows the entry's distribution: a **binary** for
 //!   this machine is downloaded, checked against its SHA-256 when the
-//!   registry gives one, and unpacked into OxIDE's data folder
-//!   (`agents/<id>/<version>/`); an **npx** package is installed there
-//!   with `npm install` (its version pinned, so it starts without a
-//!   download); a **uvx** one runs through `uvx` with its pinned version.
-//!   What's installed is recorded beside it (`agents/<id>/installed.json`).
+//!   registry gives one (when it doesn't, the user is asked first), and
+//!   unpacked into OxIDE's data folder (`agents/<id>/<version>/`): a zip,
+//!   a tar (gzip or bzip2) or a lone program; an **npx** package is
+//!   installed there with `npm install` (its version pinned, so it starts
+//!   without a download); a **uvx** one runs through `uvx` with its pinned
+//!   version. What's installed is recorded beside it
+//!   (`agents/<id>/installed.json`). An id, a version or a program's path
+//!   that could reach outside its folder is refused (D-707).
+//! - **The runners** (`npm`, `uvx`) are the ACP registry's distribution
+//!   kinds, the same for every agent, not a language's tooling: the
+//!   platform runs them here, deliberately (D-708).
 //! - **Agents:** each installed one is an agent like the built-in ones
 //!   (on in Settings ▸ Tools ▸ AI Agents, new sessions, the + menu), its
 //!   command the installed program. An update installs the new version
@@ -253,17 +260,70 @@ pub fn installed_in(dir: &Path) -> Vec<Installed> {
     out
 }
 
+/// Whether `s` is a safe name for a folder of its own (an id, a
+/// version): not empty, no separator, not `.`-led (so not `.` or `..`),
+/// no control characters, not too long (D-707).
+pub fn safe_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && !s.starts_with('.')
+        && !s.contains(['/', '\\', ':'])
+        && !s.contains("..")
+        && !s.chars().any(char::is_control)
+}
+
+/// The program a binary distribution's `cmd` names in `at`: a relative
+/// path with no `..`, found in `at` or in its one top folder, and after
+/// links still inside `at` (D-707).
+pub fn program_in(at: &Path, cmd: &str) -> Result<PathBuf, String> {
+    use std::path::Component;
+    let rel = Path::new(cmd.trim_start_matches("./"));
+    let plain = !cmd.is_empty()
+        && rel
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    if !plain {
+        return Err(format!("the registry names an odd program ({cmd})"));
+    }
+    let mut program = at.join(rel);
+    // An archive with one folder at the top: the program in it.
+    if !program.is_file()
+        && let Some(inner) = std::fs::read_dir(at)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|d| d.path().join(rel))
+            .find(|p| p.is_file())
+    {
+        program = inner;
+    }
+    if !program.is_file() {
+        return Err(format!("the archive has no {cmd}"));
+    }
+    let real = std::fs::canonicalize(&program).map_err(|e| e.to_string())?;
+    let home = std::fs::canonicalize(at).map_err(|e| e.to_string())?;
+    if !real.starts_with(&home) {
+        return Err(format!("{cmd} leads out of the agent's folder"));
+    }
+    Ok(real)
+}
+
 /// Remove an installed agent (its folder).
 pub fn remove(dir: &Path, id: &str) -> Result<(), String> {
+    if !safe_name(id) {
+        return Err("not one of OxIDE's agents".into());
+    }
     let d = dir.join(id);
-    if !d.starts_with(dir) || id.contains(['/', '\\']) || id.contains("..") {
+    if std::fs::symlink_metadata(&d).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err("not one of OxIDE's agents".into());
     }
     std::fs::remove_dir_all(&d).map_err(|e| e.to_string())
 }
 
-/// `url`'s body, through curl.
-fn get(url: &str) -> Result<Vec<u8>, String> {
+/// `url`'s body, through curl: over HTTPS only, redirects too (D-707),
+/// unless `local` (a catalogue read from a file may name local files).
+fn get(url: &str, local: bool) -> Result<Vec<u8>, String> {
+    let protocols = if local { "=https,file" } else { "=https" };
     let out = std::process::Command::new("curl")
         .args([
             "--fail",
@@ -271,7 +331,11 @@ fn get(url: &str) -> Result<Vec<u8>, String> {
             "--silent",
             "--show-error",
             "--max-time",
-            "60",
+            "600",
+            "--proto",
+            protocols,
+            "--proto-redir",
+            protocols,
         ])
         .arg(url)
         .stdin(std::process::Stdio::null())
@@ -287,10 +351,10 @@ fn get(url: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Install `e` into `dir` (on a worker): its program in
-/// `dir/<id>/<version>/`, recorded in `dir/<id>/installed.json`.
-pub fn install(e: &Entry, dir: &Path) -> Result<Installed, String> {
-    let safe = |s: &str| !s.is_empty() && !s.contains(['/', '\\']) && !s.contains("..");
-    if !safe(&e.id) || !safe(&e.version) {
+/// `dir/<id>/<version>/`, recorded in `dir/<id>/installed.json`. `local`:
+/// the catalogue came from a file, and its archives may too.
+pub fn install(e: &Entry, dir: &Path, local: bool) -> Result<Installed, String> {
+    if !safe_name(&e.id) || !safe_name(&e.version) {
         return Err("the registry's entry has an odd id or version".into());
     }
     let home = dir.join(&e.id);
@@ -306,7 +370,7 @@ pub fn install(e: &Entry, dir: &Path) -> Result<Installed, String> {
         } => {
             std::fs::create_dir_all(&home).map_err(|x| x.to_string())?;
             let file = home.join(format!("{}.download", e.version));
-            let bytes = get(archive)?;
+            let bytes = get(archive, local)?;
             std::fs::write(&file, &bytes).map_err(|x| x.to_string())?;
             if let Some(want) = sha256 {
                 let got = crate::downloads::sha256(&file)?;
@@ -319,27 +383,32 @@ pub fn install(e: &Entry, dir: &Path) -> Result<Installed, String> {
             }
             let staging = home.join(format!("{}.unpacking", e.version));
             let _ = std::fs::remove_dir_all(&staging);
-            let unpacked = crate::downloads::unpack(&file, archive, &staging);
+            // An archive, or the program itself (named as `cmd` says).
+            let unpacked = if crate::downloads::is_archive(&file, archive) {
+                crate::downloads::unpack(&file, archive, &staging)
+            } else {
+                let name = Path::new(cmd.trim_start_matches("./"))
+                    .file_name()
+                    .map(|n| n.to_os_string())
+                    .ok_or_else(|| format!("the registry names an odd program ({cmd})"));
+                name.and_then(|n| {
+                    std::fs::create_dir_all(&staging).map_err(|x| x.to_string())?;
+                    std::fs::copy(&file, staging.join(n))
+                        .map(|_| ())
+                        .map_err(|x| x.to_string())
+                })
+            };
             let _ = std::fs::remove_file(&file);
             unpacked?;
             let _ = std::fs::remove_dir_all(&at);
             std::fs::rename(&staging, &at).map_err(|x| x.to_string())?;
-            let rel = cmd.trim_start_matches("./");
-            let mut program = at.join(rel);
-            // An archive with one folder at the top: the program in it.
-            if !program.is_file()
-                && let Some(inner) = std::fs::read_dir(&at)
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .map(|d| d.path().join(rel))
-                    .find(|p| p.is_file())
-            {
-                program = inner;
-            }
-            if !program.is_file() {
-                return Err(format!("the archive has no {cmd}"));
-            }
+            let program = match program_in(&at, cmd) {
+                Ok(p) => p,
+                Err(x) => {
+                    let _ = std::fs::remove_dir_all(&at);
+                    return Err(x);
+                }
+            };
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -394,10 +463,10 @@ pub fn install(e: &Entry, dir: &Path) -> Result<Installed, String> {
         serde_json::to_string_pretty(&i.to_json()).unwrap_or_default(),
     )
     .map_err(|x| x.to_string())?;
-    // Older versions go.
+    // Older versions go (folders only, not links: never anything else).
     for old in std::fs::read_dir(&home).into_iter().flatten().flatten() {
         let p = old.path();
-        if p.is_dir() && p != at {
+        if old.file_type().is_ok_and(|t| t.is_dir()) && p != at {
             let _ = std::fs::remove_dir_all(p);
         }
     }
@@ -438,22 +507,29 @@ fn npm_bin(prefix: &Path, package: &str) -> Option<PathBuf> {
     p.exists().then_some(p)
 }
 
-/// An install's progress.
+/// An install's (or removal's) progress.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Job {
     Running,
+    Removing,
     Failed(String),
 }
 
 #[derive(Default)]
 struct State {
     listing: Option<Result<Vec<Entry>, String>>,
+    /// The catalogue came from a local file (its archives may too).
+    local: bool,
     loading: bool,
     jobs: HashMap<String, Job>,
     /// Bumped as anything changes (the page redraws).
     generation: u64,
     /// Installs finished since the workbench last asked.
     finished: bool,
+    /// What's installed, read at a generation (not from disk each frame).
+    installed: Option<(u64, Vec<Installed>)>,
+    /// A removal's outcome, for the page to say.
+    said: Option<(String, bool)>,
 }
 
 /// The catalogue as fetched, and installs under way; shared with workers.
@@ -472,8 +548,29 @@ impl Registry {
         }
     }
 
+    /// What's installed: read from disk once per generation (an install
+    /// or a removal bumps it).
     pub fn installed(&self) -> Vec<Installed> {
-        self.dir.as_deref().map(installed_in).unwrap_or_default()
+        let Some(dir) = self.dir.as_deref() else {
+            return Vec::new();
+        };
+        let Ok(mut s) = self.state.lock() else {
+            return installed_in(dir);
+        };
+        let generation = s.generation;
+        match &s.installed {
+            Some((g, list)) if *g == generation => list.clone(),
+            _ => {
+                let list = installed_in(dir);
+                s.installed = Some((generation, list.clone()));
+                list
+            }
+        }
+    }
+
+    /// A removal's outcome since the last call.
+    pub fn take_said(&self) -> Option<(String, bool)> {
+        self.state.lock().ok()?.said.take()
     }
 
     pub fn generation(&self) -> u64 {
@@ -511,14 +608,16 @@ impl Registry {
         }
         let (state, url) = (self.state.clone(), url.to_string());
         std::thread::spawn(move || {
+            let local = url.starts_with("file://");
             let r = if let Some(p) = url.strip_prefix("file://") {
                 std::fs::read_to_string(p).map_err(|e| e.to_string())
             } else {
-                get(&url).map(|b| String::from_utf8_lossy(&b).into_owned())
+                get(&url, false).map(|b| String::from_utf8_lossy(&b).into_owned())
             }
             .and_then(|t| parse(&t, &platform_key()));
             if let Ok(mut s) = state.lock() {
                 s.listing = Some(r);
+                s.local = local;
                 s.loading = false;
                 s.generation += 1;
             }
@@ -529,17 +628,18 @@ impl Registry {
     /// Install (or update) `e` on a worker.
     pub fn install(&self, e: &Entry, wake: impl Fn() + Send + 'static) {
         let Some(dir) = self.dir.clone() else { return };
-        {
+        let local = {
             let Ok(mut s) = self.state.lock() else { return };
-            if s.jobs.get(&e.id) == Some(&Job::Running) {
+            if matches!(s.jobs.get(&e.id), Some(Job::Running | Job::Removing)) {
                 return;
             }
             s.jobs.insert(e.id.clone(), Job::Running);
             s.generation += 1;
-        }
+            s.local
+        };
         let (state, e) = (self.state.clone(), e.clone());
         std::thread::spawn(move || {
-            let r = install(&e, &dir);
+            let r = install(&e, &dir, local);
             if let Ok(mut s) = state.lock() {
                 match r {
                     Ok(_) => {
@@ -556,16 +656,41 @@ impl Registry {
         });
     }
 
-    /// Remove an installed agent.
-    pub fn remove(&self, id: &str) -> Result<(), String> {
-        let dir = self.dir.as_deref().ok_or("there's no data folder")?;
-        remove(dir, id)?;
-        if let Ok(mut s) = self.state.lock() {
-            s.jobs.remove(id);
+    /// Remove an installed agent, on a worker (a big folder takes a
+    /// while; D-709). Its outcome is said through [`take_said`].
+    pub fn remove(&self, id: &str, wake: impl Fn() + Send + 'static) {
+        let Some(dir) = self.dir.clone() else {
+            if let Ok(mut s) = self.state.lock() {
+                s.said = Some((
+                    format!("Couldn't remove {id}: there's no data folder"),
+                    true,
+                ));
+                s.generation += 1;
+            }
+            return;
+        };
+        {
+            let Ok(mut s) = self.state.lock() else { return };
+            if matches!(s.jobs.get(id), Some(Job::Running | Job::Removing)) {
+                return;
+            }
+            s.jobs.insert(id.to_string(), Job::Removing);
             s.generation += 1;
-            s.finished = true;
         }
-        Ok(())
+        let (state, id) = (self.state.clone(), id.to_string());
+        std::thread::spawn(move || {
+            let r = remove(&dir, &id);
+            if let Ok(mut s) = state.lock() {
+                s.jobs.remove(&id);
+                s.said = Some(match r {
+                    Ok(()) => (format!("Removed {id}."), false),
+                    Err(e) => (format!("Couldn't remove {id}: {e}"), true),
+                });
+                s.generation += 1;
+                s.finished = true;
+            }
+            wake();
+        });
     }
 }
 
@@ -677,6 +802,17 @@ pub struct RegistryPage {
     shown: Option<Shown>,
     list: Option<WidgetId>,
     asked: bool,
+    /// Installing a download with no checksum: the question and the
+    /// entry (D-707).
+    unchecked: Option<(WidgetId, Choice, Entry)>,
+}
+
+/// A dialog's answer, when given.
+type Choice = std::rc::Rc<std::cell::Cell<Option<usize>>>;
+
+/// Whether `e` is a download the registry gives no checksum for.
+pub fn unchecked(e: &Entry) -> bool {
+    matches!(&e.dist, Dist::Binary { sha256, .. } if sha256.as_deref().is_none_or(|s| s.trim().is_empty()))
 }
 
 use oxide_ui::kit::widgets::{Button, ButtonSize, Label, Panel, SearchField, TextField};
@@ -701,6 +837,7 @@ impl RegistryPage {
             shown: None,
             list: None,
             asked: false,
+            unchecked: None,
         };
         p.rebuild(tree, registry);
         p
@@ -916,6 +1053,18 @@ impl RegistryPage {
                     .color(theme::UI_TEXT_SECONDARY),
             );
         }
+        if let Some(e) = entry
+            && installed.is_none_or(|i| i.version != e.version)
+            && unchecked(e)
+        {
+            tree.add_child(
+                card,
+                Label::new("The registry gives no checksum for its download: it can't be checked.")
+                    .size(11.0)
+                    .elide()
+                    .color(theme::WARNING),
+            );
+        }
         if let Some(e) = entry {
             let by = [e.authors.join(", "), e.license.clone()]
                 .into_iter()
@@ -937,6 +1086,12 @@ impl RegistryPage {
                 tree.add_child(
                     card,
                     Label::new("Installing…").color(theme::UI_TEXT_SECONDARY),
+                );
+            }
+            Some(Job::Removing) => {
+                tree.add_child(
+                    card,
+                    Label::new("Removing…").color(theme::UI_TEXT_SECONDARY),
                 );
             }
             Some(Job::Failed(x)) => {
@@ -965,6 +1120,22 @@ impl RegistryPage {
             }
         }
         let mut changed = false;
+        // A download with no checksum: installed only if the user says so.
+        if let Some((overlay, choice, _)) = &self.unchecked {
+            let (overlay, c) = (*overlay, choice.get());
+            if c.is_some() || !tree.is_overlay(overlay) {
+                tree.close_overlay(overlay);
+                let (_, _, e) = self.unchecked.take().expect("asking");
+                if c == Some(0) {
+                    self.status = None;
+                    registry.install(&e, wake.clone());
+                }
+            }
+        }
+        if let Some(said) = registry.take_said() {
+            self.status = Some(said);
+            changed = true;
+        }
         let reqs: Vec<Req> = self.reqs.borrow_mut().drain(..).collect();
         for r in reqs {
             match r {
@@ -978,16 +1149,33 @@ impl RegistryPage {
                         .and_then(|l| l.ok())
                         .and_then(|l| l.into_iter().find(|e| e.id == id));
                     if let Some(e) = entry {
-                        self.status = None;
-                        registry.install(&e, wake.clone());
+                        if unchecked(&e) {
+                            if self.unchecked.is_none() {
+                                let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show(
+                                    tree,
+                                    "Install Without a Checksum?",
+                                    &[
+                                        &format!(
+                                            "The registry gives no checksum for {}'s download, so OxIDE can't",
+                                            e.name
+                                        ),
+                                        "check that it's the file its authors published. It runs on this computer as you.",
+                                    ],
+                                    &["Install Anyway", "Cancel"],
+                                    1,
+                                    1,
+                                );
+                                self.unchecked = Some((overlay, choice, e));
+                            }
+                        } else {
+                            self.status = None;
+                            registry.install(&e, wake.clone());
+                        }
                     }
                 }
                 Req::Remove(id) => {
-                    self.status = Some(match registry.remove(&id) {
-                        Ok(()) => (format!("Removed {id}."), false),
-                        Err(e) => (format!("Couldn't remove {id}: {e}"), true),
-                    });
-                    changed = true;
+                    self.status = None;
+                    registry.remove(&id, wake.clone());
                 }
                 Req::Filter(t) => self.filter = t,
                 Req::Url(t) => {
@@ -1101,7 +1289,7 @@ mod tests {
                 sha256: Some(sha),
             },
         };
-        let i = install(&e, &into).unwrap();
+        let i = install(&e, &into, true).unwrap();
         assert!(i.program.ends_with("0.2.0/pkg/zeta"), "{}", i.program);
         let c = i.command().unwrap();
         assert_eq!(c.args, ["acp"]);
@@ -1109,7 +1297,7 @@ mod tests {
         assert_eq!(installed_in(&into), std::slice::from_ref(&i));
         // An update replaces the old version.
         e.version = "0.3.0".into();
-        let j = install(&e, &into).unwrap();
+        let j = install(&e, &into, true).unwrap();
         assert_eq!(installed_in(&into)[0].version, "0.3.0");
         assert!(!into.join("zeta/0.2.0").exists());
         assert!(Path::new(&j.program).is_file());
@@ -1118,11 +1306,114 @@ mod tests {
             *sha256 = Some("00".into());
         }
         e.version = "0.4.0".into();
-        assert!(install(&e, &into).unwrap_err().contains("checksum"));
+        assert!(install(&e, &into, true).unwrap_err().contains("checksum"));
         assert_eq!(contribution(&j).id, "acp-zeta");
         remove(&into, "zeta").unwrap();
         assert!(installed_in(&into).is_empty());
         assert!(remove(&into, "../x").is_err());
+        // Over HTTPS only: a file:// archive from a catalogue that came
+        // over the network is refused (D-707).
+        e.version = "0.5.0".into();
+        if let Dist::Binary { sha256, .. } = &mut e.dist {
+            *sha256 = Some(crate::downloads::sha256(&archive).unwrap());
+        }
+        assert!(install(&e, &into, false).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ids, versions and programs that could reach outside the agent's
+    /// folder are refused (D-707); "older versions go" removes only the
+    /// agent's own version folders.
+    #[cfg(unix)]
+    #[test]
+    fn odd_ids_versions_and_programs_are_refused() {
+        for bad in [".", "..", ".hidden", "a/b", "a\\b", "", "x..y", "a\nb"] {
+            assert!(!safe_name(bad), "{bad:?}");
+        }
+        assert!(safe_name("agent-1.2.3") && safe_name("v0.2.0"));
+        let dir = std::env::temp_dir().join(format!("oxide-registry-odd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let at = dir.join("agents/x/1.0");
+        std::fs::create_dir_all(at.join("pkg")).unwrap();
+        std::fs::write(at.join("pkg/run"), "#!/bin/sh\n").unwrap();
+        std::fs::write(dir.join("outside"), "x").unwrap();
+        std::os::unix::fs::symlink(dir.join("outside"), at.join("link")).unwrap();
+        assert!(program_in(&at, "./pkg/run").is_ok());
+        assert!(program_in(&at, "../../../outside").is_err());
+        assert!(program_in(&at, "/bin/sh").is_err());
+        assert!(program_in(&at, "link").is_err(), "a link out of the folder");
+        let e = |id: &str, version: &str| Entry {
+            id: id.into(),
+            name: "X".into(),
+            version: version.into(),
+            description: String::new(),
+            authors: vec![],
+            license: String::new(),
+            website: String::new(),
+            dist: Dist::Uvx {
+                package: "x".into(),
+                args: vec![],
+                env: vec![],
+            },
+        };
+        let into = dir.join("agents");
+        std::fs::create_dir_all(into.join("other/1.0")).unwrap();
+        for (id, v) in [
+            (".", "1"),
+            ("..", "1"),
+            ("x", "."),
+            ("x", ".."),
+            ("x", "../y"),
+        ] {
+            assert!(install(&e(id, v), &into, false).is_err(), "{id} {v}");
+        }
+        assert!(into.join("other/1.0").is_dir(), "another agent kept");
+        assert!(remove(&into, ".").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A lone program as the download (no archive): placed as `cmd`
+    /// names it, executable (D-707).
+    #[cfg(unix)]
+    #[test]
+    fn a_lone_program_installs() {
+        let dir = std::env::temp_dir().join(format!("oxide-registry-bare-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("muse-code-darwin-arm64");
+        std::fs::write(&file, "#!/bin/sh\necho hi\n").unwrap();
+        let e = Entry {
+            id: "muse".into(),
+            name: "Muse".into(),
+            version: "1.0".into(),
+            description: String::new(),
+            authors: vec![],
+            license: String::new(),
+            website: String::new(),
+            dist: Dist::Binary {
+                archive: format!("file://{}", file.display()),
+                cmd: "./muse".into(),
+                args: vec![],
+                env: vec![],
+                sha256: None,
+            },
+        };
+        let i = install(&e, &dir.join("agents"), true).unwrap();
+        assert!(i.program.ends_with("1.0/muse"), "{}", i.program);
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&i.program).unwrap().permissions().mode();
+        assert_eq!(mode & 0o111, 0o111);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Downloads with no checksum are marked (installing asks first).
+    #[test]
+    fn downloads_without_a_checksum_are_marked() {
+        let mut e = parse(SAMPLE, "darwin-aarch64").unwrap();
+        let z = e.iter_mut().find(|e| e.id == "zeta").unwrap();
+        assert!(!unchecked(z));
+        let linux = parse(SAMPLE, "linux-x86_64").unwrap();
+        assert!(unchecked(linux.iter().find(|e| e.id == "zeta").unwrap()));
+        assert!(!unchecked(linux.iter().find(|e| e.id == "alpha").unwrap()));
     }
 }

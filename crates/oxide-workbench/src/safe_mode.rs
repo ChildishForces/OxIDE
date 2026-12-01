@@ -42,6 +42,35 @@ pub(crate) enum Held {
     Action(Action),
     /// A coding agent's session (its process starts once trusted).
     Agents,
+    /// An agent's (or an MCP client's) call of a tool that runs the
+    /// project's code (D-704): made once trusted, else answered that it
+    /// wasn't.
+    Tool(Box<crate::agent_tools::ToolCall>),
+}
+
+/// The agents' tools Safe Mode holds (D-704, the user's): those that run
+/// the project's code or tools on it (builds, runs, the Terminal, the
+/// build tool's model, language servers and formatters, previews).
+pub(crate) fn held_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "build_project"
+            | "execute_run_configuration"
+            | "execute_terminal_command"
+            | "get_project_modules"
+            | "get_project_dependencies"
+            | "get_file_problems"
+            | "lint_files"
+            | "get_symbol_info"
+            | "search_symbol"
+            | "analyze_calls"
+            | "rename_refactoring"
+            | "reformat_file"
+            | "optimize_imports"
+            | "preview_show"
+            | "preview_refresh"
+            | "preview_configure"
+    )
 }
 
 impl Held {
@@ -53,6 +82,7 @@ impl Held {
             Held::Debug(d) => format!("debugging \u{201c}{}\u{201d}", d.0.name),
             Held::Action(_) => "version control".into(),
             Held::Agents => "starting a coding agent".into(),
+            Held::Tool(c) => format!("an agent\u{2019}s \u{201c}{}\u{201d}", c.name),
         }
     }
 }
@@ -568,6 +598,7 @@ impl Workbench {
                     }
                 }
                 Held::Agents => {}
+                Held::Tool(call) => self.run_agent_tool(tree, *call),
             }
         }
         self.notices_key = None;
@@ -621,9 +652,20 @@ impl Workbench {
             if trusted {
                 self.trust_project(tree, p.folder.get());
             } else {
-                // What waited is dropped, and launches waiting on it end.
+                // What waited is dropped, and launches waiting on it end;
+                // agents' calls are told (D-704).
                 if !self.safe.held.is_empty() {
-                    self.safe.held.clear();
+                    for h in std::mem::take(&mut self.safe.held) {
+                        if let Held::Tool(call) = h {
+                            self.answer_tool(
+                                &call,
+                                crate::agent_tools::text(
+                                    "The project isn't trusted (Safe Mode): OxIDE runs nothing of it, and the user didn't trust it.",
+                                    true,
+                                ),
+                            );
+                        }
+                    }
                     self.launching.clear();
                 }
                 if p.asked == Asked::Open && c == 0 {

@@ -155,6 +155,14 @@ pub struct Contributions {
     /// them, for agents (D-692: `get_project_modules`,
     /// `get_project_dependencies`).
     pub project_model: Option<ProjectModel>,
+    /// Its build files (D-703): files whose change makes the build, or a
+    /// language server's check on saving, run new code (a build script,
+    /// the manifest, the tool's configuration). A name (`build.rs`), a
+    /// path ending (`.cargo/config.toml`) or `*` and an ending
+    /// (`*.csproj`). An agent's write of one makes the next check that
+    /// saving starts ask first (the user's choice), unless brave mode is
+    /// on.
+    pub build_files: Vec<&'static str>,
     /// Its inspections (D-710): a manifest's checks.
     pub inspections: Vec<crate::inspections::InspectionContribution>,
     /// Completion in the tool's files (D-720: a manifest's names and
