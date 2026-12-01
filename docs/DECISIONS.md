@@ -11002,6 +11002,17 @@ IntelliJ's Safe Mode doesn't name external tools; they're the user's, not the pr
 
 User docs: `external-tools.md` (new: adding, macros table, running, the list, Safe Mode, where they're kept), `local-history.md` (what's recorded, labels, folder history, getting deleted files back, keeping and limits), `project-view.md` (the menu's Local History rows and the tools), `project-security.md` (tools held), `settings.md`. The settings and actions references are generated (the new setting and `localHistory.putLabel`; tools' actions are the user's and aren't). `docs/workbench.md` has both.
 
+### D-822 · External Tools' dialogs seen and fixed (follows D-818)
+
+D-818 couldn't see the Create/Edit Tool and Macros dialogs drawn: its headless clicks came after `OXIDE_SNAPSHOT_WAIT` ran out (the script starts halfway through the wait, and steps past its end are dropped), and they were aimed in the Settings window's own coordinates, where a click step takes the main window's (a secondary window is found by its frame there; Settings is centred, at 210, 90 in a 1400×900 window). With both right, snapshots in dark and light showed, and these were fixed:
+
+- **`+` and `…` beside the fields** were regular buttons (72 px at least) and ran out of the dialog: now compact (`ButtonView::compact()`, `ButtonSize::Compact`), the plain fields as wide as a field and its buttons.
+- **The output filters' help** ran past the dialog's edge on one line: two lines. The list editor had no visible caption: "Output filters:" over it.
+- **Focus:** the dialog focused its OK, disabled until a name and program are typed; now the Name field has the focus, as IntelliJ's.
+- **Macros:** the list's border was painted over by the list (now 1 px inside it; the folder history's lists too), it ran into "Macro preview:" (a gap now), the dialog is 680 px wide so descriptions fit (four shortened), and rows are plain text, since the grey descriptions were hard to read on the blue selection.
+
+Seen live (headless, `/tmp/oxide-s12/tools`, scratch state): Edit opens Edit Tool with the tool's values; `+` by Arguments opens Macros; clicking `$FileName$` previews `main.rs`; Insert puts it at the field's caret and focuses the field; Add opens Create Tool with the Name focused and typing reaching it, OK off. Dark and light both; the folder history window in light too.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

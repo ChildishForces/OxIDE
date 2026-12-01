@@ -192,6 +192,12 @@ impl ToolsPage {
                 },
                 flex_shrink: 0.0,
                 flex_direction: FlexDirection::Column,
+                padding: oxide_ui::kit::taffy::Rect {
+                    left: LengthPercentage::length(1.0),
+                    right: LengthPercentage::length(1.0),
+                    top: LengthPercentage::length(1.0),
+                    bottom: LengthPercentage::length(1.0),
+                },
                 min_size: Size {
                     width: LengthPercentageAuto::length(0.0),
                     height: LengthPercentageAuto::length(0.0),
@@ -586,7 +592,9 @@ impl PartialEq for ToolForm {
 }
 
 const LABEL_W: f32 = 130.0;
-const FIELD_W: f32 = 330.0;
+/// A field with buttons beside it; a plain one as wide as it and them.
+const FIELD_W: f32 = 340.0;
+const WIDE_W: f32 = 404.0;
 
 fn caption(text: &str) -> impl View + use<> {
     label(text.to_string()).width(LABEL_W)
@@ -644,28 +652,28 @@ impl Component for ToolForm {
             hstack![
                 caption(title),
                 text_field(f.placeholder(), state).width(FIELD_W),
-                button("+").on_click(ask(Ask::Macro(f))),
-                browse.then(|| button("…").on_click(ask(Ask::Browse(f)))),
+                button("+").compact().on_click(ask(Ask::Macro(f))),
+                browse.then(|| button("…").compact().on_click(ask(Ask::Browse(f)))),
             ]
             .spacing(6.0)
             .alignment(view::Alignment::Center)
         };
         let err = error.get();
         vstack![
-            hstack![caption("Name:"), text_field("Name", name).width(FIELD_W + 40.0)]
+            hstack![caption("Name:"), text_field("Name", name).width(WIDE_W)]
                 .spacing(6.0)
                 .alignment(view::Alignment::Center),
             hstack![
                 caption("Group:"),
                 text_field("Group", group)
-                    .width(FIELD_W + 40.0)
+                    .width(WIDE_W)
                     .completions(complete),
             ]
             .spacing(6.0)
             .alignment(view::Alignment::Center),
             hstack![
                 caption("Description:"),
-                text_field("Description", description).width(FIELD_W + 40.0)
+                text_field("Description", description).width(WIDE_W)
             ]
             .spacing(6.0)
             .alignment(view::Alignment::Center),
@@ -678,13 +686,20 @@ impl Component for ToolForm {
             toggle("Open console for tool output", use_console),
             toggle("Make console active on message in stdout", on_out),
             toggle("Make console active on message in stderr", on_err),
+            label("Output filters:"),
             list_editor(filters, ListItems::Text)
-                .label("Output filters:")
+                .label("Output filters")
                 .empty_text("No filters")
                 .min_rows(2),
-            label("A filter is a regular expression; $FILE_PATH$, $LINE$ and $COLUMN$ in it mark a file and where in it, as in $FILE_PATH$:$LINE$:$COLUMN$.*")
-                .size(11.0)
-                .secondary(),
+            vstack![
+                label("Regular expressions: $FILE_PATH$, $LINE$ and $COLUMN$ in one mark a file")
+                    .size(11.0)
+                    .secondary(),
+                label("and where in it, as in $FILE_PATH$:$LINE$:$COLUMN$.*")
+                    .size(11.0)
+                    .secondary(),
+            ]
+            .spacing(2.0),
             (!err.is_empty()).then(|| label(err).color(theme::ERROR_TEXT)),
         ]
         .spacing(8.0)
@@ -730,6 +745,19 @@ impl EditTool {
             &[],
             Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
                 view::hosting(tree, body, f);
+                view::flush(tree);
+                // The name first, as IntelliJ's (OK may be off until then).
+                let mut stack = vec![body];
+                while let Some(id) = stack.pop() {
+                    if tree
+                        .get_mut_quiet::<TextField>(id)
+                        .is_some_and(|t| t.placeholder == "Name")
+                    {
+                        tree.set_focus(Some(id));
+                        break;
+                    }
+                    stack.extend(tree.children(id).iter().copied());
+                }
             })),
             &["OK", "Cancel"],
             0,
@@ -1021,10 +1049,25 @@ impl MacroPicker {
                     body,
                     Panel::new(Style {
                         size: Size {
-                            width: Dimension::length(560.0),
+                            width: Dimension::length(680.0),
                             height: Dimension::length(300.0),
                         },
+                        flex_shrink: 0.0,
                         flex_direction: FlexDirection::Column,
+                        // Inside the border, so the list doesn't paint
+                        // over it.
+                        padding: oxide_ui::kit::taffy::Rect {
+                            left: LengthPercentage::length(1.0),
+                            right: LengthPercentage::length(1.0),
+                            top: LengthPercentage::length(1.0),
+                            bottom: LengthPercentage::length(1.0),
+                        },
+                        margin: oxide_ui::kit::taffy::Rect {
+                            left: LengthPercentageAuto::length(0.0),
+                            right: LengthPercentageAuto::length(0.0),
+                            top: LengthPercentageAuto::length(0.0),
+                            bottom: LengthPercentageAuto::length(10.0),
+                        },
                         ..Default::default()
                     })
                     .border(1.0, theme::CONTROL_BORDER)
@@ -1033,21 +1076,10 @@ impl MacroPicker {
                 let a2 = a.clone();
                 let list = tree.add_child(
                     frame,
-                    ListView::styled(MACROS.len(), |k| {
+                    // Plain rows: the selection's colour stays readable.
+                    ListView::new(MACROS.len(), |k| {
                         let m = MACROS[k];
-                        let name = format!("${}$", m.name);
-                        let text = format!("{name}   {}", m.description);
-                        StyledRow {
-                            spans: vec![(
-                                name.len()..text.len(),
-                                SpanStyle {
-                                    color: theme::UI_TEXT_SECONDARY.get(),
-                                    ..Default::default()
-                                },
-                            )],
-                            text,
-                            ..Default::default()
-                        }
+                        format!("${}$   {}", m.name, m.description)
                     })
                     .labeled("Macros")
                     .on_select(move |_, k| p.set(Some(k)))

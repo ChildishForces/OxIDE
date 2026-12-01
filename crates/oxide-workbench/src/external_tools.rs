@@ -361,11 +361,11 @@ pub const MACROS: &[MacroDef] = &[
     ),
     m(
         "FileDirPathFromParent(dir)",
-        "The path to the directory that contains the current file relative to a parent directory named dir",
+        "The current file's directory, from the nearest folder above it named dir",
     ),
     m(
         "FileDirRelativeToProjectRoot",
-        "The path to the directory that contains the current file relative to the project's folder",
+        "The current file's directory, relative to the project's folder",
     ),
     m("FileEncoding", "The encoding of the current file"),
     m("FileExt", "The extension of the current file"),
@@ -383,7 +383,7 @@ pub const MACROS: &[MacroDef] = &[
     ),
     m(
         "FileParentDir",
-        "The name of the parent of the directory where the current file is located",
+        "The name of the folder above the current file's directory",
     ),
     m("FilePath", "The absolute path to the current file"),
     m(
@@ -393,7 +393,7 @@ pub const MACROS: &[MacroDef] = &[
     m("FilePrompt", "Shows a file dialog to choose a file"),
     m(
         "FileRelativeDir",
-        "The path to the directory of the current file relative to the project's folder",
+        "The current file's directory, relative to the project's folder",
     ),
     m(
         "FileRelativePath",

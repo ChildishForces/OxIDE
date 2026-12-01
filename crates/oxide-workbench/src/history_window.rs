@@ -123,6 +123,12 @@ fn list_box(tree: &mut WidgetTree, parent: WidgetId, list: ListView) -> WidgetId
                 width: LengthPercentageAuto::length(0.0),
                 height: LengthPercentageAuto::length(0.0),
             },
+            padding: oxide_ui::kit::taffy::Rect {
+                left: LengthPercentage::length(1.0),
+                right: LengthPercentage::length(1.0),
+                top: LengthPercentage::length(1.0),
+                bottom: LengthPercentage::length(1.0),
+            },
             ..column(0.0)
         })
         .border(1.0, theme::CONTROL_BORDER)
