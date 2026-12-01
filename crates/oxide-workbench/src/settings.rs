@@ -1469,6 +1469,8 @@ pub fn platform() -> Vec<SettingDef> {
         // Alert sounds (D-377).
         .chain(crate::sounds::settings())
         .chain(crate::terminal::settings())
+        // The MCP server (D-693) and agents' MCP servers (D-694).
+        .chain(crate::agent_pages::settings())
         .collect()
 }
 

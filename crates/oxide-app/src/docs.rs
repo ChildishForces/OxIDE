@@ -191,10 +191,58 @@ pub fn serve_mcp(
     let mut current = served(&languages, &profiles, &config_types);
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
+    // Started by an agent the IDE runs (D-693): its session has the IDE's
+    // tools already, so this offers none (unless the IDE asked for it as
+    // the session's own server, `--session`).
+    let in_session = std::env::var_os(oxide_workbench::agents::SESSION_ENV).is_some()
+        && !std::env::args().any(|a| a == "--session");
+    let project = std::env::current_dir().unwrap_or_default();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
             continue;
+        }
+        if in_session {
+            let reply = serde_json::from_str::<Value>(&line)
+                .ok()
+                .and_then(|m| empty_answer(&m));
+            if let Some(r) = reply
+                && (writeln!(out, "{r}").is_err() || out.flush().is_err())
+            {
+                break;
+            }
+            continue;
+        }
+        // The IDE running with its MCP server on (D-693): the line goes
+        // to it, and its answer back; else the documentation is served
+        // here.
+        if let Some(info) = oxide_workbench::mcp_server::read_info()
+            && oxide_workbench::mcp_server::reachable(&info)
+        {
+            match oxide_workbench::mcp_server::forward(&info, &project, &line) {
+                Ok(Some(r)) => {
+                    if writeln!(out, "{r}").is_err() || out.flush().is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                Ok(None) => continue,
+                Err(e) => {
+                    let id = serde_json::from_str::<Value>(&line)
+                        .ok()
+                        .and_then(|m| m.get("id").cloned());
+                    if let Some(id) = id {
+                        let r = json!({
+                            "jsonrpc": "2.0", "id": id,
+                            "error": { "code": -32603, "message": format!("OxIDE: {e}") },
+                        });
+                        if writeln!(out, "{r}").is_err() || out.flush().is_err() {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+            }
         }
         let now = stamp();
         if now != seen {
@@ -215,6 +263,37 @@ pub fn serve_mcp(
             break;
         }
     }
+}
+
+/// The answer in an agent session the IDE runs (D-693): a server with no
+/// tools, its session having them.
+pub fn empty_answer(msg: &Value) -> Option<Value> {
+    let id = msg.get("id")?.clone();
+    let result = match msg["method"].as_str().unwrap_or("") {
+        "initialize" => {
+            let asked = msg["params"]["protocolVersion"].as_str().unwrap_or("");
+            let version = if VERSIONS.contains(&asked) {
+                asked
+            } else {
+                VERSIONS[VERSIONS.len() - 1]
+            };
+            json!({
+                "protocolVersion": version,
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "oxide-ide", "version": env!("CARGO_PKG_VERSION") },
+                "instructions": "This session runs in OxIDE, whose tools it has through its `oxide` server.",
+            })
+        }
+        "tools/list" => json!({ "tools": [] }),
+        "ping" => json!({}),
+        m => {
+            return Some(json!({
+                "jsonrpc": "2.0", "id": id,
+                "error": { "code": -32601, "message": format!("Method not found: {m}") },
+            }));
+        }
+    };
+    Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
 
 /// The answer to one message (`None` for a notification).

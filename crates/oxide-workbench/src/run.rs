@@ -656,6 +656,25 @@ impl Run {
         self.exits.get(name).copied()
     }
 
+    /// What the latest run of `name` printed (an agent's
+    /// `execute_run_configuration`, D-692): its console's text, or its
+    /// terminal's for a run on a pseudo-terminal. `None` if it has no tab.
+    pub fn output_of(&self, tree: &mut WidgetTree, name: &str) -> Option<String> {
+        let tab = self.tabs.iter().rev().find(|t| t.config.name == name)?;
+        if tab.program.is_some() || tab.tests.is_some() {
+            return Some(tab.doc.borrow().lines.join("\n"));
+        }
+        match tree.get_mut_quiet::<oxide_terminal::TerminalView>(tab.editor) {
+            Some(t) => Some(t.session.text()),
+            None => Some(tab.doc.borrow().lines.join("\n")),
+        }
+    }
+
+    /// Whether `name` is waiting to start (D-692).
+    pub fn is_pending(&self, name: &str) -> bool {
+        self.pending.iter().any(|p| p.config.name == name)
+    }
+
     /// The Run tool window's toggle (`toolwindow.run`).
     pub fn action() -> Action {
         Action(format!("toolwindow.{}", "run").into())

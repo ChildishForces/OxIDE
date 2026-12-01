@@ -32,6 +32,9 @@ tokens! {
     DIALOG = "ui.dialog";
     /// Cards in the agent's chat (questions, plans).
     CARD = "ui.card";
+    /// An information banner over a view (the Terminal's suggestion to
+    /// configure an MCP client, D-693): IntelliJ's editor notification.
+    BANNER = "ui.banner";
     /// Code blocks and documents inside popups and cards.
     CODE_BLOCK = "ui.code_block";
     /// A raised fill: chips, tracks, a row's background on hover.

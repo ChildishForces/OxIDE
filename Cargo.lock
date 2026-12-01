@@ -4735,6 +4735,8 @@ dependencies = [
  "oxide-acp",
  "oxide-render",
  "oxide-workbench",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]
@@ -4744,6 +4746,7 @@ dependencies = [
  "oxide-acp",
  "oxide-render",
  "oxide-workbench",
+ "serde_json",
 ]
 
 [[package]]
@@ -4753,6 +4756,7 @@ dependencies = [
  "oxide-acp",
  "oxide-render",
  "oxide-workbench",
+ "serde_json",
 ]
 
 [[package]]
@@ -5446,6 +5450,7 @@ version = "0.1.0"
 dependencies = [
  "accesskit",
  "flate2",
+ "getrandom 0.3.4",
  "image",
  "libc",
  "notify 9.0.0",

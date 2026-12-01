@@ -184,6 +184,7 @@ platform_pages![
     "debugger",
     "live-preview",
     "coding-agents",
+    "mcp-server",
     "settings",
     "appearance",
     "keymap",

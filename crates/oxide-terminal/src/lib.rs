@@ -343,6 +343,24 @@ impl Session {
         parser.advance(&mut *self.term.lock(), text.as_bytes());
     }
 
+    /// Everything the terminal holds, scrollback first, as plain text
+    /// (wrapped lines joined, trailing blank lines dropped): what an
+    /// agent's command printed (S11, D-692).
+    pub fn text(&self) -> String {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let top = Point::new(grid.topmost_line(), Column(0));
+        let bottom = Point::new(grid.bottommost_line(), grid.last_column());
+        let text = term.bounds_to_string(top, bottom);
+        drop(term);
+        let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+        let end = lines
+            .iter()
+            .rposition(|l| !l.is_empty())
+            .map_or(0, |i| i + 1);
+        lines[..end].join("\n")
+    }
+
     /// Ask the program to stop: ⌃C to its foreground process group.
     pub fn interrupt(&self) {
         self.write(b"\x03".to_vec());
@@ -451,7 +469,7 @@ pub fn shell_name(path: &str) -> String {
 }
 
 /// `$SHELL`, else the platform's usual shell.
-fn default_shell() -> String {
+pub fn default_shell() -> String {
     std::env::var("SHELL")
         .ok()
         .filter(|s| !s.is_empty())

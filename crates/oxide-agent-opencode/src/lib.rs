@@ -22,7 +22,47 @@ pub fn agent() -> AgentContribution {
         default_enabled: false,
         limits: None,
         subagents: None,
+        mcp_client: Some(mcp_client()),
+        skills: Some(skills),
     }
+}
+
+/// OpenCode as a client of the IDE's MCP server (D-693): `mcp` in its
+/// global configuration, `~/.config/opencode/opencode.json`, as a local
+/// (stdio) server.
+pub fn mcp_client() -> agents::McpClient {
+    agents::McpClient {
+        name: "OpenCode",
+        programs: &["opencode"],
+        config_path: |home| home.join(".config/opencode/opencode.json"),
+        installed: |home| {
+            agents::find_program("opencode").is_some() || home.join(".config/opencode").is_dir()
+        },
+        edit: |text, entry| {
+            let value = entry.map(|e| {
+                let mut command = vec![e.command.clone()];
+                command.extend(e.args.iter().cloned());
+                serde_json::json!({ "type": "local", "command": command, "enabled": true })
+            });
+            let name = entry.map_or(oxide_workbench::agent_pages::CLIENT_SERVER_NAME, |e| {
+                &e.name
+            });
+            oxide_workbench::agent_pages::json_set(text, &["mcp"], name, value)
+        },
+        has: |text, name| oxide_workbench::agent_pages::json_has(text, &["mcp"], name),
+    }
+}
+
+/// OpenCode's skills (D-696): the project's `.opencode/skill`, then the
+/// user's `~/.config/opencode/skill`.
+pub fn skills(home: &std::path::Path, project: &std::path::Path) -> Vec<agents::Skill> {
+    let mut all = agents::skills_in(&project.join(".opencode/skill"));
+    for s in agents::skills_in(&home.join(".config/opencode/skill")) {
+        if !all.iter().any(|x| x.name == s.name) {
+            all.push(s);
+        }
+    }
+    all
 }
 
 /// How to start it from what's in `dirs`.

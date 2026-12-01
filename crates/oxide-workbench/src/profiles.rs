@@ -272,6 +272,11 @@ impl Workbench {
             .iter()
             .flat_map(|p| p.contributions.commit_checks.iter().cloned())
             .collect();
+        // The project's model, for agents (D-692).
+        self.project_models = parts
+            .iter()
+            .filter_map(|p| p.contributions.project_model)
+            .collect();
         let live: Vec<live_preview::LivePreviewContribution> = parts
             .iter()
             .flat_map(|p| p.contributions.live_previews.iter().cloned())

@@ -6,6 +6,8 @@ fn shared_with(pending: &[(RequestId, Pending)]) -> Shared {
         next_id: AtomicI64::new(10),
         system_prompt: Default::default(),
         mcp_acp: Default::default(),
+        mcp_http: Default::default(),
+        mcp_sse: Default::default(),
     }
 }
 

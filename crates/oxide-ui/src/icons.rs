@@ -185,6 +185,7 @@ icon!(gutter_checkbox_off, "gutterCheckboxOff.svg");
 // Partly ticked (D-653: a change in a commit diff), and room kept.
 icon!(gutter_checkbox_partial, "gutterCheckboxPartial.svg");
 icon!(gutter_blank, "gutterBlank.svg");
+icon!(gutter_note, "gutterNote.svg");
 icon!(gutter_run_success, "gutterRunSuccess.svg");
 icon!(gutter_run_error, "gutterRunError.svg");
 // What implements what (D-482): IntelliJ's `gutter/implementingMethod`,

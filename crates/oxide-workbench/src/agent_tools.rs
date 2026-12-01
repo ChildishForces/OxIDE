@@ -47,7 +47,7 @@ pub fn discover() -> Value {
     json!({
         "supportedVersions": [PROTOCOL],
         "capabilities": { "tools": {} },
-        "instructions": format!("{INSTRUCTIONS} {DOCS_INSTRUCTIONS}"),
+        "instructions": format!("{} {INSTRUCTIONS} {DOCS_INSTRUCTIONS}", crate::ide_tools::INSTRUCTIONS),
         "_meta": {
             "io.modelcontextprotocol/serverInfo": {
                 "name": crate::agents::CLIENT.0,
@@ -117,8 +117,35 @@ pub fn list() -> Value {
     ]);
     if let Some(t) = tools.as_array_mut() {
         t.extend(docs_tools());
+        t.extend(crate::ide_tools::tools());
     }
     json!({ "tools": tools })
+}
+
+/// The tools as the network server (D-693) lists them: each takes
+/// `projectPath` too, saying which open project it's for.
+pub fn remote_list() -> Value {
+    let mut v = list();
+    for t in v["tools"].as_array_mut().into_iter().flatten() {
+        if let Some(p) = t["inputSchema"]["properties"].as_object_mut() {
+            p.insert(
+                "projectPath".into(),
+                json!({
+                    "type": "string",
+                    "description": "The project's folder, when several are open in OxIDE (default: the one the client runs in, else the one last used).",
+                }),
+            );
+        }
+    }
+    v
+}
+
+/// The network server's instructions (D-693).
+pub fn remote_instructions() -> String {
+    format!(
+        "{} {INSTRUCTIONS} {DOCS_INSTRUCTIONS}",
+        crate::ide_tools::INSTRUCTIONS
+    )
 }
 
 /// The documentation tools (D-431), here and in `oxide mcp`.
@@ -209,11 +236,19 @@ pub fn text(text: impl Into<String>, error: bool) -> Value {
     })
 }
 
+/// Who called a tool: an agent in a session (over ACP), or a client of
+/// the IDE's network server (S11, `mcp_server`), by its call's number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Caller {
+    Agent(usize),
+    Remote(u64),
+}
+
 /// A call of one of the tools, for the workbench to run.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolCall {
-    /// The agent (its index) and the request to answer.
-    pub agent: usize,
+    /// Who called, and the request to answer.
+    pub from: Caller,
     pub id: Value,
     pub name: String,
     pub arguments: Value,
@@ -247,8 +282,9 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
+        assert!(names.contains(&"get_file_problems") && names.contains(&"git_status"));
         assert_eq!(
-            names,
+            names[..8],
             [
                 "preview_list",
                 "preview_show",

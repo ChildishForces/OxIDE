@@ -12,6 +12,7 @@
 mod cargo_options;
 mod features;
 mod fmt;
+mod model;
 pub mod new_crate;
 pub mod toolchain;
 mod window;
@@ -364,6 +365,8 @@ impl LanguageProfile for RustProfile {
             }],
             // The toolchain chosen, for everything run (D-754).
             run_env: Some(toolchain::run_env),
+            // Its packages and dependencies, for agents (D-692).
+            project_model: Some(model::project_model()),
         }
     }
 }

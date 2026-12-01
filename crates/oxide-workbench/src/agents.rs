@@ -66,6 +66,76 @@ pub struct AgentContribution {
     /// agent says (D-368): its work then shows under the tool call that
     /// launched it.
     pub subagents: Option<SubagentReader>,
+    /// How the agent's own CLI is pointed at the IDE's MCP server, for
+    /// Settings ▸ Tools ▸ MCP Server's Auto-Configure (D-693).
+    pub mcp_client: Option<McpClient>,
+    /// The skills it has, for the prompt's + ▸ Skills (D-696): given the
+    /// user's home and the project's folder.
+    pub skills: Option<fn(&Path, &Path) -> Vec<Skill>>,
+}
+
+/// A coding agent's CLI as an MCP client of the IDE (D-693).
+#[derive(Clone, Copy)]
+pub struct McpClient {
+    /// "Claude Code".
+    pub name: &'static str,
+    /// The programs that are it, as the Terminal shows them running (its
+    /// banner suggests configuring it).
+    pub programs: &'static [&'static str],
+    /// Its configuration file (global), given the user's home.
+    pub config_path: fn(&Path) -> PathBuf,
+    /// Whether it's installed, given the user's home.
+    pub installed: fn(&Path) -> bool,
+    /// The configuration's text with the server set (or removed: `None`).
+    pub edit: fn(&str, Option<&McpEntry>) -> Result<String, String>,
+    /// Whether the configuration's text names the server.
+    pub has: fn(&str, &str) -> bool,
+}
+
+/// The IDE's server as a client runs it: its name and command (D-693).
+#[derive(Clone, Debug, PartialEq)]
+pub struct McpEntry {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+}
+
+/// An agent's skill (D-696): its name, what it's for, and its file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Skill {
+    pub name: String,
+    pub description: String,
+    pub path: PathBuf,
+}
+
+/// The skills in `dir`: each folder with a `SKILL.md`, its name and
+/// description from the file's front matter (the Agent Skills format
+/// Claude Code, Codex and Gemini CLI share).
+pub fn skills_in(dir: &Path) -> Vec<Skill> {
+    let mut out: Vec<Skill> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let file = e.path().join("SKILL.md");
+            let text = std::fs::read_to_string(&file).ok()?;
+            let front = |key: &str| -> Option<String> {
+                let body = text.strip_prefix("---")?;
+                let end = body.find("\n---")?;
+                body[..end].lines().find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    (k.trim() == key).then(|| v.trim().trim_matches('"').to_string())
+                })
+            };
+            Some(Skill {
+                name: front("name").unwrap_or_else(|| e.file_name().to_string_lossy().into_owned()),
+                description: front("description").unwrap_or_default(),
+                path: file,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
 }
 
 /// Reads an update's `_meta` for subagents (D-368).
@@ -105,6 +175,31 @@ pub enum Attachment {
         lines: (usize, usize),
         text: String,
     },
+    /// A folder (D-696): a link to it, and what's in it.
+    Folder {
+        path: PathBuf,
+        listing: String,
+    },
+    /// A commit (D-696): its id, its message's first line, and its
+    /// message and changes as `git show` gives them.
+    Commit {
+        id: String,
+        summary: String,
+        text: String,
+    },
+    /// One of the agent's skills to use (D-696).
+    Skill {
+        name: String,
+        path: PathBuf,
+    },
+    /// A review note on lines of the agent's change (D-697), 1-based:
+    /// the code noted, and what to do about it.
+    Note {
+        path: PathBuf,
+        lines: (usize, usize),
+        code: String,
+        text: String,
+    },
 }
 
 impl Attachment {
@@ -124,6 +219,17 @@ impl Attachment {
             Attachment::Selection { path, lines, .. } => {
                 format!("{}:{}-{}", name(path), lines.0, lines.1)
             }
+            Attachment::Folder { path, .. } => format!("{}/", name(path)),
+            Attachment::Commit { id, summary, .. } => {
+                format!("{} {}", &id[..id.len().min(8)], one_line(summary, 32))
+            }
+            Attachment::Skill { name, .. } => format!("${name}"),
+            Attachment::Note { path, lines, .. } if lines.0 == lines.1 => {
+                format!("Note: {}:{}", name(path), lines.0)
+            }
+            Attachment::Note { path, lines, .. } => {
+                format!("Note: {}:{}-{}", name(path), lines.0, lines.1)
+            }
         }
     }
 
@@ -138,6 +244,31 @@ impl Attachment {
             Attachment::Selection { path, lines, text } => json!({
                 "type": "text",
                 "text": format!("From {} lines {}-{}:\n```\n{text}\n```", path.display(), lines.0, lines.1),
+            }),
+            Attachment::Folder { path, listing } => json!({
+                "type": "text",
+                "text": format!("The folder {} (its files, as context):\n```\n{listing}\n```", path.display()),
+            }),
+            Attachment::Commit { id, text, .. } => json!({
+                "type": "text",
+                "text": format!("The commit {id} (its message and changes, as context):\n```diff\n{text}\n```"),
+            }),
+            Attachment::Skill { name, path } => json!({
+                "type": "text",
+                "text": format!("Use your skill `{name}` for this (its instructions: {}).", path.display()),
+            }),
+            Attachment::Note {
+                path,
+                lines,
+                code,
+                text,
+            } => json!({
+                "type": "text",
+                "text": format!(
+                    "Review note on your change to {} {}:\n```\n{code}\n```\n{text}",
+                    path.display(),
+                    if lines.0 == lines.1 { format!("line {}", lines.0) } else { format!("lines {}-{}", lines.0, lines.1) },
+                ),
             }),
         }
     }
@@ -925,6 +1056,9 @@ enum PanelClick {
 
 #[derive(Default)]
 pub struct Agents {
+    /// The user's MCP servers and the stand-in for the IDE's (D-694), as
+    /// `session/new` takes them.
+    other_mcp: (Vec<Value>, Option<Value>),
     root: PathBuf,
     agents: Vec<AgentContribution>,
     runtimes: Vec<Option<Runtime>>,
@@ -995,6 +1129,10 @@ pub const SETTINGS_PAGE: &str = "Tools/AI Agents";
 /// command).
 pub const CUSTOM: &str = "custom";
 
+/// Set for agents the IDE runs (D-693): the stdio bridge (`oxide mcp`)
+/// they start then leaves the IDE's tools to their session's own server.
+pub const SESSION_ENV: &str = "OXIDE_AGENT_SESSION";
+
 /// The ACP client's name for itself.
 pub(crate) const CLIENT: (&str, &str) = ("OxIDE", "0.0.0");
 
@@ -1036,6 +1174,7 @@ impl Agents {
         next.file_matcher = self.file_matcher;
         next.open_files = self.open_files;
         next.held = self.held;
+        next.other_mcp = self.other_mcp;
         next
     }
 
@@ -1046,6 +1185,49 @@ impl Agents {
                 && self.agents[i].command.is_ok()
                 && self.chats.iter().any(|c| c.agent == i)
         })
+    }
+
+    /// The user's MCP servers (D-694) and the stand-in for the IDE's own,
+    /// for sessions started from now on.
+    pub fn set_other_mcp_servers(&mut self, servers: Vec<Value>, stand_in: Option<Value>) {
+        if self.other_mcp == (servers.clone(), stand_in.clone()) {
+            return;
+        }
+        self.other_mcp = (servers, stand_in);
+        for rt in self.runtimes.iter().flatten() {
+            rt.client
+                .set_other_mcp_servers(self.other_mcp.0.clone(), self.other_mcp.1.clone());
+        }
+    }
+
+    /// Another agent (one installed from the registry, D-695), after the
+    /// others.
+    pub fn add_agent(&mut self, a: AgentContribution) {
+        if self.agents.iter().any(|x| x.id == a.id) {
+            return;
+        }
+        // Before the custom agent, which stays last.
+        let at = self
+            .agents
+            .iter()
+            .position(|x| x.id == CUSTOM)
+            .unwrap_or(self.agents.len());
+        if at < self.agents.len() {
+            // Chats keep their agent's index.
+            for c in self.chats.iter_mut().filter(|c| c.agent >= at) {
+                c.agent += 1;
+            }
+        }
+        self.enabled.insert(at, a.default_enabled);
+        self.limits.insert(at, None);
+        self.runtimes.insert(at, None);
+        self.agents.insert(at, a);
+        self.panel_dirty = true;
+    }
+
+    /// The agents' indices by id.
+    pub fn index_of(&self, id: &str) -> Option<usize> {
+        self.agents.iter().position(|a| a.id == id)
     }
 
     /// + ▸ Reference a File: `@` in chat `i`'s prompt, on the next poll.
@@ -1288,7 +1470,9 @@ impl Agents {
 
     /// Answer a call of the IDE's tools (D-368) with its result.
     pub fn answer_tool(&self, call: &crate::agent_tools::ToolCall, result: Value) {
-        if let Some(c) = self.client(call.agent) {
+        if let crate::agent_tools::Caller::Agent(a) = call.from
+            && let Some(c) = self.client(a)
+        {
             c.respond_mcp(&call.id, Ok(result));
         }
     }
@@ -1359,6 +1543,54 @@ impl Agents {
         self.attach(i, a);
         tree.set_focus(Some(self.chats[i].composer));
         out
+    }
+
+    /// Attach several to chat `i` and show it, its prompt focused (review
+    /// notes, D-697).
+    pub fn attach_and_show(
+        &mut self,
+        tree: &mut WidgetTree,
+        i: usize,
+        all: Vec<Attachment>,
+    ) -> Vec<Effect> {
+        if i >= self.chats.len() {
+            return Vec::new();
+        }
+        for a in all {
+            self.attach(i, a);
+        }
+        let out = vec![self.show_effect(i)];
+        tree.set_focus(Some(self.chats[i].composer));
+        out
+    }
+
+    /// The chat whose changes include `path`, the latest first (a review
+    /// of an agent's changes, D-697).
+    pub fn chat_for_change(&self, path: &Path) -> Option<usize> {
+        self.chats
+            .iter()
+            .rposition(|c| c.changes.iter().any(|x| x.path == path))
+            .or_else(|| {
+                self.last_chat
+                    .and_then(|w| self.chats.iter().position(|c| c.container == w))
+            })
+    }
+
+    /// Chat `i`'s agent's skills (D-696), given the user's home.
+    pub fn skills_of(&self, i: usize, home: &Path) -> Vec<Skill> {
+        let Some(c) = self.chats.get(i) else {
+            return Vec::new();
+        };
+        let root = self.cwd_of(i);
+        self.agents[c.agent]
+            .skills
+            .map(|f| f(home, &root))
+            .unwrap_or_default()
+    }
+
+    /// Chat `i`'s agent's name.
+    pub fn agent_name_of(&self, i: usize) -> Option<String> {
+        self.chats.get(i).map(|c| self.agents[c.agent].name.clone())
     }
 
     /// Attach to chat `i`'s next prompt (once).
@@ -1788,6 +2020,9 @@ impl Agents {
                     let w = wake.clone();
                     let mut cmd = cmd.clone();
                     cmd.env.extend(self.env.iter().cloned());
+                    // Its MCP servers know it runs in the IDE (D-693: the
+                    // stdio bridge leaves the IDE's tools to the session).
+                    cmd.env.push((SESSION_ENV.into(), "1".into()));
                     self.runtimes[i] = Some(
                         match AcpClient::spawn(&cmd, &self.root, CLIENT, move || w()) {
                             Ok(client) => Runtime {
@@ -1800,6 +2035,11 @@ impl Agents {
                                         crate::agent_tools::SERVER_NAME.into(),
                                         crate::agent_tools::SERVER_ID.into(),
                                     )]);
+                                    // The user's MCP servers (D-694).
+                                    client.set_other_mcp_servers(
+                                        self.other_mcp.0.clone(),
+                                        self.other_mcp.1.clone(),
+                                    );
                                     client
                                 },
                                 ready: false,
@@ -2326,7 +2566,7 @@ impl Agents {
                     "tools/call" => {
                         let (name, arguments) = tools::call_of(&params);
                         out.push(Effect::Tool(tools::ToolCall {
-                            agent: a,
+                            from: tools::Caller::Agent(a),
                             id: id.clone(),
                             name,
                             arguments,
@@ -4203,6 +4443,11 @@ fn keycap(tree: &mut WidgetTree, parent: WidgetId, key: &str) {
 }
 
 /// `text`'s first line, cut to `max` characters with "…".
+/// `text`'s first line, at most `max` characters (an ellipsis after).
+pub fn one_line_pub(text: &str, max: usize) -> String {
+    one_line(text, max)
+}
+
 fn one_line(text: &str, max: usize) -> String {
     let line = text.lines().next().unwrap_or("").trim();
     if line.chars().count() <= max {
@@ -5655,6 +5900,8 @@ mod tests {
             default_enabled: true,
             limits: None,
             subagents: Some(read),
+            mcp_client: None,
+            skills: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(std::env::temp_dir(), vec![agent], None);
@@ -5769,6 +6016,8 @@ mod tests {
             default_enabled: true,
             limits: None,
             subagents: None,
+            mcp_client: None,
+            skills: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(std::env::temp_dir(), vec![agent], None);
@@ -5874,6 +6123,8 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            mcp_client: None,
+            skills: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
@@ -6005,6 +6256,8 @@ done"##,
             default_enabled: true,
             limits: None,
             subagents: None,
+            mcp_client: None,
+            skills: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
@@ -6102,6 +6355,8 @@ done"#;
             default_enabled: true,
             limits: None,
             subagents: None,
+            mcp_client: None,
+            skills: None,
         };
         let store = dir.join("agents.json");
         std::fs::write(
@@ -6185,6 +6440,8 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            mcp_client: None,
+            skills: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
@@ -6442,6 +6699,8 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            mcp_client: None,
+            skills: None,
         };
         let store = dir.join("state/agents.json");
         let mut agents = Agents::new(root.clone(), vec![agent], Some(store));
@@ -6553,6 +6812,8 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            mcp_client: None,
+            skills: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -6583,6 +6844,8 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            mcp_client: None,
+            skills: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -6640,6 +6903,8 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            mcp_client: None,
+            skills: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -6693,6 +6958,8 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            mcp_client: None,
+            skills: None,
         };
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -6733,6 +7000,8 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            mcp_client: None,
+            skills: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -6766,6 +7035,8 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            mcp_client: None,
+            skills: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -6812,6 +7083,8 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            mcp_client: None,
+            skills: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -6869,6 +7142,8 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            mcp_client: None,
+            skills: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -6933,6 +7208,8 @@ done"#,
             default_enabled: true,
             limits: None,
             subagents: None,
+            mcp_client: None,
+            skills: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -6991,6 +7268,8 @@ done"#,
             default_enabled: on,
             limits: None,
             subagents: None,
+            mcp_client: None,
+            skills: None,
         };
         let mut a = Agents::new(
             "/p".into(),

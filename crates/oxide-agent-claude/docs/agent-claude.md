@@ -37,3 +37,9 @@ For questions about the OxIDE IDE (features, shortcuts, settings), use the oxide
 
 - **The server fails to start:** run `"{{oxide}}" mcp` in a terminal. It should wait silently for input (press ⌃D to end it). If the path is wrong (the app moved), remove the server with `claude mcp remove oxide-docs --scope user` and add it again.
 - **The shortcuts are the defaults, not yours:** `oxide mcp` reads what OxIDE last saved, so open OxIDE once. See [Ask your agent about OxIDE](doc:agents-and-docs#where-the-answers-come-from).
+
+## All the IDE's tools in Claude Code
+
+With **Settings ▸ Tools ▸ MCP Server** on, **Auto-Configure** beside Claude Code adds the server to your user scope (`mcpServers` in `~/.claude.json`) as `oxide-ide`, and **Remove** takes it out; restart Claude Code to load it. It then has every tool of [the IDE's MCP server](doc:mcp-server), not only the documentation. When you start `claude` in OxIDE's Terminal without it, a banner there offers to configure it. Sessions inside OxIDE don't need it: they have the tools already.
+
+The prompt's **+ ▸ Skills…** lists your skills (`~/.claude/skills`) and the project's (`.claude/skills`).

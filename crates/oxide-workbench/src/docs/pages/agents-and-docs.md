@@ -42,6 +42,8 @@ Most agents take a JSON entry like this one (the name, `oxide-docs`, is yours to
 
 The path above is where this copy of OxIDE is. If you move the app, add the server again with its new path.
 
+With **Settings ▸ Tools ▸ MCP Server** on, `oxide mcp` connects to the running OxIDE instead, and the agent gets all of the IDE's tools besides the documentation; **Auto-Configure** there adds it for you to the command-line tools of the coding agents OxIDE has. See [The IDE's MCP server](doc:mcp-server).
+
 ## Where the answers come from
 
 `oxide mcp` serves the documentation as OxIDE last showed it: each time OxIDE starts, and when you change a shortcut or a plugin, it saves its pages to `docs.json` in its data folder (on macOS, `~/Library/Application Support/OxIDE`). Agents therefore get your shortcuts and your plugins' pages. Before OxIDE has run once, `oxide mcp` serves the documentation built in, with the default shortcuts.

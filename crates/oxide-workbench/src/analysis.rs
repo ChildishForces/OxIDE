@@ -614,6 +614,8 @@ pub struct Analysis {
     asked: Vec<(usize, RequestId)>,
     /// Their answers (`None`: failed, or the server went away).
     pub answers: Vec<(usize, RequestId, Option<serde_json::Value>)>,
+    /// Why some failed: the server's words, by (server, id).
+    pub answer_errors: Vec<((usize, RequestId), String)>,
     /// Its edits, if the text hasn't changed: (editor, edits).
     pub format_result: Option<(WidgetId, Vec<(oxide_lsp::Range, String)>)>,
     /// Why it couldn't reformat (the server's words).
@@ -723,6 +725,7 @@ impl Analysis {
             request_result: None,
             asked: Vec::new(),
             answers: Vec::new(),
+            answer_errors: Vec::new(),
             highlight_pending: None,
             highlight_result: None,
             hover_result: None,
@@ -2062,6 +2065,21 @@ impl Analysis {
         })
     }
 
+    /// The servers running (indices), for questions about the whole
+    /// project (D-692: workspace symbols).
+    pub fn running_servers(&self) -> Vec<usize> {
+        (0..self.servers.len())
+            .filter(|&s| self.servers[s].client.is_some())
+            .collect()
+    }
+
+    /// Whether server `s` is up and has nothing under way (D-692).
+    pub fn server_quiet(&self, s: usize) -> bool {
+        self.servers
+            .get(s)
+            .is_some_and(|x| x.client.is_some() && x.quiescent && x.work.is_empty())
+    }
+
     /// The server `editor`'s document is open with, if any.
     pub fn server_of(&self, editor: WidgetId) -> Option<usize> {
         self.docs.get(&self.primary(editor)).map(|d| d.server)
@@ -3245,9 +3263,14 @@ impl Analysis {
                 let (_, _, editor, _, asked) = self.request_pending.take().expect("there");
                 self.request_result = Some((editor, asked, None));
             }
-            LspEvent::RequestFailed { id, .. } if self.asked.contains(&(s, id)) => {
+            LspEvent::RequestFailed { id, message } if self.asked.contains(&(s, id)) => {
                 self.asked.retain(|a| *a != (s, id));
                 self.answers.push((s, id, None));
+                // Why, for an agent's tool (D-692); the last few kept.
+                self.answer_errors.push(((s, id), message));
+                if self.answer_errors.len() > 32 {
+                    self.answer_errors.remove(0);
+                }
             }
             LspEvent::RequestFailed { id, .. }
                 if self

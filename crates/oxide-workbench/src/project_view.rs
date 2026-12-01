@@ -1429,7 +1429,7 @@ impl Workbench {
         }
     }
 
-    pub(crate) fn sync_custom_page(&mut self, tree: &mut WidgetTree) {
+    pub(crate) fn sync_scopes_page(&mut self, tree: &mut WidgetTree) {
         if let (Some(p), Some(t)) = (&mut self.pv.page, self.settings_dialog.tree(tree)) {
             p.sync(t);
         }

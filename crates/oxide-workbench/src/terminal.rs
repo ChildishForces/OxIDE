@@ -37,6 +37,9 @@ enum Launch {
     Shell(String),
     /// `ssh` to a host (`user@host`): titled by it.
     Ssh(String),
+    /// A command an agent runs (S11, D-692), through the shell, in the
+    /// project: its tab stays when it ends, and is known by its tag.
+    Command { tag: u64, command: String },
 }
 
 /// A session's tab: its view, its title's base ("Local", "zsh", a host)
@@ -47,6 +50,8 @@ struct Tab {
     base: String,
     n: usize,
     ended: bool,
+    /// An agent's command's tab (D-692): its tag.
+    tag: Option<u64>,
 }
 
 /// When a tab is named by the title the program sets (D-453).
@@ -111,6 +116,21 @@ impl Tab {
     }
 }
 
+/// The shell's arguments to run `command` and exit (D-692): `-l -c` for
+/// a Unix shell (a login shell, as Local tabs), `/C` for `cmd`, and
+/// `-Command` for PowerShell.
+fn command_args(shell: &str, command: &str) -> Vec<String> {
+    let name = std::path::Path::new(shell)
+        .file_stem()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match name.as_str() {
+        "cmd" => vec!["/C".into(), command.into()],
+        "powershell" | "pwsh" => vec!["-NoLogo".into(), "-Command".into(), command.into()],
+        _ => vec!["-l".into(), "-c".into(), command.into()],
+    }
+}
+
 /// A tab's title: its base, numbered from the second ("Local (2)").
 fn tab_title(base: &str, n: usize) -> String {
     if n == 1 {
@@ -140,6 +160,8 @@ pub struct Outcome {
     pub bell: bool,
     /// Escape in a session asked for the editor (D-453).
     pub focus_editor: bool,
+    /// What runs in the tabs changed (the MCP banner looks, D-693).
+    pub programs_changed: bool,
 }
 
 #[derive(Default)]
@@ -175,12 +197,20 @@ pub struct Terminal {
     /// Opens files (the terminal's file links), once the tool window's
     /// content is built.
     handle: Rc<RefCell<Option<crate::WorkbenchHandle>>>,
+    /// Agents' commands waiting to start (D-692): tag, command, folder.
+    commands: Vec<(u64, String, std::path::PathBuf)>,
+    /// The MCP banner (D-693): its row and text once built, its buttons'
+    /// clicks, and the client it's about.
+    banner: Rc<Cell<Option<(WidgetId, WidgetId)>>>,
+    banner_clicks: Rc<RefCell<Vec<u8>>>,
+    banner_for: Option<usize>,
 }
 
 impl Terminal {
     /// The Terminal tool window (bottom, ⌥F12).
     pub fn tool_window(&self) -> ToolWindow {
         let (ids, requests) = (self.ids.clone(), self.requests.clone());
+        let (banner, banner_clicks) = (self.banner.clone(), self.banner_clicks.clone());
         let (buttons, clicked) = (self.buttons.clone(), self.clicked.clone());
         let bar_cell: Rc<Cell<Option<WidgetId>>> = Rc::default();
         let handle = self.handle.clone();
@@ -272,6 +302,56 @@ impl Terminal {
                     })
                     .background(oxide_ui::theme::SHELL),
                 );
+                // The banner suggesting an MCP client be configured (D-693),
+                // as IntelliJ's terminal shows one; hidden until needed.
+                let row = tree.add_child(
+                    column,
+                    Panel::new(Style {
+                        flex_direction: FlexDirection::Row,
+                        flex_shrink: 0.0,
+                        align_items: oxide_ui::kit::taffy::AlignItems::CENTER,
+                        gap: oxide_ui::kit::taffy::Size {
+                            width: oxide_ui::kit::taffy::LengthPercentage::length(8.0),
+                            height: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
+                        },
+                        padding: oxide_ui::kit::taffy::Rect {
+                            left: oxide_ui::kit::taffy::LengthPercentage::length(10.0),
+                            right: oxide_ui::kit::taffy::LengthPercentage::length(8.0),
+                            top: oxide_ui::kit::taffy::LengthPercentage::length(4.0),
+                            bottom: oxide_ui::kit::taffy::LengthPercentage::length(4.0),
+                        },
+                        ..Default::default()
+                    })
+                    .background(oxide_ui::theme::BANNER),
+                );
+                let label = tree.add_child(
+                    row,
+                    oxide_ui::kit::widgets::Label::new("")
+                        .elide()
+                        .color(oxide_ui::theme::UI_TEXT),
+                );
+                tree.add_child(
+                    row,
+                    Panel::new(Style {
+                        flex_grow: 1.0,
+                        ..Default::default()
+                    }),
+                );
+                for (k, title) in ["Configure", "Not Now", "Don't Ask Again"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let c = banner_clicks.clone();
+                    let mut b = oxide_ui::kit::widgets::Button::new(title)
+                        .size(oxide_ui::kit::widgets::ButtonSize::Compact)
+                        .on_click(move |_| c.borrow_mut().push(k as u8));
+                    if k > 0 {
+                        b = b.outlined();
+                    }
+                    tree.add_child(row, b);
+                }
+                tree.set_hidden(row, true);
+                banner.set(Some((row, label)));
                 let deck = tree.add_child(
                     column,
                     Panel::new(Style {
@@ -341,6 +421,68 @@ impl Terminal {
         root.to_path_buf()
     }
 
+    /// Run `command` through the shell in `dir` in a tab of its own on the
+    /// next `sync` (an agent's `execute_terminal_command`, D-692); its
+    /// output and end are read with [`Terminal::command_state`].
+    pub fn run_command(&mut self, tag: u64, command: &str, dir: std::path::PathBuf) {
+        self.commands.push((tag, command.to_string(), dir));
+    }
+
+    /// A command's tab (D-692): whether it has ended, its exit code and
+    /// what it printed. `None`: no such tab (closed, or not started yet).
+    pub fn command_state(
+        &self,
+        tree: &mut WidgetTree,
+        tag: u64,
+    ) -> Option<(bool, Option<i32>, String)> {
+        let tab = self.sessions.iter().find(|t| t.tag == Some(tag))?;
+        let v = tree.get_mut_quiet::<TerminalView>(tab.view)?;
+        Some((v.session.exited, v.session.exit_code, v.session.text()))
+    }
+
+    /// Show the banner suggesting client `client` be configured (D-693),
+    /// saying `text`.
+    pub fn show_banner(&mut self, tree: &mut WidgetTree, client: usize, text: &str) {
+        let Some((row, label)) = self.banner.get() else {
+            return;
+        };
+        if let Some(l) = tree.get_mut::<oxide_ui::kit::widgets::Label>(label) {
+            l.set_text(text);
+        }
+        tree.set_hidden(row, false);
+        tree.set_needs_layout();
+        self.banner_for = Some(client);
+    }
+
+    /// The banner's answer: its client and the button (0 Configure, 1 Not
+    /// Now, 2 Don't Ask Again); the banner goes.
+    pub fn take_banner_answer(&mut self, tree: &mut WidgetTree) -> Option<(usize, u8)> {
+        let k = self.banner_clicks.borrow_mut().drain(..).next_back()?;
+        if let Some((row, _)) = self.banner.get() {
+            tree.set_hidden(row, true);
+            tree.set_needs_layout();
+        }
+        Some((self.banner_for.take()?, k))
+    }
+
+    /// The programs running in the tabs (their titles while they run), for
+    /// the banner (D-693).
+    pub fn running_programs(&self, tree: &mut WidgetTree) -> Vec<String> {
+        self.sessions
+            .iter()
+            .filter_map(|t| {
+                let v = tree.get_mut_quiet::<TerminalView>(t.view)?;
+                (!t.ended && v.session.busy()).then(|| v.session.title.trim().to_string())
+            })
+            .filter(|t| !t.is_empty())
+            .collect()
+    }
+
+    /// Whether a command is still waiting to start (D-692).
+    pub fn command_pending(&self, tag: u64) -> bool {
+        self.commands.iter().any(|(t, ..)| *t == tag)
+    }
+
     /// ⌘T: a new session on the next `sync`.
     pub fn request_new(&mut self) {
         self.new_requested = Some(Launch::Default);
@@ -384,15 +526,26 @@ impl Terminal {
             _ => {}
         }
         self.menu_chosen(tree, &mut out);
-        if opened && self.sessions.is_empty() && self.new_requested.is_none() {
+        if opened
+            && self.sessions.is_empty()
+            && self.new_requested.is_none()
+            && self.commands.is_empty()
+        {
             self.new_requested = Some(Launch::Default);
         }
-        if let Some(w) = waker
-            && let Some(launch) = self.new_requested.take()
-        {
+        let mut launches: Vec<(Launch, Option<std::path::PathBuf>)> = Vec::new();
+        if waker.is_some() {
+            if let Some(l) = self.new_requested.take() {
+                launches.push((l, self.new_in.take()));
+            }
+            for (tag, command, dir) in self.commands.drain(..) {
+                launches.push((Launch::Command { tag, command }, Some(dir)));
+            }
+        }
+        for (launch, asked) in launches {
+            let Some(w) = waker else { break };
             let w = w.clone();
             let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || w.wake());
-            let asked = self.new_in.take();
             let dir = self.start_dir(cwd, asked);
             let dir = dir.as_path();
             let env = &self.settings.env;
@@ -418,6 +571,31 @@ impl Terminal {
                         wake,
                     ),
                 ),
+                Launch::Command { command, .. } => {
+                    let shell = if self.settings.shell.trim().is_empty() {
+                        oxide_terminal::default_shell()
+                    } else {
+                        self.settings.shell.clone()
+                    };
+                    let args = command_args(&shell, command);
+                    let banner = format!("$ {command}\r\n");
+                    (
+                        "Agent".to_string(),
+                        Session::spawn_program(
+                            dir,
+                            &shell,
+                            &args,
+                            env,
+                            "Agent",
+                            Some(&banner),
+                            wake,
+                        ),
+                    )
+                }
+            };
+            let tag = match &launch {
+                Launch::Command { tag, .. } => Some(*tag),
+                _ => None,
             };
             match spawned {
                 Ok(s) => {
@@ -444,8 +622,14 @@ impl Terminal {
                         base,
                         n,
                         ended: false,
+                        tag,
                     });
+                    // An agent's command doesn't take the keys from you.
+                    let focus = tree.focused();
                     self.select(tree, bar, self.sessions.len() - 1);
+                    if tag.is_some() {
+                        tree.set_focus(focus);
+                    }
                     self.refresh(tree, bar);
                 }
                 Err(e) => out.notice = Some(format!("Can't start a terminal: {e}")),
@@ -490,7 +674,8 @@ impl Terminal {
             out.bell |= v.session.take_bell() && self.settings.bell;
             out.focus_editor |= v.take_leave();
             if v.session.exited && !self.sessions[i].ended {
-                if self.settings.close_on_exit {
+                // An agent's command's tab stays, for its output (D-692).
+                if self.settings.close_on_exit && self.sessions[i].tag.is_none() {
                     closing.push(i);
                 } else {
                     // Kept open, saying so (⌘W or its × closes it).
@@ -525,6 +710,7 @@ impl Terminal {
             self.busy_checked = Some(now);
             if self.busy(tree) != self.shown_busy || self.titles(tree) != self.shown_titles {
                 self.refresh(tree, bar);
+                out.programs_changed = true;
             }
         }
         closing.sort_unstable();

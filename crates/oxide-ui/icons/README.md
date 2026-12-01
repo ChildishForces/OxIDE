@@ -82,3 +82,5 @@ For the image and font viewers' toolbar (D-544): OpenIDEA's (Apache License 2.0)
 For font files (D-547): IntelliJ's expui `fileTypes/font`, as `font.svg` (the dark variant, from OpenIDEA's copy of the expui set; renamed, unchanged).
 
 `gutterCheckboxOn.svg` and `gutterCheckboxOff.svg` (a checked and an empty box: the gutter's checkboxes for Cargo's features, D-602) are OxIDE's own, in the same style.
+
+`gutterNote.svg` (a speech bubble with lines: a review note for a coding agent on a line, D-697) is OxIDE's own, in the same style.

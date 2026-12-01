@@ -151,6 +151,10 @@ pub struct Contributions {
     /// Environment variables for everything run for the project, from the
     /// settings, under the user's own (D-754: the toolchain chosen).
     pub run_env: Option<RunEnv>,
+    /// The project's modules and dependencies as the build tool sees
+    /// them, for agents (D-692: `get_project_modules`,
+    /// `get_project_dependencies`).
+    pub project_model: Option<ProjectModel>,
 }
 
 /// A profile's environment from the settings (see
@@ -210,6 +214,15 @@ pub enum NoticeLink {
     Doc(&'static str),
     /// A page of Settings (D-754: Set up toolchain).
     Settings(&'static str),
+}
+
+/// How a build tool describes the project (D-692): its modules and its
+/// resolved dependencies, as text for an agent. Called on a worker, with
+/// the project's folder; may run the tool.
+#[derive(Clone, Copy)]
+pub struct ProjectModel {
+    pub modules: fn(&Path) -> Result<String, String>,
+    pub dependencies: fn(&Path) -> Result<String, String>,
 }
 
 /// A profile's commit check (D-652), as a `CheckinHandlerFactory`: its

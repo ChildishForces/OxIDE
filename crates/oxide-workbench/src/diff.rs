@@ -701,6 +701,11 @@ pub struct DiffTab {
     /// F7 past the last change asks for the next (`past_end`).
     pub chain: Option<(Rc<Vec<DiffSource>>, usize)>,
     pub past_end: Option<bool>,
+    /// The toolbar (the review's buttons go in it, D-697).
+    pub bar: WidgetId,
+    /// A review of an agent's changes (D-697): the chat its notes go to,
+    /// and its buttons (Add Note, Finish & Attach Notes).
+    pub review: Option<(usize, WidgetId, WidgetId)>,
 }
 
 /// Where a diff of one of several files comes from (D-661): what opening
@@ -1135,6 +1140,8 @@ impl DiffTab {
             index_seen: String::new(),
             chain: None,
             past_end: None,
+            bar,
+            review: None,
         }
     }
 

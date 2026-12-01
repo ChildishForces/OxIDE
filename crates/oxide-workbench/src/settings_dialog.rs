@@ -65,8 +65,20 @@ pub const LIVE_TEMPLATES_PAGE: &str = "Editor/Live Templates";
 /// D-736), built by the workbench as [`PageEvent::ShowCustom`].
 pub const SCOPES_PAGE: &str = "Appearance & Behavior/Scopes";
 pub const FILE_COLORS_PAGE: &str = "Appearance & Behavior/File Colors";
-/// Pages the workbench builds through [`PageEvent::ShowCustom`].
-pub const CUSTOM_PAGES: [&str; 2] = [SCOPES_PAGE, FILE_COLORS_PAGE];
+/// Settings ▸ Tools ▸ MCP Server (D-693), built by the workbench.
+pub const MCP_SERVER_PAGE: &str = "Tools/MCP Server";
+/// Settings ▸ Tools ▸ AI Agents ▸ MCP Servers (D-694): agents' own.
+pub const AGENT_MCP_PAGE: &str = "Tools/AI Agents/MCP Servers";
+/// Settings ▸ Tools ▸ AI Agents ▸ Agent Registry (D-695).
+pub const REGISTRY_PAGE: &str = "Tools/AI Agents/Agent Registry";
+/// The pages the workbench builds through [`PageEvent::ShowCustom`].
+pub const CUSTOM_PAGES: [&str; 5] = [
+    SCOPES_PAGE,
+    FILE_COLORS_PAGE,
+    MCP_SERVER_PAGE,
+    AGENT_MCP_PAGE,
+    REGISTRY_PAGE,
+];
 
 /// The window's size (OpenIDEA's), its smallest, and its sidebar's share.
 const SIZE: (f32, f32) = (980.0, 720.0);
@@ -147,6 +159,7 @@ fn page_paths(defs: &[SettingDef]) -> Vec<String> {
         SCOPES_PAGE.to_string(),
         FILE_COLORS_PAGE.to_string(),
     ];
+    paths.extend(CUSTOM_PAGES.iter().map(|p| p.to_string()));
     for d in defs {
         let parts: Vec<&str> = d.page.split('/').collect();
         for n in 1..=parts.len() {
@@ -220,6 +233,15 @@ fn page_text(defs: &[SettingDef], path: &str) -> String {
     }
     if path == FILE_COLORS_PAGE {
         t.push_str(" colours colors tint tabs project view scope");
+    }
+    if path == MCP_SERVER_PAGE {
+        t.push_str(" mcp model context protocol server clients auto-configure brave network");
+    }
+    if path == AGENT_MCP_PAGE {
+        t.push_str(" mcp model context protocol servers tools agents");
+    }
+    if path == REGISTRY_PAGE {
+        t.push_str(" acp agents registry install update browse");
     }
     for d in defs.iter().filter(|d| d.page == path) {
         for s in [d.title, d.help, d.section] {
@@ -1566,8 +1588,9 @@ struct Open {
     pub color_scheme: Option<WidgetId>,
     /// The Live Templates page's parent while it shows (D-628).
     pub live_templates: Option<WidgetId>,
-    /// A [`CUSTOM_PAGES`] page's parent (D-735).
-    pub custom: Option<WidgetId>,
+    /// A page the workbench builds (`CUSTOM_PAGES`, D-693): its path and
+    /// parent while it shows.
+    pub custom: Option<(String, WidgetId)>,
     reqs: Reqs,
     draft: Draft,
     /// The values as last applied (what Cancel and Reset go back to).
@@ -1608,7 +1631,8 @@ pub enum PageEvent {
     /// The Live Templates page was selected, or left (D-628).
     ShowLiveTemplates(WidgetId),
     HideLiveTemplates,
-    /// One of [`CUSTOM_PAGES`] was selected (its path), or left (D-735).
+    /// A page the workbench builds (`CUSTOM_PAGES`, D-693) was selected,
+    /// or left.
     ShowCustom(String, WidgetId),
     HideCustom,
 }
@@ -2343,7 +2367,7 @@ impl SettingsDialog {
                         ..Default::default()
                     }),
                 );
-                o.custom = Some(parent);
+                o.custom = Some((path.clone(), parent));
                 event = Some(PageEvent::ShowCustom(path.clone(), parent));
             } else if path == LIVE_TEMPLATES_PAGE {
                 let parent = tree.add_child(
