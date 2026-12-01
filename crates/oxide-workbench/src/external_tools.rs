@@ -300,7 +300,9 @@ pub fn save(dir: &Path, tools: &[Tool]) -> std::io::Result<()> {
         let base = file_name(&g);
         let mut path = dir.join(format!("{base}.xml"));
         let mut n = 2;
-        while written.contains(&path) {
+        // Compared without case (D-845): on a file system that ignores it
+        // (macOS's, Windows'), `Tools` and `tools` are one file.
+        while written.iter().any(|w| same_file_name(w, &path)) {
             path = dir.join(format!("{base} ({n}).xml"));
             n += 1;
         }
@@ -312,13 +314,18 @@ pub fn save(dir: &Path, tools: &[Tool]) -> std::io::Result<()> {
     for e in std::fs::read_dir(dir)?.flatten() {
         let p = e.path();
         if p.extension().is_some_and(|x| x == "xml")
-            && !written.contains(&p)
+            && !written.iter().any(|w| same_file_name(w, &p))
             && std::fs::read_to_string(&p).is_ok_and(|x| parse(&x).is_ok())
         {
             std::fs::remove_file(&p)?;
         }
     }
     Ok(())
+}
+
+/// Whether `a` and `b` name one file where case isn't told apart.
+fn same_file_name(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
 }
 
 // ── Macros ──────────────────────────────────────────────────────────────
@@ -911,6 +918,31 @@ mod tests {
         save(&dir, &all[1..]).unwrap();
         assert!(!dir.join("Formatters.xml").exists());
         assert!(dir.join("notes.xml").exists(), "not ours: kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Groups whose names differ only in case get files of their own
+    /// (D-845): on a file system that ignores case, one overwrote the
+    /// other.
+    #[test]
+    fn groups_differing_in_case_keep_their_own_files() {
+        let dir = std::env::temp_dir().join(format!("oxide-tools-case-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let tool = |group: &str, name: &str| Tool {
+            name: name.into(),
+            group: group.into(),
+            program: "echo".into(),
+            ..Default::default()
+        };
+        let all = vec![tool("Tools", "One"), tool("tools", "Two")];
+        save(&dir, &all).unwrap();
+        let (mut back, bad) = load(&dir);
+        assert!(bad.is_empty(), "{bad:?}");
+        back.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(back, all, "both groups kept");
+        // Saved again: still both (neither file taken for a stale one).
+        save(&dir, &all).unwrap();
+        assert_eq!(load(&dir).0.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

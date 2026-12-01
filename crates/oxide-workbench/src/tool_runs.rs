@@ -43,9 +43,9 @@ pub(crate) struct ExternalTools {
     /// Where they're kept (`None`: not kept, in tests and snapshots
     /// without a state folder).
     pub dir: Option<PathBuf>,
-    /// The folder's files' latest change, to load them again when another
-    /// window saved them.
-    stamp: Option<std::time::SystemTime>,
+    /// The folder's files and their changes, to load them again when
+    /// another window saved them (or deleted a group's file, D-846).
+    stamp: Option<Stamp>,
     /// Bumped when they change; the window's actions and menu follow.
     version: u64,
     installed: Option<u64>,
@@ -58,13 +58,24 @@ pub(crate) struct ExternalTools {
     pub running: Vec<ToolRunning>,
 }
 
-/// The newest change to a file in `dir`.
-fn stamp(dir: &Path) -> Option<std::time::SystemTime> {
-    std::fs::read_dir(dir)
+/// A folder's files by name, each with its last change.
+type Stamp = Vec<(std::ffi::OsString, Option<std::time::SystemTime>)>;
+
+/// The files in `dir` and when each last changed (D-846): a file gone
+/// changes it too, which the newest change alone missed.
+fn stamp(dir: &Path) -> Option<Stamp> {
+    let mut out: Stamp = std::fs::read_dir(dir)
         .ok()?
         .flatten()
-        .filter_map(|e| e.metadata().ok()?.modified().ok())
-        .max()
+        .map(|e| {
+            (
+                e.file_name(),
+                e.metadata().ok().and_then(|m| m.modified().ok()),
+            )
+        })
+        .collect();
+    out.sort();
+    Some(out)
 }
 
 impl Workbench {
@@ -232,13 +243,17 @@ impl Workbench {
         if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
             let b = &e.buffer;
             cx.encoding = Some(b.format().encoding_label().to_string());
-            let (l, c) = b.char_to_line_col(b.caret());
-            cx.caret = Some((l + 1, c + 1));
+            // Columns as IntelliJ's logical ones: tabs to the editor's tab
+            // stops (D-849), 1-based.
+            let tab = b.format().indent.width;
+            let at = |i: usize| {
+                let (l, c) = b.char_to_line_col(i);
+                (l + 1, logical_column(&b.line(l), c, tab) + 1)
+            };
+            cx.caret = Some(at(b.caret()));
             let r = b.selected_range();
             if !r.is_empty() {
-                let (sl, sc) = b.char_to_line_col(r.start);
-                let (el, ec) = b.char_to_line_col(r.end);
-                cx.selection = Some((b.selected_text(), (sl + 1, sc + 1), (el + 1, ec + 1)));
+                cx.selection = Some((b.selected_text(), at(r.start), at(r.end)));
             }
         }
         cx
@@ -262,7 +277,33 @@ impl Workbench {
         if texts.iter().any(|t| t.contains("$ClipboardContent$")) {
             cx.clipboard = oxide_ui::clipboard::get();
         }
-        let left = external_tools::prompts_in(&texts);
+        // Held in Safe Mode before anything is asked (D-840): its
+        // password is asked once it may run, never kept while it waits.
+        if self.safe.on {
+            self.unless_safe(safe_mode::Held::External(Box::new((tool, cx))));
+            return;
+        }
+        self.ask_and_run_tool(tree, tool, cx);
+    }
+
+    /// Ask what `tool`'s macros ask that `cx` hasn't an answer for
+    /// (`$Prompt$`, `$Password$`, `$FilePrompt$`), then run it: from
+    /// [`start_external_tool`](Self::start_external_tool), a held tool
+    /// let go, and Rerun of a tool with a password (D-840).
+    pub(crate) fn ask_and_run_tool(&mut self, tree: &mut WidgetTree, tool: Tool, cx: Context) {
+        let texts = [
+            tool.program.as_str(),
+            tool.arguments.as_str(),
+            tool.working_dir.as_str(),
+        ];
+        let left: Vec<&'static str> = external_tools::prompts_in(&texts)
+            .into_iter()
+            .filter(|p| match *p {
+                "Prompt" => cx.prompt.is_none(),
+                "Password" => cx.password.is_none(),
+                _ => cx.file_prompt.is_none(),
+            })
+            .collect();
         if left.is_empty() {
             self.run_external_tool(tree, tool, cx);
             return;
@@ -342,6 +383,11 @@ impl Workbench {
     /// Run window (a tab named for it) unless it has no console.
     pub(crate) fn run_external_tool(&mut self, tree: &mut WidgetTree, tool: Tool, cx: Context) {
         if self.safe.on {
+            // Its password isn't kept while it waits: asked again.
+            let cx = Context {
+                password: None,
+                ..cx
+            };
             self.unless_safe(safe_mode::Held::External(Box::new((tool, cx))));
             return;
         }
@@ -361,6 +407,18 @@ impl Workbench {
             input: None,
             task: None,
         };
+        // A password (D-840): masked in what's shown and kept, asked again
+        // on Rerun.
+        let secret = cx.password.clone().filter(|p| !p.is_empty());
+        let again = secret.as_ref().map(|_| {
+            Box::new((
+                tool.clone(),
+                Context {
+                    password: None,
+                    ..cx.clone()
+                },
+            ))
+        });
         let program = if tool.use_console {
             let filters = tool
                 .filters
@@ -378,7 +436,9 @@ impl Workbench {
                     filters,
                     on_out: tool.show_on_stdout,
                     on_err: tool.show_on_stderr,
+                    again,
                 },
+                secret.as_deref(),
             );
             None
         } else {
@@ -391,7 +451,8 @@ impl Workbench {
             match crate::console::Program::spawn(&config, wake) {
                 Ok(p) => Some(p),
                 Err(e) => {
-                    self.notice = Some(format!("Can't run {}: {e}", config.program));
+                    let shown = run::masked(&config, secret.as_deref().unwrap_or(""));
+                    self.notice = Some(format!("Can't run {}: {e}", shown.program));
                     return;
                 }
             }
@@ -410,6 +471,12 @@ impl Workbench {
     /// open files changed on disk are loaded again (unsaved ones ask, as
     /// any change from outside does) and the project read again.
     pub(crate) fn poll_tool_runs(&mut self, tree: &mut WidgetTree) {
+        // Rerun of a tool with a password: asked again (D-840).
+        for (tool, cx) in std::mem::take(&mut self.run.tool_reruns) {
+            if self.ext_tools.ask.is_none() {
+                self.ask_and_run_tool(tree, tool, cx);
+            }
+        }
         if self.ext_tools.running.is_empty() {
             return;
         }
@@ -422,8 +489,10 @@ impl Workbench {
                     crate::console::Chunk::Exit(code) => Some(code),
                     _ => None,
                 }),
-                None => (!self.run.is_pending(&r.name))
-                    .then(|| self.run.exit_code(&r.name))
+                // Its own run, not a configuration's of the same name
+                // (D-841).
+                None => (!self.run.tool_pending(&r.name))
+                    .then(|| self.run.tool_exit_code(&r.name))
                     .flatten(),
             };
             match code {
@@ -499,6 +568,19 @@ impl Workbench {
             self.settings_dialog.other_pending = false;
         }
     }
+}
+
+/// The logical column of char column `col` in `line` (0-based), as
+/// IntelliJ's: a tab goes to the next multiple of `tab` (D-849).
+fn logical_column(line: &str, col: usize, tab: usize) -> usize {
+    let tab = tab.max(1);
+    line.chars().take(col).fold(0, |at, c| {
+        if c == '\t' {
+            (at / tab + 1) * tab
+        } else {
+            at + 1
+        }
+    })
 }
 
 /// `tools` by group: none first, then by name; each group's in order.
@@ -660,8 +742,27 @@ mod tests {
         ask.dialog.as_ref().unwrap().0.answer_for_tests("s3cret");
         wb.run_tool_asks(&mut tree);
         assert!(wb.ext_tools.ask.is_none());
+        // The process gets the password; all that's shown and kept has it
+        // masked (D-840): the command line printed, the last run, the tab.
+        let (shown, real) = wb.run.pending_commands_for_tests().remove(0);
+        assert_eq!(real.args, ["s3cret", "hello", "there"]);
+        assert_eq!(shown.args, [run::MASK, "hello", "there"]);
         let c = wb.run.last.clone().expect("started");
-        assert_eq!(c.args, ["s3cret", "hello", "there"]);
+        assert_eq!(c.args, [run::MASK, "hello", "there"]);
+        // Rerun from its tab: the password asked again, not the prompt.
+        let (config, kept) = wb.run.take_pending_tool_for_tests().unwrap();
+        assert!(!format!("{config:?}{kept:?}").contains("s3cret"));
+        wb.run.push_tab_for_tests(&mut tree, config, Some(kept));
+        wb.run.rerun_current();
+        wb.poll_tool_runs(&mut tree);
+        let ask = wb.ext_tools.ask.as_ref().expect("asked again");
+        assert_eq!(ask.dialog.as_ref().unwrap().1, "Password");
+        assert_eq!(ask.cx.prompt.as_deref(), Some("hello there"));
+        ask.dialog.as_ref().unwrap().0.answer_for_tests("n3w");
+        wb.run_tool_asks(&mut tree);
+        let (_, real) = wb.run.pending_commands_for_tests().remove(0);
+        assert_eq!(real.args, ["n3w", "hello", "there"]);
+        wb.run.take_pending_tool_for_tests();
         // Cancelled: nothing runs.
         wb.run.last = None;
         wb.start_external_tool(&mut tree, t.clone(), None);
@@ -676,11 +777,80 @@ mod tests {
         wb.start_external_tool(&mut tree, echo("$FilePrompt$"), None);
         wb.run_tool_asks(&mut tree);
         assert!(wb.ext_tools.ask.is_none() && wb.run.last.is_none());
-        // Safe Mode: held, then run on trust.
+        // Safe Mode: held before anything is asked (no password kept
+        // while it waits), then run on trust.
         wb.safe.on = true;
         wb.start_external_tool(&mut tree, echo("held"), None);
         assert!(wb.run.last.is_none());
         assert_eq!(wb.safe.held.len(), 1);
+        wb.start_external_tool(&mut tree, t.clone(), None);
+        assert!(wb.ext_tools.ask.is_none(), "nothing asked while held");
+        assert_eq!(wb.safe.held.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A tool named as a run configuration (D-841): the configuration's
+    /// end isn't the tool's.
+    #[test]
+    fn a_tool_ends_with_its_own_run_not_a_configurations() {
+        let (mut tree, mut wb, dir) = bench("names");
+        wb.start_external_tool(&mut tree, echo("x"), None);
+        wb.run.start(
+            crate::profile::RunConfig {
+                name: "Echo".into(),
+                program: "true".into(),
+                ..Default::default()
+            },
+            None,
+        );
+        wb.run.finish_for_tests("Echo", 0);
+        wb.poll_tool_runs(&mut tree);
+        assert_eq!(wb.ext_tools.running.len(), 1, "the tool's still running");
+        wb.run.finish_for_tests("Echo", 0);
+        wb.poll_tool_runs(&mut tree);
+        assert!(wb.ext_tools.running.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `$ColumnNumber$` and the selection's columns are IntelliJ's
+    /// logical columns: a tab to the next tab stop (D-849).
+    #[test]
+    fn columns_expand_tabs() {
+        assert_eq!(logical_column("\tx = 1", 1, 4), 4);
+        assert_eq!(logical_column("ab\tx", 3, 4), 4);
+        assert_eq!(logical_column("ab\tx", 4, 8), 9);
+        assert_eq!(logical_column("abc", 2, 4), 2);
+        let (mut tree, mut wb, dir) = bench("columns");
+        let f = dir.join("src/tabs.txt");
+        std::fs::write(&f, "\tlet x = 1;\n").unwrap();
+        wb.open(&mut tree, &f).unwrap();
+        let editor = wb.editors.active().unwrap().editor;
+        let width = {
+            let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+            e.select_range(1..4);
+            e.buffer.format().indent.width
+        };
+        let cx = wb.tool_context(&mut tree, None);
+        assert_eq!(cx.caret, Some((1, width + 4)));
+        let sel = cx.selection.unwrap();
+        assert_eq!((sel.1, sel.2), ((1, width + 1), (1, width + 4)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Another window's deleting a group's file is seen (D-846): the
+    /// stamp follows the folder's names, not just the newest change.
+    #[test]
+    fn a_deleted_group_file_changes_the_stamp() {
+        let dir = std::env::temp_dir().join(format!("oxide-tools-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("A.xml"), "a").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir.join("B.xml"), "b").unwrap();
+        let before = stamp(&dir);
+        // The older file goes: the newest change is the same as before.
+        std::fs::remove_file(dir.join("A.xml")).unwrap();
+        assert_ne!(stamp(&dir), before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

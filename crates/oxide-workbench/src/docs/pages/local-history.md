@@ -53,7 +53,7 @@ The **Local History** window lists the changes made to the files in it, newest f
 - **Revert**: goes back to before the selected change. It, and every later change to the files in the folder, is undone. On a label, it puts the files back as they were when the label was put.
 - **Revert Selection**: does the same for the selected file only.
 
-Files that weren't open are written; open ones change in their editors, as one undo step, and are saved. A file that didn't exist then goes to the Trash. The revert is itself a change in the history ("Revert to …"), so you can revert it in turn.
+Your open files are saved first, so unsaved edits are reverted too. Files that weren't open are written; open ones change in their editors, as one undo step, and are saved. A file that didn't exist then goes to the Trash. If a file that isn't open was changed by another program since Local History last kept it (or a new file is where a deleted one was), its text is kept first, as an "External change", so a revert never loses it. The revert is itself a change in the history ("Revert to …"), the files it deletes included, so you can revert it in turn.
 
 ### Getting a deleted file back
 
@@ -78,4 +78,5 @@ A file Local History has never seen isn't kept when another program changes it; 
 ## Keeping and limits
 
 - **How long:** five days by default. Change it in **Settings ▸ Advanced Settings ▸ IDE ▸ Duration of storing changes in Local History**; `0` turns Local History off. Older versions are dropped when the project next opens.
-- **How much:** a file over 4 MB isn't kept. Deleting a folder keeps the text of at most 2,000 of its files and 64 MB in all; others are only marked deleted. All the versions of a project take at most 512 MB: past that, the oldest are dropped when the project opens.
+- **How much:** a file over 4 MB isn't kept. Deleting a folder keeps the text of at most 2,000 of its files and 64 MB in all, files Local History already has and source-sized ones first; files in excluded folders (such as `node_modules` or `target`) aren't kept. The folder goes to the Trash once its texts are kept, and the status bar says if some weren't. All the versions of a project take at most 512 MB: past that, the oldest are dropped when the project opens.
+- **Deleted files stay restorable:** a deleted file's last version is kept for as long as its deletion is, however old the version itself is.

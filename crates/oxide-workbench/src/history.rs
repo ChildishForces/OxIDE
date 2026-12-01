@@ -109,9 +109,73 @@ pub struct History {
     /// Texts kept in memory (without a folder).
     blobs: HashMap<u64, String>,
     /// The time revisions are made at while one operation records many
-    /// (one change), and a clock for tests.
+    /// (one change), how deep pins nest (D-847), and a clock for tests.
     pinned: Option<u64>,
+    pins: u32,
     pub(crate) clock: Option<u64>,
+    /// Each file's last revision (not a label's), by its place in
+    /// `revisions`: `latest` without a scan (D-848).
+    last: HashMap<PathBuf, usize>,
+}
+
+/// Where a history keeps its texts, for workers that read files for it
+/// off the UI thread (D-844, D-848): they write the texts' blobs, and the
+/// history records [`ReadText`]s.
+#[derive(Clone, Debug, Default)]
+pub struct Blobs(Option<PathBuf>);
+
+/// A file's text read for the history: its hash, its blob written (the
+/// text itself kept only for a history without a folder).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadText {
+    pub path: PathBuf,
+    pub hash: u64,
+    pub len: usize,
+    text: Option<String>,
+}
+
+impl Blobs {
+    /// Keep `text` (as `path`'s): its blob written if it isn't yet.
+    pub fn keep(&self, path: &Path, text: &str) -> ReadText {
+        let hash = oxide_text::hash_text(text);
+        self.keep_hashed(path, text, hash)
+    }
+
+    fn keep_hashed(&self, path: &Path, text: &str, hash: u64) -> ReadText {
+        let len = text.len();
+        let text = match &self.0 {
+            Some(dir) => {
+                let blob = dir.join("blobs").join(format!("{hash:016x}"));
+                if !blob.exists() {
+                    let _ = std::fs::write(&blob, text);
+                }
+                None
+            }
+            None => Some(text.to_string()),
+        };
+        ReadText {
+            path: path.to_path_buf(),
+            hash,
+            len,
+            text,
+        }
+    }
+
+    /// Read `path` and keep its text, unless it's bigger than
+    /// [`MAX_TEXT`], isn't text, or its hash is `unchanged` (nothing
+    /// written then).
+    pub fn read(&self, path: &Path, unchanged: Option<u64>) -> Option<ReadText> {
+        let meta = std::fs::metadata(path).ok()?;
+        if !meta.is_file() || meta.len() as usize > MAX_TEXT {
+            return None;
+        }
+        let (text, _) = oxide_text::read_text(path).ok()?;
+        let hash = oxide_text::hash_text(&text);
+        if unchanged == Some(hash) {
+            return None;
+        }
+        Some(self.keep_hashed(path, &text, hash))
+    }
 }
 
 fn now() -> u64 {
@@ -148,7 +212,6 @@ impl History {
             now().saturating_sub(days * 86_400)
         };
         let all: Vec<Revision> = log.lines().filter_map(parse_line).collect();
-        let mut kept: Vec<Revision> = all.iter().filter(|r| r.time >= cutoff).cloned().collect();
         // The texts' size, past the limit: the oldest revisions go.
         let sizes: HashMap<String, u64> = std::fs::read_dir(dir.join("blobs"))
             .map(|d| {
@@ -162,12 +225,12 @@ impl History {
                     .collect()
             })
             .unwrap_or_default();
-        kept = trim_to(kept, &sizes, MAX_STORE);
-        let h = Self {
+        let kept = retain(&all, cutoff, &sizes, MAX_STORE);
+        let mut h = Self {
             dir: Some(dir),
-            revisions: kept,
             ..Default::default()
         };
+        h.extend(kept);
         if h.revisions.len() != all.len() {
             h.rewrite();
         }
@@ -179,21 +242,38 @@ impl History {
     }
 
     /// Make the revisions recorded until [`unpin`](Self::unpin) one change
-    /// (one time), however long recording them takes.
+    /// (one time), however long recording them takes. Pins nest (D-847):
+    /// an operation inside another (a revert's deletion) stays in the
+    /// outer one's change.
     pub fn pin(&mut self) {
-        self.pinned = Some(self.clock.unwrap_or_else(now));
+        if self.pins == 0 {
+            self.pinned = Some(self.clock.unwrap_or_else(now));
+        }
+        self.pins += 1;
     }
 
     pub fn unpin(&mut self) {
-        self.pinned = None;
+        self.pins = self.pins.saturating_sub(1);
+        if self.pins == 0 {
+            self.pinned = None;
+        }
+    }
+
+    /// Where its texts are kept, for workers (D-844).
+    pub fn blobs(&self) -> Blobs {
+        Blobs(self.dir.clone())
     }
 
     /// The last revision kept of `path` (any kind but labels).
     pub fn latest(&self, path: &Path) -> Option<&Revision> {
-        self.revisions
+        self.last.get(path).map(|&i| &self.revisions[i])
+    }
+
+    /// Every file with a revision, and its last one (D-848).
+    pub fn files(&self) -> impl Iterator<Item = (&Path, &Revision)> {
+        self.last
             .iter()
-            .rev()
-            .find(|r| r.path == path && r.kind != Kind::Label)
+            .map(|(p, &i)| (p.as_path(), &self.revisions[i]))
     }
 
     /// Keep `text` as `path`'s latest revision, unless it's the same as the
@@ -202,32 +282,49 @@ impl History {
         if text.len() > MAX_TEXT {
             return;
         }
-        let hash = oxide_text::hash_text(text);
-        if self
-            .latest(path)
-            .is_some_and(|r| r.kind == Kind::Content && r.hash == hash)
+        let read = self.blobs().keep(path, text);
+        self.record_read(read, label);
+    }
+
+    /// Keep a text read (off the UI thread, its blob written) as its
+    /// file's latest revision, unless it's the same as the last one kept.
+    pub fn record_read(&mut self, read: ReadText, label: &str) {
+        self.record_reads(vec![read], label);
+    }
+
+    /// [`record_read`](Self::record_read) for many, the log written once
+    /// (D-848).
+    pub fn record_reads(&mut self, reads: Vec<ReadText>, label: &str) {
+        let time = self.now();
+        let mut rs: Vec<Revision> = Vec::new();
+        // The batch's own last hash of each file.
+        let mut batch: HashMap<PathBuf, u64> = HashMap::new();
+        for ReadText {
+            path, hash, text, ..
+        } in reads
         {
-            return;
-        }
-        let r = Revision {
-            path: path.to_path_buf(),
-            time: self.now(),
-            hash,
-            label: label.to_string(),
-            kind: Kind::Content,
-        };
-        match &self.dir {
-            Some(dir) => {
-                let blob = dir.join("blobs").join(format!("{hash:016x}"));
-                if !blob.exists() {
-                    let _ = std::fs::write(&blob, text);
-                }
+            let same = match batch.get(&path) {
+                Some(&h) => h == hash,
+                None => self
+                    .latest(&path)
+                    .is_some_and(|r| r.kind == Kind::Content && r.hash == hash),
+            };
+            if same {
+                continue;
             }
-            None => {
-                self.blobs.insert(hash, text.to_string());
+            batch.insert(path.clone(), hash);
+            if let Some(text) = text {
+                self.blobs.insert(hash, text);
             }
+            rs.push(Revision {
+                path,
+                time,
+                hash,
+                label: label.to_string(),
+                kind: Kind::Content,
+            });
         }
-        self.append(vec![r]);
+        self.append(rs);
     }
 
     /// `path` was deleted (D-815): kept as a revision after its last text,
@@ -248,15 +345,9 @@ impl History {
 
     /// The files with a revision at or under `path` that aren't deleted.
     pub fn live_under(&self, path: &Path) -> Vec<PathBuf> {
-        let mut seen: HashMap<&Path, bool> = HashMap::new();
-        for r in self.revisions.iter().filter(|r| r.kind != Kind::Label) {
-            if r.path.starts_with(path) {
-                seen.insert(&r.path, r.kind == Kind::Content);
-            }
-        }
-        let mut out: Vec<PathBuf> = seen
-            .into_iter()
-            .filter(|(_, live)| *live)
+        let mut out: Vec<PathBuf> = self
+            .files()
+            .filter(|(p, r)| r.kind == Kind::Content && p.starts_with(path))
             .map(|(p, _)| p.to_path_buf())
             .collect();
         out.sort();
@@ -278,16 +369,29 @@ impl History {
     fn append(&mut self, rs: Vec<Revision>) {
         if let Some(dir) = &self.dir
             && !rs.is_empty()
-            && let Ok(mut f) = std::fs::OpenOptions::new()
+            && let Ok(f) = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(dir.join("log.jsonl"))
         {
+            // One write for the lot (D-848).
+            let mut f = std::io::BufWriter::new(f);
             for r in &rs {
                 let _ = writeln!(f, "{}", line(r));
             }
+            let _ = f.flush();
         }
-        self.revisions.extend(rs);
+        self.extend(rs);
+    }
+
+    /// `rs` added in memory, the index of each file's last revision kept.
+    fn extend(&mut self, rs: Vec<Revision>) {
+        for r in rs {
+            if r.kind != Kind::Label {
+                self.last.insert(r.path.clone(), self.revisions.len());
+            }
+            self.revisions.push(r);
+        }
     }
 
     /// Files moved, (from, to) (D-251): the revisions of each file at or
@@ -503,6 +607,48 @@ impl History {
     }
 }
 
+/// The revisions kept of `all` when the history opens (D-816, D-843):
+/// those since `cutoff`, without the oldest while their texts take more
+/// than `cap`, and, for each deletion kept, the file's last text before
+/// it, however old: it may be the deleted file's only copy (a file deleted
+/// unchanged adds only its deletion), and without it the deletion isn't
+/// listed and the file can't come back.
+fn retain(all: &[Revision], cutoff: u64, sizes: &HashMap<String, u64>, cap: u64) -> Vec<Revision> {
+    let recent: Vec<usize> = (0..all.len()).filter(|&i| all[i].time >= cutoff).collect();
+    let trimmed = trim_to(recent.iter().map(|&i| all[i].clone()).collect(), sizes, cap);
+    let mut keep = vec![false; all.len()];
+    for &i in &recent[recent.len() - trimmed.len()..] {
+        keep[i] = true;
+    }
+    // Each kept deletion's text before it.
+    let mut before: HashMap<&Path, usize> = HashMap::new();
+    let mut extra = Vec::new();
+    for (i, r) in all.iter().enumerate() {
+        match r.kind {
+            Kind::Label => {}
+            Kind::Content => {
+                before.insert(&r.path, i);
+            }
+            Kind::Deleted => {
+                if keep[i]
+                    && let Some(&j) = before.get(r.path.as_path())
+                {
+                    extra.push(j);
+                }
+                before.remove(r.path.as_path());
+            }
+        }
+    }
+    for j in extra {
+        keep[j] = true;
+    }
+    all.iter()
+        .zip(keep)
+        .filter(|(_, k)| *k)
+        .map(|(r, _)| r.clone())
+        .collect()
+}
+
 /// `revisions` without the oldest while the texts they use take more than
 /// `cap` bytes (`sizes`: each text's, by its file name).
 fn trim_to(revisions: Vec<Revision>, sizes: &HashMap<String, u64>, cap: u64) -> Vec<Revision> {
@@ -595,7 +741,8 @@ mod tests {
 
     #[test]
     fn revisions_are_kept_once_each_and_old_ones_go() {
-        let dir = std::env::temp_dir().join(format!("oxide-history-{}", std::process::id()));
+        // Not `oxide-history-<pid>`: the Git Show History test uses it.
+        let dir = std::env::temp_dir().join(format!("oxide-history-store-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let f = Path::new("/p/a.rs");
         {
@@ -760,6 +907,83 @@ mod tests {
         let both = vec![a.clone(), c.clone()];
         let n: usize = h.changes(&both).iter().map(|c| c.entries.len()).sum();
         assert_eq!(n, 4, "a: saved, deleted, back; c: saved");
+    }
+
+    /// A file deleted unchanged has only its deletion after its text; when
+    /// the text is older than the retention, or the oldest past the
+    /// store's limit, it stays while the deletion does (D-843), so the
+    /// file can still come back after a restart.
+    #[test]
+    fn a_deleted_files_last_text_outlives_retention() {
+        let dir = std::env::temp_dir().join(format!("oxide-history-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (f, g) = (Path::new("/p/a.rs"), Path::new("/p/b.rs"));
+        let day = 86_400;
+        let t = now();
+        {
+            let mut h = History::open(Some(dir.clone()));
+            h.clock = Some(t - 10 * day);
+            h.record(f, "only copy", "Opened");
+            h.record(g, "old", "Opened");
+            h.clock = Some(t - day);
+            h.deleted(f, "External deletion");
+            h.record(g, "new", "Saved");
+        }
+        let h = History::open(Some(dir.clone()));
+        let p = vec![PathBuf::from("/p")];
+        let changes = h.changes(&p);
+        assert_eq!(changes.len(), 1, "the deletion is listed: {changes:?}");
+        assert_eq!(changes[0].entries[0].status(), 'D');
+        assert_eq!(
+            h.revert_plan(&changes[0], &p, None),
+            [Restore::Write(f.to_path_buf(), "only copy".into())]
+        );
+        // A text replaced since (b.rs's old one) still goes.
+        assert_eq!(h.revisions(g).len(), 1);
+        // The store's limit spares it too.
+        let rev = |path: &str, hash: u64, kind: Kind| Revision {
+            path: PathBuf::from(path),
+            time: hash,
+            hash,
+            label: String::new(),
+            kind,
+        };
+        let sizes: HashMap<String, u64> = (1..=3).map(|h| (format!("{h:016x}"), 10)).collect();
+        let all = [
+            rev("/p/a", 1, Kind::Content),
+            rev("/p/b", 2, Kind::Content),
+            rev("/p/b", 3, Kind::Content),
+            rev("/p/a", 4, Kind::Deleted),
+        ];
+        let kept = retain(&all, 0, &sizes, 15);
+        assert_eq!(
+            kept.iter().map(|r| r.hash).collect::<Vec<_>>(),
+            [1, 3, 4],
+            "b's old text goes, a's last one stays"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Pins nest (D-847): what's recorded inside an inner pin, and after
+    /// it, is still the outer one's change.
+    #[test]
+    fn pins_nest() {
+        let mut h = History::open(None);
+        h.clock = Some(100);
+        h.pin();
+        h.clock = Some(200);
+        h.pin();
+        h.record(Path::new("/p/a"), "a", "X");
+        h.unpin();
+        h.clock = Some(300);
+        h.record(Path::new("/p/b"), "b", "X");
+        h.unpin();
+        h.record(Path::new("/p/c"), "c", "X");
+        let times: Vec<u64> = ["a", "b", "c"]
+            .iter()
+            .map(|n| h.latest(&Path::new("/p").join(n)).unwrap().time)
+            .collect();
+        assert_eq!(times, [100, 100, 300]);
     }
 
     /// Past the store's limit, the oldest revisions go (D-816).

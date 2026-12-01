@@ -18,7 +18,7 @@ use oxide_ui::kit::widgets::{Button, Dialog, Label, ListView, Panel};
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
 
-use crate::history::{Change, Entry, History, Restore};
+use crate::history::{Change, Entry, History};
 
 const W: f32 = 860.0;
 /// The lists' and the buttons' ids, once built.
@@ -45,8 +45,16 @@ pub enum Outcome {
         after: Option<String>,
         titles: (String, String),
     },
-    /// Files to restore, and what to call it (the change's label).
-    Revert(Vec<Restore>, String),
+    /// Revert to before a change (or to a label): the change, the scope,
+    /// just these files (Revert Selection), and what to call it. The plan
+    /// is made by the workbench after it saves what's open (D-847), so
+    /// unsaved edits are in it, as IntelliJ's.
+    Revert {
+        change: Change,
+        scope: Vec<PathBuf>,
+        only: Option<Vec<PathBuf>>,
+        what: String,
+    },
     Closed,
 }
 
@@ -379,13 +387,17 @@ impl FolderHistory {
                         .into_iter()
                         .collect()
                 });
-                let plan = history.revert_plan(&c, &self.scope, only.as_deref());
                 let what = if c.is_label {
                     format!("label '{}'", c.label)
                 } else {
                     format!("before '{}'", c.label)
                 };
-                return Some(Outcome::Revert(plan, what));
+                return Some(Outcome::Revert {
+                    change: c,
+                    scope: self.scope.clone(),
+                    only,
+                    what,
+                });
             }
         }
         self.enable(tree);

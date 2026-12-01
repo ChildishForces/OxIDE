@@ -88,6 +88,48 @@ pub struct ToolRun {
     pub filters: Vec<crate::external_tools::OutputFilter>,
     pub on_out: bool,
     pub on_err: bool,
+    /// A tool whose command had a `$Password$` (D-840): the tool and where
+    /// it ran from, its password left out, so Rerun asks for it again
+    /// rather than keeping it.
+    pub again: Option<Box<(crate::external_tools::Tool, crate::external_tools::Context)>>,
+}
+
+/// Who a run is (D-841): a run configuration, or an external tool, by
+/// name. They're kept apart, so a tool named as a configuration gets a
+/// tab and an exit of its own and never replaces or stops the
+/// configuration's.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum RunKey {
+    Config(String),
+    Tool(String),
+}
+
+impl RunKey {
+    fn of(config: &RunConfig, tool: &Option<ToolRun>) -> Self {
+        match tool {
+            Some(_) => Self::Tool(config.name.clone()),
+            None => Self::Config(config.name.clone()),
+        }
+    }
+}
+
+/// What's shown of a password in a command line (D-840).
+pub const MASK: &str = "******";
+
+/// `config` with `secret` masked in its program and arguments (D-840).
+pub fn masked(config: &RunConfig, secret: &str) -> RunConfig {
+    if secret.is_empty() {
+        return config.clone();
+    }
+    RunConfig {
+        program: config.program.replace(secret, MASK),
+        args: config
+            .args
+            .iter()
+            .map(|a| a.replace(secret, MASK))
+            .collect(),
+        ..config.clone()
+    }
 }
 
 /// A tab's test run (D-185): the tree, its reader, and the widgets
@@ -301,10 +343,31 @@ impl Default for StartOptions {
 
 /// A run asked for, started on the next `sync` (it needs the waker).
 struct PendingRun {
+    /// What's shown and kept (a password masked, D-840).
     config: RunConfig,
+    /// The command as it runs, when it differs from `config` (it has a
+    /// password): only spawned, then dropped.
+    real: Option<Box<RunConfig>>,
     tests: Option<TestFormat>,
     options: StartOptions,
     tool: Option<ToolRun>,
+}
+
+impl PendingRun {
+    fn key(&self) -> RunKey {
+        RunKey::of(&self.config, &self.tool)
+    }
+}
+
+impl RunTab {
+    fn key(&self) -> RunKey {
+        RunKey::of(&self.config, &self.tool)
+    }
+
+    /// The run configuration `name`'s tab (not a tool's).
+    fn is_config(&self, name: &str) -> bool {
+        self.tool.is_none() && self.config.name == name
+    }
 }
 
 /// What `sync` asks of the workbench.
@@ -443,7 +506,10 @@ pub struct Run {
     pending: Vec<PendingRun>,
     /// How each configuration's last run ended, by name (D-637: a launch
     /// waiting on it goes on only after exit code 0); none while it runs.
-    exits: std::collections::HashMap<String, Option<i32>>,
+    exits: std::collections::HashMap<RunKey, Option<i32>>,
+    /// Tools to run again whose password is asked first (D-840), taken by
+    /// the workbench.
+    pub tool_reruns: Vec<(crate::external_tools::Tool, crate::external_tools::Context)>,
     /// The test trees' toggles (all runs'), a test's menu, and a count of
     /// test results' changes (the gutter's marks follow it).
     hide_passed: bool,
@@ -652,9 +718,10 @@ impl Run {
         options: StartOptions,
     ) {
         self.last = Some(config.clone());
-        self.exits.remove(&config.name);
+        self.exits.remove(&RunKey::Config(config.name.clone()));
         self.pending.push(PendingRun {
             config,
+            real: None,
             tests,
             options,
             tool: None,
@@ -670,24 +737,92 @@ impl Run {
             .collect()
     }
 
-    /// A waiting run as if it had run and ended with `code` (tests).
+    /// The waiting runs' commands as shown, and as they'd run (tests).
     #[cfg(test)]
-    pub fn finish_for_tests(&mut self, name: &str, code: i32) {
-        self.pending.retain(|p| p.config.name != name);
-        self.exits.insert(name.to_string(), Some(code));
+    pub fn pending_commands_for_tests(&self) -> Vec<(RunConfig, RunConfig)> {
+        self.pending
+            .iter()
+            .map(|p| {
+                let real = p.real.as_deref().unwrap_or(&p.config).clone();
+                (p.config.clone(), real)
+            })
+            .collect()
     }
 
-    /// How the last run of `name` ended (D-637): `None` while it hasn't
-    /// (or never ran), else its exit code (`None` inside: stopped).
+    /// A waiting run as if it had run and ended with `code` (tests): a
+    /// configuration's, or a tool's that has that name if no
+    /// configuration's is waiting.
+    #[cfg(test)]
+    pub fn finish_for_tests(&mut self, name: &str, code: i32) {
+        let key = if !self.is_pending(name) && self.tool_pending(name) {
+            RunKey::Tool(name.into())
+        } else {
+            RunKey::Config(name.into())
+        };
+        self.pending.retain(|p| p.key() != key);
+        self.exits.insert(key, Some(code));
+    }
+
+    /// A tab as if `config` had run in it (tests).
+    #[cfg(test)]
+    pub fn push_tab_for_tests(
+        &mut self,
+        tree: &mut WidgetTree,
+        config: RunConfig,
+        tool: Option<ToolRun>,
+    ) {
+        let view = tree.add(Panel::new(Style::default()));
+        self.selected = Some(self.tabs.len());
+        self.tabs.push(RunTab {
+            view,
+            editor: view,
+            config,
+            program: None,
+            exited: false,
+            doc: Rc::default(),
+            styles: Rc::new(ConsoleStyles::new(Rc::default(), Default::default())),
+            input: Rc::default(),
+            found: None,
+            format: None,
+            tests: None,
+            tool,
+        });
+    }
+
+    /// The tool run waiting to start, taken (tests): what a tab would
+    /// keep.
+    #[cfg(test)]
+    pub fn take_pending_tool_for_tests(&mut self) -> Option<(RunConfig, ToolRun)> {
+        let i = self.pending.iter().position(|p| p.tool.is_some())?;
+        let p = self.pending.remove(i);
+        Some((p.config, p.tool?))
+    }
+
+    /// How the last run of configuration `name` ended (D-637): `None`
+    /// while it hasn't (or never ran), else its exit code (`None` inside:
+    /// stopped).
     pub fn exit_code(&self, name: &str) -> Option<Option<i32>> {
-        self.exits.get(name).copied()
+        self.exits.get(&RunKey::Config(name.into())).copied()
+    }
+
+    /// [`exit_code`](Self::exit_code) for the external tool `name`'s run
+    /// (D-841).
+    pub fn tool_exit_code(&self, name: &str) -> Option<Option<i32>> {
+        self.exits.get(&RunKey::Tool(name.into())).copied()
+    }
+
+    /// Whether the external tool `name` is waiting to start (D-841).
+    pub fn tool_pending(&self, name: &str) -> bool {
+        self.pending
+            .iter()
+            .any(|p| p.key() == RunKey::Tool(name.into()))
     }
 
     /// What the latest run of `name` printed (an agent's
     /// `execute_run_configuration`, D-692): its console's text, or its
     /// terminal's for a run on a pseudo-terminal. `None` if it has no tab.
     pub fn output_of(&self, tree: &mut WidgetTree, name: &str) -> Option<String> {
-        let tab = self.tabs.iter().rev().find(|t| t.config.name == name)?;
+        let tab = self.tabs.iter().rev().find(|t| t.is_config(name))?;
         if tab.program.is_some() || tab.tests.is_some() {
             return Some(tab.doc.borrow().lines.join("\n"));
         }
@@ -699,7 +834,9 @@ impl Run {
 
     /// Whether `name` is waiting to start (D-692).
     pub fn is_pending(&self, name: &str) -> bool {
-        self.pending.iter().any(|p| p.config.name == name)
+        self.pending
+            .iter()
+            .any(|p| p.key() == RunKey::Config(name.into()))
     }
 
     /// The Run tool window's toggle (`toolwindow.run`).
@@ -787,7 +924,7 @@ impl Run {
         let mut waiting = false;
         let mut again = Vec::new();
         for t in &self.tabs {
-            if t.tests.is_none() || !self.auto_test.contains(&t.config.name) {
+            if t.tests.is_none() || t.tool.is_some() || !self.auto_test.contains(&t.config.name) {
                 continue;
             }
             if t.exited {
@@ -800,15 +937,30 @@ impl Run {
             self.auto_due = None;
         }
         for (c, f) in again {
-            if !self.pending.iter().any(|p| p.config.name == c.name) {
+            if !self
+                .pending
+                .iter()
+                .any(|p| p.key() == RunKey::Config(c.name.clone()))
+            {
                 self.pending.push(PendingRun {
                     config: c,
+                    real: None,
                     tests: f,
                     options: StartOptions::default(),
                     tool: None,
                 });
             }
         }
+    }
+
+    /// The tab a new run of `key` goes in: its last one (dropping the old
+    /// program stops it), or with multiple instances allowed (D-637) only
+    /// one whose run has ended. A tool's and a configuration's of the same
+    /// name are different runs (D-841).
+    fn tab_for(&self, key: &RunKey, parallel: bool) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|t| t.key() == *key && (!parallel || t.exited))
     }
 
     /// ⌘R in the Run window: the shown tab's configuration again.
@@ -818,20 +970,42 @@ impl Run {
             .and_then(|i| self.tabs.get(i))
             .map(|t| (t.config.clone(), t.format, t.tool.clone()))
         {
-            match tool {
-                Some(t) => self.start_tool(c, StartOptions::default(), t),
-                None => self.start(c, f),
-            }
+            self.rerun(c, f, tool);
+        }
+    }
+
+    /// Run a tab's run again: a configuration, or a tool, whose password
+    /// (D-840) is asked again (by the workbench) rather than kept.
+    fn rerun(&mut self, c: RunConfig, f: Option<TestFormat>, tool: Option<ToolRun>) {
+        match tool {
+            Some(ToolRun {
+                again: Some(again), ..
+            }) => self.tool_reruns.push(*again),
+            Some(t) => self.start_tool(c, StartOptions::default(), t, None),
+            None => self.start(c, f),
         }
     }
 
     /// Run an external tool (D-818) on the next `sync`: its output in a
-    /// tab, with its filters' links.
-    pub fn start_tool(&mut self, config: RunConfig, options: StartOptions, tool: ToolRun) {
+    /// tab, with its filters' links. `secret`: its `$Password$`'s answer,
+    /// masked in all that's shown and kept (D-840); only the process gets
+    /// it.
+    pub fn start_tool(
+        &mut self,
+        config: RunConfig,
+        options: StartOptions,
+        tool: ToolRun,
+        secret: Option<&str>,
+    ) {
+        let (config, real) = match secret.filter(|s| !s.is_empty()) {
+            Some(s) => (masked(&config, s), Some(Box::new(config))),
+            None => (config, None),
+        };
         self.last = Some(config.clone());
-        self.exits.remove(&config.name);
+        self.exits.remove(&RunKey::Tool(config.name.clone()));
         self.pending.push(PendingRun {
             config,
+            real,
             tests: None,
             options,
             tool: Some(tool),
@@ -919,11 +1093,7 @@ impl Run {
     /// Stop this configuration's run (D-641: the run widget list's inline
     /// Stop), interrupting it as ⌘F2 does.
     pub fn stop_named(&self, tree: &mut WidgetTree, name: &str) -> bool {
-        match self
-            .tabs
-            .iter()
-            .find(|t| t.config.name == name && !t.exited)
-        {
+        match self.tabs.iter().find(|t| t.is_config(name) && !t.exited) {
             Some(t) => {
                 interrupt(tree, t);
                 true
@@ -944,14 +1114,13 @@ impl Run {
 
     /// Is this configuration's run going (the title bar's Rerun)?
     pub fn is_running(&self, _tree: &mut WidgetTree, name: &str) -> bool {
-        self.tabs.iter().any(|t| t.config.name == name && !t.exited)
+        self.tabs.iter().any(|t| t.is_config(name) && !t.exited)
     }
 
     /// Is this configuration about to run or running (D-615: a launch
     /// waits for it)?
     pub fn busy(&self, name: &str) -> bool {
-        self.pending.iter().any(|p| p.config.name == name)
-            || self.tabs.iter().any(|t| t.config.name == name && !t.exited)
+        self.is_pending(name) || self.tabs.iter().any(|t| t.is_config(name) && !t.exited)
     }
 
     /// Is anything running (Stop is enabled)?
@@ -977,6 +1146,7 @@ impl Run {
         if let Some(w) = waker {
             for PendingRun {
                 config,
+                real,
                 tests: format,
                 options,
                 tool,
@@ -989,7 +1159,8 @@ impl Run {
                 let terminal = config.terminal && format.is_none() && config.task.is_none();
                 let command_line = format!("{} {}", config.program, config.args.join(" "));
                 let (program, term) = if terminal {
-                    match self.spawn_terminal(tree, deck, &config, &command_line, wake) {
+                    let spawned = real.as_deref().unwrap_or(&config);
+                    match self.spawn_terminal(tree, deck, spawned, &command_line, wake) {
                         Ok(id) => (None, Some(id)),
                         Err(e) => {
                             out.notice = Some(format!("Can't run {}: {e}", config.program));
@@ -1006,7 +1177,7 @@ impl Run {
                         }
                     }
                 } else {
-                    let program = match Program::spawn(&config, wake) {
+                    let program = match Program::spawn(real.as_deref().unwrap_or(&config), wake) {
                         Ok(p) => p,
                         Err(e) => {
                             out.notice = Some(format!("Can't run {}: {e}", config.program));
@@ -1062,9 +1233,7 @@ impl Run {
                 // the old program stops it); with multiple instances
                 // allowed (D-637), only a tab whose run has ended, else
                 // it gets a tab of its own, as IntelliJ's.
-                let i = match self.tabs.iter().position(|t| {
-                    t.config.name == tab.config.name && (!options.parallel || t.exited)
-                }) {
+                let i = match self.tab_for(&tab.key(), options.parallel) {
                     Some(i) => {
                         tree.remove(self.tabs[i].view);
                         self.tabs[i] = tab;
@@ -1161,7 +1330,7 @@ impl Run {
                     if v.session.exited && !t.exited {
                         t.exited = true;
                         let code = v.session.exit_code;
-                        self.exits.insert(t.config.name.clone(), code);
+                        self.exits.insert(t.key(), code);
                         let line = match code {
                             Some(code) => format!("Process finished with exit code {code}"),
                             None => "Process finished (stopped)".to_string(),
@@ -1212,7 +1381,7 @@ impl Run {
                     Chunk::Edit(path, f) => out.edits.push((path, f)),
                     Chunk::Exit(code) => {
                         t.exited = true;
-                        self.exits.insert(t.config.name.clone(), code);
+                        self.exits.insert(t.key(), code);
                         if let Some(run) = t.tests.as_mut() {
                             let rest = std::mem::take(&mut run.partial);
                             if !rest.is_empty() {
@@ -1522,7 +1691,7 @@ impl Run {
                     if let Some(name) = self
                         .selected
                         .and_then(|i| self.tabs.get(i))
-                        .filter(|t| t.tests.is_some())
+                        .filter(|t| t.tests.is_some() && t.tool.is_none())
                         .map(|t| t.config.name.clone())
                     {
                         let on = !self.auto_test.contains(&name);
@@ -1549,12 +1718,14 @@ impl Run {
                     out.edit = self
                         .selected
                         .and_then(|i| self.tabs.get(i))
+                        .filter(|t| t.tool.is_none())
                         .map(|t| t.config.name.clone());
                 }
                 Some(Tool::Debug) => {
                     out.debug = self
                         .selected
                         .and_then(|i| self.tabs.get(i))
+                        .filter(|t| t.tool.is_none())
                         .map(|t| t.config.name.clone());
                 }
                 Some(Tool::Stop) => {
@@ -2416,6 +2587,47 @@ mod tests {
         let mut doc = ConsoleDoc::default();
         write_failed(&mut doc, "tests::w", "boom\n", None);
         assert_eq!(doc.lines, ["boom", ""]);
+    }
+
+    /// A tool's run and a configuration's of the same name are apart
+    /// (D-841): their own tabs, running states and exits.
+    #[test]
+    fn a_tools_run_is_apart_from_a_configurations_of_its_name() {
+        let mut tree = WidgetTree::new();
+        let mut run = Run::default();
+        let config = RunConfig {
+            name: "Echo".into(),
+            program: "echo".into(),
+            ..Default::default()
+        };
+        let (as_config, as_tool) = (RunKey::Config("Echo".into()), RunKey::Tool("Echo".into()));
+        run.push_tab_for_tests(&mut tree, config.clone(), None);
+        assert_eq!(run.tab_for(&as_tool, false), None, "not the tool's tab");
+        assert_eq!(run.tab_for(&as_config, false), Some(0));
+        run.push_tab_for_tests(&mut tree, config.clone(), Some(ToolRun::default()));
+        assert_eq!(run.tab_for(&as_tool, false), Some(1));
+        assert_eq!(run.tab_for(&as_config, false), Some(0));
+        run.tabs[0].exited = true;
+        assert!(
+            !run.is_running(&mut tree, "Echo") && !run.busy("Echo"),
+            "the tool's run isn't the configuration's"
+        );
+        // A tool's exit isn't the configuration's, nor the other way.
+        run.start_tool(
+            config.clone(),
+            StartOptions::default(),
+            ToolRun::default(),
+            None,
+        );
+        assert!(run.tool_pending("Echo") && !run.is_pending("Echo"));
+        run.start(config.clone(), None);
+        run.finish_for_tests("Echo", 3);
+        assert_eq!(run.exit_code("Echo"), Some(Some(3)));
+        assert_eq!(run.tool_exit_code("Echo"), None, "the tool's still waiting");
+        assert!(run.tool_pending("Echo"));
+        run.finish_for_tests("Echo", 0);
+        assert_eq!(run.tool_exit_code("Echo"), Some(Some(0)));
+        assert_eq!(run.exit_code("Echo"), Some(Some(3)));
     }
 
     /// Rerun Automatically (D-625): a change on disk (not Git's own
