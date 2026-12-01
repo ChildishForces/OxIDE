@@ -10864,6 +10864,13 @@ Built on Chris's answer in D-766. It supersedes the `curl` parts of D-463, D-570
   - curl's environment rules (`HTTPS_PROXY` vs `HTTP_PROXY`, `no_proxy` domains, `*`, ports, `all_proxy`);
   - errors for a bad URL, a scheme and a closed port.
   - The workbench's tests that went through curl with `file://` now go through the client. The registry's test also checks that plain HTTP is refused, local catalogue or not.
+- **Live** (the release build, scratch state folders under `/tmp`):
+  - **TLS:** `index.crates.io` and shields.io answered over TLS checked by the Keychain. `expired.`, `self-signed.` and `wrong.host.badssl.com` were refused with the verifier's reason. `http://example.com` and an HTTPS redirect to it were refused with `https_only`.
+  - **crates.io:** a scratch Cargo.toml showed `latest 0.10.4` after `rand = "0.7"` and `latest 1.0.229` after `serde = "1"`.
+  - **Agent registry:** Settings ▸ Agent Registry listed the ACP registry's 46 agents.
+  - **Components:** the ignored test that installs every downloadable component from its real source (`cargo test -p oxide-app -- --ignored components_install_from_their_sources`, into a temporary folder) installed and ran uv, wgsl-analyzer, glsl_analyzer, Go, lua-language-server, starpls and terraform-ls.
+- **Bug found on the way:** terraform-ls failed with a 406. `components::get` sent GitHub's `Accept: application/vnd.github+json` to HashiCorp's API too, which refuses it now; `curl` with that header gets the same 406. That header now goes to `api.github.com` only.
+- **Not verified live:** a proxy from the environment (its choice is unit-tested and a request through a local proxy is tested; a run with a dead `HTTPS_PROXY` fetched nothing, so the variable was honoured, D-768); Install Rustup (it would install a toolchain on this machine); Windows and Linux (the crates support both; not built here).
 - **Revisit:** HTTP/2 (ureq has none; not needed for these GETs); the Windows system proxy (ureq's `win-system-proxy` feature, if users behind one ask; curl didn't read it either).
 
 ### D-768 · The Markdown preview fetches web images
@@ -10879,6 +10886,7 @@ Built on Chris's answer in D-766. It completes D-672's "web images aren't fetche
     - on disk in the cache folder, `cache/web-images/<sha256 of the URL>`, written whole and renamed. The disk copy is used without asking for an hour. Offline, any copy is used, so a README shows the images it showed before. The folder is kept within 32 MB, oldest removed first.
 - **Off until the app turns it on** (`web_images::set_enabled`): tests never fetch. Headless snapshots fetch only with `OXIDE_WEB_IMAGES=1`, into their temporary cache unless `OXIDE_STATE_DIR` is set (D-728).
 - **Safe Mode** doesn't stop it: fetching and decoding an image runs none of the project's code (Safe Mode holds what runs project code, D-750). A README's images are as safe as a browser's.
+- **Live** (`--snapshot` of a README in a scratch project, `OXIDE_WEB_IMAGES=1`, a scratch state folder): two shields.io SVG badges side by side, the Rust logo PNG from rust-lang.org, a centred extension-less shields.io badge (an SVG known by its bytes), and an unreachable `example.invalid` image as its alt text. The same run with the cache's files dated a year back and `HTTPS_PROXY` pointing at a closed port drew every image from the stale disk copies. With a fresh state folder and that proxy, every image showed its alt text. Without `OXIDE_WEB_IMAGES`, nothing was fetched.
 - **Not built:** a setting to turn it off (IntelliJ has none either); HTTP caching headers (a fixed hour instead); animated GIFs (the first frame, as for local files).
 
 ### D-769 · Images that arrive repaint only their own place

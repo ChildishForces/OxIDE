@@ -413,10 +413,13 @@ pub struct Release {
 /// `url`'s body, through OxIDE's HTTP client (as the server downloads,
 /// D-463, D-767), under its generic User-Agent.
 fn get(url: &str) -> Result<Vec<u8>, String> {
-    oxide_net::Request::get(url)
-        .header("Accept", "application/vnd.github+json")
-        .bytes()
-        .map_err(|e| format!("asking {url} failed: {e}"))
+    let mut r = oxide_net::Request::get(url);
+    // GitHub's media type only to GitHub: HashiCorp's API answers 406 to
+    // it (it did with curl too, D-767).
+    if url.starts_with("https://api.github.com/") {
+        r = r.header("Accept", "application/vnd.github+json");
+    }
+    r.bytes().map_err(|e| format!("asking {url} failed: {e}"))
 }
 
 /// `url`'s JSON (for a `Latest` source's listing).
