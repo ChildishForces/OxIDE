@@ -91,6 +91,8 @@ pub struct Keys {
     pub list_enter: bool,
     pub renumber: bool,
     pub numbering: Numbering,
+    /// Wrap on typing at this margin (D-679; `None`: off).
+    pub wrap_at: Option<usize>,
 }
 
 impl Default for Keys {
@@ -104,6 +106,7 @@ impl Default for Keys {
             list_enter: true,
             renumber: true,
             numbering: Numbering::Sequential,
+            wrap_at: None,
         }
     }
 }
@@ -123,12 +126,18 @@ impl Keys {
                 "previous" => Numbering::Previous,
                 _ => Numbering::Sequential,
             },
+            wrap_at: s
+                .bool("markdown.format.wrapOnTyping")
+                .then(|| crate::format::margin(s)),
         }
     }
 }
 
 /// The hook for Markdown files (`KeysContribution::make`).
 pub fn make(s: &Settings) -> Option<KeyHook> {
+    // Made again whenever the settings change: running commands keeps
+    // the ones it needs then (D-678).
+    crate::run::observe(s);
     let keys = Keys::from_settings(s);
     Some(std::sync::Arc::new(
         move |rope: &Rope, sel: std::ops::Range<usize>, key: Key| handle(&keys, rope, sel, key),
@@ -148,7 +157,46 @@ pub fn handle(keys: &Keys, rope: &Rope, sel: std::ops::Range<usize>, key: Key) -
     if let Some(t) = table::Table::at(rope, line) {
         return table_key(keys, rope, &t, at, key);
     }
+    if let (Key::Char(c), Some(margin)) = (key, keys.wrap_at)
+        && let Some(t) = wrap_on_typing(rope, line, at, c, margin)
+    {
+        return Some(t);
+    }
     list_key(keys, rope, line, at, key)
+}
+
+/// Wrap on typing (D-679): `c` typed at `at` takes the line past
+/// `margin`, so it breaks at the last space that fits, the next line
+/// starting as a continuation (a list item's text column, a quote's
+/// `>`).
+fn wrap_on_typing(rope: &Rope, line: usize, at: usize, c: char, margin: usize) -> Option<Typed> {
+    if c.is_whitespace() {
+        return None;
+    }
+    let start = rope.line_to_char(line);
+    let text = line_text(rope, line);
+    let col = at - start;
+    let mut chars: Vec<char> = text.chars().collect();
+    if chars.len() < margin || col < margin || crate::outline::atx(&text).is_some() {
+        return None;
+    }
+    chars.insert(col, c);
+    let (first, cont) = crate::format::prefixes(&text);
+    let min = first.chars().count();
+    // The last space at or before the margin, after the prefix.
+    let space = (min..=margin.min(chars.len() - 1))
+        .rev()
+        .find(|&i| chars[i] == ' ')?;
+    if space >= col {
+        return None;
+    }
+    Some(Typed {
+        edits: vec![
+            (start + space..start + space + 1, format!("\n{cont}")),
+            (at..at, c.to_string()),
+        ],
+        caret: at + 1 + cont.chars().count(),
+    })
 }
 
 /// Whether `line` is inside a fenced code block.
@@ -702,6 +750,52 @@ mod tests {
         assert_eq!(press("```\n- a‸\n```", Key::Enter), None);
         // Plain text: the usual.
         assert_eq!(press("text‸", Key::Enter), None);
+    }
+
+    #[test]
+    fn typing_in_an_empty_table() {
+        let t = "# G\n| ‸    |     |\n|-----|-----|\n|     |     |\n";
+        assert_eq!(
+            press(t, Key::Char('N')).unwrap(),
+            "# G\n| N‸   |     |\n|-----|-----|\n|     |     |\n"
+        );
+    }
+
+    #[test]
+    fn typing_a_header_row() {
+        let mut t =
+            "# G\n| ‸    |     |     |\n|-----|-----|-----|\n|     |     |     |\n".to_string();
+        for k in "Name"
+            .chars()
+            .map(Key::Char)
+            .chain([Key::Tab])
+            .chain("Value".chars().map(Key::Char))
+        {
+            t = press(&t, k).unwrap();
+        }
+        assert_eq!(
+            t,
+            "# G\n| Name | Value‸ |     |\n|------|-------|-----|\n|      |       |     |\n"
+        );
+    }
+
+    #[test]
+    fn wraps_on_typing() {
+        let keys = Keys {
+            wrap_at: Some(12),
+            ..Keys::default()
+        };
+        let rope = Rope::from_str("- one two thre");
+        let at = rope.len_chars();
+        let t = handle(&keys, &rope, at..at, Key::Char('e')).unwrap();
+        let mut s: Vec<char> = "- one two thre".chars().collect();
+        let mut e = t.edits.clone();
+        e.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+        for (r, x) in e {
+            s.splice(r, x.chars());
+        }
+        assert_eq!(s.into_iter().collect::<String>(), "- one two\n  three");
+        assert_eq!(t.caret, "- one two\n  three".chars().count());
     }
 
     #[test]

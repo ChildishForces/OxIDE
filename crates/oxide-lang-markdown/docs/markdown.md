@@ -3,7 +3,7 @@ id: markdown
 title: Markdown
 group: Languages
 order: 60
-summary: Markdown documents: headings in Structure and breadcrumbs, sections that fold, links to files and headings that complete, navigate, find and rename, the preview with images, quotes, tasks and HTML, kept level with the editor, and lists and tables that keep their shape as you type.
+summary: Markdown documents: headings in Structure and breadcrumbs, sections that fold, links to files and headings that complete, navigate, find and rename, the preview with images, quotes, tasks and HTML, kept level with the editor, lists and tables that keep their shape as you type, the formatting toolbar, Insert, table actions, commands run from code blocks, and Reformat Code with hard wrap and Fill Paragraph.
 ---
 A Markdown file (`.md`, `.markdown`) opens with its preview beside it (see [File previews](doc:file-previews)). OxIDE reads Markdown itself: there's nothing to install.
 
@@ -61,3 +61,58 @@ These are the Smart Keys in Settings ▸ Editor ▸ Smart Keys ▸ Markdown, all
 - **Tab** goes to the next cell and **⇧Tab** to the one before; Tab in the last cell adds a row.
 - **⇧Enter** adds a row under the caret's.
 - **Enter** inside a cell writes `<br/>`, a line break the rendered table keeps (with **Insert HTML line break** off, Enter starts a new line).
+
+## Formatting text
+
+Select text and a toolbar appears over it, as in IntelliJ:
+
+| Button | Keys | What it does |
+|---|---|---|
+| **Set Heading Level** | | a menu: Normal Text or Heading 1 to 6 for the selected lines |
+| **Bold** | {{keys:markdown.toggleBold}} | wraps the selection in `**`, or takes them off |
+| **Italic** | {{keys:markdown.toggleItalic}} | wraps it in `*` |
+| **Strikethrough** | {{keys:markdown.toggleStrikethrough}} | wraps it in `~~` |
+| **Code** | {{keys:markdown.toggleCode}} | wraps it in backticks |
+| **Link** | {{keys:markdown.createLink}} | makes it a link's text, with the URL on the clipboard as its destination; a selected URL becomes the destination instead |
+| **Unordered List**, **Ordered List**, **Checkmark List** | | make the selected lines a list of that kind, or take the list's markers off when they already are one |
+
+The keys work without a selection too: on the word at the caret. In Markdown files they come before what the same keys do elsewhere ({{keys:markdown.toggleBold}} is Bold here, and goes to a declaration in other files), as in IntelliJ. Bold and italic are written with `*`, or with `_` if you choose **Underscores** for **Emphasis style** in Settings ▸ Editor ▸ Smart Keys ▸ Markdown. To hide the toolbar, turn on **Markdown: hide floating toolbar** in Settings ▸ Advanced Settings.
+
+## Inserting
+
+{{action:editor.generate}} in a Markdown file opens **Insert**:
+
+- **Link**: as the toolbar's Link.
+- **Image…**: a dialog for the image's path, width, height, title and alt text. It writes `![alt](path)`, or an `<img>` tag when you give a size or tick **Convert to HTML** (Markdown has no way to size an image).
+- **Table…**: a grid to choose the table's size, columns by rows (the header row among them), hovering or with the arrow keys; click or press Enter. The table is written lined up, the caret in its first cell.
+- **Table of Contents**: a list of links to the document's headings, nested by level, between `<!-- TOC -->` comments. Run it again to bring the list up to date. A heading with `<!-- omit from toc -->` on it, or on the line above it, is left out.
+
+## Table actions
+
+With the caret in a table, {{action:editor.showIntentionActions}} offers what to do with its rows and columns, and so does Find Action:
+
+- **Insert row above** and **below**, **Insert column left** and **right**;
+- **Move row up** and **down**, **Move column left** and **right**;
+- **Align column left**, **center** and **right** (again to take the alignment off);
+- **Remove row** and **Remove column**;
+- **Reformat table**, which lines the table up (offered only when it isn't).
+
+**Select Row** and **Select Column Cells** (a selection in each of the column's cells, to type in them all at once) are in Find Action.
+
+## Running commands from code blocks
+
+A shell code block (` ```sh `, `bash`, `zsh`, `shell` or `console`) gets a ▶ in the gutter beside each command, and one on its first line that runs all of them in turn. In a `console` block only the lines starting with `$ ` are commands; the others are output. A command continued with `\` on the next lines is run whole.
+
+Clicking ▶ (or {{action:run.runContext}} on the line) runs the command through your shell, in the document's folder, as a **Shell Command** configuration you can save and change in Edit Configurations. In Settings ▸ Languages & Frameworks ▸ Markdown, **Run commands from** chooses the document's folder or the project's, and **Detect commands that can be run right from Markdown files** turns the ▶s off.
+
+## Reformat, wrapping and Fill Paragraph
+
+{{action:editor.reformatCode}} formats a Markdown document as Settings ▸ Editor ▸ Code Style ▸ Markdown says:
+
+- **Wrapping:** **Hard wrap at** (0, the editor's right margin), **Wrap long text** (off: Reformat Code doesn't wrap), **Wrap on typing**, **Wrap text inside block quotes**, **Keep line breaks inside text blocks** (on: only long lines are broken; off: a paragraph's lines are joined and filled again), **Insert block quote arrows** (a quote's lines without `>` get one), **Format tables** and the **Table style** (Aligned, Compact or Tight).
+- **Blank lines:** around headings, around block elements (code blocks, tables, rules, HTML), and between paragraphs (the most kept).
+- **Spaces:** exactly one between words, after a heading's `#`s, after a list marker and after a quote's `>`.
+
+Code blocks, HTML and front matter are left as they are. With **Wrap on typing** on, a line breaks as you type past the margin, the next line starting where a list item's text starts or with a quote's `>`.
+
+**Edit ▸ Fill Paragraph** joins the paragraph at the caret (or the list item, or the quote's paragraph) and fills it to the margin, whatever **Wrap long text** says.

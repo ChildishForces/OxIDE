@@ -6,9 +6,12 @@ use oxide_workbench::language::{
     CommentContribution, GrammarContribution, Language, LanguageContributions, PreviewContribution,
 };
 
+mod commands;
+mod format;
 mod keys;
 pub mod links;
 mod outline;
+mod run;
 pub mod server;
 mod table;
 
@@ -38,7 +41,18 @@ fn settings() -> Vec<oxide_workbench::settings::SettingDef> {
             "The preview scrolls with the editor, keeping the text at the editor's top at its top.",
         ),
     ];
+    v.extend(run::settings(PAGE));
+    v.extend(format::settings());
     v.extend(keys::settings());
+    v.push(
+        SettingDef::bool(
+            commands::HIDE_TOOLBAR,
+            "Markdown: hide floating toolbar",
+            "Advanced Settings",
+            false,
+        )
+        .help("The toolbar of styles that shows over text you select in a Markdown file."),
+    );
     v
 }
 
@@ -135,6 +149,30 @@ impl Language for Markdown {
                 "markdown",
                 include_str!("../docs/markdown.md"),
             )],
+            // The toolbar's styles and keys, the Insert popup, table
+            // actions (D-675 to D-677).
+            commands: vec![commands::contribution(EXTENSIONS.to_vec())],
+            intentions: vec![oxide_workbench::language::IntentionContribution {
+                extensions: EXTENSIONS.to_vec(),
+                find: std::sync::Arc::new(commands::table_intentions),
+                hide_kinds: Vec::new(),
+                surround: Vec::new(),
+                unwrap: None,
+                find_at: None,
+                hide_titles: Vec::new(),
+            }],
+            // Commands in shell code blocks, run with a ▶ (D-678).
+            runnables: vec![oxide_workbench::language::RunnablesContribution {
+                language: "markdown",
+                extensions: EXTENSIONS.to_vec(),
+                find: std::sync::Arc::new(run::runnables),
+            }],
+            config_types: vec![run::command_type()],
+            // Reformat Code's style, for the server (D-679).
+            server_config: vec![oxide_workbench::language::ServerConfig {
+                language: "markdown",
+                apply: format::configure,
+            }],
             // Lists and tables as you type (D-674).
             keys: vec![oxide_workbench::language::KeysContribution {
                 extensions: EXTENSIONS.to_vec(),

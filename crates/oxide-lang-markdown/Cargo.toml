@@ -16,6 +16,7 @@ oxide-render.workspace = true
 tree-sitter-md = "0.5"
 oxide-lsp.workspace = true
 oxide-text.workspace = true
+oxide-ui.workspace = true
 serde_json = "1"
 # Links and headings, read as the preview reads them (D-671).
 pulldown-cmark = { version = "0.13", default-features = false }

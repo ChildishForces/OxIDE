@@ -137,6 +137,7 @@ fun main() { }
                 r.line,
                 match r.kind {
                     RunnableKind::Main => "main".to_string(),
+                    RunnableKind::Command { command } => command,
                     RunnableKind::Test { path } => path.join("::"),
                     RunnableKind::TestGroup { path } => format!("group {}", path.join("::")),
                 },

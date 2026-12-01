@@ -47,6 +47,7 @@ mod debug_breakpoints;
 mod diff;
 pub mod docs;
 pub mod downloads;
+mod editor_commands;
 mod editors;
 pub mod extensions;
 mod find;
@@ -689,7 +690,7 @@ enum SelectedAct {
 /// What a context menu's row does (D-244): an action (the editor's menu,
 /// through the focused editor then the workbench), or a file operation.
 #[derive(Clone, Debug, PartialEq)]
-enum CtxAct {
+pub(crate) enum CtxAct {
     Action(Action),
     NewFile(PathBuf),
     NewDir(PathBuf),
@@ -747,6 +748,8 @@ enum CtxAct {
     AgentSend(usize, String),
     /// A table's row or column command (D-387): the table view, what.
     Table(WidgetId, editors::TableAct),
+    /// A language's editor command (D-675), with the choice made for it.
+    EditorCommand(editor_commands::CommandId, Option<usize>),
     /// Mark Directory as ▸ (D-382): a folder, its new kind (`None`:
     /// unmarked).
     MarkFolder(PathBuf, Option<oxide_ui::tree::FolderKind>),
@@ -1706,6 +1709,8 @@ pub struct Workbench {
     pairs: Vec<language::PairsContribution>,
     /// Languages' own keys (D-674).
     keys: Vec<language::KeysContribution>,
+    /// Languages' editor commands, their toolbar and pickers (D-675).
+    commands: editor_commands::EditorCommands,
     /// How statements end, by language (D-587).
     statements: Vec<language::StatementsContribution>,
     /// Code to preview colour schemes on (D-592).
@@ -3204,6 +3209,7 @@ impl Workbench {
             comments: Vec::new(),
             pairs: Vec::new(),
             keys: Vec::new(),
+            commands: Default::default(),
             statements: Vec::new(),
             scheme_demos: Vec::new(),
             recent_files: Vec::new(),
@@ -5904,6 +5910,7 @@ impl Workbench {
             }
             CtxAct::ShowHistory(p) => self.show_history(tree, p, None),
             CtxAct::GitFile(a) => self.git_file_act(tree, a),
+            CtxAct::EditorCommand(id, choice) => self.run_editor_command(tree, id, choice),
             CtxAct::Changelist(a) => self.list_act(tree, a),
             CtxAct::Blame(editor, line, a) => self.blame_act(tree, editor, line, a),
             CtxAct::Reveal(p) => {
@@ -11540,6 +11547,12 @@ impl Workbench {
         self.keys = keys;
     }
 
+    /// Languages' editor commands (D-675): their keys and titles go in
+    /// with the window's (`install`).
+    pub fn set_commands(&mut self, commands: Vec<language::CommandsContribution>) {
+        self.commands.contribs = commands;
+    }
+
     /// Languages' readers of functions and calls, for Change Signature
     /// (D-603).
     pub fn set_signatures(&mut self, sigs: Vec<language::SignatureContribution>) {
@@ -14834,6 +14847,16 @@ impl Workbench {
             }
             if registry.title(action).is_none() {
                 registry.register_owned(action.clone(), title.clone());
+            }
+        }
+        // Languages' editor commands (D-675): their keys before what else
+        // they do (⌘B is Bold in Markdown, Go to Declaration elsewhere).
+        for c in self.commands.all() {
+            if let Some(k) = c.keys {
+                keymap.bind_first(k, c.action.clone());
+            }
+            if registry.title(&c.action).is_none() {
+                registry.register_owned(c.action.clone(), c.title.to_string());
             }
         }
         for r in &self.server_requests {
@@ -20265,6 +20288,25 @@ impl Workbench {
     }
 
     pub fn perform_action_without_cx(&mut self, tree: &mut WidgetTree, action: &Action) -> bool {
+        // A language's editor command in its files (D-675), and its Insert
+        // popup on Generate (D-676).
+        if let Some(d) = self.editors.active() {
+            let path = d.path.clone();
+            if let Some(id) = self.commands.find(action, &path) {
+                self.run_editor_command(tree, id, None);
+                return true;
+            }
+            if *action == actions::GENERATE && !self.commands.inserts(&path).is_empty() {
+                self.show_insert_popup(tree, &path);
+                return true;
+            }
+            // Fill Paragraph (D-680): a language's own above; else plain
+            // text or a comment's.
+            if *action == actions::FILL_PARAGRAPH {
+                self.fill_paragraph(tree);
+                return true;
+            }
+        }
         // The commit message box's own (D-651) before the editors'.
         if self.message_box_action(tree, action) {
             return true;
@@ -21498,6 +21540,16 @@ impl WindowDelegate for Workbench {
                     .any(|d| d.container == a.editor && d.partial().is_some())
             });
         }
+        // Fill Paragraph, in any editor (D-680).
+        if *action == actions::FILL_PARAGRAPH {
+            return self.editors.active().is_some();
+        }
+        // A language's editor command, in its files (D-675).
+        if let Some(d) = self.editors.active()
+            && self.commands.find(action, &d.path).is_some()
+        {
+            return true;
+        }
         // A plugin's action, for the active file (D-380).
         if let Some(a) = self.extensions.actions.iter().find(|a| a.action == *action) {
             return self.editors.active().is_some_and(|d| a.applies_to(&d.path));
@@ -22036,6 +22088,10 @@ impl WindowDelegate for Workbench {
                 &setting,
             ));
         }
+        // Languages' editor commands: the floating toolbar, pickers and
+        // forms (D-675, D-676).
+        self.sync_editor_commands(tree);
+        step.done("editor_commands");
         // Links clicked in previews (D-672): web pages in the browser,
         // documents (at a heading) in the editor.
         let mut links = self.editors.take_preview_links(tree);
@@ -27300,6 +27356,149 @@ mod tests {
         // A path's call: its name (D-631).
         let line = "        assert_eq!(depx::biggest(&v), 0);";
         assert_eq!(r(line, 19), (25, 32));
+    }
+
+    /// A language's editor commands (D-675, D-676): keys ahead of the
+    /// platform's, applied in its files only; the floating toolbar over a
+    /// selection and its click; a choice's menu; the Insert popup on
+    /// Generate; a size picker's and a form's answers.
+    #[test]
+    fn language_editor_commands() {
+        use language::{CommandCx, CommandEdit, CommandRun, CommandsContribution, EditorCommand};
+        oxide_ui::clipboard::stand_in_for_tests();
+        let (mut tree, mut wb, dir) = bench();
+        let wrap = |cx: &CommandCx| {
+            let r = cx.selection.clone();
+            Some(CommandEdit {
+                edits: vec![(r.clone(), format!("**{}**", &cx.text[r.clone()]))],
+                selections: std::iter::once(r.start + 2..r.end + 2).collect(),
+            })
+        };
+        let grid = |cx: &CommandCx, r: usize, c: usize| {
+            Some(CommandEdit {
+                edits: vec![(cx.selection.clone(), format!("[{r}x{c}]"))],
+                selections: Vec::new(),
+            })
+        };
+        let fields = |_: &CommandCx| {
+            vec![language::FormField {
+                label: "Path",
+                value: String::new(),
+                toggle: false,
+            }]
+        };
+        let form = |cx: &CommandCx, v: &[String]| {
+            Some(CommandEdit {
+                edits: vec![(cx.selection.clone(), format!("<{}>", v[0]))],
+                selections: Vec::new(),
+            })
+        };
+        let choices = |_: &CommandCx| (vec!["One", "Two"], Some(0));
+        let chose = |cx: &CommandCx, i: usize| {
+            Some(CommandEdit {
+                edits: vec![(cx.selection.clone(), format!("#{i}"))],
+                selections: Vec::new(),
+            })
+        };
+        let bold = Action::new("lang.bold");
+        let base = |action: Action, run: CommandRun| EditorCommand {
+            action,
+            title: "Cmd",
+            keys: None,
+            icon: None,
+            toolbar: None,
+            insert: false,
+            run,
+            applies: None,
+        };
+        wb.set_commands(vec![CommandsContribution {
+            extensions: vec!["md"],
+            commands: vec![
+                EditorCommand {
+                    keys: Some("cmd+b"),
+                    toolbar: Some(1),
+                    title: "Bold",
+                    ..base(bold.clone(), CommandRun::Edit(wrap))
+                },
+                EditorCommand {
+                    insert: true,
+                    ..base(Action::new("lang.table"), CommandRun::Grid(grid))
+                },
+                EditorCommand {
+                    insert: true,
+                    ..base(
+                        Action::new("lang.image"),
+                        CommandRun::Form("Image", fields, form),
+                    )
+                },
+                EditorCommand {
+                    toolbar: Some(0),
+                    ..base(
+                        Action::new("lang.level"),
+                        CommandRun::Choice(choices, chose),
+                    )
+                },
+            ],
+            hide_toolbar: None,
+        }]);
+        let mut keymap = Keymap::default();
+        keymap.bind("cmd+b", actions::GOTO_DECLARATION);
+        let mut registry = ActionRegistry::default();
+        wb.install(&mut keymap, &mut registry, &mut None);
+        let b = keymap.lookup(&oxide_ui::kit::Keystroke::parse("cmd+b").unwrap());
+        assert_eq!(b, [bold.clone(), actions::GOTO_DECLARATION]);
+        // Not in another file's.
+        let other = dir.join("plain.txt");
+        std::fs::write(&other, "word\n").unwrap();
+        wb.open(&mut tree, &other).unwrap();
+        assert!(!wb.validate_action(&bold));
+        // In its own: bold.
+        let md = dir.join("doc.md");
+        std::fs::write(&md, "a word here\n").unwrap();
+        wb.open(&mut tree, &md).unwrap();
+        let editor = wb.editors.active().unwrap().editor;
+        tree.set_focus(Some(editor));
+        {
+            let e = tree.get_mut::<EditorView>(editor).unwrap();
+            e.buffer.set_caret(2, false);
+            e.buffer.set_caret(6, true);
+        }
+        // The toolbar over the selection, its buttons by group.
+        wb.sync_editor_commands(&mut tree);
+        assert_eq!(wb.commands.toolbar_for_tests().map(<[_]>::len), Some(2));
+        assert!(wb.validate_action(&bold));
+        assert!(wb.perform_action_without_cx(&mut tree, &bold));
+        let text =
+            |tree: &mut WidgetTree| tree.get_mut::<EditorView>(editor).unwrap().buffer.text();
+        assert_eq!(text(&mut tree), "a **word** here\n");
+        // The toolbar's first button: the choice's menu, then its answer.
+        wb.sync_editor_commands(&mut tree);
+        wb.commands.click_toolbar_for_tests(0);
+        wb.sync_editor_commands(&mut tree);
+        let acts = wb.ctx_menu.take().map(|m| m.2).unwrap_or_default();
+        assert_eq!(acts.len(), 2);
+        let pick = acts.into_iter().nth(1).unwrap();
+        wb.run_ctx_act(&mut tree, pick);
+        assert_eq!(text(&mut tree), "a **#1** here\n");
+        // Generate: the Insert popup, its two inserts.
+        assert!(wb.perform_action_without_cx(&mut tree, &actions::GENERATE));
+        let acts = wb.ctx_menu.take().map(|m| m.2).unwrap_or_default();
+        assert_eq!(acts.len(), 2);
+        let mut acts = acts.into_iter();
+        // The size picker, answered.
+        wb.run_ctx_act(&mut tree, acts.next().unwrap());
+        wb.commands.grid_for_tests().unwrap().set(Some((3, 2)));
+        wb.sync_editor_commands(&mut tree);
+        assert!(text(&mut tree).contains("[3x2]"), "{}", text(&mut tree));
+        // The form, answered.
+        wb.run_ctx_act(&mut tree, acts.next().unwrap());
+        oxide_ui::kit::view::flush(&mut tree);
+        wb.commands
+            .form_for_tests()
+            .unwrap()
+            .answer_for_tests(&["pic.png"]);
+        wb.sync_editor_commands(&mut tree);
+        assert!(text(&mut tree).contains("<pic.png>"), "{}", text(&mut tree));
     }
 
     #[test]

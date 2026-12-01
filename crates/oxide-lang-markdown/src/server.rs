@@ -94,6 +94,8 @@ impl Server {
                         "definitionProvider": true,
                         "referencesProvider": true,
                         "renameProvider": { "prepareProvider": true },
+                        "documentFormattingProvider": true,
+                        "documentRangeFormattingProvider": true,
                         "workspace": {
                             "fileOperations": {
                                 "willRename": { "filters": [{ "pattern": { "glob": "**/*" } }] },
@@ -154,6 +156,21 @@ impl Server {
                 let (path, text, at) = self.at(p)?;
                 let name = p["newName"].as_str().unwrap_or("");
                 self.rename(&path, &text, at, name).unwrap_or(Value::Null)
+            }
+            // Reformat Code (D-679).
+            "textDocument/formatting" | "textDocument/rangeFormatting" => {
+                let path = uri(&p["textDocument"])?;
+                let text = self.text(&path)?;
+                let range = p
+                    .get("range")
+                    .map(|r| offset(&text, &r["start"])..offset(&text, &r["end"]));
+                let style = crate::format::Style::from_settings(&self.settings);
+                Value::Array(
+                    crate::format::format(&text, range, &style)
+                        .into_iter()
+                        .map(|(r, t)| json!({ "range": range_json(&text, r), "newText": t }))
+                        .collect(),
+                )
             }
             "workspace/willRenameFiles" => {
                 let files: Vec<(PathBuf, PathBuf)> = p["files"]
@@ -948,6 +965,30 @@ mod tests {
         // The moved document's own link to the README.
         let own = &changes[&path_to_uri(&dir.join("docs/guide.md"))];
         assert_eq!(own[0]["newText"], json!("README.md"));
+    }
+
+    #[test]
+    fn formats_with_its_settings() {
+        let (dir, mut s) = project();
+        let readme = dir.join("README.md");
+        let text = "#   Title\nText   here.\n";
+        s.handle(
+            "textDocument/didOpen",
+            &json!({ "textDocument": { "uri": path_to_uri(&readme), "text": text } }),
+        );
+        s.handle(
+            "workspace/didChangeConfiguration",
+            &json!({ "settings": { "format": { "spaceBetweenWords": false } } }),
+        );
+        let e = s
+            .handle(
+                "textDocument/formatting",
+                &json!({ "textDocument": { "uri": path_to_uri(&readme) } }),
+            )
+            .unwrap();
+        // The changed line only; the spaces kept, as asked.
+        assert_eq!(e[0]["newText"], json!("# Title\n\n"));
+        assert_eq!(e.as_array().unwrap().len(), 1);
     }
 
     #[test]

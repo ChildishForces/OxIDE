@@ -405,6 +405,9 @@ pub enum RunnableKind {
     Test { path: Vec<String> },
     /// A group of tests (a test module or suite), by its path in the file.
     TestGroup { path: Vec<String> },
+    /// A command line written in the file (D-678: a shell command in a
+    /// Markdown code block), run as it is.
+    Command { command: String },
 }
 
 /// Finds a file's runnables from its path and text.
@@ -720,9 +723,17 @@ pub struct CommandEdit {
     pub selections: Vec<std::ops::Range<usize>>,
 }
 
-/// A form a command asks to be filled first (D-675): its fields'
-/// labels and starting values.
-pub type FormFields = fn(&CommandCx) -> Vec<(&'static str, String)>;
+/// A field of a form a command asks to be filled first (D-676): its
+/// label and starting value; a checkbox's is `"true"` or `"false"`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FormField {
+    pub label: &'static str,
+    pub value: String,
+    pub toggle: bool,
+}
+
+/// A command's form's fields, for the text and selection.
+pub type FormFields = fn(&CommandCx) -> Vec<FormField>;
 
 /// How an editor command runs (D-675).
 #[derive(Clone, Copy)]

@@ -59,6 +59,7 @@ You can edit in several places at once. The commands are in **Edit ▸ Multiple 
 | {{action:editor.moveLineUp}} / {{action:editor.moveLineDown}} | moves the lines up or down past the next line |
 | {{action:editor.moveStatementUp}} / {{action:editor.moveStatementDown}} | moves the whole statement, function or item at the caret past its neighbour; where the language has no grammar, it moves the line |
 | {{action:editor.joinLines}} | joins the selected lines, or the caret's line with the next: the line break and indent become one space, and a comment marker on the joined line goes when the line before is a comment too |
+| **Fill Paragraph** (Edit menu) | joins the paragraph at the caret (the lines around it with the same indent and comment marker, up to blank lines) and wraps it again at the right margin. A language may fill its own way: Markdown fills list items and quotes, keeping their markers |
 | {{action:editor.toggleCase}} | makes the selection (or the word at the caret) upper case, or lower case if it has no lower-case letters |
 | {{action:editor.moveElementLeft}} / {{action:editor.moveElementRight}} | swaps the element at the caret in a comma-separated list (an argument, a parameter, an array's item) with the one before or after it; the caret goes with it |
 

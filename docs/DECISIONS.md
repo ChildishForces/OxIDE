@@ -10030,6 +10030,92 @@ GAPS.md §5 "List smart keys" (Medium) and part of "Table editing".
   - tests: list Enter (bullets, tasks, numbers with renumbering, a split, an empty item, quotes, not in code); Backspace with renumbering; Tab and ⇧Tab nesting (one test caught task items nesting at 6 instead of 2 columns, which made the preview read them as text: fixed); table typing, Tab, ⇧Tab, Tab past the end, ⇧Enter and `<br/>`.
   - live snapshot: Enter continued a task list, and Tab nested the new item.
 
+### D-675 · Languages' editor commands; Markdown's floating toolbar and its keys
+
+GAPS.md §5 "Floating formatting toolbar and shortcuts" (Medium). Nothing existed: languages couldn't contribute editor actions.
+
+- **A platform mechanism:** `LanguageContributions::commands` (`CommandsContribution { extensions, commands, hide_toolbar }`).
+  - An `EditorCommand` has an action, a title, optional keys and an icon. It can be placed in the toolbar (by group) and/or the Insert popup, and can say where it applies.
+  - It runs as a `CommandRun`: `Edit` (at once), `Grid` (after a size picker), `Form` (after a dialog), or `Choice` (after a menu).
+  - It's given a `CommandCx` (path, text, byte selection, clipboard, settings) and returns a `CommandEdit` (byte edits and selections after them; several selections allowed).
+- **In the workbench (`editor_commands.rs`):**
+  - **Keys:** each command's keys are bound with `bind_first`, and the command validates only in its language's files. So ⌘B is Bold in Markdown and still Go to Declaration elsewhere, as in IntelliJ's macOS keymap. (Its plugin binds `control B` in `$default`, which the macOS keymap turns into ⌘B.)
+  - **The toolbar** (`FloatingToolbar`, an overlay above the selection) shows once a selection is made and the mouse has let go (`EditorView::is_dragging`), while the editor has focus. It goes when the selection does. It's checked each frame against (editor, selection, version, scroll), so it costs nothing when nothing changed. Buttons have tooltips with their keys; a `Choice` button opens its menu under it.
+  - `Buffer::set_selections` / `EditorView::set_selections` (new) apply a command's selections.
+  - The keys and titles also go into `oxide mcp`'s docs table.
+- **Markdown (`commands.rs`), as IntelliJ's `Markdown.Toolbar.Floating`:**
+  - Set Heading Level: Normal Text and Heading 1–6, the current one ticked;
+  - Bold ⌘B, Italic ⌘I, Strikethrough ⌘⇧S and Code ⌘⇧C toggle (on the word at the caret without a selection; whitespace at the ends stays outside; `*` isn't taken off `**`);
+  - Link ⌘⇧U: the selection as text, the clipboard's URL as destination, or a selected URL as the destination;
+  - Unordered, Ordered and Checkmark List: make the lines a list, or remove the markers when they already are that list.
+  - Emphasis style (asterisks or underscores) is honoured, and **Markdown: hide floating toolbar** is in Advanced Settings.
+- **Not as IntelliJ:** the toolbar can't be customised (IntelliJ's Menus and Toolbars page has no counterpart in OxIDE).
+- **Verified:**
+  - unit tests (toggles both ways, inside and outside the selection, trimming; links three ways; heading levels; lists);
+  - a workbench test: keys bound ahead of Go to Declaration, not applying in a `.txt`, the toolbar's two buttons over a selection, Bold applied, a Choice's menu from a toolbar click, the Insert popup, a grid and a form answered;
+  - live snapshots: the toolbar over "Read [", and Bold applied from its button.
+
+### D-676 · Markdown's Insert popup: Link, Image, Table, Table of Contents
+
+GAPS.md §5 "Insert… popup" (Medium).
+
+- **Generate (⌘N)** in a file whose language has `insert` commands opens **Insert** at the caret (a `ContextMenu`, icons and keys) instead of asking the server for code actions. IntelliJ adds `Markdown.InsertGroup` to its Generate group the same way.
+- **Table…:** a size picker (`GridPicker`, 8 × 8, hover or arrow keys, click or Enter, "3 × 2" under it). It writes an aligned table as a block of its own, with blank lines where text is around it, and the caret in the first cell.
+- **Image…:** a form (`FormDialog`: Path, Width, Height, Title, Alt text, Convert to HTML). It writes `![alt](path "title")`, or `<img …/>` when a size is given or HTML is asked for.
+- **Table of Contents:** a nested list of links to the headings between `<!-- TOC -->` comments, or the existing one updated. A heading with `<!-- omit from toc -->` is left out.
+- **Not as IntelliJ:** "Omit heading from table of contents" isn't an ⌥Enter intention (typing the comment works). IntelliJ's gutter "Configure image" icon isn't built: that's the Low gap on images.
+- **Verified:** unit tests (table text, image both ways, TOC with an omitted heading). Live: ⌘N's popup with its four items; a 3 × 3 table inserted from the picker with the keyboard; typing in its first cell and Tab lined the columns up.
+
+### D-677 · Table editing: row and column actions
+
+GAPS.md §5 "Table editing in the editor" (Medium), with D-674's keys.
+
+- **Markdown's table commands:** Insert Row Above/Below, Insert Column Left/Right, Move Row Up/Down, Move Column Left/Right, Align Column Left/Center/Right (again to clear), Remove Row/Column, Reformat Table, Select Row, and Select Column Cells (a selection per cell, the caret's cell primary).
+  - All are in Find Action.
+  - The ones that edit are also ⌥Enter intentions where the caret is in a table (`IntentionContribution`). Reformat Table is offered only when the table isn't aligned, as IntelliJ's format inspection's quick fix.
+- **Not built:**
+  - IntelliJ's row and column inlay markers (hover handles over the table). Their actions are the intentions instead; the editor has no inlay buttons over text to hang them on.
+  - "Align table cells visually" (aligned in the view without changing the text). Typing keeps the text aligned instead (D-674).
+- **Verified:** unit tests (row below, column right, column removed, right alignment, column moved, intentions offered). Live: the bulb on a table row.
+
+### D-678 · Run commands from Markdown
+
+GAPS.md §5 (Medium).
+
+- **`RunnableKind::Command { command }`** (new): a command line written in a file. The other languages' `match`es over runnables say that it isn't theirs.
+- **Markdown (`run.rs`):**
+  - **Runnables:** each command in ` ```sh `/`bash`/`zsh`/`shell`/`console`/`shell-session`/`fish`/`ksh` blocks, with `\` continuations joined and comments skipped. In `console` blocks only `$ ` lines are commands. The fence line gets all of the block's commands.
+  - **A Shell Command configuration type:** the command and a working directory, run through `$SHELL -c` (`cmd /C` on Windows). Several lines run in turn under `set -e`.
+  - **Settings, as IntelliJ's:** Detect commands that can be run right from Markdown files (on); Run commands from: Markdown file parent directory (the default) or Project directory.
+  - Neither a runnable nor `FromRunnable` is given the settings, so `run::observe` keeps the two it needs when the key hook is made (`KeysContribution::make` runs on open and on every settings change).
+- **Not as IntelliJ:** IntelliJ also matches commands against its Run Anything providers (`cargo build` becomes a Cargo configuration). Here every command runs as a shell command.
+- **Verified:** unit tests (commands, continuations, console prompts, the block's runnable; the configuration's folder and command line). Live: ▶ on the fence and both lines; Run on `echo hello from markdown` printed it in a Run tab with exit code 0.
+
+### D-679 · Reformat Code for Markdown, its code style, and wrap on typing
+
+GAPS.md §5 "Reformat, hard wrap and Fill Paragraph" (Medium), first part.
+
+- **`format.rs`, IntelliJ's Code Style ▸ Markdown settings on Editor ▸ Code Style ▸ Markdown:**
+  - **Wrapping:** Hard wrap at (0 means the editor's right margin), Wrap long text (off), Wrap on typing (off), Wrap text inside block quotes, Keep line breaks inside text blocks, Insert block quote arrows, Format tables, Table style (Aligned, Compact or Tight);
+  - **Blank lines:** around header, around block elements, between paragraphs (1 each);
+  - **Spaces:** between words, after the header symbol, after the list marker, after the blockquote marker.
+  - Code blocks, HTML, indented code, setext headings and front matter are left as they are.
+- **Through the server:** `textDocument/formatting` and `rangeFormatting`, answered with one edit for the lines that changed. The style is pushed by a `ServerConfig` (`format::configure`), so Reformat Code, reformat on save and commit checks all use it.
+- **Wrap on typing:** the key hook (D-674) breaks the line at the last space before the margin when a character goes past it. The new line starts at a list item's text column, or with a quote's `>`.
+- **Not as IntelliJ:** "Use fixed indents for sublists" and the Tabs and Indents group aren't Markdown settings here; the editor's indent applies. "Exactly one space after the list marker" is applied only to markers followed by 2–4 spaces, so nested items' content isn't moved.
+- **Verified:** unit tests (spaces and blank lines, quotes' arrows, code kept, tables in two styles, front matter, wrapping paragraphs, list items and quotes, the edit as changed lines; the server answering with settings pushed by `didChangeConfiguration`; wrap on typing in a list item). Live: Reformat Code on a messy file gave `# Title`, a blank line after it, single spaces, `- item` and an aligned table set apart.
+
+### D-680 · Edit ▸ Fill Paragraph
+
+The rest of the same gap.
+
+- **A platform action, `editor.fillParagraph`** ("Fill Paragraph", in the Edit menu after Join Lines; no keys, as IntelliJ's).
+- **In any file:** the plain text or line comment around the caret (lines sharing the indent and comment marker, up to blank ones) is joined and filled to the right margin (`editor_commands::fill_text`).
+- **A language may fill its own way:** a command on the same action wins in its files. Markdown's fills the paragraph, list item or quote's paragraph at the caret to its margin, keeping markers, list continuation indents and `>`s, whatever Wrap long text says.
+- **Verified:** unit tests (a comment filled at 14 columns, plain text joined, nothing on a blank line; a Markdown paragraph joined and filled at two margins, nothing on a heading).
+
+**S10 done** (D-670 to D-680). One question for Chris: whether the preview should fetch web images (D-672).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

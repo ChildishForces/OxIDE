@@ -444,6 +444,7 @@ fn run(file: &Path, runnable: &Runnable) -> Option<(String, Vec<String>, PathBuf
                 )
             })
         }
+        RunnableKind::Command { .. } => None,
     }
 }
 
@@ -451,7 +452,7 @@ fn test_id(_file: &Path, runnable: &Runnable) -> Option<String> {
     match &runnable.kind {
         RunnableKind::Test { path } => Some(path.join("::")),
         RunnableKind::TestGroup { path } => path.first().cloned(),
-        RunnableKind::Main => None,
+        RunnableKind::Main | RunnableKind::Command { .. } => None,
     }
 }
 
@@ -792,7 +793,7 @@ fn maven_run(file: &Path, runnable: &Runnable) -> Option<(String, Vec<String>, P
             (short.to_string(), class.clone())
         }
         // An Application configuration's (milestone 5).
-        RunnableKind::Main => return None,
+        RunnableKind::Main | RunnableKind::Command { .. } => return None,
     };
     args.push(format!("-Dtest={filter}"));
     if module != root {

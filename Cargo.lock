@@ -5100,6 +5100,7 @@ dependencies = [
  "oxide-render",
  "oxide-syntax",
  "oxide-text",
+ "oxide-ui",
  "oxide-workbench",
  "pulldown-cmark 0.13.6",
  "serde_json",

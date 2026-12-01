@@ -124,7 +124,17 @@ fn install_requests(
     keymap: &mut Keymap,
     registry: &mut ActionRegistry,
 ) {
-    for r in oxide_workbench::language::contributions(languages).server_requests {
+    let all = oxide_workbench::language::contributions(languages);
+    // Languages' editor commands (D-675): keys before the platform's.
+    for c in all.commands.iter().flat_map(|c| c.commands.iter()) {
+        if let Some(k) = c.keys {
+            keymap.bind_first(k, c.action.clone());
+        }
+        if registry.title(&c.action).is_none() {
+            registry.register_owned(c.action.clone(), c.title.to_string());
+        }
+    }
+    for r in all.server_requests {
         if let Some(k) = r.keys
             && let Some(stroke) = oxide_ui::kit::Keystroke::parse(k)
             && keymap.lookup(&stroke).is_empty()

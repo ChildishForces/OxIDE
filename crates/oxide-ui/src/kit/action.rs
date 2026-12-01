@@ -103,6 +103,9 @@ pub mod actions {
     pub const MOVE_STATEMENT_UP: Action = Action::new("editor.moveStatementUp");
     pub const MOVE_STATEMENT_DOWN: Action = Action::new("editor.moveStatementDown");
     pub const JOIN_LINES: Action = Action::new("editor.joinLines");
+    /// Edit ▸ Fill Paragraph (D-680): the paragraph at the caret wrapped
+    /// at the right margin.
+    pub const FILL_PARAGRAPH: Action = Action::new("editor.fillParagraph");
     pub const TOGGLE_CASE: Action = Action::new("editor.toggleCase");
     pub const EXTEND_SELECTION: Action = Action::new("editor.extendSelection");
     pub const SHRINK_SELECTION: Action = Action::new("editor.shrinkSelection");
@@ -762,6 +765,7 @@ impl ActionRegistry {
             (MOVE_STATEMENT_UP, "Move Statement Up"),
             (MOVE_STATEMENT_DOWN, "Move Statement Down"),
             (JOIN_LINES, "Join Lines"),
+            (FILL_PARAGRAPH, "Fill Paragraph"),
             (TOGGLE_CASE, "Toggle Case"),
             (EXTEND_SELECTION, "Extend Selection"),
             (SHRINK_SELECTION, "Shrink Selection"),

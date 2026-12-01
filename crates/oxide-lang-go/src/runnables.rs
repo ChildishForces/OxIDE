@@ -106,6 +106,7 @@ mod tests {
                 RunnableKind::Test { path } => path.join(""),
                 RunnableKind::TestGroup { .. } => format!("package@{}", r.line),
                 RunnableKind::Main => "main".into(),
+                RunnableKind::Command { command } => command.clone(),
             })
             .collect();
         assert_eq!(

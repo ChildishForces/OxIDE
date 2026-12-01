@@ -208,7 +208,7 @@ fn test_name(file: &Path, runnable: &Runnable) -> Option<String> {
     let (_, base) = locate(&pkg_dir, &pkg, file)?;
     let path = match &runnable.kind {
         RunnableKind::Test { path } | RunnableKind::TestGroup { path } => path,
-        RunnableKind::Main => return None,
+        RunnableKind::Main | RunnableKind::Command { .. } => return None,
     };
     Some(
         base.iter()
@@ -871,6 +871,8 @@ fn run(file: &Path, runnable: &Runnable) -> Option<RunConfig> {
             args.extend(["--".into(), full(path)]);
             (format!("Tests in {}", full(path)), args)
         }
+        // A command line is the Markdown's (D-678).
+        RunnableKind::Command { .. } => return None,
     };
     Some(RunConfig {
         name,
