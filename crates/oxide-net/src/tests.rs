@@ -494,3 +494,87 @@ fn redirects_change_or_keep_the_method() {
     assert_eq!(r.status, 307);
     assert_eq!(r.header("location"), Some("/echo"));
 }
+
+/// A redirect to another origin (another port here) doesn't carry the
+/// request's credentials (curl since 7.58); one to the same origin does.
+/// A 303 that turns the request into a GET drops its body's headers.
+#[test]
+fn redirects_keep_credentials_to_their_origin() {
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let s = seen.clone();
+    let other = serve_bodies(Arc::new(move |_m, _t, head, _b| {
+        s.lock().unwrap().push(head.to_ascii_lowercase());
+        answer("200 OK", &[], b"other")
+    }));
+    let s = seen.clone();
+    let to = other.clone();
+    let base = serve_bodies(Arc::new(move |_m, target, head, _b| match target {
+        "/away" => answer("302 Found", &[("Location", &format!("{to}/x"))], b""),
+        "/home" => answer("302 Found", &[("Location", "/here")], b""),
+        "/see" => answer("303 See Other", &[("Location", "/here")], b""),
+        _ => {
+            s.lock().unwrap().push(head.to_ascii_lowercase());
+            answer("200 OK", &[], b"here")
+        }
+    }));
+    let send = |path: &str, method: &str| {
+        Request::new(method, format!("{base}{path}"))
+            .header("Authorization", "Bearer SECRET")
+            .header("Cookie", "s=1")
+            .header("Proxy-Authorization", "Basic x")
+            .header("Content-Type", "application/json")
+            .header("X-Kept", "yes")
+            .body(b"{}".to_vec())
+            .send()
+            .unwrap()
+    };
+    assert_eq!(send("/away", "PUT").text(), "other");
+    let h = seen.lock().unwrap().pop().unwrap();
+    assert!(!h.contains("authorization"), "{h}");
+    assert!(!h.contains("cookie"), "{h}");
+    assert!(h.contains("x-kept: yes"), "{h}");
+    assert_eq!(send("/home", "PUT").text(), "here");
+    let h = seen.lock().unwrap().pop().unwrap();
+    assert!(h.contains("authorization: bearer secret"), "{h}");
+    assert!(h.contains("cookie: s=1"), "{h}");
+    assert_eq!(send("/see", "POST").text(), "here");
+    let h = seen.lock().unwrap().pop().unwrap();
+    assert!(h.starts_with("get "), "{h}");
+    assert!(!h.contains("content-type"), "{h}");
+    assert!(!h.contains("content-length: 2"), "{h}");
+    assert!(h.contains("authorization"), "{h}");
+}
+
+#[test]
+fn origins() {
+    assert_eq!(
+        crate::origin("http://a.org/x"),
+        ("http".into(), "a.org".into(), 80)
+    );
+    assert_eq!(
+        crate::origin("HTTPS://A.org:443/"),
+        crate::origin("https://a.org/y")
+    );
+    assert_ne!(
+        crate::origin("http://a.org:81"),
+        crate::origin("http://a.org")
+    );
+    assert_eq!(
+        crate::origin("http://u:p@[::1]:8080/x"),
+        ("http".into(), "[::1]".into(), 8080)
+    );
+}
+
+/// Methods outside the standard set (WebDAV's) are sent as written.
+#[test]
+fn non_standard_methods_are_sent() {
+    let base = serve_bodies(echo_route());
+    let r = Request::new("PROPFIND", format!("{base}/echo"))
+        .send()
+        .unwrap();
+    assert_eq!(r.text(), "PROPFIND ");
+    let r = Request::new("MKCOL", format!("{base}/echo"))
+        .send()
+        .unwrap();
+    assert_eq!(r.text(), "MKCOL ");
+}

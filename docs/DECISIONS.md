@@ -11128,6 +11128,12 @@ D-818 couldn't see the Create/Edit Tool and Macros dialogs drawn: its headless c
 
 Seen live (headless, `/tmp/oxide-s12/tools`, scratch state): Edit opens Edit Tool with the tool's values; `+` by Arguments opens Macros; clicking `$FileName$` previews `main.rs`; Insert puts it at the field's caret and focuses the field; Add opens Create Tool with the Name focused and typing reaching it, OK off. Dark and light both; the folder history window in light too.
 
+### D-834 · Redirects keep credentials to their origin; any method is sent (review of S12's HTTP Client)
+
+- **Credentials:** a redirect to another scheme, host or port no longer carries `Authorization`, `Cookie` or `Proxy-Authorization` (curl does the same since 7.58); one to the same origin does. When a 301/302/303 turns the request into a GET, its body's `Content-Type` and `Content-Length` go with the body. `oxide_net::origin` compares scheme, host (lower case, IPv6 in brackets) and port (the scheme's default when none is written).
+- **Methods:** ureq refused methods outside HTTP's standard set (`PROPFIND`, `MKCOL`: "not valid for HTTP version HTTP/1.1"); requests now allow them (`allow_non_standard_methods`), as a request file may name any upper-case method (D-807).
+- **Tests:** `oxide-net`'s `redirects_keep_credentials_to_their_origin` (two local servers on different ports: the other origin gets no `Authorization` or `Cookie`, the same origin does, a 303's GET has no body headers), `origins`, `non_standard_methods_are_sent`; all three failed before the change.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

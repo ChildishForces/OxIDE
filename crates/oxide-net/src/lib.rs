@@ -471,6 +471,7 @@ impl Request {
         let mut url = self.url.trim().to_string();
         let mut method = self.method.clone();
         let mut body = self.body.clone();
+        let mut headers = self.headers.clone();
         let mut hops = 0u32;
         loop {
             let scheme = scheme_of(&url).ok_or_else(|| Error::BadUrl {
@@ -514,7 +515,7 @@ impl Request {
                 .method(method.as_str())
                 .uri(url.as_str());
             let mut agent_header = None;
-            for (k, v) in &self.headers {
+            for (k, v) in &headers {
                 if k.eq_ignore_ascii_case("user-agent") {
                     agent_header = Some(v.clone());
                 } else {
@@ -561,7 +562,14 @@ impl Request {
                         limit: self.max_redirects,
                     });
                 }
-                url = join(&url, loc.trim());
+                let next = join(&url, loc.trim());
+                // As curl (7.58 on): credentials go only to the origin
+                // they were given for, never to another scheme, host or
+                // port a redirect names.
+                if origin(&next) != origin(&url) {
+                    headers.retain(|(k, _)| !is_credential(k));
+                }
+                url = next;
                 // As curl -L and browsers: a 303 becomes a GET (a HEAD
                 // stays one), and so does a POST's 301 or 302; a 307 or
                 // 308 repeats the request as it was.
@@ -573,6 +581,11 @@ impl Request {
                 if to_get {
                     method = "GET".into();
                     body = None;
+                    // The body's headers go with it.
+                    headers.retain(|(k, _)| {
+                        !k.eq_ignore_ascii_case("content-type")
+                            && !k.eq_ignore_ascii_case("content-length")
+                    });
                 }
                 continue;
             }
@@ -632,6 +645,8 @@ impl Request {
         let a = agent();
         let req = a
             .configure_request(req)
+            // Any method a request file names (`PROPFIND`, `MKCOL`).
+            .allow_non_standard_methods(true)
             .user_agent(ua)
             .proxy(proxy)
             .max_redirects(0)
@@ -809,6 +824,36 @@ fn agent() -> &'static ureq::Agent {
             .build()
             .new_agent()
     })
+}
+
+/// Headers that carry credentials: never sent to another origin.
+fn is_credential(name: &str) -> bool {
+    ["authorization", "cookie", "proxy-authorization"]
+        .iter()
+        .any(|h| name.eq_ignore_ascii_case(h))
+}
+
+/// A URL's origin: its scheme, host and port (the scheme's default when
+/// none is written), lower case.
+fn origin(url: &str) -> (String, String, u16) {
+    let scheme = scheme_of(url).unwrap_or_default();
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    // `host:port`, `[v6]:port`; a v6 address alone has colons too.
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p))
+            if p.chars().all(|c| c.is_ascii_digit()) && (!h.contains(':') || h.ends_with(']')) =>
+        {
+            (h.to_string(), p.parse().ok())
+        }
+        _ => (authority.to_string(), None),
+    };
+    let port = port.unwrap_or(match scheme.as_str() {
+        "https" => 443,
+        _ => 80,
+    });
+    (scheme, host.to_ascii_lowercase(), port)
 }
 
 /// `url`'s scheme, lower case.
