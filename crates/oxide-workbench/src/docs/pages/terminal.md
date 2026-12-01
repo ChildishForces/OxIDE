@@ -3,13 +3,13 @@ id: terminal
 title: Terminal
 group: Tool windows
 order: 42
-summary: The Terminal tool window: shell sessions in tabs, keys, copying and pasting, the mouse, links to files and web pages, and what the terminal supports.
+summary: The Terminal tool window: shell sessions in tabs and splits, in editor tabs, kept across restarts; search, clearing, command completion, dropped files, keys, copying and pasting, the mouse, links, and what the terminal supports.
 ---
 The Terminal tool window runs your shell inside OxIDE, at the bottom of the window. Toggle it with {{action:toolwindow.terminal}}.
 
 ## Starting a terminal
 
-Show the Terminal tool window: if it has no session, one starts. Each session is your login shell (the shell set in your `SHELL` environment variable), started in the project's folder.
+Show the Terminal tool window: if it has no session, one starts (or the sessions you had open last time, see [Sessions kept across restarts](#sessions-kept-across-restarts)). Each session is your login shell (the shell set in your `SHELL` environment variable), started in the project's folder.
 
 To open a terminal in a particular folder, right-click the folder (or a file in it) in the [Project view](doc:project-view) and choose **Open In ▸ Terminal**.
 
@@ -23,11 +23,76 @@ Each session is a tab in the Terminal window's header, named "Local", "Local (2)
 | Open a session in another shell | Click ⌄ after the +, then choose a shell. The menu lists the interactive shells installed (bash, zsh, fish and others) |
 | Connect to another machine | Click ⌄ and choose **New SSH Session…**, then type `user@host` and press Enter. The session runs `ssh` to that host |
 | Choose the shell new sessions start | Click ⌄ and choose **Settings** (Settings ▸ Tools ▸ Terminal), then set **Shell path**. Left empty, it's your login shell (`$SHELL`) |
-| Switch sessions | Click a tab |
-| Close a session | Click the tab's ×, or press {{keys:editor.closeTab}} while the terminal has the focus |
+| Switch sessions | Click a tab, or press {{keys:editor.nextTab}} ({{action:editor.nextTab}}) and {{keys:editor.previousTab}} ({{action:editor.previousTab}}) while the terminal has the focus |
+| See all the sessions in a list | Press {{keys:terminal.showTabs}} ({{action:terminal.showTabs}}) while the terminal has the focus, then choose one |
+| Rename a session | Right-click its tab (or the terminal) and choose **Rename Session…**, type the name and press Enter. An empty name gives it back its own |
+| Close a session | Click the tab's ×, or press {{keys:editor.closeTab}} while the terminal has the focus. A tab's menu also has **Close Other Tabs** and **Close All Tabs** |
 | Reorder sessions | Drag a tab along the bar |
 
 A tab shows a spinner while a command is running in it. When a shell exits (you type `exit`, for example), its tab closes; when the last one closes, the Terminal window hides, and showing it again starts a fresh session.
+
+Right-click in a session for its menu: Copy, Paste and Select All, Find…, Clear Terminal, New Session, Rename Session…, Move to Editor, the splits, and Close Session.
+
+## Splitting the terminal
+
+Sessions can sit side by side in the Terminal window, each split with its own row of tabs.
+
+| To | Do this |
+|---|---|
+| Start a session beside this one | Right-click its tab (or in it) and choose **Split Right** or **Split Down**. The new session starts in the same folder |
+| Move a session beside the others | Right-click its tab and choose **Split and Move Right** or **Split and Move Down**, or drag the tab to an edge of a session: a tint shows where it will go |
+| Move a session to another split | Drag its tab onto the other split's tabs, or into the other split |
+| Go to the next or previous split | {{keys:editor.nextSplitter}} ({{action:editor.nextSplitter}}) and {{keys:editor.previousSplitter}} ({{action:editor.previousSplitter}}) |
+| Join a split to the one beside it | Choose **Unsplit** in a session's menu. Its sessions join the other split's |
+
+A split whose last session closes goes, and the others take its room.
+
+## Sessions in the editor
+
+A session can move to a tab in the editor area, where it has more room, and keeps running as it moves.
+
+- To move it, press {{keys:terminal.moveToEditor}} ({{action:terminal.moveToEditor}}) in the session, choose **Move to Editor** in its menu, or drag its tab to the editor area.
+- To bring it back, right-click its editor tab and choose **Move to Terminal Tool Window**, or use {{action:terminal.moveToToolWindow}} from Find Action.
+- Closing its editor tab ends the session.
+
+## Searching
+
+Press {{keys:editor.find}} while the terminal has the focus: a find bar opens over the session. What you type is searched for in everything the session holds, its scrollback too, and the newest match is shown and selected; every match is highlighted.
+
+| To | Do this |
+|---|---|
+| Go to the match above | Enter, {{keys:editor.findNext}}, or ↑ in the bar |
+| Go to the match below | Shift-Enter, {{keys:editor.findPrevious}}, or ↓ in the bar |
+| Match case, whole words, or a regular expression | Turn on **Cc**, **W** or **.\*** in the bar |
+| Copy the match | {{keys:copy}}: the current match is the selection |
+| Close the bar | Escape, or × |
+
+The bar shows which match you're on and how many there are. As new output arrives, the search runs again and stays on the match you were on. If text is selected when you open the bar, it's what's searched for.
+
+## Clearing the terminal
+
+Press {{keys:terminal.clear}} ({{action:terminal.clear}}) while the terminal has the focus, or choose **Clear Terminal** in its menu: the output and the scrollback are cleared, and the line you're typing on moves to the top. Elsewhere in OxIDE the same keys open the commit. Full-screen programs (`vim`, `less`) aren't cleared.
+
+## Command completion
+
+As you type a command at the shell's prompt, a popup offers ways to finish the word:
+
+- the first word: the commands on your `PATH`, the shell's builtins, and commands OxIDE knows;
+- after a command OxIDE knows: its subcommands (`git switch`) and, after `-`, its options with what they do;
+- where a command takes a branch (`git switch`, `git merge`, `git rebase`…): the repository's branches;
+- otherwise files and folders, from the folder the shell is in now (only folders after `cd`).
+
+Use ↑ and ↓ to choose, Enter or Tab to insert, and Escape to close it; keep typing to narrow it. Press {{keys:terminal.complete}} ({{action:terminal.complete}}) to show it at any point, after a space too. Turn the popup off as you type with **Settings ▸ Tools ▸ Terminal ▸ Show the command completion popup as you type**; {{keys:terminal.complete}} still shows it. Languages add their own tools' commands; see [Languages](doc:languages-and-profiles).
+
+Completion reads the line from the terminal, from where you started typing at the prompt, so it works in any shell without changes to its setup.
+
+## Dropping files
+
+Drop files on a session, from the Finder or the [Project view](doc:project-view), and their paths are typed there (quoted when they have spaces or other characters the shell treats specially), ready for a command. Drop a folder (or a file) on the tabs to open a new session in that folder.
+
+## Sessions kept across restarts
+
+When you close the project or quit, the Terminal remembers its sessions: their names, the shells they ran (from the ⌄ menu), and the folder each was in. The next time the Terminal shows, they start again there, and the one you were in is selected. SSH sessions and sessions an agent started aren't kept. The output isn't kept, and each shell keeps its own command history as it always does.
 
 ## Typing and keys
 
@@ -78,6 +143,7 @@ Hold ⌘ and move the mouse over output: a link is underlined and the pointer be
 | **Use the program's title as the tab's name** | Programs can set a title (a running command, the folder). Show it in place of the tab's name never, while a command is running, or always. |
 | **Enforce minimum contrast ratio** | Text too close in colour to its background is lightened or darkened to this ratio (4.5 is the usual standard for text). |
 | **Audible bell** | A program's bell plays your Mac's alert sound. |
+| **Show the command completion popup as you type** | Completion's popup at the prompt as you type a word. Off: only {{keys:terminal.complete}} shows it. |
 | **Close session when it ends** | Off: when the shell exits, its tab stays open and says so ("Process completed with exit code 1"); close it with its × or {{keys:editor.closeTab}}. |
 | **Mouse reporting** | Full-screen programs can use the mouse. Hold Shift to select text anyway. |
 | **Move focus to the editor with Escape** | Escape goes back to the editor instead of reaching the program. |

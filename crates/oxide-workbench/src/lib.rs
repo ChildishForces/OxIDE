@@ -842,6 +842,8 @@ enum FilePrompt {
     NewWorktree,
     /// New SSH Session…'s host (D-444): `user@host`.
     SshSession,
+    /// A terminal session's new name (S12): its view.
+    RenameTerminal(WidgetId),
 }
 
 /// A move under way (D-248): files or folders (from, to), waiting for the
@@ -967,6 +969,8 @@ type MenuQueue = Rc<RefCell<Vec<(PathBuf, (f32, f32))>>>;
 type OpenList = (list_popup::ListPopup, Vec<(PathBuf, Option<usize>)>);
 /// Rows dropped on folders in the project tree (D-248): file, folder.
 type DropQueue = Rc<RefCell<Vec<(Vec<PathBuf>, PathBuf)>>>;
+/// Rows dragged out of the project tree and where they were let go (S12).
+type DropOutQueue = Rc<RefCell<Vec<(Vec<PathBuf>, (f32, f32))>>>;
 
 /// What a tool window's Options menu does (D-241).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1277,6 +1281,9 @@ pub struct WorkbenchHandle {
     menu_queue: MenuQueue,
     /// Rows dragged onto folders in the project tree (D-248).
     drop_queue: DropQueue,
+    /// Rows dragged out of the project tree, and where they were let go
+    /// (window px): on a terminal, their paths typed there (S12).
+    drop_out_queue: DropOutQueue,
     /// Files to open at a position, navigating.
     goto_queue: Rc<RefCell<Vec<Goto>>>,
 }
@@ -1292,6 +1299,12 @@ impl WorkbenchHandle {
     /// there (D-248).
     pub fn project_drop(&self, paths: Vec<PathBuf>, dir: PathBuf) {
         self.drop_queue.borrow_mut().push((paths, dir));
+    }
+
+    /// Files or folders dragged out of the project tree and let go at
+    /// `at` (window px): a terminal there takes their paths (S12).
+    pub fn project_drop_out(&self, paths: Vec<PathBuf>, at: (f32, f32)) {
+        self.drop_out_queue.borrow_mut().push((paths, at));
     }
 
     /// Open a file in the editor area (on the next frame).
@@ -1871,6 +1884,10 @@ pub struct Workbench {
     panel_edges_blur: bool,
     /// The Terminal tool window's sessions (D-129).
     terminal: terminal::Terminal,
+    /// The terminal session with the focus, and whether it's in the tool
+    /// window (and its group one of several), as of the last frame (S12):
+    /// validating its actions.
+    terminal_focus: Option<(WidgetId, Option<bool>)>,
     /// The Run tool window, and profiles' run markers with each editor's
     /// (for its text version) (D-142).
     run: run::Run,
@@ -2488,6 +2505,16 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         ("cmd+,", SETTINGS, "Settings…"),
         ("cmd+shift+k", GIT_PUSH, "Push…"),
         ("cmd+k", GIT_COMMIT, "Commit…"),
+        (
+            "alt+shift+enter",
+            terminal::MOVE_TO_EDITOR,
+            "Move Terminal Session to Editor",
+        ),
+        (
+            "alt+shift+tab",
+            terminal::PREVIOUS_SPLITTER,
+            "Goto Previous Splitter",
+        ),
         ("alt+cmd+z", ROLLBACK_LINES, "Rollback Lines"),
         ("ctrl+right", NEXT_TAB, "Select Next Tab"),
         ("cmd+shift+]", NEXT_TAB, "Select Next Tab"),
@@ -2506,6 +2533,26 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
     }
     // In the commit message, before Move to Matching Brace (D-651).
     keymap.bind_first("ctrl+m", SHOW_MESSAGE_HISTORY);
+    // A terminal session's own, ahead of what the keys do elsewhere (S12):
+    // ⌘K clears it (Commit elsewhere), ⌃↓ lists its tabs, ⌃Space
+    // completes; the workbench takes them only with the focus in one.
+    keymap.bind_first("cmd+k", terminal::CLEAR);
+    keymap.bind_first("ctrl+down", terminal::SHOW_TABS);
+    keymap.bind_first("ctrl+space", terminal::COMPLETE);
+    for (action, title) in [
+        (terminal::CLEAR, "Clear Terminal"),
+        (terminal::SHOW_TABS, "Show List of Terminal Tabs"),
+        (terminal::COMPLETE, "Terminal Command Completion"),
+        (terminal::RENAME_SESSION, "Rename Terminal Session…"),
+        (
+            terminal::MOVE_TO_TOOL_WINDOW,
+            "Move Terminal Session to Tool Window",
+        ),
+    ] {
+        if registry.title(&action).is_none() {
+            registry.register_owned(action, title.to_string());
+        }
+    }
     if registry.title(&SHOW_MESSAGE_HISTORY).is_none() {
         registry.register_owned(SHOW_MESSAGE_HISTORY, "Commit Message History…".to_string());
     }
@@ -3462,6 +3509,7 @@ impl Workbench {
             file_move: None,
             pv: project_view::State::with_title(project_title),
             terminal,
+            terminal_focus: None,
             run,
             git,
             hunk_popup: git::HunkPopup::default(),
@@ -5571,6 +5619,13 @@ impl Workbench {
         for (paths, dir) in drops {
             self.move_into(tree, paths, dir);
         }
+        let outs: Vec<(Vec<PathBuf>, (f32, f32))> =
+            self.handle.drop_out_queue.borrow_mut().drain(..).collect();
+        for (paths, at) in outs {
+            for p in paths {
+                self.terminal.drop_path(tree, &p, at);
+            }
+        }
         let tables: Vec<_> = self.editors.table_menus.borrow_mut().drain(..).collect();
         if let Some((view, at, spot)) = tables.into_iter().last() {
             self.show_table_menu(tree, view, at, spot);
@@ -6599,6 +6654,7 @@ impl Workbench {
                 });
             }
             FilePrompt::SshSession => self.terminal.request_ssh(name),
+            FilePrompt::RenameTerminal(view) => self.terminal.rename(tree, view, name),
             FilePrompt::NewDir(dir) => {
                 if let Err(e) = std::fs::create_dir_all(dir.join(name)) {
                     self.notice = Some(format!("Can't create {name}: {e}"));
@@ -7802,6 +7858,12 @@ impl Workbench {
         };
         if let Some((menu, ..)) = self.tab_menu.take() {
             tree.close_overlay(menu);
+        }
+        // A terminal session's tab (S12): the session's menu.
+        let editor = self.editors.docs[i].editor;
+        if self.terminal.is_pane(editor) {
+            self.terminal.show_editor_tab_menu(tree, editor, pos);
+            return;
         }
         let n = self.editors.docs.len();
         let unmodified = self.editors.docs.iter().any(|d| {
@@ -13809,6 +13871,11 @@ impl Workbench {
         self.imports = imports;
     }
 
+    /// Languages' tools' commands, for the Terminal's completion (S12).
+    pub fn set_shell_commands(&mut self, commands: Vec<language::ShellCommand>) {
+        self.terminal.set_shell_commands(commands);
+    }
+
     /// Languages' code for the colour scheme preview (D-592).
     pub fn set_scheme_demos(&mut self, demos: Vec<language::SchemeDemo>) {
         self.scheme_demos = demos;
@@ -14930,14 +14997,21 @@ impl Workbench {
     }
 
     /// Focus the next group (⌥⇥).
-    fn next_splitter(&mut self, tree: &mut WidgetTree) -> bool {
+    fn next_splitter(&mut self, tree: &mut WidgetTree, forward: bool) -> bool {
         if self.other_groups.is_empty() {
             return false;
         }
-        // In the tree's order, after the current one.
+        // In the tree's order, after (or before) the current one.
         let order = self.group_order(tree);
+        let n = order.len();
         let here = order.iter().position(|c| *c == self.editors.container);
-        let next = here.map_or(0, |i| (i + 1) % order.len());
+        let next = here.map_or(0, |i| {
+            if forward {
+                (i + 1) % n
+            } else {
+                (i + n - 1) % n
+            }
+        });
         if let Some(i) = self
             .other_groups
             .iter()
@@ -15047,6 +15121,7 @@ impl Workbench {
             .cloned()
             .collect();
         ws.project_view = self.pv.to_json(&self.root_dir);
+        ws.terminal = self.terminal.to_json(tree);
         ws.branches = self.branch_memory.to_json();
         ws.branches["push"] = self.push_memory.to_json();
         ws.branches["commit_messages"] = serde_json::json!(self.commit_messages);
@@ -15097,6 +15172,7 @@ impl Workbench {
             return;
         };
         self.settings.set_project_values(ws.settings.clone());
+        self.terminal.restore(&ws.terminal);
         let frame = |key: &str| {
             ws.windows[key].as_array().and_then(|a| {
                 let n: Vec<f32> = a
@@ -15457,9 +15533,32 @@ impl Workbench {
         };
         let shown = self.areas[a].shown == Some(w) && self.area_visible(tree, a);
         let root = self.root_dir.clone();
-        let out = self.terminal.sync(tree, shown, &root, self.waker.as_ref());
+        let editor_area = tree.frame(self.groups_box);
+        let out = self
+            .terminal
+            .sync(tree, shown, &root, self.waker.as_ref(), editor_area);
+        self.apply_terminal(tree, out);
+        // Sessions asked back from editor tabs (S12).
+        for pane in self.terminal.take_returning() {
+            self.terminal_back(tree, pane);
+        }
+        self.terminal_focus = self
+            .terminal
+            .focused_session(tree)
+            .map(|v| (v, self.terminal.in_tool_window(v)));
+    }
+
+    /// Do what the Terminal asked (`terminal::Outcome`).
+    fn apply_terminal(&mut self, tree: &mut WidgetTree, out: terminal::Outcome) {
+        let action = Action(format!("toolwindow.{}", "terminal").into());
+        let Some((a, w)) = self.find_tool_window(&action) else {
+            return;
+        };
         if out.hide && self.areas[a].shown == Some(w) {
             self.hide_area(tree, a);
+        }
+        if out.show {
+            self.show_tool_window(tree, &action, true);
         }
         if let Some(n) = out.notice {
             self.notice = Some(n);
@@ -15483,6 +15582,110 @@ impl Workbench {
             self.settings_dialog.show(tree, &self.settings, true);
             self.settings_dialog.select_page(tree, "Tools/Terminal");
         }
+        // Rename Session… (S12): its name asked in the status bar's prompt.
+        if let Some((at, view, title)) = out.rename {
+            let n = title.chars().count();
+            self.file_prompt
+                .show_titled_with(tree, at, "Rename Session", "Name", &title, 0..n);
+            self.file_prompt_for = Some(FilePrompt::RenameTerminal(view));
+        }
+        // Sessions moved to editor tabs (S12), and their tabs' titles.
+        for (pane, title) in out.to_editor {
+            let path = self.root_dir.join(tab_name(&title));
+            let i = self.editors.add_widget(tree, &path, pane);
+            self.editors.docs[i].icon = Some(oxide_ui::icons::tool_window_terminal().clone());
+            self.editors.refresh_tabs(tree);
+            if let Some(view) = tree.children(pane).last().copied() {
+                tree.set_focus(Some(view));
+            }
+        }
+        for (pane, title, busy) in out.editor_titles {
+            let path = self.root_dir.join(tab_name(&title));
+            for g in std::iter::once(&mut self.editors).chain(self.other_groups.iter_mut()) {
+                if let Some(d) = g.docs.iter_mut().find(|d| d.editor == pane) {
+                    d.path = path.clone();
+                    d.working = busy;
+                    g.refresh_tabs(tree);
+                }
+            }
+        }
+    }
+
+    /// A session in an editor tab back to the Terminal tool window (S12):
+    /// its tab taken out (a group left empty goes), the session put in
+    /// the tool window, which shows.
+    fn terminal_back(&mut self, tree: &mut WidgetTree, pane: WidgetId) {
+        if let Some(g) = self.other_groups.iter().position(|g| g.contains(pane)) {
+            self.switch_group(g);
+        }
+        let Some(i) = self.editors.docs.iter().position(|d| d.editor == pane) else {
+            return;
+        };
+        let _ = self.editors.take(tree, i);
+        if self.editors.docs.is_empty() && !self.other_groups.is_empty() {
+            self.remove_current_group(tree);
+        }
+        if self.terminal.take_back(tree, pane) {
+            let action = Action(format!("toolwindow.{}", "terminal").into());
+            self.show_tool_window(tree, &action, true);
+            if let Some(view) = tree.children(pane).last().copied() {
+                tree.set_focus(Some(view));
+            }
+        }
+    }
+
+    /// An action with the focus in a terminal session `view` (S12): ⌘K,
+    /// ⌘F, ⌘G, tab switching, completion, moving and splitting. Whether
+    /// the Terminal took it.
+    fn terminal_action(&mut self, tree: &mut WidgetTree, view: WidgetId, action: &Action) -> bool {
+        let in_tool = self.terminal.in_tool_window(view);
+        if *action == terminal::CLEAR {
+            return self.terminal.clear(tree, view);
+        }
+        if *action == actions::FIND {
+            return self.terminal.find(tree, view);
+        }
+        if (*action == actions::FIND_NEXT || *action == actions::FIND_PREVIOUS)
+            && self.terminal.find_open(view)
+        {
+            return self.terminal.find_step(view, *action == actions::FIND_NEXT);
+        }
+        if *action == terminal::COMPLETE {
+            return self.terminal.complete(tree, view);
+        }
+        if *action == terminal::MOVE_TO_TOOL_WINDOW {
+            return in_tool.is_none() && self.terminal.request_return(view);
+        }
+        if *action == terminal::RENAME_SESSION {
+            let out = self.terminal.act(tree, view, action);
+            self.apply_terminal(tree, out);
+            return true;
+        }
+        let Some(several) = in_tool else {
+            return false;
+        };
+        if *action == NEXT_TAB || *action == PREVIOUS_TAB {
+            return self.terminal.cycle(tree, view, *action == NEXT_TAB);
+        }
+        if *action == terminal::SHOW_TABS {
+            return self.terminal.show_tab_list(tree, view);
+        }
+        if *action == terminal::MOVE_TO_EDITOR
+            || *action == actions::SPLIT_RIGHT
+            || *action == actions::SPLIT_DOWN
+            || (*action == actions::UNSPLIT && several)
+        {
+            let out = self.terminal.act(tree, view, action);
+            self.apply_terminal(tree, out);
+            return true;
+        }
+        if (*action == actions::NEXT_SPLITTER || *action == terminal::PREVIOUS_SPLITTER) && several
+        {
+            return self
+                .terminal
+                .go_to_splitter(tree, *action == actions::NEXT_SPLITTER);
+        }
+        false
     }
 
     /// The File Cache Conflict dialog (D-126): a file with unsaved edits
@@ -21488,6 +21691,12 @@ impl Workbench {
             self.unless_safe(safe_mode::Held::Action(action.clone()));
             return true;
         }
+        // The focus in a terminal session: its own first (S12).
+        if let Some(view) = self.terminal.focused_session(tree)
+            && self.terminal_action(tree, view, action)
+        {
+            return true;
+        }
         // A language's editor command in its files (D-675), and its Insert
         // popup on Generate (D-676): only in the editor that has the focus
         // (D-683), and where the command applies (on a link, ⌘B is Go to
@@ -21952,8 +22161,8 @@ impl Workbench {
             return self.split_editor(tree, dir);
         } else if *action == actions::UNSPLIT {
             return self.unsplit(tree);
-        } else if *action == actions::NEXT_SPLITTER {
-            return self.next_splitter(tree);
+        } else if *action == actions::NEXT_SPLITTER || *action == terminal::PREVIOUS_SPLITTER {
+            return self.next_splitter(tree, *action == actions::NEXT_SPLITTER);
         } else if *action == CLOSE_TAB
             && tree
                 .focused()
@@ -22777,6 +22986,48 @@ impl WindowDelegate for Workbench {
     }
 
     fn validate_action(&self, action: &Action) -> bool {
+        // A terminal session's (S12), with the focus in one.
+        if let Some((_, in_tool)) = self.terminal_focus {
+            if [
+                terminal::CLEAR,
+                terminal::COMPLETE,
+                terminal::RENAME_SESSION,
+            ]
+            .contains(action)
+                || *action == actions::FIND
+            {
+                return true;
+            }
+            if *action == terminal::MOVE_TO_TOOL_WINDOW {
+                return in_tool.is_none();
+            }
+            if let Some(several) = in_tool {
+                if [terminal::MOVE_TO_EDITOR, terminal::SHOW_TABS].contains(action)
+                    || *action == actions::SPLIT_RIGHT
+                    || *action == actions::SPLIT_DOWN
+                {
+                    return true;
+                }
+                if several
+                    && (*action == actions::UNSPLIT
+                        || *action == actions::NEXT_SPLITTER
+                        || *action == terminal::PREVIOUS_SPLITTER)
+                {
+                    return true;
+                }
+            }
+        } else if [
+            terminal::CLEAR,
+            terminal::COMPLETE,
+            terminal::RENAME_SESSION,
+            terminal::MOVE_TO_EDITOR,
+            terminal::MOVE_TO_TOOL_WINDOW,
+            terminal::SHOW_TABS,
+        ]
+        .contains(action)
+        {
+            return false;
+        }
         // The commit message box's (D-651): ⌃M before Move to Matching
         // Brace, which `perform` falls through to elsewhere.
         if *action == SHOW_MESSAGE_HISTORY {
@@ -23007,7 +23258,9 @@ impl WindowDelegate for Workbench {
             || ((*action == actions::SHOW_LANGUAGE_SERVICES
                 || *action == actions::RESTART_LANGUAGE_SERVERS)
                 && self.services.has_servers())
-            || ((*action == actions::UNSPLIT || *action == actions::NEXT_SPLITTER)
+            || ((*action == actions::UNSPLIT
+                || *action == actions::NEXT_SPLITTER
+                || *action == terminal::PREVIOUS_SPLITTER)
                 && !self.other_groups.is_empty())
             || ((*action == actions::FIND || *action == actions::REPLACE)
                 && self.editors.active().is_some())
@@ -23624,6 +23877,12 @@ impl WindowDelegate for Workbench {
         path: std::path::PathBuf,
         pos: Option<(f32, f32)>,
     ) -> bool {
+        // On a terminal: its path typed there, or a session in it (S12).
+        if let Some(at) = pos
+            && self.terminal.drop_path(tree, &path, at)
+        {
+            return true;
+        }
         self.agents.drop_file(tree, path, pos)
     }
 

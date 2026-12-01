@@ -59,6 +59,9 @@ impl Language for Rust {
         LanguageContributions {
             // Its words for the spellchecker (D-723).
             dictionary: vec![include_str!("dictionary.dic")],
+            // Cargo's and rustup's commands, for the Terminal's completion
+            // (S12).
+            shell_commands: tooling::shell::commands(),
             // rust-analyzer's own requests (D-595).
             server_requests: requests::requests(),
             // Change Signature's reading of functions and calls (D-603).

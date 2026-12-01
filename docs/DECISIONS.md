@@ -10954,6 +10954,55 @@ The folder panel is a sheet whose answer comes later, after the event that asked
 
 A list editor is a group holding a toolbar of buttons and a list box of rows; virtual children were all the widget's own, so the buttons and rows would have been siblings of their toolbar and list. Now a virtual child that another virtual child names in its `children` is that one's child, not the widget's (`WidgetTree::access_node`). Nothing else used virtual children that way, so nothing else changed. Tested by `list_editor::tests::accessibility_has_a_toolbar_and_a_list_of_rows` (the group's two children, the buttons by name, the rows with their selection, Remove pressed by assistive technology).
 
+### D-786 · Terminal splits: groups of tabs, as IntelliJ's tool window content (S12)
+
+- **What:** the Terminal's sessions are in groups (`terminal.rs`, `Group`): one group shows its tabs in the tool window's header as before; once split, the header's tabs hide and each group shows its own small row of tabs over its sessions. Split Right/Down start a session beside the one chosen, in its folder now; Split and Move Right/Down move the tab (only with others left in its group); a tab dragged onto a quarter at a group's edge splits there (before or after it), into a group moves it, onto another group's tabs puts it at that slot; Unsplit moves a group's tabs into the first group on the other side of its split; a group emptied goes and the other side of its split takes its room. Go to Next Splitter (⌥⇥) and a new Go to Previous Splitter (⌥⇧⇥, `editor.previousSplitter`, which editor groups now take too) move between them. Splits are kit `split`s with a 1 px line, not animated (the editor's slide isn't needed for a tool window's content). A tint (`DropHint`, `DROP_FILL`/`DROP_EDGE`) shows where a dragged tab would land.
+- **Why:** IntelliJ's terminal splits its tool window content this way, each part with its own tabs. Keeping the single group's tabs in the header keeps today's look unchanged until a split.
+- **Revisit:** if splits should be remembered across restarts (IntelliJ doesn't), or the split's line should slide.
+
+### D-787 · Terminal menus and renaming (S12)
+
+- **What:** a tab's right-click: New Session, Rename Session…, Move to Editor, Split Right/Down, Split and Move Right/Down, Unsplit, Close Tab, Close Other Tabs, Close All Tabs. A right-click in a session (`TerminalView::take_menu`, unless the program has the mouse): Copy, Paste, Select All, Find…, Clear Terminal, then the session's rows. Rename Session… asks in the status bar's prompt, as other renames (`FilePrompt::RenameTerminal`); a name given replaces the base-and-number title and the program's title; an empty one gives the own name back. Tabs switch with ⌃→/⌃← (`NEXT_TAB`/`PREVIOUS_TAB`, taken by the terminal when its session has the focus) and ⌃↓ lists them (`terminal.showTabs`, IntelliJ's Show List of Tabs).
+- **Why:** IntelliJ's terminal menus and keys; the status bar prompt is how OxIDE asks for every name.
+
+### D-788 · A terminal session in an editor tab (S12)
+
+- **What:** Move to Editor (⌥⇧↩ in a session, its menus, or its tab dragged onto the editor area) moves the session's pane into an editor tab (`EditorArea::add_widget`, the terminal icon, the session's title); the session keeps running, since the widget moves rather than restarts. Move to Terminal Tool Window (the editor tab's menu, which is the session's, or the action) takes it back into the current group. Closing the editor tab ends the session. Title and spinner changes reach the editor tab (`Outcome::editor_titles`).
+- **Why:** IntelliJ's Move to Editor; a CLI agent run in the terminal gets the editor's room.
+
+### D-789 · Search in the terminal (S12)
+
+- **What:** ⌘F with the focus in a session opens a find bar over it (`terminal/find.rs`), the editor find bar's options (Match Case, Words, Regex, `find::Query`), a count, ↑ ↓ ×. It searches everything the session holds, the scrollback too, a long line wrapped over rows as one (`Session::find`); every match is highlighted (`theme::SEARCH_MATCH`) and the current one is the selection (⌘C copies it). A new query goes to the newest match; Enter and ⌘G go up, ⇧Enter and ⇧⌘G down, wrapping, as the Run console's (D-176). New output searches again at most every 250 ms, keeping the current match by its line from the scrollback's top. A one-line selection seeds the query; the last query is the next bar's.
+- **Why:** IntelliJ's terminal search, newest first as JediTerm's and OxIDE's console's.
+- **Revisit:** on very long, fast output the re-search holds the terminal's lock a few ms every 250 ms; move it to a worker if that shows.
+
+### D-790 · ⌘K clears the terminal, without taking Commit (S12)
+
+- **What:** `terminal.clear` is bound first on ⌘K (`Keymap::bind_first`), and the workbench takes it only with the focus in a session; anywhere else it falls through to Commit. Clearing (`Session::clear`) scrolls the cursor's line to the top and drops the rest and the scrollback (JediTerm's Clear Buffer keeping the prompt); it does nothing on the alternate screen. ⌃↓ and ⌃Space (D-791) are bound first the same way, over Method Down and Basic Completion.
+
+### D-791 · Terminal command completion without shell integration (S12)
+
+- **What:** a popup at the prompt as you type a word (setting `terminal.completion`, on), or on ⌃Space: commands (`PATH`'s executables, scanned once on a thread; builtins), subcommands and options from command specs (`language::ShellCommand`: the platform's `git`, `cd`, `pushd`; languages' through the new `LanguageContributions::shell_commands`, Rust's `cargo` and `rustup` in `oxide-lang-rust/src/tooling/shell.rs`, static data, nothing run), branches read from the repository's files, files and folders from the shell's current folder. ↑↓, Enter/Tab, Escape; a space closes it.
+- **How the line is known:** from the grid. The view notes the cursor when the first key goes to an idle shell (not busy, not the alternate screen) and forgets it when a line is sent (Enter, ⌃C, ⌃D, ⌃L, ⌃U); the text from there to the cursor is the line (`TerminalView::command_line`). No scripts are injected into the user's shell.
+- **Why:** RustRover's reworked terminal completes through its shell integration scripts (ZDOTDIR and rc-file wrappers emitting marks); OxIDE's alacritty model has no hook for unknown OSC marks without replacing its I/O loop, and rewriting users' shell start-up risks breaking their terminal. Reading the grid works in any shell. **Not as RustRover:** no aliases or shell functions (only the shell knows them), and specs only for the commands named above (RustRover ships hundreds); a prompt redrawn under the cursor after typing began (rare) may confuse it until the next line.
+- **Revisit:** with shell integration (also wanted for separators between commands, a Low gap), take the line and aliases from it.
+
+### D-792 · Files dropped on the terminal (S12)
+
+- **What:** a file dropped on a shown session (from the Finder, or rows dragged out of the Project view: new `TreeView::on_drop_out`) is pasted there, single-quoted when it has anything the shell treats specially, followed by a space; dropped on a group's tabs, a new session starts in that folder (a file's own folder).
+
+### D-793 · Terminal sessions kept across restarts (S12)
+
+- **What:** the workspace state's `terminal` keeps each session's given name, its shell if chosen from the ⌄ menu, its folder now (`Session::current_dir`: `proc_pidinfo` on macOS, `/proc/<pid>/cwd` on Linux) and which was selected; the next time the Terminal shows, they start again there. Agents' commands, SSH sessions and ended sessions aren't kept; sessions in editor tabs come back in the tool window; splits aren't kept. Sessions not started yet this run are saved as they were, so a run that never opened the Terminal loses nothing.
+- **Not kept:** the output (IntelliJ doesn't restore it either), and per-tab command history: IntelliJ gives restored tabs a history file each, which cuts their commands off from the shell's own history file (a long-standing complaint). OxIDE leaves history to the shell, which saves it when the session closes. A question for Chris.
+
+### D-794 · Terminal S12: how it was checked
+
+- **Tests:** `terminal::tests::sessions_split_move_rename_and_are_kept` (real `/bin/sh` sessions with a scratch `HOME` and `HISTFILE`: split and move, splitters, unsplit, split down, an emptied group removed, move to editor and back, rename, kept and started again with their names), `find_searches_the_scrollback_and_clear_empties_it`, `terminal::find::tests`, `terminal::completion::tests` (words, quoting, insertion, commands/subcommands/options/branches/paths on a fixture repository), `oxide-terminal`'s `the_command_line_is_what_was_typed_at_the_prompt` and `clear_keeps_the_cursor_line_at_the_top`, and the state round trip.
+- **Live (headless snapshots** of a copy of `fixtures/axum-service` under `/tmp/oxide-s12/terminal/`, a scratch `OXIDE_STATE_DIR` whose settings set `/bin/bash` with a scratch `HOME` and `HISTFILE`): ⌘F typed "needle" highlights both matches, the newest selected, "2/2"; typing `git s` shows show, stash, status, switch with their descriptions; `cd src`, Rename Session… "Server", quit, then a second run starts "Server" again in `src`; Split Right (in `src`), ⌘T and Split Down give three groups with their own tabs; Move to Editor puts the session in an editor tab, and a file with a space dropped on it is typed as `'…/my file.txt'`; the tab's and the session's right-click menus. A sessions-only finding: the Terminal's shown state is restored too, so a script's `action:toolwindow.terminal` hides it on a second run (not a bug; scratch state per run).
+- **Checks:** `cargo clippy` clean; `cargo test --workspace` green (after moving Rust's specs under `src/tooling/` and a fixture's `Cargo.toml` out of a platform test, both caught by `profile_boundary`); the terminal and tree tests under `OXIDE_VERIFY_LAYOUT=panic`; `editor-spike` and `kit-spike --verify-partial`: 0 differing pixels.
+- **Not verified:** a real mouse drag of a tab to an edge or the editor area and from the Project view (snapshots can't hold a drag across widgets this way; the drop logic is unit-tested through `split`/`move_to_editor` and the tree's `on_drop_out` is exercised only by its code path), the popup's keys in a live window, and Linux's `/proc` folder.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

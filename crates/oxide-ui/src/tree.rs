@@ -645,6 +645,7 @@ pub struct TreeView {
     on_select: Option<OpenNodeCallback>,
     /// A row dropped on a folder (D-248): the row's file, the folder.
     on_drop: Option<DropCallback>,
+    on_drop_out: Option<DropOutCallback>,
     /// A row pressed, maybe being dragged.
     drag: Option<Drag>,
     /// Rows can be selected together (D-251, opt-in): the other selected
@@ -796,6 +797,8 @@ pub type OpenNodeCallback = Box<dyn FnMut(&mut EventCx, u32)>;
 /// (window px; D-244).
 pub type MenuCallback = Box<dyn FnMut(&mut EventCx, PathBuf, (f32, f32))>;
 pub type DropCallback = Box<dyn FnMut(&mut EventCx, Vec<PathBuf>, PathBuf)>;
+/// Rows dragged out of the view and let go there (window px).
+pub type DropOutCallback = Box<dyn FnMut(&mut EventCx, Vec<PathBuf>, (f32, f32))>;
 
 /// A row pressed (D-248): which node, where; dragging once the mouse has
 /// moved [`DRAG_START`]; the folder it would go into.
@@ -861,6 +864,7 @@ impl TreeView {
             on_menu: None,
             on_select: None,
             on_drop: None,
+            on_drop_out: None,
             drag: None,
             multi: false,
             extra: Vec::new(),
@@ -1092,6 +1096,17 @@ impl TreeView {
     /// a file). Not the root, not into itself or where it already is.
     pub fn on_drop(mut self, f: impl FnMut(&mut EventCx, Vec<PathBuf>, PathBuf) + 'static) -> Self {
         self.on_drop = Some(Box::new(f));
+        self
+    }
+
+    /// Rows dragged out of the view (with `on_drop` set) and let go
+    /// elsewhere in the window: `f` gets their files and where (window
+    /// px), e.g. a terminal typing their paths (S12).
+    pub fn on_drop_out(
+        mut self,
+        f: impl FnMut(&mut EventCx, Vec<PathBuf>, (f32, f32)) + 'static,
+    ) -> Self {
+        self.on_drop_out = Some(Box::new(f));
         self
     }
 
@@ -2729,8 +2744,23 @@ impl Widget for TreeView {
                 }
                 true
             }
-            Event::MouseUp { .. } if self.drag.is_some() => {
+            Event::MouseUp { pos, .. } if self.drag.is_some() => {
                 let d = self.drag.take().unwrap();
+                let b = cx.bounds();
+                let outside =
+                    pos.0 < b.x || pos.0 >= b.x + b.w || pos.1 < b.y || pos.1 >= b.y + b.h;
+                if d.active && d.target.is_none() && outside && self.on_drop_out.is_some() {
+                    let files: Vec<PathBuf> = self
+                        .dragged(d.node)
+                        .into_iter()
+                        .map(|n| self.tree.root.join(self.tree.path(n)))
+                        .collect();
+                    if let Some(f) = &mut self.on_drop_out {
+                        f(cx, files, *pos);
+                    }
+                    self.toggle_on_up = None;
+                    return true;
+                }
                 if let Some(dir) = d.target {
                     self.repaint_node(cx, Some(dir));
                     let from: Vec<PathBuf> = self

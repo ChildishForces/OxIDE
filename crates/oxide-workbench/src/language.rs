@@ -93,6 +93,50 @@ pub struct NewItem {
 pub type NewItemFn = fn(dir: &Path, name: &str, kind: usize) -> Result<Vec<PathBuf>, String>;
 
 /// What a language adds to the workbench.
+/// A command the Terminal completes (S12): its subcommands and options,
+/// and what its arguments are; the platform's own and languages' tools
+/// (`LanguageContributions::shell_commands`).
+#[derive(Clone, Copy, Debug)]
+pub struct ShellCommand {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub subcommands: &'static [ShellSubcommand],
+    /// Options anywhere after the command.
+    pub options: &'static [ShellOption],
+    /// What follows it, without a subcommand.
+    pub args: ShellArgs,
+}
+
+/// A subcommand (`cargo build`): its names (an alias after the first),
+/// what it does, its own options and arguments.
+#[derive(Clone, Copy, Debug)]
+pub struct ShellSubcommand {
+    pub names: &'static [&'static str],
+    pub description: &'static str,
+    pub options: &'static [ShellOption],
+    pub args: ShellArgs,
+}
+
+/// An option: its spellings (`-r`, `--release`) and what it does.
+#[derive(Clone, Copy, Debug)]
+pub struct ShellOption {
+    pub names: &'static [&'static str],
+    pub description: &'static str,
+}
+
+/// What a command's arguments are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellArgs {
+    /// Files and folders.
+    Paths,
+    /// Folders only (`cd`).
+    Folders,
+    /// The repository's branches, then files and folders (`git switch`).
+    Branches,
+    /// Nothing to complete.
+    Nothing,
+}
+
 #[derive(Default)]
 pub struct LanguageContributions {
     /// tree-sitter grammars (preferred over `highlighters`).
@@ -134,6 +178,8 @@ pub struct LanguageContributions {
     pub config_types: Vec<crate::run_configs::ConfigType>,
     /// Its comment syntax (D-251).
     pub comments: Vec<CommentContribution>,
+    /// Its tools' commands, for the Terminal's completion (S12).
+    pub shell_commands: Vec<ShellCommand>,
     /// What types in pairs in its files, where not the usual `()[]{}`
     /// and `"` (D-583).
     pub pairs: Vec<PairsContribution>,
@@ -1871,6 +1917,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         }
         all.config_types.extend(c.config_types);
         all.comments.extend(c.comments);
+        all.shell_commands.extend(c.shell_commands);
         all.pairs.extend(c.pairs);
         all.keys.extend(c.keys);
         all.commands.extend(c.commands);

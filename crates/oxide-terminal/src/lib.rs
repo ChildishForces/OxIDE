@@ -193,6 +193,12 @@ pub struct Session {
     pub exit_code: Option<i32>,
     /// The folder the shell started in (relative file links resolve here).
     pub cwd: std::path::PathBuf,
+    /// Bumped whenever what the terminal holds changes (output, a notice
+    /// printed, a clear): a search runs again (S12).
+    pub version: u64,
+    /// The program's process id: its working folder (sessions restored,
+    /// completion's paths; S12).
+    pid: Option<i32>,
     /// The pty (a duplicate of its descriptor) and the shell's process id,
     /// to tell whether a command runs in the foreground.
     #[cfg(unix)]
@@ -264,6 +270,10 @@ impl Session {
         let cell = (8, 16);
         let pty = tty::new(&options, window_size(size, cell), 0)?;
         #[cfg(unix)]
+        let pid = Some(pty.child().id() as i32);
+        #[cfg(not(unix))]
+        let pid = None;
+        #[cfg(unix)]
         let foreground = pty
             .file()
             .try_clone()
@@ -296,6 +306,8 @@ impl Session {
             exited: false,
             exit_code: None,
             cwd: cwd.to_path_buf(),
+            version: 0,
+            pid,
             #[cfg(unix)]
             foreground,
         })
@@ -337,10 +349,106 @@ impl Session {
 
     /// Write `text` into the terminal as if the program had printed it
     /// (e.g. "Process finished with exit code 0", D-142).
-    pub fn print(&self, text: &str) {
+    pub fn print(&mut self, text: &str) {
         let mut parser: alacritty_terminal::vte::ansi::Processor =
             alacritty_terminal::vte::ansi::Processor::new();
         parser.advance(&mut *self.term.lock(), text.as_bytes());
+        self.version += 1;
+    }
+
+    /// The folder the program works in now (`cd` moves it): where a
+    /// restored session starts again, and what completion's paths are
+    /// relative to (S12). `None` where it can't be told.
+    pub fn current_dir(&self) -> Option<std::path::PathBuf> {
+        let pid = self.pid?;
+        if self.exited {
+            return None;
+        }
+        process_dir(pid)
+    }
+
+    /// Clear the terminal (⌘K, S12), as IntelliJ's Clear Buffer: the
+    /// scrollback and the screen go, the line the cursor is on (the
+    /// prompt) moves to the top and stays. Nothing on the alternate screen
+    /// (a full-screen program's). Returns whether it cleared.
+    pub fn clear(&mut self) -> bool {
+        use alacritty_terminal::vte::ansi::{ClearMode, Handler};
+        let mut term = self.term.lock();
+        if term.mode().contains(TermMode::ALT_SCREEN) {
+            return false;
+        }
+        term.scroll_display(Scroll::Bottom);
+        let cursor = term.grid().cursor.point;
+        if cursor.line.0 > 0 {
+            term.scroll_up(cursor.line.0 as usize);
+            term.goto(0, cursor.column.0);
+        }
+        term.clear_screen(ClearMode::Saved);
+        term.selection = None;
+        drop(term);
+        self.version += 1;
+        true
+    }
+
+    /// Every match of `matcher` in what the terminal holds, scrollback
+    /// first (S12): `matcher` gets each line as shown (rows a long line
+    /// wrapped onto joined; trailing blanks left out) and gives char
+    /// ranges in it. Matches come in order, top to bottom.
+    pub fn find(&self, matcher: &dyn Fn(&str) -> Vec<std::ops::Range<usize>>) -> Vec<Found> {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let cols = grid.columns();
+        let (top, bottom) = (grid.topmost_line().0, grid.bottommost_line().0);
+        let mut out = Vec::new();
+        let mut text = String::new();
+        let mut cells: Vec<GridPos> = Vec::new();
+        let mut line = top;
+        while line <= bottom {
+            text.clear();
+            cells.clear();
+            loop {
+                let row = &grid[Line(line)];
+                for c in 0..cols {
+                    let cell = &row[Column(c)];
+                    if cell
+                        .flags
+                        .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                    {
+                        continue;
+                    }
+                    text.push(if cell.c == '\t' || cell.c == '\0' {
+                        ' '
+                    } else {
+                        cell.c
+                    });
+                    cells.push(GridPos { line, col: c });
+                }
+                let wraps = cols > 0 && row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+                line += 1;
+                if !wraps || line > bottom {
+                    break;
+                }
+            }
+            let trimmed = text.trim_end();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let n = trimmed.chars().count();
+            for r in matcher(trimmed) {
+                if r.start < r.end && r.end <= n {
+                    out.push(Found {
+                        start: cells[r.start],
+                        end: cells[r.end - 1],
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// Lines in the scrollback, above the screen.
+    pub fn history_size(&self) -> usize {
+        self.term.lock().grid().history_size()
     }
 
     /// Everything the terminal holds, scrollback first, as plain text
@@ -372,7 +480,10 @@ impl Session {
         let mut changed = false;
         while let Ok(e) = self.events.try_recv() {
             match e {
-                TermEvent::Wakeup => changed = true,
+                TermEvent::Wakeup => {
+                    changed = true;
+                    self.version += 1;
+                }
                 TermEvent::Title(t) => self.title = t,
                 TermEvent::ResetTitle => self.title.clear(),
                 TermEvent::Bell => self.bell = true,
@@ -404,6 +515,74 @@ impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.notifier.0.send(Msg::Shutdown);
     }
+}
+
+/// A process's working folder (macOS: `proc_pidinfo`; Linux: `/proc`).
+#[cfg(target_os = "macos")]
+fn process_dir(pid: i32) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: a plain C struct, filled by the kernel; zeroes are valid.
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as i32;
+    // SAFETY: `info` is as large as `size` says, and lives across the call.
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            (&mut info as *mut libc::proc_vnodepathinfo).cast(),
+            size,
+        )
+    };
+    if n != size {
+        return None;
+    }
+    let bytes: Vec<u8> = info
+        .pvi_cdir
+        .vip_path
+        .iter()
+        .flatten()
+        .map(|&c| c as u8)
+        .take_while(|&b| b != 0)
+        .collect();
+    let path = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&bytes));
+    path.is_dir().then_some(path)
+}
+
+#[cfg(target_os = "linux")]
+fn process_dir(pid: i32) -> Option<std::path::PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn process_dir(_pid: i32) -> Option<std::path::PathBuf> {
+    None
+}
+
+/// A cell of the terminal: its grid line (0 the screen's top, negative
+/// into the scrollback) and column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GridPos {
+    pub line: i32,
+    pub col: usize,
+}
+
+/// A search's match (S12): its first and last cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub start: GridPos,
+    pub end: GridPos,
+}
+
+/// What the user last sent to the program (completion follows typing; S12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    /// Characters typed.
+    Text,
+    /// Backspace.
+    Delete,
+    /// Anything else (Enter, arrows, control keys, a paste).
+    Other,
 }
 
 fn window_size(size: Size, cell: (u16, u16)) -> WindowSize {
@@ -780,6 +959,18 @@ pub struct TerminalView {
     options: TerminalOptions,
     /// Escape asked to leave for the editor (`escape_to_editor`).
     leave: bool,
+    /// A search's matches (S12), top to bottom, highlighted; the current
+    /// one is also the selection.
+    search: Vec<Found>,
+    search_current: Option<usize>,
+    /// A right-click asked for the context menu, there (window px).
+    menu: Option<(f32, f32)>,
+    /// What the user last sent, since [`TerminalView::take_input`].
+    input: Option<Input>,
+    /// Where the command line being typed starts (S12): the cursor when
+    /// the first key went to the shell at its prompt, as a line from the
+    /// scrollback's top and a column. Cleared when a line is sent.
+    command_start: Option<(i64, usize)>,
 }
 
 /// Opens a file a link points at: its path and 1-based line and column.
@@ -820,7 +1011,171 @@ impl TerminalView {
             bar_drawn: (0, 0),
             options: TerminalOptions::default(),
             leave: false,
+            search: Vec::new(),
+            search_current: None,
+            menu: None,
+            input: None,
+            command_start: None,
         }
+    }
+
+    /// A search's matches (S12; top to bottom) and the current one, which
+    /// is selected (⌘C copies it). Returns what to repaint.
+    pub fn set_search(&mut self, found: Vec<Found>, current: Option<usize>) -> Vec<Rect> {
+        if found == self.search && current == self.search_current {
+            return Vec::new();
+        }
+        let current = current.filter(|&i| i < found.len());
+        let mut term = self.session.term.lock();
+        let had = self.search_current.is_some();
+        if let Some(f) = current.map(|i| found[i]) {
+            let mut sel = Selection::new(
+                SelectionType::Simple,
+                Point::new(Line(f.start.line), Column(f.start.col)),
+                Side::Left,
+            );
+            sel.update(Point::new(Line(f.end.line), Column(f.end.col)), Side::Right);
+            term.selection = Some(sel);
+        } else if had {
+            term.selection = None;
+        }
+        drop(term);
+        self.search = found;
+        self.search_current = current;
+        vec![self.bounds]
+    }
+
+    /// The search's matches, top to bottom.
+    pub fn search(&self) -> &[Found] {
+        &self.search
+    }
+
+    /// Scroll so `f` shows (in the middle, if it didn't). Returns whether
+    /// it scrolled.
+    pub fn reveal(&mut self, f: Found) -> bool {
+        let mut term = self.session.term.lock();
+        let rows = self.session.size.rows as i32;
+        let offset = term.grid().display_offset() as i32;
+        let history = term.grid().history_size() as i32;
+        let first = -offset;
+        if f.start.line >= first && f.end.line < first + rows {
+            return false;
+        }
+        let want = (rows / 2 - f.start.line).clamp(0, history);
+        if want == offset {
+            return false;
+        }
+        term.scroll_display(Scroll::Delta(want - offset));
+        true
+    }
+
+    /// Clear the terminal (⌘K, S12; [`Session::clear`]). Returns what to
+    /// repaint.
+    pub fn clear(&mut self) -> Vec<Rect> {
+        if !self.session.clear() {
+            return Vec::new();
+        }
+        self.command_start = None;
+        self.rows.clear();
+        let _ = self.damage();
+        vec![self.bounds]
+    }
+
+    /// A right-click asked for the context menu since the last call, there
+    /// (window px).
+    pub fn take_menu(&mut self) -> Option<(f32, f32)> {
+        self.menu.take()
+    }
+
+    /// What the user sent to the program since the last call (S12).
+    pub fn take_input(&mut self) -> Option<Input> {
+        self.input.take()
+    }
+
+    /// Type `text` into the program as if typed (completion's choice).
+    pub fn type_text(&mut self, text: &str) {
+        self.send(text.as_bytes().to_vec());
+        self.input = Some(Input::Other);
+    }
+
+    /// Paste `text` (a dropped file's path, S12): bracketed when the
+    /// program asks.
+    pub fn paste_text(&mut self, text: &str) {
+        self.paste(text);
+    }
+
+    /// The selection's text, if any (Find starts with it).
+    pub fn selected_text(&self) -> Option<String> {
+        self.session.term.lock().selection_to_string()
+    }
+
+    /// Whether the selection holds anything (Copy in the menu).
+    pub fn has_selection(&self) -> bool {
+        self.session
+            .term
+            .lock()
+            .selection
+            .as_ref()
+            .is_some_and(|s| !s.is_empty())
+    }
+
+    /// Whether a full-screen program has the alternate screen (Clear does
+    /// nothing then).
+    pub fn on_alternate_screen(&self) -> bool {
+        self.mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    /// The command line typed at the shell's prompt so far, up to the
+    /// cursor, and the cursor's cell (window px): completion's (S12).
+    /// `None` while a command runs, on the alternate screen, or when where
+    /// the line starts isn't known (nothing typed at this prompt yet).
+    pub fn command_line(&self) -> Option<(String, Rect)> {
+        let (abs, col) = self.command_start?;
+        if self.session.busy() || self.session.exited {
+            return None;
+        }
+        let term = self.session.term.lock();
+        if term.mode().contains(TermMode::ALT_SCREEN) {
+            return None;
+        }
+        let grid = term.grid();
+        let line = abs - grid.history_size() as i64;
+        let cursor = grid.cursor.point;
+        if line < grid.topmost_line().0 as i64
+            || (line, col) > (cursor.line.0 as i64, cursor.column.0)
+        {
+            return None;
+        }
+        let start = Point::new(Line(line as i32), Column(col));
+        let text = if (line, col) == (cursor.line.0 as i64, cursor.column.0) {
+            String::new()
+        } else {
+            let end = if cursor.column.0 == 0 {
+                Point::new(cursor.line - 1, grid.last_column())
+            } else {
+                Point::new(cursor.line, cursor.column - 1)
+            };
+            term.bounds_to_string(start, end)
+        };
+        let offset = grid.display_offset() as i32;
+        let row = cursor.line.0 + offset;
+        drop(term);
+        // A wrapped line's text has no line breaks of its own.
+        let text = text.replace('\n', "");
+        let x = ((self.bounds.x + PAD) * self.scale.max(1.0)).round() / self.scale.max(1.0);
+        let rect = Rect::new(
+            x + cursor.column.0 as f32 * self.char_w,
+            self.bounds.y + PAD + row as f32 * self.line_h,
+            self.char_w,
+            self.line_h,
+        );
+        Some((text, rect))
+    }
+
+    /// The width of a cell (logical px): completion's popup lines up with
+    /// the word.
+    pub fn cell_width(&self) -> f32 {
+        self.char_w
     }
 
     /// How it looks and behaves (D-453); whether that changed (then it
@@ -1065,8 +1420,40 @@ impl TerminalView {
     /// Type: back to the bottom of the scrollback, then send.
     fn send(&mut self, bytes: Vec<u8>) {
         self.blink_epoch = std::time::Instant::now();
+        self.note_input(&bytes);
         self.session.term.lock().scroll_display(Scroll::Bottom);
         self.session.write(bytes);
+    }
+
+    /// What `bytes` sent are, for completion (S12): typed characters, a
+    /// backspace, or something else; and the command line's start, the
+    /// cursor when the first key goes to the shell at its prompt.
+    fn note_input(&mut self, bytes: &[u8]) {
+        let kind = if bytes == b"\x7f" || bytes == b"\x08" {
+            Input::Delete
+        } else if !bytes.is_empty() && bytes.iter().all(|&b| b >= 0x20 && b != 0x7f) {
+            Input::Text
+        } else {
+            Input::Other
+        };
+        self.input = Some(kind);
+        if self.command_start.is_none() && !self.session.busy() {
+            let term = self.session.term.lock();
+            if !term.mode().contains(TermMode::ALT_SCREEN) {
+                let grid = term.grid();
+                let c = grid.cursor.point;
+                self.command_start =
+                    Some((grid.history_size() as i64 + c.line.0 as i64, c.column.0));
+            }
+        }
+        // A line sent, interrupted or the screen redrawn: the next prompt
+        // starts afresh.
+        if bytes
+            .iter()
+            .any(|&b| matches!(b, b'\r' | b'\n' | 0x03 | 0x04 | 0x0c | 0x15))
+        {
+            self.command_start = None;
+        }
     }
 
     /// The bytes for an editing action, as a terminal sends for its keys.
@@ -1204,6 +1591,28 @@ impl Widget for TerminalView {
         let selection = content.selection;
         let cursor = content.cursor;
         let colors = content.colors;
+        // The search's matches on screen (S12), as each row's column
+        // ranges.
+        let mut found: Vec<Vec<(usize, usize)>> = vec![Vec::new(); rows];
+        if !self.search.is_empty() {
+            let first = -offset;
+            let last = first + rows as i32 - 1;
+            let from = self.search.partition_point(|f| f.end.line < first);
+            for f in self.search[from..]
+                .iter()
+                .take_while(|f| f.start.line <= last)
+            {
+                for line in f.start.line.max(first)..=f.end.line.min(last) {
+                    let a = if line == f.start.line { f.start.col } else { 0 };
+                    let b = if line == f.end.line {
+                        f.end.col
+                    } else {
+                        cols.saturating_sub(1)
+                    };
+                    found[(line + offset) as usize].push((a, b));
+                }
+            }
+        }
         // Rows of (char, fg, bg, flags), from the display iterator.
         let mut grid: Vec<Vec<CellDraw>> = vec![Vec::with_capacity(cols); rows];
         for cell in content.display_iter {
@@ -1217,6 +1626,10 @@ impl Widget for TerminalView {
                 std::mem::swap(&mut fg, &mut bg);
                 fg = fg.or(Some(theme::BG.get()));
                 bg = bg.or(Some(FOREGROUND.get()));
+            }
+            let col = cell.point.column.0;
+            if found[row].iter().any(|&(a, b)| a <= col && col <= b) {
+                bg = Some(theme::SEARCH_MATCH.get());
             }
             if selection.is_some_and(|r| r.contains(cell.point)) {
                 bg = Some(theme::SELECTION.get());
@@ -1580,6 +1993,14 @@ impl Widget for TerminalView {
                     if let Some(t) = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok()) {
                         self.paste(&t);
                     }
+                    return true;
+                }
+                // A right-click: the terminal's menu (S12), unless the
+                // program wants it.
+                if *button == winit::event::MouseButton::Right
+                    && !self.wants_mouse(cx.modifiers().shift_key())
+                {
+                    self.menu = Some(*pos);
                     return true;
                 }
                 if self.wants_mouse(cx.modifiers().shift_key()) {
@@ -2036,6 +2457,92 @@ mod tests {
         );
         assert!(b < o, "the banner comes before the program's output");
         assert!(text.contains("Process finished with exit code 3"), "{text}");
+    }
+
+    /// The command line typed at a prompt (S12): from where the first key
+    /// went to the idle shell to the cursor, forgotten when it's sent.
+    #[cfg(unix)]
+    #[test]
+    fn the_command_line_is_what_was_typed_at_the_prompt() {
+        let home = std::env::temp_dir().join(format!("oxide-term-line-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let env = [
+            ("HOME".to_string(), home.to_string_lossy().into_owned()),
+            ("PS1".to_string(), "PROMPT$ ".to_string()),
+            ("ENV".to_string(), String::new()),
+            (
+                "HISTFILE".to_string(),
+                home.join("h").to_string_lossy().into_owned(),
+            ),
+        ];
+        let s = Session::spawn_program(
+            &home,
+            "/bin/sh",
+            &["-i".into()],
+            &env,
+            "sh",
+            None,
+            Arc::new(|| {}),
+        )
+        .expect("spawn");
+        let mut v = TerminalView::new(s);
+        let wait = |v: &mut TerminalView, f: &dyn Fn(&TerminalView) -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                v.session.drain();
+                if f(v) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            false
+        };
+        assert!(wait(&mut v, &|v| v.session.text().contains("PROMPT$")));
+        assert_eq!(v.command_line(), None, "nothing typed yet");
+        let here = v.session.current_dir().expect("its folder");
+        assert_eq!(here.canonicalize().unwrap(), home.canonicalize().unwrap());
+        v.send(b"git sw".to_vec());
+        assert_eq!(v.take_input(), Some(Input::Text));
+        assert!(wait(&mut v, &|v| v
+            .command_line()
+            .is_some_and(|(t, _)| t == "git sw")));
+        v.send(b"\x7f".to_vec());
+        assert_eq!(v.take_input(), Some(Input::Delete));
+        assert!(wait(&mut v, &|v| v
+            .command_line()
+            .is_some_and(|(t, _)| t == "git s")));
+        // Sent (⌃C here): forgotten until the next key.
+        v.send(b"\x03".to_vec());
+        assert_eq!(v.take_input(), Some(Input::Other));
+        assert_eq!(v.command_line(), None);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// ⌘K (S12): the scrollback and screen cleared, the cursor's line kept
+    /// at the top.
+    #[test]
+    fn clear_keeps_the_cursor_line_at_the_top() {
+        let mut s = Session::spawn_program(
+            &std::env::temp_dir(),
+            "/bin/sh",
+            &["-c".into(), "sleep 5".into()],
+            &[],
+            "test",
+            None,
+            Arc::new(|| {}),
+        )
+        .expect("spawn");
+        for i in 0..60 {
+            s.print(&format!("row {i}\r\n"));
+        }
+        s.print("prompt> typed");
+        assert!(s.history_size() > 0);
+        assert!(s.clear());
+        assert_eq!(s.history_size(), 0);
+        assert_eq!(s.text(), "prompt> typed");
+        let term = s.term.lock();
+        assert_eq!(term.grid().cursor.point.line, Line(0));
+        assert_eq!(term.grid().cursor.point.column, Column(13));
     }
 
     /// A real shell: what it prints reaches the grid.

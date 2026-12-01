@@ -156,6 +156,9 @@ pub struct Workspace {
     /// The Project view's (S13): local scopes and file colours, file type
     /// overrides.
     pub project_view: Value,
+    /// The Terminal's sessions (S12): their names, shells and folders,
+    /// started again when it next shows.
+    pub terminal: Value,
 }
 
 impl Workspace {
@@ -191,6 +194,7 @@ impl Workspace {
             "folders": self.folders,
             "stripes": self.stripes,
             "project_view": self.project_view,
+            "terminal": self.terminal,
         })
     }
 
@@ -245,6 +249,7 @@ impl Workspace {
             branches: v["branches"].clone(),
             folders: v["folders"].clone(),
             project_view: v["project_view"].clone(),
+            terminal: v["terminal"].clone(),
             stripes: v["stripes"]
                 .as_array()
                 .map(|a| {
@@ -440,6 +445,7 @@ mod tests {
             folders: Value::Null,
             stripes: Vec::new(),
             project_view: Value::Null,
+            terminal: json!({ "sessions": [{ "name": "Server", "shell": null, "dir": "/p/app" }], "selected": 0 }),
         };
         let v = ws.to_json(root);
         assert_eq!(Workspace::from_json(&v, root), Some(ws));

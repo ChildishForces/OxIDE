@@ -242,6 +242,10 @@ Right-click a Rust file that has tests, several of them, or a folder below, in t
 
 Debugging needs a single test binary: a configuration that builds several (a `tests` folder with several test targets, files from several targets) stops with RustRover's message, "More than one artifact was produced. Please specify `--bin`, `--lib`, `--test` or `--example` flag explicitly."
 
+## Cargo in the Terminal
+
+The [Terminal](doc:terminal#command-completion)'s command completion knows `cargo` and `rustup`: their subcommands (`cargo build`, `cargo test`, `rustup update`…) with what each does, and, after `-`, their options (`--release`, `--package`, `--features`, `--workspace`…). This works in any project, Cargo or not.
+
 ## The Cargo run configuration
 
 **Cargo** is the Rust language's run configuration type. Create or edit Cargo configurations in {{action:run.editConfigurations}}. A Cargo configuration has these fields:
