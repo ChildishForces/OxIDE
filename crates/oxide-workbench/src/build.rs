@@ -741,6 +741,7 @@ fn view_widgets(
     let mut view = TreeView::new(FileTree {
         root: Default::default(),
         nodes: vec![root_node(Vec::new())],
+        mounts: Vec::new(),
     })
     .expanding()
     .on_select(move |_, n| sn.set(Some(n)))
@@ -999,6 +1000,7 @@ fn show_tree(
     v.set_tree(FileTree {
         root: Default::default(),
         nodes,
+        mounts: Vec::new(),
     });
     v.set_node_icons(icons);
     v.set_node_details(details);

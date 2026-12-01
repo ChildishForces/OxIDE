@@ -833,6 +833,7 @@ fn open_as(tree: &mut WidgetTree, path: &Path, kind: Kind) -> Result<WidgetId, S
             let mut list = TreeView::new(FileTree {
                 root: PathBuf::new(),
                 nodes: tree_nodes,
+                mounts: Vec::new(),
             });
             list.set_hide_root(true);
             list.set_indent_guides(true);

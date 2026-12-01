@@ -163,7 +163,7 @@ pub(crate) struct State {
     /// scopes offered after the profiles' views, and the one shown.
     pub title: Option<WidgetId>,
     offered: Vec<String>,
-    scope_view: Option<String>,
+    pub(crate) scope_view: Option<String>,
     /// The whole tree while a scope's view shows part of it, and what
     /// that part was worked out for.
     pub full_tree: Option<oxide_ui::tree::FileTree>,
@@ -344,6 +344,7 @@ impl Workbench {
             }
         }
         self.sync_scope_views(tree);
+        self.sync_scratches(tree);
         self.sync_problem_marks(tree);
         self.sync_badges(tree);
         self.sync_file_colors(tree);
@@ -2397,6 +2398,87 @@ mod tests {
             scopes::shared_file(&dir).is_file(),
             "shared: in .oxide/scopes.toml"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Scratch files (S12): New Scratch File offers the languages (the
+    /// last used first) and opens `scratch.<ext>` in the scratches'
+    /// folder, outside the project; the Project view shows them after the
+    /// project under Scratches and Consoles ▸ Scratches, again after the
+    /// project's tree is replaced; their folder can't be renamed or
+    /// deleted, its files can; a deleted one leaves the tree.
+    #[test]
+    fn scratches_are_made_shown_and_kept_apart() {
+        let (mut tree, mut wb, dir) = bench("scratches");
+        let sdir = dir.with_file_name(format!("oxide-pv-scratch-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&sdir);
+        wb.scratches.dir_override = Some(sdir.clone());
+        wb.perform_action_without_cx(&mut tree, &crate::scratches::NEW_SCRATCH);
+        let kinds = wb.scratches.popup.as_ref().map(|p| p.1.clone()).unwrap();
+        let txt = kinds.iter().position(|(_, e)| e == "txt").unwrap();
+        let path = wb.new_scratch(&mut tree, &kinds[txt].1, "note\n").unwrap();
+        assert_eq!(path, sdir.join("scratch.txt"));
+        assert_eq!(
+            wb.editors.active().map(|d| d.path.clone()),
+            Some(path.clone())
+        );
+        assert_eq!(
+            wb.scratches.recent().first().map(String::as_str),
+            Some("txt")
+        );
+        wb.sync_project_view(&mut tree);
+        let v = view(&wb, &mut tree);
+        let rows = |tree: &mut WidgetTree| -> Vec<String> {
+            let t = tree.get_mut_quiet::<TreeView>(v).unwrap();
+            (0..t.row_count())
+                .map(|r| t.node_name(t.node_at(r)).unwrap_or("").to_string())
+                .collect()
+        };
+        assert_eq!(
+            rows(&mut tree).last().map(String::as_str),
+            Some(crate::scratches::TOP)
+        );
+        {
+            let t = tree.get_mut_quiet::<TreeView>(v).unwrap();
+            assert_eq!(
+                t.tree.find(&path).map(|n| t.tree.root.join(t.tree.path(n))),
+                Some(path.clone())
+            );
+        }
+        // A second one, and the tree replaced (a rescan): still there.
+        let second = wb.new_scratch(&mut tree, "txt", "").unwrap();
+        assert_eq!(second, sdir.join("scratch_1.txt"));
+        wb.pv.generation += 1;
+        wb.sync_project_view(&mut tree);
+        {
+            let t = tree.get_mut_quiet::<TreeView>(v).unwrap();
+            assert!(t.tree.find(&second).is_some());
+            assert_eq!(t.tree.mount_tops().count(), 1, "mounted once");
+        }
+        // Its folder is a root; its files aren't.
+        let acts = |wb: &Workbench| {
+            wb.ctx_menu
+                .as_ref()
+                .map(|m| m.2.clone())
+                .unwrap_or_default()
+        };
+        wb.show_project_menu(&mut tree, &sdir, (10.0, 10.0));
+        assert!(
+            !acts(&wb)
+                .iter()
+                .any(|a| matches!(a, CtxAct::Rename(_) | CtxAct::Delete(_)))
+        );
+        wb.show_project_menu(&mut tree, &second, (10.0, 10.0));
+        assert!(acts(&wb).contains(&CtxAct::Rename(second.clone())));
+        assert!(acts(&wb).contains(&CtxAct::Action(crate::scratches::NEW_SCRATCH)));
+        std::fs::remove_file(&second).unwrap();
+        wb.scratches.generation += 1;
+        wb.sync_project_view(&mut tree);
+        {
+            let t = tree.get_mut_quiet::<TreeView>(v).unwrap();
+            assert!(t.tree.find(&second).is_none());
+        }
+        let _ = std::fs::remove_dir_all(&sdir);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -45,6 +45,18 @@ pub fn cache_dir() -> Option<PathBuf> {
     data_dir().map(|d| d.join("cache"))
 }
 
+/// Where scratch files are kept (S12): the data folder's `scratches/`,
+/// outside every project and shared by all of them, as IntelliJ keeps
+/// them in its configuration folder; a temporary folder of this run's
+/// after [`use_ephemeral_cache`] (a headless snapshot without
+/// `OXIDE_STATE_DIR`), so a snapshot never writes the real one.
+pub fn scratches_dir() -> Option<PathBuf> {
+    if EPHEMERAL_CACHE.get().is_some() {
+        return Some(std::env::temp_dir().join(format!("oxide-scratches-{}", std::process::id())));
+    }
+    data_dir().map(|d| d.join("scratches"))
+}
+
 #[cfg(target_os = "macos")]
 fn platform_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;

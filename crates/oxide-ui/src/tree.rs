@@ -232,6 +232,11 @@ pub struct FileTree {
     pub root: PathBuf,
     /// `nodes[0]` is the root.
     pub nodes: Vec<Node>,
+    /// Folders from elsewhere shown after the root, at its level (S12:
+    /// Scratches and Consoles): their top nodes and the folders they
+    /// stand for. A node under one has an absolute [`path`](Self::path),
+    /// so `root.join(path)` is still its place on disk.
+    pub mounts: Vec<(u32, PathBuf)>,
 }
 
 impl FileTree {
@@ -281,6 +286,7 @@ impl FileTree {
                 kind: None,
                 unloaded: false,
             }],
+            mounts: Vec::new(),
         };
         tree.read_dir(0, rules, false);
         Ok(tree)
@@ -305,6 +311,7 @@ impl FileTree {
         let mut tree = Self {
             root: root.to_path_buf(),
             nodes,
+            mounts: Vec::new(),
         };
         let mut stack = vec![0u32];
         while let Some(id) = stack.pop() {
@@ -323,6 +330,8 @@ impl FileTree {
         } else {
             self.root.join(&rel)
         };
+        // Mounted folders' kinds aren't the project's.
+        let mounted = self.is_mounted(id);
         let Ok(entries) = std::fs::read_dir(&dir) else {
             return Vec::new();
         };
@@ -367,7 +376,7 @@ impl FileTree {
             } else {
                 format!("{rel}/{name}")
             };
-            let kind = is_dir
+            let kind = (*is_dir && !mounted)
                 .then(|| rules.kind(&child_rel, name, &names))
                 .flatten();
             let unloaded =
@@ -439,6 +448,7 @@ impl FileTree {
                 children: Vec::new(),
                 ..self.nodes[0].clone()
             }],
+            mounts: Vec::new(),
         };
         // (old id, new parent id), depth first.
         let mut stack: Vec<(u32, u32)> = self.nodes[0]
@@ -480,6 +490,23 @@ impl FileTree {
     /// The node at `path` (absolute, under the root), if the tree has it
     /// (D-241: Select Opened File).
     pub fn find(&self, path: &Path) -> Option<u32> {
+        // In a mounted folder (the deepest that holds it).
+        if let Some((m, rel)) = self
+            .mounts
+            .iter()
+            .filter_map(|(m, dir)| Some((*m, path.strip_prefix(dir).ok()?)))
+            .max_by_key(|(m, _)| self.nodes[*m as usize].depth)
+        {
+            let mut id = m;
+            for part in rel.components() {
+                let name = part.as_os_str().to_string_lossy();
+                id = *self.nodes[id as usize]
+                    .children
+                    .iter()
+                    .find(|&&c| *self.nodes[c as usize].name == *name)?;
+            }
+            return Some(id);
+        }
         let rel = path.strip_prefix(&self.root).ok()?;
         let mut id = 0u32;
         for part in rel.components() {
@@ -494,13 +521,80 @@ impl FileTree {
 
     /// Path of `id` relative to the root, `/`-separated.
     pub fn path(&self, mut id: u32) -> String {
-        let mut parts = Vec::new();
+        let mut parts: Vec<&str> = Vec::new();
         while id != 0 {
+            // A mounted folder's: from its own place (absolute).
+            if let Some((_, dir)) = self.mounts.iter().find(|(m, _)| *m == id) {
+                let mut s = dir.to_string_lossy().into_owned();
+                for p in parts.iter().rev() {
+                    s.push('/');
+                    s.push_str(p);
+                }
+                return s;
+            }
             parts.push(&*self.nodes[id as usize].name);
             id = self.nodes[id as usize].parent;
         }
         parts.reverse();
         parts.join("/")
+    }
+
+    /// Show folder `dir` as `name` after the root, at its level (`under`
+    /// `None`), or inside a node mounted before (S12: Scratches and
+    /// Consoles ▸ Scratches): its contents read now (`read`), or none for
+    /// a node that only holds other mounts. Returns its node.
+    pub fn mount(
+        &mut self,
+        name: &str,
+        dir: &Path,
+        under: Option<u32>,
+        read: bool,
+        rules: &ScanRules,
+    ) -> u32 {
+        let id = self.nodes.len() as u32;
+        let (parent, depth) = match under {
+            Some(p) => (p, self.nodes[p as usize].depth + 1),
+            None => (0, 0),
+        };
+        self.nodes.push(Node {
+            name: name.into(),
+            parent,
+            children: Vec::new(),
+            is_dir: true,
+            depth,
+            kind: None,
+            unloaded: false,
+        });
+        if let Some(p) = under {
+            self.nodes[p as usize].children.push(id);
+        }
+        self.mounts.push((id, dir.to_path_buf()));
+        if read {
+            let mut stack = vec![id];
+            while let Some(n) = stack.pop() {
+                stack.extend(self.read_dir(n, rules, true));
+            }
+        }
+        id
+    }
+
+    /// The top nodes of mounted folders (those at the root's level).
+    pub fn mount_tops(&self) -> impl Iterator<Item = u32> + '_ {
+        self.mounts
+            .iter()
+            .map(|(m, _)| *m)
+            .filter(|m| self.nodes[*m as usize].depth == 0)
+    }
+
+    /// Whether `id` is a mounted folder's node or under one.
+    pub fn is_mounted(&self, mut id: u32) -> bool {
+        while id != 0 {
+            if self.mounts.iter().any(|(m, _)| *m == id) {
+                return true;
+            }
+            id = self.nodes[id as usize].parent;
+        }
+        false
     }
 }
 
@@ -660,6 +754,9 @@ pub struct TreeView {
     scan_rules: ScanRules,
     /// An icon per node, before `icon_for` (symbols by kind).
     node_icons: Vec<Option<oxide_render::Icon>>,
+    /// The icon of mounted folders' top rows (S12: Scratches and
+    /// Consoles).
+    mount_icon: Option<oxide_render::Icon>,
     /// Icons by name (Language Profiles add theirs); folders and generic
     /// file types when it gives none.
     icon_for: Option<IconFor>,
@@ -867,6 +964,7 @@ impl TreeView {
             anchor: None,
             clear_on_up: false,
             node_icons: Vec::new(),
+            mount_icon: None,
             icon_for: None,
             scan_rules: ScanRules::default(),
             root_path: String::new(),
@@ -976,8 +1074,19 @@ impl TreeView {
         self.scan_rules = rules;
     }
 
+    /// The icon of mounted folders' top rows (S12).
+    pub fn set_mount_icon(&mut self, icon: Option<oxide_render::Icon>) {
+        self.mount_icon = icon;
+    }
+
     fn icon(&self, id: u32, node: &Node) -> oxide_render::Icon {
         if let Some(Some(i)) = self.node_icons.get(id as usize) {
+            return i.clone();
+        }
+        if let Some(i) = &self.mount_icon
+            && node.depth == 0
+            && id != 0
+        {
             return i.clone();
         }
         // A folder's kind (D-382).
@@ -1315,6 +1424,15 @@ impl TreeView {
         self.rows = self.visible_descendants(0);
         if !self.hide_root {
             self.rows.insert(0, 0);
+        }
+        // Mounted folders after the root, at its level (S12).
+        let tops: Vec<u32> = self.tree.mount_tops().collect();
+        for m in tops {
+            self.rows.push(m);
+            if self.expanded.get(m as usize).copied().unwrap_or(false) {
+                let below = self.visible_descendants(m);
+                self.rows.extend(below);
+            }
         }
     }
 
@@ -3040,6 +3158,72 @@ impl Widget for TreeView {
 #[allow(clippy::single_range_in_vec_init)]
 mod tests {
 
+    /// Folders from elsewhere (S12: Scratches and Consoles) show after
+    /// the root at its level, with absolute paths, found by path, kept
+    /// open through a new tree, and collapsing the root leaves them.
+    #[test]
+    fn mounted_folders_follow_the_root() {
+        use super::*;
+        let base = std::env::temp_dir().join(format!("oxide-tree-mount-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (root, other) = (base.join("proj"), base.join("scratches"));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.rs"), "").unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("scratch.txt"), "").unwrap();
+        let rules = ScanRules::default();
+        let mut t = FileTree::scan_rules(&root, &rules).unwrap();
+        let top = t.mount("Scratches and Consoles", &other, None, false, &rules);
+        let inner = t.mount("Scratches", &other, Some(top), true, &rules);
+        let file = t.find(&other.join("scratch.txt")).unwrap();
+        assert_eq!(t.nodes[file as usize].parent, inner);
+        assert_eq!(t.root.join(t.path(file)), other.join("scratch.txt"));
+        assert!(t.is_mounted(file) && !t.is_mounted(1));
+        let mut v = TreeView::new(t.clone());
+        let names = |v: &TreeView| -> Vec<String> {
+            v.rows
+                .iter()
+                .map(|&r| v.tree.nodes[r as usize].name.to_string())
+                .collect()
+        };
+        assert_eq!(names(&v), ["proj", "src", "Scratches and Consoles"]);
+        v.set_expanded(2, true);
+        v.set_expanded(3, true);
+        assert_eq!(
+            names(&v),
+            [
+                "proj",
+                "src",
+                "Scratches and Consoles",
+                "Scratches",
+                "scratch.txt"
+            ]
+        );
+        v.set_expanded(0, false);
+        assert_eq!(
+            names(&v),
+            ["proj", "Scratches and Consoles", "Scratches", "scratch.txt"]
+        );
+        v.set_expanded(0, true);
+        // A new tree keeps them open (by their absolute paths).
+        let mut t2 = t.pruned(&|_, _| false);
+        assert!(t2.mounts.is_empty(), "pruning drops mounts");
+        let top = t2.mount("Scratches and Consoles", &other, None, false, &rules);
+        t2.mount("Scratches", &other, Some(top), true, &rules);
+        v.set_tree(t2);
+        assert_eq!(
+            names(&v),
+            [
+                "proj",
+                "src",
+                "Scratches and Consoles",
+                "Scratches",
+                "scratch.txt"
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// Folder kinds (D-382): a profile's from names and siblings, excluded
     /// ones listed but not read until expanded, hidden ones left out, and
     /// marks over both.
@@ -3172,6 +3356,7 @@ mod tests {
                     ..node("f()", 1, vec![], 2)
                 },
             ],
+            mounts: Vec::new(),
         };
         let opened: std::rc::Rc<std::cell::RefCell<Vec<u32>>> = Default::default();
         let o = opened.clone();
@@ -3272,6 +3457,7 @@ mod tests {
         TreeView::new(FileTree {
             root: PathBuf::from("root"),
             nodes,
+            mounts: Vec::new(),
         })
     }
 
@@ -4078,6 +4264,7 @@ mod tests {
                 n("new", 0, vec![], 1, true),
                 n("new", 0, vec![], 1, true),
             ],
+            mounts: Vec::new(),
         };
         let mut v = TreeView::new(first.clone()).owner_loads();
         assert_eq!(v.row_count(), 3);

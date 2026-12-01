@@ -44,6 +44,8 @@ filled Rerun and Stop buttons while a configuration runs.
 
 `edit.svg` (a pencil: Edit on a queued prompt, D-284) is OxIDE's own, in the same style.
 
+`scratches.svg` (a page and a pencil: the Project view's Scratches and Consoles, S12) is OxIDE's own, in the same style.
+
 `queued.svg` (a clock: a queued prompt, D-294) is OxIDE's own, in the same style.
 
 `arrowDown.svg` (`arrowUp.svg` turned over: Next Difference) and `revertChange.svg` (a double chevron: a diff's Revert, D-300) are OxIDE's own, in the same style.

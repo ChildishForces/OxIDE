@@ -173,6 +173,7 @@ fn empty_tree() -> FileTree {
             kind: None,
             unloaded: false,
         }],
+        mounts: Vec::new(),
     }
 }
 

@@ -111,6 +111,7 @@ mod run_widget;
 mod safe_mode;
 pub mod scopes;
 mod scopes_page;
+pub mod scratches;
 mod search;
 mod semantic;
 mod services;
@@ -1914,6 +1915,8 @@ pub struct Workbench {
     recent_changed_only: bool,
     /// Paste from History's list, its texts and the editor (D-587).
     paste_popup: Option<(list_popup::ListPopup, Vec<String>, WidgetId)>,
+    /// Scratch files (S12).
+    pub scratches: scratches::Scratches,
     /// The Git tool window's Log (D-155), and whether it has asked for the
     /// log since it was built.
     git_log: log::Log,
@@ -2444,6 +2447,7 @@ enum LaunchWait {
 pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
     for (keys, action, title) in [
         ("cmd+w", CLOSE_TAB, "Close Tab"),
+        ("cmd+shift+n", scratches::NEW_SCRATCH, "New Scratch File"),
         ("cmd+t", terminal::NEW_SESSION, "New Terminal Session"),
         ("ctrl+r", run::RUN, "Run"),
         (
@@ -3481,6 +3485,7 @@ impl Workbench {
             recent_locations_open: false,
             recent_changed_only: false,
             paste_popup: None,
+            scratches: Default::default(),
             git_log,
             log_asked: false,
             annotate: std::collections::HashMap::new(),
@@ -5766,7 +5771,10 @@ impl Workbench {
             path.parent()
                 .map_or_else(|| self.root_dir.clone(), Path::to_path_buf)
         };
-        let is_root = path == self.root_dir;
+        // The scratches' folder (S12) is a root too: not renamed, moved
+        // or deleted from here.
+        let scratch_root = self.scratches.dir().is_some_and(|d| d == path);
+        let is_root = path == self.root_dir || scratch_root;
         // The tree's selection, if this row is in it (D-251).
         let selected = self.project_tree_view(tree).map_or_else(Vec::new, |id| {
             tree.get_mut_quiet::<oxide_ui::tree::TreeView>(id)
@@ -5818,6 +5826,15 @@ impl Workbench {
             for (title, icon_for, act) in kinds {
                 let icon = language::icon_for_name(&icons, &icon_for);
                 new.push(row(title, act).icon(&icon).into());
+            }
+            // Scratch File, last, as IntelliJ's (S12).
+            if self.scratches.dir().is_some() {
+                new.push(MenuEntry::Separator);
+                new.push(
+                    row("Scratch File", CtxAct::Action(scratches::NEW_SCRATCH))
+                        .keys("⇧⌘N")
+                        .into(),
+                );
             }
             entries.push(MenuRow::submenu("New", new).into());
         }
@@ -5966,7 +5983,7 @@ impl Workbench {
         // Local History ▸, Reload from Disk, Compare With… (D-734).
         entries.extend(self.project_menu_tail(path, &files, &mut acts));
         // Mark Directory as ▸ (D-382), for a folder other than the root.
-        if path.is_dir() && !is_root {
+        if path.is_dir() && !is_root && !self.scratches.holds(path) {
             entries.push(MenuEntry::Separator);
             let now = self.folder_kind(path);
             entries.push(Self::mark_rows(path, now, &mut acts));
@@ -15798,8 +15815,10 @@ impl Workbench {
             {
                 // And New Project…, Clone Repository…, Close Project (D-376).
                 // And Welcome Screen (D-568).
+                // And New Scratch File (S12), after New Project….
                 for (i, a) in [
                     NEW_PROJECT,
+                    scratches::NEW_SCRATCH,
                     OPEN_PROJECT,
                     CLONE_REPOSITORY,
                     SHOW_WELCOME,
@@ -15810,7 +15829,7 @@ impl Workbench {
                 {
                     file.items.insert(i, MenuItem::Action(a));
                 }
-                file.items.insert(5, MenuItem::Separator);
+                file.items.insert(6, MenuItem::Separator);
             }
             // Plugins' actions in the Edit or Code menu (D-380).
             for a in &self.extensions.actions {
@@ -16328,8 +16347,23 @@ impl Workbench {
         // project, the last few.
         let mut dirs: Vec<&Path> = d.path.ancestors().skip(1).collect();
         dirs.reverse();
+        let scratch_dir = self.scratches.dir();
         let mut out: Vec<Crumb> = match dirs.iter().position(|p| *p == self.root_dir) {
             Some(r) => dirs[r..].iter().map(|p| self.path_crumb(p, true)).collect(),
+            // A scratch (S12): Scratches and the folders in it.
+            None if scratch_dir
+                .as_ref()
+                .is_some_and(|d| dirs.contains(&d.as_path())) =>
+            {
+                let d = scratch_dir.clone().unwrap_or_default();
+                let r = dirs.iter().position(|p| *p == d).unwrap_or(0);
+                let mut v: Vec<Crumb> =
+                    dirs[r..].iter().map(|p| self.path_crumb(p, true)).collect();
+                if let Some(first) = v.first_mut() {
+                    first.text = scratches::SCRATCHES.to_string();
+                }
+                v
+            }
             None => dirs[dirs.len().saturating_sub(2)..]
                 .iter()
                 .map(|p| self.path_crumb(p, true))
@@ -21712,6 +21746,10 @@ impl Workbench {
             self.show_recent_files(tree);
             return true;
         }
+        if *action == scratches::NEW_SCRATCH {
+            self.show_new_scratch(tree);
+            return true;
+        }
         // The rest of S1 (D-587).
         if *action == actions::RECENT_LOCATIONS {
             self.show_recent_locations(tree);
@@ -22867,6 +22905,7 @@ impl WindowDelegate for Workbench {
             .contains(action)
                 && self.editors.active().is_some())
             || (*action == actions::RECENT_FILES && !self.recent_files.is_empty())
+            || (*action == scratches::NEW_SCRATCH && self.scratches.dir().is_some())
             || ([
                 actions::TYPE_INFO,
                 actions::QUICK_DEFINITION,
@@ -23502,6 +23541,7 @@ impl WindowDelegate for Workbench {
         step.done("sync_bookmarks");
         self.run_list_popup(tree);
         self.run_paste_popup(tree);
+        self.run_scratch_popup(tree);
         step.done("run_list_popup");
         // File structure (D-218): the tool window follows the active file;
         // a symbol chosen in the popup is gone to.
@@ -24322,6 +24362,7 @@ mod tests {
                     kind: None,
                     unloaded: false,
                 }],
+                mounts: Vec::new(),
             })
         };
         let mut tree = WidgetTree::new();

@@ -36,6 +36,8 @@ icon!(chevron_up, "chevronUp.svg");
 icon!(doc_read, "docRead.svg");
 icon!(doc_edit, "docEdit.svg");
 icon!(edit, "edit.svg");
+// A page and a pencil: Scratches and Consoles (S12), OxIDE's own.
+icon!(scratches, "scratches.svg");
 icon!(attach, "attach.svg");
 icon!(picture, "picture.svg");
 icon!(queued, "queued.svg");
@@ -257,6 +259,7 @@ mod tests {
     fn every_icon_parses_and_files_map_by_extension() {
         for i in [
             folder(),
+            scratches(),
             module(),
             chevron_right(),
             chevron_down(),

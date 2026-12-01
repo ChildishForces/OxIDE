@@ -435,6 +435,7 @@ impl CallHierarchy {
         FileTree {
             root: PathBuf::new(),
             nodes,
+            mounts: Vec::new(),
         }
     }
 
@@ -573,6 +574,7 @@ fn empty_tree() -> FileTree {
             kind: None,
             unloaded: false,
         }],
+        mounts: Vec::new(),
     }
 }
 

@@ -533,6 +533,11 @@ IntelliJ's New UI popup (kit's `SearchPopup`) with the tabs All, Classes, Files,
 - **The All tab** shows a few of each, in sections: Classes, Files, Symbols, Actions.
 - **Choosing** a file opens it; a symbol opens its file with the caret on it, scrolled to the top third (`EditorView::go_to`).
 
+## Scratch files (D-800)
+
+- **New Scratch File** (⇧⌘N, `scratches::NEW_SCRATCH`): a `ListPopup` of `language::file_type_choices()` plus Plain Text, recent first; `Workbench::new_scratch(ext, text)` writes `scratch[_N].ext` in `state::scratches_dir()` (the data folder's `scratches/`; temporary for a snapshot without `OXIDE_STATE_DIR`; none in tests unless `Scratches::dir_override`) and opens it.
+- **In the Project view:** `FileTree::mount` shows a folder from elsewhere after the root at its level (nodes under it have absolute `path()`s); `sync_scratches` mounts Scratches and Consoles ▸ Scratches again when the folder's watcher fires or `pv.generation` changes, not in a scope's view. The folder counts as a root in the context menu.
+
 ## Opening files
 
 Tool-window content gets a `WorkbenchHandle`. `handle.open(path)` queues a file, and the workbench opens it in `will_draw`, on the next frame. The Project view (`TreeView::on_open`) uses it: Enter or a double-click on a file opens it; on a folder, they expand it.

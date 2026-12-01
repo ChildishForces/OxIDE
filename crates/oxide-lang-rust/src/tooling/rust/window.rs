@@ -249,6 +249,7 @@ pub(crate) fn content(tree: &mut WidgetTree, view: Rc<View>) -> WidgetId {
     let list = TreeView::new(FileTree {
         root: PathBuf::new(),
         nodes: vec![node("", 0, 0, true)],
+        mounts: Vec::new(),
     })
     .on_open_node(move |cx, n| {
         // A target runs (D-619); ⌘ opens its source instead.
@@ -550,6 +551,7 @@ fn show_rows(tree: &mut WidgetTree, view: &View, list: WidgetId, r: Rows, query:
     let file_tree = FileTree {
         root: PathBuf::new(),
         nodes: r.nodes,
+        mounts: Vec::new(),
     };
     *view.node_paths.borrow_mut() = (0..file_tree.nodes.len() as u32)
         .map(|n| PathBuf::new().join(file_tree.path(n)))
@@ -700,6 +702,7 @@ mod tests {
         let tree = FileTree {
             root: PathBuf::new(),
             nodes: r.nodes.clone(),
+            mounts: Vec::new(),
         };
         let paths: Vec<String> = (1..r.nodes.len() as u32).map(|n| tree.path(n)).collect();
         assert_eq!(paths[0], "w");

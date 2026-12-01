@@ -240,7 +240,10 @@ mod tests {
     }
 
     fn temp(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("oxide-http-hist-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!(
+            "oxide-http-hist-{name}-{}",
+            format!("{:?}", std::thread::current().id()).replace(|c: char| !c.is_ascii_digit(), "")
+        ));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d

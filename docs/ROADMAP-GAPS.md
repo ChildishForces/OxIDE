@@ -309,7 +309,7 @@ Done: D-690 to D-697.
 **Needs:** Nothing.
 
 - [ ] External Tools (§1 Reference: Tools; Medium)
-- [ ] Scratch files and Scratches and Consoles (§2 Project tool window; Medium)
+- [x] Scratch files and Scratches and Consoles (§2 Project tool window; Medium): D-800
 - [ ] History of folders, the project and several files; restore deleted files (§3 Local History; Medium)
 - [ ] **Search in the terminal** (§6 Terminal; High)
 - [ ] Rename a terminal tab (§6 Terminal; Medium)

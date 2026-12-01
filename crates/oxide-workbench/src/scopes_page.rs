@@ -126,6 +126,7 @@ pub fn files_tree(root: &Path, files: &[String]) -> FileTree {
             kind: None,
             unloaded: false,
         }],
+        mounts: Vec::new(),
     };
     for f in files {
         let mut at = 0u32;

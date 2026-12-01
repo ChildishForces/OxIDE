@@ -59,7 +59,7 @@ impl Resolver {
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0x9e37_79b9, |d| d.as_nanos() as u64)
-            ^ ((std::process::id() as u64) << 32);
+            ^ ((&0u8 as *const u8 as u64) << 16);
         Self {
             file: file
                 .vars

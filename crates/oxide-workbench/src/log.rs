@@ -1248,6 +1248,7 @@ pub fn changes_tree(
                 kind: None,
                 unloaded: false,
             }],
+            mounts: Vec::new(),
         },
         icons: vec![None],
         spans: vec![None],
