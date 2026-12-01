@@ -203,6 +203,25 @@ pub struct Session {
     /// to tell whether a command runs in the foreground.
     #[cfg(unix)]
     foreground: Option<(std::fs::File, i32)>,
+    /// Stable line ids (D-855): the lines that have left the screen's top
+    /// since the start (the scrollback's evicted ones too), and which row
+    /// was at the screen's top when last counted (its cells' address: a
+    /// row's cells stay put while the grid rotates them up). A line's id
+    /// is the count plus its grid line.
+    lines: std::cell::Cell<(i64, usize)>,
+}
+
+/// How far ids jump when the grid's rows can't be followed (a resize
+/// reflowing them, or more output than the scrollback holds at once): past
+/// every id given before, so none is taken for another line.
+const ID_JUMP: i64 = 4 * HISTORY as i64;
+
+/// Which row is at grid line `line`: the address of its cells (D-855).
+fn row_key(
+    grid: &alacritty_terminal::grid::Grid<alacritty_terminal::term::cell::Cell>,
+    line: i32,
+) -> usize {
+    std::ptr::from_ref(&grid[Line(line)][Column(0)]) as usize
 }
 
 impl Session {
@@ -310,7 +329,56 @@ impl Session {
             pid,
             #[cfg(unix)]
             foreground,
+            lines: std::cell::Cell::new((0, 0)),
         })
+    }
+
+    /// The id of grid line 0 now (D-855): add a grid line to it for that
+    /// line's id, stable while output scrolls it up and the scrollback
+    /// drops lines off its top, where a line counted from the scrollback's
+    /// top isn't once the scrollback is full. Counted by following the row
+    /// that was at the screen's top to where it has scrolled.
+    fn line_base(
+        &self,
+        grid: &alacritty_terminal::grid::Grid<alacritty_terminal::term::cell::Cell>,
+    ) -> i64 {
+        let (mut base, mark) = self.lines.get();
+        let top_now = row_key(grid, 0);
+        if mark != top_now {
+            let (top, bottom) = (grid.topmost_line().0, grid.bottommost_line().0);
+            // Scrolled up: it's above line 0 now (most often a little way).
+            match (top..0).rev().find(|&l| row_key(grid, l) == mark) {
+                Some(l) => base -= l as i64,
+                // Moved down the screen (a reverse scroll): the scrollback
+                // didn't move. Gone: ids start again past all given.
+                None if mark != 0 && !(1..=bottom).any(|l| row_key(grid, l) == mark) => {
+                    base += ID_JUMP;
+                }
+                None => {}
+            }
+            self.lines.set((base, top_now));
+        }
+        base
+    }
+
+    /// The grid line holding the line `id` ([`GridPos::line`]), if it's
+    /// still in the terminal.
+    fn grid_line(
+        &self,
+        grid: &alacritty_terminal::grid::Grid<alacritty_terminal::term::cell::Cell>,
+        id: i64,
+    ) -> Option<i32> {
+        let line = id - self.line_base(grid);
+        (grid.topmost_line().0 as i64..=grid.bottommost_line().0 as i64)
+            .contains(&line)
+            .then_some(line as i32)
+    }
+
+    /// Whether the line `id` is still in the terminal (not dropped off the
+    /// scrollback's top, cleared, or lost to a resize; D-855).
+    pub fn has_line(&self, id: i64) -> bool {
+        let term = self.term.lock();
+        self.grid_line(term.grid(), id).is_some()
     }
 
     /// A command is running (the pty's foreground process group isn't the
@@ -343,7 +411,14 @@ impl Session {
         }
         self.size = size;
         self.cell = cell;
-        self.term.lock().resize(size);
+        let mut term = self.term.lock();
+        let base = self.line_base(term.grid());
+        term.resize(size);
+        // Lines reflowed: ids start again past those given (D-855), and a
+        // search runs again.
+        self.lines.set((base + ID_JUMP, row_key(term.grid(), 0)));
+        drop(term);
+        self.version += 1;
         self.notifier.on_resize(window_size(size, cell));
     }
 
@@ -369,7 +444,8 @@ impl Session {
 
     /// Clear the terminal (⌘K, S12), as IntelliJ's Clear Buffer: the
     /// scrollback and the screen go, the line the cursor is on (the
-    /// prompt) moves to the top and stays. Nothing on the alternate screen
+    /// prompt; all its rows when it wraps, D-855) moves to the top and
+    /// stays. Nothing on the alternate screen
     /// (a full-screen program's). Returns whether it cleared.
     pub fn clear(&mut self) -> bool {
         use alacritty_terminal::vte::ansi::{ClearMode, Handler};
@@ -378,13 +454,29 @@ impl Session {
             return false;
         }
         term.scroll_display(Scroll::Bottom);
+        let base = self.line_base(term.grid());
         let cursor = term.grid().cursor.point;
-        if cursor.line.0 > 0 {
-            term.scroll_up(cursor.line.0 as usize);
-            term.goto(0, cursor.column.0);
+        // The whole line the cursor is on, a long one wrapped over rows
+        // too (D-855: a command typed past the screen's width).
+        let mut first = cursor.line.0;
+        let last_col = term.grid().last_column();
+        while first > 0
+            && term.grid()[Line(first - 1)][last_col]
+                .flags
+                .contains(Flags::WRAPLINE)
+        {
+            first -= 1;
+        }
+        if first > 0 {
+            term.scroll_up(first as usize);
+            term.goto(cursor.line.0 - first, cursor.column.0);
         }
         term.clear_screen(ClearMode::Saved);
         term.selection = None;
+        // Its lines keep their ids at the top (D-855): what's typed at the
+        // prompt is still known.
+        self.lines
+            .set((base + first as i64, row_key(term.grid(), 0)));
         drop(term);
         self.version += 1;
         true
@@ -397,6 +489,7 @@ impl Session {
     pub fn find(&self, matcher: &dyn Fn(&str) -> Vec<std::ops::Range<usize>>) -> Vec<Found> {
         let term = self.term.lock();
         let grid = term.grid();
+        let base = self.line_base(grid);
         let cols = grid.columns();
         let (top, bottom) = (grid.topmost_line().0, grid.bottommost_line().0);
         let mut out = Vec::new();
@@ -421,7 +514,10 @@ impl Session {
                     } else {
                         cell.c
                     });
-                    cells.push(GridPos { line, col: c });
+                    cells.push(GridPos {
+                        line: base + line as i64,
+                        col: c,
+                    });
                 }
                 let wraps = cols > 0 && row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
                 line += 1;
@@ -477,6 +573,8 @@ impl Session {
     /// Handle what the terminal reported. Returns whether its content
     /// changed.
     fn drain(&mut self) -> bool {
+        // Lines scrolled since: counted while they can still be followed.
+        let _ = self.line_base(self.term.lock().grid());
         let mut changed = false;
         while let Ok(e) = self.events.try_recv() {
             match e {
@@ -559,11 +657,13 @@ fn process_dir(_pid: i32) -> Option<std::path::PathBuf> {
     None
 }
 
-/// A cell of the terminal: its grid line (0 the screen's top, negative
-/// into the scrollback) and column.
+/// A cell of the terminal: its line's id and its column. A line's id
+/// stays its own while output scrolls it up and the scrollback drops
+/// lines off its top (D-855), so a search's matches and the command
+/// line's start move with the text; ids grow downwards.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GridPos {
-    pub line: i32,
+    pub line: i64,
     pub col: usize,
 }
 
@@ -583,6 +683,25 @@ pub enum Input {
     Delete,
     /// Anything else (Enter, arrows, control keys, a paste).
     Other,
+}
+
+/// What a paste of `text` sends (D-850): new lines as Enter (`\r`), and
+/// no other control character, as xterm pastes (its `allowPasteControls`
+/// off): ⌃C or ⌃U in pasted text would act on the line before the shell
+/// sees it (the terminal's driver takes them, bracketed or not), and an
+/// Escape could end a bracketed paste early. Tabs stay. Wrapped in the
+/// bracketed paste marks when the program asks for them.
+pub fn paste_bytes(text: &str, bracketed: bool) -> String {
+    let text = text.replace("\r\n", "\r").replace('\n', "\r");
+    let text: String = text
+        .chars()
+        .filter(|&c| !(((c as u32) < 0x20 && c != '\t' && c != '\r') || c == '\x7f'))
+        .collect();
+    if bracketed {
+        format!("\x1b[200~{text}\x1b[201~")
+    } else {
+        text
+    }
 }
 
 fn window_size(size: Size, cell: (u16, u16)) -> WindowSize {
@@ -968,8 +1087,8 @@ pub struct TerminalView {
     /// What the user last sent, since [`TerminalView::take_input`].
     input: Option<Input>,
     /// Where the command line being typed starts (S12): the cursor when
-    /// the first key went to the shell at its prompt, as a line from the
-    /// scrollback's top and a column. Cleared when a line is sent.
+    /// the first key went to the shell at its prompt, as its line's id
+    /// (D-855) and a column. Cleared when a line is sent.
     command_start: Option<(i64, usize)>,
 }
 
@@ -1028,13 +1147,21 @@ impl TerminalView {
         let current = current.filter(|&i| i < found.len());
         let mut term = self.session.term.lock();
         let had = self.search_current.is_some();
-        if let Some(f) = current.map(|i| found[i]) {
+        let lines = current.map(|i| found[i]).and_then(|f| {
+            let grid = term.grid();
+            Some((
+                f,
+                self.session.grid_line(grid, f.start.line)?,
+                self.session.grid_line(grid, f.end.line)?,
+            ))
+        });
+        if let Some((f, start, end)) = lines {
             let mut sel = Selection::new(
                 SelectionType::Simple,
-                Point::new(Line(f.start.line), Column(f.start.col)),
+                Point::new(Line(start), Column(f.start.col)),
                 Side::Left,
             );
-            sel.update(Point::new(Line(f.end.line), Column(f.end.col)), Side::Right);
+            sel.update(Point::new(Line(end), Column(f.end.col)), Side::Right);
             term.selection = Some(sel);
         } else if had {
             term.selection = None;
@@ -1054,14 +1181,20 @@ impl TerminalView {
     /// it scrolled.
     pub fn reveal(&mut self, f: Found) -> bool {
         let mut term = self.session.term.lock();
+        let (Some(start), Some(end)) = (
+            self.session.grid_line(term.grid(), f.start.line),
+            self.session.grid_line(term.grid(), f.end.line),
+        ) else {
+            return false;
+        };
         let rows = self.session.size.rows as i32;
         let offset = term.grid().display_offset() as i32;
         let history = term.grid().history_size() as i32;
         let first = -offset;
-        if f.start.line >= first && f.end.line < first + rows {
+        if start >= first && end < first + rows {
             return false;
         }
-        let want = (rows / 2 - f.start.line).clamp(0, history);
+        let want = (rows / 2 - start).clamp(0, history);
         if want == offset {
             return false;
         }
@@ -1075,7 +1208,7 @@ impl TerminalView {
         if !self.session.clear() {
             return Vec::new();
         }
-        self.command_start = None;
+        // The line being typed stays known (D-855): its line kept its id.
         self.rows.clear();
         let _ = self.damage();
         vec![self.bounds]
@@ -1139,7 +1272,7 @@ impl TerminalView {
             return None;
         }
         let grid = term.grid();
-        let line = abs - grid.history_size() as i64;
+        let line = abs - self.session.line_base(grid);
         let cursor = grid.cursor.point;
         if line < grid.topmost_line().0 as i64
             || (line, col) > (cursor.line.0 as i64, cursor.column.0)
@@ -1443,7 +1576,7 @@ impl TerminalView {
                 let grid = term.grid();
                 let c = grid.cursor.point;
                 self.command_start =
-                    Some((grid.history_size() as i64 + c.line.0 as i64, c.column.0));
+                    Some((self.session.line_base(grid) + c.line.0 as i64, c.column.0));
             }
         }
         // A line sent, interrupted or the screen redrawn: the next prompt
@@ -1529,17 +1662,41 @@ impl TerminalView {
         let cols = ((self.bounds.w - 2.0 * PAD) / self.char_w).floor().max(2.0) as usize;
         let rows = ((self.bounds.h - 2.0 * PAD) / self.line_h).floor().max(1.0) as usize;
         let cell = (self.char_w.round() as u16, self.line_h.round() as u16);
-        self.session.resize(Size { cols, rows }, cell);
+        let size = Size { cols, rows };
+        if size == self.session.size && cell == self.session.cell {
+            return;
+        }
+        // The command line's start, as cells back from the cursor: what's
+        // typed wraps on as one line when the grid reflows (D-855).
+        let back = self.command_start.and_then(|(id, col)| {
+            let term = self.session.term.lock();
+            let grid = term.grid();
+            let line = self.session.grid_line(grid, id)? as i64;
+            let c = grid.cursor.point;
+            let cols = grid.columns() as i64;
+            Some((c.line.0 as i64 - line) * cols + c.column.0 as i64 - col as i64)
+                .filter(|&b| b >= 0)
+        });
+        self.session.resize(size, cell);
+        self.command_start = back.and_then(|back| {
+            let term = self.session.term.lock();
+            let grid = term.grid();
+            let c = grid.cursor.point;
+            let cols = grid.columns() as i64;
+            let at = c.line.0 as i64 * cols + c.column.0 as i64 - back;
+            let line = at.div_euclid(cols);
+            (line >= grid.topmost_line().0 as i64).then(|| {
+                (
+                    self.session.line_base(grid) + line,
+                    at.rem_euclid(cols) as usize,
+                )
+            })
+        });
     }
 
     fn paste(&mut self, text: &str) {
-        let text = text.replace("\r\n", "\r").replace('\n', "\r");
-        let bytes = if self.mode().contains(TermMode::BRACKETED_PASTE) {
-            format!("\x1b[200~{}\x1b[201~", text.replace('\x1b', ""))
-        } else {
-            text
-        };
-        self.send(bytes.into_bytes());
+        let bracketed = self.mode().contains(TermMode::BRACKETED_PASTE);
+        self.send(paste_bytes(text, bracketed).into_bytes());
     }
 }
 
@@ -1593,10 +1750,13 @@ impl Widget for TerminalView {
         let colors = content.colors;
         // The search's matches on screen (S12), as each row's column
         // ranges.
+        // Matches are kept by their lines' ids (D-855), so they move with
+        // the text as output scrolls it, until the next search.
         let mut found: Vec<Vec<(usize, usize)>> = vec![Vec::new(); rows];
         if !self.search.is_empty() {
-            let first = -offset;
-            let last = first + rows as i32 - 1;
+            let base = self.session.line_base(term.grid());
+            let first = base - offset as i64;
+            let last = first + rows as i64 - 1;
             let from = self.search.partition_point(|f| f.end.line < first);
             for f in self.search[from..]
                 .iter()
@@ -1609,7 +1769,7 @@ impl Widget for TerminalView {
                     } else {
                         cols.saturating_sub(1)
                     };
-                    found[(line + offset) as usize].push((a, b));
+                    found[(line - first) as usize].push((a, b));
                 }
             }
         }
@@ -2214,6 +2374,22 @@ mod tests {
 
     use super::*;
 
+    /// D-850: pastes keep text, tabs and new lines (as Enter), never
+    /// another control character: ⌃C, ⌃U, Escape and DEL go.
+    #[test]
+    fn pastes_drop_control_characters() {
+        assert_eq!(paste_bytes("a\tb\r\nc\nd", false), "a\tb\rc\rd");
+        assert_eq!(
+            paste_bytes("x\x03\ntouch PWNED\n", false),
+            "x\rtouch PWNED\r"
+        );
+        assert_eq!(paste_bytes("a\x15\x1b[201~b\x7f\x04", false), "a[201~b");
+        assert_eq!(
+            paste_bytes("a\x1b[201~\x03b", true),
+            "\x1b[200~a[201~b\x1b[201~"
+        );
+    }
+
     #[test]
     fn keys_become_terminal_bytes() {
         let ch = |s: &str| Key::Character(s.into());
@@ -2516,6 +2692,125 @@ mod tests {
         assert_eq!(v.take_input(), Some(Input::Other));
         assert_eq!(v.command_line(), None);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A session running a quiet program, its output written as if it
+    /// had printed it (no shell).
+    fn quiet_session() -> Session {
+        Session::spawn_program(
+            &std::env::temp_dir(),
+            "/bin/sh",
+            &["-c".into(), "sleep 30".into()],
+            &[],
+            "test",
+            None,
+            Arc::new(|| {}),
+        )
+        .expect("spawn")
+    }
+
+    /// D-855: the command line's start is kept by its line's id: it holds
+    /// when what's typed wraps and scrolls with the scrollback full (a
+    /// line counted from the scrollback's top then points too low), after
+    /// ⌘K, and after a resize reflows the line.
+    #[test]
+    fn the_command_lines_start_holds_through_scrolling_clear_and_resize() {
+        let mut v = TerminalView::new(quiet_session());
+        for i in 0..HISTORY + 100 {
+            v.session.print(&format!("output {i}\r\n"));
+            if i % 500 == 0 {
+                v.session.drain();
+            }
+        }
+        assert_eq!(v.session.history_size(), HISTORY, "the scrollback is full");
+        v.session.print("$ ");
+        v.session.drain();
+        // The first key at the prompt notes where the line starts; the
+        // shell's echo, then more typing wrapping past the screen's foot.
+        // (Noted without writing it: the pty would echo it at random.)
+        v.note_input(b"g");
+        v.session.print("git ch");
+        let long = "x".repeat(200);
+        v.session.print(&long);
+        v.session.drain();
+        let typed = format!("git ch{long}");
+        assert_eq!(v.command_line().map(|(t, _)| t), Some(typed.clone()));
+        // ⌘K keeps it.
+        let _ = v.clear();
+        assert_eq!(
+            v.command_line().map(|(t, _)| t),
+            Some(typed.clone()),
+            "after a clear"
+        );
+        // Narrower: the line reflows, its start follows.
+        v.bounds = Rect::new(0.0, 0.0, 40.0 * v.char_w + 2.0 * PAD, 10.0 * v.line_h);
+        v.fit();
+        assert_eq!(v.session.size.cols, 40);
+        assert_eq!(
+            v.command_line().map(|(t, _)| t),
+            Some(typed),
+            "after a resize"
+        );
+    }
+
+    /// D-855: a search's matches are kept by their lines' ids: with the
+    /// scrollback full, output scrolling them up leaves each id on its
+    /// text, until the line drops off the scrollback's top.
+    #[test]
+    fn matches_move_with_their_text_as_output_scrolls() {
+        let s = quiet_session();
+        let mut s = s;
+        for i in 0..HISTORY + 100 {
+            let needle = if i == HISTORY { " NEEDLE" } else { "" };
+            s.print(&format!("output {i}{needle}\r\n"));
+            if i % 500 == 0 {
+                s.drain();
+            }
+        }
+        let find = |s: &Session| {
+            s.find(&|t: &str| {
+                t.find("NEEDLE")
+                    .map(|b| t[..b].chars().count())
+                    .into_iter()
+                    .map(|a| a..a + 6)
+                    .collect()
+            })
+        };
+        let found = find(&s);
+        assert_eq!(found.len(), 1);
+        let f = found[0];
+        let text_at = |s: &Session, f: Found| {
+            let term = s.term.lock();
+            let line = s.grid_line(term.grid(), f.start.line)?;
+            let row = &term.grid()[Line(line)];
+            Some(
+                (f.start.col..=f.end.col)
+                    .map(|c| row[Column(c)].c)
+                    .collect::<String>(),
+            )
+        };
+        assert_eq!(text_at(&s, f).as_deref(), Some("NEEDLE"));
+        // More output: the scrollback full, its top lines dropped.
+        for i in 0..50 {
+            s.print(&format!("more {i}\r\n"));
+            s.drain();
+        }
+        assert_eq!(
+            text_at(&s, f).as_deref(),
+            Some("NEEDLE"),
+            "it moved with its text"
+        );
+        assert_eq!(find(&s), found, "a search again finds it by the same id");
+        // Enough to push it off the scrollback's top: gone.
+        for i in 0..HISTORY + 100 {
+            s.print(&format!("flood {i}\r\n"));
+            if i % 500 == 0 {
+                s.drain();
+            }
+        }
+        s.drain();
+        assert!(!s.has_line(f.start.line));
+        assert!(find(&s).is_empty());
     }
 
     /// ⌘K (S12): the scrollback and screen cleared, the cursor's line kept

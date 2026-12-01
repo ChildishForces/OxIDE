@@ -58,7 +58,8 @@ pub use list::{ListView, ROW_HEIGHT, StyledRow};
 pub use list_editor::{ListEditor, ListItems};
 pub use nav_item::{NAV_ROW, NavItem};
 pub use popup::{
-    OnAccept, POPUP_ROW, Popup, PopupItem, PopupList, draw_framed_popup, draw_popup, elide,
+    Accepted, OnAccept, POPUP_ROW, Popup, PopupItem, PopupList, draw_framed_popup, draw_popup,
+    elide,
 };
 pub use popup_button::PopUpButton;
 pub use progress::ProgressBar;

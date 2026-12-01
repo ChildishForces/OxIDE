@@ -32,7 +32,7 @@ use oxide_ui::kit::widgets::{
     TabItem,
 };
 use oxide_ui::kit::{
-    Action, DrawCx, OverlayOptions, Placement, Widget, WidgetId, WidgetTree, actions,
+    AccessCx, Action, DrawCx, OverlayOptions, Placement, Widget, WidgetId, WidgetTree, actions,
 };
 use oxide_ui::theme;
 use serde_json::{Value, json};
@@ -341,6 +341,13 @@ impl Widget for DropHint {
                 .rounded(4.0)
                 .border(1.0, theme::DROP_EDGE.get()),
         );
+    }
+
+    /// A tab dragged shows where it would land (D-858): a group's part
+    /// for the screen reader, not a control.
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Pane);
+        cx.node.set_label("Drop the tab here");
     }
 
     oxide_ui::impl_as_any!();
@@ -859,8 +866,15 @@ impl Terminal {
             _ => {}
         }
         self.menu_chosen(tree, &mut out);
-        if opened && self.empty() && self.starts.is_empty() {
-            self.start_saved_or_new();
+        // Last time's sessions start the first time the Terminal shows or
+        // a session is asked for (⌘T, Open in Terminal, a drop on the
+        // tabs), ahead of what was asked, as IntelliJ restores its tabs
+        // and then opens the new one (D-852). An agent's command alone
+        // (not shown) leaves them kept for later.
+        if !self.saved.is_empty() && (opened || self.starts.iter().any(|s| s.select)) {
+            self.queue_saved();
+        } else if opened && self.empty() && self.starts.is_empty() {
+            self.request_new();
         }
         self.start_sessions(tree, cwd, wake, &mut out);
         // The focus picks the current group.
@@ -1018,29 +1032,37 @@ impl Terminal {
         for view in closing {
             self.close_tab(tree, view, &mut out);
         }
-        // Completion (S12), for the session with the focus.
-        let focused = self.focused_session(tree);
+        // Completion (S12), for the session with the focus if it's a
+        // local shell's (D-854): an SSH session's commands and files are
+        // another machine's, an agent's command takes no typing. Its
+        // shell's way of escaping, and none for PowerShell or `cmd`, whose
+        // lines aren't read as a Unix shell's.
+        let focused = self.focused_session(tree).and_then(|view| {
+            let kind = self.completes(&self.tab(self.locate(view)?).launch)?;
+            Some((view, kind))
+        });
         self.completer
             .sync(tree, focused, self.settings.completion, &self.specs);
         out
     }
 
-    /// The sessions of last time if any are kept (S12), else a new one.
-    fn start_saved_or_new(&mut self) {
-        if self.saved.is_empty() {
-            self.request_new();
-            return;
-        }
+    /// The sessions of last time (S12), queued ahead of any asked for
+    /// (D-852); the one that was selected is, unless one asked for is
+    /// shown after it.
+    fn queue_saved(&mut self) {
         let selected = self.saved_selected.take();
-        for (i, s) in std::mem::take(&mut self.saved).into_iter().enumerate() {
-            self.starts.push(Start {
+        let saved: Vec<Start> = std::mem::take(&mut self.saved)
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| Start {
                 launch: s.shell.map_or(Launch::Default, Launch::Shell),
                 dir: s.dir,
                 name: s.name,
                 group: None,
                 select: selected.is_none_or(|k| k == i),
-            });
-        }
+            })
+            .collect();
+        self.starts.splice(0..0, saved);
     }
 
     /// Start the sessions asked for.
@@ -1802,18 +1824,18 @@ impl Terminal {
 
     /// Rename Session… for the session `view` (S12): asks the workbench
     /// for the name.
-    pub fn ask_rename(&self, tree: &WidgetTree, view: WidgetId, out: &mut Outcome) {
+    pub fn ask_rename(&self, tree: &mut WidgetTree, view: WidgetId, out: &mut Outcome) {
         let Some(loc) = self.locate(view) else {
             return;
         };
+        // Under its tab (D-859), as other renames sit under what they
+        // rename.
         let at = match loc {
             Loc::Group(g, i) => self
                 .bar_of(g)
-                .and_then(|b| {
-                    let r = tree.frame(b);
-                    (r.w > 0.0).then_some(r)
-                })
-                .map(|r| Rect::new(r.x + i as f32 * 0.0, r.y, r.w.min(240.0), r.h)),
+                .filter(|&b| tree.frame(b).w > 0.0)
+                .and_then(|b| tree.get_mut_quiet::<TabBar>(b).map(|bar| bar.tab_rect(i)))
+                .map(|r| Rect::new(r.x, r.y, r.w.max(240.0), r.h)),
             Loc::Editor(_) => None,
         }
         .unwrap_or_else(|| {
@@ -2299,7 +2321,10 @@ impl Terminal {
             if !inside(tree.frame(view)) {
                 continue;
             }
-            let text = format!("{} ", completion::quote(&path.to_string_lossy()));
+            let kind = self.locate(view).map_or(completion::ShellKind::Posix, |l| {
+                self.shell_kind(&self.tab(l).launch)
+            });
+            let text = format!("{} ", completion::escape_for(&path.to_string_lossy(), kind));
             if let Some(v) = tree.get_mut_quiet::<TerminalView>(view) {
                 v.paste_text(&text);
             }
@@ -2309,16 +2334,46 @@ impl Terminal {
         false
     }
 
+    /// Whether a tab's session gets command completion, and how its
+    /// shell escapes (D-854): only a local Unix shell's (or fish's).
+    fn completes(&self, launch: &Launch) -> Option<completion::ShellKind> {
+        if !matches!(launch, Launch::Default | Launch::Shell(_)) {
+            return None;
+        }
+        let kind = self.shell_kind(launch);
+        matches!(
+            kind,
+            completion::ShellKind::Posix | completion::ShellKind::Fish
+        )
+        .then_some(kind)
+    }
+
+    /// How the shell a tab runs takes special characters (D-850): its
+    /// own, the settings', or the user's; a remote one's is taken to be a
+    /// Unix shell's.
+    fn shell_kind(&self, launch: &Launch) -> completion::ShellKind {
+        match launch {
+            Launch::Shell(path) => completion::ShellKind::of(path),
+            Launch::Default | Launch::Command { .. } => {
+                let set = self.settings.shell.trim();
+                completion::ShellKind::of(&if set.is_empty() {
+                    oxide_terminal::default_shell()
+                } else {
+                    set.to_string()
+                })
+            }
+            Launch::Ssh(_) => completion::ShellKind::Posix,
+        }
+    }
+
     /// The sessions to keep for next time (S12): each tab's name if given,
     /// what it runs (a shell from the ⌄ menu) and its folder now; agents'
     /// commands, SSH sessions and ended ones left out. Sessions of last
-    /// time not started yet are kept as they were.
+    /// time not started yet are kept as they were, first (D-852): a run
+    /// whose only session was an agent's command loses none.
     pub fn to_json(&self, tree: &mut WidgetTree) -> Value {
-        if self.all_tabs().next().is_none() && !self.saved.is_empty() {
-            return saved_json(&self.saved, self.saved_selected);
-        }
-        let mut saved = Vec::new();
-        let mut selected = None;
+        let mut saved = self.saved.clone();
+        let mut selected = self.saved_selected.filter(|&i| i < saved.len());
         let current_view = self
             .groups
             .get(self.current)
@@ -2716,7 +2771,17 @@ mod tests {
         let tw = t.tool_window();
         let handle = crate::WorkbenchHandle::default();
         let header = (tw.title_accessory.unwrap())(&mut tree, &handle);
-        tree.append(root, header);
+        // The header's row, as the tool window's (its height fixed).
+        let head = tree.add(Panel::new(Style {
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(30.0),
+            },
+            ..Default::default()
+        }));
+        tree.append(head, header);
+        tree.append(root, head);
         let content = (tw.content)(&mut tree, &handle);
         tree.append(root, content);
         let mut text = oxide_render::TextSystem::new();
@@ -2869,7 +2934,7 @@ mod tests {
         // Up goes to the older ones; Match Case finds none.
         assert!(t.find_step(view, true));
         sync(&mut t, &mut tree, &dir);
-        let rows: Vec<i32> = found(&mut tree).iter().map(|f| f.start.line).collect();
+        let rows: Vec<i64> = found(&mut tree).iter().map(|f| f.start.line).collect();
         assert!(rows.windows(2).all(|w| w[0] < w[1]), "top to bottom");
         {
             let f = t.groups[0].tabs[0].find.as_ref().unwrap();
@@ -2890,6 +2955,195 @@ mod tests {
         let v = tree.get_mut_quiet::<TerminalView>(view).unwrap();
         assert_eq!(v.session.history_size(), 0);
         assert!(!v.session.text().contains("line 10"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Polls session `view` until `done` holds of its text (10 s at most).
+    fn wait_text(tree: &mut WidgetTree, view: WidgetId, done: impl Fn(&str) -> bool) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let v = tree.get_mut_quiet::<TerminalView>(view).unwrap();
+            let _ = v.poll();
+            if done(&v.session.text()) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        false
+    }
+
+    /// D-850: a file whose name holds ⌃C and new lines, dropped on a
+    /// session, is typed so that it names the file and runs nothing: the
+    /// ⌃C would have dropped the line and `touch PWNED` would have run.
+    #[cfg(unix)]
+    #[test]
+    fn a_dropped_name_with_control_characters_runs_nothing() {
+        let (mut tree, mut t, dir) = in_tree("drop");
+        sync(&mut t, &mut tree, &dir);
+        let view = t.groups[0].tabs[0].view;
+        let file = dir.join("x\x03\ntouch PWNED\n");
+        std::fs::write(&file, "dropped-file-content\n").unwrap();
+        assert!(
+            wait_text(&mut tree, view, |t| !t.trim().is_empty()),
+            "a prompt"
+        );
+        tree.get_mut_quiet::<TerminalView>(view)
+            .unwrap()
+            .type_text("cat ");
+        let f = tree.frame(view);
+        assert!(
+            t.drop_path(&mut tree, &file, (f.x + f.w / 2.0, f.y + f.h / 2.0)),
+            "{f:?}"
+        );
+        tree.get_mut_quiet::<TerminalView>(view)
+            .unwrap()
+            .type_text("\r");
+        assert!(
+            wait_text(&mut tree, view, |t| t.contains("dropped-file-content")),
+            "the name typed names the file: {}",
+            tree.get_mut_quiet::<TerminalView>(view)
+                .unwrap()
+                .session
+                .text()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!dir.join("PWNED").exists(), "nothing in the name ran");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// D-859: Rename Session… asks under the session's tab, not at the
+    /// bar's start. D-858: the hint for a dragged tab tells the screen
+    /// reader what it is.
+    #[cfg(unix)]
+    #[test]
+    fn rename_asks_under_the_tab_and_the_drop_hint_is_described() {
+        let (mut tree, mut t, dir) = in_tree("rename");
+        sync(&mut t, &mut tree, &dir);
+        t.request_new();
+        sync(&mut t, &mut tree, &dir);
+        let views: Vec<WidgetId> = t.groups[0].tabs.iter().map(|t| t.view).collect();
+        let at = |t: &Terminal, tree: &mut WidgetTree, v| {
+            let mut out = Outcome::default();
+            t.ask_rename(tree, v, &mut out);
+            out.rename.unwrap().0
+        };
+        let (first, second) = (at(&t, &mut tree, views[0]), at(&t, &mut tree, views[1]));
+        assert!(
+            second.x > first.x,
+            "under its own tab: {first:?} {second:?}"
+        );
+        // The drop hint.
+        t.show_drop_hint(&mut tree, Some(DropAt::Into(0)), Rect::default());
+        let update = tree.accessibility("OxIDE");
+        assert!(
+            update
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Drop the tab here")),
+        );
+        t.show_drop_hint(&mut tree, None, Rect::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// D-852: last time's sessions aren't lost when the first session
+    /// of a run is asked for (⌘T, Open in Terminal) rather than shown:
+    /// they start first, the one asked for after them and selected; an
+    /// agent's command alone keeps them for next time.
+    #[cfg(unix)]
+    #[test]
+    fn saved_sessions_start_ahead_of_one_asked_for() {
+        let (_, _, dir) = in_tree("saved-dir");
+        let kept = json!({
+            "sessions": [
+                {"name": "Server", "shell": null, "dir": dir.to_string_lossy()},
+                {"name": "Logs", "shell": null, "dir": dir.to_string_lossy()},
+            ],
+            "selected": 1,
+        });
+        // ⌘T first.
+        let (mut tree, mut t, _) = in_tree("saved-new");
+        t.restore(&kept);
+        t.request_new();
+        sync(&mut t, &mut tree, &dir);
+        let titles: Vec<String> = t.groups[0].tabs.iter().map(Tab::title).collect();
+        assert_eq!(titles, ["Server", "Logs", "Local (3)"]);
+        assert_eq!(t.groups[0].selected, Some(2), "the one asked for shows");
+        // An agent's command first, the Terminal not shown: kept, and
+        // started when it shows.
+        let (mut tree, mut t, _) = in_tree("saved-agent");
+        t.restore(&kept);
+        t.run_command(3, "true", dir.clone());
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        t.sync_with(
+            &mut tree,
+            false,
+            &dir,
+            Some(wake),
+            Rect::new(0.0, 0.0, 900.0, 200.0),
+        );
+        assert_eq!(t.all_tabs().count(), 1, "only the command");
+        let again = t.to_json(&mut tree);
+        assert_eq!(again["sessions"], kept["sessions"], "kept: {again}");
+        assert_eq!(again["selected"], 1);
+        sync(&mut t, &mut tree, &dir);
+        let titles: Vec<String> = t.all_tabs().map(Tab::title).collect();
+        assert!(titles.contains(&"Server".to_string()), "{titles:?}");
+        assert!(titles.contains(&"Logs".to_string()), "{titles:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// D-854: completion only in local shells' sessions: not an SSH
+    /// session's (another machine's commands and files) nor an agent's
+    /// command's, nor PowerShell's or `cmd`'s.
+    #[test]
+    fn only_local_shells_complete() {
+        let t = Terminal::default();
+        use completion::ShellKind;
+        assert!(t.completes(&Launch::Default).is_some());
+        assert_eq!(
+            t.completes(&Launch::Shell("/bin/zsh".into())),
+            Some(ShellKind::Posix)
+        );
+        assert_eq!(
+            t.completes(&Launch::Shell("/usr/local/bin/fish".into())),
+            Some(ShellKind::Fish)
+        );
+        assert_eq!(t.completes(&Launch::Shell("pwsh".into())), None);
+        assert_eq!(t.completes(&Launch::Ssh("me@host".into())), None);
+        let command = Launch::Command {
+            tag: 1,
+            command: "cat".into(),
+        };
+        assert_eq!(t.completes(&command), None);
+    }
+
+    /// D-854: ⌃Space in an agent's command's session (a program reading
+    /// its input, like a remote shell) offers nothing of this machine's.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_session_offers_no_completion() {
+        let (mut tree, mut t, dir) = in_tree("no-complete");
+        sync(&mut t, &mut tree, &dir);
+        t.run_command(7, "cat", dir.clone());
+        sync(&mut t, &mut tree, &dir);
+        let view = t
+            .all_tabs()
+            .find(|t| t.tag == Some(7))
+            .map(|t| t.view)
+            .unwrap();
+        tree.set_focus(Some(view));
+        {
+            let v = tree.get_mut_quiet::<TerminalView>(view).unwrap();
+            v.type_text("gi");
+            let _ = v.take_input();
+        }
+        assert!(wait_text(&mut tree, view, |t| t.contains("gi")));
+        t.complete(&mut tree, view);
+        for _ in 0..4 {
+            sync(&mut t, &mut tree, &dir);
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        }
+        assert!(!t.completer.is_open(&tree), "no popup");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

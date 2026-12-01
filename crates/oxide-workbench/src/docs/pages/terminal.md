@@ -57,7 +57,7 @@ A session can move to a tab in the editor area, where it has more room, and keep
 
 ## Searching
 
-Press {{keys:editor.find}} while the terminal has the focus: a find bar opens over the session. What you type is searched for in everything the session holds, its scrollback too, and the newest match is shown and selected; every match is highlighted.
+Press {{keys:editor.find}} while the terminal has the focus: a find bar opens over the session. What you type is searched for in everything the session holds, its scrollback too, and the newest match is shown and selected; every match is highlighted. As new output scrolls the text up, the highlights move with it, and the search runs again a moment later.
 
 | To | Do this |
 |---|---|
@@ -82,17 +82,17 @@ As you type a command at the shell's prompt, a popup offers ways to finish the w
 - where a command takes a branch (`git switch`, `git merge`, `git rebase`…): the repository's branches;
 - otherwise files and folders, from the folder the shell is in now (only folders after `cd`).
 
-Use ↑ and ↓ to choose, Enter or Tab to insert, and Escape to close it; keep typing to narrow it. Press {{keys:terminal.complete}} ({{action:terminal.complete}}) to show it at any point, after a space too. Turn the popup off as you type with **Settings ▸ Tools ▸ Terminal ▸ Show the command completion popup as you type**; {{keys:terminal.complete}} still shows it. Languages add their own tools' commands; see [Languages](doc:languages-and-profiles).
+Use ↑ and ↓ to choose, Tab or Enter to insert, and Escape to close it; keep typing to narrow it. When the chosen suggestion is what you've typed already (`ls`, or `src` for the folder `src/`), it shows a ▶ and Enter runs the line instead of only inserting it, so the popup never keeps you from running a command; Tab only inserts. Press {{keys:terminal.complete}} ({{action:terminal.complete}}) to show it at any point, after a space too. Turn the popup off as you type with **Settings ▸ Tools ▸ Terminal ▸ Show the command completion popup as you type**; {{keys:terminal.complete}} still shows it. Languages add their own tools' commands; see [Languages](doc:languages-and-profiles).
 
-Completion reads the line from the terminal, from where you started typing at the prompt, so it works in any shell without changes to its setup.
+Completion reads the line from the terminal, from where you started typing at the prompt, so it works in any shell without changes to its setup. It's offered in sessions of local shells (bash, zsh, fish and other Unix shells), not in SSH sessions, whose commands and files are another machine's, nor in sessions an agent runs a command in.
 
 ## Dropping files
 
-Drop files on a session, from the Finder or the [Project view](doc:project-view), and their paths are typed there (quoted when they have spaces or other characters the shell treats specially), ready for a command. Drop a folder (or a file) on the tabs to open a new session in that folder.
+Drop files on a session, from the Finder or the [Project view](doc:project-view), and their paths are typed there (with a backslash before spaces and other characters the shell treats specially), ready for a command. A control character in a name (a new line, say) is written so the shell reads it as part of the name (`$'\012'`) and never acts on it, as are such characters in suggestions; pasted text loses its control characters other than tabs and new lines. Drop a folder (or a file) on the tabs to open a new session in that folder.
 
 ## Sessions kept across restarts
 
-When you close the project or quit, the Terminal remembers its sessions: their names, the shells they ran (from the ⌄ menu), and the folder each was in. The next time the Terminal shows, they start again there, and the one you were in is selected. SSH sessions and sessions an agent started aren't kept. The output isn't kept, and each shell keeps its own command history as it always does.
+When you close the project or quit, the Terminal remembers its sessions: their names, the shells they ran (from the ⌄ menu), and the folder each was in. The next time the Terminal shows, or the first time you open a session (a new tab, Open in Terminal, a folder dropped on the tabs), they start again there, ahead of the new one, and the one you were in (or the new one) is selected. SSH sessions and sessions an agent started aren't kept. The output isn't kept, and each shell keeps its own command history as it always does.
 
 ## Typing and keys
 

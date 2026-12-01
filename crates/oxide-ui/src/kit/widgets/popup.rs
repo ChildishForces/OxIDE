@@ -172,6 +172,17 @@ pub fn elide(
 }
 
 pub type OnAccept = Box<dyn FnMut(&mut EventCx, usize)>;
+/// [`PopupList::on_accept_by`]'s callback.
+pub type OnAcceptBy = Box<dyn FnMut(&mut EventCx, usize, Accepted)>;
+
+/// How a [`PopupList`]'s row was accepted (`PopupList::on_accept_by`): a
+/// terminal's completion runs the line on Enter, but not on Tab (D-853).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Accepted {
+    Enter,
+    Tab,
+    Click,
+}
 
 /// An inline button clicked (D-641): the item (its index among all), the
 /// button, and whether the popup stays open (⌘-click on macOS, Ctrl-click
@@ -199,6 +210,7 @@ pub struct PopupList {
     max_rows: usize,
     width: f32,
     on_accept: Option<OnAccept>,
+    on_accept_by: Option<OnAcceptBy>,
     #[allow(clippy::type_complexity)]
     on_submenu: Option<Box<dyn FnMut(&mut EventCx, usize, Rect)>>,
     left_closes: bool,
@@ -248,6 +260,7 @@ impl PopupList {
             max_rows: 10,
             width: 0.0,
             on_accept: None,
+            on_accept_by: None,
             on_inline: None,
             on_submenu: None,
             left_closes: false,
@@ -517,6 +530,13 @@ impl PopupList {
         self
     }
 
+    /// As [`PopupList::on_accept`], told how the row was accepted (Enter,
+    /// Tab or a click; D-853).
+    pub fn on_accept_by(mut self, f: impl FnMut(&mut EventCx, usize, Accepted) + 'static) -> Self {
+        self.on_accept_by = Some(Box::new(f));
+        self
+    }
+
     /// Called when a row's inline button is clicked (D-641). The popup
     /// closes after, unless ⌘ (Ctrl) was held.
     pub fn on_inline(mut self, f: impl FnMut(&mut EventCx, usize, usize, bool) + 'static) -> Self {
@@ -621,13 +641,16 @@ impl PopupList {
         cx.accessibility_changed();
     }
 
-    fn accept(&mut self, cx: &mut EventCx) {
+    fn accept(&mut self, cx: &mut EventCx, how: Accepted) {
         if self.items.is_empty() {
             return;
         }
         let i = self.original(self.selected);
         if let Some(f) = &mut self.on_accept {
             f(cx, i);
+        }
+        if let Some(f) = &mut self.on_accept_by {
+            f(cx, i, how);
         }
         if let Some(o) = self.overlay {
             cx.close_overlay(o);
@@ -969,7 +992,7 @@ impl Widget for PopupList {
                     {
                         return true;
                     }
-                    self.accept(cx);
+                    self.accept(cx, Accepted::Click);
                 }
                 true
             }
@@ -1022,8 +1045,10 @@ impl Widget for PopupList {
         }
         if let Some(row) = self.target(action) {
             self.select(cx, row);
-        } else if *action == actions::INSERT_NEWLINE || *action == actions::INSERT_TAB {
-            self.accept(cx);
+        } else if *action == actions::INSERT_NEWLINE {
+            self.accept(cx, Accepted::Enter);
+        } else if *action == actions::INSERT_TAB {
+            self.accept(cx, Accepted::Tab);
         } else if *action == actions::CANCEL {
             if let Some(o) = self.overlay {
                 cx.close_overlay(o);
@@ -1177,6 +1202,59 @@ mod tests {
             1,
         );
         assert_eq!(accepted.borrow().as_slice(), [2]);
+    }
+
+    /// D-853: `on_accept_by` says how a row was accepted: Enter, Tab or
+    /// a click.
+    #[test]
+    fn accepting_says_how() {
+        use crate::kit::widgets::Panel;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let mut tree = crate::kit::WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let items: Vec<PopupItem> = (0..3)
+            .map(|i| PopupItem {
+                label: format!("item {i}"),
+                ..Default::default()
+            })
+            .collect();
+        let got: Rc<RefCell<Vec<(usize, Accepted)>>> = Rc::default();
+        let open = |tree: &mut crate::kit::WidgetTree| {
+            let overlay = tree.show_overlay(
+                Panel::new(Style::default()),
+                Rect::new(0.0, 0.0, 1.0, 1.0),
+                crate::kit::OverlayOptions {
+                    takes_keys_first: true,
+                    ..Default::default()
+                },
+            );
+            let g = got.clone();
+            let mut list = PopupList::new(items.clone(), 0)
+                .on_accept_by(move |_, i, how| g.borrow_mut().push((i, how)));
+            list.overlay = Some(overlay);
+            let id = tree.add_child(overlay, list);
+            tree.layout((400.0, 300.0), 2.0, &mut oxide_render::TextSystem::new());
+            id
+        };
+        open(&mut tree);
+        tree.perform_action(&actions::MOVE_DOWN);
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        open(&mut tree);
+        tree.perform_action(&actions::INSERT_TAB);
+        let id = open(&mut tree);
+        let b = tree.frame(id);
+        let r = tree.get_mut_quiet::<PopupList>(id).unwrap().row_rect(b, 2);
+        tree.mouse_down((r.x + 20.0, r.y + 5.0), crate::kit::MouseButton::Left, 1);
+        assert_eq!(
+            got.borrow().as_slice(),
+            [
+                (1, Accepted::Enter),
+                (0, Accepted::Tab),
+                (2, Accepted::Click)
+            ]
+        );
     }
 
     /// A filterable list (D-448, D-449): a query keeps the rows whose

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use oxide_render::Rect;
 use oxide_terminal::{Input, TerminalView};
-use oxide_ui::kit::widgets::{Popup, PopupItem, PopupList};
+use oxide_ui::kit::widgets::{Accepted, Popup, PopupItem, PopupList};
 use oxide_ui::kit::{OverlayOptions, WidgetId, WidgetTree};
 
 use crate::language::{ShellArgs, ShellCommand, ShellOption, ShellSubcommand};
@@ -58,6 +58,8 @@ pub struct Context<'a> {
     pub home: Option<&'a Path>,
     pub specs: &'a [ShellCommand],
     pub commands: &'a [String],
+    /// How the session's shell takes special characters (D-850).
+    pub shell: ShellKind,
 }
 
 /// The shell's builtins, offered as commands.
@@ -145,29 +147,91 @@ pub fn words(line: &str) -> (Vec<String>, String) {
     (words, last_raw.unwrap_or(typed))
 }
 
-/// `s` escaped for the shell (backslashes before spaces and specials).
-pub fn escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if c.is_whitespace() || "\\'\"`$&|;<>()[]{}*?!#~".contains(c) {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
+/// A control character (C0 or DEL, as IntelliJ's terminal counts them):
+/// no quoting keeps it from the terminal's driver (⌃C interrupts, ⌃U
+/// clears the line, a new line runs what's before it), so a name holding
+/// one is never typed as it is (D-850).
+pub fn is_control(c: char) -> bool {
+    (c as u32) < 0x20 || c == '\x7f'
 }
 
-/// `path` quoted for the shell, if it needs it (a dropped file, S12):
-/// in single quotes, a quote in it written `'\''`.
-pub fn quote(path: &str) -> String {
-    let plain = !path.is_empty()
-        && path
-            .chars()
-            .all(|c| c.is_alphanumeric() || "/._-+=:,@%".contains(c));
-    if plain {
-        path.to_string()
-    } else {
-        format!("'{}'", path.replace('\'', "'\\''"))
+/// How a session's shell takes a word with special characters in it
+/// (D-850), as IntelliJ's terminal escapes for each: backslashes in the
+/// Unix shells, single quotes in PowerShell, double quotes in `cmd`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShellKind {
+    #[default]
+    Posix,
+    /// fish: backslashes, but no `$'…'`.
+    Fish,
+    PowerShell,
+    Cmd,
+}
+
+impl ShellKind {
+    /// The kind of the shell at `path` (by its name; any other is a Unix
+    /// shell's).
+    pub fn of(path: &str) -> Self {
+        let name = Path::new(path)
+            .file_stem()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        match name.as_str() {
+            "fish" => Self::Fish,
+            "powershell" | "pwsh" => Self::PowerShell,
+            "cmd" => Self::Cmd,
+            _ => Self::Posix,
+        }
+    }
+}
+
+/// `s` as one word for a `kind` shell, as IntelliJ's terminal escapes
+/// dropped paths and completions (D-850): in a Unix shell, a backslash
+/// before a space or special character, and a control character written
+/// `$'\ooo'` (fish: `\xHH`), so the word still names the file and the
+/// character itself never reaches the terminal; in PowerShell and `cmd`,
+/// quoted if need be, control characters left out (they have no way to
+/// write them).
+pub fn escape_for(s: &str, kind: ShellKind) -> String {
+    match kind {
+        ShellKind::Posix | ShellKind::Fish => {
+            let mut out = String::with_capacity(s.len());
+            for c in s.chars() {
+                if is_control(c) {
+                    out.push_str(&if kind == ShellKind::Fish {
+                        format!("\\x{:02x}", c as u32)
+                    } else {
+                        format!("$'\\{:03o}'", c as u32)
+                    });
+                    continue;
+                }
+                if c.is_whitespace() || "\\'\"`$&|;<>()[]{}*?!#~".contains(c) {
+                    out.push('\\');
+                }
+                out.push(c);
+            }
+            out
+        }
+        ShellKind::PowerShell => {
+            let s: String = s.chars().filter(|&c| !is_control(c)).collect();
+            if s.chars()
+                .any(|c| c.is_whitespace() || "`$'\"(){}[]<>|;&,@#".contains(c))
+            {
+                format!("'{}'", s.replace('\'', "''"))
+            } else {
+                s
+            }
+        }
+        ShellKind::Cmd => {
+            let s: String = s.chars().filter(|&c| !is_control(c)).collect();
+            if s.chars()
+                .any(|c| c.is_whitespace() || "\"()<>|^&%".contains(c))
+            {
+                format!("\"{}\"", s.replace('"', "\"\""))
+            } else {
+                s
+            }
+        }
     }
 }
 
@@ -240,7 +304,7 @@ pub fn complete(line: &str, cx: &Context) -> Vec<Item> {
         ShellArgs::Paths => items.extend(paths(&current, cx, false)),
         ShellArgs::Branches => {
             items.extend(branches(cx.cwd).into_iter().map(|b| Item {
-                text: escape(&b),
+                text: escape_for(&b, cx.shell),
                 label: b,
                 detail: "branch".into(),
                 kind: Kind::Branch,
@@ -291,7 +355,7 @@ fn commands(cx: &Context) -> Vec<Item> {
         kind: Kind::Command,
     }));
     items.extend(cx.commands.iter().map(|c| Item {
-        text: escape(c),
+        text: escape_for(c, cx.shell),
         label: c.clone(),
         detail: String::new(),
         kind: Kind::Command,
@@ -329,11 +393,16 @@ fn paths(current: &str, cx: &Context, folders: bool) -> Vec<Item> {
         if folders && !is_dir {
             continue;
         }
-        let label = format!("{dir_part}{name}{}", if is_dir { "/" } else { "" });
+        // Control characters shown as `?`, as they're typed (D-850).
+        let shown: String = name
+            .chars()
+            .map(|c| if is_control(c) { '?' } else { c })
+            .collect();
+        let label = format!("{dir_part}{shown}{}", if is_dir { "/" } else { "" });
         let text = format!(
             "{}{}{}",
-            escape_dir_part(dir_part),
-            escape(&name),
+            escape_dir_part(dir_part, cx.shell),
+            escape_for(&name, cx.shell),
             if is_dir { "/" } else { "" }
         );
         items.push(Item {
@@ -347,10 +416,10 @@ fn paths(current: &str, cx: &Context, folders: bool) -> Vec<Item> {
 }
 
 /// The folder part of a typed path, escaped but for a leading `~`.
-fn escape_dir_part(dir: &str) -> String {
+fn escape_dir_part(dir: &str, shell: ShellKind) -> String {
     match dir.strip_prefix('~') {
-        Some(rest) => format!("~{}", escape(rest)),
-        None => escape(dir),
+        Some(rest) => format!("~{}", escape_for(rest, shell)),
+        None => escape_for(dir, shell),
     }
 }
 
@@ -475,7 +544,7 @@ fn scan_path(path: Option<&std::ffi::OsStr>) -> Vec<String> {
 pub(crate) struct Completer {
     /// The popup and its list, and the session it's for.
     open: Option<(WidgetId, WidgetId, WidgetId)>,
-    chosen: Rc<Cell<Option<usize>>>,
+    chosen: Rc<Cell<Option<(usize, Accepted)>>>,
     shown: Vec<Item>,
     /// The word the items complete, as typed.
     word: String,
@@ -507,16 +576,22 @@ impl Completer {
         self.pending = Some((view, version, Instant::now() - ECHO_WAIT, true));
     }
 
-    /// Each frame, for the focused session (`None`: none has the focus):
-    /// follow what's typed, read the line once the shell has echoed it,
-    /// and insert what's chosen.
+    /// Each frame, for the focused session and how its shell escapes
+    /// (`None`: none has the focus, or it isn't a local shell's: an SSH
+    /// session or an agent's command, whose commands and files aren't
+    /// this machine's, D-854): follow what's typed, read the line once
+    /// the shell has echoed it, and insert what's chosen.
     pub fn sync(
         &mut self,
         tree: &mut WidgetTree,
-        focused: Option<WidgetId>,
+        focused: Option<(WidgetId, ShellKind)>,
         auto: bool,
         specs: &[ShellCommand],
     ) {
+        let (focused, shell) = match focused {
+            Some((v, k)) => (Some(v), k),
+            None => (None, ShellKind::Posix),
+        };
         // Closed by Escape or a click elsewhere.
         if self.open.is_some() && !self.is_open(tree) {
             self.open = None;
@@ -530,10 +605,11 @@ impl Completer {
         let Some(view) = focused else {
             return;
         };
-        // Chosen: the word replaced by it.
-        if let Some(i) = self.chosen.take() {
+        // Chosen: the word replaced by it; Enter on what's typed already
+        // runs the line (D-853).
+        if let Some((i, how)) = self.chosen.take() {
             if let Some(item) = self.shown.get(i).cloned() {
-                let text = insertion(&self.word, &item);
+                let text = chosen_text(&self.word, &item, how);
                 if let Some(v) = tree.get_mut_quiet::<TerminalView>(view) {
                     v.type_text(&text);
                     let _ = v.take_input();
@@ -596,6 +672,7 @@ impl Completer {
             home: home.as_deref(),
             specs,
             commands: commands.as_deref().map_or(&[], |c| c.as_slice()),
+            shell,
         };
         let items = complete(&line, &cx);
         if items.is_empty() {
@@ -624,7 +701,13 @@ impl Completer {
                 label_detail: String::new(),
                 hint: String::new(),
                 badge: None,
-                icon: Some(icon(i.kind)),
+                // Choosing it with Enter runs the line, as IntelliJ shows
+                // (D-853).
+                icon: Some(if fully_typed(&word, i) {
+                    oxide_ui::icons::run_run().clone()
+                } else {
+                    icon(i.kind)
+                }),
                 inline: Vec::new(),
                 submenu: false,
             })
@@ -655,7 +738,7 @@ impl Completer {
         let mut list = PopupList::new(rows, 0)
             .max_rows(10)
             .max_width(520.0)
-            .on_accept(move |_, i| chosen.set(Some(i)));
+            .on_accept_by(move |_, i, how| chosen.set(Some((i, how))));
         list.set_selected(0);
         list.overlay = Some(popup);
         let list = tree.add_child(popup, list);
@@ -675,6 +758,30 @@ pub fn insertion(word: &str, item: &Item) -> String {
         out.push(' ');
     }
     out
+}
+
+/// Whether `item` is what's typed (`word`, as typed) already, any case,
+/// or but for its folder's `/` (IntelliJ's `isItemFullyTyped`, D-853):
+/// Enter on it runs the line rather than only inserting it.
+pub fn fully_typed(word: &str, item: &Item) -> bool {
+    let w = word.to_lowercase();
+    let t = item.text.to_lowercase();
+    !w.is_empty() && (t == w || t.strip_suffix('/') == Some(w.as_str()))
+}
+
+/// What to type for `item` chosen by `how` (D-853), as IntelliJ's
+/// terminal: Tab or a click inserts it ([`insertion`]); Enter too, then
+/// runs the line when the item is what was typed already
+/// ([`fully_typed`]), so `ls`⏎ runs `ls` and `cd src`⏎ runs `cd src/`.
+pub fn chosen_text(word: &str, item: &Item, how: Accepted) -> String {
+    let mut text = insertion(word, item);
+    if how == Accepted::Enter && fully_typed(word, item) {
+        if text.ends_with(' ') {
+            text.pop();
+        }
+        text.push('\r');
+    }
+    text
 }
 
 fn icon(kind: Kind) -> oxide_render::Icon {
@@ -1050,6 +1157,10 @@ pub fn builtin_specs() -> Vec<ShellCommand> {
 mod tests {
     use super::*;
 
+    fn escape(s: &str) -> String {
+        escape_for(s, ShellKind::Posix)
+    }
+
     #[test]
     fn the_word_being_typed_and_its_command() {
         assert_eq!(words("git sw").0, ["git", "sw"]);
@@ -1066,10 +1177,45 @@ mod tests {
 
     #[test]
     fn quoting_and_escaping_for_the_shell() {
-        assert_eq!(quote("/tmp/a.rs"), "/tmp/a.rs");
-        assert_eq!(quote("/tmp/my file.rs"), "'/tmp/my file.rs'");
-        assert_eq!(quote("/tmp/it's"), r"'/tmp/it'\''s'");
+        assert_eq!(escape("/tmp/a.rs"), "/tmp/a.rs");
+        assert_eq!(escape("/tmp/my file.rs"), r"/tmp/my\ file.rs");
+        assert_eq!(escape("/tmp/it's"), r"/tmp/it\'s");
         assert_eq!(escape("my file (1)"), r"my\ file\ \(1\)");
+    }
+
+    /// D-850: a name with ⌃C or a new line in it never sends them to the
+    /// terminal (⌃C would drop the line typed and the rest would run): as
+    /// IntelliJ's terminal, `$'\ooo'` in a Unix shell, `\xHH` in fish,
+    /// left out in PowerShell and `cmd`.
+    #[test]
+    fn control_characters_are_never_typed() {
+        let name = "/tmp/x\x03\ntouch PWNED\n";
+        assert_eq!(
+            escape_for(name, ShellKind::Posix),
+            r"/tmp/x$'\003'$'\012'touch\ PWNED$'\012'"
+        );
+        assert_eq!(
+            escape_for(name, ShellKind::Fish),
+            r"/tmp/x\x03\x0atouch\ PWNED\x0a"
+        );
+        assert_eq!(
+            escape_for(name, ShellKind::PowerShell),
+            "'/tmp/xtouch PWNED'"
+        );
+        assert_eq!(escape_for("C:\\a b\x7f", ShellKind::Cmd), "\"C:\\a b\"");
+        assert_eq!(escape_for("it's", ShellKind::PowerShell), "'it''s'");
+        for kind in [
+            ShellKind::Posix,
+            ShellKind::Fish,
+            ShellKind::PowerShell,
+            ShellKind::Cmd,
+        ] {
+            let s = escape_for(name, kind);
+            assert!(!s.chars().any(is_control), "{kind:?}: {s:?}");
+        }
+        assert_eq!(ShellKind::of("/opt/homebrew/bin/fish"), ShellKind::Fish);
+        assert_eq!(ShellKind::of("/bin/zsh"), ShellKind::Posix);
+        assert_eq!(ShellKind::of("pwsh.exe"), ShellKind::PowerShell);
     }
 
     #[test]
@@ -1087,6 +1233,30 @@ mod tests {
             "\x7f\x7fswitch ",
             "another case: typed again"
         );
+    }
+
+    /// D-853: Enter on an item that's what's typed (any case, or but for
+    /// a folder's `/`) inserts it and runs the line; on another it only
+    /// inserts it; Tab never runs it.
+    #[test]
+    fn enter_runs_the_line_when_the_item_is_typed_already() {
+        let item = |text: &str, kind| Item {
+            text: text.into(),
+            label: text.into(),
+            detail: String::new(),
+            kind,
+        };
+        let ls = item("ls", Kind::Command);
+        assert_eq!(chosen_text("ls", &ls, Accepted::Enter), "\r");
+        assert_eq!(chosen_text("LS", &ls, Accepted::Enter), "\x7f\x7fls\r");
+        assert_eq!(chosen_text("ls", &ls, Accepted::Tab), " ");
+        let src = item("src/", Kind::Folder);
+        assert_eq!(chosen_text("src", &src, Accepted::Enter), "/\r");
+        assert_eq!(chosen_text("src/", &src, Accepted::Enter), "\r");
+        assert_eq!(chosen_text("sr", &src, Accepted::Enter), "c/");
+        let lsof = item("lsof", Kind::Command);
+        assert_eq!(chosen_text("ls", &lsof, Accepted::Enter), "of ");
+        assert!(!fully_typed("", &ls));
     }
 
     fn fixture() -> PathBuf {
@@ -1122,6 +1292,7 @@ mod tests {
             home: None,
             specs: &specs,
             commands: &commands,
+            shell: ShellKind::Posix,
         };
         let labels = |line: &str| -> Vec<String> {
             complete(line, &cx).into_iter().map(|i| i.label).collect()
