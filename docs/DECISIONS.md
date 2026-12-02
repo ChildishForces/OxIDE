@@ -11879,6 +11879,12 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
   - **Snapshot** with `OXIDE_OPEN_URLS_TO`: typing `<section class="a"` and `>` gave `<section class="a">hi</section>`. Open in Browser saved the file and opened `http://127.0.0.1:<port>/<token>/index.html`. The globe shows in the editor's toolbar.
   - **Not checked:** a real browser loading the page. Snapshots write the address instead of opening a browser, and the server goes when the snapshot exits; the unit test fetched pages over a real socket.
 
+### D-908 · HTML's preview is the browser (user)
+
+- **Chris chose "Browser only"** for S16's "Built-in preview" item. Asked: a simple native preview through the Markdown renderer (no CSS or scripts), Open in Browser alone, or an ADR on a Rust web engine.
+- **So:** there is no in-IDE HTML preview. Open in Browser (D-907), through the built-in web server, is how a page is previewed. The roadmap item is closed that way.
+- **Revisit:** if a web engine is ever added for other reasons (ADR 0023's remote work doesn't need one).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
