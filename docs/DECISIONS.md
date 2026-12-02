@@ -11653,6 +11653,27 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
     - Create Container… made `aaa-oxide-test2` from it;
     - Delete… (confirmed with Enter) removed it.
 
+### D-898 · Docker, step 3: Compose projects and Docker's run configurations (S18)
+
+- **Compose in the Services window:**
+  - Containers group under their project (`com.docker.compose.project`), with a count and how many are running; loose containers come after.
+  - A project offers Up (`compose up -d`), Stop, Restart, Down… (confirmed, with "Down" as its button: `ask_with`) and Open Compose File.
+  - Its commands use `compose -p <project>` with its config files and working folder from its containers' labels, where they still exist (`compose_args`).
+  - A project's tabs: Log (`compose logs -f --tail 500`, all services) and Compose (files, folder, services).
+- **Run configurations** (`oxide-lang-docker/src/run.rs`, ADR 0011):
+  - **Docker Compose:** files, services, `--build`, folder; `compose up` attached in the Run window. ▶s on a Compose file's `services:` line and on each service (`compose_runnables`, a contribution named `compose` over `.yaml`/`.yml` that answers only for Compose's file names).
+  - **Dockerfile:** Dockerfile, context, tag, run after building, name, run options; `docker build` then `exec docker run --rm` through `/bin/sh -c` (so Stop reaches the container), or the build alone. A ▶ on the first `FROM`, tagging `<folder>:dev`.
+  - **Docker Image:** image, name, options, command; `docker run --rm`.
+  - **The `docker` program:** the settings' and context, kept by the tooling for `run.rs` (`set_program`).
+- **Checked:**
+  - `run::tests` (Compose file names and ▶ lines, the commands with a context, the Dockerfile's build-then-run line, quoting, the image's command);
+  - the provider test's Compose project (grouping, actions, `compose_args`).
+  - **Live:**
+    - a scratch project's `compose.yaml` showed ▶s on `services:` and both services;
+    - Run at the caret on `services:` started "compose.yaml: Compose Deployment", with both services up and their output in the Run window;
+    - the Dockerfile's ▶ built `oxide-svc-proj:dev` and ran it ("hello from the Dockerfile", exit code 0).
+  - Not tried live: the project's Down… from the Services window. Its command is the tested `compose_args` plus `down`.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

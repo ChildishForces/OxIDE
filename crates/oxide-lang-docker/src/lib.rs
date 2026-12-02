@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+pub mod run;
 pub mod tooling;
 
 use oxide_workbench::language::{
@@ -87,6 +88,25 @@ impl Language for Docker {
                 companion: None,
                 settings_for: None,
             }],
+            // Run configurations (D-898): Docker Compose, Dockerfile and
+            // Docker Image, with ▶s in Compose files and Dockerfiles.
+            config_types: vec![
+                run::compose_type(),
+                run::dockerfile_type(),
+                run::image_type(),
+            ],
+            runnables: vec![
+                oxide_workbench::language::RunnablesContribution {
+                    language: "dockerfile",
+                    extensions: EXTENSIONS.to_vec(),
+                    find: Arc::new(run::dockerfile_runnables),
+                },
+                oxide_workbench::language::RunnablesContribution {
+                    language: "compose",
+                    extensions: vec!["yaml", "yml"],
+                    find: Arc::new(run::compose_runnables),
+                },
+            ],
             comments: vec![CommentContribution {
                 extensions: EXTENSIONS.to_vec(),
                 line: Some("#"),

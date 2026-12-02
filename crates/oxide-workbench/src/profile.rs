@@ -870,20 +870,20 @@ mod tests {
             always,
         };
         let parts = vec![
-            part("cargo", true, false),
-            part("swift", false, false),
-            part("docker", true, true),
+            part("build", true, false),
+            part("app", false, false),
+            part("engine", true, true),
         ];
-        assert_eq!(chosen(&parts, "auto"), ["cargo", "docker"]);
-        assert_eq!(chosen(&parts, "swift"), ["swift", "docker"]);
+        assert_eq!(chosen(&parts, "auto"), ["build", "engine"]);
+        assert_eq!(chosen(&parts, "app"), ["app", "engine"]);
         // Not a choice of its own (as Automatic).
-        assert_eq!(chosen(&parts, "docker"), ["cargo", "docker"]);
-        assert_eq!(automatic_label(&parts), "Automatic (cargo)");
+        assert_eq!(chosen(&parts, "engine"), ["build", "engine"]);
+        assert_eq!(automatic_label(&parts), "Automatic (build)");
         set_choice_options(&parts);
         let ids: Vec<String> = choice_options(None).into_iter().map(|(id, _)| id).collect();
-        assert_eq!(ids, ["auto", "cargo", "swift"]);
+        assert_eq!(ids, ["auto", "build", "app"]);
         // Not detected (not installed): off.
-        let parts = vec![part("docker", false, true)];
+        let parts = vec![part("engine", false, true)];
         assert!(chosen(&parts, "auto").is_empty());
     }
 

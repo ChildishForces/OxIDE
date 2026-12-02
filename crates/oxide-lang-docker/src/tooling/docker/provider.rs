@@ -44,6 +44,7 @@ struct Icons {
     image: Icon,
     network: Icon,
     volume: Icon,
+    compose: Icon,
 }
 
 impl Icons {
@@ -55,6 +56,7 @@ impl Icons {
             image: icon(include_bytes!("../../../icons/image.svg")),
             network: icon(include_bytes!("../../../icons/network.svg")),
             volume: icon(include_bytes!("../../../icons/volume.svg")),
+            compose: icon(include_bytes!("../../../icons/compose.svg")),
         }
     }
 }
@@ -243,6 +245,18 @@ impl DockerProvider {
 
     /// Follow container `id`'s log into a new console.
     fn follow(&mut self, id: &str) {
+        let args: Vec<String> = match id.strip_prefix("p/") {
+            // A Compose project: all its services' logs, each line led by
+            // its service.
+            Some(project) => {
+                let mut a = self.compose_args(project);
+                a.extend(["logs", "-f", "--tail", "500"].map(str::to_string));
+                a
+            }
+            None => ["logs", "-f", "--tail", "2000", id]
+                .map(str::to_string)
+                .to_vec(),
+        };
         if self.log.as_ref().is_some_and(|l| l.id == id) {
             return;
         }
@@ -262,7 +276,8 @@ impl DockerProvider {
         std::thread::Builder::new()
             .name("docker-logs".into())
             .spawn(move || {
-                let _ = docker.stream(&["logs", "-f", "--tail", "2000", &cid], &s, |line, err| {
+                let a: Vec<&str> = args.iter().map(String::as_str).collect();
+                let _ = docker.stream(&a, &s, |line, err| {
                     if out.send(Out::Log(cid.clone(), line, err)).is_err() {
                         return false;
                     }
@@ -415,6 +430,45 @@ impl DockerProvider {
         });
     }
 
+    /// A Compose project's containers.
+    fn project(&self, name: &str) -> Vec<&cli::Container> {
+        self.snap()
+            .map(|s| {
+                s.containers
+                    .iter()
+                    .filter(|c| c.compose().is_some_and(|(p, _)| p == name))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// `compose -p <project>`, with its files and folder (from its
+    /// containers' labels) when they're still there.
+    fn compose_args(&self, project: &str) -> Vec<String> {
+        let mut a: Vec<String> = vec!["compose".into(), "-p".into(), project.into()];
+        let first = self.project(project).first().map(|c| (*c).clone());
+        if let Some(c) = first {
+            let files: Vec<&str> = c
+                .label("com.docker.compose.project.config_files")
+                .map(|f| {
+                    f.split(',')
+                        .filter(|f| std::path::Path::new(f).is_file())
+                        .collect()
+                })
+                .unwrap_or_default();
+            for f in files {
+                a.extend(["-f".into(), f.to_string()]);
+            }
+            if let Some(dir) = c
+                .label("com.docker.compose.project.working_dir")
+                .filter(|d| std::path::Path::new(d).is_dir())
+            {
+                a.extend(["--project-directory".into(), dir.to_string()]);
+            }
+        }
+        a
+    }
+
     fn snap(&self) -> Option<&Snapshot> {
         self.snapshot.as_ref()?.as_ref().ok()
     }
@@ -431,8 +485,21 @@ impl DockerProvider {
         args: Vec<&str>,
         what: &str,
     ) {
+        self.ask_with(tree, title, message, args, what, "Delete");
+    }
+
+    /// A question whose yes is `button`, then `docker <args>`.
+    fn ask_with(
+        &mut self,
+        tree: &mut WidgetTree,
+        title: &str,
+        message: &str,
+        args: Vec<&str>,
+        what: &str,
+        button: &str,
+    ) {
         let (dialog, choice) =
-            Dialog::show_with(tree, title, &[message], None, &["Delete", "Cancel"], 0, 1);
+            Dialog::show_with(tree, title, &[message], None, &[button, "Cancel"], 0, 1);
         self.confirm = Some(Confirm {
             dialog,
             choice,
@@ -460,26 +527,52 @@ impl DockerProvider {
                 } else {
                     format!("{} · Docker {}", s.context, s.version)
                 });
-                let containers = s
-                    .containers
-                    .iter()
-                    .map(|c| ServiceNode {
-                        key: format!("c/{}", c.id),
-                        label: c.name.clone(),
-                        detail: Some(c.status.clone()),
-                        detail_color: match c.state.as_str() {
-                            "running" => Some(theme::SUCCESS.into()),
-                            "restarting" | "paused" => Some(theme::WARNING.into()),
-                            _ => None,
-                        },
-                        icon: Some(if c.running() {
-                            self.icons.running.clone()
-                        } else {
-                            self.icons.container.clone()
-                        }),
-                        children: Vec::new(),
+                let node_of = |c: &cli::Container| ServiceNode {
+                    key: format!("c/{}", c.id),
+                    label: c.name.clone(),
+                    detail: Some(c.status.clone()),
+                    detail_color: match c.state.as_str() {
+                        "running" => Some(theme::SUCCESS.into()),
+                        "restarting" | "paused" => Some(theme::WARNING.into()),
+                        _ => None,
+                    },
+                    icon: Some(if c.running() {
+                        self.icons.running.clone()
+                    } else {
+                        self.icons.container.clone()
+                    }),
+                    children: Vec::new(),
+                };
+                // Compose projects' containers under their project, by
+                // name; the others after.
+                let mut projects: std::collections::BTreeMap<&str, Vec<&cli::Container>> =
+                    Default::default();
+                let mut loose = Vec::new();
+                for c in &s.containers {
+                    match c.compose() {
+                        Some((p, _)) => projects.entry(p).or_default().push(c),
+                        None => loose.push(c),
+                    }
+                }
+                let mut containers: Vec<ServiceNode> = projects
+                    .into_iter()
+                    .map(|(p, cs)| {
+                        let up = cs.iter().filter(|c| c.running()).count();
+                        ServiceNode {
+                            key: format!("p/{p}"),
+                            label: p.to_string(),
+                            detail: Some(if up > 0 {
+                                format!("{} · {up} running", cs.len())
+                            } else {
+                                cs.len().to_string()
+                            }),
+                            detail_color: (up > 0).then(|| theme::SUCCESS.into()),
+                            icon: Some(self.icons.compose.clone()),
+                            children: cs.into_iter().map(node_of).collect(),
+                        }
                     })
-                    .collect::<Vec<_>>();
+                    .collect();
+                containers.extend(loose.into_iter().map(node_of));
                 let images = s
                     .images
                     .iter()
@@ -744,6 +837,11 @@ impl ServiceProvider for DockerProvider {
             program,
             context: settings.text("docker.context").trim().to_string(),
         });
+        // The run configurations use the same (D-898).
+        crate::run::set_program(
+            docker.as_ref().map(|d| d.program.clone()),
+            docker.as_ref().map_or("", |d| d.context.as_str()),
+        );
         let mut d = self.docker.lock().unwrap();
         if *d != docker {
             *d = docker;
@@ -821,6 +919,45 @@ impl ServiceProvider for DockerProvider {
             a.push(
                 ServiceAction::new("copy", "Copy Container ID")
                     .icon(icons::general_copy())
+                    .separator(),
+            );
+        } else if let Some(p) = key.strip_prefix("p/") {
+            let cs = self.project(p);
+            let up = cs.iter().any(|c| c.running());
+            let all_up = !cs.is_empty() && cs.iter().all(|c| c.running());
+            a.push(
+                ServiceAction::new("up", "Up")
+                    .icon(icons::run_run())
+                    .toolbar()
+                    .enabled(!all_up),
+            );
+            a.push(
+                ServiceAction::new("stop", "Stop")
+                    .icon(icons::run_stop())
+                    .toolbar()
+                    .enabled(up),
+            );
+            a.push(
+                ServiceAction::new("restart", "Restart")
+                    .icon(icons::run_rerun())
+                    .toolbar()
+                    .enabled(up),
+            );
+            a.push(
+                ServiceAction::new("down", "Down…")
+                    .icon(icons::general_delete())
+                    .toolbar()
+                    .separator(),
+            );
+            let file = cs
+                .first()
+                .and_then(|c| c.label("com.docker.compose.project.config_files"))
+                .and_then(|f| f.split(',').next())
+                .is_some_and(|f| std::path::Path::new(f).is_file());
+            a.push(
+                ServiceAction::new("open", "Open Compose File")
+                    .icon(icons::doc_edit())
+                    .enabled(file)
                     .separator(),
             );
         } else if key.starts_with("i/") {
@@ -940,6 +1077,46 @@ impl ServiceProvider for DockerProvider {
                 self.ask(tree, title, message, args, &title.to_lowercase());
             }
             _ => {}
+        }
+        if let Some(p) = key.strip_prefix("p/") {
+            let mut args = self.compose_args(p);
+            match action {
+                "up" => {
+                    args.extend(["up".into(), "-d".into()]);
+                    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+                    self.run(&a, &format!("start {p}"));
+                }
+                "stop" | "restart" => {
+                    args.push(action.to_string());
+                    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+                    self.run(&a, &format!("{action} {p}"));
+                }
+                "down" => {
+                    args.push("down".into());
+                    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+                    self.ask_with(
+                        tree,
+                        "Compose Down",
+                        &format!("Stop and delete project '{p}''s containers and networks? Its volumes are kept."),
+                        a,
+                        &format!("take {p} down"),
+                        "Down",
+                    );
+                }
+                "open" => {
+                    let file = self
+                        .project(p)
+                        .first()
+                        .and_then(|c| c.label("com.docker.compose.project.config_files"))
+                        .and_then(|f| f.split(',').next())
+                        .map(std::path::PathBuf::from);
+                    if let Some(f) = file {
+                        self.requests.push(ServiceRequest::Open(f));
+                    }
+                }
+                _ => {}
+            }
+            return;
         }
         if let Some(id) = key.strip_prefix("c/") {
             let name = self
@@ -1092,6 +1269,36 @@ impl ServiceProvider for DockerProvider {
             } else {
                 Vec::new()
             };
+        }
+        // A Compose project: its services' logs together, and what it is.
+        if let Some(p) = key.strip_prefix("p/") {
+            let p = p.to_string();
+            self.follow(&format!("p/{p}"));
+            let mut tabs = Vec::new();
+            if let Some(l) = &self.log {
+                tabs.push(ServiceTab::Log {
+                    title: "Log".into(),
+                    doc: l.doc.clone(),
+                });
+            }
+            let cs = self.project(&p);
+            let label = |k: &str| {
+                cs.first()
+                    .and_then(|c| c.label(k))
+                    .unwrap_or("")
+                    .replace(',', "\n    ")
+            };
+            let mut body = format!(
+                "Compose project {p}\n\nFiles:\n    {}\nFolder:\n    {}\n\nServices:\n",
+                label("com.docker.compose.project.config_files"),
+                label("com.docker.compose.project.working_dir"),
+            );
+            for c in &cs {
+                let service = c.compose().map_or("", |(_, s)| s);
+                body.push_str(&format!("    {service}: {} ({})\n", c.name, c.status));
+            }
+            tabs.push(text("Compose", &body));
+            return tabs;
         }
         let inspect = |kind: &str, id: &str| Job::Inspect {
             key: key.to_string(),
@@ -1486,6 +1693,64 @@ mod tests {
         assert_eq!(on("c/c2", "terminal"), Some(false));
         assert_eq!(on("n/n1", "delete"), Some(false), "Docker's own network");
         assert_eq!(on("v/data", "delete"), Some(true));
+        // A Compose project's containers under it, with its actions and
+        // `docker compose` for it (its files, when they're still there).
+        let dir = std::env::temp_dir().join(format!("oxide-compose-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("compose.yaml");
+        std::fs::write(&file, "services: {}\n").unwrap();
+        let mut snap = snapshot();
+        snap.containers.push(cli::Container {
+            id: "c3".into(),
+            name: "shop-web-1".into(),
+            state: "running".into(),
+            status: "Up 1 minute".into(),
+            labels: vec![
+                ("com.docker.compose.project".into(), "shop".into()),
+                ("com.docker.compose.service".into(), "web".into()),
+                (
+                    "com.docker.compose.project.config_files".into(),
+                    file.display().to_string(),
+                ),
+                (
+                    "com.docker.compose.project.working_dir".into(),
+                    dir.display().to_string(),
+                ),
+            ],
+            ..Default::default()
+        });
+        p.snapshot = Some(Ok(snap));
+        p.changed = true;
+        let root = &p.nodes().unwrap()[0];
+        let first = &root.children[0].children[0];
+        assert_eq!(
+            (first.key.as_str(), first.label.as_str()),
+            ("p/shop", "shop")
+        );
+        assert_eq!(first.detail.as_deref(), Some("1 · 1 running"));
+        assert_eq!(first.children[0].label, "shop-web-1");
+        let on = |key: &str, id: &str| {
+            p.actions(key)
+                .into_iter()
+                .find(|a| a.id == id)
+                .map(|a| a.enabled)
+        };
+        assert_eq!(on("p/shop", "up"), Some(false), "all of it is up");
+        assert_eq!(on("p/shop", "stop"), Some(true));
+        assert_eq!(on("p/shop", "open"), Some(true));
+        assert_eq!(
+            p.compose_args("shop"),
+            [
+                "compose".to_string(),
+                "-p".into(),
+                "shop".into(),
+                "-f".into(),
+                file.display().to_string(),
+                "--project-directory".into(),
+                dir.display().to_string()
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
         // A daemon away: why, in red.
         p.snapshot = Some(Err("Cannot connect to the Docker daemon\nmore".into()));
         p.changed = true;

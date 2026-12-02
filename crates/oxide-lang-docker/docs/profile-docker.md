@@ -3,7 +3,7 @@ id: profile-docker
 title: Docker
 group: Languages
 order: 96
-summary: Docker in the Services window: the connection, containers (start, stop, logs, files, processes, a terminal), images (pull, create a container, layers), networks, volumes, cleaning up, and Docker's settings.
+summary: Docker in the Services window (containers, Compose projects, images, networks, volumes), its run configurations (Docker Compose, Dockerfile, Docker Image), and Docker's settings.
 icon: x.dockerfile
 ---
 OxIDE works with Docker in two parts. The Dockerfile language is always on: highlighting, structure and the Docker language server for `Dockerfile`s and `Containerfile`s. Docker's tooling turns on in every project once the `docker` CLI is installed (Docker Desktop, OrbStack, Colima, or Docker Engine). It doesn't depend on the project, because your Docker connection belongs to the machine. Docker then appears in the [Services tool window](doc:tool-windows#services) ({{action:toolwindow.services}}).
@@ -35,6 +35,15 @@ The toolbar and the right-click menu act on it:
 - **Delete…**: asks first; a running container is stopped and deleted.
 - **Copy Container ID**.
 
+## Compose projects
+
+A Compose project's containers are grouped under a node of their own in **Containers**, named after the project, with how many there are and how many are running. Containers that aren't in a project come after the projects. Select a project for:
+
+- **Log**: all its services' logs together, each line led by its service.
+- **Compose**: its Compose files, its folder and each service's container.
+
+A project offers **Up** (`docker compose up -d`), **Stop**, **Restart**, **Down…** (stops and deletes its containers and networks, after asking; its volumes are kept) and **Open Compose File**. They use the project's own Compose files and folder, as the containers' labels record them.
+
 ## Images
 
 Select an image for its **Layers** (each with its size and the instruction that made it), **Labels** and **Inspection**. An image offers:
@@ -57,6 +66,16 @@ Each group's right-click menu deletes what's unused, after asking:
 ## Networks and volumes
 
 Select one for its **Labels** and its **Inspection**. Each has **Delete…**, which asks first, and a **Copy** item for its id or name. Docker's own networks (`bridge`, `host`, `none`) can't be deleted. Deleting an image that a container uses fails, and the status bar says why.
+
+## Run configurations
+
+Docker adds three [run configuration](doc:run-configurations) types. Each runs in the Run window, and Stop stops it.
+
+- **Docker Compose**: `docker compose up` for one or more Compose files, for all their services or the ones you name, optionally building images first. A Compose file (`compose.yaml`, `docker-compose.yml` and their `.override` variants) has a ▶ on its `services:` line, which runs all of them, and on each service.
+- **Dockerfile**: builds an image from a Dockerfile, with a tag and a context folder, then (optionally) runs a container from it, with a name and extra `docker run` options (`-p 8080:80 -e KEY=value`). A Dockerfile has a ▶ on its first `FROM`, which builds it with the tag `<folder>:dev` and runs it.
+- **Docker Image**: runs a container from an image, with a name, `docker run` options and a command. The container is deleted when it stops.
+
+They use the `docker` program and context from Docker's settings.
 
 ## Settings
 
