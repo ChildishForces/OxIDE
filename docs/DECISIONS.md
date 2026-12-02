@@ -12238,6 +12238,11 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
 - **What:** Help ▸ Submit a Bug Report, Submit Feedback and Contact Support (GAPS.md L220) aren't built: OxIDE has no public tracker or support address for them to go to. Help ▸ Collect Logs and Diagnostic Data (D-929) makes the zip a report would attach.
 - **Revisit:** when OxIDE has a public issue tracker or support channel.
 
+### D-931 · Bug reports and feedback go to GitHub issues (user; supersedes D-930)
+
+- **What:** Help ▸ Submit a Bug Report… and Submit Feedback… open `github.com/ChildishForces/OxIDE/issues/new` in the browser, labelled `bug` or `enhancement`, the body a template (what happened, steps, expected; or feedback) with OxIDE's version, the OS, the CPUs and the profiles. The project's folder is left out, since it can name the user. The diagnostic zip (D-929) is mentioned for attaching; a URL can't carry a file. Contact Support isn't built: there's no support channel.
+- **Revisit:** if the repository moves, or gets issue templates of its own (the URL's `template=` could name one).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

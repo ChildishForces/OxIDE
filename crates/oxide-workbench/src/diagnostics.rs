@@ -13,6 +13,45 @@ use oxide_ui::kit::Action;
 use serde_json::Value;
 
 pub const COLLECT_LOGS: Action = Action::new("ide.collectLogs");
+/// Help ▸ Submit a Bug Report… and Submit Feedback… (D-931): a new
+/// issue on OxIDE's repository, its system filled in.
+pub const SUBMIT_BUG: Action = Action::new("ide.submitBugReport");
+pub const SUBMIT_FEEDBACK: Action = Action::new("ide.submitFeedback");
+
+/// Where OxIDE's issues go.
+pub const ISSUES_URL: &str = "https://github.com/ChildishForces/OxIDE/issues/new";
+
+/// `s` as a URL query's value.
+fn encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// The new issue's address: a bug report (`bug`) or feedback, its body
+/// a template with `system` (see [`system_text`]) under it.
+pub fn issue_url(bug: bool, system: &str) -> String {
+    let (label, body) = if bug {
+        (
+            "bug",
+            "## What happened\n\n\n## Steps to reproduce\n\n1. \n\n## What you expected\n\n\n",
+        )
+    } else {
+        ("enhancement", "## Feedback\n\n\n")
+    };
+    let body = format!(
+        "{body}## System\n\n```\n{}```\n\nIf it helps, attach the zip that Help ▸ Collect Logs and Diagnostic Data makes (look through it first).\n",
+        system
+    );
+    format!("{ISSUES_URL}?labels={label}&body={}", encode(&body))
+}
 
 /// A file in the bundle: its name and text.
 pub type Entry = (&'static str, String);
@@ -131,6 +170,12 @@ mod tests {
         assert!(t.contains("github.token = <redacted>") && !t.contains("ghp_secret"));
         assert!(settings_text("Project", &[]).contains("(none changed)"));
         assert_eq!(stamp(1_796_212_800 + 3661), "20261202-130101");
+        let u = issue_url(true, "OxIDE 1.0\n");
+        assert!(u.starts_with(
+            "https://github.com/ChildishForces/OxIDE/issues/new?labels=bug&body=%23%23%20What%20happened"
+        ));
+        assert!(u.contains("OxIDE%201.0%0A") && !u.contains(' '));
+        assert!(issue_url(false, "").contains("labels=enhancement&body=%23%23%20Feedback"));
         assert!(system_text("1.0", Path::new("/p"), &["one"]).contains("Profiles: one"));
         let dir = std::env::temp_dir().join(format!("oxide-diag-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

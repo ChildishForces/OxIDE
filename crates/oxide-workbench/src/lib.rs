@@ -3576,6 +3576,8 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
             diagnostics::COLLECT_LOGS,
             "Collect Logs and Diagnostic Data",
         ),
+        (diagnostics::SUBMIT_BUG, "Submit a Bug Report…"),
+        (diagnostics::SUBMIT_FEEDBACK, "Submit Feedback…"),
         (safe_mode::TRUST_PROJECT, "Trust Project…"),
     ] {
         if registry.title(&action).is_none() {
@@ -9043,7 +9045,7 @@ impl Workbench {
             .map_or(0, |d| d.as_secs() as i64);
         let offset = i64::from(oxide_ui::local_utc_offset());
         let system = diagnostics::system_text(
-            crate::agents::CLIENT.1,
+            env!("CARGO_PKG_VERSION"),
             &self.root_dir,
             self.active_profiles(),
         );
@@ -19572,6 +19574,11 @@ impl Workbench {
                 // And Collect Logs and Diagnostic Data (S19), last.
                 help.items.push(MenuItem::Separator);
                 help.items.push(MenuItem::Action(diagnostics::COLLECT_LOGS));
+                // And Submit a Bug Report… and Submit Feedback… (D-931).
+                help.items.push(MenuItem::Separator);
+                help.items.push(MenuItem::Action(diagnostics::SUBMIT_BUG));
+                help.items
+                    .push(MenuItem::Action(diagnostics::SUBMIT_FEEDBACK));
             }
             // A Git menu, after Tools (D-152, D-629).
             // File › Open… first (D-375).
@@ -20084,6 +20091,24 @@ impl Workbench {
             let editor = self.editors.active().map(|d| d.editor)?;
             let at = self.popup_point(tree);
             self.show_level_menu(tree, editor, at);
+            return Some(true);
+        }
+        if *action == diagnostics::SUBMIT_BUG || *action == diagnostics::SUBMIT_FEEDBACK {
+            let system = diagnostics::system_text(
+                env!("CARGO_PKG_VERSION"),
+                &self.root_dir,
+                self.active_profiles(),
+            );
+            // The project's folder stays out of the issue.
+            let system: String = system
+                .lines()
+                .filter(|l| !l.starts_with("Project: "))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            let url = diagnostics::issue_url(*action == diagnostics::SUBMIT_BUG, &system);
+            if !oxide_ui::open_url(&url) {
+                self.notice = Some("Can't open the browser".into());
+            }
             return Some(true);
         }
         if *action == diagnostics::COLLECT_LOGS {

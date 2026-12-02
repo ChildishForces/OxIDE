@@ -167,6 +167,8 @@ You don't have to remember where a command lives:
 
 **Help ▸ Collect Logs and Diagnostic Data** saves what a bug report needs in a zip and shows it in Finder: OxIDE's version, your system, the project's profiles, the language servers and how each is doing, the settings you've changed (anything that might be secret, such as tokens, passwords, headers and environment variables, is left out) and the notifications. None of your code goes in. Look through it before you send it to anyone.
 
+**Help ▸ Submit a Bug Report…** opens a new issue on OxIDE's GitHub repository in your browser, with headings for what happened, how to make it happen and what you expected, and OxIDE's version and your system filled in (not your project's folder). **Help ▸ Submit Feedback…** does the same for an idea or a suggestion. Attach the diagnostic zip to the issue if it helps.
+
 ## Where to go next
 
 - [The editor](doc:editor): typing, selections, multiple carets, folding, tabs and splits.
