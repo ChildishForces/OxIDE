@@ -23,7 +23,7 @@ When a project opens again, OxIDE puts back what you had: the open tabs with eac
 
 ## Opening a project from the command line
 
-From a terminal, run `oxide` with a folder:
+From a terminal, run `oxide` with a folder. To have the `oxide` command, choose **Tools ▸ Create Command-line Launcher…**: it writes a small script that runs this OxIDE, in `/usr/local/bin` if you may write there, else `~/.local/bin` (or wherever you choose). The folder must be on your `PATH`.
 
 ```sh
 oxide ~/code/my-service

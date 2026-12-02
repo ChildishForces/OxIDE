@@ -12132,6 +12132,16 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
 - **Not done:** Diff & Merge's "highlight modified lines in gutter" (L249), whose behaviour the gap doesn't pin down; closing a debug session's tab still stops the debugger (the setting is the Run window's).
 - **Checked:** tests `system_and_editor_settings_take_effect` (tab limit, Confirm Exit with Do not ask again, the sticky menu's Disable, settings reaching Parameter Info and intentions, an idle save), `closing_a_running_tab_follows_the_setting` (Ask keeps it until answered: Cancel, Disconnect; Terminate without asking), `date_patterns_as_java_writes_them`, and the completion tests with First letter only.
 
+### D-922 · S19: Restore Default Settings, Invalidate Caches, the launcher, plugins and Startup Tasks
+
+- **What (IntelliJ's):**
+  - **File ▸ Manage IDE Settings ▸ Restore Default Settings…:** `settings.toml` (settings, keymap changes, live templates) copied to `settings.<seconds>.bak.toml` beside it, removed, and the app restarted. Themes, plugins and projects stay.
+  - **File ▸ Invalidate Caches…:** the project's Find in Files index (on), downloaded caches (`cache/`, `plugin-cache/`; on) and the project's Local History (off), then a restart. The index service stops before its file goes.
+  - **Tools ▸ Create Command-line Launcher…:** a `#!/bin/sh` script that `exec`s this binary with its arguments, mode 755, at `/usr/local/bin/oxide` when that folder can be written (probed with a file made and removed), else `~/.local/bin/oxide`, or a path typed in the dialog.
+  - **Plugins:** Enable All and Disable All on the Plugins page; `oxide --disable-plugins` starts once with every plugin off, changing nothing saved.
+  - **Startup Tasks** (Settings ▸ Tools ▸ Startup Tasks, per project): run configurations by name, started once the project is trusted (Safe Mode holds them, D-750), each waited for up to 30 s in case it's one the project detects later.
+- **Checked:** tests `restore_invalidate_launch_and_start` (backup and removal; the index cleared and Local History kept, then cleared; the launcher's script and mode; a Startup Task started and a missing one waited for, then reported) and the Plugins page's Enable All and Disable All.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

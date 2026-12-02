@@ -53,6 +53,8 @@ enum Req {
     Toggle(String, bool),
     Remove(String, String),
     Install,
+    /// Enable All or Disable All (S19).
+    All(bool),
     Restart,
     Reveal(PathBuf),
 }
@@ -143,6 +145,14 @@ impl PluginsPage {
             bar,
             Button::new("Install from Disk…").on_click(move |_| r.borrow_mut().push(Req::Install)),
         );
+        // Every plugin on or off at once (S19).
+        for (title, on) in [("Enable All", true), ("Disable All", false)] {
+            let r = self.reqs.clone();
+            tree.add_child(
+                bar,
+                Button::new(title).on_click(move |_| r.borrow_mut().push(Req::All(on))),
+            );
+        }
         if self.changed {
             tree.add_child(
                 bar,
@@ -315,6 +325,15 @@ impl PluginsPage {
                     self.changed = true;
                     rebuild = true;
                 }
+                Req::All(on) => {
+                    for p in manager.list().into_iter().filter(|p| p.enabled != on) {
+                        if let Err(e) = manager.set_enabled(&p.id, on) {
+                            self.status = Some((e, true));
+                        }
+                        self.changed = true;
+                    }
+                    rebuild = true;
+                }
                 Req::Remove(id, name) => {
                     let (overlay, choice) = Dialog::show(
                         tree,
@@ -433,6 +452,16 @@ mod tests {
             .push(Req::Toggle("zig".into(), false));
         assert_eq!(page.sync(&mut tree, &fake, || {}), None);
         assert_eq!(fake.calls.borrow().as_slice(), ["enable zig false"]);
+        // Enable All (S19): only what's off; Disable All, what's on.
+        page.reqs.borrow_mut().push(Req::All(true));
+        page.sync(&mut tree, &fake, || {});
+        assert_eq!(fake.calls.borrow().last().unwrap(), "enable zig true");
+        page.reqs.borrow_mut().push(Req::All(true));
+        page.sync(&mut tree, &fake, || {});
+        assert_eq!(fake.calls.borrow().len(), 2, "nothing to change");
+        page.reqs.borrow_mut().push(Req::All(false));
+        page.sync(&mut tree, &fake, || {});
+        assert_eq!(fake.calls.borrow().last().unwrap(), "enable zig false");
         let mut text = Vec::new();
         labels(&mut tree, root, &mut text);
         assert!(text.contains(&"[Restart OxIDE]".to_string()), "{text:?}");

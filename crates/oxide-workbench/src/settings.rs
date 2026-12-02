@@ -836,6 +836,7 @@ pub const TAB_LIMIT: &str = "editor.tabs.limit";
 pub const STICKY_OFF_FOR: &str = "editor.sticky_lines.off_for";
 pub const CONSOLE_FONT_OWN: &str = "console.font.own";
 pub const DIFF_CONTEXT: &str = "diff.context_lines";
+pub const STARTUP_TASKS: &str = "run.startup_tasks";
 pub const DIFF_NEXT_FILE: &str = "diff.next_file_after_last";
 pub const CONSOLE_FONT_FAMILY: &str = "console.font.family";
 pub const CONSOLE_FONT_SIZE: &str = "console.font.size";
@@ -1420,6 +1421,16 @@ pub fn platform() -> Vec<SettingDef> {
             false,
         )
         .help("The merge tool takes every change that doesn't conflict as it opens, leaving only the conflicts."),
+        // Startup Tasks (S19, IntelliJ's Tools ▸ Startup Tasks): per
+        // project, once it's trusted.
+        SettingDef::list(
+            STARTUP_TASKS,
+            "Run on startup",
+            "Tools/Startup Tasks",
+            oxide_ui::kit::widgets::ListItems::Text,
+        )
+        .per_project()
+        .help("Run configurations (by name) started when the project opens, once it's trusted, in their order."),
         // S19: IntelliJ's other Diff & Merge settings.
         SettingDef::int(DIFF_CONTEXT, "Context lines", "Tools/Diff & Merge", 4, 0, 50)
             .help("How many unchanged lines stay around each change when Collapse Unchanged Fragments hides the rest."),

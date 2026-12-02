@@ -35,10 +35,17 @@ fn plugins() -> Vec<oxide_plugins::Plugin> {
     static PLUGINS: std::sync::OnceLock<Vec<oxide_plugins::Plugin>> = std::sync::OnceLock::new();
     PLUGINS
         .get_or_init(|| {
-            let plugins = oxide_plugins::discover(
+            let mut plugins = oxide_plugins::discover(
                 &oxide_plugins::search_dirs(),
                 &oxide_plugins::State::load(),
             );
+            // `--disable-plugins` (S19, IntelliJ's start without
+            // third-party plugins): none of them this run.
+            if std::env::args().any(|a| a == "--disable-plugins") {
+                for p in &mut plugins {
+                    p.enabled = false;
+                }
+            }
             for p in &plugins {
                 if let Err(e) = &p.manifest {
                     eprintln!("plugin {}: {e}", p.dir.display());
@@ -476,6 +483,9 @@ impl Start {
                 "--welcome" => start.welcome = true,
                 "--reopen" => start.reopen = true,
                 "--new-instance" => start.new_instance = true,
+                // Third-party plugins off for this run (S19): read by
+                // `plugins()`.
+                "--disable-plugins" => {}
                 "--line" | "-l" => line = number(args.next()),
                 "--column" | "-c" => column = number(args.next()),
                 oxide_ui::instance::WAIT => start.wait = true,

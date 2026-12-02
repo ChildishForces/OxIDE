@@ -524,7 +524,7 @@ Low gaps placed here by S19 (D-918):
 
 - [ ] Inspections widget and per-file highlighting level (§1, L97, also L562): The editor-corner problems widget with counts and a level cycling All/Errors/Off exists (D-590); missing IntelliJ's level popup (click only cycles) and a per-file level remembered across sessions (D-590 "Not done")
 - [ ] Run a file or module from the Project view (§1, L103): Run/Debug a file's program and its tests from the tree menu are done (D-620, project-view.md:153-154); Run with Coverage is not in the tree's menu (coverage.md lists only the run widget and gutter)
-- [ ] Restore Default Settings (§1, L118): No action backs up settings.toml and restarts with defaults; only per-page Restore Defaults (inspections, live templates, themes)
+- [x] Restore Default Settings (§1, L118; D-922): No action backs up settings.toml and restarts with defaults; only per-page Restore Defaults (inspections, live templates, themes)
 - [x] Resize tool windows from the keyboard (§1, L128; D-920): No stretch/resize tool window actions in the action list; tool-windows.md describes mouse dragging only
 - [x] Assign a shortcut from Find Action (⌥⏎ on a result) (§1, L140; D-920): Find Action only shows shortcuts (search-everywhere.md:74); adding one happens only on the Keymap page
 - [x] Jump to the last tool window (F12) (§1, L161, also L473; D-920): No such action (only toolwindow.* toggles, hideActive, hideAll); JumpToLastWindow appears only in the ported keymap XMLs
@@ -534,9 +534,9 @@ Low gaps placed here by S19 (D-918):
 - [ ] Double-modifier shortcuts that can be changed or turned off (§1, L185): Double Shift (Search Everywhere) and double Ctrl (Run Anything) are hard-coded in kit/window.rs:832-858; not rebindable or disableable
 - [ ] Conflict warnings, including with system shortcuts (§1, L186): Adding a shortcut moves it and says so, two-stroke prefix clashes are warned (keymap.md); no prompt to share/keep both and no OS-shortcut clash detection
 - [ ] File colours by scope (§1, L191, also L293): File Colors by scope tint the Project view and editor tabs (D-736, scopes.md:63-67); search results (Search Everywhere, Recent Files, Find) aren't tinted
-- [ ] Cleaning caches (Invalidate Caches, Delete Leftover IDE Directories) (§1, L196, also L324): No action clears the search index, plugin-cache/ or other caches
-- [ ] Bulk disable, and starting without third-party plugins (§1, L205): Only a per-plugin switch on Settings ▸ Plugins; no bulk disable or start-without-plugins flag (Safe Mode is about project trust, not plugins)
-- [ ] Command-line launcher setup (§1, L215): `oxide` with paths, --line, --wait and mcp works (getting-started.md:24-58), but there's no in-app "Install shell command" putting it on PATH
+- [x] Cleaning caches (Invalidate Caches, Delete Leftover IDE Directories) (§1, L196, also L324; D-922): No action clears the search index, plugin-cache/ or other caches
+- [x] Bulk disable, and starting without third-party plugins (§1, L205; D-922): Only a per-plugin switch on Settings ▸ Plugins; no bulk disable or start-without-plugins flag (Safe Mode is about project trust, not plugins)
+- [x] Command-line launcher setup (§1, L215; D-922): `oxide` with paths, --line, --wait and mcp works (getting-started.md:24-58), but there's no in-app "Install shell command" putting it on PATH
 - [ ] Submit a Bug Report, Submit Feedback and Contact Support (§1, L220): No Help menu items; where reports go is a decision for Chris, and there are no logs to attach
 - [ ] Cargo offline mode (--offline everywhere) (§1, L226): `--offline` appears only in Cargo command completion tables (cargo_options.rs); no setting applying it to sync, build and run
 - [x] Confirm before exiting the IDE (§1, L230; D-921): No confirm-exit setting or dialog (System Settings has only reopen projects and open project in)
@@ -546,7 +546,7 @@ Low gaps placed here by S19 (D-918):
 - [x] Date format override and "pretty" relative dates (§1, L239; D-921): No date-format setting; relative "ago" times are fixed (agents.rs:4546)
 - [ ] Web browsers and preview (§1, L245): Open in Browser through a built-in web server is done (D-907, D-908 browser-only preview); no default-browser choice and no reload on save/change
 - [x] Diff & Merge settings (§1, L249; D-921): Tools ▸ Diff & Merge has Automatically apply non-conflicting changes (settings.rs:1222); context lines still fixed at four, no "go to next file after last change" or merge-gutter highlighting options
-- [ ] Startup Tasks (§1, L252): No run configurations launched on project open (D-750: "OxIDE has no startup tasks a project can carry")
+- [x] Startup Tasks (§1, L252; D-922): No run configurations launched on project open (D-750: "OxIDE has no startup tasks a project can carry")
 
 *§2*
 

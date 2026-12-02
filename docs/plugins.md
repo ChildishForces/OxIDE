@@ -260,7 +260,7 @@ The page lists every plugin found, with:
 - Show in Finder;
 - Remove, for installed plugins: it deletes the folder and forgets what the user allowed it to run.
 
-Install from Disk… takes a `.oxideplugin` file, replacing an installed plugin with the same id. Changes apply when OxIDE restarts, and the page offers Restart OxIDE.
+Install from Disk… takes a `.oxideplugin` file, replacing an installed plugin with the same id. **Enable All** and **Disable All** turn every plugin on or off. Changes apply when OxIDE restarts, and the page offers Restart OxIDE. To start once without any plugin (to see whether one causes a problem), run `oxide --disable-plugins`: nothing is changed for the next start.
 
 ## Not yet (later versions)
 

@@ -80,6 +80,14 @@ A note under the header says where your edits will be saved. The switch starts o
 
 Project values are kept with OxIDE's remembered state for the project, in its data folder, not in the project's own files, so they aren't committed with your code.
 
+## Restoring the defaults
+
+**File ▸ Manage IDE Settings ▸ Restore Default Settings…** puts every setting back to its default (the theme, the keymap and your changes to it, live templates: everything in `settings.toml`) and restarts. Your settings are kept first in a backup beside the file, `settings.<number>.bak.toml`; rename it back to `settings.toml` to return to them. Your own themes, plugins and projects aren't touched.
+
+## Invalidating caches
+
+If search results or downloaded information seem stale, **File ▸ Invalidate Caches…** clears what you choose and restarts: the project's Find in Files index, downloaded caches (JSON schemas, documentation, packages, compiled plugins), and, if you tick it, the project's Local History. They're built again as you work.
+
 ## Editing settings.toml
 
 Every global setting is stored in `settings.toml` in OxIDE's data folder:

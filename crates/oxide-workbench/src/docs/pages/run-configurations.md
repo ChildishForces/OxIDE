@@ -168,6 +168,10 @@ You can have OxIDE play a sound when a run finishes or fails: see **Settings ▸
 - {{action:run.stop}} stops the debug session if there is one, otherwise the run shown in the Run tool window. It's also the red **Stop** button in the title bar.
 - To run again, use **Rerun** in the title bar (while the selected configuration runs), **Rerun** in the Run tool window, or {{action:run.run}}.
 
+## Startup Tasks
+
+**Settings ▸ Tools ▸ Startup Tasks** lists run configurations, by name, that start when the project opens, in their order (a development server, a watcher). They're the project's own, and start only once you've trusted the project; a configuration the project detects is waited for while it's found.
+
 ## Before launch
 
 Each configuration has a **Before launch** list in Edit Configurations: steps that run, in order, before the configuration itself. Each step is waited for, and if one fails the configuration doesn't launch (OxIDE says so in the status bar). The steps are:

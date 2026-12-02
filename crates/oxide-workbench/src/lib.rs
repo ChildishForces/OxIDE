@@ -328,6 +328,11 @@ pub mod workbench_actions {
     pub const QUICK_SWITCH_SCHEME: Action = Action::new("ide.quickSwitchScheme");
     pub const CONTEXT_INFO: Action = Action::new("editor.contextInfo");
     pub const SELECT_IN: Action = Action::new("ide.selectIn");
+    /// File ▸ Manage IDE Settings ▸ Restore Default Settings…, File ▸
+    /// Invalidate Caches…, Tools ▸ Create Command-line Launcher… (S19).
+    pub const RESTORE_DEFAULT_SETTINGS: Action = Action::new("ide.restoreDefaultSettings");
+    pub const INVALIDATE_CACHES: Action = Action::new("ide.invalidateCaches");
+    pub const CREATE_LAUNCHER: Action = Action::new("ide.createLauncher");
     /// Find Action's ⌥⏎ on an action (S19): `ide.assignShortcut:<id>`.
     pub const ASSIGN_SHORTCUT_PREFIX: &str = "ide.assignShortcut:";
     pub const SEND_TO_REPL: Action = Action::new("ide.sendToRepl");
@@ -418,6 +423,99 @@ impl Anchor {
 /// column and the bottom row; the first area's split shows the place, the
 /// second's divides it.
 const PAIRS: [(usize, usize); 3] = [(0, 3), (2, 4), (1, 5)];
+
+/// Restore Default Settings (S19): `settings.toml` kept as
+/// `settings.<when>.bak.toml` beside it and removed, so the app starts
+/// again with the defaults.
+fn restore_default_settings(file: Option<&Path>) -> std::io::Result<()> {
+    let Some(file) = file else {
+        return Ok(());
+    };
+    if !file.exists() {
+        return Ok(());
+    }
+    let when = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let backup = file.with_file_name(format!("settings.{when}.bak.toml"));
+    std::fs::copy(file, &backup)?;
+    std::fs::remove_file(file)
+}
+
+/// Invalidate Caches (S19): the project's Find in Files index, the
+/// downloads' cache (`cache/`, `plugin-cache/`) and the project's Local
+/// History, as `which` says.
+fn invalidate_caches(project: Option<&Path>, which: [bool; 3]) {
+    let rm = |p: &Path| {
+        let _ = if p.is_dir() {
+            std::fs::remove_dir_all(p)
+        } else {
+            std::fs::remove_file(p)
+        };
+    };
+    if which[0]
+        && let Some(d) = project
+    {
+        rm(&oxide_index::service::store_in(d));
+    }
+    if which[1] {
+        if let Some(c) = state::cache_dir() {
+            rm(&c);
+        }
+        if let Some(d) = state::data_dir() {
+            rm(&d.join("plugin-cache"));
+        }
+    }
+    if which[2]
+        && let Some(d) = project
+    {
+        rm(&d.join("history"));
+    }
+}
+
+/// Where Create Command-line Launcher… suggests: `/usr/local/bin/oxide`
+/// if that folder can be written, else `~/.local/bin/oxide`.
+fn launcher_default_path() -> PathBuf {
+    let system = Path::new("/usr/local/bin");
+    let writable =
+        std::fs::metadata(system).is_ok_and(|m| !m.permissions().readonly()) && tempfile_in(system);
+    if writable {
+        system.join("oxide")
+    } else {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default()
+            .join(".local/bin/oxide")
+    }
+}
+
+/// Whether a file can be made in `dir` (tried, then removed).
+fn tempfile_in(dir: &Path) -> bool {
+    let probe = dir.join(format!(".oxide-probe-{}", std::process::id()));
+    let ok = std::fs::write(&probe, b"").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
+}
+
+/// Create Command-line Launcher (S19, IntelliJ's): a script at `at` that
+/// runs this OxIDE with its arguments, executable.
+fn create_launcher(at: &Path) -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    if let Some(dir) = at.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let quoted = exe.display().to_string().replace('\'', "'\\''");
+    std::fs::write(
+        at,
+        format!("#!/bin/sh\n# OxIDE's launcher\nexec '{quoted}' \"$@\"\n"),
+    )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
 
 /// `rust` as `Rust` (a language id in a menu).
 fn title_case(s: &str) -> String {
@@ -1919,6 +2017,11 @@ pub struct Workbench {
     /// agreed to (the next frame quits).
     sweep_ask: Option<SweepAsk>,
     exit_now: bool,
+    /// Startup Tasks (S19): taken once per window; the ones still waiting
+    /// for their configuration (detected ones come later), until when.
+    startup_ran: bool,
+    startup_waiting: Vec<String>,
+    startup_until: Option<std::time::Instant>,
     /// Save when idle (S19): the active editor's text version as last
     /// seen, and when it last changed.
     idle_seen: Option<(WidgetId, u64, std::time::Instant)>,
@@ -3008,6 +3111,13 @@ impl PushMemory {
 enum AskKind {
     Exit,
     CloseRunning(WidgetId),
+    /// Restore Default Settings…: back up and restart.
+    RestoreDefaults,
+    /// Invalidate Caches…: what to clear (index, downloads, Local
+    /// History), then restart.
+    InvalidateCaches(Rc<[std::cell::Cell<bool>; 3]>),
+    /// Create Command-line Launcher…: where to write it.
+    Launcher(Rc<RefCell<String>>),
 }
 
 /// One of S19's questions while it's open: its dialog, the button
@@ -3285,6 +3395,9 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (CLOSE_PROJECT, "Close Project"),
         (IMPORT_SETTINGS, "Import Settings…"),
         (OPEN_REPL, "Open REPL"),
+        (RESTORE_DEFAULT_SETTINGS, "Restore Default Settings…"),
+        (INVALIDATE_CACHES, "Invalidate Caches…"),
+        (CREATE_LAUNCHER, "Create Command-line Launcher…"),
         (SHOW_WELCOME, "Welcome Screen"),
         (agents::NEW_SESSION, "New Agent Session"),
         (agents::ADD_TO_CHAT, "Add to Agent Chat"),
@@ -4024,6 +4137,9 @@ impl Workbench {
             sweep_ask: None,
             exit_now: false,
             idle_seen: None,
+            startup_ran: false,
+            startup_waiting: Vec::new(),
+            startup_until: None,
             assign_shortcut: None,
             screen_readers_was: None,
             services,
@@ -18459,10 +18575,14 @@ impl Workbench {
                     7,
                     MenuItem::Submenu(oxide_ui::kit::Menu::new(
                         "Manage IDE Settings",
-                        vec![MenuItem::Action(IMPORT_SETTINGS)],
+                        vec![
+                            MenuItem::Action(IMPORT_SETTINGS),
+                            MenuItem::Action(RESTORE_DEFAULT_SETTINGS),
+                        ],
                     )),
                 );
-                file.items.insert(8, MenuItem::Separator);
+                file.items.insert(8, MenuItem::Action(INVALIDATE_CACHES));
+                file.items.insert(9, MenuItem::Separator);
             }
             // Plugins' actions in the Edit or Code menu (D-380).
             for a in &self.extensions.actions {
@@ -18519,6 +18639,7 @@ impl Workbench {
                             MenuItem::Action(actions::SAVE_AS_LIVE_TEMPLATE),
                             MenuItem::Separator,
                             MenuItem::Action(OPEN_REPL),
+                            MenuItem::Action(CREATE_LAUNCHER),
                             MenuItem::Action(SEND_TO_REPL),
                         ],
                     ),
@@ -18920,6 +19041,109 @@ impl Workbench {
             self.intentions.preview_off = !on;
             return Some(true);
         }
+        if *action == RESTORE_DEFAULT_SETTINGS {
+            self.show_sweep_ask(
+                tree,
+                "Restore Default Settings",
+                &[
+                    "OxIDE restarts with every setting at its default: the theme, the keymap and your changes to it, live templates, everything in settings.toml.",
+                    "Your settings are kept in a backup beside it first. Your own themes, plugins and projects aren't touched.",
+                ],
+                &["Restore and Restart", "Cancel"],
+                AskKind::RestoreDefaults,
+            );
+            return Some(true);
+        }
+        if *action == INVALIDATE_CACHES {
+            let picks: Rc<[std::cell::Cell<bool>; 3]> = Rc::new([
+                std::cell::Cell::new(true),
+                std::cell::Cell::new(true),
+                std::cell::Cell::new(false),
+            ]);
+            let p = picks.clone();
+            let content: oxide_ui::kit::widgets::DialogContent = Box::new(move |tree, body| {
+                let col = tree.add_child(
+                    body,
+                    oxide_ui::kit::widgets::Panel::new(oxide_ui::kit::taffy::Style {
+                        flex_direction: FlexDirection::Column,
+                        gap: oxide_ui::kit::taffy::Size {
+                            width: LengthPercentage::length(0.0),
+                            height: LengthPercentage::length(6.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                for (i, title) in [
+                    "Clear the Find in Files index",
+                    "Clear downloaded caches (schemas, documentation, packages)",
+                    "Clear Local History",
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let p = p.clone();
+                    tree.add_child(
+                        col,
+                        oxide_ui::kit::widgets::Toggle::new(title, p[i].get())
+                            .on_change(move |_, on| p[i].set(on)),
+                    );
+                }
+            });
+            if let Some(a) = self.sweep_ask.take() {
+                tree.close_overlay(a.overlay);
+            }
+            let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show_with(
+                tree,
+                "Invalidate Caches",
+                &["The caches chosen are deleted and OxIDE restarts, building them again."],
+                Some(content),
+                &["Invalidate and Restart", "Cancel"],
+                0,
+                1,
+            );
+            self.sweep_ask = Some(SweepAsk {
+                overlay,
+                choice,
+                dont_ask: Rc::default(),
+                kind: AskKind::InvalidateCaches(picks),
+            });
+            return Some(true);
+        }
+        if *action == CREATE_LAUNCHER {
+            let default = launcher_default_path();
+            let path = Rc::new(RefCell::new(default.display().to_string()));
+            let p = path.clone();
+            let initial = p.borrow().clone();
+            let content: oxide_ui::kit::widgets::DialogContent = Box::new(move |tree, body| {
+                let p = p.clone();
+                let mut field = oxide_ui::kit::widgets::TextField::new("Path")
+                    .width(380.0)
+                    .on_change(move |_, t| *p.borrow_mut() = t.to_string());
+                field.set_text(initial.clone());
+                tree.add_child(body, field);
+            });
+            if let Some(a) = self.sweep_ask.take() {
+                tree.close_overlay(a.overlay);
+            }
+            let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show_with(
+                tree,
+                "Create Launcher Script",
+                &[
+                    "A script that opens files and projects in OxIDE from a terminal: `oxide file.rs:12`, `oxide --wait msg.txt`. Put it in a folder on your PATH.",
+                ],
+                Some(content),
+                &["OK", "Cancel"],
+                0,
+                1,
+            );
+            self.sweep_ask = Some(SweepAsk {
+                overlay,
+                choice,
+                dont_ask: Rc::default(),
+                kind: AskKind::Launcher(path),
+            });
+            return Some(true);
+        }
         // Quit (⌘Q): asked first if the setting says so (Confirm Exit).
         if *action == actions::QUIT {
             if self.settings.bool(settings::CONFIRM_EXIT) {
@@ -18964,6 +19188,24 @@ impl Workbench {
             return Some(true);
         }
         None
+    }
+
+    /// Startup Tasks (S19): the configurations named, run; a name with
+    /// no configuration said in the status bar.
+    fn run_startup_tasks(&mut self) {
+        let waiting = std::mem::take(&mut self.startup_waiting);
+        let late = self
+            .startup_until
+            .is_some_and(|t| std::time::Instant::now() >= t);
+        for name in waiting {
+            if self.run_configs.get(&name).is_some() {
+                self.run_configuration(&name);
+            } else if late {
+                self.notice = Some(format!("Startup task: no run configuration called {name}"));
+            } else {
+                self.startup_waiting.push(name);
+            }
+        }
     }
 
     /// The tab limit (S19, IntelliJ's): past it, the tabs shown least
@@ -19161,6 +19403,30 @@ impl Workbench {
                 }
                 self.run.answer_close(view, terminate);
             }
+            AskKind::RestoreDefaults if c == 0 => {
+                match restore_default_settings(self.settings.file()) {
+                    Ok(()) => self.restart_asked = true,
+                    Err(e) => self.notice = Some(format!("Couldn't restore the defaults: {e}")),
+                }
+            }
+            AskKind::InvalidateCaches(picks) if c == 0 => {
+                let project = state::project_dir(&self.root_dir);
+                // The index stops before its file goes.
+                self.index = None;
+                invalidate_caches(
+                    project.as_deref(),
+                    [picks[0].get(), picks[1].get(), picks[2].get()],
+                );
+                self.restart_asked = true;
+            }
+            AskKind::Launcher(path) if c == 0 => {
+                let at = PathBuf::from(path.borrow().trim());
+                self.notice = Some(match create_launcher(&at) {
+                    Ok(()) => format!("Launcher created: {}", at.display()),
+                    Err(e) => format!("Couldn't create {}: {e}", at.display()),
+                });
+            }
+            _ => {}
         }
     }
 
@@ -29419,6 +29685,16 @@ impl WindowDelegate for Workbench {
         // S19's questions, and Quit once agreed to.
         self.poll_sweep_asks(tree);
         self.save_when_idle(tree);
+        // Startup Tasks (S19): once, as soon as the project is trusted.
+        if !self.startup_ran && !self.safe.on {
+            self.startup_ran = true;
+            self.startup_waiting = self.settings.list(settings::STARTUP_TASKS);
+            self.startup_until =
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+        }
+        if !self.startup_waiting.is_empty() {
+            self.run_startup_tasks();
+        }
         let limit = self.settings.int(settings::TAB_LIMIT).max(0) as usize;
         if limit > 0 && self.editors.docs.len() > limit {
             self.enforce_tab_limit(tree, limit);
@@ -39719,6 +39995,78 @@ mod tests {
             assert!(acts.contains(&CtxAct::Action(act.clone())), "{act}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// S19's app commands: Restore Default Settings backs up and
+    /// removes settings.toml; Invalidate Caches deletes what's chosen;
+    /// the launcher is an executable script running this binary;
+    /// Startup Tasks run their configurations, waiting for late ones.
+    #[test]
+    fn restore_invalidate_launch_and_start() {
+        let dir =
+            std::env::temp_dir().join(format!("oxide-s19-app-{:?}", std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("history")).unwrap();
+        let settings = dir.join("settings.toml");
+        std::fs::write(&settings, "[editor]\nminimap = false\n").unwrap();
+        restore_default_settings(Some(&settings)).unwrap();
+        assert!(!settings.exists());
+        let backups: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".bak.toml"))
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert!(
+            std::fs::read_to_string(backups[0].path())
+                .unwrap()
+                .contains("minimap")
+        );
+        // Invalidate: the index, not Local History.
+        let index = oxide_index::service::store_in(&dir);
+        std::fs::write(&index, b"idx").unwrap();
+        invalidate_caches(Some(&dir), [true, false, false]);
+        assert!(!index.exists() && dir.join("history").exists());
+        invalidate_caches(Some(&dir), [false, false, true]);
+        assert!(!dir.join("history").exists());
+        // The launcher.
+        let at = dir.join("bin/oxide");
+        create_launcher(&at).unwrap();
+        let script = std::fs::read_to_string(&at).unwrap();
+        assert!(
+            script.starts_with("#!/bin/sh")
+                && script.contains("exec '")
+                && script.contains("\"$@\"")
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&at).unwrap().permissions().mode() & 0o111,
+                0o111
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        // Startup Tasks.
+        let (mut tree, mut wb, pdir) = bench();
+        let _ = &mut tree;
+        wb.run_configs.types = Rc::new(vec![run_configs::program_type()]);
+        wb.run_configs.list = vec![run_configs::RunConfiguration {
+            name: "Server".into(),
+            kind: "program".into(),
+            values: run_configs::Values::from([("program".to_string(), "true".to_string())]),
+            ..Default::default()
+        }];
+        wb.startup_waiting = vec!["Server".into(), "Later".into()];
+        wb.startup_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+        wb.run_startup_tasks();
+        assert_eq!(wb.run.pending_for_tests().len(), 1, "Server started");
+        assert_eq!(wb.startup_waiting, ["Later"], "waits for its configuration");
+        wb.startup_until = Some(std::time::Instant::now());
+        wb.run_startup_tasks();
+        assert!(wb.startup_waiting.is_empty());
+        assert!(wb.notice.as_deref().unwrap().contains("Later"));
+        let _ = std::fs::remove_dir_all(&pdir);
     }
 
     /// S19's settings at work: the tab limit closes the tab shown least
