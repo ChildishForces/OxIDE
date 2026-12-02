@@ -152,6 +152,16 @@ The TypeScript 7 server offers no refactorings of its own yet; see [TypeScript 6
 
 {{action:editor.surroundWith}} offers if, if/else, while, do/while, for, try/catch, try/finally and a block; {{action:editor.unwrap}} removes an if, else, loop or try around the caret.
 
+### Inlay hints
+
+The server's hints show in the code: by default, parameter names before literal arguments (`area(width: 3, height: 4)`) and the values of enum members that don't write them (`Red = 0`). **Settings ▸ Editor ▸ Inlay Hints ▸ JavaScript and TypeScript** chooses them:
+
+- **Parameter names:** none, for literal arguments, or for all arguments; and whether to show one when the argument already has the parameter's name.
+- **Variable types**, **callback parameter types**, **function return types** and **property types**, where the code doesn't write them (off by default).
+- **Enum member values** (on by default).
+
+**Settings ▸ Editor ▸ Inlay Hints ▸ Show inlay hints** turns them all off, as it does for every language.
+
 ## Run configuration types
 
 The language adds three run configuration types. Create and edit them in {{action:run.editConfigurations}}; see [Run configurations](doc:run-configurations) for the dialog. Every type has a **Runtime** field (Project default, Automatic, Node, Bun or Deno) and a **Working directory** (the project root when empty).

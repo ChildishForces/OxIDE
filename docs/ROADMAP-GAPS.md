@@ -439,7 +439,7 @@ Done: D-869 to D-878.
 - [ ] ESLint integration (§5 JavaScript; Medium)
 - [ ] Prettier and code-style options (§5 JavaScript; Medium)
 - [ ] Refactorings (§5 JavaScript; Medium)
-- [ ] Inlay hints for JS/TS (§5 JavaScript; Medium)
+- [x] Inlay hints for JS/TS (§5 JavaScript; Medium; D-909)
 - [ ] Rust REPL (evcxr) (§6 Rust REPL console; Medium)
 - [ ] URL path and query completion for Axum routes (§6 Axum / web framework endpoints; Medium)
 - [ ] Go to endpoint definition/usages and route inlay hints (§6 Axum / web framework endpoints; Medium)

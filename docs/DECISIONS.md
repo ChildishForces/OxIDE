@@ -11885,6 +11885,20 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
 - **So:** there is no in-IDE HTML preview. Open in Browser (D-907), through the built-in web server, is how a page is previewed. The roadmap item is closed that way.
 - **Revisit:** if a web engine is ever added for other reasons (ADR 0023's remote work doesn't need one).
 
+### D-909 · Inlay hints for JavaScript and TypeScript (S16)
+
+- **Checked first, as the roadmap asked:** a snapshot of a scratch TypeScript 5.9 project with `typescript-language-server` 4.4 showed none. Its servers were started with empty settings, and TypeScript sends hints only when asked.
+- **Now:** Settings ▸ Editor ▸ Inlay Hints ▸ JavaScript and TypeScript, as IntelliJ's.
+  - **Parameter names:** none, literals (the default) or all; also when the argument has the parameter's name (off).
+  - **Off by default:** variable types, callback parameter types, return types, property types.
+  - **On:** enum member values.
+- **Sent both ways** (a `ServerConfig`, under `typescript.inlayHints` and `javascript.inlayHints`): `typescript-language-server`'s `includeInlay…` keys, and VS Code's (`parameterNames.enabled` and the rest), which TypeScript 7's own server reads. The platform's Show inlay hints still turns all of them off.
+- **Not done:** IntelliJ's per-function exclude list for parameter names; TypeScript's servers have no such setting.
+- **Checked:**
+  - **Test:** `hints_are_asked_for_as_set`.
+  - **Snapshots** of the same file before and after: after, `Red = 0`, `Green = 1` and `area(width: 3, height: 4)`.
+  - **Not checked live:** TypeScript 7's server, which isn't installed here (the hint keys are VS Code's, which it follows).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

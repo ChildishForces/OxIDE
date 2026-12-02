@@ -21,7 +21,8 @@
 
 pub mod tooling;
 
-pub mod intentions;
+pub mod inlay;
+mod intentions;
 pub mod packages;
 mod rewrites;
 pub mod run;
@@ -359,11 +360,20 @@ impl Language for TypeScript {
             }],
             project_templates: templates::all(),
             // The package manager that fetches servers and agents (D-408).
-            settings: vec![packages::setting()],
-            server_config: vec![oxide_workbench::language::ServerConfig {
-                language: "typescript",
-                apply: packages::configure,
-            }],
+            settings: std::iter::once(packages::setting())
+                .chain(inlay::settings())
+                .collect(),
+            server_config: vec![
+                oxide_workbench::language::ServerConfig {
+                    language: "typescript",
+                    apply: packages::configure,
+                },
+                // Inlay hints, which its servers send only when asked (D-909).
+                oxide_workbench::language::ServerConfig {
+                    language: "typescript",
+                    apply: inlay::configure,
+                },
+            ],
             fetcher: Some(packages::fetch),
             ..Default::default()
         }
