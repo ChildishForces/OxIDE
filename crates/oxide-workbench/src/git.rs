@@ -77,6 +77,17 @@ enum Job {
 
 /// What comes back.
 pub enum Done {
+    /// A background fetch's end (S19): files changed here that incoming
+    /// commits change too (absolute), when asked.
+    Fetched(Result<Vec<PathBuf>, String>),
+    /// Files commits changed lately (S19), absolute; for the `HEAD` and
+    /// days asked with.
+    Recent(Vec<PathBuf>, (Option<String>, i64)),
+    /// A tag's or branch's commit (S19: Go to Tag or Branch).
+    RefCommit(Result<String, String>),
+    /// `HEAD`'s id and message (S19: the commit notification's Edit
+    /// Commit Message).
+    HeadMessage(Result<(String, String), String>),
     Status(Result<Vec<FileStatus>, String>, Branches),
     /// Another root's status and branches (S16), merged by `poll` into a
     /// `Status` before the workbench sees it.
@@ -393,6 +404,7 @@ fn stage_hunks(head: &str, index: &str, text: &str) -> Vec<Hunk> {
                     LineChangeKind::Deleted => ChangeKind::Deleted,
                 },
                 staged: true,
+                whitespace: false,
             },
             index_lines: Some(c.new),
         });
@@ -403,23 +415,29 @@ fn stage_hunks(head: &str, index: &str, text: &str) -> Vec<Hunk> {
 
 pub(crate) fn hunks(head: &str, text: &str) -> Vec<Hunk> {
     let old_lines: Vec<&str> = head.split_inclusive('\n').collect();
+    let new_lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let squeeze = |ls: &[&str]| -> String { ls.concat().split_whitespace().collect() };
     oxide_git::line_changes(head, text)
         .into_iter()
-        .map(|c| Hunk {
-            index_lines: None,
-            old_text: old_lines
-                .get(c.old.clone())
-                .map(|l| l.concat())
-                .unwrap_or_default(),
-            marker: ChangeMarker {
-                lines: c.new,
-                kind: match c.kind {
-                    LineChangeKind::Added => ChangeKind::Added,
-                    LineChangeKind::Modified => ChangeKind::Modified,
-                    LineChangeKind::Deleted => ChangeKind::Deleted,
+        .map(|c| {
+            let old = old_lines.get(c.old.clone()).unwrap_or(&[]);
+            // Only whitespace changed (S19): the same text without it.
+            let whitespace = c.kind == LineChangeKind::Modified
+                && squeeze(old) == squeeze(new_lines.get(c.new.clone()).unwrap_or(&[]));
+            Hunk {
+                index_lines: None,
+                old_text: old.concat(),
+                marker: ChangeMarker {
+                    lines: c.new,
+                    kind: match c.kind {
+                        LineChangeKind::Added => ChangeKind::Added,
+                        LineChangeKind::Modified => ChangeKind::Modified,
+                        LineChangeKind::Deleted => ChangeKind::Deleted,
+                    },
+                    staged: false,
+                    whitespace,
                 },
-                staged: false,
-            },
+            }
         })
         .collect()
 }
@@ -1346,21 +1364,43 @@ impl Git {
             .collect()
     }
 
-    /// Name colours for the Project tree: by path relative to `root`.
-    pub fn tree_colors(&self, root: &Path) -> HashMap<String, oxide_ui::theme::Paint> {
-        self.status
-            .iter()
-            .filter(|(_, k)| **k != StatusKind::Deleted)
-            .filter_map(|(p, k)| {
-                let rel = p.strip_prefix(root).ok()?;
-                let rel = rel
-                    .components()
+    /// Name colours for the Project tree: by path relative to `root`;
+    /// folders holding changes too (S19), and files committed lately
+    /// (`recent`, S19) under them.
+    pub fn tree_colors(
+        &self,
+        root: &Path,
+        folders: bool,
+        recent: &[PathBuf],
+    ) -> HashMap<String, oxide_ui::theme::Paint> {
+        let rel_of = |p: &Path| -> Option<String> {
+            let rel = p.strip_prefix(root).ok()?;
+            Some(
+                rel.components()
                     .map(|c| c.as_os_str().to_string_lossy())
                     .collect::<Vec<_>>()
-                    .join("/");
-                Some((rel, status_color(*k).into()))
-            })
-            .collect()
+                    .join("/"),
+            )
+        };
+        let mut out: HashMap<String, oxide_ui::theme::Paint> = recent
+            .iter()
+            .filter_map(|p| Some((rel_of(p)?, oxide_ui::theme::VCS_RECENT.into())))
+            .collect();
+        for (p, k) in &self.status {
+            let Some(rel) = rel_of(p) else { continue };
+            if folders && *k != StatusKind::Ignored {
+                let mut at = rel.as_str();
+                while let Some(i) = at.rfind('/') {
+                    at = &at[..i];
+                    out.entry(at.to_string())
+                        .or_insert(oxide_ui::theme::VCS_MODIFIED.into());
+                }
+            }
+            if *k != StatusKind::Deleted {
+                out.insert(rel, status_color(*k).into());
+            }
+        }
+        out
     }
 }
 
@@ -1397,6 +1437,16 @@ pub fn head_lines(hunks: &[Hunk], line_count: usize) -> Vec<Option<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whitespace-only changes (S19): marked so; a real change isn't.
+    #[test]
+    fn whitespace_only_changes_are_marked() {
+        let h = hunks("a\nb c\nd\n", "a\nb  c \nD\n");
+        let ws: Vec<bool> = h.iter().map(|h| h.marker.whitespace).collect();
+        assert_eq!(ws, [false], "one block with a real change in it");
+        let h = hunks("a\nb c\nd\n", "a\n\tb c\nd\n");
+        assert!(h[0].marker.whitespace);
+    }
 
     #[test]
     fn current_lines_map_to_head_lines() {

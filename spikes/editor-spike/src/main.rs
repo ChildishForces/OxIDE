@@ -1998,16 +1998,19 @@ mod verify {
                         lines: first + 3..first + 5,
                         kind: oxide_editor::ChangeKind::Modified,
                         staged: false,
+                        whitespace: false,
                     },
                     oxide_editor::ChangeMarker {
                         lines: first + 8..first + 9,
                         kind: oxide_editor::ChangeKind::Added,
                         staged: false,
+                        whitespace: false,
                     },
                     oxide_editor::ChangeMarker {
                         lines: first + 12..first + 12,
                         kind: oxide_editor::ChangeKind::Deleted,
                         staged: false,
+                        whitespace: false,
                     },
                 ]);
                 for r in rects {

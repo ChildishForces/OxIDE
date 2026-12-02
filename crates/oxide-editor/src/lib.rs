@@ -93,6 +93,8 @@ pub struct ChangeMarker {
     pub kind: ChangeKind,
     /// Staged (D-655, the staging area): drawn hollow, as IntelliJ's.
     pub staged: bool,
+    /// Only whitespace changed (S19): drawn grey, as IntelliJ's.
+    pub whitespace: bool,
 }
 
 /// A line's coverage (S14), as IntelliJ's gutter shows it.
@@ -6783,6 +6785,7 @@ impl Widget for EditorView {
             for c in self.changes.iter().filter(|c| c.lines.contains(&line)) {
                 let r = self.change_rect(c);
                 let color = match c.kind {
+                    _ if c.whitespace => theme::CHANGE_WHITESPACE,
                     ChangeKind::Added => CHANGE_ADDED,
                     _ => CHANGE_MODIFIED,
                 };
@@ -9345,11 +9348,13 @@ mod tests {
                 lines: 1..2,
                 kind: ChangeKind::Added,
                 staged: false,
+                whitespace: false,
             },
             ChangeMarker {
                 lines: 4..4,
                 kind: ChangeKind::Deleted,
                 staged: false,
+                whitespace: false,
             },
         ]);
         e(&mut tree, id).buffer.set_caret(0, false);

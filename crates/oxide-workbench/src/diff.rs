@@ -91,6 +91,8 @@ pub enum Whitespace {
     Trim,
     /// Ignoring all of it.
     Ignore,
+    /// Ignoring all of it and lines that are empty (S19).
+    IgnoreEmpty,
 }
 
 /// What's highlighted inside modified lines.
@@ -100,6 +102,11 @@ pub enum Granularity {
     Chars,
     /// Nothing more than the lines.
     Lines,
+    /// Words, a modified block's lines compared one by one (S19,
+    /// IntelliJ's Highlight split changes).
+    Split,
+    /// No highlighting at all (S19, Do not highlight).
+    None,
 }
 
 /// What the toolbar and divider asked for since the last sync.
@@ -835,7 +842,7 @@ fn normalize(text: &str, ws: Whitespace) -> String {
                 format!("{}{}", l.trim(), if nl { "\n" } else { "" })
             })
             .collect(),
-        Whitespace::Ignore => text
+        Whitespace::Ignore | Whitespace::IgnoreEmpty => text
             .chars()
             .filter(|c| *c == '\n' || !c.is_whitespace())
             .collect(),
@@ -846,6 +853,19 @@ fn normalize(text: &str, ws: Whitespace) -> String {
 pub fn changes(old: &str, new: &str, ws: Whitespace) -> Vec<LineChange> {
     match ws {
         Whitespace::Exact => oxide_git::line_changes(old, new),
+        // Empty lines added or removed aren't changes (S19).
+        Whitespace::IgnoreEmpty => {
+            let (o, n) = (normalize(old, ws), normalize(new, ws));
+            let (ol, nl): (Vec<&str>, Vec<&str>) = (o.lines().collect(), n.lines().collect());
+            let blank = |ls: &[&str], r: &Range<usize>| {
+                ls.get(r.clone())
+                    .is_none_or(|v| v.iter().all(|l| l.is_empty()))
+            };
+            oxide_git::line_changes(&o, &n)
+                .into_iter()
+                .filter(|c| !(blank(&ol, &c.old) && blank(&nl, &c.new)))
+                .collect()
+        }
         _ => oxide_git::line_changes(&normalize(old, ws), &normalize(new, ws)),
     }
 }
@@ -978,6 +998,7 @@ impl DiffTab {
                     "Do not ignore".into(),
                     "Trim whitespaces".into(),
                     "Ignore whitespaces".into(),
+                    "Ignore whitespaces and empty lines".into(),
                 ],
                 0,
             )
@@ -987,7 +1008,8 @@ impl DiffTab {
                 r.borrow_mut().whitespace = Some(match i {
                     0 => Whitespace::Exact,
                     1 => Whitespace::Trim,
-                    _ => Whitespace::Ignore,
+                    2 => Whitespace::Ignore,
+                    _ => Whitespace::IgnoreEmpty,
                 });
             }),
         );
@@ -999,6 +1021,8 @@ impl DiffTab {
                     "Highlight words".into(),
                     "Highlight characters".into(),
                     "Highlight lines".into(),
+                    "Highlight split changes".into(),
+                    "Do not highlight".into(),
                 ],
                 0,
             )
@@ -1008,7 +1032,9 @@ impl DiffTab {
                 r.borrow_mut().granularity = Some(match i {
                     0 => Granularity::Words,
                     1 => Granularity::Chars,
-                    _ => Granularity::Lines,
+                    2 => Granularity::Lines,
+                    3 => Granularity::Split,
+                    _ => Granularity::None,
                 });
             }),
         );
@@ -2394,7 +2420,32 @@ fn inner_changes(
     let (wa, wb) = match granularity {
         Granularity::Words => oxide_git::word_changes(a, b),
         Granularity::Chars => oxide_git::char_changes(a, b),
-        Granularity::Lines => return (Vec::new(), Vec::new()),
+        Granularity::Lines | Granularity::None => return (Vec::new(), Vec::new()),
+        // Line by line (S19): each old line against the new one in its
+        // place, the rest of the longer side's lines whole.
+        Granularity::Split => {
+            let (mut wa, mut wb) = (Vec::new(), Vec::new());
+            let (al, bl): (Vec<&str>, Vec<&str>) = (
+                a.split_inclusive('\n').collect(),
+                b.split_inclusive('\n').collect(),
+            );
+            let (mut oa, mut ob) = (0, 0);
+            for i in 0..al.len().max(bl.len()) {
+                match (al.get(i), bl.get(i)) {
+                    (Some(x), Some(y)) => {
+                        let (ra, rb) = oxide_git::word_changes(x, y);
+                        wa.extend(ra.into_iter().map(|r| r.start + oa..r.end + oa));
+                        wb.extend(rb.into_iter().map(|r| r.start + ob..r.end + ob));
+                    }
+                    (Some(x), None) => wa.push(oa..oa + x.len()),
+                    (None, Some(y)) => wb.push(ob..ob + y.len()),
+                    (None, None) => {}
+                }
+                oa += al.get(i).map_or(0, |x| x.len());
+                ob += bl.get(i).map_or(0, |y| y.len());
+            }
+            (wa, wb)
+        }
     };
     let blank = |t: &str, r: &Range<usize>| t[r.clone()].chars().all(char::is_whitespace);
     match ws {
@@ -2429,6 +2480,10 @@ pub(crate) fn backgrounds(
     let olines: Vec<&str> = old.split_inclusive('\n').collect();
     let nlines: Vec<&str> = new.split_inclusive('\n').collect();
     let (mut o, mut n): (Backgrounds, Backgrounds) = Default::default();
+    // Do not highlight (S19): only the gutter's and the divider's marks.
+    if granularity == Granularity::None {
+        return (o, n);
+    }
     for c in changes {
         let color = tint(c.kind);
         o.0.push((c.old.clone(), color.into()));
@@ -2514,6 +2569,34 @@ mod tests {
         assert_eq!(trimmed.len(), 1, "only `c d` / `cd` differ trimmed");
         assert_eq!(trimmed[0].new, 2..3);
         assert!(changes(old, new, Whitespace::Ignore).is_empty());
+        // Empty lines too (S19).
+        assert_eq!(
+            changes("a\nb\n", "a\n\n  \nb\n", Whitespace::Ignore).len(),
+            1
+        );
+        assert!(changes("a\nb\n", "a\n\n  \nb\n", Whitespace::IgnoreEmpty).is_empty());
+        assert_eq!(
+            changes("a\nb\n", "a\nc\n\nb\n", Whitespace::IgnoreEmpty).len(),
+            1
+        );
+        // Split changes: line by line; Do not highlight: none.
+        let m = LineChangeKind::Modified;
+        let (sa, sb) = inner_changes(
+            "one two\nthree\n",
+            "one 2\nthree!\nfour\n",
+            m,
+            Granularity::Split,
+            Whitespace::Exact,
+        );
+        assert!(!sa.is_empty() && sb.contains(&(13..18)), "{sa:?} {sb:?}");
+        let (bo, bn) = backgrounds(
+            "a\n",
+            "b\n",
+            &changes("a\n", "b\n", Whitespace::Exact),
+            Granularity::None,
+            Whitespace::Exact,
+        );
+        assert!(bo.0.is_empty() && bn.0.is_empty());
         assert_eq!(normalize("x  y\n z \n", Whitespace::Ignore), "xy\nz\n");
     }
 

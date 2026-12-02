@@ -413,6 +413,11 @@ impl PullRequests {
     }
 
     /// The state filter's API word.
+    /// The pull requests listed (S19: worktrees' rows name theirs).
+    pub fn prs(&self) -> Vec<Pr> {
+        self.shared.borrow().prs.clone()
+    }
+
     pub fn state(&self) -> &'static str {
         STATES[self.shared.borrow().state].1
     }

@@ -449,7 +449,9 @@ pub fn pull(root: &Path) -> Result<String, String> {
 }
 
 pub fn fetch(root: &Path) -> Result<String, String> {
-    git(root, &["fetch", "--all", "--prune"])
+    let mut args = vec!["fetch", "--all", "--prune"];
+    args.extend(crate::fetch_tag_args());
+    git(root, &args)
 }
 
 /// Switch to `branch`: a local one, or a remote one (`origin/x`) as a new

@@ -71,6 +71,8 @@ enum Req {
     Right,
     Left,
     Close,
+    /// ⌘C (S19): the selected branch's or tag's name.
+    Copy,
     /// A row clicked (window px of its rect, for a submenu).
     Click(usize, Rect),
     Hover(usize),
@@ -183,6 +185,8 @@ impl Widget for BranchesBox {
             Req::Left
         } else if *a == actions::CANCEL {
             Req::Close
+        } else if *a == actions::COPY {
+            Req::Copy
         } else {
             return false;
         };
@@ -199,6 +203,7 @@ impl Widget for BranchesBox {
             actions::PAGE_DOWN,
             actions::INSERT_NEWLINE,
             actions::CANCEL,
+            actions::COPY,
         ]
         .contains(action)
     }
@@ -923,6 +928,16 @@ impl BranchesPopup {
                 Req::Close => {
                     self.close(tree);
                     return out;
+                }
+                Req::Copy => {
+                    let s = self.shared.borrow();
+                    let name = s.active.and_then(|i| match &s.rows.get(i)?.kind {
+                        RowKind::Branch { name, .. } | RowKind::Tag { name } => Some(name.clone()),
+                        _ => None,
+                    });
+                    if let Some(n) = name {
+                        oxide_ui::clipboard::set(&n);
+                    }
                 }
                 Req::Enter => {
                     let i = self.shared.borrow().active;

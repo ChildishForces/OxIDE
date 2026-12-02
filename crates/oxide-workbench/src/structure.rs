@@ -539,6 +539,7 @@ mod tests {
             lines,
             kind,
             staged: false,
+            whitespace: false,
         };
         let changes = [
             m(0..4, ChangeKind::Added),

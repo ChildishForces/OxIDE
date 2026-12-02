@@ -269,12 +269,18 @@ pub mod workbench_actions {
     pub const GIT_MERGE: Action = Action::new("git.merge");
     /// Git ▸ Update Project… (⌘T, S15).
     pub const GIT_UPDATE_PROJECT: Action = Action::new("git.updateProject");
+    /// Go to Tag or Branch in the log (S19): a list of them, the one
+    /// chosen selected there.
+    pub const GIT_GO_TO_REF: Action = Action::new("git.goToRef");
     /// Git ▸ GitHub ▸ Manage Accounts… (S15).
     pub const GITHUB_ACCOUNTS: Action = Action::new("git.githubAccounts");
     /// Git ▸ Unshallow Repository (S15): a shallow clone's whole history.
     pub const GIT_UNSHALLOW: Action = Action::new("git.unshallow");
     /// Open on GitHub (S15): the active file and its selected lines.
     pub const GITHUB_OPEN: Action = Action::new("git.openOnGitHub");
+    /// Sync Fork (S19): the fork rebased onto its original's default
+    /// branch.
+    pub const GITHUB_SYNC_FORK: Action = Action::new("git.syncFork");
     pub const GIT_REBASE: Action = Action::new("git.rebase");
     pub const GIT_PUSH: Action = Action::new("git.push");
     /// Git ▸ Manage Remotes… (S15): the Git Remotes dialog.
@@ -431,6 +437,35 @@ impl Anchor {
 /// column and the bottom row; the first area's split shows the place, the
 /// second's divides it.
 const PAIRS: [(usize, usize); 3] = [(0, 3), (2, 4), (1, 5)];
+
+/// Files changed in the working tree that the upstream's new commits
+/// change too (S19: Check for conflicts with the server), absolute.
+fn server_conflicts(root: &Path) -> Vec<PathBuf> {
+    let names = |args: &[&str]| -> Vec<String> {
+        oxide_git::cli::git(root, args)
+            .map(|o| {
+                o.lines()
+                    .map(str::to_string)
+                    .filter(|l| !l.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let incoming = names(&["diff", "--name-only", "HEAD...@{upstream}"]);
+    if incoming.is_empty() {
+        return Vec::new();
+    }
+    let mut local = names(&["diff", "--name-only", "HEAD"]);
+    local.extend(names(&["diff", "--name-only", "--cached"]));
+    let mut out: Vec<PathBuf> = incoming
+        .into_iter()
+        .filter(|f| local.contains(f))
+        .map(|f| root.join(f))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
 
 /// A file's read-only attribute (S19): its write permission taken away,
 /// or given back to its owner.
@@ -942,6 +977,8 @@ enum SelectedAct {
 /// through the focused editor then the workbench), or a file operation.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CtxAct {
+    /// A worktree row's menu's (S19).
+    Worktree(git_worktrees::Request),
     /// The sticky lines' menu (S19): Settings at them, or off (for a
     /// language, or everywhere).
     StickyConfigure,
@@ -2618,6 +2655,10 @@ pub struct Workbench {
     /// New Worktree (S15), open; and the one being made (its setup
     /// command and opening wait for it).
     worktree_dialog: Option<git_op_dialog::NewWorktreeDialog>,
+    /// The branch a branch menu's New Worktree is for (S19).
+    worktree_from: Option<String>,
+    /// Go to Tag or Branch's list, and its names (S19).
+    ref_list: Option<(list_popup::ListPopup, Vec<String>)>,
     making_worktree: Option<git_op_dialog::NewWorktree>,
     /// Rebase…'s `--onto` for the interactive rebase it opened.
     rebase_onto: Option<String>,
@@ -2926,6 +2967,12 @@ pub struct Workbench {
     git_colors: bool,
     git_markers: bool,
     fetched_on_start: bool,
+    /// The next background fetch (S19: git.fetch_every).
+    next_fetch: Option<std::time::Instant>,
+    /// Files committed lately (S19: git.recent_days), and the `HEAD` and
+    /// days they're for.
+    recent_committed: Vec<PathBuf>,
+    recent_key: Option<(Option<String>, i64)>,
     /// A message for the status bar (e.g. nothing to go to), until the
     /// next action.
     notice: Option<String>,
@@ -3166,6 +3213,9 @@ enum AskKind {
     InvalidateCaches(Rc<[std::cell::Cell<bool>; 3]>),
     /// Create Command-line Launcher…: where to write it.
     Launcher(Rc<RefCell<String>>),
+    /// Rollback (S19): each repository's files; the toggle is "Delete
+    /// local copies of added files".
+    Rollback(Vec<(PathBuf, Vec<oxide_git::FileStatus>)>),
 }
 
 /// One of S19's questions while it's open: its dialog, the button
@@ -3448,6 +3498,8 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (GIT_ANNOTATE, "Annotate with Git Blame"),
         (GIT_RESOLVE, "Resolve Conflicts…"),
         (GIT_BRANCHES, "Branches…"),
+        (GIT_GO_TO_REF, "Go to Tag or Branch…"),
+        (GITHUB_SYNC_FORK, "Sync Fork"),
         (GIT_INIT, "Create Git Repository…"),
         (LOCAL_HISTORY, "Show History"),
         (SELECT_OPENED_FILE, "Select Opened File"),
@@ -4488,6 +4540,8 @@ impl Workbench {
             op_dialog: None,
             rebase_onto: None,
             worktree_dialog: None,
+            worktree_from: None,
+            ref_list: None,
             making_worktree: None,
             update_dialog: None,
             conflicts_dialog: None,
@@ -4629,6 +4683,9 @@ impl Workbench {
             git_colors: true,
             git_markers: true,
             fetched_on_start: false,
+            next_fetch: None,
+            recent_committed: Vec::new(),
+            recent_key: None,
             last_probe: None,
             hover: hover::Hover::default(),
             params: params::ParamInfo::default(),
@@ -5523,6 +5580,7 @@ impl Workbench {
         web_server::set_reload(self.settings.bool(settings::BROWSER_RELOAD));
         self.run.on_close_running = self.settings.text(settings::ON_CLOSE_RUNNING);
         diff::set_context_lines(self.settings.int(settings::DIFF_CONTEXT).max(0) as usize);
+        oxide_git::set_fetch_tags(&self.settings.text("git.fetch_tags"));
         oxide_git::set_date_format(
             &self.settings.text(settings::DATE_PATTERN),
             &self.settings.text(settings::TIME_PATTERN),
@@ -7966,6 +8024,7 @@ impl Workbench {
             CtxAct::ToolbarChoice(path, option, item) => {
                 self.toolbar_choose(tree, &path, &option, item);
             }
+            CtxAct::Worktree(r) => self.run_worktree_request(tree, r),
             CtxAct::CoverMarker(m) => {
                 let name = self.marker_configuration(&m);
                 self.run_with_coverage(tree, &name);
@@ -9344,7 +9403,70 @@ impl Workbench {
     }
 
     /// Recent Files' or Bookmarks' choice: open it (at the line).
+    /// Go to Tag or Branch (S19): the tags and branches, the one chosen
+    /// selected in the log.
+    fn show_ref_list(&mut self, tree: &mut WidgetTree) {
+        let b = &self.git.branches;
+        let mut names: Vec<(String, &str)> = b.tags.iter().map(|t| (t.clone(), "tag")).collect();
+        names.extend(b.local.iter().map(|l| (l.clone(), "branch")));
+        names.extend(
+            b.remote
+                .iter()
+                .filter(|r| !r.ends_with("/HEAD"))
+                .map(|r| (r.clone(), "remote branch")),
+        );
+        if names.is_empty() {
+            self.notice = Some("No tags or branches".into());
+            return;
+        }
+        let rows = names
+            .iter()
+            .map(|(n, kind)| list_popup::Row {
+                name: n.clone(),
+                detail: kind.to_string(),
+                icon: Some(if *kind == "tag" {
+                    oxide_ui::icons::vcs_tag().clone()
+                } else {
+                    oxide_ui::icons::vcs_branch().clone()
+                }),
+            })
+            .collect();
+        if let Some((p, _)) = self.ref_list.take() {
+            p.close(tree);
+        }
+        let width = tree.root().map_or(1200.0, |r| tree.frame(r).w);
+        let popup = list_popup::ListPopup::show(tree, "Go to Tag or Branch", rows, 0, width);
+        self.ref_list = Some((popup, names.into_iter().map(|(n, _)| n).collect()));
+    }
+
+    fn run_ref_list(&mut self, tree: &mut WidgetTree) {
+        let Some((popup, names)) = &mut self.ref_list else {
+            return;
+        };
+        match popup.take(tree) {
+            Ok(None) => {}
+            Err(()) => self.ref_list = None,
+            Ok(Some(i)) => {
+                let name = names.get(i).cloned();
+                self.ref_list = None;
+                if let Some(name) = name {
+                    self.show_tool_window(tree, &Action::new("toolwindow.git"), false);
+                    self.git.spawn(move |root| {
+                        git::Done::RefCommit(
+                            oxide_git::cli::git(
+                                root,
+                                &["rev-parse", &format!("{name}^{{commit}}")],
+                            )
+                            .map(|o| o.trim().to_string()),
+                        )
+                    });
+                }
+            }
+        }
+    }
+
     fn run_list_popup(&mut self, tree: &mut WidgetTree) {
+        self.run_ref_list(tree);
         let Some((popup, targets)) = &mut self.list_popup else {
             return;
         };
@@ -19335,6 +19457,7 @@ impl Workbench {
                             MenuItem::Action(GIT_ANNOTATE),
                             MenuItem::Action(GIT_RESOLVE),
                             MenuItem::Action(GIT_BRANCHES),
+                            MenuItem::Action(GIT_GO_TO_REF),
                             MenuItem::Separator,
                             MenuItem::Action(GIT_UPDATE_PROJECT),
                             MenuItem::Action(GIT_FETCH),
@@ -19348,6 +19471,7 @@ impl Workbench {
                             MenuItem::Action(GIT_INIT),
                             MenuItem::Separator,
                             MenuItem::Action(GITHUB_OPEN),
+                            MenuItem::Action(GITHUB_SYNC_FORK),
                             MenuItem::Action(GITHUB_ACCOUNTS),
                         ],
                     ),
@@ -20073,15 +20197,29 @@ impl Workbench {
         buttons: &[&str],
         kind: AskKind,
     ) {
+        self.show_sweep_ask_with(tree, title, lines, buttons, kind, "Do not ask again");
+    }
+
+    /// [`show_sweep_ask`](Self::show_sweep_ask) with its own toggle.
+    fn show_sweep_ask_with(
+        &mut self,
+        tree: &mut WidgetTree,
+        title: &str,
+        lines: &[&str],
+        buttons: &[&str],
+        kind: AskKind,
+        toggle: &str,
+    ) {
         if let Some(a) = self.sweep_ask.take() {
             tree.close_overlay(a.overlay);
         }
         let dont_ask: Rc<std::cell::Cell<bool>> = Rc::default();
         let d = dont_ask.clone();
+        let toggle = toggle.to_string();
         let content: oxide_ui::kit::widgets::DialogContent = Box::new(move |tree, body| {
             tree.add_child(
                 body,
-                oxide_ui::kit::widgets::Toggle::new("Do not ask again", false)
+                oxide_ui::kit::widgets::Toggle::new(&toggle, false)
                     .on_change(move |_, on| d.set(on)),
             );
         });
@@ -20174,6 +20312,26 @@ impl Workbench {
                     [picks[0].get(), picks[1].get(), picks[2].get()],
                 );
                 self.restart_asked = true;
+            }
+            AskKind::Rollback(by_root) if c == 0 => {
+                let delete = a.dont_ask.get();
+                self.save_everything(tree);
+                for (root, files) in by_root {
+                    self.git.run_at(&root, "Rollback", move |root| {
+                        oxide_git::cli::rollback(root, &files).map(|_| {
+                            // Delete local copies of added files (S19).
+                            if delete {
+                                for f in files
+                                    .iter()
+                                    .filter(|f| f.kind == oxide_git::StatusKind::Added)
+                                {
+                                    let _ = std::fs::remove_file(&f.path);
+                                }
+                            }
+                            String::new()
+                        })
+                    });
+                }
             }
             AskKind::Launcher(path) if c == 0 => {
                 let at = PathBuf::from(path.borrow().trim());
@@ -21442,11 +21600,98 @@ impl Workbench {
         }
     }
 
+    /// Fetch in the background every `git.fetch_every` minutes (S19),
+    /// then name the files changed here that incoming commits change too.
+    fn background_fetch(&mut self, tree: &mut WidgetTree) {
+        let every = self.settings.int("git.fetch_every").max(0) as u64;
+        if every == 0 || self.git.repo.is_none() || self.safe.on {
+            self.next_fetch = None;
+            return;
+        }
+        let now = std::time::Instant::now();
+        let period = std::time::Duration::from_secs(every * 60);
+        let Some(at) = self.next_fetch else {
+            self.next_fetch = Some(now + period);
+            tree.invalidate_at(oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0), now + period);
+            return;
+        };
+        if now < at {
+            return;
+        }
+        self.next_fetch = Some(now + period);
+        tree.invalidate_at(oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0), now + period);
+        let check = self.settings.bool("git.check_server_conflicts");
+        self.git.spawn(move |root| {
+            git::Done::Fetched(oxide_git::cli::fetch(root).map(|_| {
+                if check {
+                    server_conflicts(root)
+                } else {
+                    Vec::new()
+                }
+            }))
+        });
+    }
+
     /// Git (D-152): results from the reader, each open file's change
     /// markers, status colours, clicks on markers and their popups.
     fn run_git(&mut self, tree: &mut WidgetTree) {
+        self.background_fetch(tree);
         for done in self.git.poll(self.waker.as_ref()) {
             match done {
+                // A background fetch (S19): the log and branches again;
+                // files that would conflict named.
+                git::Done::Fetched(result) => {
+                    self.git.refresh();
+                    if let Ok(files) = result
+                        && !files.is_empty()
+                    {
+                        let names: Vec<String> = files
+                            .iter()
+                            .take(5)
+                            .map(|p| {
+                                p.strip_prefix(&self.root_dir)
+                                    .unwrap_or(p)
+                                    .display()
+                                    .to_string()
+                            })
+                            .collect();
+                        let more = files.len().saturating_sub(5);
+                        let text = format!(
+                            "Changed here and on the server: {}{}",
+                            names.join(", "),
+                            if more > 0 {
+                                format!(" and {more} more")
+                            } else {
+                                String::new()
+                            }
+                        );
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_secs() as i64);
+                        self.notifications.post(
+                            &text,
+                            now,
+                            "server_conflicts",
+                            vec!["Update Project".into()],
+                        );
+                    }
+                }
+                git::Done::RefCommit(r) => match r {
+                    Ok(id) => self.git_log.select(tree, &id),
+                    Err(e) => self.notice = Some(e),
+                },
+                git::Done::Recent(files, key) => {
+                    if self.recent_key.as_ref() == Some(&key) {
+                        self.recent_committed = files;
+                        self.apply_git_colors(tree);
+                    }
+                }
+                git::Done::HeadMessage(r) => match r {
+                    Ok((id, message)) => {
+                        self.commit_op(tree, log::CommitOp::EditMessage { id, message });
+                    }
+                    Err(e) => self.notice = Some(e),
+                },
                 git::Done::Status(Ok(files), _) => {
                     self.sync_repo_nodes(tree);
                     // Fetch when the project opens, if asked (D-160).
@@ -21455,6 +21700,36 @@ impl Workbench {
                         self.lookup_github_repo();
                         if self.settings.bool("git.fetch_on_start") {
                             self.git.run("Fetch", oxide_git::cli::fetch);
+                        }
+                    }
+                    // Files committed lately (S19), when HEAD or the days
+                    // change.
+                    let days = self.settings.int("git.recent_days").max(0);
+                    let key = (self.git.branches.head_commit.clone(), days);
+                    if self.recent_key.as_ref() != Some(&key) {
+                        self.recent_key = Some(key.clone());
+                        if days == 0 {
+                            self.recent_committed.clear();
+                        } else {
+                            self.git.spawn(move |root| {
+                                let since = format!("--since={days}.days");
+                                let files = oxide_git::cli::git(
+                                    root,
+                                    &["log", &since, "--name-only", "--format="],
+                                )
+                                .map(|o| {
+                                    let mut v: Vec<PathBuf> = o
+                                        .lines()
+                                        .filter(|l| !l.trim().is_empty())
+                                        .map(|l| root.join(l.trim()))
+                                        .collect();
+                                    v.sort();
+                                    v.dedup();
+                                    v
+                                })
+                                .unwrap_or_default();
+                                git::Done::Recent(files, key)
+                            });
                         }
                     }
                     self.apply_git_colors(tree);
@@ -21507,7 +21782,10 @@ impl Workbench {
                     Err(e) => self.notice = Some(format!("Git log: {e}")),
                 },
                 git::Done::CommitFiles(id, files) => self.git_log.set_details(tree, &id, files),
-                git::Done::Worktrees(l) => self.git_log.set_worktrees(tree, l),
+                git::Done::Worktrees(l) => {
+                    self.git_log.set_worktrees(tree, l);
+                    self.sync_worktree_prs(tree);
+                }
                 // Blame worked out at the old HEAD is out of date: the hints'
                 // authors ask again (D-488).
                 git::Done::HeadMoved => self.code_vision.head_moved(),
@@ -21567,8 +21845,28 @@ impl Workbench {
                     if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
                         && e.buffer.version() == version
                     {
-                        let rects =
+                        let mut rects =
                             e.set_change_markers(hunks.iter().map(|h| h.marker.clone()).collect());
+                        // On the scrollbar too (S19, IntelliJ's).
+                        let marks = hunks
+                            .iter()
+                            .map(|h| {
+                                let m = &h.marker;
+                                let color = match m.kind {
+                                    _ if m.whitespace => oxide_ui::theme::CHANGE_WHITESPACE,
+                                    oxide_editor::ChangeKind::Added => {
+                                        oxide_ui::theme::CHANGE_ADDED
+                                    }
+                                    oxide_editor::ChangeKind::Deleted => {
+                                        oxide_ui::theme::CHANGE_DELETED
+                                    }
+                                    _ => oxide_ui::theme::CHANGE_MODIFIED,
+                                };
+                                let lines = m.lines.start..m.lines.end.max(m.lines.start + 1);
+                                (lines, color.into())
+                            })
+                            .collect();
+                        rects.extend(e.set_stripe_marks(marks));
                         for r in rects {
                             tree.invalidate(r);
                         }
@@ -21722,10 +22020,14 @@ impl Workbench {
                     self.github_repo = r;
                     self.prs_listed = false;
                 }
-                git::Done::Prs(r) => match r {
-                    Ok((prs, me)) => self.pull_requests.set_prs(prs, Some(me)),
-                    Err(e) => self.pull_requests.set_message(&e),
-                },
+                git::Done::Prs(r) => {
+                    match r {
+                        Ok((prs, me)) => self.pull_requests.set_prs(prs, Some(me)),
+                        Err(e) => self.pull_requests.set_message(&e),
+                    }
+                    // Worktrees' rows name theirs (S19).
+                    self.sync_worktree_prs(tree);
+                }
                 git::Done::PrOp(r) => {
                     match r {
                         Ok(m) if !m.is_empty() => self.notice = Some(m),
@@ -21939,6 +22241,17 @@ impl Workbench {
                         let first = msg.lines().next().unwrap_or("").trim().to_string();
                         let root = self.root_dir.clone();
                         self.history.put_label(&root, &format!("Commit: {first}"));
+                        // IntelliJ's notification, with Edit Commit Message
+                        // (S19).
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_secs() as i64);
+                        self.notifications.post(
+                            &format!("Committed: {first}"),
+                            now,
+                            &format!("commit:{now}"),
+                            vec!["Edit Commit Message".into()],
+                        );
                         self.after_commit();
                         let next = if self.settings.bool("commit.clear_initial_message") {
                             String::new()
@@ -22638,10 +22951,18 @@ impl Workbench {
                         self.notice = Some("Nothing to roll back".into());
                         continue;
                     }
-                    // Editors keep unsaved edits; save them first so the
-                    // rollback isn't undone by an autosave.
-                    self.save_everything(tree);
-                    // Each root's files there (S16).
+                    // Asked first, the files named (S19, IntelliJ's Rollback
+                    // Changes dialog); each root's files there (S16).
+                    let names: Vec<String> = files
+                        .iter()
+                        .map(|f| {
+                            f.path
+                                .strip_prefix(&self.root_dir)
+                                .unwrap_or(&f.path)
+                                .display()
+                                .to_string()
+                        })
+                        .collect();
                     let mut by_root: Vec<(PathBuf, Vec<oxide_git::FileStatus>)> = Vec::new();
                     for f in files {
                         let Some(root) = self.git.root_of(&f.path) else {
@@ -22652,11 +22973,25 @@ impl Workbench {
                             None => by_root.push((root, vec![f])),
                         }
                     }
-                    for (root, files) in by_root {
-                        self.git.run_at(&root, "Rollback", move |root| {
-                            oxide_git::cli::rollback(root, &files).map(|_| String::new())
-                        });
+                    let shown = 10;
+                    let mut lines: Vec<String> = vec![format!(
+                        "Roll back the changes to {} {}? Their text goes back to the last commit.",
+                        names.len(),
+                        if names.len() == 1 { "file" } else { "files" }
+                    )];
+                    lines.extend(names.iter().take(shown).map(|n| format!("  {n}")));
+                    if names.len() > shown {
+                        lines.push(format!("  and {} more", names.len() - shown));
                     }
+                    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+                    self.show_sweep_ask_with(
+                        tree,
+                        "Rollback Changes",
+                        &lines,
+                        &["Rollback", "Cancel"],
+                        AskKind::Rollback(by_root),
+                        "Delete local copies of added files",
+                    );
                 }
                 commit::Request::Amend(on) => {
                     let empty = self
@@ -24010,7 +24345,7 @@ impl Workbench {
 
     /// The Git window's Worktrees (D-428): refresh the list, make one (a
     /// branch's name asked first), remove one, open one in a window.
-    fn run_worktree_request(&mut self, _tree: &mut WidgetTree, r: git_worktrees::Request) {
+    fn run_worktree_request(&mut self, tree: &mut WidgetTree, r: git_worktrees::Request) {
         use git_worktrees::Request as W;
         match r {
             W::Refresh => self.git.worktrees(),
@@ -24026,7 +24361,94 @@ impl Workbench {
                 });
             }
             W::Open(path) => self.open_project(&path),
+            // S19: its menu, and what's in it.
+            W::Menu(path, at) => self.worktree_menu(tree, &path, at),
+            W::Lock(path) => self.git.run("Lock Worktree", move |root| {
+                oxide_git::worktree::lock(root, &path)
+            }),
+            W::Unlock(path) => self.git.run("Unlock Worktree", move |root| {
+                oxide_git::worktree::unlock(root, &path)
+            }),
+            W::Prune => self.git.run("Prune Worktrees", oxide_git::worktree::prune),
+            W::Review(n) => {
+                if let Some(pr) = self.pull_requests.prs().into_iter().find(|p| p.number == n) {
+                    self.review_pr(tree, pr);
+                }
+            }
         }
+    }
+
+    /// Worktrees' rows name their branches' pull requests (S19): by the
+    /// pull request's branch, or the branch Checkout gave it.
+    fn sync_worktree_prs(&mut self, tree: &mut WidgetTree) {
+        let Some(list) = self.git_log.worktree_list() else {
+            return;
+        };
+        let mut prs = std::collections::HashMap::new();
+        for p in self.pull_requests.prs() {
+            let v = (p.number, p.title.clone());
+            prs.insert(format!("pr/{}-{}", p.number, p.head_ref), v.clone());
+            prs.insert(p.head_ref.clone(), v);
+        }
+        if tree
+            .get_mut_quiet::<git_worktrees::WorktreeList>(list)
+            .is_some_and(|l| l.set_prs(prs))
+        {
+            let f = tree.frame(list);
+            tree.invalidate(f);
+        }
+    }
+
+    /// A worktree row's menu (S19): Open in New Window, Lock or Unlock,
+    /// Open Review for its branch's pull request, Remove, Prune.
+    fn worktree_menu(&mut self, tree: &mut WidgetTree, path: &Path, at: (f32, f32)) {
+        use git_worktrees::Request as W;
+        use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+        let Some(list) = self.git_log.worktree_list() else {
+            return;
+        };
+        let Some((w, pr)) = tree
+            .get_mut_quiet::<git_worktrees::WorktreeList>(list)
+            .and_then(|l| {
+                let w = l.selected()?.clone();
+                let pr = l.pr_of(&w).cloned();
+                Some((w, pr))
+            })
+            .filter(|(w, _)| w.path == path)
+        else {
+            return;
+        };
+        let mut acts = Vec::new();
+        let mut entries: Vec<MenuEntry> = Vec::new();
+        let row = |title: &str, r: W, on: bool, acts: &mut Vec<CtxAct>| -> MenuEntry {
+            acts.push(CtxAct::Worktree(r));
+            MenuRow::new(title, acts.len() - 1).enabled(on).into()
+        };
+        let p = w.path.clone();
+        entries.push(row(
+            "Open in New Window",
+            W::Open(p.clone()),
+            !w.prunable && !w.bare,
+            &mut acts,
+        ));
+        if let Some((n, _)) = pr {
+            entries.push(row(
+                &format!("Open Review of #{n}"),
+                W::Review(n),
+                true,
+                &mut acts,
+            ));
+        }
+        entries.push(MenuEntry::Separator);
+        if w.locked {
+            entries.push(row("Unlock", W::Unlock(p.clone()), true, &mut acts));
+        } else {
+            entries.push(row("Lock", W::Lock(p.clone()), !w.main, &mut acts));
+        }
+        entries.push(row("Remove", W::Remove(p), !w.main && !w.locked, &mut acts));
+        entries.push(MenuEntry::Separator);
+        entries.push(row("Prune Missing Worktrees", W::Prune, true, &mut acts));
+        self.show_ctx_menu(tree, entries, acts, at);
     }
 
     fn branch_outcome(&mut self, tree: &mut WidgetTree, o: branches::popup::Outcome) {
@@ -24197,6 +24619,26 @@ impl Workbench {
                         .run_at(&at, &format!("Delete tag {tag}"), move |root| {
                             ops::delete_tag(root, &tag)
                         });
+                }
+                // S19.
+                Op::CopyName(name) => {
+                    oxide_ui::clipboard::set(&name);
+                    self.notice = Some(format!("Copied {name}"));
+                }
+                Op::CheckoutAndUpdate(name) => {
+                    self.save_everything(tree);
+                    self.git
+                        .run_at(&at, &format!("Checkout and update {name}"), move |root| {
+                            let out = oxide_git::cli::checkout(root, &name, false)?;
+                            let pulled = oxide_git::cli::pull(root)?;
+                            Ok(format!("{out}{pulled}"))
+                        });
+                }
+                Op::NewWorktree(name) => {
+                    self.worktree_from = Some(name);
+                    self.git.spawn(|root| {
+                        git::Done::WorktreeIncludes(oxide_git::worktree::included(root).len())
+                    });
                 }
                 Op::ShowHistory(name) => {
                     self.git_log.show_branch(tree, &name);
@@ -25279,6 +25721,12 @@ impl Workbench {
             CommitOp::NewTag(id) => {
                 let b = self.git.branches.clone();
                 self.name_dialog = Some(NameDialog::show(tree, NameKind::Tag { at: id }, &b));
+            }
+            // S19.
+            CommitOp::DeleteTag(tag) => {
+                self.git.run(&format!("Delete tag {tag}"), move |root| {
+                    oxide_git::branch_ops::delete_tag(root, &tag)
+                });
             }
             op => self.history_op(tree, op),
         }
@@ -26585,7 +27033,15 @@ impl Workbench {
             return;
         }
         let b = &self.git.branches;
-        let mut sources: Vec<String> = b.current.iter().cloned().collect();
+        // A branch's menu's New Worktree (S19): that branch first.
+        let first = self.worktree_from.take();
+        let mut sources: Vec<String> = first.iter().cloned().collect();
+        sources.extend(
+            b.current
+                .iter()
+                .filter(|c| Some(*c) != first.as_ref())
+                .cloned(),
+        );
         sources.extend(
             b.local
                 .iter()
@@ -26594,6 +27050,8 @@ impl Workbench {
         );
         sources.extend(b.remote.iter().filter(|r| !r.ends_with("/HEAD")).cloned());
         sources.extend(b.tags.iter().cloned());
+        let mut seen = std::collections::HashSet::new();
+        sources.retain(|s| seen.insert(s.clone()));
         let root = self
             .git
             .repo
@@ -27011,6 +27469,28 @@ impl Workbench {
     /// Commits opens its Update Info tab in the Git window.
     fn run_notification_links(&mut self, tree: &mut WidgetTree) {
         for (key, link) in self.notifications.take_clicked() {
+            // S19: a background fetch's conflicts, a commit's message.
+            if key == "server_conflicts" {
+                self.perform_action_without_cx(tree, &GIT_UPDATE_PROJECT);
+                continue;
+            }
+            if key.starts_with("commit:") {
+                let _ = link;
+                self.git.spawn(|root| {
+                    git::Done::HeadMessage(
+                        oxide_git::cli::git(root, &["log", "-1", "--format=%H%x00%B"]).and_then(
+                            |o| {
+                                o.split_once('\0')
+                                    .map(|(id, m)| {
+                                        (id.trim().to_string(), m.trim_end().to_string())
+                                    })
+                                    .ok_or_else(|| "No commit".to_string())
+                            },
+                        ),
+                    )
+                });
+                continue;
+            }
             // Unregistered Git roots (S16).
             if key == "roots" {
                 self.roots_link(tree, link);
@@ -27658,7 +28138,11 @@ impl Workbench {
         };
         let (colors, ignored) = if on {
             (
-                self.git.tree_colors(&self.root_dir),
+                self.git.tree_colors(
+                    &self.root_dir,
+                    self.settings.bool("git.highlight_folders"),
+                    &self.recent_committed,
+                ),
                 self.git.ignored_colors(&self.root_dir),
             )
         } else {
@@ -29403,6 +29887,13 @@ impl Workbench {
             self.open_conflicts();
         } else if *action == notifications::CLEAR_ALL {
             self.notifications.store.borrow_mut().clear();
+        } else if *action == GIT_GO_TO_REF {
+            self.show_ref_list(tree);
+        } else if *action == GITHUB_SYNC_FORK {
+            self.save_everything(tree);
+            self.with_github(|root, api, token, repo, _| {
+                git::Done::PrOp(github::sync_fork(root, api, token, repo))
+            });
         } else if *action == GIT_BRANCHES {
             // Under the title bar's branch (D-560).
             let anchor = tree.frame(self.branch_widget);
@@ -30428,8 +30919,10 @@ impl WindowDelegate for Workbench {
                     GIT_COMMIT,
                     GIT_BRANCHES,
                     GIT_MANAGE_REMOTES,
+                    GIT_GO_TO_REF,
                 ]
                 .contains(action))
+            || (*action == GITHUB_SYNC_FORK && self.github_repo.is_some())
             || (*action == GIT_RESOLVE && self.git.repo.is_some())
             || (*action == GIT_UNSHALLOW && self.shallow)
             || (*action == GITHUB_OPEN
@@ -32023,6 +32516,39 @@ mod tests {
         (tree, wb, dir)
     }
 
+    /// Check for conflicts with the server (S19): a file changed here that
+    /// the upstream's new commits change too is named; one only changed
+    /// here isn't.
+    #[test]
+    fn server_conflicts_are_files_changed_on_both_sides() {
+        let base =
+            std::env::temp_dir().join(format!("oxide-server-conflicts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (orig, mine) = (base.join("orig"), base.join("mine"));
+        std::fs::create_dir_all(&orig).unwrap();
+        let g = |dir: &Path, a: &[&str]| oxide_git::cli::git(dir, a).unwrap();
+        g(&orig, &["init", "-q", "-b", "main"]);
+        for (k, v) in [
+            ("user.name", "T"),
+            ("user.email", "t@t"),
+            ("commit.gpgsign", "false"),
+        ] {
+            g(&orig, &["config", k, v]);
+        }
+        std::fs::write(orig.join("a.txt"), "a\n").unwrap();
+        std::fs::write(orig.join("b.txt"), "b\n").unwrap();
+        g(&orig, &["add", "."]);
+        g(&orig, &["commit", "-qm", "first"]);
+        g(&base, &["clone", "-q", &orig.to_string_lossy(), "mine"]);
+        std::fs::write(orig.join("a.txt"), "a from the server\n").unwrap();
+        g(&orig, &["commit", "-qam", "theirs"]);
+        std::fs::write(mine.join("a.txt"), "a here\n").unwrap();
+        std::fs::write(mine.join("b.txt"), "b here\n").unwrap();
+        g(&mine, &["fetch", "-q"]);
+        assert_eq!(server_conflicts(&mine), [mine.join("a.txt")]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// Bookmarks (S19): a description given and kept with the workspace,
     /// following its line; Next and Previous Bookmark across files, round
     /// from the end; Bookmark Open Tabs and the tab menu's Bookmark; a
@@ -32624,6 +33150,7 @@ mod tests {
                 lines: 6..7,
                 kind: oxide_editor::ChangeKind::Added,
                 staged: false,
+                whitespace: false,
             },
             old_text: String::new(),
             index_lines: None,

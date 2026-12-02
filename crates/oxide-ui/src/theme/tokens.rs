@@ -310,6 +310,8 @@ tokens! {
     COVERAGE_NONE = "editor.coverage_none";
     CHANGE_MODIFIED = "editor.change_modified";
     CHANGE_DELETED = "editor.change_deleted";
+    /// Lines whose only change is whitespace (S19).
+    CHANGE_WHITESPACE = "editor.change_whitespace";
     /// Rendered doc comments (D-215): text, the guide, code blocks.
     DOC_TEXT = "editor.doc_text";
     DOC_GUIDE = "editor.doc_guide";
@@ -337,6 +339,8 @@ tokens! {
     VCS_UNTRACKED = "vcs.untracked";
     /// Ignored files (S15), IntelliJ's olive.
     VCS_IGNORED = "vcs.ignored";
+    /// Files committed lately (S19: Highlight files changed recently).
+    VCS_RECENT = "vcs.recent";
     VCS_CONFLICTED = "vcs.conflicted";
     /// The Git tool window's error banner.
     VCS_ERROR_BANNER = "vcs.error_banner";

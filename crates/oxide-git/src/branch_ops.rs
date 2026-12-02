@@ -378,7 +378,10 @@ pub fn update_project(
     if let Ok(remote) = git(root, &["config", &format!("branch.{branch}.remote")])
         && remote.trim() != "."
     {
-        git(root, &["fetch", "--prune", remote.trim()])?;
+        let mut args = vec!["fetch", "--prune"];
+        args.extend(crate::fetch_tag_args());
+        args.push(remote.trim());
+        git(root, &args)?;
     }
     let before = git(root, &["rev-parse", "HEAD"])?;
     let op = || match method {

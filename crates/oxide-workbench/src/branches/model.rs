@@ -1143,6 +1143,11 @@ pub enum Op {
         remote: String,
     },
     DeleteTag(String),
+    /// S19, IntelliJ's: check a local branch out and update it from its
+    /// upstream; a worktree for it; its name on the clipboard.
+    CheckoutAndUpdate(String),
+    NewWorktree(String),
+    CopyName(String),
 }
 
 /// A submenu row: its title, icon, whether it can be chosen, whether it's
@@ -1233,6 +1238,7 @@ pub fn menu(row: &RowKind, b: &Branches, memory: &Memory) -> Vec<MenuItem> {
                 Some(ActIcon::History),
                 Op::ShowHistory(name.clone()),
             ));
+            out.push(item("Copy Branch Name", None, Op::CopyName(name.clone())));
         }
         RowKind::Branch {
             name,
@@ -1250,6 +1256,14 @@ pub fn menu(row: &RowKind, b: &Branches, memory: &Memory) -> Vec<MenuItem> {
                     tag: false,
                 },
             ));
+            // A local branch that tracks one (S19).
+            if !remote && upstream.is_some() {
+                out.push(item(
+                    "Checkout and Update",
+                    None,
+                    Op::CheckoutAndUpdate(name.clone()),
+                ));
+            }
             out.push(item(
                 format!("New Branch from '{name}'…"),
                 Some(ActIcon::Branch),
@@ -1329,6 +1343,8 @@ pub fn menu(row: &RowKind, b: &Branches, memory: &Memory) -> Vec<MenuItem> {
                 out.push(MenuItem::Separator);
             }
             out.push(fav_item(name, remote));
+            out.push(item("New Worktree…", None, Op::NewWorktree(name.clone())));
+            out.push(item("Copy Branch Name", None, Op::CopyName(name.clone())));
             out.push(MenuItem::Item {
                 title: "Delete".into(),
                 icon: Some(ActIcon::Trash),
@@ -1468,7 +1484,8 @@ mod menu_tests {
                 "---",
                 "Rename…",
                 "Remove from Favorites",
-                "Show History"
+                "Show History",
+                "Copy Branch Name"
             ]
         );
         assert_eq!(
@@ -1490,6 +1507,8 @@ mod menu_tests {
                 "---",
                 "Rename…",
                 "Add to Favorites",
+                "New Worktree…",
+                "Copy Branch Name",
                 "Delete !"
             ]
         );
@@ -1510,6 +1529,8 @@ mod menu_tests {
                 "Pull into 'main' Using Merge",
                 "---",
                 "Add to Favorites",
+                "New Worktree…",
+                "Copy Branch Name",
                 "Delete !"
             ]
         );
@@ -1536,7 +1557,8 @@ mod menu_tests {
             &d,
             &m,
         ));
-        assert_eq!(t[2], "---");
+        assert_eq!(t[1], "Checkout and Update", "it tracks one (S19)");
+        assert_eq!(t[3], "---");
         assert!(t.contains(&"Merge 'dev' into 'HEAD'".to_string()));
         assert!(
             t.contains(&"Update".to_string()),

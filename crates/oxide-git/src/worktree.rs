@@ -57,6 +57,21 @@ pub struct Listed {
     pub bare: bool,
 }
 
+/// Lock a worktree (S19): `git worktree prune` and remove leave it.
+pub fn lock(repo: &Path, path: &Path) -> Result<String, String> {
+    git(repo, &["worktree", "lock", &path.to_string_lossy()])
+}
+
+/// Unlock a worktree (S19).
+pub fn unlock(repo: &Path, path: &Path) -> Result<String, String> {
+    git(repo, &["worktree", "unlock", &path.to_string_lossy()])
+}
+
+/// Prune (S19): forget the worktrees whose folders are gone.
+pub fn prune(repo: &Path) -> Result<String, String> {
+    git(repo, &["worktree", "prune", "--verbose"])
+}
+
 /// Every worktree of the repository at `repo`, the main one first.
 pub fn list(repo: &Path) -> Result<Vec<Listed>, String> {
     git(repo, &["worktree", "list", "--porcelain"]).map(|out| parse_list(&out))
@@ -319,9 +334,41 @@ pub fn copy_included(repo: &Path, dest: &Path, files: &[String]) -> Result<usize
 
 #[cfg(test)]
 mod tests {
+    /// Lock, Unlock and Prune (S19): a locked worktree says so; one whose
+    /// folder went is forgotten by Prune.
+    #[test]
+    fn worktrees_lock_unlock_and_prune() {
+        let base = std::env::temp_dir().join(format!("oxide-wt-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("r");
+        std::fs::create_dir_all(&repo).unwrap();
+        use super::*;
+        let g = |a: &[&str]| git(&repo, a).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.name", "T"]);
+        g(&["config", "user.email", "t@t"]);
+        g(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("a"), "a").unwrap();
+        g(&["add", "."]);
+        g(&["commit", "-qm", "a"]);
+        let w = base.join("w");
+        g(&["worktree", "add", "-q", "-b", "side", &w.to_string_lossy()]);
+        lock(&repo, &w).unwrap();
+        let locked = |r: &Path| list(r).unwrap().iter().any(|l| l.locked);
+        assert!(locked(&repo));
+        unlock(&repo, &w).unwrap();
+        assert!(!locked(&repo));
+        std::fs::remove_dir_all(&w).unwrap();
+        assert_eq!(list(&repo).unwrap().len(), 2, "missing, not forgotten yet");
+        prune(&repo).unwrap();
+        assert_eq!(list(&repo).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn new_worktrees_from_branches_tags_and_includes() {
         use super::*;
+
         let base = std::env::temp_dir().join(format!("oxide-wt-new-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let repo = base.join("repo");

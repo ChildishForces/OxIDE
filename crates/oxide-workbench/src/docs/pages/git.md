@@ -95,7 +95,7 @@ The lists are remembered with the project.
 2. Write the message in the **Commit Message** field below the list. {{action:git.commit}} takes you straight there.
 3. Click **Commit**, or **Commit and Push…** to push straight after.
 
-OxIDE saves every open editor first, then commits exactly the ticked files, whatever else is staged. New files you've ticked are added for you.
+OxIDE saves every open editor first, then commits exactly the ticked files, whatever else is staged. New files you've ticked are added for you. A notification says what was committed, with **Edit Commit Message** to reword it straight away.
 
 To sign off every commit (a `Signed-off-by` line), turn on **Settings ▸ Version Control ▸ Commit ▸ Sign off commits** (a per-project setting).
 
@@ -190,11 +190,11 @@ A file with both staged and unstaged changes is in both groups.
 
 ### Rolling back changes
 
-Select a file and click **Rollback** to undo its changes and put it back as it was in the last commit. With no file selected, Rollback undoes the ticked files.
+Select a file and click **Rollback** to undo its changes and put it back as it was in the last commit. With no file selected, Rollback undoes the ticked files. A dialog lists the files first; **Delete local copies of added files** also deletes the files you'd added (rather than only unstaging them).
 
 ## Change markers in the gutter
 
-Lines you've changed since the last commit are marked at the right edge of the editor's gutter: green for added lines, blue for modified ones, and a small grey mark where lines were deleted. They update as you type.
+Lines you've changed since the last commit are marked at the right edge of the editor's gutter: green for added lines, blue for modified ones, grey for lines whose only change is whitespace, and a small grey mark where lines were deleted. They update as you type. The same colours mark them on the editor's scrollbar, so you can see where in the file the changes are.
 
 Click a marker to see the lines as they were, with these actions:
 
@@ -210,6 +210,8 @@ Turn markers off with **Settings ▸ Version Control ▸ Git ▸ Mark changed li
 
 File names in the Project view and on editor tabs take their Git status colour: blue for modified, green for added, red for untracked, a different red for files with conflicts, and olive for ignored files (everything in an ignored folder too). Turn this off with **Settings ▸ Version Control ▸ Git ▸ Colour file names by their status**.
 
+On the same page, **Highlight folders that contain changed files** names a folder in the modified colour when a changed file is anywhere inside it, and **Highlight files committed in the last … days** names files that commits in those days changed in a colour of their own (0, at first, doesn't).
+
 ## Pushing, pulling and fetching
 
 - {{action:git.push}} opens **Push Commits**, to review what goes before it goes (see [Pushing](#pushing)).
@@ -217,7 +219,11 @@ File names in the Project view and on editor tabs take their Git status colour: 
 - {{action:git.pull}} opens the **Pull** dialog (see [Pulling, merging and rebasing](#pulling-merging-and-rebasing)).
 - {{action:git.fetch}} fetches from every remote and prunes branches deleted there.
 
-While an operation runs, it shows among the background tasks at the right of the status bar; its result (or git's error) shows in the status bar when it ends. To fetch every time the project opens, turn on **Settings ▸ Version Control ▸ Git ▸ Fetch when the project opens**.
+While an operation runs, it shows among the background tasks at the right of the status bar; its result (or git's error) shows in the status bar when it ends. To fetch every time the project opens, turn on **Settings ▸ Version Control ▸ Git ▸ Fetch when the project opens**. On the same page:
+
+- **Fetch tags**: Auto (Git's own choice: the tags on the branches fetched), All tags, or No tags.
+- **Fetch in the background every … minutes**: fetches while the project is open, so incoming commits show in the log and the Branches popup without you asking (0, at first, doesn't).
+- **Check for conflicts with the server**: after a background fetch, a notification names the files you've changed that the incoming commits change too, with **Update Project**.
 
 If `git` isn't on your path, set **Settings ▸ Version Control ▸ Git ▸ Path to Git executable**.
 
@@ -323,7 +329,7 @@ Keys stay in the search field: Up and Down move (wrapping round), Enter runs the
 
 Choose a branch (or press Right on it) to open its menu. Depending on the branch, it offers:
 
-- **Checkout**: switches to it. A remote branch is checked out as a new local branch that tracks it. If your changes would be overwritten, OxIDE asks whether to stash them around the checkout (Smart Checkout), discard them (Force Checkout) or not check out.
+- **Checkout**: switches to it. A remote branch is checked out as a new local branch that tracks it. **Checkout and Update**, for a local branch that tracks one, switches to it and pulls. If your changes would be overwritten, OxIDE asks whether to stash them around the checkout (Smart Checkout), discard them (Force Checkout) or not check out.
 - **New Branch from '…'…**: makes a branch starting there.
 - **Checkout and Rebase onto '…'**, **Rebase '…' onto '…'**, **Merge '…' into '…'**, and for remote branches **Pull into '…' Using Rebase** or **Using Merge**. Local changes are stashed around these and put back after.
 - **Update**: fetches and fast-forwards a branch you're not on.
@@ -331,6 +337,8 @@ Choose a branch (or press Right on it) to open its menu. Depending on the branch
 - **Show Diff with Working Tree**: the files that differ between the branch and your working copy; choose one to see its diff.
 - **Show History**: the Git log, filtered to that branch.
 - **Push…**, **Rename…**, **Delete**, and **Add to Favorites** or **Remove from Favorites**.
+- **New Worktree…**: the New Worktree dialog, starting from that branch (see [Worktrees](#worktrees)).
+- **Copy Branch Name** (or ⌘C on the branch in the popup).
 
 Deleting a branch leaves a notification with **Restore** (makes it again at its last commit, tracking what it tracked), **View Commits** when it had commits no other branch has (they're shown in a tab of the Git window), and **Delete Tracked Branch** when it tracked a remote branch.
 
@@ -350,7 +358,7 @@ The Git tool window ({{action:toolwindow.git}}) at the bottom is laid out as Rus
 
 The Log tab has a toolbar down its left side, then three panes: branches, the commits, and the selected commit's details.
 
-The commits are every branch's history, newest first, with the commit graph on the left. Each shows its subject with its branch and tag labels (the current branch in bold), its author and its date ("Moments ago", "12 minutes ago", "Today 14:02", or the date). The current commit's dot is a ring.
+The commits are every branch's history, newest first, with the commit graph on the left. Each shows its subject with its branch and tag labels (the current branch in bold), its author and its date ("Moments ago", "12 minutes ago", "Today 14:02", or the date). The current commit's dot is a ring. **Git ▸ Go to Tag or Branch…** lists the tags and branches (type to search them); the one you choose has its commit selected in the log.
 
 Select a commit to see its changed files and, below them, its message, author and hash. Press Enter or double-click a file, or click **Show Diff**, to see what that commit changed in it.
 
@@ -360,7 +368,7 @@ Select a commit to see its changed files and, below them, its message, author an
 - **Checkout Revision**: check out that commit, leaving no branch checked out.
 - **Compare with Local**: the files that differ between the commit and your working tree. Choose one to see its diff.
 - **Compare Versions** (two commits selected): the files that differ between them. Choose one to see its diff, titled by both hashes.
-- **New Branch…** and **New Tag…**: a branch or tag on that commit.
+- **New Branch…** and **New Tag…**: a branch or tag on that commit; **Delete Tag '…'** for each tag on it.
 - **Go to Child Commit** and **Go to Parent Commit**.
 
 An item that needs one commit, or two, is greyed out when a different number is selected.
@@ -427,7 +435,7 @@ The toolbar beside it has **Hide/Show Branches**, **New Branch…**, **Update Se
 Above the commits:
 
 - **Text or hash**: commits whose message contains the text, or whose hash starts with it. `.*` makes it a regular expression and `Cc` matches case;
-- **Branch**: commits reachable from any of the branches chosen. Its menu has **Favorites** (every starred branch), **HEAD** and the starred branches, and **Local** and each remote (**origin/…**) as submenus;
+- **Branch**: commits reachable from any of the branches chosen; in **Select…**, `a..b` is the commits `b` reaches that `a` doesn't (an empty side is `HEAD`), as in Git. Its menu has **Favorites** (every starred branch), **HEAD** and the starred branches, and **Local** and each remote (**origin/…**) as submenus;
 - **User**: commits by any of the authors chosen; **me** is the name git commits as;
 - **Date**: the last 24 hours or 7 days;
 - **Paths**: commits touching any of the paths chosen.
@@ -451,6 +459,8 @@ The Worktrees tab lists the repository's worktrees: folder, branch (or detached)
 - **Setup command**: run in the new worktree's folder, in a Terminal tab (remembered for the next one);
 - **Open the worktree** in a window of its own. **Remove** removes one (not the main one; Git refuses one with changes). Double-click a worktree, press Enter or choose **Open in New Window** to open it as a project.
 
+A worktree whose branch has a pull request shows its number and title beside the branch. Right-click a worktree for **Open in New Window**, **Open Review of #…** (its pull request's review), **Lock** or **Unlock** (Git's `worktree lock`: a locked worktree isn't removed or pruned), **Remove**, and **Prune Missing Worktrees** (forgets worktrees whose folders are gone).
+
 ## Comparing with the diff viewer
 
 {{action:git.showDiff}} compares the active file with its last committed version. You also get the diff viewer from the Commit window (double-click a file), from a change marker's **Show Diff**, from a commit's files in the log, and from the Branches popup.
@@ -471,8 +481,8 @@ A diff opened from a list of files moves through that list. The lists are a comm
 The toolbar shows where you are ("2 of 4 differences") and has these options:
 
 - **Side-by-side viewer** or **Unified viewer** (one pane, each change's old lines then its new ones);
-- whitespace: **Do not ignore**, **Trim whitespaces** or **Ignore whitespaces**;
-- highlighting: **Highlight words**, **Highlight characters** or **Highlight lines**;
+- whitespace: **Do not ignore**, **Trim whitespaces**, **Ignore whitespaces** or **Ignore whitespaces and empty lines**;
+- highlighting: **Highlight words**, **Highlight characters**, **Highlight lines**, **Highlight split changes** (a changed block's lines compared one by one) or **Do not highlight**;
 - **Collapse unchanged**: long unchanged stretches fold to one row ("⋯ 23 unchanged lines"), with four lines of context round each change (**Settings ▸ Tools ▸ Diff & Merge ▸ Context lines**). Click a row to open it.
 
 On an editable right side, click » in the divider beside a change to put it back as it was (one undo step).
@@ -548,6 +558,10 @@ When the repository has a GitHub remote (on github.com, or on a server one of yo
 - **Open on GitHub** in a commit's menu in the log, or an annotation's menu in Git Blame.
 
 The link is to the newest commit of yours that's on the remote, so the page exists even when you have commits that aren't pushed.
+
+### Sync Fork
+
+When the repository is a fork on GitHub, **Git ▸ Sync Fork** brings in what the original has: it adds the original as the `upstream` remote (or uses the one there), fetches it, and rebases your current branch onto its default branch.
 
 ### Pull requests
 

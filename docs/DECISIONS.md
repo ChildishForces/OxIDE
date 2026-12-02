@@ -12204,6 +12204,20 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
   - **docs.rs** gutter icons beside `Cargo.toml`'s registry dependencies (a gutter link with the platform's new `GutterTarget::Url` and `GutterLinkIcon::Docs`), at the version asked for, `latest` for a range or none.
 - **Checked:** tests for the colours (added, modified, a deletion inside, untouched), bookmarks (description, its move with an edit, the workspace, next and previous across files, open tabs, the tab menu, branches), the declaration text, the implementable kinds and labels, the hints' server settings, docs.rs links. Not driven live: ⌘-hover against a running language server.
 
+### D-928 · S19: Git's markers, background fetch, dialogs, branch and worktree menus, diff modes and Sync Fork
+
+- **What (IntelliJ's):**
+  - **Change markers:** a modified block whose only change is whitespace (the two sides equal without it) is grey (`ChangeMarker::whitespace`, token `editor.change_whitespace`); every change is marked on the editor's scrollbar too, in its colour.
+  - **Project view:** Highlight folders that contain changed files (off; each changed file's folders take the modified colour); Highlight files committed in the last N days (0, off; `git log --since=N.days --name-only`, asked again when HEAD or N changes; token `vcs.recent`).
+  - **Fetch:** Fetch tags (Auto, All, None: `--tags`/`--no-tags` on the IDE's fetches, a static as the date format is); Fetch in the background every N minutes (0, off; a timed wake, nothing polled; not in Safe Mode); Check for conflicts with the server (after a background fetch: files changed in the working tree or index that `HEAD...@{upstream}` changes too, named in a notification with Update Project).
+  - **Commit:** a notification after each commit with Edit Commit Message (HEAD's id and message read off the UI thread, then the log's Edit Commit Message). **Rollback:** a dialog listing the files (ten, then "and N more") with Delete local copies of added files.
+  - **Branch menus:** Checkout and Update (a local branch with an upstream: checkout, then pull), New Worktree… (the dialog with that branch first), Copy Branch Name (and ⌘C in the popup). The Welcome screen has no Git, so New Worktree isn't offered there (L702 stays open for that).
+  - **Worktrees:** a row's menu (Open in New Window, Open Review of its branch's pull request, Lock/Unlock, Remove, Prune Missing Worktrees); a row names its branch's pull request (by its branch, or the `pr/N-branch` Checkout makes).
+  - **Log:** Delete Tag for each tag on a commit; Git ▸ Go to Tag or Branch… (a list to search, `rev-parse` off the UI thread, the commit selected); `a..b` ranges in the Branch filter's Select… (reachable from `b`, not `a`; an empty side is HEAD; names, HEAD or a commit id's start).
+  - **Diff viewer:** Ignore whitespaces and empty lines; Highlight split changes (a block's lines compared one by one, extra lines whole); Do not highlight.
+  - **Sync Fork** (Git ▸ GitHub): the fork's original from GitHub's API (`parent`), added as `upstream` or reused, fetched, the current branch rebased onto its default branch.
+- **Checked:** tests for whitespace-only hunks, a fork synced twice against a local "original", files changed on both sides after a fetch, worktree lock/unlock/prune, the branch menus' rows, the diff modes, the filter's ranges. Not driven: the background fetch's timing (its pieces are tested), and Sync Fork's GitHub call (needs a fork on GitHub).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

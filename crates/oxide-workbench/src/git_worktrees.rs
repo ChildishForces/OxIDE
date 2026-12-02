@@ -19,7 +19,7 @@ use oxide_ui::theme;
 const ROW: f32 = 24.0;
 const PAD: f32 = 10.0;
 /// The Branch and Commit columns' widths.
-const BRANCH_W: f32 = 220.0;
+const BRANCH_W: f32 = 320.0;
 const COMMIT_W: f32 = 90.0;
 
 /// What the page asks of the workbench.
@@ -30,6 +30,13 @@ pub enum Request {
     New,
     Remove(PathBuf),
     Open(PathBuf),
+    /// S19: a row's menu (its folder, at this point), Lock, Unlock,
+    /// Prune, and a pull request's review.
+    Menu(PathBuf, (f32, f32)),
+    Lock(PathBuf),
+    Unlock(PathBuf),
+    Prune,
+    Review(u64),
 }
 
 pub type Requests = Rc<RefCell<Vec<Request>>>;
@@ -50,6 +57,8 @@ pub struct WorktreeList {
     requests: Requests,
     /// The toolbar, to enable its buttons for the selection.
     bar: Option<WidgetId>,
+    /// Pull requests by branch (S19): number and title, shown on the row.
+    prs: std::collections::HashMap<String, (u64, String)>,
 }
 
 impl WorktreeList {
@@ -61,6 +70,7 @@ impl WorktreeList {
             shaped: Vec::new(),
             requests,
             bar: None,
+            prs: Default::default(),
         }
     }
 
@@ -83,6 +93,21 @@ impl WorktreeList {
         }
         self.selected = was.and_then(|p| self.items.iter().position(|w| w.path == p));
         self.shaped = vec![None; self.items.len()];
+    }
+
+    /// The branches' pull requests (S19); true if that changed.
+    pub fn set_prs(&mut self, prs: std::collections::HashMap<String, (u64, String)>) -> bool {
+        if prs == self.prs {
+            return false;
+        }
+        self.prs = prs;
+        self.shaped = vec![None; self.items.len()];
+        true
+    }
+
+    /// The pull request of row `w`'s branch, if one's known.
+    pub fn pr_of(&self, w: &Listed) -> Option<&(u64, String)> {
+        self.prs.get(w.branch.as_deref()?)
     }
 
     pub fn selected(&self) -> Option<&Listed> {
@@ -188,7 +213,11 @@ impl Widget for WorktreeList {
             }
             if self.shaped[i].as_ref().is_none_or(|(sc, _)| *sc != s) {
                 let w = &self.items[i];
-                let [p, br, c] = columns(w);
+                let [p, mut br, c] = columns(w);
+                // Its pull request (S19).
+                if let Some((n, title)) = self.pr_of(w) {
+                    br = format!("{br}  #{n} {title}");
+                }
                 let muted = theme::UI_TEXT_SECONDARY.get();
                 let main = if w.prunable {
                     theme::TEXT_MUTED.get()
@@ -221,11 +250,23 @@ impl Widget for WorktreeList {
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         match event {
             Event::MouseDown {
-                pos, click_count, ..
+                pos,
+                click_count,
+                button,
             } => {
                 cx.request_focus();
                 let i = self.row_at(cx.bounds(), *pos);
                 self.select(cx, i);
+                // Its menu (S19).
+                if (*button == winit::event::MouseButton::Right
+                    || (cfg!(target_os = "macos") && cx.modifiers().control_key()))
+                    && let Some(w) = self.selected()
+                {
+                    self.requests
+                        .borrow_mut()
+                        .push(Request::Menu(w.path.clone(), *pos));
+                    return true;
+                }
                 if *click_count == 2
                     && let Some(w) = self.selected()
                     && !w.prunable

@@ -613,22 +613,22 @@ Low gaps placed here by S19 (D-918):
 
 *§4*
 
-- [ ] Whitespace-only change colour, markers on the scrollbar (§4, L648): Gutter markers exist (git.md "Change markers"); no whitespace-only colour, and the editor's scrollbar marks (`set_stripe_marks`) are fed only by diff.rs/merge.rs, not by VCS changes in normal editors
-- [ ] Highlight folders containing changes (§4, L649): Only files take status colours; tree.rs subtree colours serve ignored folders only (D-881), nothing for changed descendants/children
-- [ ] Highlight recently changed files; check for conflicts with the server (§4, L650): No such settings or code found
-- [ ] Periodic background fetch, check remote for incoming changes (§4, L658): Only "Fetch when the project opens" (settings.rs:1335, D-160); no periodic fetch or incoming-commit marks from a background check
-- [ ] Fetch tags policy (§4, L660): No Auto/Sync/Always/Never setting; fetch has no tags option
-- [ ] Post-commit notification with Edit Commit Message (§4, L670): No notification after a commit; Edit Commit Message exists only in the log's menu
-- [ ] Rollback dialog (§4, L672): Commit-window Rollback still runs at once with no confirmation, file list or "Delete local copies of added files" (lib.rs:20713; D-152 "Not yet"); only agent-chat rollbacks are confirmed (D-264)
-- [ ] Checkout and Update (§4, L692): Branch menu has Checkout and Update separately (git.md:322-325); no combined action
-- [ ] Two-dot range in the Branch filter (§4, L696): The git query passes branch strings straight to `git log` (oxide-git cli.rs:639-642) so ranges could reach git, but the in-memory filter (log.rs:330) matches only ref names; ranges aren't parsed, documented or tested
-- [ ] Copy branch name (§4, L698): No Copy Branch Name / Ctrl+C on a branch found
-- [ ] New Worktree from a branch's menu or the Home screen (§4, L702): New Worktree… only in the Worktrees tab (git.md:441) and PR Checkout in Worktree; not in a branch's menu or the Home screen
-- [ ] Lock/Unlock and Prune (§4, L703): Locked and missing worktrees are marked (git_worktrees.rs:130, D-428); prune runs only implicitly on Remove (worktree.rs:122); no Lock, Unlock or Prune actions
-- [ ] PR title on a worktree row, Open Review, PR in a worktree (§4, L704): PR integration now exists with Checkout in Worktree (D-888, git.md:554); the worktree row shows no PR title and has no Open Review
-- [ ] More whitespace and highlighting modes (§4, L712): Has Do not ignore/Trim/Ignore whitespaces and Words/Characters/Lines (diff.rs:968-991); missing Ignore whitespaces and empty lines, Split changes, and None highlighting
-- [ ] Delete a tag from a log commit's menu; Go to tag (§4, L757): Tags are deleted from the Branches popup (lib.rs:22251 Op::DeleteTag); the log commit menu has New Tag only, and there's no Go to tag with completion
-- [ ] Sync Fork (§4, L774): Not found
+- [x] Whitespace-only change colour, markers on the scrollbar (§4, L648; D-928): Gutter markers exist (git.md "Change markers"); no whitespace-only colour, and the editor's scrollbar marks (`set_stripe_marks`) are fed only by diff.rs/merge.rs, not by VCS changes in normal editors
+- [x] Highlight folders containing changes (§4, L649; D-928): Only files take status colours; tree.rs subtree colours serve ignored folders only (D-881), nothing for changed descendants/children
+- [x] Highlight recently changed files; check for conflicts with the server (§4, L650; D-928): No such settings or code found
+- [x] Periodic background fetch, check remote for incoming changes (§4, L658; D-928): Only "Fetch when the project opens" (settings.rs:1335, D-160); no periodic fetch or incoming-commit marks from a background check
+- [x] Fetch tags policy (§4, L660; D-928): No Auto/Sync/Always/Never setting; fetch has no tags option
+- [x] Post-commit notification with Edit Commit Message (§4, L670; D-928): No notification after a commit; Edit Commit Message exists only in the log's menu
+- [x] Rollback dialog (§4, L672; D-928): Commit-window Rollback still runs at once with no confirmation, file list or "Delete local copies of added files" (lib.rs:20713; D-152 "Not yet"); only agent-chat rollbacks are confirmed (D-264)
+- [x] Checkout and Update (§4, L692; D-928): Branch menu has Checkout and Update separately (git.md:322-325); no combined action
+- [x] Two-dot range in the Branch filter (§4, L696; D-928): The git query passes branch strings straight to `git log` (oxide-git cli.rs:639-642) so ranges could reach git, but the in-memory filter (log.rs:330) matches only ref names; ranges aren't parsed, documented or tested
+- [x] Copy branch name (§4, L698; D-928): No Copy Branch Name / Ctrl+C on a branch found
+- [ ] New Worktree from a branch's menu or the Home screen (§4, L702): New Worktree… only in the Worktrees tab (git.md:441) and PR Checkout in Worktree; not in a branch's menu or the Home screen D-928 adds it to a branch's menu; the Welcome screen (OxIDE's Home) has no Git and doesn't offer it.
+- [x] Lock/Unlock and Prune (§4, L703; D-928): Locked and missing worktrees are marked (git_worktrees.rs:130, D-428); prune runs only implicitly on Remove (worktree.rs:122); no Lock, Unlock or Prune actions
+- [x] PR title on a worktree row, Open Review, PR in a worktree (§4, L704; D-928): PR integration now exists with Checkout in Worktree (D-888, git.md:554); the worktree row shows no PR title and has no Open Review
+- [x] More whitespace and highlighting modes (§4, L712; D-928): Has Do not ignore/Trim/Ignore whitespaces and Words/Characters/Lines (diff.rs:968-991); missing Ignore whitespaces and empty lines, Split changes, and None highlighting
+- [x] Delete a tag from a log commit's menu; Go to tag (§4, L757; D-928): Tags are deleted from the Branches popup (lib.rs:22251 Op::DeleteTag); the log commit menu has New Tag only, and there's no Go to tag with completion
+- [x] Sync Fork (§4, L774; D-928): Not found
 
 *§5*
 

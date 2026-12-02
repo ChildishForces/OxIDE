@@ -118,6 +118,31 @@ pub fn when(time: i64, offset: i32, now: i64) -> String {
 static DATE_FORMAT: std::sync::RwLock<(String, String, bool)> =
     std::sync::RwLock::new((String::new(), String::new(), true));
 
+/// Fetch's tags (S19, IntelliJ's Fetch tags): `auto` (git's own: those
+/// on the branches fetched), `always` (`--tags`) or `never`
+/// (`--no-tags`).
+static FETCH_TAGS: std::sync::RwLock<&'static str> = std::sync::RwLock::new("auto");
+
+pub fn set_fetch_tags(policy: &str) {
+    let p = match policy {
+        "always" => "always",
+        "never" => "never",
+        _ => "auto",
+    };
+    if let Ok(mut f) = FETCH_TAGS.write() {
+        *f = p;
+    }
+}
+
+/// The fetch arguments for the tags policy.
+pub fn fetch_tag_args() -> &'static [&'static str] {
+    match FETCH_TAGS.read().map(|f| *f).unwrap_or("auto") {
+        "always" => &["--tags"],
+        "never" => &["--no-tags"],
+        _ => &[],
+    }
+}
+
 pub fn set_date_format(date: &str, time: &str, pretty: bool) {
     if let Ok(mut f) = DATE_FORMAT.write() {
         *f = (date.trim().to_string(), time.trim().to_string(), pretty);

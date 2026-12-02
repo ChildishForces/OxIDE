@@ -1744,6 +1744,35 @@ pub fn platform() -> Vec<SettingDef> {
             false,
         )
         .per_project(),
+        // S19, IntelliJ's.
+        SettingDef::choice(
+            "git.fetch_tags",
+            "Fetch tags",
+            "Version Control/Git",
+            &[
+                ("auto", "Auto (those on the branches fetched)"),
+                ("always", "All tags"),
+                ("never", "No tags"),
+            ],
+            "auto",
+        ),
+        SettingDef::int(
+            "git.fetch_every",
+            "Fetch in the background every (minutes)",
+            "Version Control/Git",
+            0,
+            0,
+            1440,
+        )
+        .help("Fetches the remotes while the project's open, so incoming commits show in the log and the branches popup without asking. 0 doesn't.")
+        .per_project(),
+        SettingDef::bool(
+            "git.check_server_conflicts",
+            "Check for conflicts with the server",
+            "Version Control/Git",
+            true,
+        )
+        .help("After a background fetch, files you've changed that incoming commits change too are named, so you can update before they conflict."),
         // Directory Mappings (S16), IntelliJ's Version Control page.
         SettingDef::bool(
             "vcs.detect_roots",
@@ -1822,6 +1851,23 @@ pub fn platform() -> Vec<SettingDef> {
             "Version Control/Git",
             true,
         ),
+        // S19, IntelliJ's.
+        SettingDef::bool(
+            "git.highlight_folders",
+            "Highlight folders that contain changed files",
+            "Version Control/Git",
+            false,
+        )
+        .help("In the Project view, a folder with changed files in it (at any depth) is named in the changed colour."),
+        SettingDef::int(
+            "git.recent_days",
+            "Highlight files committed in the last (days)",
+            "Version Control/Git",
+            0,
+            0,
+            365,
+        )
+        .help("Files that commits in these days changed are named in their own colour in the Project view, unless changed now. 0 doesn't."),
         SettingDef::bool(
             "git.signoff",
             "Sign off commits",
@@ -2115,9 +2161,14 @@ pub fn platform() -> Vec<SettingDef> {
         ("editor.indent.detect", "Indents"),
         ("git.path", "Executable"),
         ("git.fetch_on_start", "Updates"),
+        ("git.fetch_tags", "Updates"),
+        ("git.fetch_every", "Updates"),
+        ("git.check_server_conflicts", "Updates"),
         ("git.update_dialog", "Update"),
         ("git.update_save", "Update"),
         ("git.status_colors", "Changes"),
+        ("git.highlight_folders", "Changes"),
+        ("git.recent_days", "Changes"),
         ("git.change_markers", "Changes"),
     ];
     defs.into_iter()

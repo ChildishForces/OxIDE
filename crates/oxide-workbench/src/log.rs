@@ -116,6 +116,8 @@ pub enum CommitOp {
     InteractiveRebase(String),
     /// Create Patch… (D-667): oldest first.
     CreatePatch(Vec<String>),
+    /// Delete Tag (S19): a tag on the commit.
+    DeleteTag(String),
 }
 
 impl CommitOp {
@@ -138,7 +140,7 @@ impl CommitOp {
             | CommitOp::EditMessage { id, .. } => Some(id),
             CommitOp::CompareVersions { new, .. } => Some(new),
             CommitOp::Squash { ids, .. } => ids.first().map(String::as_str),
-            CommitOp::FixupInto { .. } => None,
+            CommitOp::FixupInto { .. } | CommitOp::DeleteTag(_) => None,
         }
     }
 }
@@ -331,20 +333,56 @@ pub fn filtered(
     let reached: Option<std::collections::HashSet<&str>> =
         (!filter.branches.is_empty()).then(|| {
             let by_id: HashMap<&str, &Commit> = all.iter().map(|c| (c.id.as_str(), c)).collect();
+            // A name's commit: a ref's, `HEAD`, or a commit id's start.
+            let tip = |name: &str| -> Option<&str> {
+                if name == "HEAD" {
+                    return head;
+                }
+                refs.iter()
+                    .find(|r| r.name == name)
+                    .map(|r| r.commit.as_str())
+                    .or_else(|| {
+                        (name.len() >= 4)
+                            .then(|| all.iter().find(|c| c.id.starts_with(name)))
+                            .flatten()
+                            .map(|c| c.id.as_str())
+                    })
+            };
+            fn reach_from<'a>(
+                by_id: &HashMap<&'a str, &'a Commit>,
+                from: Vec<&'a str>,
+            ) -> std::collections::HashSet<&'a str> {
+                let mut seen = std::collections::HashSet::new();
+                let mut todo = from;
+                while let Some(id) = todo.pop() {
+                    if seen.insert(id)
+                        && let Some(c) = by_id.get(id)
+                    {
+                        todo.extend(c.parents.iter().map(String::as_str));
+                    }
+                }
+                seen
+            }
+
             let mut seen = std::collections::HashSet::new();
-            let mut todo: Vec<&str> = refs
-                .iter()
-                .filter(|r| filter.branches.contains(&r.name))
-                .map(|r| r.commit.as_str())
-                .chain(head.filter(|_| filter.branches.iter().any(|b| b == "HEAD")))
-                .collect();
-            while let Some(id) = todo.pop() {
-                if seen.insert(id)
-                    && let Some(c) = by_id.get(id)
-                {
-                    todo.extend(c.parents.iter().map(String::as_str));
+            let mut plain = Vec::new();
+            for b in &filter.branches {
+                // `a..b` (S19, git's): what `b` reaches and `a` doesn't.
+                if let Some((a, b)) = b.split_once("..") {
+                    let (a, b) = (a.trim_end_matches('.'), b.trim_start_matches('.'));
+                    let a = if a.is_empty() { "HEAD" } else { a };
+                    let b = if b.is_empty() { "HEAD" } else { b };
+                    let not = reach_from(&by_id, tip(a).into_iter().collect());
+                    seen.extend(
+                        reach_from(&by_id, tip(b).into_iter().collect())
+                            .into_iter()
+                            .filter(|id| !not.contains(id)),
+                    );
+                } else if let Some(t) = tip(b) {
+                    plain.push(t);
                 }
             }
+            seen.extend(reach_from(&by_id, plain));
             seen
         });
     // The text: a regular expression or plain, any case or as typed
@@ -679,7 +717,18 @@ impl LogView {
             .as_ref()
             .and_then(|id| self.parent_of(id))
             .map(|_| MenuChoice::Parent);
-        let rows: Vec<Option<(&str, Option<MenuChoice>)>> = vec![
+        // The commit's tags (S19): Delete Tag for each.
+        let tags: Vec<(String, String)> = one
+            .as_ref()
+            .map(|id| {
+                self.all_refs
+                    .iter()
+                    .filter(|r| r.kind == oxide_git::RefKind::Tag && &r.commit == id)
+                    .map(|r| (format!("Delete Tag '{}'", r.name), r.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut rows: Vec<Option<(&str, Option<MenuChoice>)>> = vec![
             Some((
                 "Copy Revision Number",
                 Some(MenuChoice::Op(CommitOp::CopyRevision(oldest_first.clone()))),
@@ -707,6 +756,14 @@ impl LogView {
             None,
             Some(("New Branch\u{2026}", op(CommitOp::NewBranch))),
             Some(("New Tag\u{2026}", op(CommitOp::NewTag))),
+        ];
+        for (title, tag) in &tags {
+            rows.push(Some((
+                title.as_str(),
+                Some(MenuChoice::Op(CommitOp::DeleteTag(tag.clone()))),
+            )));
+        }
+        rows.extend([
             None,
             Some(("Go to Child Commit", child)),
             Some(("Go to Parent Commit", parent)),
@@ -717,7 +774,7 @@ impl LogView {
                     .filter(|_| self.github.get())
                     .map(|id| MenuChoice::Op(CommitOp::OpenOnGitHub(id))),
             )),
-        ];
+        ]);
         let mut choices = Vec::new();
         let mut entries = Vec::new();
         for r in rows {
@@ -2675,6 +2732,11 @@ impl Log {
     }
 
     /// The worktrees git listed (D-428).
+    /// The Worktrees tab's list (S19).
+    pub fn worktree_list(&self) -> Option<WidgetId> {
+        self.ids.borrow().map(|ids| ids.worktrees)
+    }
+
     pub fn set_worktrees(
         &self,
         tree: &mut WidgetTree,
@@ -3342,6 +3404,15 @@ mod tests {
                 .collect()
         };
         assert_eq!(ids(Filter::default()).len(), 4);
+        // Ranges (S19): `other..main` is what main has and other hasn't;
+        // an empty side is HEAD (o1bb here).
+        let range = |r: &str| Filter {
+            branches: vec![r.into()],
+            ..Default::default()
+        };
+        assert_eq!(ids(range("other..main")), ["m2aa", "m1aa"]);
+        assert_eq!(ids(range("main..")), ["o1bb"]);
+        assert!(ids(range("main..main")).is_empty());
         let text = |t: &str| Filter {
             text: t.into(),
             ..Default::default()

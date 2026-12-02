@@ -536,6 +536,41 @@ pub fn timeline(api: &str, token: &str, repo: &Repo, pr: &Pr) -> Result<String, 
 }
 
 /// One pull request, as it is now.
+/// Sync Fork (S19, IntelliJ's): the fork's original as the `upstream`
+/// remote (added, or the one there reused), fetched, and the current
+/// branch rebased onto the original's default branch.
+pub fn sync_fork(
+    root: &std::path::Path,
+    api: &str,
+    token: &str,
+    repo: &Repo,
+) -> Result<String, String> {
+    let v = get(api, token, &format!("/repos/{}", repo.full()))?;
+    let parent = &v["parent"];
+    if v["fork"] != Value::Bool(true) || parent.is_null() {
+        return Err(format!("{} isn't a fork", repo.full()));
+    }
+    let url = parent["clone_url"]
+        .as_str()
+        .ok_or("GitHub gave no address for the original")?;
+    let branch = parent["default_branch"].as_str().unwrap_or("main");
+    sync_fork_with(root, url, branch)
+}
+
+/// [`sync_fork`]'s Git part: `upstream` at `url`, `branch` rebased onto.
+pub fn sync_fork_with(root: &std::path::Path, url: &str, branch: &str) -> Result<String, String> {
+    use oxide_git::cli::git;
+    match git(root, &["remote", "get-url", "upstream"]) {
+        Ok(_) => {}
+        Err(_) => {
+            git(root, &["remote", "add", "upstream", url])?;
+        }
+    }
+    git(root, &["fetch", "upstream"])?;
+    git(root, &["rebase", &format!("upstream/{branch}")])
+        .map(|o| format!("Synced with upstream/{branch}\n{o}"))
+}
+
 pub fn get_pr(api: &str, token: &str, repo: &Repo, n: u64) -> Result<Pr, String> {
     let v = get(api, token, &format!("repos/{}/pulls/{n}", repo.full()))?;
     parse_pr(&v).ok_or_else(|| format!("No pull request #{n}"))
@@ -959,6 +994,52 @@ pub fn day(iso: &str) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A temporary repository with a commit on `main`, its own author.
+    fn repo(dir: &std::path::Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        let g = |a: &[&str]| oxide_git::cli::git(dir, a).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.name", "T"]);
+        g(&["config", "user.email", "t@t"]);
+        g(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        g(&["add", "."]);
+        g(&["commit", "-qm", "first"]);
+    }
+
+    /// Sync Fork (S19), its Git part: `upstream` added the first time and
+    /// reused after, fetched, and the branch rebased onto it.
+    #[test]
+    fn a_fork_syncs_with_its_original() {
+        let base = std::env::temp_dir().join(format!("oxide-sync-fork-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (orig, fork) = (base.join("orig"), base.join("fork"));
+        repo(&orig);
+        oxide_git::cli::git(&base, &["clone", "-q", &orig.to_string_lossy(), "fork"]).unwrap();
+        for (k, v) in [
+            ("user.name", "T"),
+            ("user.email", "t@t"),
+            ("commit.gpgsign", "false"),
+        ] {
+            oxide_git::cli::git(&fork, &["config", k, v]).unwrap();
+        }
+        std::fs::write(orig.join("b.txt"), "new\n").unwrap();
+        oxide_git::cli::git(&orig, &["add", "."]).unwrap();
+        oxide_git::cli::git(&orig, &["commit", "-qm", "upstream work"]).unwrap();
+        let url = orig.to_string_lossy().into_owned();
+        sync_fork_with(&fork, &url, "main").unwrap();
+        assert!(fork.join("b.txt").is_file(), "rebased onto it");
+        assert_eq!(
+            oxide_git::cli::git(&fork, &["remote", "get-url", "upstream"])
+                .unwrap()
+                .trim(),
+            url
+        );
+        // Again: the remote reused.
+        sync_fork_with(&fork, &url, "main").unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     /// Passwords kept in memory (S19): a token is kept for the run only,
     /// never asked of the system's store.
