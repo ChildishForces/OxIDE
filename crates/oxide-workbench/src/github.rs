@@ -1,0 +1,829 @@
+//! GitHub (S15), IntelliJ's GitHub plugin: accounts on github.com or a
+//! GitHub Enterprise server, signed in with a token (D-880: pasted in, or
+//! taken from an installed, signed-in GitHub CLI), each token kept in the
+//! system's secret store (`keyring`: the macOS Keychain, Windows'
+//! Credential Manager, the Secret Service) and never in OxIDE's files;
+//! the REST API through OxIDE's HTTP client (D-767); and where a
+//! repository's files are on the web (Open on GitHub).
+//!
+//! Every call here may block (the network, the secret store): off the UI
+//! thread.
+
+use std::path::Path;
+
+use serde_json::Value;
+
+/// The secret store's service name for the tokens.
+const SERVICE: &str = "OxIDE GitHub";
+
+/// A signed-in account: its server (`github.com`, an Enterprise host, or
+/// in tests a `http://127.0.0.1:port` mock) and its login.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub server: String,
+    pub login: String,
+}
+
+impl Account {
+    /// What its token is kept under: `login@server`.
+    pub fn key(&self) -> String {
+        format!("{}@{}", self.login, self.server)
+    }
+
+    /// The REST API's base URL.
+    pub fn api(&self) -> String {
+        api_base(&self.server)
+    }
+
+    /// "octocat (github.com)".
+    pub fn title(&self) -> String {
+        format!("{} ({})", self.login, self.server)
+    }
+}
+
+/// The REST API's base URL for `server`: api.github.com, an Enterprise
+/// server's `/api/v3`, or a URL given whole (tests).
+pub fn api_base(server: &str) -> String {
+    if server.starts_with("http://") || server.starts_with("https://") {
+        server.trim_end_matches('/').to_string()
+    } else if server == "github.com" {
+        "https://api.github.com".into()
+    } else {
+        format!("https://{server}/api/v3")
+    }
+}
+
+/// A server as typed ("https://github.example.com/", "GitHub.com") made
+/// plain: its host, lower case.
+pub fn normalize_server(s: &str) -> String {
+    let s = s.trim();
+    if s.starts_with("http://127.0.0.1") || s.starts_with("http://localhost") {
+        return s.trim_end_matches('/').to_string();
+    }
+    let s = s
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/');
+    let s = s.strip_prefix("api.").unwrap_or(s);
+    if s.is_empty() {
+        "github.com".into()
+    } else {
+        s.to_lowercase()
+    }
+}
+
+/// The secret store's entry for an account's token.
+fn entry(a: &Account) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(SERVICE, &a.key()).map_err(|e| e.to_string())
+}
+
+/// The tokens read or kept this run, by account: the secret store is
+/// asked once (it may ask the user), and its answer kept in memory only.
+static TOKENS: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> =
+    std::sync::Mutex::new(None);
+
+fn cached(key: &str) -> Option<String> {
+    TOKENS.lock().ok()?.as_ref()?.get(key).cloned()
+}
+
+fn cache(key: &str, token: Option<&str>) {
+    if let Ok(mut t) = TOKENS.lock() {
+        let map = t.get_or_insert_with(Default::default);
+        match token {
+            Some(v) => {
+                map.insert(key.to_string(), v.to_string());
+            }
+            None => {
+                map.remove(key);
+            }
+        }
+    }
+}
+
+/// Keep `token` for `a` in the secret store.
+pub fn store_token(a: &Account, token: &str) -> Result<(), String> {
+    entry(a)?
+        .set_password(token)
+        .map_err(|e| format!("Can't keep the token: {e}"))?;
+    cache(&a.key(), Some(token));
+    Ok(())
+}
+
+/// `a`'s token, from the secret store (once a run).
+pub fn token(a: &Account) -> Option<String> {
+    if let Some(t) = cached(&a.key()) {
+        return Some(t);
+    }
+    let t = entry(a).ok()?.get_password().ok()?;
+    cache(&a.key(), Some(&t));
+    Some(t)
+}
+
+/// Forget `a`'s token.
+pub fn forget_token(a: &Account) {
+    cache(&a.key(), None);
+    if let Ok(e) = entry(a) {
+        let _ = e.delete_credential();
+    }
+}
+
+/// Tests: the mock secret store, never the real one.
+#[cfg(test)]
+pub fn use_mock_store() {
+    keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+}
+
+/// An API call: `method` on `path` (relative to the API's base, or a
+/// whole URL), with `body` as JSON. The answer's JSON, or GitHub's
+/// message.
+pub fn call(
+    api: &str,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<Value, String> {
+    let url = if path.starts_with("http") {
+        path.to_string()
+    } else {
+        format!("{api}/{}", path.trim_start_matches('/'))
+    };
+    let mut r = oxide_net::Request::new(method, url)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .timeout(Some(std::time::Duration::from_secs(30)));
+    if let Some(b) = body {
+        r = r
+            .header("Content-Type", "application/json")
+            .body(b.to_string().into_bytes());
+    }
+    let resp = r.send().map_err(|e| e.to_string())?;
+    let json: Value = if resp.body.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&resp.body).unwrap_or(Value::Null)
+    };
+    if resp.ok() {
+        Ok(json)
+    } else {
+        let msg = json["message"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{} {}", resp.status, resp.reason));
+        Err(match resp.status {
+            401 => format!("The token was refused: {msg}"),
+            _ => msg,
+        })
+    }
+}
+
+pub fn get(api: &str, token: &str, path: &str) -> Result<Value, String> {
+    call(api, token, "GET", path, None)
+}
+
+/// Log In with Token: the account the token belongs to (`GET /user`).
+pub fn whoami(server: &str, token: &str) -> Result<Account, String> {
+    let server = normalize_server(server);
+    let u = get(&api_base(&server), token, "user")?;
+    let login = u["login"]
+        .as_str()
+        .ok_or("GitHub didn't say whose token it is")?
+        .to_string();
+    Ok(Account { server, login })
+}
+
+/// The accounts, from their file (the tokens aren't in it).
+pub fn load_accounts(file: &Path) -> Vec<Account> {
+    let v: Value = std::fs::read_to_string(file)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| {
+                    Some(Account {
+                        server: x["server"].as_str()?.to_string(),
+                        login: x["login"].as_str()?.to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn save_accounts(file: &Path, accounts: &[Account]) -> Result<(), String> {
+    if let Some(d) = file.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    let v: Vec<Value> = accounts
+        .iter()
+        .map(|a| serde_json::json!({ "server": a.server, "login": a.login }))
+        .collect();
+    let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
+    std::fs::write(file, text).map_err(|e| e.to_string())
+}
+
+/// A repository on a GitHub server, from a remote's URL (https, `git@`
+/// or `ssh://`): its server, owner and name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Repo {
+    pub server: String,
+    pub owner: String,
+    pub name: String,
+    /// The git remote it's at (`origin`), when known.
+    pub remote: String,
+}
+
+impl Repo {
+    /// `owner/name`.
+    pub fn full(&self) -> String {
+        format!("{}/{}", self.owner, self.name)
+    }
+
+    /// Its page: `https://server/owner/name`.
+    pub fn web(&self) -> String {
+        format!("https://{}/{}/{}", self.server, self.owner, self.name)
+    }
+}
+
+pub fn repo_of(url: &str) -> Option<Repo> {
+    let url = url.trim();
+    let (host, path) = if let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .or_else(|| url.strip_prefix("ssh://"))
+        .or_else(|| url.strip_prefix("git://"))
+    {
+        let rest = rest.rsplit_once('@').map_or(rest, |(_, r)| r);
+        let (host, path) = rest.split_once('/')?;
+        // `host:port` (ssh's port) isn't part of the web address.
+        (host.split(':').next()?.to_string(), path.to_string())
+    } else {
+        // `git@host:owner/name.git`
+        let rest = url.split_once('@').map_or(url, |(_, r)| r);
+        let (host, path) = rest.split_once(':')?;
+        (host.to_string(), path.to_string())
+    };
+    let path = path.trim_end_matches('/').trim_end_matches(".git");
+    let mut parts = path.split('/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    if owner.is_empty() || name.is_empty() || host.is_empty() {
+        return None;
+    }
+    let host = host.to_lowercase();
+    let server = host.strip_prefix("ssh.").unwrap_or(&host).to_string();
+    Some(Repo {
+        server,
+        owner: owner.to_string(),
+        name: name.to_string(),
+        remote: String::new(),
+    })
+}
+
+/// Open on GitHub: a file at a commit, its lines (`#L3` or `#L3-L7`,
+/// 1-based) when given; a folder as a tree.
+pub fn blob_url(
+    repo: &Repo,
+    commit: &str,
+    rel: &str,
+    folder: bool,
+    lines: Option<(usize, usize)>,
+) -> String {
+    let kind = if folder { "tree" } else { "blob" };
+    let rel: String = rel
+        .split('/')
+        .map(|s| {
+            s.bytes()
+                .map(|b| match b {
+                    b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                        (b as char).to_string()
+                    }
+                    _ => format!("%{b:02X}"),
+                })
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+    let mut url = format!("{}/{kind}/{commit}/{rel}", repo.web());
+    match lines {
+        Some((a, b)) if b > a => url.push_str(&format!("#L{a}-L{b}")),
+        Some((a, _)) => url.push_str(&format!("#L{a}")),
+        None => {}
+    }
+    url
+}
+
+/// A commit's page.
+pub fn commit_url(repo: &Repo, commit: &str) -> String {
+    format!("{}/commit/{commit}", repo.web())
+}
+
+/// A pull request, as the Pull Requests window shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pr {
+    pub number: u64,
+    pub title: String,
+    /// `open` or `closed`.
+    pub state: String,
+    pub draft: bool,
+    pub merged: bool,
+    pub author: String,
+    /// Its branch, and the repository it's in (`owner/name`: a fork's, or
+    /// this one's).
+    pub head_ref: String,
+    pub head_repo: String,
+    pub head_sha: String,
+    pub base_ref: String,
+    pub body: String,
+    /// ISO 8601.
+    pub updated: String,
+    pub url: String,
+    pub labels: Vec<String>,
+    pub reviewers: Vec<String>,
+}
+
+impl Pr {
+    /// "Open", "Draft", "Merged", "Closed".
+    pub fn status(&self) -> &'static str {
+        if self.merged {
+            "Merged"
+        } else if self.state == "closed" {
+            "Closed"
+        } else if self.draft {
+            "Draft"
+        } else {
+            "Open"
+        }
+    }
+}
+
+fn strs(v: &Value, key: &str) -> Vec<String> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x[key].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A pull request from the API's JSON.
+pub fn parse_pr(v: &Value) -> Option<Pr> {
+    let s = |x: &Value| x.as_str().unwrap_or("").to_string();
+    Some(Pr {
+        number: v["number"].as_u64()?,
+        title: s(&v["title"]),
+        state: s(&v["state"]),
+        draft: v["draft"].as_bool().unwrap_or(false),
+        merged: !v["merged_at"].is_null() || v["merged"].as_bool().unwrap_or(false),
+        author: s(&v["user"]["login"]),
+        head_ref: s(&v["head"]["ref"]),
+        head_repo: s(&v["head"]["repo"]["full_name"]),
+        head_sha: s(&v["head"]["sha"]),
+        base_ref: s(&v["base"]["ref"]),
+        body: s(&v["body"]),
+        updated: s(&v["updated_at"]),
+        url: s(&v["html_url"]),
+        labels: strs(&v["labels"], "name"),
+        reviewers: strs(&v["requested_reviewers"], "login"),
+    })
+}
+
+/// The pull requests in `state` (`open`, `closed`, `all`), most recently
+/// updated first.
+pub fn list_prs(api: &str, token: &str, repo: &Repo, state: &str) -> Result<Vec<Pr>, String> {
+    let v = get(
+        api,
+        token,
+        &format!(
+            "repos/{}/pulls?state={state}&sort=updated&direction=desc&per_page=100",
+            repo.full()
+        ),
+    )?;
+    Ok(v.as_array()
+        .map(|a| a.iter().filter_map(parse_pr).collect())
+        .unwrap_or_default())
+}
+
+/// A pull request's conversation as Markdown, oldest first: its
+/// description, comments, reviews (approved, changes requested) and
+/// review comments on lines.
+pub fn timeline(api: &str, token: &str, repo: &Repo, pr: &Pr) -> Result<String, String> {
+    let r = repo.full();
+    let n = pr.number;
+    let comments = get(
+        api,
+        token,
+        &format!("repos/{r}/issues/{n}/comments?per_page=100"),
+    )?;
+    let reviews = get(
+        api,
+        token,
+        &format!("repos/{r}/pulls/{n}/reviews?per_page=100"),
+    )?;
+    let lines = get(
+        api,
+        token,
+        &format!("repos/{r}/pulls/{n}/comments?per_page=100"),
+    )?;
+    let mut items: Vec<(String, String)> = Vec::new();
+    let s = |x: &Value| x.as_str().unwrap_or("").to_string();
+    for c in comments.as_array().into_iter().flatten() {
+        items.push((
+            s(&c["created_at"]),
+            format!(
+                "**{}** commented · {}\n\n{}",
+                s(&c["user"]["login"]),
+                day(&s(&c["created_at"])),
+                s(&c["body"])
+            ),
+        ));
+    }
+    for c in reviews.as_array().into_iter().flatten() {
+        let what = match c["state"].as_str().unwrap_or("") {
+            "APPROVED" => "approved these changes",
+            "CHANGES_REQUESTED" => "requested changes",
+            "DISMISSED" => "had a review dismissed",
+            "PENDING" => continue,
+            _ => "reviewed",
+        };
+        let body = s(&c["body"]);
+        items.push((
+            s(&c["submitted_at"]),
+            format!(
+                "**{}** {what} · {}{}",
+                s(&c["user"]["login"]),
+                day(&s(&c["submitted_at"])),
+                if body.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n\n{body}")
+                }
+            ),
+        ));
+    }
+    for c in lines.as_array().into_iter().flatten() {
+        let line = c["line"]
+            .as_u64()
+            .or(c["original_line"].as_u64())
+            .unwrap_or(0);
+        items.push((
+            s(&c["created_at"]),
+            format!(
+                "**{}** commented on `{}:{line}` · {}\n\n{}",
+                s(&c["user"]["login"]),
+                s(&c["path"]),
+                day(&s(&c["created_at"])),
+                s(&c["body"])
+            ),
+        ));
+    }
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut md = format!(
+        "# {} #{}\n\n{} · **{}** wants to merge `{}` into `{}`\n\n",
+        pr.title,
+        pr.number,
+        pr.status(),
+        pr.author,
+        pr.head_ref,
+        pr.base_ref
+    );
+    if !pr.labels.is_empty() {
+        md.push_str(&format!("Labels: {}\n\n", pr.labels.join(", ")));
+    }
+    if !pr.reviewers.is_empty() {
+        md.push_str(&format!(
+            "Review requested from: {}\n\n",
+            pr.reviewers.join(", ")
+        ));
+    }
+    md.push_str(if pr.body.trim().is_empty() {
+        "*No description provided.*"
+    } else {
+        pr.body.trim()
+    });
+    for (_, item) in items {
+        md.push_str("\n\n---\n\n");
+        md.push_str(&item);
+    }
+    Ok(md)
+}
+
+/// One pull request, as it is now.
+pub fn get_pr(api: &str, token: &str, repo: &Repo, n: u64) -> Result<Pr, String> {
+    let v = get(api, token, &format!("repos/{}/pulls/{n}", repo.full()))?;
+    parse_pr(&v).ok_or_else(|| format!("No pull request #{n}"))
+}
+
+/// The repository's default branch (`main`).
+pub fn default_branch(api: &str, token: &str, repo: &Repo) -> Result<String, String> {
+    let v = get(api, token, &format!("repos/{}", repo.full()))?;
+    Ok(v["default_branch"].as_str().unwrap_or("main").to_string())
+}
+
+/// Create a pull request of `head` into `base`; its page.
+pub fn create_pr(
+    api: &str,
+    token: &str,
+    repo: &Repo,
+    head: &str,
+    new: &crate::github_dialogs::NewPr,
+) -> Result<String, String> {
+    let v = call(
+        api,
+        token,
+        "POST",
+        &format!("repos/{}/pulls", repo.full()),
+        Some(&serde_json::json!({
+            "title": new.title,
+            "head": head,
+            "base": new.base,
+            "body": new.body,
+            "draft": new.draft,
+        })),
+    )?;
+    Ok(v["html_url"].as_str().unwrap_or("").to_string())
+}
+
+/// Merge a pull request: `merge`, `squash` or `rebase`.
+pub fn merge_pr(
+    api: &str,
+    token: &str,
+    repo: &Repo,
+    n: u64,
+    method: &str,
+) -> Result<String, String> {
+    let v = call(
+        api,
+        token,
+        "PUT",
+        &format!("repos/{}/pulls/{n}/merge", repo.full()),
+        Some(&serde_json::json!({ "merge_method": method })),
+    )?;
+    Ok(v["message"].as_str().unwrap_or("Merged").to_string())
+}
+
+/// Close (`closed`) or reopen (`open`) a pull request.
+pub fn set_pr_state(
+    api: &str,
+    token: &str,
+    repo: &Repo,
+    n: u64,
+    state: &str,
+) -> Result<String, String> {
+    call(
+        api,
+        token,
+        "PATCH",
+        &format!("repos/{}/pulls/{n}", repo.full()),
+        Some(&serde_json::json!({ "state": state })),
+    )
+    .map(|_| String::new())
+}
+
+/// The people who can review: the repository's collaborators.
+pub fn collaborators(api: &str, token: &str, repo: &Repo) -> Result<Vec<String>, String> {
+    let v = get(
+        api,
+        token,
+        &format!("repos/{}/collaborators?per_page=100", repo.full()),
+    )?;
+    Ok(strs(&v, "login"))
+}
+
+/// Ask `logins` to review.
+pub fn request_reviewers(
+    api: &str,
+    token: &str,
+    repo: &Repo,
+    n: u64,
+    logins: &[String],
+) -> Result<String, String> {
+    call(
+        api,
+        token,
+        "POST",
+        &format!("repos/{}/pulls/{n}/requested_reviewers", repo.full()),
+        Some(&serde_json::json!({ "reviewers": logins })),
+    )
+    .map(|_| String::new())
+}
+
+/// Comment on a pull request's conversation.
+pub fn comment(api: &str, token: &str, repo: &Repo, n: u64, body: &str) -> Result<String, String> {
+    call(
+        api,
+        token,
+        "POST",
+        &format!("repos/{}/issues/{n}/comments", repo.full()),
+        Some(&serde_json::json!({ "body": body })),
+    )
+    .map(|_| String::new())
+}
+
+/// Delete a branch on the server.
+pub fn delete_branch(api: &str, token: &str, repo: &Repo, branch: &str) -> Result<String, String> {
+    call(
+        api,
+        token,
+        "DELETE",
+        &format!("repos/{}/git/refs/heads/{branch}", repo.full()),
+        None,
+    )
+    .map(|_| String::new())
+}
+
+/// "2026-11-30" of an ISO 8601 time.
+pub fn day(iso: &str) -> String {
+    iso.get(..10).unwrap_or(iso).to_string()
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    #[test]
+    fn remotes_servers_and_urls() {
+        let r = repo_of("git@github.com:octo/hello.git").unwrap();
+        assert_eq!(
+            (r.server.as_str(), r.full().as_str()),
+            ("github.com", "octo/hello")
+        );
+        let r = repo_of("https://user@GHE.example.com/team/app").unwrap();
+        assert_eq!(r.server, "ghe.example.com");
+        assert_eq!(
+            repo_of("ssh://git@ghe.example.com:2222/a/b.git")
+                .unwrap()
+                .full(),
+            "a/b"
+        );
+        assert_eq!(repo_of("/local/path"), None);
+        assert_eq!(api_base("github.com"), "https://api.github.com");
+        assert_eq!(
+            api_base("ghe.example.com"),
+            "https://ghe.example.com/api/v3"
+        );
+        assert_eq!(
+            normalize_server("https://GHE.example.com/"),
+            "ghe.example.com"
+        );
+        assert_eq!(normalize_server(" "), "github.com");
+        assert_eq!(normalize_server("api.github.com"), "github.com");
+        let r = repo_of("https://github.com/octo/hello.git").unwrap();
+        assert_eq!(
+            blob_url(&r, "abc", "src/a b.rs", false, Some((3, 7))),
+            "https://github.com/octo/hello/blob/abc/src/a%20b.rs#L3-L7"
+        );
+        assert_eq!(
+            blob_url(&r, "abc", "src", true, None),
+            "https://github.com/octo/hello/tree/abc/src"
+        );
+        assert_eq!(
+            commit_url(&r, "abc"),
+            "https://github.com/octo/hello/commit/abc"
+        );
+    }
+
+    /// A local stand-in for GitHub's API: answers each request with the
+    /// first route whose method and path match (`(method, path, status,
+    /// json)`), recording what was asked. Its base URL.
+    pub fn mock(
+        routes: Vec<(&'static str, &'static str, u16, String)>,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { continue };
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 8192];
+                // Headers, then the body by Content-Length.
+                loop {
+                    let n = s.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&buf).to_string();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let len = text[..end]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= end + 4 + len {
+                            break;
+                        }
+                    }
+                }
+                let text = String::from_utf8_lossy(&buf).to_string();
+                let first = text.lines().next().unwrap_or("").to_string();
+                let mut it = first.split(' ');
+                let (m, p) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
+                let body = text
+                    .split_once("\r\n\r\n")
+                    .map_or("", |(_, b)| b)
+                    .to_string();
+                log.lock()
+                    .unwrap()
+                    .push(format!("{m} {p} {body}").trim().to_string());
+                let path = p.split('?').next().unwrap_or(p);
+                let (status, json) = routes
+                    .iter()
+                    .find(|(rm, rp, _, _)| *rm == m && *rp == path)
+                    .map_or(
+                        (404, r#"{"message":"Not Found"}"#.to_string()),
+                        |(_, _, st, j)| (*st, j.clone()),
+                    );
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                    json.len()
+                );
+            }
+        });
+        (base, seen)
+    }
+
+    #[test]
+    fn pull_requests_and_their_timeline() {
+        let pr = r#"{"number":7,"title":"Add x","state":"open","draft":false,"merged_at":null,
+            "user":{"login":"ann"},"head":{"ref":"feat","sha":"abc","repo":{"full_name":"octo/hello"}},
+            "base":{"ref":"main"},"body":"Does x.","updated_at":"2026-11-30T10:00:00Z",
+            "html_url":"https://github.com/octo/hello/pull/7","labels":[{"name":"bug"}],
+            "requested_reviewers":[{"login":"bob"}]}"#;
+        let (api, _) = mock(vec![
+            ("GET", "/repos/octo/hello/pulls", 200, format!("[{pr}]")),
+            (
+                "GET",
+                "/repos/octo/hello/issues/7/comments",
+                200,
+                r#"[{"user":{"login":"bob"},"created_at":"2026-11-30T11:00:00Z","body":"Nice."}]"#.into(),
+            ),
+            (
+                "GET",
+                "/repos/octo/hello/pulls/7/reviews",
+                200,
+                r#"[{"user":{"login":"bob"},"state":"APPROVED","submitted_at":"2026-11-30T12:00:00Z","body":""}]"#.into(),
+            ),
+            ("GET", "/repos/octo/hello/pulls/7/comments", 200, "[]".into()),
+        ]);
+        let repo = repo_of("git@github.com:octo/hello.git").unwrap();
+        let prs = list_prs(&api, "t", &repo, "open").unwrap();
+        assert_eq!(prs.len(), 1);
+        let p = &prs[0];
+        assert_eq!(
+            (p.number, p.status(), p.author.as_str()),
+            (7, "Open", "ann")
+        );
+        assert_eq!(
+            (p.labels.clone(), p.reviewers.clone()),
+            (vec!["bug".to_string()], vec!["bob".to_string()])
+        );
+        let md = timeline(&api, "t", &repo, p).unwrap();
+        assert!(md.starts_with("# Add x #7"), "{md}");
+        let (c, a) = (
+            md.find("**bob** commented").unwrap(),
+            md.find("approved").unwrap(),
+        );
+        assert!(c < a, "oldest first");
+    }
+
+    #[test]
+    fn tokens_are_checked_and_kept() {
+        use_mock_store();
+        let (base, _) = mock(vec![("GET", "/user", 200, r#"{"login":"octo"}"#.into())]);
+        let a = whoami(&base, "t0k").unwrap();
+        assert_eq!(a.login, "octo");
+        store_token(&a, "t0k").unwrap();
+        assert_eq!(token(&a).as_deref(), Some("t0k"));
+        forget_token(&a);
+        let (bad, _) = mock(vec![(
+            "GET",
+            "/user",
+            401,
+            r#"{"message":"Bad credentials"}"#.into(),
+        )]);
+        assert_eq!(
+            whoami(&bad, "nope").unwrap_err(),
+            "The token was refused: Bad credentials"
+        );
+        let dir = std::env::temp_dir().join(format!("oxide-gh-acc-{}", std::process::id()));
+        let file = dir.join("accounts.json");
+        save_accounts(&file, std::slice::from_ref(&a)).unwrap();
+        assert_eq!(load_accounts(&file), [a]);
+        assert!(
+            !std::fs::read_to_string(&file).unwrap().contains("t0k"),
+            "no token in files"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

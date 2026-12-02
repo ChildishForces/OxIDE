@@ -67,6 +67,8 @@ mod git_branches;
 mod git_console;
 mod git_op_dialog;
 mod git_worktrees;
+mod github;
+mod github_dialogs;
 mod hierarchy;
 pub mod hierarchy_query;
 mod history;
@@ -108,6 +110,7 @@ pub mod profile;
 pub mod profiles;
 mod project_view;
 mod project_widget;
+mod pull_requests;
 mod push_dialog;
 mod rebase_dialog;
 pub mod reformat_dialog;
@@ -258,6 +261,10 @@ pub mod workbench_actions {
     pub const GIT_MERGE: Action = Action::new("git.merge");
     /// Git ▸ Update Project… (⌘T, S15).
     pub const GIT_UPDATE_PROJECT: Action = Action::new("git.updateProject");
+    /// Git ▸ GitHub ▸ Manage Accounts… (S15).
+    pub const GITHUB_ACCOUNTS: Action = Action::new("git.githubAccounts");
+    /// Open on GitHub (S15): the active file and its selected lines.
+    pub const GITHUB_OPEN: Action = Action::new("git.openOnGitHub");
     pub const GIT_REBASE: Action = Action::new("git.rebase");
     pub const GIT_PUSH: Action = Action::new("git.push");
     /// Git ▸ Manage Remotes… (S15): the Git Remotes dialog.
@@ -621,6 +628,8 @@ enum BlameAct {
     CopyRevision,
     ShowDiff,
     SelectInLog,
+    /// The file at the line's commit on GitHub (S15).
+    OpenOnGitHub,
     Close,
 }
 
@@ -787,6 +796,15 @@ pub(crate) enum CtxAct {
     CopyRelative(PathBuf),
     CopyName(PathBuf),
     Reveal(PathBuf),
+    /// Merge a pull request (S15): `merge`, `squash` or `rebase`.
+    PrMerge(Box<github::Pr>, &'static str),
+    /// Open on GitHub (S15): a file or folder, its lines (1-based) and the
+    /// commit when given (else the newest one on the remote).
+    OpenOnGitHub {
+        path: PathBuf,
+        lines: Option<(usize, usize)>,
+        commit: Option<String>,
+    },
     Terminal(PathBuf),
     /// Run or debug (true) a file's program from the Project tree (D-620).
     RunMarker(profile::RunMarker, bool),
@@ -1368,6 +1386,151 @@ struct Area {
 type Conflict = (PathBuf, WidgetId, Rc<std::cell::Cell<Option<usize>>>);
 
 /// A message's first line with text (git's errors run on).
+/// The Pull Requests window's dialogs (S15).
+enum PrDialog {
+    Comment(history_dialogs::MessageDialog, github::Pr),
+    Reviewers(github_dialogs::ReviewersDialog, github::Pr),
+    /// Create Pull Request, for the branch.
+    Create(github_dialogs::CreatePrDialog, String),
+}
+
+/// The GitHub remote's name (`origin` when it isn't known).
+fn remote_of(repo: &github::Repo) -> &str {
+    if repo.remote.is_empty() {
+        "origin"
+    } else {
+        &repo.remote
+    }
+}
+
+/// Checkout a pull request (S15): its branch fetched and checked out as a
+/// local branch tracking it (a fork's as `pr/N-branch`); or, `worktree`,
+/// in a new worktree beside the repository. The branch, and the worktree.
+fn checkout_pr(
+    root: &Path,
+    repo: &github::Repo,
+    pr: &github::Pr,
+    worktree: bool,
+) -> Result<(String, Option<PathBuf>), String> {
+    use oxide_git::cli::git;
+    let remote = remote_of(repo);
+    let ours = pr.head_repo == repo.full();
+    let branch = if ours {
+        git(root, &["fetch", remote, &pr.head_ref])?;
+        pr.head_ref.clone()
+    } else {
+        let b = format!("pr/{}-{}", pr.number, pr.head_ref);
+        git(
+            root,
+            &["fetch", remote, &format!("+pull/{}/head:{b}", pr.number)],
+        )?;
+        b
+    };
+    let local = git(
+        root,
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .is_ok();
+    let upstream = format!("{remote}/{branch}");
+    if worktree {
+        let name = root
+            .file_name()
+            .map_or("repo".into(), |n| n.to_string_lossy().into_owned());
+        let dir = root
+            .parent()
+            .unwrap_or(root)
+            .join(format!("{name}-pr-{}", pr.number));
+        let d = dir.to_string_lossy().into_owned();
+        if local {
+            git(root, &["worktree", "add", "--", &d, &branch])?;
+        } else {
+            git(
+                root,
+                &[
+                    "worktree", "add", "--track", "-b", &branch, "--", &d, &upstream,
+                ],
+            )?;
+        }
+        return Ok((branch, Some(dir)));
+    }
+    if local {
+        git(root, &["checkout", &branch])?;
+        if ours {
+            let _ = git(root, &["merge", "--ff-only", &upstream]);
+        }
+    } else {
+        git(root, &["checkout", "--track", "-b", &branch, &upstream])?;
+    }
+    Ok((branch, None))
+}
+
+/// Create Pull Request's start: the branch, the bases (the repository's
+/// default first, then the remote's other branches), and a title and
+/// description from the branch's commits not on the default.
+fn create_setup(
+    root: &Path,
+    api: &str,
+    token: &str,
+    repo: &github::Repo,
+    head: &str,
+) -> Result<(String, Vec<String>, String, String), String> {
+    use oxide_git::cli::git;
+    let remote = remote_of(repo);
+    let default = github::default_branch(api, token, repo)?;
+    let mut bases = vec![default.clone()];
+    let prefix = format!("refs/remotes/{remote}/");
+    for r in git(root, &["for-each-ref", "--format=%(refname)", &prefix])
+        .unwrap_or_default()
+        .lines()
+    {
+        if let Some(b) = r.strip_prefix(&prefix)
+            && b != "HEAD"
+            && b != head
+            && !bases.iter().any(|x| x == b)
+        {
+            bases.push(b.to_string());
+        }
+    }
+    let range = format!("{remote}/{default}..HEAD");
+    let subjects = git(root, &["log", "--reverse", "--format=%s", &range]).unwrap_or_default();
+    let mut lines = subjects.lines();
+    let title = lines.next().unwrap_or(head).to_string();
+    let rest: Vec<String> = lines.map(|l| format!("- {l}")).collect();
+    let body = if rest.is_empty() {
+        git(root, &["log", "-1", "--format=%b", &range]).unwrap_or_default()
+    } else {
+        rest.join("\n")
+    };
+    Ok((head.to_string(), bases, title, body.trim().to_string()))
+}
+
+/// Push `branch` to the GitHub remote (its upstream set) unless it's there
+/// already and up to date, before a pull request is made of it.
+fn push_for_pr(root: &Path, repo: &github::Repo, branch: &str) -> Result<(), String> {
+    use oxide_git::cli::git;
+    let remote = remote_of(repo);
+    let theirs = git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/remotes/{remote}/{branch}"),
+        ],
+    )
+    .ok();
+    let ours = git(root, &["rev-parse", "HEAD"]).ok();
+    if theirs.is_some() && theirs == ours {
+        return Ok(());
+    }
+    git(root, &["push", "--set-upstream", remote, branch]).map(|_| ())
+}
+
 /// Whether git's message says the operation stopped on conflicts.
 fn stopped_on_conflicts(message: &str) -> bool {
     message.contains("CONFLICT")
@@ -2091,6 +2254,18 @@ pub struct Workbench {
     list_dialog: Option<(history_dialogs::TextDialog, ListName)>,
     /// Stash Changes or Unstash Changes open (D-666).
     stash_dialog: Option<StashDialogs>,
+    /// GitHub's accounts (S15), the default first; their tokens are in
+    /// the system's secret store. And the accounts dialog, open.
+    github_accounts: Vec<github::Account>,
+    accounts_dialog: Option<github_dialogs::AccountsDialog>,
+    /// The repository's GitHub remote, if it has one (looked up when the
+    /// project opens and when its remotes change).
+    github_repo: Option<github::Repo>,
+    /// The Pull Requests window (S15), whether it's listed since it last
+    /// showed, and its dialogs.
+    pull_requests: pull_requests::PullRequests,
+    prs_listed: bool,
+    pr_dialog: Option<PrDialog>,
     /// Git ▸ Manage Remotes… (S15), open.
     remotes_dialog: Option<remotes_dialog::RemotesDialog>,
     /// Push's Define remote: the remote being added, pushed to once it is.
@@ -2751,6 +2926,8 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (GIT_PULL, "Pull…"),
         (GIT_MERGE, "Merge…"),
         (GIT_UPDATE_PROJECT, "Update Project…"),
+        (GITHUB_ACCOUNTS, "Manage GitHub Accounts…"),
+        (GITHUB_OPEN, "Open on GitHub"),
         (GIT_REBASE, "Rebase…"),
         (GIT_MANAGE_REMOTES, "Manage Remotes…"),
         (GIT_ANNOTATE, "Annotate with Git Blame"),
@@ -3112,6 +3289,12 @@ impl Workbench {
             tool_windows.insert(at, commit.tool_window(root_dir.clone(), icon_for.clone()));
             // The Git tool window's Log, at the bottom (D-155).
             tool_windows.push(git_log.tool_window(root_dir.clone(), icon_for));
+        }
+        // Pull Requests (S15), on the left after Commit.
+        let pull_requests = pull_requests::PullRequests::default();
+        {
+            let at = tool_windows.len().min(2);
+            tool_windows.insert(at, pull_requests.tool_window());
         }
         // Notifications, first on the right stripe (D-326, OpenIDEA's
         // order 0); only the right's order changes.
@@ -3729,6 +3912,12 @@ impl Workbench {
             list_dialog: None,
             stash_dialog: None,
             remotes_dialog: None,
+            github_accounts: Vec::new(),
+            accounts_dialog: None,
+            github_repo: None,
+            pull_requests,
+            prs_listed: false,
+            pr_dialog: None,
             op_dialog: None,
             rebase_onto: None,
             worktree_dialog: None,
@@ -5992,8 +6181,13 @@ impl Workbench {
         MenuRow::submenu("Mark Directory as", rows).into()
     }
 
-    /// Open In ▸ Finder and Terminal, for a file or folder.
-    fn open_in_rows(path: &Path, acts: &mut Vec<CtxAct>) -> oxide_ui::kit::widgets::MenuEntry {
+    /// Open In ▸ Finder and Terminal, for a file or folder; and GitHub
+    /// (S15) when the repository is there (`github`: the lines to show).
+    fn open_in_rows(
+        path: &Path,
+        acts: &mut Vec<CtxAct>,
+        github: Option<Option<(usize, usize)>>,
+    ) -> oxide_ui::kit::widgets::MenuEntry {
         use oxide_ui::kit::widgets::MenuRow;
         let dir = if path.is_dir() {
             path.to_path_buf()
@@ -6005,10 +6199,23 @@ impl Workbench {
             acts.push(act);
             MenuRow::new(title, acts.len() - 1)
         };
-        let rows = vec![
+        let mut rows = vec![
             row(editors::FILE_MANAGER, CtxAct::Reveal(path.to_path_buf())).into(),
             row("Terminal", CtxAct::Terminal(dir)).into(),
         ];
+        if let Some(lines) = github {
+            rows.push(
+                row(
+                    "GitHub",
+                    CtxAct::OpenOnGitHub {
+                        path: path.to_path_buf(),
+                        lines,
+                        commit: None,
+                    },
+                )
+                .into(),
+            );
+        }
         MenuRow::submenu("Open In", rows).into()
     }
 
@@ -6212,7 +6419,8 @@ impl Workbench {
             }
         }
         entries.push(MenuEntry::Separator);
-        entries.push(Self::open_in_rows(path, &mut acts));
+        let github = self.github_repo.as_ref().map(|_| None);
+        entries.push(Self::open_in_rows(path, &mut acts, github));
         // Git ▸ (D-659), in a repository.
         if self.git.repo.is_some() {
             let mut rows = Vec::new();
@@ -6502,7 +6710,16 @@ impl Workbench {
             row(tr, wb, "Annotate with Git Blame", "", GIT_ANNOTATE).into(),
         ];
         entries.push(Self::copy_path_rows(path, &mut acts));
-        entries.push(Self::open_in_rows(path, &mut acts));
+        // GitHub with the selected lines (S15).
+        let lines = self
+            .editors
+            .active()
+            .filter(|d| d.path == path)
+            .map(|d| d.editor)
+            .and_then(|e| Self::selected_rows(tree, e))
+            .map(|r| (r.start + 1, r.end.max(r.start + 1)));
+        let github = self.github_repo.as_ref().map(|_| lines);
+        entries.push(Self::open_in_rows(path, &mut acts, github));
         entries.push(MenuEntry::Separator);
         entries.push(MenuRow::submenu("Local History", history).into());
         entries.push(MenuRow::submenu("Git", git).into());
@@ -6752,6 +6969,17 @@ impl Workbench {
             CtxAct::EditorCommand(id, choice) => self.run_editor_command(tree, id, choice),
             CtxAct::Changelist(a) => self.list_act(tree, a),
             CtxAct::Blame(editor, line, a) => self.blame_act(tree, editor, line, a),
+            CtxAct::PrMerge(pr, method) => self.with_github(move |_, api, token, repo, _| {
+                git::Done::PrOp(
+                    github::merge_pr(api, token, repo, pr.number, method)
+                        .map(|m| format!("#{}: {m}", pr.number)),
+                )
+            }),
+            CtxAct::OpenOnGitHub {
+                path,
+                lines,
+                commit,
+            } => self.open_on_github(Some(path), lines, commit),
             CtxAct::Reveal(p) => {
                 oxide_ui::reveal_in_file_manager(&p);
             }
@@ -16160,6 +16388,10 @@ impl Workbench {
         self.bookmarks = ws.bookmarks.clone();
         self.branch_memory = branches::model::Memory::from_json(&ws.branches);
         self.push_memory = PushMemory::from_json(&ws.branches["push"]);
+        // GitHub's accounts (S15): kept for every project.
+        if let Some(dir) = state::data_dir() {
+            self.github_accounts = github::load_accounts(&dir.join("github-accounts.json"));
+        }
         if let Some(c) = ws.branches["contexts"].as_object() {
             self.branch_contexts = c.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         }
@@ -17113,6 +17345,9 @@ impl Workbench {
                             MenuItem::Separator,
                             MenuItem::Action(GIT_MANAGE_REMOTES),
                             MenuItem::Action(GIT_INIT),
+                            MenuItem::Separator,
+                            MenuItem::Action(GITHUB_OPEN),
+                            MenuItem::Action(GITHUB_ACCOUNTS),
                         ],
                     ),
                 );
@@ -17954,6 +18189,7 @@ impl Workbench {
                     // Fetch when the project opens, if asked (D-160).
                     if !self.fetched_on_start {
                         self.fetched_on_start = true;
+                        self.lookup_github_repo();
                         if self.settings.bool("git.fetch_on_start") {
                             self.git.run("Fetch", oxide_git::cli::fetch);
                         }
@@ -18202,6 +18438,61 @@ impl Workbench {
                     shelved,
                 } => self.open_diff_texts(tree, &path, head, shelved, "HEAD", "Shelved"),
                 git::Done::WorktreeIncludes(includes) => self.show_new_worktree(tree, includes),
+                git::Done::GitHubLogin(result) => self.github_logged_in(tree, result),
+                git::Done::GitHubRepo(r) => {
+                    self.github_repo = r;
+                    self.prs_listed = false;
+                }
+                git::Done::Prs(r) => match r {
+                    Ok((prs, me)) => self.pull_requests.set_prs(prs, Some(me)),
+                    Err(e) => self.pull_requests.set_message(&e),
+                },
+                git::Done::PrOp(r) => {
+                    match r {
+                        Ok(m) if !m.is_empty() => self.notice = Some(m),
+                        Ok(_) => {}
+                        Err(e) => self.notice = Some(format!("GitHub: {}", first_line(&e))),
+                    }
+                    self.refresh_prs();
+                    self.refresh_pr_tabs();
+                    self.git.refresh();
+                }
+                git::Done::PrTimeline(pr, r) => match r {
+                    Ok(md) => self.show_pr_timeline(tree, &pr, &md),
+                    Err(e) => self.notice = Some(format!("GitHub: {}", first_line(&e))),
+                },
+                git::Done::PrCollaborators(pr, r) => match r {
+                    Ok(people) => {
+                        let rows = people
+                            .into_iter()
+                            .map(|p| {
+                                let on = pr.reviewers.contains(&p);
+                                (p, on)
+                            })
+                            .collect();
+                        self.pr_dialog = Some(PrDialog::Reviewers(
+                            github_dialogs::ReviewersDialog::show(tree, rows),
+                            pr,
+                        ));
+                    }
+                    Err(e) => self.notice = Some(format!("GitHub: {}", first_line(&e))),
+                },
+                git::Done::PrCreate(r) => match r {
+                    Ok((head, bases, title, body)) => {
+                        self.pr_dialog = Some(PrDialog::Create(
+                            github_dialogs::CreatePrDialog::show(tree, &head, bases, &title, &body),
+                            head,
+                        ));
+                    }
+                    Err(e) => self.notice = Some(e),
+                },
+
+                git::Done::OpenUrl(r) => match r {
+                    Ok(url) => {
+                        oxide_ui::open_url(&url);
+                    }
+                    Err(e) => self.notice = Some(e),
+                },
                 git::Done::Updated(result) => {
                     let conflicts = result
                         .as_ref()
@@ -18228,6 +18519,7 @@ impl Workbench {
                         if result.is_ok() {
                             // Remote branches came or went.
                             self.git.refresh();
+                            self.lookup_github_repo();
                         }
                         if let Some(d) = self.remotes_dialog.as_mut()
                             && let Some(e) = d.checked(tree, result)
@@ -18398,6 +18690,8 @@ impl Workbench {
         self.run_update_dialog(tree);
         self.run_conflicts_dialog(tree);
         self.run_worktree_dialog(tree);
+        self.run_accounts_dialog(tree);
+        self.run_pull_requests(tree);
         // The Log asks once it's built (the window opened).
         if self.git_log.built() && !self.log_asked {
             self.log_asked = true;
@@ -19791,6 +20085,11 @@ impl Workbench {
             Some(("Copy Revision Number", BlameAct::CopyRevision, true)),
             Some(("Show Diff", BlameAct::ShowDiff, true)),
             Some(("Select in Git Log", BlameAct::SelectInLog, true)),
+            Some((
+                "Open on GitHub",
+                BlameAct::OpenOnGitHub,
+                self.github_repo.is_some(),
+            )),
             None,
             Some(("Close Annotations", BlameAct::Close, true)),
         ];
@@ -19847,6 +20146,11 @@ impl Workbench {
                 }
                 self.spawn_blame_view(editor);
             }
+            BlameAct::OpenOnGitHub => self.open_on_github(
+                Some(path),
+                Some((orig_line + 1, orig_line + 1)),
+                Some(commit.id),
+            ),
             BlameAct::CopyRevision => {
                 oxide_ui::clipboard::set(&commit.id);
                 self.notice = Some("Revision number copied".into());
@@ -21400,6 +21704,12 @@ impl Workbench {
         use branches::dialogs::{NameDialog, NameKind};
         use log::CommitOp;
         match op {
+            CommitOp::OpenOnGitHub(id) => match self.github_repo.clone() {
+                Some(r) => {
+                    oxide_ui::open_url(&github::commit_url(&r, &id));
+                }
+                None => self.notice = Some("The repository has no GitHub remote".into()),
+            },
             CommitOp::CopyRevision(ids) => {
                 oxide_ui::clipboard::set(&ids.join(" "));
                 self.notice = Some(if ids.len() == 1 {
@@ -21773,6 +22083,459 @@ impl Workbench {
             .breakpoints
             .load(&c["breakpoints"], &self.root_dir);
         self.notice = Some(format!("Restored the workspace of branch {to}"));
+    }
+
+    /// GitHub's accounts saved (every project's), when this window keeps
+    /// state.
+    fn save_github_accounts(&mut self) {
+        if !self.persist {
+            return;
+        }
+        if let Some(dir) = state::data_dir()
+            && let Err(e) =
+                github::save_accounts(&dir.join("github-accounts.json"), &self.github_accounts)
+        {
+            self.notice = Some(format!("Can't save the GitHub accounts: {e}"));
+        }
+    }
+
+    /// The accounts dialog's asks (S15).
+    fn run_accounts_dialog(&mut self, tree: &mut WidgetTree) {
+        use github_dialogs::AccountsAsk;
+        let Some(d) = self.accounts_dialog.as_mut() else {
+            return;
+        };
+        for ask in d.sync(tree) {
+            match ask {
+                AccountsAsk::Token { server, token } => self.git.spawn_free(move || {
+                    git::Done::GitHubLogin(github::whoami(&server, &token).and_then(|a| {
+                        github::store_token(&a, &token)?;
+                        Ok(a)
+                    }))
+                }),
+                AccountsAsk::Cli { server } => self.git.spawn_free(move || {
+                    let host = if server == "github.com" {
+                        server.clone()
+                    } else {
+                        github::normalize_server(&server)
+                    };
+                    git::Done::GitHubLogin(
+                        oxide_git::forge::gh_token(&host)
+                            .ok_or_else(|| {
+                                "The GitHub CLI isn't installed or isn't signed in (gh auth login)"
+                                    .to_string()
+                            })
+                            .and_then(|t| {
+                                let a = github::whoami(&server, &t)?;
+                                github::store_token(&a, &t)?;
+                                Ok(a)
+                            }),
+                    )
+                }),
+                AccountsAsk::Remove(a) => {
+                    self.github_accounts.retain(|x| *x != a);
+                    self.git.spawn_free(move || {
+                        github::forget_token(&a);
+                        git::Done::GitHubLogin(Err(String::new()))
+                    });
+                    self.save_github_accounts();
+                    let list = self.github_accounts.clone();
+                    if let Some(d) = self.accounts_dialog.as_mut() {
+                        d.set_accounts(tree, list, None);
+                    }
+                }
+                AccountsAsk::SetDefault(a) => {
+                    self.github_accounts.retain(|x| *x != a);
+                    self.github_accounts.insert(0, a.clone());
+                    self.save_github_accounts();
+                    let list = self.github_accounts.clone();
+                    if let Some(d) = self.accounts_dialog.as_mut() {
+                        d.set_accounts(tree, list, Some(&a));
+                    }
+                }
+                AccountsAsk::Open(url) => {
+                    oxide_ui::open_url(&url);
+                }
+                AccountsAsk::Close => self.accounts_dialog = None,
+            }
+        }
+    }
+
+    /// A login checked (S15): the account kept (replacing one with the
+    /// same login on that server), or the form again with why not.
+    fn github_logged_in(&mut self, tree: &mut WidgetTree, result: Result<github::Account, String>) {
+        // A log-out's forgetting: nothing to say.
+        if result.as_ref().is_err_and(|e| e.is_empty()) {
+            return;
+        }
+        if let Ok(a) = &result {
+            if !self.github_accounts.contains(a) {
+                self.github_accounts.push(a.clone());
+            }
+            self.save_github_accounts();
+            self.notice = Some(format!("Logged in to GitHub as {}", a.title()));
+        }
+        let list = self.github_accounts.clone();
+        match self.accounts_dialog.as_mut() {
+            Some(d) => {
+                let sel = result.as_ref().ok().cloned();
+                d.set_accounts(tree, list, sel.as_ref());
+                d.logged_in(tree, result.map(|_| ()));
+            }
+            None => {
+                if let Err(e) = result {
+                    self.notice = Some(format!("GitHub login failed: {e}"));
+                }
+            }
+        }
+    }
+
+    /// The repository's GitHub remote, looked up off the UI thread: the
+    /// current branch's upstream's remote, else `origin`, else any, if
+    /// it's on github.com or a server an account is on.
+    fn lookup_github_repo(&mut self) {
+        let servers: Vec<String> = self
+            .github_accounts
+            .iter()
+            .map(|a| a.server.clone())
+            .collect();
+        self.git.spawn(move |root| {
+            let remotes = oxide_git::remotes::list(root).unwrap_or_default();
+            let upstream = oxide_git::cli::git(
+                root,
+                &[
+                    "rev-parse",
+                    "--abbrev-ref",
+                    "--symbolic-full-name",
+                    "@{upstream}",
+                ],
+            )
+            .ok()
+            .and_then(|u| u.split_once('/').map(|(r, _)| r.to_string()));
+            let mut order: Vec<&oxide_git::remotes::Remote> = Vec::new();
+            for want in [upstream.as_deref(), Some("origin")].into_iter().flatten() {
+                order.extend(remotes.iter().filter(|r| r.name == want));
+            }
+            order.extend(remotes.iter());
+            let repo = order.into_iter().find_map(|r| {
+                let mut repo = github::repo_of(&r.url)?;
+                repo.remote = r.name.clone();
+                (repo.server == "github.com"
+                    || repo.server.contains("github")
+                    || servers.contains(&repo.server))
+                .then_some(repo)
+            });
+            git::Done::GitHubRepo(repo)
+        });
+    }
+
+    /// Open on GitHub (S15): `path` (a file or folder; none: the
+    /// repository) at `commit`, else at the newest commit of `HEAD`'s
+    /// that's on a remote (so the page exists), its `lines` marked.
+    fn open_on_github(
+        &mut self,
+        path: Option<PathBuf>,
+        lines: Option<(usize, usize)>,
+        commit: Option<String>,
+    ) {
+        let Some(repo) = self.github_repo.clone() else {
+            self.notice = Some("The repository has no GitHub remote".into());
+            return;
+        };
+        self.git.spawn(move |root| {
+            let g = |a: &[&str]| oxide_git::cli::git(root, a).ok();
+            let commit = commit.or_else(|| {
+                let head = g(&["rev-parse", "HEAD"])?;
+                let pushed =
+                    g(&["branch", "-r", "--contains", &head]).is_some_and(|b| !b.trim().is_empty());
+                if pushed {
+                    Some(head)
+                } else {
+                    g(&["merge-base", "HEAD", "@{upstream}"]).or(Some(head))
+                }
+            });
+            let Some(commit) = commit else {
+                return git::Done::OpenUrl(Err("No commits yet".into()));
+            };
+            let url = match path {
+                Some(p) => {
+                    let rel = p
+                        .strip_prefix(root)
+                        .unwrap_or(&p)
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    github::blob_url(&repo, commit.trim(), &rel, p.is_dir(), lines)
+                }
+                None => repo.web(),
+            };
+            git::Done::OpenUrl(Ok(url))
+        });
+    }
+
+    /// GitHub's repository and the account for it, or why there's none
+    /// (said in the Pull Requests window).
+    fn pr_context(&self) -> Result<(github::Repo, github::Account), String> {
+        let repo = self.github_repo.clone().ok_or("No GitHub remote.")?;
+        let account = self
+            .github_account(&repo.server)
+            .ok_or_else(|| format!("Not logged in to {}.", repo.server))?;
+        Ok((repo, account))
+    }
+
+    /// `f` off the UI thread with the repository, the API and the token;
+    /// without them, why not.
+    fn with_github(
+        &mut self,
+        f: impl FnOnce(&Path, &str, &str, &github::Repo, &github::Account) -> git::Done + Send + 'static,
+    ) {
+        let (repo, account) = match self.pr_context() {
+            Ok(c) => c,
+            Err(e) => {
+                self.pull_requests.set_message(&e);
+                return;
+            }
+        };
+        self.git.spawn(move |root| match github::token(&account) {
+            Some(token) => f(root, &account.api(), &token, &repo, &account),
+            None => git::Done::Prs(Err(format!(
+                "No token for {}: log in again.",
+                account.title()
+            ))),
+        });
+    }
+
+    /// The pull requests listed again, in the window's state.
+    fn refresh_prs(&mut self) {
+        let state = self.pull_requests.state();
+        self.prs_listed = true;
+        self.with_github(move |_, api, token, repo, account| {
+            git::Done::Prs(
+                github::list_prs(api, token, repo, state).map(|p| (p, account.login.clone())),
+            )
+        });
+    }
+
+    /// The Pull Requests window each frame (S15): listed when it first
+    /// shows; its asks.
+    fn run_pull_requests(&mut self, tree: &mut WidgetTree) {
+        if !self.prs_listed
+            && let Some((a, w)) = self.find_tool_window(&pull_requests::PullRequests::action())
+            && self.areas[a].shown == Some(w)
+        {
+            self.refresh_prs();
+        }
+        for ask in self.pull_requests.sync(tree) {
+            self.pr_ask(tree, ask);
+        }
+        self.run_pr_dialog(tree);
+    }
+
+    fn pr_ask(&mut self, tree: &mut WidgetTree, ask: pull_requests::PrAsk) {
+        use pull_requests::PrAsk;
+        match ask {
+            PrAsk::Refresh(_) => self.refresh_prs(),
+            PrAsk::LogIn => {
+                self.perform_action_without_cx(tree, &GITHUB_ACCOUNTS);
+            }
+            PrAsk::Browser(pr) => {
+                oxide_ui::open_url(&pr.url);
+            }
+            PrAsk::Timeline(pr) => self.with_github(move |_, api, token, repo, _| {
+                let r = github::timeline(api, token, repo, &pr);
+                git::Done::PrTimeline(pr, r)
+            }),
+            PrAsk::Checkout(pr) => {
+                self.save_everything(tree);
+                self.with_github(move |root, _, _, repo, _| {
+                    git::Done::PrOp(
+                        checkout_pr(root, repo, &pr, false).map(|(b, _)| {
+                            format!("Checked out pull request #{} as {b}", pr.number)
+                        }),
+                    )
+                });
+            }
+            PrAsk::CheckoutWorktree(pr) => {
+                self.with_github(move |root, _, _, repo, _| {
+                    git::Done::PrOp(checkout_pr(root, repo, &pr, true).map(|(b, dir)| {
+                        format!(
+                            "Pull request #{} ({b}) is in the worktree {}",
+                            pr.number,
+                            dir.map(|d| d.display().to_string()).unwrap_or_default()
+                        )
+                    }))
+                });
+            }
+            PrAsk::MergeMenu(pr, at) => {
+                use oxide_ui::kit::widgets::MenuRow;
+                let mut acts = Vec::new();
+                let mut entries = Vec::new();
+                for (title, method) in [
+                    ("Create a Merge Commit", "merge"),
+                    ("Squash and Merge", "squash"),
+                    ("Rebase and Merge", "rebase"),
+                ] {
+                    acts.push(CtxAct::PrMerge(Box::new(pr.clone()), method));
+                    entries.push(MenuRow::new(title, acts.len() - 1).into());
+                }
+                self.show_ctx_menu(tree, entries, acts, at);
+            }
+            PrAsk::Close(pr) => self.with_github(move |_, api, token, repo, _| {
+                git::Done::PrOp(
+                    github::set_pr_state(api, token, repo, pr.number, "closed")
+                        .map(|_| format!("Closed pull request #{}", pr.number)),
+                )
+            }),
+            PrAsk::Reopen(pr) => self.with_github(move |_, api, token, repo, _| {
+                git::Done::PrOp(
+                    github::set_pr_state(api, token, repo, pr.number, "open")
+                        .map(|_| format!("Reopened pull request #{}", pr.number)),
+                )
+            }),
+            PrAsk::Reviewers(pr) => self.with_github(move |_, api, token, repo, _| {
+                let r = github::collaborators(api, token, repo);
+                git::Done::PrCollaborators(pr, r)
+            }),
+            PrAsk::Comment(pr) => {
+                self.pr_dialog = Some(PrDialog::Comment(
+                    history_dialogs::MessageDialog::show(
+                        tree,
+                        &format!("Comment on #{}", pr.number),
+                        "",
+                        "Comment",
+                    ),
+                    pr,
+                ));
+            }
+            PrAsk::DeleteBranch(pr) => {
+                let ours = self
+                    .github_repo
+                    .as_ref()
+                    .is_some_and(|r| r.full() == pr.head_repo);
+                if !ours {
+                    self.notice = Some("Its branch is in another repository (a fork)".into());
+                    return;
+                }
+                let current = self.git.branches.current.clone();
+                self.with_github(move |root, api, token, repo, _| {
+                    let r = github::delete_branch(api, token, repo, &pr.head_ref).map(|_| {
+                        // The local branch too, unless it's checked out.
+                        if current.as_deref() != Some(pr.head_ref.as_str()) {
+                            let _ = oxide_git::branch_ops::delete(root, &pr.head_ref);
+                        }
+                        let _ = oxide_git::cli::git(root, &["fetch", "--prune", &repo.remote]);
+                        format!("Deleted branch {}", pr.head_ref)
+                    });
+                    git::Done::PrOp(r)
+                });
+            }
+            PrAsk::Create => {
+                let Some(head) = self.git.branches.current.clone() else {
+                    self.notice = Some("Check out a branch to create a pull request".into());
+                    return;
+                };
+                self.with_github(move |root, api, token, repo, _| {
+                    git::Done::PrCreate(create_setup(root, api, token, repo, &head))
+                });
+            }
+        }
+    }
+
+    /// The Pull Requests window's dialogs.
+    fn run_pr_dialog(&mut self, tree: &mut WidgetTree) {
+        let Some(d) = self.pr_dialog.as_mut() else {
+            return;
+        };
+        match d {
+            PrDialog::Comment(m, pr) => {
+                let Some(answer) = m.sync(tree) else { return };
+                let pr = pr.clone();
+                self.pr_dialog = None;
+                if let Some(body) = answer {
+                    self.with_github(move |_, api, token, repo, _| {
+                        git::Done::PrOp(
+                            github::comment(api, token, repo, pr.number, &body)
+                                .map(|_| format!("Commented on #{}", pr.number)),
+                        )
+                    });
+                }
+            }
+            PrDialog::Reviewers(r, pr) => {
+                let Some(answer) = r.sync(tree) else { return };
+                let pr = pr.clone();
+                self.pr_dialog = None;
+                if let Some(logins) = answer.filter(|l| !l.is_empty()) {
+                    self.with_github(move |_, api, token, repo, _| {
+                        git::Done::PrOp(
+                            github::request_reviewers(api, token, repo, pr.number, &logins)
+                                .map(|_| format!("Asked {} to review", logins.join(", "))),
+                        )
+                    });
+                }
+            }
+            PrDialog::Create(c, head) => {
+                let Some(answer) = c.sync(tree) else { return };
+                let head = head.clone();
+                self.pr_dialog = None;
+                if let Some(new) = answer {
+                    self.with_github(move |root, api, token, repo, _| {
+                        git::Done::PrOp(
+                            push_for_pr(root, repo, &head)
+                                .and_then(|_| github::create_pr(api, token, repo, &head, &new))
+                                .map(|url| format!("Created pull request {url}")),
+                        )
+                    });
+                }
+            }
+        }
+    }
+
+    /// A pull request's conversation in a tab (S15).
+    fn show_pr_timeline(&mut self, tree: &mut WidgetTree, pr: &github::Pr, md: &str) {
+        let path = self.pr_tab_path(pr.number);
+        if let Some(i) = self.editors.docs.iter().position(|d| d.path == path) {
+            self.editors.close(tree, i);
+        }
+        let host = self.pull_requests.tab(tree, pr, md);
+        self.editors.add_widget(tree, &path, host);
+    }
+
+    /// A pull request's tab's name.
+    fn pr_tab_path(&self, n: u64) -> PathBuf {
+        self.root_dir.join(format!("Pull Request #{n}"))
+    }
+
+    /// The pull requests' tabs open, read again (after an action on one).
+    fn refresh_pr_tabs(&mut self) {
+        let prefix = self.root_dir.join("Pull Request #");
+        let prefix = prefix.to_string_lossy().into_owned();
+        let open: Vec<u64> = self
+            .editors
+            .docs
+            .iter()
+            .filter_map(|d| d.path.to_string_lossy().strip_prefix(&prefix)?.parse().ok())
+            .collect();
+        for n in open {
+            self.with_github(move |_, api, token, repo, _| {
+                match github::get_pr(api, token, repo, n) {
+                    Ok(pr) => {
+                        let r = github::timeline(api, token, repo, &pr);
+                        git::Done::PrTimeline(pr, r)
+                    }
+                    Err(e) => git::Done::PrOp(Err(e)),
+                }
+            });
+        }
+    }
+
+    /// The account to use for a repository on `server`: the default's if
+    /// it's there, else the first on it.
+    fn github_account(&self, server: &str) -> Option<github::Account> {
+        self.github_accounts
+            .iter()
+            .find(|a| a.server == server)
+            .cloned()
     }
 
     /// New Worktree's dialog (S15), with the branches and tags to start
@@ -24447,6 +25210,21 @@ impl Workbench {
             self.terminal.request_new();
             let tw = Action(format!("toolwindow.{}", "terminal").into());
             self.show_tool_window(tree, &tw, true);
+        } else if *action == GITHUB_OPEN {
+            let Some((path, editor)) = self.editors.active().map(|d| (d.path.clone(), d.editor))
+            else {
+                return false;
+            };
+            let lines =
+                Self::selected_rows(tree, editor).map(|r| (r.start + 1, r.end.max(r.start + 1)));
+            self.open_on_github(Some(path), lines, None);
+        } else if *action == GITHUB_ACCOUNTS {
+            if self.accounts_dialog.is_none() {
+                self.accounts_dialog = Some(github_dialogs::AccountsDialog::show(
+                    tree,
+                    self.github_accounts.clone(),
+                ));
+            }
         } else if *action == GIT_UPDATE_PROJECT {
             self.update_project(tree);
         } else if *action == terminal::NEW_SESSION {
@@ -27663,6 +28441,267 @@ mod tests {
             std::fs::read_to_string(dir.join("b.txt")).unwrap() == "b1\n"
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// GitHub (S15): accounts logged in with a token (a refused one asks
+    /// again), logged out; the repository's GitHub remote found; Open on
+    /// GitHub's address. Never the real secret store, GitHub or browser.
+    #[test]
+    fn github_accounts_and_open_on_github() {
+        github::use_mock_store();
+        let urls = std::env::temp_dir().join(format!("oxide-gh-urls-{}", std::process::id()));
+        let _ = std::fs::remove_file(&urls);
+        // SAFETY: set once, before any URL is opened in this test; any
+        // other test's URLs go to the file too, never a browser.
+        unsafe { std::env::set_var("OXIDE_OPEN_URLS_TO", &urls) };
+        let dir = std::env::temp_dir().join(format!("oxide-gh-wb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |a: &[&str]| oxide_git::cli::git(&dir, a).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.email", "t@t"]);
+        g(&["config", "user.name", "T"]);
+        std::fs::write(dir.join("a.txt"), "1\n2\n3\n").unwrap();
+        g(&["add", "."]);
+        g(&["commit", "-qm", "one"]);
+        g(&["remote", "add", "origin", "git@github.com:octo/hello.git"]);
+        let dir = dir.canonicalize().unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let wait =
+            |wb: &mut Workbench, tree: &mut WidgetTree, done: &dyn Fn(&Workbench) -> bool| {
+                for _ in 0..500 {
+                    wb.run_git(tree);
+                    if done(wb) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("timed out");
+            };
+        wb.lookup_github_repo();
+        wait(&mut wb, &mut tree, &|wb| wb.github_repo.is_some());
+        assert_eq!(wb.github_repo.as_ref().unwrap().full(), "octo/hello");
+        wb.open_on_github(Some(dir.join("a.txt")), Some((2, 3)), None);
+        let head = g(&["rev-parse", "HEAD"]);
+        let want = format!("https://github.com/octo/hello/blob/{head}/a.txt#L2-L3");
+        wait(&mut wb, &mut tree, &|_| {
+            std::fs::read_to_string(&urls).is_ok_and(|t| t.contains(&want))
+        });
+        // Accounts: a refused token asks again; a good one is kept.
+        let (api, _) =
+            github::tests::mock(vec![("GET", "/user", 200, r#"{"login":"octo"}"#.into())]);
+        wb.perform_action_without_cx(&mut tree, &GITHUB_ACCOUNTS);
+        wb.accounts_dialog
+            .as_mut()
+            .unwrap()
+            .login_for_tests(&mut tree, &api, "good");
+        wait(&mut wb, &mut tree, &|wb| wb.github_accounts.len() == 1);
+        assert_eq!(wb.github_accounts[0].login, "octo");
+        let a = wb.github_accounts[0].clone();
+        assert_eq!(github::token(&a).as_deref(), Some("good"));
+        let (bad, _) = github::tests::mock(vec![(
+            "GET",
+            "/user",
+            401,
+            r#"{"message":"Bad credentials"}"#.into(),
+        )]);
+        wb.accounts_dialog
+            .as_mut()
+            .unwrap()
+            .login_for_tests(&mut tree, &bad, "nope");
+        wait(&mut wb, &mut tree, &|wb| {
+            wb.accounts_dialog
+                .as_ref()
+                .is_some_and(|d| d.form_open_for_tests())
+        });
+        // Log out (the form cancelled first): the account and its token
+        // gone.
+        wb.accounts_dialog.as_ref().unwrap().cancel_form_for_tests();
+        wb.run_git(&mut tree);
+        wb.accounts_dialog.as_ref().unwrap().press_for_tests(1, 0);
+        wb.run_git(&mut tree);
+        assert!(wb.github_accounts.is_empty());
+        wait(&mut wb, &mut tree, &|_| github::token(&a).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&urls);
+    }
+
+    /// The Pull Requests window (S15) against a mock of GitHub's API and
+    /// a local repository as the remote: listed, checked out, merged,
+    /// created (its branch pushed first), reviewers asked, the timeline.
+    #[test]
+    fn pull_requests_window() {
+        github::use_mock_store();
+        let base = std::env::temp_dir().join(format!("oxide-prs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let up = base.join("up.git");
+        let seed = base.join("seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        let g = |d: &Path, a: &[&str]| oxide_git::cli::git(d, a).unwrap();
+        g(&base, &["init", "-q", "--bare", "-b", "main", "up.git"]);
+        g(&seed, &["init", "-q", "-b", "main"]);
+        g(&seed, &["config", "user.email", "t@t"]);
+        g(&seed, &["config", "user.name", "T"]);
+        std::fs::write(seed.join("a.txt"), "a\n").unwrap();
+        g(&seed, &["add", "."]);
+        g(&seed, &["commit", "-qm", "one"]);
+        g(&seed, &["switch", "-q", "-c", "feat"]);
+        std::fs::write(seed.join("f.txt"), "f\n").unwrap();
+        g(&seed, &["add", "."]);
+        g(&seed, &["commit", "-qm", "feature"]);
+        g(&seed, &["push", "-q", up.to_str().unwrap(), "main", "feat"]);
+        g(&base, &["clone", "-q", "up.git", "work"]);
+        let dir = base.join("work").canonicalize().unwrap();
+        g(&dir, &["config", "user.email", "t@t"]);
+        g(&dir, &["config", "user.name", "T"]);
+        let pr = r#"{"number":7,"title":"Feature","state":"open","draft":false,"merged_at":null,
+            "user":{"login":"ann"},"head":{"ref":"feat","sha":"x","repo":{"full_name":"octo/hello"}},
+            "base":{"ref":"main"},"body":"Adds f.","updated_at":"2026-11-30T10:00:00Z",
+            "html_url":"https://github.com/octo/hello/pull/7","labels":[],"requested_reviewers":[]}"#;
+        let (api, log) = github::tests::mock(vec![
+            ("GET", "/repos/octo/hello/pulls", 200, format!("[{pr}]")),
+            (
+                "GET",
+                "/repos/octo/hello",
+                200,
+                r#"{"default_branch":"main"}"#.into(),
+            ),
+            (
+                "POST",
+                "/repos/octo/hello/pulls",
+                201,
+                r#"{"html_url":"https://github.com/octo/hello/pull/8"}"#.into(),
+            ),
+            (
+                "PUT",
+                "/repos/octo/hello/pulls/7/merge",
+                200,
+                r#"{"message":"Pull Request successfully merged"}"#.into(),
+            ),
+            (
+                "GET",
+                "/repos/octo/hello/collaborators",
+                200,
+                r#"[{"login":"bob"}]"#.into(),
+            ),
+            (
+                "POST",
+                "/repos/octo/hello/pulls/7/requested_reviewers",
+                201,
+                "{}".into(),
+            ),
+            (
+                "GET",
+                "/repos/octo/hello/issues/7/comments",
+                200,
+                "[]".into(),
+            ),
+            ("GET", "/repos/octo/hello/pulls/7/reviews", 200, "[]".into()),
+            (
+                "GET",
+                "/repos/octo/hello/pulls/7/comments",
+                200,
+                "[]".into(),
+            ),
+        ]);
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let account = github::Account {
+            server: api.clone(),
+            login: "me".into(),
+        };
+        github::store_token(&account, "t").unwrap();
+        wb.github_accounts = vec![account];
+        wb.github_repo = Some(github::Repo {
+            server: api.clone(),
+            owner: "octo".into(),
+            name: "hello".into(),
+            remote: "origin".into(),
+        });
+        let wait =
+            |wb: &mut Workbench, tree: &mut WidgetTree, done: &dyn Fn(&Workbench) -> bool| {
+                for _ in 0..500 {
+                    wb.run_git(tree);
+                    if done(wb) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("timed out");
+            };
+        let asked = |s: &str| log.lock().unwrap().iter().any(|l| l.contains(s));
+        wb.refresh_prs();
+        wait(&mut wb, &mut tree, &|wb| {
+            wb.pull_requests.shown_for_tests() == [7]
+        });
+        let pr7 = github::Pr {
+            number: 7,
+            state: "open".into(),
+            head_ref: "feat".into(),
+            head_repo: "octo/hello".into(),
+            base_ref: "main".into(),
+            url: "https://github.com/octo/hello/pull/7".into(),
+            ..Default::default()
+        };
+        // Checkout: the branch, tracking the remote's.
+        wb.pr_ask(&mut tree, pull_requests::PrAsk::Checkout(pr7.clone()));
+        wait(&mut wb, &mut tree, &|_| {
+            oxide_git::cli::git(&dir, &["branch", "--show-current"]).unwrap_or_default() == "feat"
+        });
+        // Merge (squash).
+        wb.run_ctx_act(&mut tree, CtxAct::PrMerge(Box::new(pr7.clone()), "squash"));
+        wait(&mut wb, &mut tree, &|_| {
+            asked(r#"PUT /repos/octo/hello/pulls/7/merge {"merge_method":"squash"}"#)
+        });
+        // Request Reviews: bob.
+        wb.pr_ask(&mut tree, pull_requests::PrAsk::Reviewers(pr7.clone()));
+        wait(&mut wb, &mut tree, &|wb| {
+            matches!(wb.pr_dialog, Some(PrDialog::Reviewers(..)))
+        });
+        if let Some(PrDialog::Reviewers(d, _)) = &wb.pr_dialog {
+            d.tick_for_tests("bob");
+        }
+        wait(&mut wb, &mut tree, &|_| {
+            asked(r#"requested_reviewers {"reviewers":["bob"]}"#)
+        });
+        // Timeline: a tab.
+        wb.pr_ask(&mut tree, pull_requests::PrAsk::Timeline(pr7.clone()));
+        let tab = dir.join("Pull Request #7");
+        wait(&mut wb, &mut tree, &|wb| {
+            wb.editors.docs.iter().any(|d| d.path == tab)
+        });
+        // Create: a new branch, pushed first.
+        g(&dir, &["switch", "-q", "-c", "new"]);
+        std::fs::write(dir.join("n.txt"), "n\n").unwrap();
+        g(&dir, &["add", "."]);
+        g(&dir, &["commit", "-qm", "New thing"]);
+        wb.git.branches = wb.git.repo.as_ref().unwrap().branches().unwrap();
+        wb.pr_ask(&mut tree, pull_requests::PrAsk::Create);
+        wait(&mut wb, &mut tree, &|wb| {
+            matches!(wb.pr_dialog, Some(PrDialog::Create(..)))
+        });
+        oxide_ui::kit::view::flush(&mut tree);
+        if let Some(PrDialog::Create(d, _)) = &wb.pr_dialog {
+            d.create_for_tests();
+        }
+        wait(&mut wb, &mut tree, &|_| asked(r#""head":"new""#));
+        // Titled by its first commit not on main (feat's), the rest
+        // listed.
+        assert!(asked(r#""title":"feature""#));
+        assert!(asked("- New thing"));
+        assert!(!g(&up, &["branch", "--list", "new"]).is_empty(), "pushed");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// New Worktree (S15): from a branch, on a new one, beside the

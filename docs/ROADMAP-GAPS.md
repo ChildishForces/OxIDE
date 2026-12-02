@@ -407,9 +407,9 @@ Done: D-869 to D-878.
 - [x] New Worktree dialog (§4 Worktrees; Medium) (D-886)
 - [x] Conflicts dialog (§4 Resolving conflicts; Medium) (D-885)
 - [x] Merge tool extras (§4 Resolving conflicts; Medium) (D-885)
-- [ ] GitHub accounts (§4 GitHub integration; Medium)
-- [ ] Open on GitHub (§4 GitHub integration; Medium)
-- [ ] Pull Requests tool window (§4 GitHub integration; Medium)
+- [x] GitHub accounts (§4 GitHub integration; Medium) (D-887)
+- [x] Open on GitHub (§4 GitHub integration; Medium) (D-887)
+- [x] Pull Requests tool window (§4 GitHub integration; Medium) (D-888)
 - [ ] PR code review (§4 GitHub integration; Medium)
 
 ### S16. Workbench, keymaps and other languages

@@ -73,6 +73,8 @@ pub enum Request {
 pub enum CommitOp {
     /// Copy Revision Number: the selected commits' hashes, oldest first.
     CopyRevision(Vec<String>),
+    /// Open on GitHub (S15): the commit's page.
+    OpenOnGitHub(String),
     /// Checkout Revision (a detached `HEAD`).
     Checkout(String),
     /// Compare with Local: what differs between it and the working tree.
@@ -655,6 +657,11 @@ impl LogView {
             Some((
                 "Create Patch\u{2026}",
                 Some(MenuChoice::Op(CommitOp::CreatePatch(oldest_first))),
+            )),
+            Some((
+                "Open on GitHub",
+                one.clone()
+                    .map(|id| MenuChoice::Op(CommitOp::OpenOnGitHub(id))),
             )),
             None,
             Some(("Cherry-Pick", pick)),

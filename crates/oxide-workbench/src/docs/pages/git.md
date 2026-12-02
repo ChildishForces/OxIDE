@@ -503,4 +503,39 @@ Recent lines have a stronger blue background, and older ones fade. Rest the mous
 - **Annotate Revision**: the file as it was in that commit, read-only and annotated, at the same line;
 - **Annotate Previous Revision**: the file as it was just before that commit, annotated. It's for stepping back past a commit that only reformatted;
 - **Hide Revision**: annotate as if that commit hadn't happened, its lines going to the commits before it. **Show Hidden Revisions** brings them back;
-- **Copy Revision Number**, **Show Diff** (what the commit changed in the file), **Select in Git Log** and **Close Annotations**.
+- **Copy Revision Number**, **Show Diff** (what the commit changed in the file), **Select in Git Log**, **Open on GitHub** (the file at that commit, at that line) and **Close Annotations**.
+
+## GitHub
+
+### Accounts
+
+{{action:git.githubAccounts}} lists your GitHub accounts; the first is the default. Click **+** to add one:
+
+- **Log In with Token…**: the server (`github.com`, or your GitHub Enterprise server's address) and a personal access token. **Generate…** opens the server's page for a new token, with the scopes OxIDE needs ticked (`repo`, `workflow`, `read:org`, `gist`). The token is checked with GitHub before it's kept; if it's refused, the form says why.
+- **Use GitHub CLI's Account**: takes the token of the GitHub CLI (`gh`) if it's installed and signed in.
+
+Tokens are kept in your system's secret store (the Keychain on macOS, the Credential Manager on Windows, the Secret Service on Linux), never in OxIDE's files. **−** logs an account out and forgets its token; **Set as Default** puts it first.
+
+### Open on GitHub
+
+When the repository has a GitHub remote (on github.com, or on a server one of your accounts is on), you can open what you're looking at on GitHub:
+
+- {{action:git.openOnGitHub}}, or **Open In ▸ GitHub** in the editor's menu: the file, with the selected lines (or the caret's line) marked;
+- **Open In ▸ GitHub** in the Project view: a file or folder;
+- **Open on GitHub** in a commit's menu in the log, or an annotation's menu in Git Blame.
+
+The link is to the newest commit of yours that's on the remote, so the page exists even when you have commits that aren't pushed.
+
+### Pull requests
+
+The **Pull Requests** tool window ({{action:toolwindow.pullRequests}}) lists the repository's pull requests on GitHub, most recently updated first, with their number, status (Open, Draft, Merged, Closed), author, date and labels. Choose which to list (Open, Closed, Merged or All) and whose (anyone's, yours, or those asking for your review), and type to search by title, number, author or branch. **+** creates one; Refresh lists them again. It needs an account on the repository's server (see [Accounts](#accounts)).
+
+Double-click a pull request (or press Enter) to open it in a tab: its title, status, branches, labels, the reviewers asked, its description and its conversation (comments, reviews, and comments on lines, oldest first). Above them:
+
+- **Checkout**: fetches its branch and checks it out (a branch from a fork as `pr/<number>-<branch>`); **Checkout in Worktree** puts it in a new worktree beside the repository instead;
+- **Merge…**: a merge commit, squash and merge, or rebase and merge, as GitHub does them;
+- **Request Reviews…**: tick the repository's collaborators to ask;
+- **Close**, or **Reopen** a closed one; **Delete Branch** once it's merged or closed (on GitHub, and your local copy unless it's checked out);
+- **Comment…** and **Open in Browser**.
+
+**Create Pull Request** (+) makes one of the current branch: choose the branch to merge into (the repository's default first), and edit the title and description (from the branch's commits) and whether it's a draft. The branch is pushed first if GitHub doesn't have it yet, or has an older version.

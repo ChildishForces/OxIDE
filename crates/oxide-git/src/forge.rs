@@ -44,6 +44,23 @@ pub fn item(url: &str) -> Option<Item> {
 
 /// Where `gh` may be: `PATH`, then Homebrew's folders (an app opened from
 /// the Finder lacks the shell's `PATH`).
+/// Use GitHub CLI's account (D-880): the token an installed, signed-in
+/// `gh` has for `host` (`gh auth token`), if any.
+pub fn gh_token(host: &str) -> Option<String> {
+    for gh in gh_paths() {
+        let Ok(out) = Command::new(gh)
+            .args(["auth", "token", "--hostname", host])
+            .env("GH_PROMPT_DISABLED", "1")
+            .output()
+        else {
+            continue;
+        };
+        let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return (out.status.success() && !t.is_empty()).then_some(t);
+    }
+    None
+}
+
 fn gh_paths() -> [&'static str; 3] {
     ["gh", "/opt/homebrew/bin/gh", "/usr/local/bin/gh"]
 }

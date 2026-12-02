@@ -1,0 +1,505 @@
+//! The Pull Requests tool window (S15), IntelliJ's GitHub pull requests:
+//! the repository's pull requests, filtered by state (Open, Closed,
+//! Merged, All), author (yours, or those asking for your review) and
+//! text, with + to create one. Double-click (or Enter) opens one in a tab
+//! of its own, as IntelliJ does: its details and conversation (comments,
+//! reviews, comments on lines) under what can be done with it: Checkout
+//! (or in a new worktree), Merge (a merge commit, squash or rebase),
+//! Close or Reopen, Request Reviews…, Comment…, Open in Browser and Delete
+//! Branch once it's merged or closed. The workbench does the asking (off
+//! the UI thread, through `github`).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use oxide_ui::kit::taffy::{
+    AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Size, Style,
+};
+use oxide_ui::kit::widgets::doc_popup::DocPopup;
+use oxide_ui::kit::widgets::{
+    Button, IconBar, Label, ListView, Panel, PopUpButton, StyledRow, TextField, scroll_view,
+};
+use oxide_ui::kit::{WidgetId, WidgetTree};
+
+use crate::github::Pr;
+use crate::{Anchor, ToolWindow};
+
+pub const ID: &str = "pullRequests";
+
+/// The states to list, as the filter shows them, and the API's word.
+pub const STATES: [(&str, &str); 4] = [
+    ("Open", "open"),
+    ("Closed", "closed"),
+    ("Merged", "closed"),
+    ("All", "all"),
+];
+const AUTHORS: [&str; 3] = ["Anyone", "Mine", "Review requested"];
+
+/// What the window and the pull requests' tabs ask of the workbench.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PrAsk {
+    /// List again (the API's state word).
+    Refresh(&'static str),
+    Create,
+    Checkout(Pr),
+    CheckoutWorktree(Pr),
+    /// Merge with `merge`, `squash` or `rebase`; the menu under (x, y).
+    MergeMenu(Pr, (f32, f32)),
+    Close(Pr),
+    Reopen(Pr),
+    Reviewers(Pr),
+    /// Its tab: its details and conversation.
+    Timeline(Pr),
+    Comment(Pr),
+    Browser(Pr),
+    DeleteBranch(Pr),
+    /// No account for the server: Manage GitHub Accounts….
+    LogIn,
+}
+
+#[derive(Default)]
+struct Shared {
+    prs: Vec<Pr>,
+    /// The ones shown (filtered), as indices into `prs`.
+    shown: Vec<usize>,
+    selected: Option<usize>,
+    state: usize,
+    author: usize,
+    text: String,
+    me: Option<String>,
+    asks: Vec<PrAsk>,
+    /// Shown instead of the list (no repository, no account, an error).
+    message: Option<String>,
+}
+
+impl Shared {
+    fn refilter(&mut self) {
+        let t = self.text.to_lowercase();
+        let which = STATES[self.state].0;
+        self.shown = (0..self.prs.len())
+            .filter(|&i| {
+                let p = &self.prs[i];
+                let state = match which {
+                    "Open" => p.state == "open",
+                    "Closed" => p.state == "closed" && !p.merged,
+                    "Merged" => p.merged,
+                    _ => true,
+                };
+                let author = match self.author {
+                    1 => self.me.as_deref() == Some(p.author.as_str()),
+                    2 => self.me.as_ref().is_some_and(|m| p.reviewers.contains(m)),
+                    _ => true,
+                };
+                let text = t.is_empty()
+                    || p.title.to_lowercase().contains(&t)
+                    || p.number.to_string() == t.trim_start_matches('#')
+                    || p.author.to_lowercase().contains(&t)
+                    || p.head_ref.to_lowercase().contains(&t);
+                state && author && text
+            })
+            .collect();
+        if self.selected.is_some_and(|s| s >= self.shown.len()) {
+            self.selected = (!self.shown.is_empty()).then_some(0);
+        }
+    }
+
+    fn current(&self) -> Option<Pr> {
+        let i = *self.shown.get(self.selected?)?;
+        self.prs.get(i).cloned()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Ids {
+    list: WidgetId,
+    /// The message's panel (its words and Manage GitHub Accounts…).
+    message: WidgetId,
+    message_label: WidgetId,
+}
+
+fn row(p: &Pr) -> StyledRow {
+    let detail = format!(
+        "  #{}  {} \u{b7} {} \u{b7} {}{}",
+        p.number,
+        p.status(),
+        p.author,
+        crate::github::day(&p.updated),
+        if p.labels.is_empty() {
+            String::new()
+        } else {
+            format!(" \u{b7} {}", p.labels.join(", "))
+        }
+    );
+    let text = format!("{}{detail}", p.title);
+    StyledRow {
+        spans: vec![(
+            p.title.len()..text.len(),
+            oxide_ui::theme::UI_TEXT_SECONDARY.get().into(),
+        )],
+        text,
+        ..Default::default()
+    }
+}
+
+/// A row of the panel style the window uses.
+fn bar_style() -> Style {
+    Style {
+        flex_direction: FlexDirection::Row,
+        flex_shrink: 0.0,
+        align_items: AlignItems::CENTER,
+        gap: Size {
+            width: LengthPercentage::length(6.0),
+            height: LengthPercentage::length(6.0),
+        },
+        padding: oxide_ui::kit::taffy::Rect {
+            left: LengthPercentage::length(8.0),
+            right: LengthPercentage::length(6.0),
+            top: LengthPercentage::length(4.0),
+            bottom: LengthPercentage::length(2.0),
+        },
+        ..Default::default()
+    }
+}
+
+fn fill(dir: FlexDirection, grow: f32) -> Style {
+    Style {
+        flex_direction: dir,
+        flex_grow: grow,
+        flex_basis: Dimension::length(0.0),
+        min_size: Size {
+            width: LengthPercentageAuto::length(0.0),
+            height: LengthPercentageAuto::length(0.0),
+        },
+        ..Default::default()
+    }
+}
+
+#[derive(Default)]
+pub struct PullRequests {
+    shared: Rc<RefCell<Shared>>,
+    ids: Rc<RefCell<Option<Ids>>>,
+    /// What the list last showed (redrawn when it changes).
+    shown: Option<(Vec<usize>, Option<usize>, Option<String>)>,
+}
+
+impl PullRequests {
+    pub fn action() -> oxide_ui::kit::Action {
+        oxide_ui::kit::Action(format!("toolwindow.{ID}").into())
+    }
+
+    pub fn tool_window(&self) -> ToolWindow {
+        let (shared, ids) = (self.shared.clone(), self.ids.clone());
+        ToolWindow {
+            controls: crate::Controls::default(),
+            id: ID.into(),
+            title: "Pull Requests".into(),
+            anchor: Anchor::Left,
+            icon: Some(oxide_ui::icons::tool_window_pull_requests().clone()),
+            stripe_label: "PR".into(),
+            keys: None,
+            open: false,
+            title_widget: None,
+            title_accessory: None,
+            content: Box::new(move |tree: &mut WidgetTree, _| {
+                let col = tree.add(Panel::new(Style {
+                    size: Size {
+                        width: Dimension::percent(1.0),
+                        height: Dimension::percent(1.0),
+                    },
+                    ..fill(FlexDirection::Column, 1.0)
+                }));
+                // The filters, then search, + and Refresh.
+                let bar = tree.add_child(col, Panel::new(bar_style()));
+                let s = shared.clone();
+                tree.add_child(
+                    bar,
+                    PopUpButton::new(STATES.iter().map(|(t, _)| t.to_string()).collect(), 0)
+                        .width(96.0)
+                        .on_change(move |_, i| {
+                            let mut s = s.borrow_mut();
+                            s.state = i;
+                            s.asks.push(PrAsk::Refresh(STATES[i].1));
+                        }),
+                );
+                let s = shared.clone();
+                tree.add_child(
+                    bar,
+                    PopUpButton::new(AUTHORS.iter().map(|t| t.to_string()).collect(), 0)
+                        .width(150.0)
+                        .on_change(move |_, i| {
+                            let mut s = s.borrow_mut();
+                            s.author = i;
+                            s.refilter();
+                        }),
+                );
+                let bar2 = tree.add_child(col, Panel::new(bar_style()));
+                let s = shared.clone();
+                tree.add_child(
+                    bar2,
+                    TextField::new("Search")
+                        .width(170.0)
+                        .on_change(move |_, t| {
+                            let mut s = s.borrow_mut();
+                            s.text = t.to_string();
+                            s.refilter();
+                        }),
+                );
+                tree.add_child(bar2, Panel::new(fill(FlexDirection::Row, 1.0)));
+                let s = shared.clone();
+                tree.add_child(
+                    bar2,
+                    IconBar::new(vec![
+                        (
+                            oxide_ui::icons::general_add().clone(),
+                            "Create Pull Request".into(),
+                        ),
+                        (oxide_ui::icons::refresh().clone(), "Refresh".into()),
+                    ])
+                    .on_click(move |_, i| {
+                        let mut s = s.borrow_mut();
+                        let ask = if i == 0 {
+                            PrAsk::Create
+                        } else {
+                            PrAsk::Refresh(STATES[s.state].1)
+                        };
+                        s.asks.push(ask);
+                    }),
+                );
+                // The list, or a message in its place.
+                let left = tree.add_child(col, Panel::new(fill(FlexDirection::Column, 1.0)));
+                let message = tree.add_child(
+                    left,
+                    Panel::new(Style {
+                        flex_direction: FlexDirection::Column,
+                        gap: Size {
+                            width: LengthPercentage::length(0.0),
+                            height: LengthPercentage::length(6.0),
+                        },
+                        padding: oxide_ui::kit::taffy::Rect {
+                            left: LengthPercentage::length(12.0),
+                            right: LengthPercentage::length(12.0),
+                            top: LengthPercentage::length(12.0),
+                            bottom: LengthPercentage::length(0.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                let message_label = tree.add_child(
+                    message,
+                    Label::new("").color(oxide_ui::theme::UI_TEXT_SECONDARY),
+                );
+                tree.add_child(
+                    message,
+                    oxide_ui::kit::widgets::Link::new("Manage GitHub Accounts…").on_click({
+                        let s = shared.clone();
+                        move |_| s.borrow_mut().asks.push(PrAsk::LogIn)
+                    }),
+                );
+                let (s1, s2, s3) = (shared.clone(), shared.clone(), shared.clone());
+                let list = tree.add_child(
+                    left,
+                    ListView::styled(0, move |i| {
+                        let s = s1.borrow();
+                        s.shown
+                            .get(i)
+                            .and_then(|&j| s.prs.get(j))
+                            .map(row)
+                            .unwrap_or_default()
+                    })
+                    .labeled("Pull requests")
+                    .on_select(move |_, i| s2.borrow_mut().selected = Some(i))
+                    .on_activate(move |_, i| {
+                        let mut s = s3.borrow_mut();
+                        s.selected = Some(i);
+                        if let Some(p) = s.current() {
+                            s.asks.push(PrAsk::Timeline(p));
+                        }
+                    }),
+                );
+                *ids.borrow_mut() = Some(Ids {
+                    list,
+                    message,
+                    message_label,
+                });
+                col
+            }),
+        }
+    }
+
+    /// A pull request's tab: what can be done with it, over its
+    /// conversation (`md`). Its asks go with the window's.
+    pub fn tab(&self, tree: &mut WidgetTree, pr: &Pr, md: &str) -> WidgetId {
+        let host = tree.add(Panel::new(Style {
+            size: Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::percent(1.0),
+            },
+            ..fill(FlexDirection::Column, 1.0)
+        }));
+        let mut bar = bar_style();
+        bar.flex_wrap = oxide_ui::kit::taffy::FlexWrap::Wrap;
+        bar.padding.top = LengthPercentage::length(8.0);
+        bar.padding.bottom = LengthPercentage::length(8.0);
+        let buttons = tree.add_child(host, Panel::new(bar));
+        let open = pr.state == "open";
+        let mut rows: Vec<(&str, Option<PrAsk>)> = Vec::new();
+        if open {
+            rows.push(("Checkout", Some(PrAsk::Checkout(pr.clone()))));
+            rows.push((
+                "Checkout in Worktree",
+                Some(PrAsk::CheckoutWorktree(pr.clone())),
+            ));
+            if !pr.draft {
+                rows.push(("Merge…", None));
+            }
+            rows.push(("Request Reviews…", Some(PrAsk::Reviewers(pr.clone()))));
+            rows.push(("Close", Some(PrAsk::Close(pr.clone()))));
+        } else {
+            if !pr.merged {
+                rows.push(("Reopen", Some(PrAsk::Reopen(pr.clone()))));
+            }
+            rows.push(("Delete Branch", Some(PrAsk::DeleteBranch(pr.clone()))));
+        }
+        rows.push(("Comment…", Some(PrAsk::Comment(pr.clone()))));
+        rows.push(("Open in Browser", Some(PrAsk::Browser(pr.clone()))));
+        for (i, (title, ask)) in rows.into_iter().enumerate() {
+            let (s, p) = (self.shared.clone(), pr.clone());
+            let mut b = Button::new(title).on_click(move |cx| {
+                let b = cx.bounds();
+                let ask = ask
+                    .clone()
+                    .unwrap_or_else(|| PrAsk::MergeMenu(p.clone(), (b.x, b.y + b.h + 2.0)));
+                s.borrow_mut().asks.push(ask);
+            });
+            if i == 0 {
+                b = b.default_button();
+            }
+            tree.add_child(buttons, b);
+        }
+        let body = tree.add_child(host, Panel::new(fill(FlexDirection::Column, 1.0)));
+        let (_, doc) = scroll_view(tree, body, Style::default());
+        tree.add_child(
+            doc,
+            DocPopup::embedded(md, None).document().on_link(|l| {
+                oxide_ui::open_url(l);
+            }),
+        );
+        host
+    }
+
+    /// The pull requests listed (and who you are, for the filters).
+    pub fn set_prs(&self, prs: Vec<Pr>, me: Option<String>) {
+        let mut s = self.shared.borrow_mut();
+        let selected = s.current().map(|p| p.number);
+        s.prs = prs;
+        s.me = me;
+        s.message = None;
+        s.refilter();
+        s.selected = selected
+            .and_then(|n| s.shown.iter().position(|&i| s.prs[i].number == n))
+            .or((!s.shown.is_empty()).then_some(0));
+    }
+
+    /// Instead of the list: why there's nothing (no account, an error).
+    pub fn set_message(&self, m: &str) {
+        let mut s = self.shared.borrow_mut();
+        s.prs.clear();
+        s.shown.clear();
+        s.selected = None;
+        s.message = Some(m.to_string());
+    }
+
+    /// The state filter's API word.
+    pub fn state(&self) -> &'static str {
+        STATES[self.shared.borrow().state].1
+    }
+
+    /// Each frame: the list as the data says; what's asked.
+    pub fn sync(&mut self, tree: &mut WidgetTree) -> Vec<PrAsk> {
+        let asks = std::mem::take(&mut self.shared.borrow_mut().asks);
+        let Some(ids) = *self.ids.borrow() else {
+            return asks;
+        };
+        let now = {
+            let s = self.shared.borrow();
+            (s.shown.clone(), s.selected, s.message.clone())
+        };
+        if self.shown.as_ref() != Some(&now) {
+            let s = self.shared.borrow();
+            let n = s.shown.len();
+            if let Some(v) = tree.get_mut::<ListView>(ids.list) {
+                v.set_rows(n);
+                v.selected = s.selected;
+                v.refresh();
+            }
+            let has_message = s.message.is_some();
+            tree.set_hidden(ids.message, !has_message);
+            tree.set_hidden(ids.list, has_message);
+            if let Some(l) = tree.get_mut::<Label>(ids.message_label) {
+                l.set_text(s.message.clone().unwrap_or_default());
+            }
+            drop(s);
+            tree.set_needs_layout();
+            self.shown = Some(now);
+        }
+        asks
+    }
+
+    #[cfg(test)]
+    pub fn shown_for_tests(&self) -> Vec<u64> {
+        let s = self.shared.borrow();
+        s.shown.iter().map(|&i| s.prs[i].number).collect()
+    }
+
+    #[cfg(test)]
+    pub fn filter_for_tests(&self, state: usize, author: usize, text: &str) {
+        let mut s = self.shared.borrow_mut();
+        s.state = state;
+        s.author = author;
+        s.text = text.to_string();
+        s.refilter();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pr(n: u64, author: &str, merged: bool, state: &str, reviewers: &[&str]) -> Pr {
+        Pr {
+            number: n,
+            title: format!("PR {n}"),
+            state: state.into(),
+            merged,
+            author: author.into(),
+            reviewers: reviewers.iter().map(|r| r.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn filters_by_state_author_and_text() {
+        let p = PullRequests::default();
+        p.set_prs(
+            vec![
+                pr(1, "me", false, "open", &[]),
+                pr(2, "ann", false, "open", &["me"]),
+                pr(3, "ann", true, "closed", &[]),
+                pr(4, "bob", false, "closed", &[]),
+            ],
+            Some("me".into()),
+        );
+        p.filter_for_tests(3, 0, "");
+        assert_eq!(p.shown_for_tests(), [1, 2, 3, 4]);
+        p.filter_for_tests(0, 1, "");
+        assert_eq!(p.shown_for_tests(), [1], "mine");
+        p.filter_for_tests(0, 2, "");
+        assert_eq!(p.shown_for_tests(), [2], "review requested");
+        p.filter_for_tests(2, 0, "");
+        assert_eq!(p.shown_for_tests(), [3], "merged");
+        p.filter_for_tests(1, 0, "");
+        assert_eq!(p.shown_for_tests(), [4], "closed, not merged");
+        p.filter_for_tests(3, 0, "#2");
+        assert_eq!(p.shown_for_tests(), [2], "by number");
+    }
+}

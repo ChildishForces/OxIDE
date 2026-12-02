@@ -438,6 +438,7 @@ mod tests {
             "agents",
             "preview",
             "git",
+            "pullRequests",
         ] {
             registry.register_owned(Action(format!("toolwindow.{id}").into()), id.into());
         }

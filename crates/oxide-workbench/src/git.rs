@@ -157,6 +157,23 @@ pub enum Done {
         open: bool,
         note: Option<String>,
     },
+    /// The Pull Requests window's list (S15) and your login, or why not.
+    Prs(Result<(Vec<crate::github::Pr>, String), String>),
+    /// A pull request's operation done (S15): what to say, or why not.
+    PrOp(Result<String, String>),
+    /// A pull request's conversation (S15), as Markdown.
+    PrTimeline(crate::github::Pr, Result<String, String>),
+    /// Request Reviews…'s people (S15).
+    PrCollaborators(crate::github::Pr, Result<Vec<String>, String>),
+    /// Create Pull Request's start (S15): the branch, the bases (the
+    /// default first), a title and description from its commits.
+    PrCreate(Result<(String, Vec<String>, String, String), String>),
+    /// The repository's GitHub remote (S15), if it has one.
+    GitHubRepo(Option<crate::github::Repo>),
+    /// A web page to open (Open on GitHub, S15), or why there's none.
+    OpenUrl(Result<String, String>),
+    /// A GitHub login checked and its token kept (S15), or why not.
+    GitHubLogin(Result<crate::github::Account, String>),
     /// How many files `.worktreeinclude` names (New Worktree, S15).
     WorktreeIncludes(usize),
     /// Update Project's result (S15).
@@ -841,6 +858,20 @@ impl Git {
                 }
             })
             .expect("spawn git-branch-op");
+    }
+
+    /// `f` off the UI thread, repository or not (GitHub's accounts, S15).
+    pub fn spawn_free(&mut self, f: impl FnOnce() -> Done + Send + 'static) {
+        let (done, waker) = (self.done_tx.clone(), self.waker.clone());
+        std::thread::Builder::new()
+            .name("git-free-op".into())
+            .spawn(move || {
+                let _ = done.send(f());
+                if let Some(w) = waker {
+                    w.wake();
+                }
+            })
+            .expect("spawn git-free-op");
     }
 
     /// Ask for a conflicted file's three versions (D-308), off the UI

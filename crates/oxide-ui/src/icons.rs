@@ -135,6 +135,7 @@ icon!(close_small_hovered, "closeSmallHovered.svg");
 icon!(gutter_run, "gutterRun.svg");
 // Git (D-154): the Commit and Git tool windows, and toolbar actions.
 icon!(tool_window_commit, "toolWindowCommit.svg");
+icon!(tool_window_pull_requests, "toolWindowPullRequests.svg");
 icon!(tool_window_vcs, "toolWindowVcs.svg");
 icon!(vcs_revert, "vcsRevert.svg");
 icon!(vcs_diff, "vcsDiff.svg");

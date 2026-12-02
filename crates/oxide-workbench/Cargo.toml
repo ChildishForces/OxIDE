@@ -25,6 +25,16 @@ roxmltree = "0.21"
 # Find in Files' trigram index (ADR 0012).
 oxide-index.workspace = true
 oxide-net.workspace = true
+# Secrets (S15: hosting accounts' tokens) in the system's store: the macOS
+# Keychain, Windows' Credential Manager, the Secret Service on Linux (over
+# zbus: no C library). D-887.
+keyring = { version = "3", default-features = false, features = [
+    "apple-native",
+    "windows-native",
+    "async-secret-service",
+    "async-io",
+    "crypto-rust",
+] }
 oxide-lsp.workspace = true
 oxide-syntax.workspace = true
 oxide-terminal.workspace = true
