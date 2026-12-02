@@ -23,6 +23,7 @@ oxide-acp = { path = "crates/oxide-acp" }
 oxide-agent-claude = { path = "crates/oxide-agent-claude" }
 oxide-agent-codex = { path = "crates/oxide-agent-codex" }
 oxide-keymaps = { path = "crates/oxide-keymaps" }
+oxide-import = { path = "crates/oxide-import" }
 oxide-agent-gemini = { path = "crates/oxide-agent-gemini" }
 oxide-agent-opencode = { path = "crates/oxide-agent-opencode" }
 oxide-syntax = { path = "crates/oxide-syntax" }

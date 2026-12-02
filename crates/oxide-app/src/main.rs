@@ -356,6 +356,8 @@ fn main() {
             .chain(oxide_plugins::keymaps(&plugins()))
             .collect(),
     );
+    // Import Settings' sources (D-903).
+    oxide_workbench::settings_import::set_finders(oxide_import::finders());
     let start = Start::parse(std::env::args().skip(1));
     // The editor font's choices, read off the UI thread (D-589).
     oxide_workbench::warm_fonts();

@@ -58,6 +58,9 @@ Closing every tab of those files lets the command finish (saving them first, as 
 
 ## The welcome screen
 
+To bring your settings over from another editor (its theme, font, editor options and shortcuts), click **Import Settings…** at the bottom of the welcome screen, or choose **File ▸ Manage IDE Settings ▸ Import Settings…** ({{action:ide.importSettings}}) in a project's window. It lists the editors whose settings it finds on this computer; which editors it knows, and what it brings over, is on a page of its own in this documentation (search for "import").
+
+
 The welcome screen is the window OxIDE shows when no project is open. It lists your recent projects, newest first, each with an icon made of its initials, its name and its folder.
 
 - **Open a recent project:** double-click it, or select it and press Enter.

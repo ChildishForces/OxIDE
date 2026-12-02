@@ -132,6 +132,7 @@ mod services;
 pub mod services_window;
 pub mod settings;
 mod settings_dialog;
+pub mod settings_import;
 pub mod shader_pane;
 pub mod sounds;
 pub mod spell;
@@ -305,6 +306,8 @@ pub mod workbench_actions {
     /// File ▸ Close Project (D-376): the window closes and the welcome
     /// screen opens.
     pub const CLOSE_PROJECT: Action = Action::new("ide.closeProject");
+    /// File ▸ Manage IDE Settings ▸ Import Settings… (D-903).
+    pub const IMPORT_SETTINGS: Action = Action::new("ide.importSettings");
     /// File ▸ Welcome Screen (D-568): the welcome screen in a window of
     /// its own, this project left open.
     pub const SHOW_WELCOME: Action = Action::new("ide.showWelcome");
@@ -2040,6 +2043,8 @@ pub struct Workbench {
     /// Imports added on the fly and for pasted code (D-601).
     auto_import: auto_import::AutoImport,
     /// Select Imports to Add, open (D-606): its editor and the offers.
+    /// Import Settings (D-903), while open.
+    settings_import: Option<settings_import::ImportSettingsDialog>,
     import_dialog: Option<(
         WidgetId,
         import_dialog::ImportDialog,
@@ -3061,6 +3066,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (NEW_PROJECT, "New Project…"),
         (CLONE_REPOSITORY, "Clone Repository…"),
         (CLOSE_PROJECT, "Close Project"),
+        (IMPORT_SETTINGS, "Import Settings…"),
         (SHOW_WELCOME, "Welcome Screen"),
         (agents::NEW_SESSION, "New Agent Session"),
         (agents::ADD_TO_CHAT, "Add to Agent Chat"),
@@ -3901,6 +3907,7 @@ impl Workbench {
             coverage_menu: status::Choices::default(),
             auto_import: auto_import::AutoImport::default(),
             import_dialog: None,
+            settings_import: None,
             signatures: Vec::new(),
             sig_flow: None,
             push_flow: None,
@@ -9295,6 +9302,38 @@ impl Workbench {
             self.apply_edit(tree, &edit);
         }
         self.run_import_dialog(tree);
+    }
+
+    /// Import Settings answered (D-903): what the source has, applied to
+    /// the global settings, then to everything that reads them.
+    fn run_settings_import(&mut self, tree: &mut WidgetTree) {
+        let Some(d) = &mut self.settings_import else {
+            return;
+        };
+        let Some(answer) = d.sync(tree) else {
+            return;
+        };
+        self.settings_import = None;
+        let Some((source, parts)) = answer else {
+            return;
+        };
+        let imported = match (source.read)() {
+            Ok(i) => i,
+            Err(e) => {
+                self.notice = Some(format!("Can't import from {}: {e}", source.name));
+                return;
+            }
+        };
+        let (n, keymap) = settings_import::apply(&imported, &parts, &mut self.settings);
+        self.save_settings();
+        self.apply_settings(tree);
+        self.apply_theme(tree, true);
+        self.notice = Some(settings_import::summary(
+            &source.name,
+            n,
+            keymap,
+            &imported.skipped,
+        ));
     }
 
     /// Select Imports to Add (D-606): the offers for pasted code in a
@@ -17454,6 +17493,16 @@ impl Workbench {
                     file.items.insert(i, MenuItem::Action(a));
                 }
                 file.items.insert(6, MenuItem::Separator);
+                // Manage IDE Settings ▸ Import Settings… (D-903), after
+                // Settings… where IntelliJ has it; here after the projects.
+                file.items.insert(
+                    7,
+                    MenuItem::Submenu(oxide_ui::kit::Menu::new(
+                        "Manage IDE Settings",
+                        vec![MenuItem::Action(IMPORT_SETTINGS)],
+                    )),
+                );
+                file.items.insert(8, MenuItem::Separator);
             }
             // Plugins' actions in the Edit or Code menu (D-380).
             for a in &self.extensions.actions {
@@ -25492,6 +25541,16 @@ impl Workbench {
             self.close_asked = true;
             return true;
         }
+        if *action == IMPORT_SETTINGS {
+            let found = settings_import::sources();
+            if found.is_empty() {
+                self.notice = Some("No other editor's settings found on this computer".into());
+            } else if self.settings_import.is_none() {
+                self.settings_import =
+                    Some(settings_import::ImportSettingsDialog::show(tree, found));
+            }
+            return true;
+        }
         if *action == SHOW_WELCOME {
             self.windows_asked.push(vec!["--welcome".into()]);
             return true;
@@ -26983,6 +27042,7 @@ impl WindowDelegate for Workbench {
                 SHOW_WELCOME,
                 CLOSE_PROJECT,
                 GITHUB_ACCOUNTS,
+                IMPORT_SETTINGS,
             ]
             .contains(action)
             || (*action == GIT_INIT && self.git.repo.is_none())
@@ -27383,6 +27443,9 @@ impl WindowDelegate for Workbench {
             self.jump(tree, &path, Some(at));
         }
         self.run_open_queues(tree);
+        if self.settings_import.is_some() {
+            self.run_settings_import(tree);
+        }
         if !self.waits.is_empty() {
             self.release_waits();
         }

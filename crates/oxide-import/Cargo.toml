@@ -1,0 +1,15 @@
+[package]
+name = "oxide-import"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Import Settings: other editors' settings read as OxIDE's (D-903)"
+
+[dependencies]
+oxide-keymaps.workspace = true
+oxide-ui.workspace = true
+oxide-workbench.workspace = true
+roxmltree = "0.21"
+serde_json = "1"

@@ -5057,6 +5057,7 @@ dependencies = [
  "oxide-agent-gemini",
  "oxide-agent-opencode",
  "oxide-editor",
+ "oxide-import",
  "oxide-keymaps",
  "oxide-lang-bash",
  "oxide-lang-batch",
@@ -5138,6 +5139,17 @@ dependencies = [
  "imara-diff",
  "oxide-text",
  "regex",
+]
+
+[[package]]
+name = "oxide-import"
+version = "0.1.0"
+dependencies = [
+ "oxide-keymaps",
+ "oxide-ui",
+ "oxide-workbench",
+ "roxmltree",
+ "serde_json",
 ]
 
 [[package]]

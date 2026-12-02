@@ -11740,6 +11740,47 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
     - Settings ▸ Keymap shows "VS Code (macOS)" in the chooser, and its keys in the list.
   - **Not checked live:** switching keymaps with the chooser by mouse (the snapshot's clicks don't reach the Settings window), and the keymaps beyond VS Code's, past the test's spot checks.
 
+### D-903 · Import Settings from VS Code and JetBrains IDEs (S16)
+
+- **Where:**
+  - **File ▸ Manage IDE Settings ▸ Import Settings…** in a project's window.
+  - An **Import Settings…** link at the foot of the welcome screen's sidebar, as IntelliJ's welcome screen offers it.
+- **The dialog:** the editors found (a picker, with where their settings are), then four parts ticked by default: Appearance, Editor font, Editor options, Keymap. Import applies them to the global settings, then saves and applies them. The status bar says how many settings changed, and what wasn't carried over.
+- **Platform and contribution:**
+  - **The platform** (`settings_import`): `Source`, `Imported`, `Part`, `apply` and the dialog. It names no editor.
+  - **The `oxide-import` crate:** the finders and readers, registered by the app.
+  - **The JetBrains keymap conversion** reuses D-902's action table and keystroke conversion (`oxide_keymaps::{for_intellij_keymap, oxide_action, intellij_stroke}`).
+- **VS Code and its forks** (Insiders, VSCodium, Cursor, Windsurf):
+  - **`settings.json`:** JSON with comments and trailing commas (`jsonc`).
+  - **The theme:** Light or Dark by its name.
+  - **The zoom:** VS Code's level is 1.2^level, mapped to the nearest OxIDE zoom.
+  - **The font:** the family list's first and second names become the font and the fallback.
+  - **Line height:** below 8 it's a multiple of the font size (VS Code's rule).
+  - **The editor options:** listed on the user page.
+  - **The keymap:** OxIDE's VS Code keymap. `keybindings.json`'s bindings for about 75 commands OxIDE has are added to (or, with `-command`, taken from) that action's keys in the VS Code keymap. Bindings for other commands, `when` clauses and keys of more than two strokes are left out and counted.
+- **JetBrains IDEs** (IntelliJ IDEA Ultimate and Community, RustRover, PyCharm and its Community edition, WebStorm, GoLand, CLion, PhpStorm, Rider, RubyMine, DataGrip, DataSpell, Aqua):
+  - **Which folder:** the newest version's settings folder of each.
+  - **What's read:** `laf.xml` (theme, following the system), `ui.lnf.xml` (compact mode), `editor-font.xml`, `editor.xml` and `editor.codeinsight.xml`.
+  - **Line spacing** has no exact match. It is converted as size × spacing × 1.28, which makes IntelliJ's 1.2 at 13 pt OxIDE's 20 px default.
+  - **The keymap:** the active one from `options/<os>/keymap.xml` (or `options/keymap.xml`). A predefined keymap becomes OxIDE's of the same name. A custom one (`keymaps/*.xml`) becomes its parent's, with its own actions' shortcuts as overrides, followed up to 8 parents deep. A keymap OxIDE doesn't have (Emacs) is reported and skipped.
+- **Not imported:**
+  - code style per language;
+  - the IDE's zoom from JetBrains IDEs (I couldn't confirm where it's stored);
+  - plugins and extensions;
+  - per-project settings;
+  - colour schemes beyond light or dark.
+- **Checked:**
+  - **Tests:**
+    - `json_with_comments_reads`;
+    - `settings_and_keybindings_read_as_oxides`: a VS Code `User` folder in a temporary folder;
+    - `a_jetbrains_ides_settings_read_as_oxides`: two RustRover versions and PyCharm CE, and a custom keymap over VS Code's with a two-stroke shortcut and an action OxIDE lacks;
+    - `importing_applies_the_parts_chosen`.
+    - Both readers' tests also check that every setting they produce is accepted with the value they give.
+  - **Snapshots,** with `HOME` pointed at a scratch folder holding a test VS Code `settings.json` (never the real one) and a scratch state folder:
+    - the dialog in a project window, and on the welcome screen;
+    - after Import: the Light theme, 16 px font, no minimap, the margin at 80, and the status bar's "Imported 5 settings from VS Code, and its keymap".
+  - **Not checked:** reading the settings of editors actually installed here, which would mean reading your own configuration.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

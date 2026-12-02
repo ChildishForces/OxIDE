@@ -28,7 +28,7 @@ pub use dialogs::{CloneDialog, NewProjectDialog};
 use recent::{Entry, RecentList, Requests, RowChoice, RowMenu, RowRequest};
 
 use crate::language::ProjectTemplate;
-use crate::workbench_actions::{CLONE_REPOSITORY, NEW_PROJECT, OPEN_PROJECT};
+use crate::workbench_actions::{CLONE_REPOSITORY, IMPORT_SETTINGS, NEW_PROJECT, OPEN_PROJECT};
 
 /// Opens a project that's ready (or says why it can't).
 pub type Opener = Box<dyn FnMut(&std::path::Path, &Cx) -> Result<(), String>>;
@@ -46,10 +46,36 @@ pub struct Welcome {
     clone: Option<CloneDialog>,
     open_asked: bool,
     open_chosen: Rc<RefCell<Option<Option<PathBuf>>>>,
+    /// Import Settings (D-903), while open.
+    import: Option<crate::settings_import::ImportSettingsDialog>,
     search: WidgetId,
     /// What to do once a project is ready: by default, open it in another
     /// instance and quit (tests swap it out).
     pub opener: Opener,
+}
+
+/// Import Settings answered on the welcome screen (D-903): what `source`
+/// has, written to the global settings (project windows read them again),
+/// and the theme shown here at once. What it says.
+fn import_settings(
+    source: &crate::settings_import::Source,
+    parts: &[crate::settings_import::Part],
+) -> String {
+    let imported = match (source.read)() {
+        Ok(i) => i,
+        Err(e) => return format!("Can't import from {}: {e}", source.name),
+    };
+    let Some(dir) = crate::state::data_dir() else {
+        return "Can't import: no settings folder".into();
+    };
+    let mut settings = crate::settings::Settings::new(crate::settings::platform());
+    settings.load(&dir.join("settings.toml"));
+    let (n, keymap) = crate::settings_import::apply(&imported, parts, &mut settings);
+    if let Err(e) = settings.save() {
+        return format!("Can't save settings: {e}");
+    }
+    theme::set_current(crate::themes::find(&settings.text("appearance.theme")));
+    crate::settings_import::summary(&source.name, n, keymap, &imported.skipped)
 }
 
 fn px(v: f32) -> LengthPercentage {
@@ -61,6 +87,7 @@ const TITLES: &[(Action, &str)] = &[
     (NEW_PROJECT, "New Project…"),
     (OPEN_PROJECT, "Open…"),
     (CLONE_REPOSITORY, "Clone Repository…"),
+    (IMPORT_SETTINGS, "Import Settings…"),
 ];
 
 impl Welcome {
@@ -110,6 +137,20 @@ impl Welcome {
             Label::new(version.to_string())
                 .size(12.0)
                 .color(theme::UI_TEXT_SECONDARY),
+        );
+        // At the foot: Import Settings… (D-903), as IntelliJ's welcome
+        // screen offers it.
+        tree.add_child(
+            side,
+            Panel::new(Style {
+                flex_grow: 1.0,
+                ..Default::default()
+            }),
+        );
+        tree.add_child(
+            side,
+            oxide_ui::kit::widgets::Link::new("Import Settings…")
+                .on_click(|cx| cx.dispatch_action(IMPORT_SETTINGS)),
         );
 
         // The main column: search and actions, the projects, a status.
@@ -204,6 +245,7 @@ impl Welcome {
             clone: None,
             open_asked: false,
             open_chosen: Rc::default(),
+            import: None,
             search,
             // A window for it, and the welcome screen closes (ADR 0022).
             opener: Box::new(|path, cx| {
@@ -281,6 +323,17 @@ impl WindowDelegate for Welcome {
             self.open_asked = true;
             return true;
         }
+        if *action == IMPORT_SETTINGS {
+            let found = crate::settings_import::sources();
+            if found.is_empty() {
+                self.say(tree, "No other editor's settings found on this computer.");
+            } else if self.import.is_none() {
+                self.import = Some(crate::settings_import::ImportSettingsDialog::show(
+                    tree, found,
+                ));
+            }
+            return true;
+        }
         // From the search field: the list's keys.
         let h = self.list_height(tree);
         if *action == actions::MOVE_UP || *action == actions::MOVE_DOWN {
@@ -338,6 +391,14 @@ impl WindowDelegate for Welcome {
         let chosen = self.open_chosen.borrow_mut().take();
         if let Some(Some(folder)) = chosen {
             self.open(tree, cx, folder);
+        }
+        if let Some(answer) = self.import.as_mut().and_then(|d| d.sync(tree)) {
+            self.import = None;
+            if let Some((source, parts)) = answer {
+                let said = import_settings(&source, &parts);
+                tree.invalidate_all();
+                self.say(tree, said);
+            }
         }
         let mut done: Option<Option<PathBuf>> = None;
         if let Some(d) = &mut self.new {

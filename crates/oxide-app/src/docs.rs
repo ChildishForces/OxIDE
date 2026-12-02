@@ -29,6 +29,7 @@ pub fn pages(
     }
     pages.extend(oxide_agent_claude::docs());
     pages.extend(oxide_keymaps::docs());
+    pages.extend(oxide_import::docs());
     pages.extend(plugin_pages());
     let langs: Vec<&dyn Language> = languages.iter().map(|l| l.as_ref()).collect();
     pages.push(reference::languages(&langs));
