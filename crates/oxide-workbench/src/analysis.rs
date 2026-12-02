@@ -1803,11 +1803,18 @@ impl Analysis {
     /// Search every running server's workspace symbols for `query`,
     /// cancelling the previous search. Answers arrive in
     /// `symbol_results`; returns the requests sent.
-    pub fn workspace_symbols(&mut self, query: &str) -> Vec<(usize, RequestId)> {
+    /// `libraries`: libraries' symbols too, from servers that need asking
+    /// (`LanguageServer::library_symbols`; D-904).
+    pub fn workspace_symbols(&mut self, query: &str, libraries: bool) -> Vec<(usize, RequestId)> {
         self.cancel_symbols();
         for (s, server) in self.servers.iter().enumerate() {
             if let Some(c) = &server.client {
-                self.symbol_requests.push((s, c.workspace_symbols(query)));
+                let extra = libraries
+                    .then(|| self.specs.get(server.spec))
+                    .flatten()
+                    .and_then(|spec| spec.library_symbols.as_ref());
+                self.symbol_requests
+                    .push((s, c.workspace_symbols_with(query, extra)));
             }
         }
         self.symbol_requests.clone()
@@ -3745,8 +3752,17 @@ impl Analysis {
                 {
                     self.action_resolving = None;
                 }
-                self.symbol_requests
-                    .retain(|&(srv, r)| !(srv == s && r == id));
+                // A server that can't answer (no `workspace/symbol`)
+                // answers nothing: Search Everywhere stops waiting on it
+                // (D-904; it said "Searching…" for good).
+                if let Some(i) = self
+                    .symbol_requests
+                    .iter()
+                    .position(|&(srv, r)| srv == s && r == id)
+                {
+                    self.symbol_requests.remove(i);
+                    self.symbol_results.push((s, id, Vec::new()));
+                }
                 for doc in self.docs.values_mut() {
                     if doc.pull == Some(id) {
                         doc.pull = None;

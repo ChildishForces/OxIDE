@@ -46,15 +46,18 @@ pub enum SearchScope {
     Files,
     Symbols,
     Actions,
+    /// The project's text (D-904).
+    Text,
 }
 
 impl SearchScope {
-    pub const ALL: [SearchScope; 5] = [
+    pub const ALL: [SearchScope; 6] = [
         SearchScope::All,
         SearchScope::Classes,
         SearchScope::Files,
         SearchScope::Symbols,
         SearchScope::Actions,
+        SearchScope::Text,
     ];
 
     pub fn title(self) -> &'static str {
@@ -64,6 +67,16 @@ impl SearchScope {
             SearchScope::Files => "Files",
             SearchScope::Symbols => "Symbols",
             SearchScope::Actions => "Actions",
+            SearchScope::Text => "Text",
+        }
+    }
+
+    /// The popup's check box on this tab (D-904): what it widens the
+    /// search to.
+    pub fn widen_title(self) -> &'static str {
+        match self {
+            SearchScope::Actions => "Include disabled actions",
+            _ => "Include non-project items",
         }
     }
 }
@@ -103,6 +116,9 @@ pub enum SearchEvent {
         generation: u64,
         tab: usize,
         text: String,
+        /// The check box: non-project items (disabled actions on the
+        /// Actions tab) included.
+        everywhere: bool,
     },
     /// An item was chosen (the popup has closed).
     Accept { tab: usize, id: u64 },
@@ -124,7 +140,17 @@ pub fn open(
     restore_focus: Option<WidgetId>,
 ) -> WidgetId {
     let x = ((window_width - WIDTH) / 2.0).max(0.0).round();
-    let popup = SearchPopup::new(tabs, tab, outbox, restore_focus);
+    // The check box's title per tab, where the tabs are the scopes'.
+    let widen = tabs
+        .iter()
+        .map(|t| {
+            SearchScope::ALL
+                .iter()
+                .find(|s| s.title() == t)
+                .map_or_else(String::new, |s| s.widen_title().to_string())
+        })
+        .collect();
+    let popup = SearchPopup::new(tabs, tab, outbox, restore_focus).with_widen_titles(widen);
     let id = tree.show_overlay(
         popup,
         Rect::new(x, 60.0, WIDTH, 0.0),
@@ -179,6 +205,11 @@ pub struct SearchPopup {
     restore_focus: Option<WidgetId>,
     bounds: Rect,
     tab_rects: Vec<Rect>,
+    /// The check box at the tabs' right (D-904), and where it was drawn;
+    /// its title per tab.
+    everywhere: bool,
+    everywhere_rect: Rect,
+    widen_titles: Vec<String>,
 }
 
 impl SearchPopup {
@@ -206,6 +237,9 @@ impl SearchPopup {
             restore_focus,
             bounds: Rect::default(),
             tab_rects: Vec::new(),
+            everywhere: false,
+            everywhere_rect: Rect::default(),
+            widen_titles: Vec::new(),
         };
         this.send_query();
         this
@@ -221,6 +255,34 @@ impl SearchPopup {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// The check box's titles, a tab each (none: no check box).
+    pub fn with_widen_titles(mut self, titles: Vec<String>) -> Self {
+        self.widen_titles = titles;
+        self
+    }
+
+    /// Whether the check box is ticked.
+    pub fn everywhere(&self) -> bool {
+        self.everywhere
+    }
+
+    /// Tick or untick the check box (a click): search again.
+    fn toggle_everywhere(&mut self, cx: &mut EventCx) {
+        let r = self.flip_everywhere();
+        cx.set_needs_display_in(r);
+        cx.accessibility_changed();
+    }
+
+    /// Tick or untick the check box and search again (its shortcut pressed
+    /// again, as IntelliJ's ⌘O twice): the rect to repaint.
+    pub fn flip_everywhere(&mut self) -> Rect {
+        self.everywhere = !self.everywhere;
+        self.generation += 1;
+        self.user_selected = false;
+        self.send_query();
+        self.tabs_rect()
     }
 
     /// Titles of the selectable items, in order (for tests).
@@ -247,6 +309,7 @@ impl SearchPopup {
             generation: self.generation,
             tab: self.tab,
             text: self.input.text.clone(),
+            everywhere: self.everywhere,
         });
     }
 
@@ -604,6 +667,44 @@ impl Widget for SearchPopup {
             self.tab_rects.push(r);
             x += w;
         }
+        // The check box, at the right (D-904).
+        self.everywhere_rect = Rect::default();
+        if let Some(title) = self.widen_titles.get(self.tab).filter(|t| !t.is_empty()) {
+            let small = ui_style(12.0);
+            let label = cx
+                .text
+                .shape_line(title, &[], theme::TEXT_MUTED.get(), &small, s);
+            let w = 16.0 + 6.0 + label.width / s;
+            let right = b.x + b.w - 14.0;
+            let r = Rect::new(right - w, b.y + 4.0, w, TABS_H - 4.0);
+            if r.x > x {
+                let bx = Rect::new(r.x, r.y + (r.h - 14.0) / 2.0, 14.0, 14.0);
+                if self.everywhere {
+                    cx.scene
+                        .quad(Quad::fill(bx, theme::CHECKED.get()).rounded(3.0));
+                    let mark = cx
+                        .text
+                        .shape_line("✓", &[], theme::TEXT_ON_ACCENT.get(), &small, s);
+                    cx.text.paint_line(
+                        cx.scene,
+                        &mark,
+                        (
+                            bx.x + (14.0 - mark.width / s) / 2.0,
+                            bx.y + (14.0 - mark.height / s) / 2.0,
+                        ),
+                    );
+                } else {
+                    cx.scene.quad(
+                        Quad::fill(bx, theme::CHECKBOX.get())
+                            .rounded(3.0)
+                            .border(1.0, theme::CHECKBOX_BORDER.get()),
+                    );
+                }
+                let y = r.y + (r.h - label.height / s) / 2.0 - 1.0;
+                cx.text.paint_line(cx.scene, &label, (bx.x + 20.0, y));
+                self.everywhere_rect = r;
+            }
+        }
         cx.scene.quad(Quad::fill(
             Rect::new(b.x + 1.0, b.y + TABS_H - 1.0, b.w - 2.0, 1.0),
             theme::BORDER.get(),
@@ -771,10 +872,18 @@ impl Widget for SearchPopup {
                 self.edited(cx, r)
             }
             Event::MouseDown { pos, .. } => {
+                let e = self.everywhere_rect;
                 if let Some(t) = self.tab_rects.iter().position(|r| {
                     pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h
                 }) {
                     self.set_tab(cx, t);
+                } else if e.w > 0.0
+                    && pos.0 >= e.x
+                    && pos.0 < e.x + e.w
+                    && pos.1 >= e.y
+                    && pos.1 < e.y + e.h
+                {
+                    self.toggle_everywhere(cx);
                 } else if let Some(row) = self.row_at(pos.1) {
                     self.select(cx, row);
                     self.accept(cx);
@@ -951,7 +1060,8 @@ mod tests {
             vec![SearchEvent::Query {
                 generation: 1,
                 tab: 0,
-                text: String::new()
+                text: String::new(),
+                everywhere: false,
             }]
         );
         tree.key_event(&Event::Ime(Ime::Commit("ma".into())));
@@ -962,13 +1072,28 @@ mod tests {
             Some(&SearchEvent::Query {
                 generation: 3,
                 tab: 1,
-                text: "ma".into()
+                text: "ma".into(),
+                everywhere: false,
             })
         );
         let p = tree.get_mut_quiet::<SearchPopup>(id).unwrap();
         assert_eq!((p.tab(), p.generation()), (1, 3));
+        // The check box (D-904): flipped, it asks again with it.
+        let p = tree.get_mut::<SearchPopup>(id).unwrap();
+        p.flip_everywhere();
+        assert!(p.everywhere());
+        assert_eq!(
+            outbox.borrow_mut().drain(..).next_back(),
+            Some(SearchEvent::Query {
+                generation: 4,
+                tab: 1,
+                text: "ma".into(),
+                everywhere: true,
+            })
+        );
+        let p = tree.get_mut_quiet::<SearchPopup>(id).unwrap();
         // Results for an older query are dropped.
-        assert!(p.set_results(2, results(2)).is_none());
+        assert!(p.set_results(3, results(3)).is_none());
         assert!(p.item_titles().is_empty());
     }
 

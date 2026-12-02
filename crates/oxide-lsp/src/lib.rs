@@ -1875,10 +1875,22 @@ impl LspClient {
     /// Search the workspace's symbols by name (`workspace/symbol`).
     /// Answered as [`LspEvent::WorkspaceSymbols`] with this id.
     pub fn workspace_symbols(&self, query: &str) -> RequestId {
+        self.workspace_symbols_with(query, None)
+    }
+
+    /// `workspace/symbol` with more parameters merged in (a server's own,
+    /// such as one asking for libraries' symbols too; D-904).
+    pub fn workspace_symbols_with(&self, query: &str, extra: Option<&Value>) -> RequestId {
         let id = self.next_id(Pending::WorkspaceSymbols(Instant::now()));
+        let mut params = json!({ "query": query });
+        if let (Some(Value::Object(more)), Some(p)) = (extra, params.as_object_mut()) {
+            for (k, v) in more {
+                p.insert(k.clone(), v.clone());
+            }
+        }
         self.send(json!({
             "jsonrpc": "2.0", "id": id, "method": "workspace/symbol",
-            "params": { "query": query },
+            "params": params,
         }));
         id
     }

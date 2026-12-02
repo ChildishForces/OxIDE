@@ -80,6 +80,7 @@ impl Language for Hcl {
                 consent: None,
                 companion: None,
                 settings_for: None,
+                library_symbols: None,
             }],
             comments: vec![CommentContribution {
                 extensions: ALL.to_vec(),

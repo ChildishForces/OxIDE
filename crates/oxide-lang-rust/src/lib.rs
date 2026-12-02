@@ -233,6 +233,12 @@ impl Language for Rust {
                 consent: None,
                 companion: None,
                 settings_for: None,
+                // Search Everywhere's "Include non-project items" (D-904):
+                // rust-analyzer's own `workspace/symbol` scope, which
+                // leaves dependencies out unless asked.
+                library_symbols: Some(serde_json::json!({
+                    "searchScope": "workspaceAndDependencies"
+                })),
             }],
             gutter_links: Vec::new(),
             editor_toolbars: Vec::new(),

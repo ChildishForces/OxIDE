@@ -249,6 +249,7 @@ impl Language for TypeScript {
                     consent: None,
                     companion: None,
                     settings_for: None,
+                    library_symbols: None,
                 },
                 LanguageServer {
                     // TypeScript 6 beside 7 (D-519): its refactorings and fixes
@@ -284,6 +285,7 @@ impl Language for TypeScript {
                     consent: None,
                     companion: Some(Companion { diagnostics: false }),
                     settings_for: None,
+                    library_symbols: None,
                 },
             ],
             symbol_icons: ["JavaScript", "TypeScript", "TSX"]

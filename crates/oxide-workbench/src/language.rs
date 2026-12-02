@@ -1784,6 +1784,11 @@ pub struct LanguageServer {
     /// (D-523: the project's Python interpreter, for pyright to find its
     /// packages). `None` from it: `settings` alone.
     pub settings_for: Option<fn(&Path) -> Option<serde_json::Value>>,
+    /// More `workspace/symbol` parameters for Search Everywhere's "Include
+    /// non-project items" (D-904), for a server that leaves libraries out
+    /// unless asked (rust-analyzer's `searchScope`). `None`: asked as
+    /// usual, and whatever it gives outside the project is shown.
+    pub library_symbols: Option<serde_json::Value>,
 }
 
 /// What a companion server ([`LanguageServer::companion`]) is asked for.
@@ -2302,6 +2307,7 @@ mod tests {
             consent: None,
             companion: None,
             settings_for: None,
+            library_symbols: None,
         }];
         tune_servers(
             &mut s,

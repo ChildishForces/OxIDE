@@ -87,6 +87,7 @@ impl Language for Docker {
                 consent: None,
                 companion: None,
                 settings_for: None,
+                library_symbols: None,
             }],
             // Run configurations (D-898): Docker Compose, Dockerfile and
             // Docker Image, with ▶s in Compose files and Dockerfiles.

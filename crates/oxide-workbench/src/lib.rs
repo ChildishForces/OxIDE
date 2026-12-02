@@ -11841,7 +11841,7 @@ impl Workbench {
             self.notice = Some(format!("No source for type '{ty}'"));
             return;
         }
-        let asked = self.analysis.workspace_symbols(&name);
+        let asked = self.analysis.workspace_symbols(&name, false);
         if asked.is_empty() {
             self.notice = Some(format!("No source for type '{ty}'"));
             return;
@@ -15455,7 +15455,24 @@ impl Workbench {
 
     /// Answer Search Everywhere and act on a choice.
     fn run_search(&mut self, tree: &mut WidgetTree) {
-        match self.search.poll(tree, &mut self.analysis) {
+        // The Text tab's inputs (D-904): the trigram index, a waker, the
+        // open editors' text when a search starts.
+        self.search.text_index = self.index.as_ref().map(|i| i.handle());
+        if self.search.wake.is_none()
+            && let Some(w) = self.waker.clone()
+        {
+            self.search.wake = Some(std::sync::Arc::new(move || w.wake()));
+        }
+        let docs = self.all_docs();
+        let open_texts = |tree: &mut WidgetTree| {
+            docs.iter()
+                .filter_map(|(e, p)| {
+                    tree.get_mut_quiet::<EditorView>(*e)
+                        .map(|v| (p.clone(), v.buffer.rope().clone()))
+                })
+                .collect()
+        };
+        match self.search.poll(tree, &mut self.analysis, &open_texts) {
             Some(search::Chosen::File(path)) => {
                 self.jump(tree, &path, None);
             }

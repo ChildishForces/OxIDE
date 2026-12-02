@@ -146,6 +146,7 @@ impl Language for Json {
                 consent: None,
                 companion: None,
                 settings_for: None,
+                library_symbols: None,
             }],
             settings: vec![
                 SettingDef::bool("json.schemas.enabled", "Validate against JSON schemas", PAGE, true)

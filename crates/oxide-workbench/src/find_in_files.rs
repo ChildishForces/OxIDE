@@ -1966,6 +1966,56 @@ impl FindInFiles {
 }
 
 /// A hit at `line` (number `n`) of `path`, the match at `bytes`.
+/// Search Everywhere's Text tab (D-904): the first `limit` places
+/// `text` (plain, any case) is in `files`, narrowed by the trigram index
+/// when there is one; open editors' text where `open` has it. Gives up
+/// once `stop` is set (a newer query).
+pub fn text_search(
+    text: &str,
+    files: &[PathBuf],
+    open: &HashMap<PathBuf, ropey::Rope>,
+    index: Option<&oxide_index::Handle>,
+    limit: usize,
+    stop: &AtomicBool,
+) -> Vec<Hit> {
+    let query = Query {
+        text: text.to_string(),
+        ..Default::default()
+    };
+    let Ok(re) = query.regex() else {
+        return Vec::new();
+    };
+    let plan = oxide_index::plan(&query.text, false, false);
+    let narrowed: Option<std::collections::HashSet<PathBuf>> = index
+        .and_then(|h| h.candidates(&plan))
+        .flatten()
+        .map(|c| c.into_iter().collect());
+    let mut out = Vec::new();
+    for path in files {
+        if stop.load(Ordering::Relaxed) || out.len() >= limit {
+            break;
+        }
+        if narrowed
+            .as_ref()
+            .is_some_and(|n| !n.contains(path) && !open.contains_key(path))
+        {
+            continue;
+        }
+        let Some(t) = text_of(path, open) else {
+            continue;
+        };
+        for (n, line) in t.lines().enumerate() {
+            for m in re.find_iter(line).filter(|m| !m.is_empty()) {
+                out.push(hit(path, n as u32, line, m.range()));
+                if out.len() >= limit {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
 fn hit(path: &Path, n: u32, line: &str, bytes: Range<usize>) -> Hit {
     let col = |b: usize| line[..b].encode_utf16().count() as u32;
     // The row shows the line from its first non-blank, at most

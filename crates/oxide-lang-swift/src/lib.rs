@@ -120,6 +120,7 @@ impl Language for Swift {
                 consent: None,
                 companion: None,
                 settings_for: None,
+                library_symbols: None,
             }],
             symbol_icons: vec![SymbolIcons {
                 grammar: "Swift",

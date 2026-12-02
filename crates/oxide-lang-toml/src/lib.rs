@@ -163,6 +163,7 @@ impl Language for Toml {
                 consent: None,
                 companion: None,
                 settings_for: None,
+                library_symbols: None,
             }],
             settings: vec![
                 SettingDef::bool("toml.schemas.enabled", "Validate against JSON schemas", PAGE, true)

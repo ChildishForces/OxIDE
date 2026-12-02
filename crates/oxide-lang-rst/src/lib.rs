@@ -81,6 +81,7 @@ impl Language for Rst {
                 consent: None,
                 companion: None,
                 settings_for: None,
+                library_symbols: None,
             }],
             comments: vec![CommentContribution {
                 extensions: EXTENSIONS.to_vec(),

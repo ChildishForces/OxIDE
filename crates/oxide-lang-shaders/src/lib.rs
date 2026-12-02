@@ -115,6 +115,7 @@ impl Language for Shaders {
                     consent: None,
                     companion: None,
                     settings_for: None,
+                    library_symbols: None,
                 },
                 LanguageServer {
                     language_id: "glsl",
@@ -143,6 +144,7 @@ impl Language for Shaders {
                     consent: None,
                     companion: None,
                     settings_for: None,
+                    library_symbols: None,
                 },
             ],
             // Drawn live beside the editor (D-552 to D-555): vertex and

@@ -210,6 +210,7 @@ impl Language for Java {
                 consent: None,
                 companion: None,
                 settings_for: None,
+                library_symbols: None,
             }],
             server_config: vec![ServerConfig {
                 language: "java",

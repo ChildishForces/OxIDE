@@ -36,6 +36,7 @@ use crate::analysis::Analysis;
 const FILE: u64 = 1 << 60;
 const SYMBOL: u64 = 2 << 60;
 const ACTION: u64 = 3 << 60;
+const TEXT: u64 = 4 << 60;
 const INDEX: u64 = (1 << 60) - 1;
 
 /// How many of each kind the All tab shows; the other tabs show up to
@@ -167,7 +168,23 @@ struct Open {
     /// Waiting for: files from the matcher, symbols from servers.
     files_pending: bool,
     symbols_pending: bool,
+    /// The check box (D-904): non-project items, disabled actions.
+    everywhere: bool,
+    /// The Text tab's matches, its search running (stopped by setting
+    /// it), and their channel.
+    text_hits: Vec<crate::find_in_files::Hit>,
+    text_job: Option<TextJob>,
 }
+
+/// A Text tab search on a worker (D-904).
+struct TextJob {
+    generation: u64,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    rx: Receiver<Vec<crate::find_in_files::Hit>>,
+}
+
+/// How many matches the Text tab lists.
+const TEXT_MAX: usize = 200;
 
 pub struct Search {
     root: PathBuf,
@@ -178,6 +195,10 @@ pub struct Search {
     open: Option<Open>,
     /// The index was ready the last time results were pushed.
     index_seen: bool,
+    /// The project's trigram index (ADR 0012), for the Text tab.
+    pub text_index: Option<oxide_index::Handle>,
+    /// Wakes the UI thread when a Text search is done.
+    pub wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Search {
@@ -217,6 +238,8 @@ impl Search {
             matcher: None,
             open: None,
             index_seen: false,
+            text_index: None,
+            wake: None,
         }
     }
 
@@ -293,6 +316,22 @@ impl Search {
         window_width: f32,
         restore_focus: Option<WidgetId>,
     ) {
+        let tab = SearchScope::ALL
+            .iter()
+            .position(|s| *s == scope)
+            .unwrap_or(0);
+        // Its shortcut again, on the same tab: the check box flips
+        // (IntelliJ's ⌘O twice; D-904).
+        if let Some(o) = &self.open
+            && tree.overlays().contains(&o.popup)
+            && let Some(p) = tree.get_mut::<SearchPopup>(o.popup)
+            && p.tab() == tab
+            && scope != SearchScope::All
+        {
+            let r = p.flip_everywhere();
+            tree.invalidate(r);
+            return;
+        }
         if let Some(o) = self.open.take() {
             tree.close_overlay(o.popup);
         }
@@ -301,10 +340,6 @@ impl Search {
             .iter()
             .map(|s| s.title().to_string())
             .collect();
-        let tab = SearchScope::ALL
-            .iter()
-            .position(|s| *s == scope)
-            .unwrap_or(0);
         let popup =
             search_popup::open(tree, tabs, tab, outbox.clone(), window_width, restore_focus);
         self.open = Some(Open {
@@ -319,12 +354,22 @@ impl Search {
             symbols: Vec::new(),
             files_pending: false,
             symbols_pending: false,
+            everywhere: false,
+            text_hits: Vec::new(),
+            text_job: None,
         });
     }
 
     /// Each frame and on wake: answer queries, collect results, and return
     /// what the user chose, if anything.
-    pub fn poll(&mut self, tree: &mut WidgetTree, analysis: &mut Analysis) -> Option<Chosen> {
+    /// `open_texts` gives the open editors' text, asked only when a Text
+    /// search starts.
+    pub fn poll(
+        &mut self,
+        tree: &mut WidgetTree,
+        analysis: &mut Analysis,
+        open_texts: &dyn Fn(&mut WidgetTree) -> std::collections::HashMap<PathBuf, ropey::Rope>,
+    ) -> Option<Chosen> {
         let o = self.open.as_mut()?;
         // Closed: by a choice, Escape or a click outside.
         if !tree.overlays().contains(&o.popup) {
@@ -344,13 +389,56 @@ impl Search {
                 generation,
                 tab,
                 text,
+                everywhere,
             } = e
             {
                 o.generation = generation;
                 o.tab = tab;
                 o.query = text.trim().to_string();
+                o.everywhere = everywhere;
                 o.files.clear();
                 o.symbols.clear();
+                o.text_hits.clear();
+                // The Text tab: the project's text, on a worker (D-904).
+                if let Some(j) = o.text_job.take() {
+                    j.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                if SearchScope::ALL[tab] == SearchScope::Text && !o.query.is_empty() {
+                    let files: Vec<PathBuf> = {
+                        let index = self.index.read().unwrap();
+                        index.paths.iter().map(|p| self.root.join(p)).collect()
+                    };
+                    let open = open_texts(tree);
+                    let (tx, rx) = channel();
+                    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let (query, index, halt, wake) = (
+                        o.query.clone(),
+                        self.text_index.clone(),
+                        stop.clone(),
+                        self.wake.clone(),
+                    );
+                    let _ = std::thread::Builder::new()
+                        .name("search-text".into())
+                        .spawn(move || {
+                            let hits = crate::find_in_files::text_search(
+                                &query,
+                                &files,
+                                &open,
+                                index.as_ref(),
+                                TEXT_MAX,
+                                &halt,
+                            );
+                            let _ = tx.send(hits);
+                            if let Some(w) = wake {
+                                w();
+                            }
+                        });
+                    o.text_job = Some(TextJob {
+                        generation,
+                        stop,
+                        rx,
+                    });
+                }
                 let scope = SearchScope::ALL[tab];
                 let wants_files = matches!(scope, SearchScope::All | SearchScope::Files);
                 let wants_symbols = matches!(
@@ -368,7 +456,7 @@ impl Search {
                 o.symbols_pending = false;
                 analysis.cancel_symbols();
                 if wants_symbols && !o.query.is_empty() && analysis.has_servers() {
-                    analysis.workspace_symbols(&o.query);
+                    analysis.workspace_symbols(&o.query, o.everywhere);
                     o.symbols_pending = true;
                 }
                 changed = true;
@@ -395,11 +483,23 @@ impl Search {
                 o.files_pending = true;
             }
         }
+        // The Text tab's matches.
+        if let Some(j) = &o.text_job
+            && let Ok(hits) = j.rx.try_recv()
+        {
+            if j.generation == o.generation {
+                o.text_hits = hits;
+                changed = true;
+            }
+            o.text_job = None;
+        }
         // Symbols, from every server, merged. Project symbols only, like
-        // IntelliJ's default (libraries need "include non-project items").
+        // IntelliJ's default; libraries' too with "include non-project
+        // items" (D-904).
         for (_, _, symbols) in std::mem::take(&mut analysis.symbol_results) {
             for s in symbols {
-                if !uri_to_path(&s.uri).is_some_and(|p| p.starts_with(&self.root)) {
+                if !o.everywhere && !uri_to_path(&s.uri).is_some_and(|p| p.starts_with(&self.root))
+                {
                     continue;
                 }
                 if o.symbols
@@ -437,6 +537,10 @@ impl Search {
                 let rel = self.index.read().unwrap().paths.get(i).cloned()?;
                 Some(Chosen::File(self.root.join(rel)))
             }
+            TEXT => {
+                let h = o.text_hits.get(i)?;
+                Some(Chosen::Position(h.path.clone(), h.line, h.start))
+            }
             SYMBOL => {
                 let (s, _, _) = o.symbols.get(i)?;
                 let path = uri_to_path(&s.uri)?;
@@ -472,11 +576,10 @@ impl Search {
                     let path = uri_to_path(&s.uri);
                     let rel = path
                         .as_deref()
-                        .map(|p| {
-                            p.strip_prefix(&self.root)
-                                .unwrap_or(p)
-                                .display()
-                                .to_string()
+                        .map(|p| match p.strip_prefix(&self.root) {
+                            Ok(rel) => rel.display().to_string(),
+                            // A library's (D-904): under `~` where it is.
+                            Err(_) => crate::trust::display(p),
                         })
                         .unwrap_or_default();
                     let line = s
@@ -570,6 +673,9 @@ impl Search {
                 .actions
                 .iter()
                 .enumerate()
+                // Disabled actions only with the check box (IntelliJ's
+                // "Include disabled actions"; D-904).
+                .filter(|(_, a)| a.enabled || o.everywhere)
                 .filter_map(|(i, a)| {
                     if o.query.is_empty() {
                         return Some((i, 0, Vec::new()));
@@ -606,10 +712,46 @@ impl Search {
             });
         }
 
-        let waiting = o.files_pending || o.symbols_pending || !index.ready;
+        // Text: each match's line, the file and line at the right.
+        if scope == SearchScope::Text {
+            // A line once, every match in it highlighted (its first
+            // match is where choosing it goes).
+            let mut items: Vec<SearchItem> = Vec::new();
+            let mut last: Option<(&Path, u32)> = None;
+            for (i, h) in o.text_hits.iter().enumerate() {
+                if last == Some((h.path.as_path(), h.line))
+                    && let Some(prev) = items.last_mut()
+                    && prev.title == h.text
+                {
+                    prev.matches.push(h.in_text.clone());
+                    continue;
+                }
+                last = Some((h.path.as_path(), h.line));
+                let rel = h.path.strip_prefix(&self.root).unwrap_or(&h.path);
+                let name = rel.to_string_lossy();
+                items.push(SearchItem {
+                    id: TEXT | i as u64,
+                    title: h.text.clone(),
+                    matches: vec![h.in_text.clone()],
+                    detail: String::new(),
+                    hint: format!("{name}:{}", h.line + 1),
+                    badge: Some(file_badge(&name)),
+                    enabled: true,
+                    action: None,
+                });
+            }
+            sections.push(SearchSection {
+                title: "Text".into(),
+                items,
+            });
+        }
+
+        let waiting = o.files_pending || o.symbols_pending || o.text_job.is_some() || !index.ready;
         let empty_text = if o.query.is_empty() {
             match scope {
-                SearchScope::Classes | SearchScope::Symbols => "Type to search".to_string(),
+                SearchScope::Classes | SearchScope::Symbols | SearchScope::Text => {
+                    "Type to search".to_string()
+                }
                 _ => "No recent files".to_string(),
             }
         } else if waiting {
@@ -742,6 +884,7 @@ mod tests {
         let root = tree.add(Panel::new(Default::default()));
         tree.set_root(root);
         let mut analysis = Analysis::new(Vec::new());
+        let none = |_: &mut WidgetTree| std::collections::HashMap::new();
         search.open(
             &mut tree,
             SearchScope::Files,
@@ -755,7 +898,7 @@ mod tests {
         let popup = search.open.as_ref().unwrap().popup;
         let deadline = Instant::now() + Duration::from_secs(5);
         let titles = loop {
-            assert!(search.poll(&mut tree, &mut analysis).is_none());
+            assert!(search.poll(&mut tree, &mut analysis, &none).is_none());
             let p = tree.get_mut_quiet::<SearchPopup>(popup).unwrap();
             let t: Vec<String> = p.item_titles().iter().map(|s| s.to_string()).collect();
             if !t.is_empty() || Instant::now() > deadline {
@@ -766,10 +909,68 @@ mod tests {
         assert_eq!(titles, ["todos.rs"], "the excluded copy is left out");
         tree.perform_action(&actions::INSERT_NEWLINE);
         assert_eq!(
-            search.poll(&mut tree, &mut analysis),
+            search.poll(&mut tree, &mut analysis, &none),
             Some(Chosen::File(dir.join("src/routes/todos.rs")))
         );
         assert!(search.open.is_none());
+        // The Text tab (D-904): a line holding the text, chosen at the
+        // match.
+        std::fs::write(
+            dir.join("src/state.rs"),
+            "struct State;\nfn todo_count() {}\n",
+        )
+        .unwrap();
+        search.open(
+            &mut tree,
+            SearchScope::Text,
+            Vec::new(),
+            Vec::new(),
+            1200.0,
+            None,
+        );
+        tree.layout((1200.0, 800.0), 1.0, &mut oxide_render::TextSystem::new());
+        tree.key_event(&oxide_ui::kit::Event::Ime(Ime::Commit("TODO_c".into())));
+        let popup = search.open.as_ref().unwrap().popup;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let titles = loop {
+            assert!(search.poll(&mut tree, &mut analysis, &none).is_none());
+            let p = tree.get_mut_quiet::<SearchPopup>(popup).unwrap();
+            let t: Vec<String> = p.item_titles().iter().map(|s| s.to_string()).collect();
+            if !t.is_empty() || Instant::now() > deadline {
+                break t;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(titles, ["fn todo_count() {}"], "any case");
+        // Its shortcut again: the check box, not another popup.
+        search.open(
+            &mut tree,
+            SearchScope::Text,
+            Vec::new(),
+            Vec::new(),
+            1200.0,
+            None,
+        );
+        assert_eq!(search.open.as_ref().unwrap().popup, popup);
+        assert!(
+            tree.get_mut_quiet::<SearchPopup>(popup)
+                .unwrap()
+                .everywhere()
+        );
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        let chosen = loop {
+            if let Some(c) = search.poll(&mut tree, &mut analysis, &none) {
+                break Some(c);
+            }
+            if Instant::now() > deadline {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(
+            chosen,
+            Some(Chosen::Position(dir.join("src/state.rs"), 1, 3))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

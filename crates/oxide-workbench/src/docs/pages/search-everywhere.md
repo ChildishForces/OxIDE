@@ -3,7 +3,7 @@ id: search-everywhere
 title: Search Everywhere
 group: Navigation
 order: 30
-summary: Finding files, classes, symbols and actions by name with Search Everywhere, Go to Class, File and Symbol, Find Action, Recent Files and Go to Line/Column.
+summary: Finding files, classes, symbols, actions and text with Search Everywhere, including libraries' symbols, Go to Class, File and Symbol, Find Action, Recent Files and Go to Line/Column.
 ---
 Search Everywhere is one popup for finding anything in your project by name: a file, a class, a function or other symbol, or a command. It works as IntelliJ's New UI Search Everywhere does, with the same keys.
 
@@ -38,7 +38,14 @@ The letters matched in each result are highlighted. When nothing matches, the li
 - **Classes** shows types only: classes, structs, enums and interfaces.
 - **Files** shows files in the project.
 - **Symbols** shows every kind of symbol: functions and methods, constants, variables, fields and types.
-- **Actions** shows commands, with each one's shortcut at the right.
+- **Actions** shows commands, with each one's shortcut at the right. Commands that can't run where you are now are left out unless **Include disabled actions** is ticked.
+- **Text** finds text in the project's files, case ignored: each line that holds it, the matches highlighted, with its file and line number at the right. Choosing one opens the file at the match. It's the quick version of [Find in Files](doc:find-replace), which has the options (case, words, regular expressions, scopes).
+
+## Include non-project items
+
+The check box at the popup's top right widens the search. On the Classes, Symbols and All tabs, **Include non-project items** adds symbols defined in libraries your project uses, as far as the language's server can find them (their paths are shown under `~` where they sit). On the Actions tab the box is **Include disabled actions**.
+
+Pressing a tab's command again while the popup is open on that tab ticks or unticks the box, as in IntelliJ: {{action:ide.gotoClass}} twice finds classes in libraries too.
 
 ## How matching works
 
@@ -50,7 +57,7 @@ For files:
 - Put a `/` in the query to match the **path** instead, for example `routes/index` to find `src/routes/index.html` among many `index` files.
 - Files in excluded folders (build output and folders you've marked as excluded) aren't listed. See [Folder kinds](doc:project-view#folder-kinds-sources-tests-and-excluded).
 
-Classes and symbols come from your project's language servers, so they need a language server running for the file types you're searching. Only symbols defined in the project are shown, not those in libraries.
+Classes and symbols come from your project's language servers, so they need a language server running for the file types you're searching. Only symbols defined in the project are shown, unless [Include non-project items](doc:search-everywhere#include-non-project-items) is ticked.
 
 ## Choosing a result
 

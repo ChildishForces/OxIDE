@@ -11781,6 +11781,29 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
     - after Import: the Light theme, 16 px font, no minimap, the margin at 80, and the status bar's "Imported 5 settings from VS Code, and its keymap".
   - **Not checked:** reading the settings of editors actually installed here, which would mean reading your own configuration.
 
+### D-904 · Search Everywhere: the Text tab and Include non-project items (S16)
+
+- **The Text tab** (after Actions, as IntelliJ's):
+  - **What it finds:** the project's text, as a plain query with case ignored. Each line holding it is one row, all its matches highlighted, with `file:line` at the right. Choosing a row opens the file at its first match.
+  - **How:** `find_in_files::text_search` on a worker thread, narrowed by the trigram index (ADR 0012), reading open editors' text where they have it. It lists at most 200 matches and stops when a newer query starts.
+  - **Not in All:** the All tab doesn't search text, so typing there doesn't start a project-wide search each keystroke.
+- **The check box** at the tabs' right, with IntelliJ's titles:
+  - **"Include non-project items":** symbols outside the project are kept. Before, they were always dropped.
+  - **"Include disabled actions"** on the Actions tab: disabled actions are hidden unless it's ticked. Before, they were always shown, greyed.
+  - **Toggling:** a click, or the tab's shortcut pressed again while the popup shows that tab (`SearchPopup::flip_everywhere`; IntelliJ's ⌘O twice). Each change asks again (`SearchEvent::Query::everywhere`).
+- **Libraries' symbols:**
+  - **The server field:** `LanguageServer::library_symbols` holds extra `workspace/symbol` parameters sent when non-project items are wanted (`LspClient::workspace_symbols_with`).
+  - **Rust's:** rust-analyzer's own `{"searchScope": "workspaceAndDependencies"}`, without which it leaves dependencies out.
+  - **Other servers:** none; whatever they return outside the project now shows.
+  - **Paths:** a library's path shows under `~`.
+- **Fixed:** a server answering `workspace/symbol` with an error (one without it; the snapshot's project had such a server running) left Search Everywhere saying "Searching…" for good. An error now counts as an empty answer.
+- **Not done:** library *files* in the Files tab. OxIDE has no model of a project's library roots (IntelliJ's External Libraries) to list them from; that belongs with an External Libraries node, a separate gap.
+- **Checked:**
+  - **Tests:** the popup's check box query (`asks_on_open_typing_and_tab_changes`), and `finds_and_opens_a_file`. The latter now also searches text (any case, chosen at the match's line and column) and flips the box with the shortcut.
+  - **Snapshots** on a copy of `fixtures/axum-service`:
+    - the Text tab for "Router": 8 lines, those with two matches once, both highlighted;
+    - Symbols for "IntoResponse" with the box ticked: axum's and axum-core's `IntoResponse`, `IntoResponseParts` and `IntoResponseHandler` from the Cargo registry. The LSP trace shows the request with `searchScope`.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
