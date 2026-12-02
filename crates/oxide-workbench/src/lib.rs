@@ -9045,7 +9045,7 @@ impl Workbench {
             .map_or(0, |d| d.as_secs() as i64);
         let offset = i64::from(oxide_ui::local_utc_offset());
         let system = diagnostics::system_text(
-            env!("CARGO_PKG_VERSION"),
+            diagnostics::app_version(),
             &self.root_dir,
             self.active_profiles(),
         );
@@ -20095,7 +20095,7 @@ impl Workbench {
         }
         if *action == diagnostics::SUBMIT_BUG || *action == diagnostics::SUBMIT_FEEDBACK {
             let system = diagnostics::system_text(
-                env!("CARGO_PKG_VERSION"),
+                diagnostics::app_version(),
                 &self.root_dir,
                 self.active_profiles(),
             );

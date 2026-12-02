@@ -18,6 +18,14 @@ pub const COLLECT_LOGS: Action = Action::new("ide.collectLogs");
 pub const SUBMIT_BUG: Action = Action::new("ide.submitBugReport");
 pub const SUBMIT_FEEDBACK: Action = Action::new("ide.submitFeedback");
 
+/// OxIDE's version, as the app gave it to the HTTP client (its
+/// User-Agent); "unknown" before (in tests).
+pub fn app_version() -> &'static str {
+    oxide_net::user_agent()
+        .strip_prefix("OxIDE/")
+        .unwrap_or("unknown")
+}
+
 /// Where OxIDE's issues go.
 pub const ISSUES_URL: &str = "https://github.com/ChildishForces/OxIDE/issues/new";
 
