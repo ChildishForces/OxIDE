@@ -55,6 +55,7 @@ pub mod downloads;
 mod editor_commands;
 mod editor_toolbar;
 mod editors;
+pub mod endpoints_window;
 pub mod extensions;
 pub mod external_tools;
 mod external_tools_page;
@@ -1733,6 +1734,12 @@ struct TypeJump {
     found: Vec<oxide_lsp::WorkspaceSymbol>,
 }
 
+type EndpointMenu = (
+    WidgetId,
+    Rc<std::cell::Cell<Option<usize>>>,
+    language::Endpoint,
+);
+
 pub struct Workbench {
     pub root_dir: PathBuf,
     /// The current editor group (where files open and tab actions apply).
@@ -2460,6 +2467,17 @@ pub struct Workbench {
     build: build::Build,
     /// The Services tool window and its providers (D-896).
     service_window: services_window::Services,
+    /// The Endpoints window (D-914), the languages' finders and actions,
+    /// a scan under way, when to scan again (after files change), and an
+    /// endpoint's menu open.
+    endpoints_window: endpoints_window::EndpointsWindow,
+    endpoint_finders: Vec<language::EndpointsContribution>,
+    endpoint_actions: Vec<language::EndpointAction>,
+    endpoints_scan: Option<std::sync::mpsc::Receiver<Vec<language::Endpoint>>>,
+    endpoints_due: Option<std::time::Instant>,
+    /// The Endpoints window's open menu: its id, the item chosen, and
+    /// the endpoint.
+    endpoint_menu: Option<EndpointMenu>,
     /// Builds (D-614): the one under way, and the active profiles' project
     /// builds; their commands for Run Anything (D-618).
     builder: builds::Builder,
@@ -3434,6 +3452,10 @@ impl Workbench {
         // bottom; offered while a profile has some.
         let service_window = services_window::Services::new();
         tool_windows.push(service_window.tool_window());
+        // Endpoints (D-914): the web frameworks' routes, at the bottom;
+        // offered once there are some.
+        let endpoints_window = endpoints_window::EndpointsWindow::new(root_dir.clone());
+        tool_windows.push(endpoints_window.tool_window());
         // Coding agents (ADR 0014): their window on the right; the agents
         // themselves come later (`set_agents`).
         let agents = agents::Agents::new(root_dir.clone(), Vec::new(), None);
@@ -4140,6 +4162,12 @@ impl Workbench {
             debug,
             build,
             service_window,
+            endpoints_window,
+            endpoint_finders: Vec::new(),
+            endpoint_actions: Vec::new(),
+            endpoints_scan: None,
+            endpoints_due: None,
+            endpoint_menu: None,
             builder: builds::Builder::default(),
             project_builds: Vec::new(),
             run_anything: Vec::new(),
@@ -8731,6 +8759,9 @@ impl Workbench {
         } else if *action == services_window::action() {
             // Services (D-896): while a profile provides some.
             self.service_window.any()
+        } else if action.as_str() == "toolwindow.endpoints" {
+            // Endpoints (D-914): once some are found.
+            self.endpoints_window.any()
         } else {
             true
         }
@@ -12339,6 +12370,7 @@ impl Workbench {
                     let nth = gutter.iter().filter(|m| m.0 == l.line).count();
                     let icon = match l.icon {
                         language::GutterLinkIcon::Compare => oxide_ui::icons::vcs_diff(),
+                        language::GutterLinkIcon::Endpoint => oxide_ui::icons::endpoint(),
                     };
                     gutter.push((l.line, icon.clone()));
                     tips.push(((l.line, nth), l.tip.clone()));
@@ -13952,6 +13984,164 @@ impl Workbench {
         self.rename_files = exts;
     }
 
+    /// Languages' own inlay hints (D-914).
+    pub fn set_inlays(&mut self, inlays: Vec<language::InlaysContribution>) {
+        self.analysis.inlay_finders = inlays;
+    }
+
+    /// The languages' endpoint finders and actions (D-914): a scan now.
+    pub fn set_endpoints(
+        &mut self,
+        finders: Vec<language::EndpointsContribution>,
+        actions: Vec<language::EndpointAction>,
+    ) {
+        self.endpoint_finders = finders;
+        self.endpoint_actions = actions;
+        self.endpoints_due = Some(std::time::Instant::now());
+    }
+
+    /// Endpoints (D-914): a scan when one's due, its result taken, the
+    /// window's requests and its menu's choice.
+    fn run_endpoints(&mut self, tree: &mut WidgetTree) {
+        if let Some(rx) = &self.endpoints_scan
+            && let Ok(found) = rx.try_recv()
+        {
+            self.endpoints_scan = None;
+            language::set_endpoints(found.clone());
+            self.endpoints_window.set(found);
+            // The gutter's endpoint marks, again.
+            self.link_marks.clear();
+            self.sync_available(tree, &Action::new("toolwindow.endpoints"));
+        }
+        if self.endpoints_scan.is_none()
+            && !self.endpoint_finders.is_empty()
+            && self
+                .endpoints_due
+                .is_some_and(|t| std::time::Instant::now() >= t)
+        {
+            self.endpoints_due = None;
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (finders, root, waker) = (
+                self.endpoint_finders.clone(),
+                self.root_dir.clone(),
+                self.waker.clone(),
+            );
+            let _ = std::thread::Builder::new()
+                .name("endpoints".into())
+                .spawn(move || {
+                    let mut all: Vec<language::Endpoint> =
+                        finders.iter().flat_map(|f| (f.find)(&root)).collect();
+                    all.sort_by(|a, b| {
+                        (&a.framework, &a.path, &a.method).cmp(&(&b.framework, &b.path, &b.method))
+                    });
+                    let _ = tx.send(all);
+                    if let Some(w) = waker {
+                        w.wake();
+                    }
+                });
+            self.endpoints_scan = Some(rx);
+        } else if let Some(t) = self.endpoints_due {
+            tree.invalidate_at(oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0), t);
+        }
+        for r in self.endpoints_window.sync(tree) {
+            match r {
+                endpoints_window::Request::Open(p, line) => self.jump(tree, &p, Some((line, 0))),
+                endpoints_window::Request::Menu(e, at) => self.endpoint_menu_at(tree, e, at),
+            }
+        }
+        if let Some((overlay, chosen, e)) = self.endpoint_menu.take() {
+            match chosen.get() {
+                Some(i) => {
+                    tree.close_overlay(overlay);
+                    self.endpoint_chosen(tree, &e, i);
+                }
+                None if tree.overlays().contains(&overlay) => {
+                    self.endpoint_menu = Some((overlay, chosen, e))
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// An endpoint's menu (D-914): Go to Handler, Copy URL, then the
+    /// languages' actions.
+    fn endpoint_menu_at(&mut self, tree: &mut WidgetTree, e: language::Endpoint, at: (f32, f32)) {
+        use oxide_ui::kit::widgets::{ContextMenu, MenuEntry, MenuRow};
+        let mut entries = vec![
+            MenuEntry::Item(MenuRow::new("Go to Handler", 0)),
+            MenuEntry::Item(MenuRow::new("Copy URL", 1)),
+        ];
+        if !self.endpoint_actions.is_empty() {
+            entries.push(MenuEntry::Separator);
+        }
+        for (i, a) in self.endpoint_actions.iter().enumerate() {
+            entries.push(MenuEntry::Item(MenuRow::new(a.title, 2 + i)));
+        }
+        let chosen: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
+        let overlay = ContextMenu::show(tree, entries, at, chosen.clone());
+        self.endpoint_menu = Some((overlay, chosen, e));
+    }
+
+    /// An endpoint's URL: the address the code serves at (else
+    /// `http://localhost:8080`) and its path.
+    fn endpoint_url(e: &language::Endpoint) -> String {
+        format!(
+            "{}{}",
+            e.base_url
+                .as_deref()
+                .unwrap_or("http://localhost:8080")
+                .trim_end_matches('/'),
+            e.path
+        )
+    }
+
+    fn endpoint_chosen(&mut self, tree: &mut WidgetTree, e: &language::Endpoint, i: usize) {
+        match i {
+            0 => self.jump(tree, &e.file.clone(), Some((e.line, 0))),
+            1 => {
+                let url = Self::endpoint_url(e);
+                oxide_ui::clipboard::set(&url);
+                self.notice = Some(format!("Copied {url}"));
+            }
+            n => {
+                let Some(a) = self.endpoint_actions.get(n - 2).cloned() else {
+                    return;
+                };
+                match (a.run)(e, &self.root_dir) {
+                    language::EndpointOutcome::Open(p, line) => {
+                        self.jump(tree, &p, Some((line, 0)))
+                    }
+                    language::EndpointOutcome::Notice(s) => self.notice = Some(s),
+                    language::EndpointOutcome::Places(places) => {
+                        if places.is_empty() {
+                            self.notice = Some(format!("No usages of {} {}", e.method, e.path));
+                            return;
+                        }
+                        let rows = places
+                            .iter()
+                            .map(|(p, line, text)| list_popup::Row {
+                                name: format!(
+                                    "{}:{}",
+                                    p.file_name().map_or_else(String::new, |n| n
+                                        .to_string_lossy()
+                                        .into_owned()),
+                                    line + 1
+                                ),
+                                detail: text.trim().to_string(),
+                                icon: Some(self.file_icon(p)),
+                            })
+                            .collect();
+                        let targets = places
+                            .into_iter()
+                            .map(|(p, l, _)| (p, Some(l as usize)))
+                            .collect();
+                        self.show_list(tree, a.title, rows, 0, targets);
+                    }
+                }
+            }
+        }
+    }
+
     /// Languages' status bar choices for the active file (D-906).
     pub fn set_file_status(&mut self, file_status: Vec<language::FileStatus>) {
         self.file_status = file_status;
@@ -14025,6 +14215,12 @@ impl Workbench {
                 if let Err(e) = self.open(tree, &p) {
                     self.notice = Some(format!("Can't open {}: {e}", p.display()));
                 }
+            }
+            // An endpoint (D-914): shown in its window.
+            language::GutterTarget::Endpoint { method, path } => {
+                let action = Action::new("toolwindow.endpoints");
+                self.show_tool_window(tree, &action, true);
+                self.endpoints_window.reveal(tree, &method, &path);
             }
             language::GutterTarget::Compare { older, newer } => {
                 if !newer.is_file() || !older.is_file() {
@@ -17151,6 +17347,16 @@ impl Workbench {
         // (environment files, D-832).
         self.toolbar_files_changed(&paths);
         self.reload_changed(tree, &paths);
+        // Endpoints found again (D-914) once the files rest a second.
+        if paths.iter().any(|p| {
+            let ext = language::file_ext(p).unwrap_or_default();
+            self.endpoint_finders
+                .iter()
+                .any(|f| f.extensions.contains(&ext.as_str()))
+        }) {
+            self.endpoints_due =
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(1));
+        }
         self.analysis.files_changed(&paths);
         // Rerun Automatically (D-625).
         let delay =
@@ -27964,6 +28170,7 @@ impl WindowDelegate for Workbench {
         if self.settings_import.is_some() {
             self.run_settings_import(tree);
         }
+        self.run_endpoints(tree);
         // Toggle Bookmark with Mnemonic's choice (D-905).
         if let Some((popup, editor)) = &self.mnemonic_popup
             && let Some(answer) = popup.take(tree)

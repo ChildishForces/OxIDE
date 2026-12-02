@@ -37,13 +37,14 @@ These come with OxIDE. A language's profile can add more of its own (a build too
 | [Terminal](doc:terminal) | Bottom | {{action:toolwindow.terminal}} |
 | Build | Bottom | {{action:toolwindow.build}} |
 | [Services](#services) | Bottom | {{action:toolwindow.services}} |
+| [Endpoints](#endpoints) | Bottom | {{action:toolwindow.endpoints}} |
 | Notifications | Right | {{action:toolwindow.notifications}} |
 | [Preview](doc:live-preview) | Right | {{action:toolwindow.preview}} |
 | [Agent Sessions](doc:coding-agents) | Right | Its stripe button |
 
 Every tool window is listed in **View ▸ Tool Windows**, and [Find Action](doc:search-everywhere#find-action) finds each by name.
 
-Some tool windows only appear when they have something to show: Find once you've searched, Agent Sessions while a coding agent is turned on, Preview while a profile offers live previews, Services while a tool you've installed puts something in it.
+Some tool windows only appear when they have something to show: Find once you've searched, Agent Sessions while a coding agent is turned on, Preview while a profile offers live previews, Services while a tool you've installed puts something in it, Endpoints while a language finds web endpoints in the project.
 
 ## Services
 
@@ -53,6 +54,16 @@ The Services tool window ({{action:toolwindow.services}}) lists what your instal
 - **On the right:** the selected node's details, as tabs. A tab can be a log that follows its output as it comes, a table (properties, variables, bindings), or text.
 
 The window appears on its stripe only while a tool puts something in it.
+
+## Endpoints
+
+The **Endpoints** tool window lists the project's web endpoints, the routes a web framework's code declares, as a language finds them (see that language's page). They're grouped by framework, each its method and path, with its handler and where it's declared on the right.
+
+- **Type** in the field at the top to filter by method, path or handler.
+- **Enter** or a **double-click** goes to the endpoint's handler.
+- **Right-click** for **Go to Handler**, **Copy URL** (the address the app listens on, with the path), and what languages offer: the HTTP Client's **Generate Request in HTTP Client** (adds a request for it to the `generated-requests.http` scratch file and opens it) and **Find Usages in Requests** (the requests to it in the project's `.http` files).
+
+A handler has an endpoint mark in the gutter; click it to show its endpoint here. The list is found again a second after you change a file it was found in.
 
 ## The stripes
 

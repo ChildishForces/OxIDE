@@ -834,6 +834,11 @@ fn project_window(
     wb.set_pastes(std::mem::take(&mut languages.pastes));
     wb.set_file_status(std::mem::take(&mut languages.file_status));
     wb.set_rename_files(std::mem::take(&mut languages.rename_files));
+    wb.set_inlays(std::mem::take(&mut languages.inlays));
+    wb.set_endpoints(
+        std::mem::take(&mut languages.endpoints),
+        std::mem::take(&mut languages.endpoint_actions),
+    );
     wb.set_keys(std::mem::take(&mut languages.keys));
     wb.set_commands(std::mem::take(&mut languages.commands));
     wb.set_statements(std::mem::take(&mut languages.statements));

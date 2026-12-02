@@ -12011,6 +12011,23 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
     - with evcxr 0.23.0 installed into a scratch folder (`cargo install --root /tmp/...`, not your `~/.cargo`), Open REPL started "Rust REPL" with evcxr's welcome;
     - Send Selection to REPL typed the caret's line (`use serde::…`) and evcxr ran it. It answered "unresolved import", as expected for a binary-only crate.
 
+### D-914 · Web endpoints, and Axum's (S16)
+
+- **Platform:**
+  - **Contributions:** `LanguageContributions::endpoints` (`EndpointsContribution`: `find(root)` → `Endpoint`s: framework, method, path, handler and its place, query parameters, the app's address, and the route's place), `endpoint_actions` (`EndpointAction`: a title and `run(endpoint, root)` → open a place, choose among places, or say something), and `inlays` (`InlaysContribution`: a language's own inlay hints, merged with its server's).
+  - **Finding:** at open and 1 s after a file with a finder's extension changes, on a worker; the result is kept in the global `language::endpoints()` for other languages (`endpoint_matches` matches a URL's path against `{id}`, `:id` and `*rest` segments).
+  - **The Endpoints tool window** (`endpoints_window.rs`, IntelliJ's): grouped by framework, filtered by typing, Enter or a double-click goes to the handler; its menu: Go to Handler, Copy URL, then the languages' actions. Available only while there are endpoints.
+  - **Gutter:** `GutterLinkIcon::Endpoint` and `GutterTarget::Endpoint` (shows it in the window).
+- **Rust's** (`oxide-lang-rust/src/endpoints.rs`), only in projects that use Axum, read with tree-sitter (no server: rust-analyzer has no notion of routes, and RustRover reads the code as well):
+  - `.route(path, get(h).post(h2))`, `routing::get`, `any` (method `*`), `on(MethodFilter::X, h)`; `.nest(prefix, module::f())` and `.merge(f())`, the function found by name and module (the file's stem, or its folder for `mod.rs`); roots are the router functions nobody nests or merges.
+  - Handlers: the function's line (a closure's: the route's); query parameters from `Query<T>`'s struct fields; the address from `SocketAddr::from(([..], PORT))` or a bound `"host:port"`.
+  - Gutter marks on handlers, and an inlay after a route's path when the whole path differs (`"/{id}"` ▸ `/todos/{id}`).
+- **The HTTP Client's** (`oxide-lang-http/src/endpoints.rs`): URL completion (paths, this method's first, with the app's address when the URL has no host yet; query parameters after `?`), Go to Declaration from a URL to its handler, and two endpoint actions: Generate Request in HTTP Client (appends to the `generated-requests.http` scratch file, as RustRover does) and Find Usages in Requests (the project's `.http` files).
+- **Not done:** handlers declared through macros or generic router builders the code doesn't name (`Router::new().route(..)` must be written out); a `state`'s routes added at runtime. Other frameworks (Actix, Rocket, Express) are each a finder away.
+- **Checked:**
+  - **Tests:** `finds_nested_routes_handlers_and_queries` (on `fixtures/axum-service`: the six endpoints, `list`'s file and query fields, the address), `merges_and_paths_join`, `completes_and_navigates_urls`, `lists_filters_and_opens_endpoints`.
+  - **Live,** on a copy of `fixtures/axum-service`: the window listed GET /health (its route line, `mod.rs:10`), GET/POST /todos and GET/PATCH/DELETE /todos/{id} with handlers; handlers had gutter marks and the nested routes `/todos` and `/todos/{id}` inlays. In `api.http`, `PATCH /t` completed the three paths (after a fix: the filter text is the path, not the whole URL, so `t` doesn't match "health" first), `?d` completed `done`, Go to Declaration on `DELETE http://localhost:3000/todos/1` opened `todos.rs` at 41:1 (`remove`); the menu's Generate Request wrote `GET http://localhost:3000/todos?done=&tag=&limit=` to the scratch and opened it, and Find Usages in Requests listed `api.http:1`.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

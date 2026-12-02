@@ -442,6 +442,7 @@ mod tests {
             "git",
             "pullRequests",
             "services",
+            "endpoints",
         ] {
             registry.register_owned(Action(format!("toolwindow.{id}").into()), id.into());
         }

@@ -9,6 +9,8 @@
 //! - **Hover:** a variable's value, and where it comes from.
 //! - **Go to Declaration:** a variable to its `@name =` line or its
 //!   environment file's entry; a `<> file` reference to the response.
+//! - **Endpoints** (D-914): a request line's URL completes from the
+//!   project's endpoints and goes to its handler (`endpoints.rs`).
 
 use std::collections::HashMap;
 use std::io::{BufReader, Read, Write};
@@ -265,6 +267,33 @@ impl Server {
         let word_start = line_start + before.len() - before.trim_start().len();
         // A request line's method.
         let is_request_line = in_request.is_none_or(|r| r.method_line >= line);
+        // Its URL: the project's endpoints (D-914).
+        if is_request_line
+            && let Some((method, typed)) = before.trim_start().split_once(' ')
+            && !method.is_empty()
+            && method.chars().all(|c| c.is_ascii_uppercase())
+            && !typed.trim_start().contains(' ')
+        {
+            let typed = typed.trim_start();
+            let start = at - typed.len();
+            let all = oxide_workbench::language::endpoints();
+            return crate::endpoints::url_completions(&all, method, typed)
+                .into_iter()
+                .enumerate()
+                .map(|(i, (label, url, detail))| {
+                    // Matched by the path's words (what the editor takes
+                    // as typed), in this method's order.
+                    json!({
+                        "label": label,
+                        "kind": 17,
+                        "detail": detail,
+                        "filterText": label.trim_start_matches('/'),
+                        "sortText": format!("{i:04}"),
+                        "textEdit": { "range": range_json(text, start..at), "newText": url },
+                    })
+                })
+                .collect();
+        }
         if is_request_line
             && !before.trim_start().contains(' ')
             && !before.trim_start().starts_with(['#', '/', '@', '<', '>'])
@@ -406,6 +435,14 @@ impl Server {
                 crate::run::history_dir(&root)?.join(name)
             };
             return target.is_file().then(|| location_at(&target, 0));
+        }
+        // A request's URL: its endpoint's handler (D-914).
+        if Self::variable_around(text, at).is_none()
+            && let Some((method, url)) = crate::endpoints::request_line(line)
+        {
+            let all = oxide_workbench::language::endpoints();
+            return crate::endpoints::handler_for(&all, method, url)
+                .map(|(f, l)| location_at(&f, l as usize));
         }
         let (name, _) = Self::variable_around(text, at)?;
         let file = parse(text);

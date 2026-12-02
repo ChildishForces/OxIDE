@@ -441,9 +441,9 @@ Done: D-869 to D-878.
 - [x] Refactorings (§5 JavaScript; Medium; D-912)
 - [x] Inlay hints for JS/TS (§5 JavaScript; Medium; D-909)
 - [x] Rust REPL (evcxr) (§6 Rust REPL console; Medium; D-913)
-- [ ] URL path and query completion for Axum routes (§6 Axum / web framework endpoints; Medium)
-- [ ] Go to endpoint definition/usages and route inlay hints (§6 Axum / web framework endpoints; Medium)
-- [ ] Endpoints tool window (§6 Axum / web framework endpoints; Medium)
+- [x] URL path and query completion for Axum routes (§6 Axum / web framework endpoints; Medium; D-914)
+- [x] Go to endpoint definition/usages and route inlay hints (§6 Axum / web framework endpoints; Medium; D-914)
+- [x] Endpoints tool window (§6 Axum / web framework endpoints; Medium; D-914)
 
 ### S17. Remote development
 

@@ -114,6 +114,14 @@ In a scratch file, each run adds a `<> file` line under its request, newest firs
 - {{action:http.convertFromCurl}} (the toolbar's **Convert cURL**) asks for a command (the clipboard's, if it holds one) and adds its request.
 - {{action:http.copyAsCurl}} puts the request at the caret on the clipboard as a cURL command, its variables filled in from the chosen environment.
 
+## Endpoints
+
+When a language finds the project's web endpoints (Rust's Axum routes, for example; they're listed in the [Endpoints](doc:tool-windows#endpoints) tool window):
+
+- **Completion** of a request's URL offers the endpoints' paths, this request's method's first. With nothing before the path yet, the address the app listens on is added (`http://localhost:3000/todos`); after a host or `{{=host}}` only the path. After `?`, the handler's query parameters that aren't in the URL yet.
+- **Go to Declaration** ({{action:editor.gotoDeclaration}}) on a request's URL goes to its endpoint's handler: `/todos/42` matches `/todos/{id}`.
+- In the Endpoints window's menu, **Generate Request in HTTP Client** adds a request for the endpoint to the `generated-requests.http` scratch file, and **Find Usages in Requests** lists the requests to it in the project's request files.
+
 ## HTTP scratch files
 
 {{action:ide.newScratchFile}} ▸ **HTTP Request** makes a request file among your scratch files, outside any project (see [Scratch files](doc:project-view#scratch-files)). It runs as any request file does, with the open project's environments.

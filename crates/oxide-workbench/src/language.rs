@@ -164,6 +164,15 @@ pub struct LanguageContributions {
     pub pastes: Vec<PasteContribution>,
     /// Status bar choices for its files (D-906: the JSON schema in use).
     pub file_status: Vec<FileStatus>,
+    /// Its web frameworks' endpoints (D-914: Axum's routes), for the
+    /// Endpoints tool window, request files' completion and navigation.
+    pub endpoints: Vec<EndpointsContribution>,
+    /// What it does with any language's endpoints (D-914: request files'
+    /// Generate Request and usages), in the Endpoints window's menu.
+    pub endpoint_actions: Vec<EndpointAction>,
+    /// Inlay hints of its own (D-914: Axum's routes' whole paths), shown
+    /// with the language server's.
+    pub inlays: Vec<InlaysContribution>,
     /// Extensions whose files are named after what they declare (D-912: a
     /// TypeScript file and its class): renaming a symbol named as its file
     /// renames the file too.
@@ -804,6 +813,8 @@ pub struct GutterLink {
 pub enum GutterLinkIcon {
     /// Compare (IntelliJ's diff icon).
     Compare,
+    /// A web endpoint (D-914).
+    Endpoint,
 }
 
 /// What a gutter link shows.
@@ -813,6 +824,113 @@ pub enum GutterTarget {
     Open(PathBuf),
     /// Two files compared: `older` on the left, `newer` on the right.
     Compare { older: PathBuf, newer: PathBuf },
+    /// An endpoint (D-914), shown in the Endpoints tool window: its method
+    /// and path.
+    Endpoint { method: String, path: String },
+}
+
+/// A web endpoint (D-914): a route a framework serves, found in the
+/// project's code.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Endpoint {
+    /// The framework's name ("axum"), the window's group.
+    pub framework: String,
+    /// `GET`, `POST`…; `*` for any.
+    pub method: String,
+    /// The whole path, prefixes joined (`/todos/{id}`).
+    pub path: String,
+    /// The handler's name, if it's one (not a closure).
+    pub handler: Option<String>,
+    /// Where it's handled: the handler's declaration (0-based line), else
+    /// the route's.
+    pub file: PathBuf,
+    pub line: u32,
+    /// Its query's parameters, where the handler says (Axum's `Query<T>`:
+    /// `T`'s fields).
+    pub query: Vec<String>,
+    /// The address the app serves at, where the code says
+    /// (`http://localhost:3000`).
+    pub base_url: Option<String>,
+    /// Where the route names its path: the file and the byte just after
+    /// the path's string (its inlay hint's place), if it's written there.
+    pub route: Option<(PathBuf, usize)>,
+}
+
+/// A language's web frameworks (D-914): its endpoints in a project's
+/// folder, found by reading its files (run off the UI thread), and the
+/// extensions whose changes ask for them again.
+#[derive(Clone)]
+pub struct EndpointsContribution {
+    pub extensions: Vec<&'static str>,
+    pub find: fn(&Path) -> Vec<Endpoint>,
+}
+
+/// A language's own inlay hints (D-914), for files of `extensions`: for a
+/// file (its path, text and the project's folder), each hint's byte and
+/// label, shown after the text before it.
+#[derive(Clone)]
+pub struct InlaysContribution {
+    pub extensions: Vec<&'static str>,
+    pub find: fn(&Path, &str, &Path) -> Vec<(usize, String)>,
+}
+
+/// Something a language does with an endpoint (D-914), from the
+/// Endpoints window's menu and the gutter's: its title, and what it gives
+/// for an endpoint in a project's folder.
+#[derive(Clone)]
+pub struct EndpointAction {
+    pub title: &'static str,
+    pub run: fn(&Endpoint, &Path) -> EndpointOutcome,
+}
+
+/// What an endpoint action gives: a place to open (a file made or found,
+/// 0-based line), places to choose from (each with a line of text), or
+/// something to say.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EndpointOutcome {
+    Open(PathBuf, u32),
+    Places(Vec<(PathBuf, u32, String)>),
+    Notice(String),
+}
+
+static ENDPOINTS: std::sync::RwLock<Vec<Endpoint>> = std::sync::RwLock::new(Vec::new());
+
+/// The project's endpoints as last found (D-914), for other languages
+/// (request files' completion and navigation).
+pub fn endpoints() -> Vec<Endpoint> {
+    ENDPOINTS.read().map(|e| e.clone()).unwrap_or_default()
+}
+
+/// Set by the workbench once found.
+pub fn set_endpoints(found: Vec<Endpoint>) {
+    if let Ok(mut e) = ENDPOINTS.write() {
+        *e = found;
+    }
+}
+
+/// Whether a URL's path (`/todos/42?x=1`) is the endpoint's path
+/// (`/todos/{id}`, `/todos/:id`, `/files/*rest`): segment by segment, a
+/// parameter matching any one, a wildcard the rest.
+pub fn endpoint_matches(pattern: &str, path: &str) -> bool {
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let segs = |s: &str| -> Vec<String> {
+        s.split('/')
+            .filter(|x| !x.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let (p, u) = (segs(pattern), segs(path));
+    for (i, seg) in p.iter().enumerate() {
+        if seg.starts_with('*') || seg.starts_with("{*") {
+            return true;
+        }
+        let Some(have) = u.get(i) else { return false };
+        let param = (seg.starts_with('{') && seg.ends_with('}')) || seg.starts_with(':');
+        if !param && seg != have {
+            return false;
+        }
+    }
+    p.len() == u.len()
 }
 
 /// What pasting into files of `extensions` makes of the clipboard's text
@@ -2126,6 +2244,9 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.pastes.extend(c.pastes);
         all.file_status.extend(c.file_status);
         all.rename_files.extend(c.rename_files);
+        all.endpoints.extend(c.endpoints);
+        all.endpoint_actions.extend(c.endpoint_actions);
+        all.inlays.extend(c.inlays);
         all.hierarchy.extend(c.hierarchy);
         all.intentions.extend(c.intentions);
         all.inspections.extend(c.inspections);

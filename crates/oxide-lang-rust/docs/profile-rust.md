@@ -242,6 +242,21 @@ Right-click a Rust file that has tests, several of them, or a folder below, in t
 
 Debugging needs a single test binary: a configuration that builds several (a `tests` folder with several test targets, files from several targets) stops with RustRover's message, "More than one artifact was produced. Please specify `--bin`, `--lib`, `--test` or `--example` flag explicitly."
 
+## Axum endpoints
+
+In a project that uses [Axum](https://github.com/tokio-rs/axum), OxIDE reads the code that builds its `Router` and finds its endpoints, as RustRover does:
+
+- **Routes:** each `.route("/path", get(handler).post(other))` is an endpoint per method (`routing::get`, `any`, and `on(MethodFilter::PUT, h)` too). `.nest("/prefix", module::router())` puts another function's routes under the prefix, and `.merge(other())` adds them as they are.
+- **Handlers:** each method's handler function and where it's declared (a closure's route line); its query parameters come from a `Query<T>` argument's struct fields.
+- **The address:** `SocketAddr::from(([127, 0, 0, 1], 3000))` or a `"0.0.0.0:3000"` the code binds gives `http://localhost:3000`.
+
+Then:
+
+- the **Endpoints** tool window lists them (see [Endpoints](doc:tool-windows#endpoints));
+- a handler has an **endpoint mark** in the gutter, which shows it in the Endpoints window;
+- a nested route's path has an **inlay hint** with its whole path (`"/{id}"` ▸ `/todos/{id}`);
+- in an [HTTP request file](doc:http-client#endpoints), a request's URL **completes** from the endpoints and their query parameters, and **Go to Declaration** on it goes to the handler.
+
 ## The Rust REPL
 
 **Tools ▸ Open REPL** ({{action:ide.openRepl}}) starts the Rust REPL, [evcxr](https://github.com/evcxr/evcxr), in a Terminal tab named **Rust REPL**, in the project's folder. Type Rust there and press Enter to run it; `:help` lists evcxr's own commands. When the project's crate has a library (`src/lib.rs`), it's added first (`:dep your-crate = { path = "…" }`), so `use your_crate::…` works.

@@ -17,6 +17,7 @@
 
 pub mod tooling;
 
+pub mod endpoints;
 pub mod hierarchy;
 pub mod highlight;
 pub mod inspections;
@@ -242,7 +243,12 @@ impl Language for Rust {
                 })),
                 wanted: None,
             }],
-            gutter_links: Vec::new(),
+            // Axum's endpoints, their handlers' gutter marks and nested
+            // routes' whole paths (D-914).
+            gutter_links: vec![endpoints::gutter_links()],
+            endpoints: vec![endpoints::endpoints()],
+            endpoint_actions: Vec::new(),
+            inlays: vec![endpoints::inlay_hints()],
             editor_toolbars: Vec::new(),
             pastes: Vec::new(),
             file_status: Vec::new(),

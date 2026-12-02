@@ -23,6 +23,7 @@ use oxide_workbench::language::{
 
 pub mod client;
 pub mod editor;
+pub mod endpoints;
 pub mod run;
 pub mod scripts;
 pub mod server;
@@ -105,6 +106,8 @@ impl Language for Http {
             }],
             config_types: vec![run::config_type()],
             gutter_links: vec![editor::links()],
+            // Endpoints' requests (D-914).
+            endpoint_actions: crate::endpoints::actions(),
             editor_toolbars: vec![editor::toolbars()],
             pastes: vec![editor::pastes()],
             commands: vec![editor::commands()],

@@ -87,3 +87,5 @@ For font files (D-547): IntelliJ's expui `fileTypes/font`, as `font.svg` (the da
 
 `gutterNote.svg` (a speech bubble with lines: a review note for a coding agent on a line, D-697) is OxIDE's own, in the same style.
 `problemWeakWarning.svg` (the warning triangle in grey: a weak warning, D-710) and `problemTypo.svg` (a green circle with a tick: a typo) are OxIDE's own, in the same style.
+
+`endpoint.svg` and `toolWindowEndpoints.svg` (a globe: a web endpoint in the gutter, and the Endpoints tool window, D-914) are OxIDE's own, in the same style.

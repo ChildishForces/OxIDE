@@ -815,6 +815,8 @@ pub struct Analysis {
     pub save_format_result: Option<(WidgetId, Option<TextEdits>)>,
     /// Optimize Imports' code actions in flight (D-593): server, id,
     /// editor, version, and the action's title (else the standard kind).
+    /// Languages' own inlay hints (D-914), shown with the servers'.
+    pub inlay_finders: Vec<crate::language::InlaysContribution>,
     imports_pending: Option<(usize, RequestId, WidgetId, u64, Option<&'static str>)>,
     /// A Fix All asked of a companion (D-910), and its answer: the
     /// actions, for that editor and version (none if the text moved on).
@@ -944,6 +946,7 @@ impl Analysis {
             save_format_result: None,
             template_formatting: None,
             template_format_result: None,
+            inlay_finders: Vec::new(),
             imports_pending: None,
             fix_pending: None,
             fix_result: None,
@@ -3132,7 +3135,7 @@ impl Analysis {
                     .map(|h| (h.position.line, h.label.clone(), h.text_edits.clone()))
                     .collect();
                 let b = &e.buffer;
-                let inlays = hints
+                let mut inlays = hints
                     .into_iter()
                     .map(|h| oxide_editor::Inlay {
                         at: b.char_at_utf16(h.position.line, h.position.character),
@@ -3143,6 +3146,35 @@ impl Analysis {
                         pad_right: h.padding_right,
                     })
                     .collect::<Vec<_>>();
+                // The language's own hints too (D-914).
+                if let Some(path) = oxide_lsp::uri_to_path(&uri) {
+                    let ext = crate::language::file_ext(&path).unwrap_or_default();
+                    let finders: Vec<_> = self
+                        .inlay_finders
+                        .iter()
+                        .filter(|f| f.extensions.contains(&ext.as_str()))
+                        .map(|f| f.find)
+                        .collect();
+                    if !finders.is_empty() {
+                        let text = b.text();
+                        let root = self.project_root.clone().unwrap_or_default();
+                        let rope = b.rope();
+                        for f in finders {
+                            for (byte, label) in f(&path, &text, &root) {
+                                if byte <= text.len() {
+                                    inlays.push(oxide_editor::Inlay {
+                                        at: rope.byte_to_char(byte),
+                                        label,
+                                        before_next: false,
+                                        pad_left: true,
+                                        pad_right: false,
+                                    });
+                                }
+                            }
+                        }
+                        inlays.sort_by_key(|i| i.at);
+                    }
+                }
                 for r in e.set_inlays(inlays.clone()) {
                     tree.invalidate(r);
                 }

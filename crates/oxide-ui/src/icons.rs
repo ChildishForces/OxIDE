@@ -150,6 +150,8 @@ icon!(bookmark, "bookmark.svg");
 icon!(tool_window_build, "toolWindowBuild.svg");
 // OxIDE's own (D-896): a box with a ▶, for the Services tool window.
 icon!(tool_window_services, "toolWindowServices.svg");
+icon!(tool_window_endpoints, "toolWindowEndpoints.svg");
+icon!(endpoint, "endpoint.svg");
 icon!(soft_wrap, "softWrap.svg");
 icon!(vcs_branch, "vcsBranch.svg");
 icon!(tool_window_agents, "toolWindowAgents.svg");
