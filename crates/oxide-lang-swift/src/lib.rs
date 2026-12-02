@@ -144,6 +144,7 @@ impl Language for Swift {
                 apply: configure,
             }],
             debug_adapters: vec![DebugAdapter {
+                force_step_into: None,
                 language: "swift",
                 extensions: vec!["swift"],
                 adapter_id: "lldb-dap",

@@ -409,8 +409,23 @@ pub fn parse_before<'a>(keys: impl IntoIterator<Item = &'a str>) -> Vec<BeforeLa
     keys.into_iter().filter_map(BeforeLaunch::parse).collect()
 }
 
-/// How many temporary configurations are kept.
+/// How many temporary configurations are kept by default.
 pub const TEMPORARY_LIMIT: usize = 5;
+
+/// The limit as set (S19: IntelliJ's Temporary configurations limit).
+static TEMPORARY_LIMIT_NOW: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(TEMPORARY_LIMIT);
+
+/// The setting's key and its value applied.
+pub const TEMPORARY_LIMIT_KEY: &str = "run.temporary_limit";
+
+pub fn set_temporary_limit(n: usize) {
+    TEMPORARY_LIMIT_NOW.store(n.max(1), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn temporary_limit() -> usize {
+    TEMPORARY_LIMIT_NOW.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// `A=1;B=two` as pairs (blank entries and ones without `=` skipped).
 pub fn parse_env(s: &str) -> Vec<(String, String)> {
@@ -488,6 +503,18 @@ pub struct RunConfigs {
     pub types: Rc<Vec<ConfigType>>,
     /// The project's folder (working directories are relative to it).
     pub root: PathBuf,
+}
+
+/// The value key of a configuration's folder in Edit Configurations'
+/// tree (S19, IntelliJ's folders), if it's in one.
+pub const FOLDER: &str = "folder";
+
+/// A configuration's folder, if it's in one.
+pub fn tree_folder(c: &RunConfiguration) -> Option<&str> {
+    c.values
+        .get(FOLDER)
+        .map(|f| f.trim())
+        .filter(|f| !f.is_empty())
 }
 
 /// The value key of a debuggable configuration's debug adapter (its
@@ -722,7 +749,7 @@ impl RunConfigs {
             before: None,
             options: LaunchOptions::default(),
         });
-        while self.list.iter().filter(|c| c.temporary).count() > TEMPORARY_LIMIT {
+        while self.list.iter().filter(|c| c.temporary).count() > temporary_limit() {
             let oldest = self
                 .list
                 .iter()
@@ -1028,6 +1055,11 @@ mod tests {
         );
         assert!(c.get("Run a").is_some(), "a saved one stays");
         assert!(c.get("Run a (2)").is_none(), "the oldest temporary went");
+        // The limit as set (S19).
+        set_temporary_limit(2);
+        c.temporary("program", "U", values("u"));
+        assert_eq!(c.list.iter().filter(|c| c.temporary).count(), 2);
+        set_temporary_limit(TEMPORARY_LIMIT);
     }
 
     #[test]

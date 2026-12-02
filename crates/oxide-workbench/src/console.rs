@@ -355,6 +355,15 @@ impl Program {
         self.signal(libc::SIGINT);
     }
 
+    /// End it at once (S19: a second Stop): SIGKILL to its group.
+    pub fn kill(&self) {
+        if let Some(c) = &self.cancel {
+            c.store(true, std::sync::atomic::Ordering::Release);
+        }
+        #[cfg(unix)]
+        self.signal(libc::SIGKILL);
+    }
+
     /// End it and what it started (SIGTERM to its group).
     pub fn terminate(&self) {
         if let Some(c) = &self.cancel {
@@ -1072,6 +1081,41 @@ mod tests {
     /// A task (D-801): run on its thread, its chunks as a program's, its
     /// exit last; Stop sets its flag; highlighted text keeps its styles
     /// and is styled again on a theme change; links and edits arrive.
+    /// Stop, then Stop again (S19): a program that ignores ⌃C goes on
+    /// after the interrupt and ends at the kill.
+    #[cfg(unix)]
+    #[test]
+    fn a_second_stop_kills_what_ignores_the_first() {
+        let cmd = RunConfig {
+            name: "stubborn".into(),
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "trap '' INT; echo ready; while :; do sleep 0.05; done".into(),
+            ],
+            cwd: std::env::temp_dir(),
+            ..Default::default()
+        };
+        let mut p = Program::spawn(&cmd, Arc::new(|| {})).unwrap();
+        let until = |p: &mut Program, f: &dyn Fn(&Chunk) -> bool, ms: u64| {
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+            while std::time::Instant::now() < end {
+                if p.poll().iter().any(f) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            false
+        };
+        let ready = |c: &Chunk| matches!(c, Chunk::Out(b) if b.starts_with(b"ready"));
+        assert!(until(&mut p, &ready, 5000));
+        let exit = |c: &Chunk| matches!(c, Chunk::Exit(_));
+        p.interrupt();
+        assert!(!until(&mut p, &exit, 400), "still going after ⌃C");
+        p.kill();
+        assert!(until(&mut p, &exit, 5000), "killed");
+    }
+
     #[test]
     fn tasks_run_in_process_with_styled_output() {
         let task = RunTask::new(|out| {

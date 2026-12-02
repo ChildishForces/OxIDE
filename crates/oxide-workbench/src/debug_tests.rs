@@ -127,6 +127,7 @@ pub(crate) fn plan(name: &str, fake: &Fake) -> (DebugPlan, AdapterSpec) {
                 title: "Test",
                 prompt: "(test) ",
             }),
+            force_step_into: None,
         },
     )
 }
@@ -788,4 +789,216 @@ fn an_attached_session_detaches() {
     poll_until(&mut d, |_| !a.requests("disconnect").is_empty());
     assert_eq!(a.requests("disconnect")[0]["terminateDebuggee"], false);
     assert!(d.session().unwrap().console.contains("Detached"));
+}
+
+/// Answers as `program` does, with breakpoints given ids (their line, or
+/// 1000 more for those placed by file name) and values formatted.
+fn with_ids(command: &str, args: &Value) -> Value {
+    match command {
+        "initialize" => {
+            let mut v = program(command, args);
+            v["supportsValueFormattingOptions"] = json!(true);
+            v
+        }
+        "setBreakpoints" => {
+            let by_name = !args["source"]["path"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with('/');
+            let bps: Vec<Value> = args["breakpoints"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|b| {
+                    let line = b["line"].as_i64().unwrap_or(0);
+                    json!({ "id": line + if by_name { 1000 } else { 0 }, "verified": true })
+                })
+                .collect();
+            json!({ "breakpoints": bps })
+        }
+        _ => program(command, args),
+    }
+}
+
+/// S19's breakpoints: one waiting for another runs on until that one is
+/// hit; one that doesn't suspend logs "Breakpoint reached", its message
+/// (expressions evaluated) and the stack, then runs on; one removed once
+/// hit goes; one by file name is sent by its name. A logging-only one is
+/// the adapter's log message. Then Force Step Over (no breakpoints sent
+/// for the step), Force Step Into (the language's commands around it),
+/// Copy Stack and values in hex.
+#[test]
+fn breakpoints_wait_log_and_go_and_steps_are_forced() {
+    let a = Fake::start(with_ids);
+    let mut d = Debug::default();
+    let file = Path::new("/tmp/app/main.rs");
+    let add = |d: &mut Debug, line: usize| d.breakpoints.add(file, line, false);
+    let master = add(&mut d, 1);
+    let waits = add(&mut d, 4);
+    let logs = add(&mut d, 7);
+    let once = add(&mut d, 9);
+    let quiet = add(&mut d, 11);
+    let named = add(&mut d, 13);
+    {
+        let b = &mut d.breakpoints;
+        b.get_mut(waits).unwrap().after = Some(master);
+        let l = b.get_mut(logs).unwrap();
+        l.suspend = false;
+        l.log_hit = true;
+        l.log_stack = true;
+        l.log = Some("count is {count}".into());
+        b.get_mut(once).unwrap().remove_once_hit = true;
+        let q = b.get_mut(quiet).unwrap();
+        q.suspend = false;
+        q.log_hit = true;
+        b.get_mut(named).unwrap().file_name_only = true;
+    }
+    d.prefs.hex = true;
+    let wake = Waker::new(|| {});
+    let (p, mut s) = plan("A", &a);
+    s.force_step_into = Some(crate::language::ForceStepInto {
+        before: vec!["`lift".into()],
+        after: vec!["`restore".into()],
+    });
+    d.start(p, s, &wake, false);
+    poll_until(&mut d, |d| running(d, "A"));
+    poll_until(&mut d, |_| a.requests("setBreakpoints").len() >= 2);
+    let sets = a.requests("setBreakpoints");
+    let by_path = sets
+        .iter()
+        .find(|s| s["source"]["path"] == "/tmp/app/main.rs")
+        .unwrap();
+    let lines: Vec<i64> = by_path["breakpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["line"].as_i64().unwrap())
+        .collect();
+    assert_eq!(lines, [2, 5, 8, 10, 12], "by path: all but the named one");
+    let bp = |line: i64| {
+        by_path["breakpoints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["line"] == line)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(bp(12)["logMessage"], "Breakpoint reached at main.rs:12");
+    assert!(bp(8).get("logMessage").is_none(), "the IDE logs it");
+    let by_name = sets
+        .iter()
+        .find(|s| s["source"]["path"] == "main.rs")
+        .unwrap();
+    assert_eq!(by_name["breakpoints"][0]["line"], 14);
+    let stop = |a: &Fake, id: i64| {
+        a.event(
+            "stopped",
+            json!({ "reason": "breakpoint", "threadId": 1, "hitBreakpointIds": [id] }),
+        )
+    };
+    let continues = |a: &Fake| a.requests("continue").len();
+    // The one waiting: run past.
+    stop(&a, 5);
+    poll_until(&mut d, |_| continues(&a) == 1);
+    let effects = settle(&mut d);
+    assert!(!effects.contains(&Effect::Stopped) && running(&d, "A"));
+    // Its breakpoint: a stop; then the one waiting stops too.
+    stop(&a, 2);
+    let effects = poll_until(&mut d, |d| d.stopped());
+    assert!(effects.contains(&Effect::AtBreakpoint));
+    d.act(Request::Resume);
+    a.event("continued", json!({ "threadId": 1 }));
+    poll_until(&mut d, |d| !d.stopped());
+    stop(&a, 5);
+    poll_until(&mut d, |d| d.stopped());
+    d.act(Request::Resume);
+    a.event("continued", json!({ "threadId": 1 }));
+    poll_until(&mut d, |d| !d.stopped());
+    // Logging without suspending: its lines, then on.
+    settle(&mut d);
+    let before = continues(&a);
+    stop(&a, 8);
+    poll_until(&mut d, |d| {
+        d.session()
+            .is_some_and(|s| s.console.contains("Breakpoint reached"))
+    });
+    poll_until(&mut d, |_| continues(&a) == before + 1);
+    assert_eq!(continues(&a), before + 1, "on again");
+    let console = d.session().unwrap().console.clone();
+    assert!(
+        console.contains("Breakpoint reached at main.rs:8\ncount is 3\n\tpanic"),
+        "{console}"
+    );
+    assert!(console.contains("\tmain:3, main.rs"), "{console}");
+    // Removed once hit.
+    stop(&a, 10);
+    poll_until(&mut d, |d| d.stopped());
+    assert!(d.breakpoints.list.iter().all(|b| b.id != once));
+    // Copy Stack.
+    poll_until(&mut d, |d| {
+        d.session().is_some_and(|s| !s.frames.is_empty())
+    });
+    let copied = d.act(Request::CopyStack);
+    let Some(Effect::CopyText(t)) = copied.first() else {
+        panic!("{copied:?}")
+    };
+    assert!(
+        t.starts_with("\"main\"\n") && t.contains("main:3, main.rs"),
+        "{t}"
+    );
+    // Values in hex.
+    poll_until(&mut d, |_| !a.requests("variables").is_empty());
+    assert_eq!(
+        a.requests("variables").last().unwrap()["format"]["hex"],
+        true
+    );
+    // Force Step Over: no breakpoints for the step, all back at the stop.
+    let n = a.requests("setBreakpoints").len();
+    d.force(None);
+    // The step, as the workbench runs the window's requests each frame.
+    for r in d.take_requests() {
+        d.act(r);
+    }
+    poll_until(&mut d, |_| !a.requests("next").is_empty());
+    assert!(!a.requests("next").is_empty(), "stepped over");
+    let sent = a.requests("setBreakpoints");
+    assert!(
+        sent[n..]
+            .iter()
+            .all(|s| s["breakpoints"].as_array().is_none_or(Vec::is_empty)),
+        "{:?}",
+        &sent[n..]
+    );
+    a.event("stopped", json!({ "reason": "step", "threadId": 1 }));
+    poll_until(&mut d, |d| d.stopped());
+    d.stopped_anywhere();
+    let n2 = a.requests("setBreakpoints").len();
+    poll_until(&mut d, |_| a.requests("setBreakpoints").len() > n2);
+    assert!(
+        a.requests("setBreakpoints")[n2..]
+            .iter()
+            .any(|s| s["breakpoints"].as_array().is_some_and(|b| !b.is_empty())),
+        "back"
+    );
+    // Force Step Into: the commands around the step.
+    d.act(Request::ForceStepInto);
+    poll_until(&mut d, |_| !a.requests("stepIn").is_empty());
+    poll_until(&mut d, |_| {
+        a.requests("evaluate")
+            .iter()
+            .any(|e| e["expression"] == "`restore")
+    });
+    let log: Vec<String> = a
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(c, a)| {
+            c == "stepIn" || a["expression"].as_str().is_some_and(|e| e.starts_with('`'))
+        })
+        .map(|(c, a)| a["expression"].as_str().unwrap_or(c).to_string())
+        .collect();
+    assert_eq!(log, ["`lift", "stepIn", "`restore"]);
+    d.stop();
 }

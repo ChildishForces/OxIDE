@@ -376,6 +376,18 @@ impl EditorDiagnostic {
     }
 }
 
+/// A click on a line number (D-167): its line, its button and the
+/// modifiers held (S19: Shift-click for a logging breakpoint, ⌥-click to
+/// enable or disable one, the middle button to remove one).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GutterClick {
+    pub line: usize,
+    pub right: bool,
+    pub middle: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
 /// Which problems an editor shows (D-590), IntelliJ's highlighting
 /// level: all of them, errors only, or none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -810,7 +822,7 @@ pub struct EditorView {
         std::ops::RangeInclusive<usize>,
         std::ops::RangeInclusive<usize>,
     )>,
-    gutter_clicks: Vec<(usize, bool)>,
+    gutter_clicks: Vec<GutterClick>,
     /// Read-only (`read_only`), plain clicks for the owner, and whether the
     /// press being dragged has moved (D-181).
     read_only: bool,
@@ -821,6 +833,10 @@ pub struct EditorView {
     bars: Scrollbars,
     clicks: Vec<usize>,
     drag_moved: bool,
+    /// A ⌥-press's place, and ⌥-clicks (pressed and let go without
+    /// moving) since the owner last asked (S19: Quick Evaluate).
+    alt_press: Option<usize>,
+    alt_clicks: Vec<usize>,
     execution_line: Option<usize>,
     debug_values: Vec<(usize, String)>,
     /// Markers over pasted code (D-601), for `take_pasted`.
@@ -2055,11 +2071,7 @@ impl EditorView {
             self.reveal_caret();
             return Some(true);
         } else if *action == SCROLL_TO_CENTER {
-            let (line, col) = self.buffer.char_to_line_col(self.buffer.caret());
-            let top = (self.row_of(line) + self.wrap_sub(line, col)) as f32 * self.line_h;
-            self.momentum.velocity = 0.0;
-            self.scroll_y = self
-                .snap((top - (self.bounds.h - self.line_h) / 2.0).clamp(0.0, self.max_scroll_y()));
+            self.center_caret();
             return Some(true);
         } else if [
             CARET_TO_PAGE_TOP,
@@ -2653,6 +2665,8 @@ impl EditorView {
             bars: Scrollbars::new(true, false),
             clicks: Vec::new(),
             drag_moved: false,
+            alt_press: None,
+            alt_clicks: Vec::new(),
             execution_line: None,
             debug_values: Vec::new(),
             pasted: Vec::new(),
@@ -3762,7 +3776,19 @@ impl EditorView {
     }
 
     /// Clicks on line numbers since the last call: (line, right button).
-    pub fn take_gutter_clicks(&mut self) -> Vec<(usize, bool)> {
+    /// A click on a line number, as if made (owners' tests: winit's
+    /// mouse events can't be made there).
+    #[doc(hidden)]
+    pub fn push_gutter_click(&mut self, c: GutterClick) {
+        self.gutter_clicks.push(c);
+    }
+
+    /// ⌥-clicks in the text since the last call (S19): their places.
+    pub fn take_alt_clicks(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.alt_clicks)
+    }
+
+    pub fn take_gutter_clicks(&mut self) -> Vec<GutterClick> {
         std::mem::take(&mut self.gutter_clicks)
     }
 
@@ -5506,6 +5532,17 @@ impl EditorView {
     }
 
     /// Ensure the caret is inside the viewport.
+    /// The caret's line scrolled to the middle of the view (IntelliJ's
+    /// Scroll to Center; the debugger's execution point, S19). Repaint
+    /// the editor after.
+    pub fn center_caret(&mut self) {
+        let (line, col) = self.buffer.char_to_line_col(self.buffer.caret());
+        let top = (self.row_of(line) + self.wrap_sub(line, col)) as f32 * self.line_h;
+        self.momentum.velocity = 0.0;
+        self.scroll_y =
+            self.snap((top - (self.bounds.h - self.line_h) / 2.0).clamp(0.0, self.max_scroll_y()));
+    }
+
     fn reveal_caret(&mut self) {
         let (line, col) = self.buffer.char_to_line_col(self.buffer.caret());
         // Its row, wrapped (D-217).
@@ -7667,8 +7704,14 @@ impl Widget for EditorView {
                 let line = self
                     .line_of_row(((pos.1 - self.bounds.y + self.scroll_y) / self.line_h) as usize);
                 if line < self.buffer.line_count() {
-                    let right = *button == winit::event::MouseButton::Right;
-                    self.gutter_clicks.push((line, right));
+                    let m = cx.modifiers();
+                    self.gutter_clicks.push(GutterClick {
+                        line,
+                        right: *button == winit::event::MouseButton::Right,
+                        middle: *button == winit::event::MouseButton::Middle,
+                        shift: m.shift_key(),
+                        alt: m.alt_key(),
+                    });
                     cx.set_needs_display_in(self.row_rect(line));
                 }
                 true
@@ -7806,6 +7849,9 @@ impl Widget for EditorView {
                     // ⌥-drag (a plain drag in Column Selection Mode): a
                     // column selection.
                     1 if m.alt_key() != self.column_mode && !m.shift_key() => {
+                        if m.alt_key() {
+                            self.alt_press = Some(at);
+                        }
                         let cell = self.cell_at(*pos);
                         self.column_anchor = Some(cell);
                         self.buffer.column_select(cell, cell);
@@ -7844,6 +7890,11 @@ impl Widget for EditorView {
                 // owners may act on it (a console's links, D-181).
                 if self.dragging && !self.drag_moved && self.buffer.sel.is_empty() {
                     self.clicks.push(self.buffer.caret());
+                }
+                if let Some(at) = self.alt_press.take()
+                    && !self.drag_moved
+                {
+                    self.alt_clicks.push(at);
                 }
                 self.dragging = false;
                 self.column_anchor = None;

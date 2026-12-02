@@ -314,7 +314,7 @@ impl Workbench {
             };
             let gutter = e.take_gutter_clicks();
             let marks = e.take_marker_clicks();
-            if let Some((line, _)) = gutter.into_iter().next() {
+            if let Some(line) = gutter.into_iter().next().map(|c| c.line) {
                 self.note_at(tree, k, Some(line));
             } else if let Some((line, _)) = marks.into_iter().next() {
                 self.note_at(tree, k, Some(line));

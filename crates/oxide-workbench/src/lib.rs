@@ -335,6 +335,10 @@ pub mod workbench_actions {
     pub const CREATE_LAUNCHER: Action = Action::new("ide.createLauncher");
     /// File ▸ File Properties ▸ Toggle Read-Only Attribute (S19).
     pub const TOGGLE_READ_ONLY: Action = Action::new("ide.toggleReadOnly");
+    /// Copy Absolute Path (⇧⌘C) and Copy Reference (⌥⇧⌘C) for the active
+    /// file (S19, IntelliJ's).
+    pub const COPY_PATHS: Action = Action::new("ide.copyPaths");
+    pub const COPY_REFERENCE: Action = Action::new("ide.copyReference");
     /// Configure Current File Analysis (⌃⌥⇧H, S19): the level's menu.
     pub const CONFIGURE_ANALYSIS: Action = Action::new("editor.configureHighlightingLevel");
     /// Find Action's ⌥⏎ on an action (S19): `ide.assignShortcut:<id>`.
@@ -976,6 +980,14 @@ pub(crate) enum CtxAct {
     Blame(WidgetId, usize, BlameAct),
     CopyRelative(PathBuf),
     CopyName(PathBuf),
+    /// Copy Path/Reference's other rows (S19): from the source root it's
+    /// in, from the repository's root, and its GitHub URL.
+    CopyFromSourceRoot(PathBuf),
+    CopyFromRepoRoot(PathBuf),
+    CopyGithubUrl(PathBuf),
+    /// The editor's Copy Reference: the path from the project's root and
+    /// the caret's line (1-based).
+    CopyReference(PathBuf, usize),
     Reveal(PathBuf),
     /// A comment on a review's diff line (S15): the review's number, the
     /// file, line (1-based), side, and how (0 kept for the review, 1 sent
@@ -2797,6 +2809,9 @@ pub struct Workbench {
     /// stopped file's inline values with what they were computed from
     /// (D-179).
     debug_hover: Option<(WidgetId, std::ops::Range<usize>, oxide_render::Rect)>,
+    /// The value asked for is Quick Evaluate's (S19): its popup stays
+    /// until dismissed.
+    debug_hover_pinned: bool,
     /// The breakpoint popup and the Breakpoints dialog (D-180).
     bp_ui: debug_breakpoints::BreakpointsUi,
     inline_key: Option<(WidgetId, u64, u64)>,
@@ -3225,6 +3240,8 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         ("ctrl+`", QUICK_SWITCH_SCHEME, "Quick Switch Scheme…"),
         ("ctrl+shift+q", CONTEXT_INFO, "Context Info"),
         ("alt+f1", SELECT_IN, "Select In…"),
+        ("cmd+shift+c", COPY_PATHS, "Copy Absolute Path"),
+        ("cmd+alt+shift+c", COPY_REFERENCE, "Copy Reference"),
         (
             "ctrl+alt+shift+h",
             CONFIGURE_ANALYSIS,
@@ -3289,6 +3306,18 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         ("cmd+f8", debug::TOGGLE_BREAKPOINT, "Toggle Line Breakpoint"),
         ("alt+f8", debug::EVALUATE, "Evaluate Expression…"),
         ("alt+f9", debug::RUN_TO_CURSOR, "Run to Cursor"),
+        ("alt+shift+f8", debug::FORCE_STEP_OVER, "Force Step Over"),
+        ("alt+shift+f7", debug::FORCE_STEP_INTO, "Force Step Into"),
+        (
+            "cmd+alt+f9",
+            debug::FORCE_RUN_TO_CURSOR,
+            "Force Run to Cursor",
+        ),
+        (
+            "cmd+alt+f8",
+            debug::QUICK_EVALUATE,
+            "Quick Evaluate Expression",
+        ),
         (
             "alt+f10",
             debug::SHOW_EXECUTION_POINT,
@@ -3433,6 +3462,8 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (INVALIDATE_CACHES, "Invalidate Caches…"),
         (CREATE_LAUNCHER, "Create Command-line Launcher…"),
         (TOGGLE_READ_ONLY, "Toggle Read-Only Attribute"),
+        (debug::COPY_STACK, "Copy Stack"),
+        (debug::VIEW_AS_HEX, "View as Hex"),
         (SHOW_WELCOME, "Welcome Screen"),
         (agents::NEW_SESSION, "New Agent Session"),
         (agents::ADD_TO_CHAT, "Add to Agent Chat"),
@@ -4535,6 +4566,7 @@ impl Workbench {
             anything_projects: Vec::new(),
             run_dialog: run_configs_dialog::RunConfigsDialog::default(),
             debug_hover: None,
+            debug_hover_pinned: false,
             bp_ui: debug_breakpoints::BreakpointsUi::default(),
             inline_key: None,
             inline_values: Vec::new(),
@@ -5520,6 +5552,13 @@ impl Workbench {
             .set_settings(terminal::from_settings(&self.settings));
         // Exception breakpoints settings turn on and off (D-635: Break on
         // panic), sent again to a session under way.
+        // The temporary configurations' limit (S19).
+        run_configs::set_temporary_limit(
+            self.settings.int(run_configs::TEMPORARY_LIMIT_KEY).max(1) as usize,
+        );
+        // The Debugger page (S19).
+        self.debug
+            .set_prefs(debug::Prefs::from_settings(&self.settings));
         if self.debug.breakpoints.apply_settings(&self.settings) {
             self.debug.exceptions_changed();
         }
@@ -6856,22 +6895,90 @@ impl Workbench {
     }
 
     /// Copy Path/Reference ▸ for a file (as the tab menu's, D-231).
-    fn copy_path_rows(path: &Path, acts: &mut Vec<CtxAct>) -> oxide_ui::kit::widgets::MenuEntry {
-        use oxide_ui::kit::widgets::MenuRow;
+    fn copy_path_rows(
+        &self,
+        path: &Path,
+        line: Option<usize>,
+        acts: &mut Vec<CtxAct>,
+    ) -> oxide_ui::kit::widgets::MenuEntry {
+        use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
         let mut row = |title: &str, act: CtxAct| {
             acts.push(act);
             MenuRow::new(title, acts.len() - 1)
         };
-        let rows = vec![
-            row("Absolute Path", CtxAct::CopyAbsolute(path.to_path_buf())).into(),
+        let p = path.to_path_buf();
+        let in_repo = self
+            .git
+            .repo
+            .as_ref()
+            .is_some_and(|r| path.starts_with(r.root()));
+        let mut rows: Vec<MenuEntry> = vec![
+            row("Absolute Path", CtxAct::CopyAbsolute(p.clone()))
+                .keys("⇧⌘C")
+                .into(),
+            row("File Name", CtxAct::CopyName(p.clone())).into(),
+            row("Path From Project Root", CtxAct::CopyRelative(p.clone())).into(),
+            // IntelliJ's (S19).
             row(
-                "Path From Project Root",
-                CtxAct::CopyRelative(path.to_path_buf()),
+                "Path From Source Root",
+                CtxAct::CopyFromSourceRoot(p.clone()),
             )
+            .enabled(self.source_root_of(path).is_some())
             .into(),
-            row("File Name", CtxAct::CopyName(path.to_path_buf())).into(),
+            row(
+                "Path From Repository Root",
+                CtxAct::CopyFromRepoRoot(p.clone()),
+            )
+            .enabled(in_repo)
+            .into(),
         ];
+        if self.github_repo.is_some() && in_repo {
+            rows.push(MenuEntry::Separator);
+            rows.push(row("GitHub Repository URL", CtxAct::CopyGithubUrl(p.clone())).into());
+        }
+        if let Some(l) = line {
+            rows.push(MenuEntry::Separator);
+            rows.push(
+                row("Copy Reference", CtxAct::CopyReference(p, l))
+                    .keys("⌥⇧⌘C")
+                    .into(),
+            );
+        }
         MenuRow::submenu("Copy Path/Reference…", rows).into()
+    }
+
+    /// The source (or test source) folder `path` is in (S19: Copy Path
+    /// From Source Root): marked so, or so by a profile.
+    fn source_root_of(&self, path: &Path) -> Option<PathBuf> {
+        use oxide_ui::tree::FolderKind;
+        let mut dir = path.parent()?;
+        while dir.starts_with(&self.root_dir) && dir != self.root_dir {
+            let rel = dir
+                .strip_prefix(&self.root_dir)
+                .ok()?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let kind = match self.folders.marks.get(&rel) {
+                Some(k) => *k,
+                None => {
+                    let siblings: Vec<String> = dir
+                        .parent()
+                        .and_then(|p| std::fs::read_dir(p).ok())
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .collect();
+                    let names: Vec<&str> = siblings.iter().map(String::as_str).collect();
+                    self.folders.profile_kind(&rel, &names)
+                }
+            };
+            if matches!(kind, Some(FolderKind::Sources | FolderKind::TestSources)) {
+                return Some(dir.to_path_buf());
+            }
+            dir = dir.parent()?;
+        }
+        None
     }
 
     /// Mark Directory as ▸ (D-382): each kind it isn't, and unmarking the
@@ -7051,7 +7158,7 @@ impl Workbench {
                 .enabled(!is_root)
                 .into(),
         );
-        entries.push(Self::copy_path_rows(path, &mut acts));
+        entries.push(self.copy_path_rows(path, None, &mut acts));
         acts.push(CtxAct::PasteInto(dir.clone()));
         entries.push(
             MenuRow::new("Paste", acts.len() - 1)
@@ -7467,7 +7574,13 @@ impl Workbench {
             .into(),
             row(tr, wb, "Annotate with Git Blame", "", GIT_ANNOTATE).into(),
         ];
-        entries.push(Self::copy_path_rows(path, &mut acts));
+        let caret_line = self
+            .editors
+            .active()
+            .filter(|d| d.path == path)
+            .and_then(|d| tree.get_mut_quiet::<EditorView>(d.editor))
+            .map(|e| e.buffer.char_to_line_col(e.buffer.caret()).0 + 1);
+        entries.push(self.copy_path_rows(path, caret_line, &mut acts));
         // GitHub with the selected lines (S15).
         let lines = self
             .editors
@@ -7721,6 +7834,28 @@ impl Workbench {
                 if let Some(n) = p.file_name() {
                     oxide_ui::clipboard::set(&n.to_string_lossy());
                 }
+            }
+            CtxAct::CopyFromSourceRoot(p) => {
+                if let Some(r) = self.source_root_of(&p) {
+                    let rel = p.strip_prefix(&r).unwrap_or(&p);
+                    oxide_ui::clipboard::set(&rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
+            CtxAct::CopyFromRepoRoot(p) => {
+                if let Some(r) = self.git.repo.as_ref().map(|r| r.root().to_path_buf()) {
+                    let rel = p.strip_prefix(&r).unwrap_or(&p);
+                    oxide_ui::clipboard::set(&rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
+            CtxAct::CopyGithubUrl(p) => {
+                self.github_url(Some(p), None, None, true);
+            }
+            CtxAct::CopyReference(p, line) => {
+                let rel = p.strip_prefix(&self.root_dir).unwrap_or(&p);
+                oxide_ui::clipboard::set(&format!(
+                    "{}:{line}",
+                    rel.to_string_lossy().replace('\\', "/")
+                ));
             }
             CtxAct::ShowHistory(p) => self.show_history(tree, p, None),
             CtxAct::GitFile(a) => self.git_file_act(tree, a),
@@ -10505,6 +10640,8 @@ impl Workbench {
     pub fn set_debugging(&mut self, adapters: Vec<language::DebugAdapter>) {
         self.debug.breakpoints.set_exception_filters(&adapters);
         self.debug.breakpoints.apply_settings(&self.settings);
+        self.debug
+            .set_prefs(debug::Prefs::from_settings(&self.settings));
         self.debug_adapters = adapters;
     }
 
@@ -11687,6 +11824,7 @@ impl Workbench {
             launch: (a.launch)(&self.settings),
             offers_exceptions: !a.exception_filters.is_empty(),
             console: a.console,
+            force_step_into: a.force_step_into.map(|f| f(&self.settings)),
         };
         let Some(waker) = self.waker.clone() else {
             return;
@@ -11815,6 +11953,7 @@ impl Workbench {
             launch: (adapter.launch)(&self.settings),
             offers_exceptions: !adapter.exception_filters.is_empty(),
             console: adapter.console,
+            force_step_into: adapter.force_step_into.map(|f| f(&self.settings)),
         };
         let args = (at.args)(&p);
         let plan = profile::DebugPlan {
@@ -12083,12 +12222,20 @@ impl Workbench {
         oxide_ui::kit::widgets::PopupItem {
             label,
             icon: self.run_configs.kind(&c.kind).and_then(|t| t.icon.clone()),
-            detail: if c.temporary {
-                "temporary".into()
-            } else if c.shared {
-                "shared".into()
-            } else {
-                String::new()
+            detail: {
+                let kind = if c.temporary {
+                    "temporary"
+                } else if c.shared {
+                    "shared"
+                } else {
+                    ""
+                };
+                // Its folder (S19), before what kind it is.
+                match run_configs::tree_folder(c) {
+                    Some(f) if kind.is_empty() => f.to_string(),
+                    Some(f) => format!("{f} · {kind}"),
+                    None => kind.to_string(),
+                }
             },
             ..Default::default()
         }
@@ -12521,6 +12668,31 @@ impl Workbench {
     }
 
     /// Toggle a breakpoint on `line` of `path`, and tell the session.
+    /// A breakpoint turned on or off (S19: ⌥-click), and sent again with
+    /// those that depend on it.
+    fn enable_breakpoint_toggle(&mut self, path: &Path, line: usize) {
+        let Some(id) = self.debug.breakpoints.at(path, line).map(|b| b.id) else {
+            return;
+        };
+        let mut files = vec![path.to_path_buf()];
+        if let Some(b) = self.debug.breakpoints.get_mut(id) {
+            b.enabled = !b.enabled;
+            b.verified = None;
+        }
+        files.extend(
+            self.debug
+                .breakpoints
+                .list
+                .iter()
+                .filter(|d| d.after == Some(id))
+                .map(|d| d.path.clone()),
+        );
+        files.dedup();
+        for f in files {
+            self.debug.breakpoints_changed(&f);
+        }
+    }
+
     fn toggle_breakpoint(&mut self, path: &Path, line: usize) {
         if !self.debuggable(path) {
             self.notice = Some("Breakpoints need a debugger for this file".into());
@@ -12528,6 +12700,9 @@ impl Workbench {
         }
         self.debug.breakpoints.toggle(path, line);
         self.debug.breakpoints_changed(path);
+        for f in std::mem::take(&mut self.debug.breakpoints.waiting_freed) {
+            self.debug.breakpoints_changed(&f);
+        }
     }
 
     /// The debugger each frame (D-167): gutter clicks toggle breakpoints,
@@ -12552,17 +12727,13 @@ impl Workbench {
             let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) else {
                 continue;
             };
-            let clicks: Vec<(usize, bool, oxide_render::Rect)> = e
+            let clicks: Vec<(oxide_editor::GutterClick, oxide_render::Rect)> = e
                 .take_gutter_clicks()
                 .into_iter()
-                .map(|(line, right)| {
+                .map(|c| {
                     // The line's row in the gutter, for the popup.
-                    let r = e.char_rect(e.buffer.line_col_to_char(line, 0));
-                    (
-                        line,
-                        right,
-                        oxide_render::Rect::new(f.x + 8.0, r.y, 40.0, r.h),
-                    )
+                    let r = e.char_rect(e.buffer.line_col_to_char(c.line, 0));
+                    (c, oxide_render::Rect::new(f.x + 8.0, r.y, 40.0, r.h))
                 })
                 .collect();
             let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) else {
@@ -12572,15 +12743,44 @@ impl Workbench {
             if self.debug.breakpoints.follow(path, &marks) {
                 self.debug.breakpoints_changed(path);
             }
-            for (line, right, rect) in clicks {
-                if right {
+            for (c, rect) in clicks {
+                let line = c.line;
+                let existing = self.debug.breakpoints.at(path, line).map(|b| b.id);
+                let prefs = self.debug.prefs;
+                if c.right {
                     // Right-click: its popup (D-180), adding one first.
-                    if self.debug.breakpoints.at(path, line).is_none() {
+                    if existing.is_none() {
                         self.toggle_breakpoint(path, line);
                     }
                     if let Some(b) = self.debug.breakpoints.at(path, line).cloned() {
                         self.bp_ui.show_popup(tree, rect, &b);
                     }
+                } else if c.middle {
+                    // The middle button removes one (S19).
+                    if existing.is_some() {
+                        self.toggle_breakpoint(path, line);
+                    }
+                } else if c.alt && existing.is_some() {
+                    // ⌥-click: on or off (S19, IntelliJ's).
+                    self.enable_breakpoint_toggle(path, line);
+                } else if c.shift && existing.is_none() {
+                    // Shift-click: a logging breakpoint that doesn't stop
+                    // (S19, IntelliJ's): "Breakpoint reached at …".
+                    self.toggle_breakpoint(path, line);
+                    if let Some(id) = self.debug.breakpoints.at(path, line).map(|b| b.id)
+                        && let Some(b) = self.debug.breakpoints.get_mut(id)
+                    {
+                        b.suspend = false;
+                        b.log_hit = true;
+                        self.debug.breakpoints_changed(path);
+                    }
+                } else if prefs.click_runs_to_cursor && self.debug.stopped() && !c.shift {
+                    // Click line number to perform run to cursor (S19).
+                    self.debug.run_to(path, line);
+                } else if prefs.remove_by_middle && existing.is_some() {
+                    // Removed by the middle button: a click turns it on
+                    // or off (S19).
+                    self.enable_breakpoint_toggle(path, line);
                 } else {
                     self.toggle_breakpoint(path, line);
                 }
@@ -12614,11 +12814,45 @@ impl Workbench {
             match e {
                 debug::Effect::Show(p, l) => {
                     self.open_and_focus(tree, &p, Some((l as u32, 0)));
+                    // Scroll execution point to center (S19).
+                    if self.debug.prefs.center
+                        && let Some(d) = self.editors.active()
+                        && let Some(e) = tree.get_mut::<EditorView>(d.editor)
+                    {
+                        e.center_caret();
+                        let f = tree.frame(d.editor);
+                        tree.invalidate(f);
+                    }
                     here = Some((p, l));
+                }
+                // The Debugger page's Show and Focus on breakpoint (S19).
+                debug::Effect::AtBreakpoint => {
+                    let tw = Action::new("toolwindow.debug");
+                    if self.debug.prefs.show_on_breakpoint
+                        && let Some((a, w)) = self.find_tool_window(&tw)
+                        && !self.tool_shown(tree, a, w)
+                    {
+                        self.show_tool_window(tree, &tw, false);
+                    }
+                    if self.debug.prefs.focus_on_breakpoint
+                        && let Some(w) = tree.native_window()
+                    {
+                        w.focus_window();
+                    }
                 }
                 debug::Effect::Resumed => here = None,
                 debug::Effect::Notice(n) => self.notice = Some(n),
-                debug::Effect::Ended => {}
+                // Hide debug window on process termination (S19).
+                debug::Effect::Ended => {
+                    let tw = Action::new("toolwindow.debug");
+                    if self.debug.prefs.hide_on_end
+                        && !self.debug.running()
+                        && let Some((a, w)) = self.find_tool_window(&tw)
+                        && self.tool_shown(tree, a, w)
+                    {
+                        self.hide_tool(tree, &tw);
+                    }
+                }
                 debug::Effect::RunToCursor => self.run_to_cursor(tree),
                 debug::Effect::ShowEvaluate => self.show_evaluate(tree),
                 debug::Effect::ShowBreakpoints => self.show_breakpoints(tree),
@@ -12626,6 +12860,9 @@ impl Workbench {
                 debug::Effect::HoverValue => {
                     if let Some((editor, word, anchor)) = self.debug_hover.take() {
                         self.debug.show_hover(tree, anchor, editor, word);
+                        if std::mem::take(&mut self.debug_hover_pinned) {
+                            self.debug.pin_hover();
+                        }
                     }
                 }
                 debug::Effect::Stopped => self.debug.stopped_anywhere(),
@@ -12649,6 +12886,11 @@ impl Workbench {
                 debug::Effect::GoToLocal(name) => self.go_to_local(tree, &name),
                 debug::Effect::GoToType(ty) => self.go_to_type(&ty),
                 // The Disassembly view (S14): its tab, made once.
+                // Done in the debugger (S19).
+                debug::Effect::RemoveBreakpoint(_) => {}
+                debug::Effect::ToggleHex => {
+                    self.perform_action_without_cx(tree, &debug::VIEW_AS_HEX);
+                }
                 debug::Effect::ShowDisassembly => {
                     let (w, new) = self.debug.open_disassembly(tree);
                     if new {
@@ -12694,9 +12936,11 @@ impl Workbench {
             let over_popup = tree
                 .hovered()
                 .is_some_and(|h| tree.is_descendant_or_self(h, overlay));
-            let moved = tree
-                .get_mut_quiet::<EditorView>(editor)
-                .is_none_or(|e| e.hovered_word() != Some(word.clone()));
+            // Quick Evaluate's stays until dismissed (S19).
+            let moved = !self.debug.hover_pinned()
+                && tree
+                    .get_mut_quiet::<EditorView>(editor)
+                    .is_none_or(|e| e.hovered_word() != Some(word.clone()));
             if (moved && !over_popup) || !self.debug.stopped() {
                 self.debug.close_hover(tree);
             }
@@ -12871,6 +13115,49 @@ impl Workbench {
             self.debug.breakpoints.at(&d.path, line).map(|b| b.id)
         });
         self.bp_ui.show_dialog(tree, at);
+    }
+
+    /// The active editor's file and the caret's line.
+    fn caret_place(&self, tree: &mut WidgetTree) -> Option<(PathBuf, usize)> {
+        let d = self.editors.active()?;
+        let e = tree.get_mut_quiet::<EditorView>(d.editor)?;
+        Some((
+            d.path.clone(),
+            e.buffer.char_to_line_col(e.buffer.caret()).0,
+        ))
+    }
+
+    /// Quick Evaluate Expression (⌥⌘F8, ⌥-click; S19): the selection, or
+    /// the expression at the caret (or at `at`, a char), its value in a
+    /// popup below it that stays until dismissed.
+    fn quick_evaluate(&mut self, tree: &mut WidgetTree, at: Option<usize>) {
+        if !self.debug.stopped() {
+            return;
+        }
+        let Some(editor) = self.editors.active().map(|d| d.editor) else {
+            return;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return;
+        };
+        let sel = e.buffer.selected_text();
+        let (expr, start, end) = if at.is_none() && !sel.trim().is_empty() {
+            let s = e.buffer.selections()[0];
+            (sel, s.anchor.min(s.head), s.anchor.max(s.head))
+        } else {
+            let text = e.buffer.rope().to_string();
+            let at = at.unwrap_or_else(|| e.buffer.caret());
+            let ci = text.char_indices().nth(at).map_or(text.len(), |(i, _)| i);
+            let Some(r) = expression_at(&text, ci) else {
+                return;
+            };
+            let chars = |b: usize| text[..b].chars().count();
+            (text[r.clone()].to_string(), chars(r.start), chars(r.end))
+        };
+        let anchor = e.char_rect(start);
+        self.debug_hover = Some((editor, start..end, anchor));
+        self.debug_hover_pinned = true;
+        self.debug.hover(&expr);
     }
 
     /// Run to Cursor (⌥F9): on to the caret's line, then stop there.
@@ -13578,6 +13865,7 @@ impl Workbench {
         }
         self.run_hierarchy(tree);
         self.run.autotest_delay = self.settings.int("test.autotest_delay").max(0) as u64;
+        self.run.test_prefs = test_runner::Prefs::from_settings(&self.settings);
         // A task reads its files from disk (D-801): what's typed is
         // saved first, as IntelliJ saves before a run; its output is
         // highlighted with the grammars.
@@ -13594,6 +13882,33 @@ impl Workbench {
         }
         for (path, f) in &out.edits {
             self.apply_text_edit(tree, path, f);
+        }
+        // Test Runner Settings' sorts and options (S19): a sort chosen
+        // again goes back to the run's order; an option switches.
+        if let Some(sort) = out.test_sort {
+            let now = test_runner::Sort::from_key(&self.settings.text(test_runner::SORT_KEY));
+            let sort = if now == sort {
+                test_runner::Sort::Run
+            } else {
+                sort
+            };
+            self.settings.set(
+                test_runner::SORT_KEY,
+                Some(serde_json::Value::from(sort.key())),
+                settings::Scope::Global,
+            );
+            self.save_settings();
+        }
+        if let Some(i) = out.test_pref
+            && let Some((key, _)) = test_runner::PREF_KEYS.get(i)
+        {
+            let on = !self.settings.bool(key);
+            self.settings.set(
+                key,
+                Some(serde_json::Value::Bool(on)),
+                settings::Scope::Global,
+            );
+            self.save_settings();
         }
         // Set Auto-Test Delay (D-634): the project's.
         if let Some(secs) = out.autotest_delay {
@@ -16827,7 +17142,18 @@ impl Workbench {
         self.run_usage_highlights(tree, active, synced);
         // While stopped, resting on an expression shows its value instead
         // of documentation (D-179).
+        // ⌥-click: Quick Evaluate there (S19).
         if self.debug.stopped()
+            && let Some(editor) = active
+            && let Some(at) = tree
+                .get_mut_quiet::<EditorView>(editor)
+                .and_then(|e| e.take_alt_clicks().pop())
+        {
+            self.quick_evaluate(tree, Some(at));
+        }
+        if self.debug.stopped()
+            && self.debug.prefs.hover_values
+            && !self.debug.hover_pinned()
             && let Some(editor) = active
             && let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
             && let Some(at) = e.hover_request(std::time::Instant::now())
@@ -18639,13 +18965,17 @@ impl Workbench {
                             MenuItem::Action(debug::STEP_OVER),
                             MenuItem::Action(debug::STEP_INTO),
                             MenuItem::Action(debug::STEP_OUT),
+                            MenuItem::Action(debug::FORCE_STEP_OVER),
+                            MenuItem::Action(debug::FORCE_STEP_INTO),
                             MenuItem::Action(debug::RESUME),
                             MenuItem::Action(debug::PAUSE),
                             MenuItem::Separator,
                             MenuItem::Action(debug::RUN_TO_CURSOR),
+                            MenuItem::Action(debug::FORCE_RUN_TO_CURSOR),
                             MenuItem::Action(debug::SHOW_EXECUTION_POINT),
                             MenuItem::Action(debug::SHOW_DISASSEMBLY),
                             MenuItem::Action(debug::EVALUATE),
+                            MenuItem::Action(debug::QUICK_EVALUATE),
                             MenuItem::Action(debug::RELOAD_CLASSES),
                             MenuItem::Separator,
                             MenuItem::Action(debug::TOGGLE_BREAKPOINT),
@@ -19186,6 +19516,21 @@ impl Workbench {
             let editor = self.editors.active().map(|d| d.editor)?;
             let at = self.popup_point(tree);
             self.show_level_menu(tree, editor, at);
+            return Some(true);
+        }
+        if *action == COPY_PATHS || *action == COPY_REFERENCE {
+            let Some((editor, path)) = self.editors.active().map(|d| (d.editor, d.path.clone()))
+            else {
+                return Some(false);
+            };
+            if *action == COPY_PATHS {
+                oxide_ui::clipboard::set(&path.to_string_lossy());
+            } else {
+                let line = tree
+                    .get_mut_quiet::<EditorView>(editor)
+                    .map_or(1, |e| e.buffer.char_to_line_col(e.buffer.caret()).0 + 1);
+                self.run_ctx_act(tree, CtxAct::CopyReference(path, line));
+            }
             return Some(true);
         }
         if *action == TOGGLE_READ_ONLY {
@@ -21260,6 +21605,13 @@ impl Workbench {
                 git::Done::OpenUrl(r) => match r {
                     Ok(url) => {
                         oxide_ui::open_url(&url);
+                    }
+                    Err(e) => self.notice = Some(e),
+                },
+                git::Done::CopyUrl(r) => match r {
+                    Ok(url) => {
+                        oxide_ui::clipboard::set(&url);
+                        self.notice = Some(format!("Copied {url}"));
                     }
                     Err(e) => self.notice = Some(e),
                 },
@@ -25363,6 +25715,18 @@ impl Workbench {
         lines: Option<(usize, usize)>,
         commit: Option<String>,
     ) {
+        self.github_url(path, lines, commit, false);
+    }
+
+    /// The GitHub URL Open on GitHub opens, opened or (`copy`, S19: Copy
+    /// Path's GitHub Repository URL) put on the clipboard.
+    fn github_url(
+        &mut self,
+        path: Option<PathBuf>,
+        lines: Option<(usize, usize)>,
+        commit: Option<String>,
+        copy: bool,
+    ) {
         let Some(repo) = self.github_repo.clone() else {
             self.notice = Some("The repository has no GitHub remote".into());
             return;
@@ -25379,8 +25743,15 @@ impl Workbench {
                     g(&["merge-base", "HEAD", "@{upstream}"]).or(Some(head))
                 }
             });
+            let done = move |r: Result<String, String>| {
+                if copy {
+                    git::Done::CopyUrl(r)
+                } else {
+                    git::Done::OpenUrl(r)
+                }
+            };
             let Some(commit) = commit else {
-                return git::Done::OpenUrl(Err("No commits yet".into()));
+                return done(Err("No commits yet".into()));
             };
             let url = match path {
                 Some(p) => {
@@ -25395,7 +25766,7 @@ impl Workbench {
                 }
                 None => repo.web(),
             };
-            git::Done::OpenUrl(Ok(url))
+            done(Ok(url))
         });
     }
 
@@ -28912,6 +29283,27 @@ impl Workbench {
             }
         } else if *action == debug::RUN_TO_CURSOR {
             self.run_to_cursor(tree);
+        } else if *action == debug::FORCE_RUN_TO_CURSOR {
+            if let Some((path, line)) = self.caret_place(tree) {
+                self.debug.force(Some((&path, line)));
+            }
+        } else if *action == debug::FORCE_STEP_OVER {
+            self.debug.force(None);
+        } else if *action == debug::FORCE_STEP_INTO {
+            self.debug.push_request(debug::Request::ForceStepInto);
+        } else if *action == debug::COPY_STACK {
+            self.debug.push_request(debug::Request::CopyStack);
+        } else if *action == debug::QUICK_EVALUATE {
+            self.quick_evaluate(tree, None);
+        } else if *action == debug::VIEW_AS_HEX {
+            let on = !self.settings.bool(debug::HEX);
+            self.settings.set(
+                debug::HEX,
+                Some(serde_json::Value::Bool(on)),
+                settings::Scope::Global,
+            );
+            self.debug
+                .set_prefs(debug::Prefs::from_settings(&self.settings));
         } else if *action == debug::VIEW_BREAKPOINTS {
             self.show_breakpoints(tree);
         } else if *action == debug::TOGGLE_BREAKPOINT {
@@ -29762,6 +30154,8 @@ impl WindowDelegate for Workbench {
             || (*action == JUMP_TO_LAST_TOOL_WINDOW && self.last_tool_window.is_some())
             || *action == VCS_OPERATIONS
             || (*action == TOGGLE_READ_ONLY && self.editors.active().is_some())
+            || ((*action == COPY_PATHS || *action == COPY_REFERENCE)
+                && self.editors.active().is_some())
             || (*action == CONFIGURE_ANALYSIS && self.editors.active().is_some())
             || *action == QUICK_SWITCH_SCHEME
             || *action == SELECT_IN
@@ -29831,7 +30225,18 @@ impl WindowDelegate for Workbench {
             || (*action == debug::ATTACH_TO_PROCESS
                 && self.debug_adapters.iter().any(|a| a.attach.is_some()))
             || *action == debug::VIEW_BREAKPOINTS
-            || ([debug::EVALUATE, debug::RUN_TO_CURSOR].contains(action) && self.debug.stopped())
+            || ([
+                debug::EVALUATE,
+                debug::RUN_TO_CURSOR,
+                debug::FORCE_RUN_TO_CURSOR,
+                debug::FORCE_STEP_OVER,
+                debug::FORCE_STEP_INTO,
+                debug::QUICK_EVALUATE,
+                debug::COPY_STACK,
+            ]
+            .contains(action)
+                && self.debug.stopped())
+            || *action == debug::VIEW_AS_HEX
             || (*action == debug::RELOAD_CLASSES && self.debug.can_reload())
             || (*action == debug::TOGGLE_BREAKPOINT
                 && self
@@ -31385,6 +31790,62 @@ mod tests {
         let mut text = oxide_render::TextSystem::new();
         tree.layout((1200.0, 800.0), 1.0, &mut text);
         (tree, wb, dir)
+    }
+
+    /// Copy Path/Reference (S19): from the source root it's in (marked
+    /// so), from the repository's root, and Copy Reference's path and
+    /// line; the menu greys what doesn't apply.
+    #[test]
+    fn copy_path_from_roots_and_references() {
+        oxide_ui::clipboard::stand_in_for_tests();
+        let (mut tree, mut wb, dir) = bench();
+        std::fs::create_dir_all(dir.join("code/pkg")).unwrap();
+        let f = dir.join("code/pkg/m.txt");
+        std::fs::write(&f, "one\ntwo\n").unwrap();
+        assert!(wb.source_root_of(&f).is_none());
+        wb.folders
+            .mark("code", Some(oxide_ui::tree::FolderKind::Sources), None);
+        assert_eq!(wb.source_root_of(&f), Some(dir.join("code")));
+        wb.run_ctx_act(&mut tree, CtxAct::CopyFromSourceRoot(f.clone()));
+        assert_eq!(oxide_ui::clipboard::get().as_deref(), Some("pkg/m.txt"));
+        wb.run_ctx_act(&mut tree, CtxAct::CopyReference(f.clone(), 2));
+        assert_eq!(
+            oxide_ui::clipboard::get().as_deref(),
+            Some("code/pkg/m.txt:2")
+        );
+        // The editor's keys: the absolute path, the reference at the caret.
+        wb.open(&mut tree, &f).unwrap();
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(wb.editors.active().unwrap().editor) {
+            e.buffer.set_caret(5, false);
+        }
+        wb.perform_action_without_cx(&mut tree, &COPY_PATHS);
+        assert_eq!(
+            oxide_ui::clipboard::get().as_deref(),
+            Some(f.to_string_lossy().as_ref())
+        );
+        wb.perform_action_without_cx(&mut tree, &COPY_REFERENCE);
+        assert_eq!(
+            oxide_ui::clipboard::get().as_deref(),
+            Some("code/pkg/m.txt:2")
+        );
+        // No repository here: its row is greyed out.
+        let mut acts = Vec::new();
+        let entry = wb.copy_path_rows(&f, Some(2), &mut acts);
+        let oxide_ui::kit::widgets::MenuEntry::Item(sub) = entry else {
+            panic!("a submenu")
+        };
+        let titles: Vec<(String, bool)> = sub
+            .submenu
+            .iter()
+            .filter_map(|e| match e {
+                oxide_ui::kit::widgets::MenuEntry::Item(r) => Some((r.title.clone(), r.enabled)),
+                _ => None,
+            })
+            .collect();
+        assert!(titles.contains(&("Path From Repository Root".to_string(), false)));
+        assert!(titles.contains(&("Path From Source Root".to_string(), true)));
+        assert!(titles.contains(&("Copy Reference".to_string(), true)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Group 4b of S19 (D-923): Toggle Read-Only, Do not format, the
@@ -39873,6 +40334,111 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The gutter's clicks (S19): Shift-click makes a logging breakpoint
+    /// that doesn't stop, ⌥-click turns one off and on, the middle button
+    /// removes one; with Remove breakpoint by the middle button a click
+    /// turns it off instead; with Click line number to perform run to
+    /// cursor, a click while stopped runs there. The Debugger page's
+    /// settings reach the debugger, and its options are saved.
+    #[test]
+    fn gutter_clicks_and_debugger_settings() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.debug_adapters = vec![language::DebugAdapter {
+            force_step_into: None,
+            language: "test",
+            extensions: vec!["txt"],
+            adapter_id: "test",
+            command: |_| String::new(),
+            args: Vec::new(),
+            transport: language::DebugTransport::Stdio,
+            exception_filters: Vec::new(),
+            launch: |_| serde_json::json!({}),
+            console: None,
+            attach: None,
+        }];
+        let a = dir.join("a.txt");
+        wb.open(&mut tree, &a).unwrap();
+        let editor = wb.editors.active().unwrap().editor;
+        let click = |wb: &mut Workbench, tree: &mut WidgetTree, c: oxide_editor::GutterClick| {
+            tree.get_mut_quiet::<EditorView>(editor)
+                .unwrap()
+                .push_gutter_click(c);
+            wb.run_debug(tree);
+        };
+        let at = |line| oxide_editor::GutterClick {
+            line,
+            ..Default::default()
+        };
+        // Shift-click: logging, not stopping.
+        click(
+            &mut wb,
+            &mut tree,
+            oxide_editor::GutterClick {
+                shift: true,
+                ..at(0)
+            },
+        );
+        let b = wb.debug.breakpoints.at(&a, 0).unwrap().clone();
+        assert!(!b.suspend && b.log_hit);
+        // ⌥-click: off, then on.
+        click(
+            &mut wb,
+            &mut tree,
+            oxide_editor::GutterClick { alt: true, ..at(0) },
+        );
+        assert!(!wb.debug.breakpoints.at(&a, 0).unwrap().enabled);
+        click(
+            &mut wb,
+            &mut tree,
+            oxide_editor::GutterClick { alt: true, ..at(0) },
+        );
+        assert!(wb.debug.breakpoints.at(&a, 0).unwrap().enabled);
+        // The middle button: removed.
+        click(
+            &mut wb,
+            &mut tree,
+            oxide_editor::GutterClick {
+                middle: true,
+                ..at(0)
+            },
+        );
+        assert!(wb.debug.breakpoints.at(&a, 0).is_none());
+        // Removed by the middle button: a click turns it off.
+        click(&mut wb, &mut tree, at(0));
+        wb.settings.set(
+            debug::REMOVE_BREAKPOINT,
+            Some(serde_json::json!("middle")),
+            settings::Scope::Global,
+        );
+        wb.settings.set(
+            debug::CENTER_EXECUTION_POINT,
+            Some(serde_json::json!(true)),
+            settings::Scope::Global,
+        );
+        wb.apply_settings(&mut tree);
+        assert!(wb.debug.prefs.remove_by_middle && wb.debug.prefs.center);
+        click(&mut wb, &mut tree, at(0));
+        assert!(
+            !wb.debug.breakpoints.at(&a, 0).unwrap().enabled,
+            "off, not gone"
+        );
+        // Saved and restored, with the one it waits for.
+        let waits = wb.debug.breakpoints.add(&a, 2, false);
+        let first = wb.debug.breakpoints.at(&a, 0).unwrap().id;
+        wb.debug.breakpoints.get_mut(waits).unwrap().after = Some(first);
+        wb.debug.breakpoints.get_mut(waits).unwrap().log_stack = true;
+        let saved = wb.debug.breakpoints.to_json(&dir);
+        let mut again = debug::Breakpoints::default();
+        again.load(&saved, &dir);
+        let w = again.at(&a, 2).unwrap();
+        assert!(w.log_stack && w.after == Some(again.at(&a, 0).unwrap().id));
+        assert!(!again.at(&a, 0).unwrap().enabled);
+        // Removing the one it waits for frees it.
+        wb.toggle_breakpoint(&a, 0);
+        assert_eq!(wb.debug.breakpoints.at(&a, 2).unwrap().after, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Attach to Process's rows (S14): each process under each debugger
     /// that takes it, a debugger two languages share listed once, the
     /// processes attached to lately first.
@@ -39883,6 +40449,7 @@ mod tests {
                        label: &'static str,
                        accepts: fn(&processes::ProcessInfo) -> bool| {
             language::DebugAdapter {
+                force_step_into: None,
                 language: "test",
                 extensions: Vec::new(),
                 adapter_id: id,

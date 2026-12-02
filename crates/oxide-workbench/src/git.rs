@@ -197,6 +197,8 @@ pub enum Done {
     GitHubRepo(Option<crate::github::Repo>),
     /// A web page to open (Open on GitHub, S15), or why there's none.
     OpenUrl(Result<String, String>),
+    /// Copy Path's GitHub Repository URL (S19): the URL, to copy.
+    CopyUrl(Result<String, String>),
     /// A GitHub login checked and its token kept (S15), or why not.
     GitHubLogin(Result<crate::github::Account, String>),
     /// How many files `.worktreeinclude` names (New Worktree, S15).

@@ -135,6 +135,12 @@ impl Component for Form {
         let env: State<String> = cx.state(|| c.env.clone());
         let adapter: State<String> =
             cx.state(|| c.values.get(ADAPTER).cloned().unwrap_or_default());
+        // Its folder in the tree (S19).
+        let folder: State<String> = cx.state(|| {
+            crate::run_configs::tree_folder(&c)
+                .unwrap_or("")
+                .to_string()
+        });
         // Before launch (D-615): bumped when the list changes (its rows
         // read the draft), the step to add, and a command's text.
         let steps_changed: State<u32> = cx.state(|| 0);
@@ -196,6 +202,12 @@ impl Component for Form {
             if debuggable {
                 e.values.insert(ADAPTER.to_string(), adapter.get());
             }
+            let f = folder.get().trim().to_string();
+            if f.is_empty() {
+                e.values.remove(crate::run_configs::FOLDER);
+            } else {
+                e.values.insert(crate::run_configs::FOLDER.to_string(), f);
+            }
             e.clone()
         };
         let mut items: Vec<AnyView> = Vec::new();
@@ -231,6 +243,12 @@ impl Component for Form {
             .alignment(view::Alignment::Center)
             .boxed(),
         );
+        items.push(row(
+            "Folder",
+            text_field("None: directly under its type", folder)
+                .width(FIELD_W - 180.0)
+                .boxed(),
+        ));
         items.push(divider().boxed());
         items.push(
             label(kind.map_or(c.kind.as_str(), |t| t.name).to_string())
@@ -680,6 +698,8 @@ const ROW: f32 = 24.0;
 #[derive(Clone, Debug, PartialEq)]
 enum Item {
     Group(&'static str),
+    /// A folder in a type's group (S19): its key, `type/folder`.
+    Folder(String),
     Config(usize),
 }
 
@@ -692,6 +712,10 @@ struct TreeRow {
     open: bool,
     /// Temporary (dimmed) or of an unknown type.
     muted: bool,
+    /// It can't run as it is (S19): an error mark on its icon.
+    error: bool,
+    /// In a folder (S19): drawn a step in.
+    nested: bool,
 }
 
 /// What the tree tells the dialog.
@@ -730,7 +754,7 @@ impl ConfigTree {
             .enumerate()
             .filter_map(|(i, r)| match r.item {
                 Item::Config(c) => Some((i, c)),
-                Item::Group(_) => None,
+                Item::Group(_) | Item::Folder(_) => None,
             })
             .collect();
         match at {
@@ -782,9 +806,9 @@ impl Widget for ConfigTree {
                         .rounded(4.0),
                 );
             }
-            let mut x = b.x + 8.0;
+            let mut x = b.x + 8.0 + if row.nested { 18.0 } else { 0.0 };
             match row.item {
-                Item::Group(_) => {
+                Item::Group(_) | Item::Folder(_) => {
                     let chevron = if row.open {
                         oxide_ui::icons::chevron_down()
                     } else {
@@ -800,6 +824,15 @@ impl Widget for ConfigTree {
                 let o = if row.muted { 0.6 } else { 1.0 };
                 cx.text
                     .paint_icon(cx.scene, icon, (x, y + (ROW - 16.0) / 2.0), 16.0, o);
+                // Can't run as it is (S19): IntelliJ's red mark on the icon.
+                if row.error {
+                    let r = Rect::new(x + 9.0, y + (ROW - 16.0) / 2.0 + 9.0, 8.0, 8.0);
+                    cx.scene.quad(
+                        oxide_render::Quad::fill(r, theme::ERROR.get())
+                            .rounded(4.0)
+                            .border(1.0, theme::PANEL.get()),
+                    );
+                }
                 x += 22.0;
             }
             let line = match &self.shaped[i] {
@@ -834,7 +867,7 @@ impl Widget for ConfigTree {
                     && let Some(row) = self.rows.get(i as usize)
                 {
                     let e = match row.item {
-                        Item::Group(_) => TreeEvent::Toggle(i as usize),
+                        Item::Group(_) | Item::Folder(_) => TreeEvent::Toggle(i as usize),
                         Item::Config(c) => {
                             self.selected = Some(c);
                             TreeEvent::Select(c)
@@ -888,7 +921,8 @@ impl Widget for ConfigTree {
 fn tree_rows(
     types: &[ConfigType],
     list: &[RunConfiguration],
-    closed: &BTreeSet<&'static str>,
+    closed: &BTreeSet<String>,
+    errors: &[bool],
 ) -> Vec<TreeRow> {
     let mut rows = Vec::new();
     for t in types {
@@ -903,13 +937,15 @@ fn tree_rows(
             icon: t.icon.clone(),
             open,
             muted: false,
+            error: false,
+            nested: false,
         });
         if !open {
             continue;
         }
-        for i in mine {
+        let config_row = |i: usize, nested: bool| {
             let c = &list[i];
-            rows.push(TreeRow {
+            TreeRow {
                 item: Item::Config(i),
                 label: if c.name.is_empty() {
                     "Unnamed".into()
@@ -919,7 +955,44 @@ fn tree_rows(
                 icon: t.icon.clone(),
                 open: false,
                 muted: c.temporary,
+                error: errors.get(i).copied().unwrap_or(false),
+                nested,
+            }
+        };
+        // Its folders first (S19, IntelliJ's), in the order first met,
+        // then the configurations in none.
+        let mut folders: Vec<&str> = Vec::new();
+        for &i in &mine {
+            if let Some(f) = crate::run_configs::tree_folder(&list[i])
+                && !folders.contains(&f)
+            {
+                folders.push(f);
+            }
+        }
+        for f in folders {
+            let key = format!("{}/{f}", t.id);
+            let open = !closed.contains(&key);
+            rows.push(TreeRow {
+                item: Item::Folder(key),
+                label: f.to_string(),
+                icon: Some(oxide_ui::icons::folder().clone()),
+                open,
+                muted: false,
+                error: false,
+                nested: false,
             });
+            if open {
+                for &i in &mine {
+                    if crate::run_configs::tree_folder(&list[i]) == Some(f) {
+                        rows.push(config_row(i, true));
+                    }
+                }
+            }
+        }
+        for &i in &mine {
+            if crate::run_configs::tree_folder(&list[i]).is_none() {
+                rows.push(config_row(i, false));
+            }
         }
     }
     for (i, c) in list.iter().enumerate() {
@@ -930,6 +1003,8 @@ fn tree_rows(
                 icon: None,
                 open: false,
                 muted: true,
+                error: true,
+                nested: false,
             });
         }
     }
@@ -956,7 +1031,9 @@ struct Open {
     /// The draft index and type the form shows.
     shown: Option<(usize, String)>,
     rows: Vec<TreeRow>,
-    closed: BTreeSet<&'static str>,
+    closed: BTreeSet<String>,
+    /// The list as last checked, and which of it can't run (S19).
+    errors: (Vec<RunConfiguration>, Vec<bool>),
     events: Rc<RefCell<Vec<TreeEvent>>>,
     tools: Rc<RefCell<Vec<usize>>>,
     outcome: Rc<Cell<Option<settings_dialog::Outcome>>>,
@@ -1209,6 +1286,7 @@ impl RunConfigsDialog {
             shown: None,
             rows: Vec::new(),
             closed: BTreeSet::new(),
+            errors: Default::default(),
             events,
             tools,
             outcome,
@@ -1333,10 +1411,15 @@ impl RunConfigsDialog {
             match e {
                 TreeEvent::Select(i) => o.draft.0.borrow_mut().selected = Some(i),
                 TreeEvent::Toggle(r) => {
-                    if let Some(Item::Group(id)) = o.rows.get(r).map(|r| r.item.clone())
-                        && !o.closed.remove(id)
+                    let key = match o.rows.get(r).map(|r| r.item.clone()) {
+                        Some(Item::Group(id)) => Some(id.to_string()),
+                        Some(Item::Folder(k)) => Some(k),
+                        _ => None,
+                    };
+                    if let Some(k) = key
+                        && !o.closed.remove(&k)
                     {
-                        o.closed.insert(id);
+                        o.closed.insert(k);
                     }
                 }
             }
@@ -1344,7 +1427,26 @@ impl RunConfigsDialog {
         // The tree follows the draft (names, order, groups).
         let (rows, selected) = {
             let d = o.draft.0.borrow();
-            (tree_rows(&o.cx.types, &d.list, &o.closed), d.selected)
+            // Which can't run (S19), worked out again when the list
+            // changes.
+            if o.errors.0 != d.list {
+                let configs = RunConfigs {
+                    list: d.list.clone(),
+                    selected: None,
+                    types: o.cx.types.clone(),
+                    root: o.cx.root.clone(),
+                };
+                let errors = d
+                    .list
+                    .iter()
+                    .map(|c| configs.command(&o.cx.root, c).is_err())
+                    .collect();
+                o.errors = (d.list.clone(), errors);
+            }
+            (
+                tree_rows(&o.cx.types, &d.list, &o.closed, &o.errors.1),
+                d.selected,
+            )
         };
         if rows != o.rows {
             o.rows = rows.clone();
@@ -1496,8 +1598,35 @@ mod tests {
             config("gone", "old", false),
             config("t", "program", true),
         ];
-        let labels = |closed: &BTreeSet<&'static str>| -> Vec<(String, bool)> {
-            tree_rows(&types, &list, closed)
+        // Folders (S19): first in their type's group, their configurations
+        // a step in; closed, they hide them. A configuration that can't
+        // run is marked.
+        let mut foldered = list.clone();
+        foldered[0]
+            .values
+            .insert(crate::run_configs::FOLDER.into(), "Servers".into());
+        let rows = tree_rows(&types, &foldered, &BTreeSet::new(), &[true, false, false]);
+        let shown: Vec<(String, bool, bool)> = rows
+            .iter()
+            .map(|r| (r.label.clone(), r.nested, r.error))
+            .collect();
+        assert_eq!(
+            shown[..4],
+            [
+                ("Program".to_string(), false, false),
+                ("Servers".into(), false, false),
+                ("a".into(), true, true),
+                ("t".into(), false, false),
+            ]
+        );
+        let closed = BTreeSet::from(["program/Servers".to_string()]);
+        assert!(
+            !tree_rows(&types, &foldered, &closed, &[])
+                .iter()
+                .any(|r| r.label == "a")
+        );
+        let labels = |closed: &BTreeSet<String>| -> Vec<(String, bool)> {
+            tree_rows(&types, &list, closed, &[])
                 .into_iter()
                 .map(|r| (r.label, r.muted))
                 .collect()
@@ -1512,7 +1641,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            labels(&BTreeSet::from(["program"])).len(),
+            labels(&BTreeSet::from(["program".to_string()])).len(),
             2,
             "a closed group hides its configurations"
         );

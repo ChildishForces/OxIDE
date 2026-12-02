@@ -184,6 +184,7 @@ impl Language for Python {
             // debugpy (D-522), from the project's environment: each plan
             // names its interpreter (`DebugPlan::adapter`).
             debug_adapters: vec![oxide_workbench::language::DebugAdapter {
+                force_step_into: None,
                 language: "python",
                 extensions: vec!["py"],
                 adapter_id: "debugpy",

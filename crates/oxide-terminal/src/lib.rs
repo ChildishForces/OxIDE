@@ -591,6 +591,31 @@ impl Session {
         self.write(b"\x03".to_vec());
     }
 
+    /// End it at once (S19: a second Stop, IntelliJ's Terminate): SIGKILL
+    /// to the foreground process group and the program's own.
+    pub fn kill(&self) {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            if let Some((file, _)) = &self.foreground {
+                // SAFETY: a signal to the pty's foreground group, ours.
+                let group = unsafe { libc::tcgetpgrp(file.as_raw_fd()) };
+                if group > 0 {
+                    unsafe {
+                        libc::kill(-group, libc::SIGKILL);
+                    }
+                }
+            }
+            if let Some(pid) = self.pid {
+                // SAFETY: the program we started, and its group.
+                unsafe {
+                    libc::kill(-pid, libc::SIGKILL);
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+
     /// Handle what the terminal reported. Returns whether its content
     /// changed.
     fn drain(&mut self) -> bool {

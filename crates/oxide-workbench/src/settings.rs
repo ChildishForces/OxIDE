@@ -1542,6 +1542,69 @@ pub fn platform() -> Vec<SettingDef> {
             .help("When you save with ⌘S, the changed file's problems whose inspections are cleanup ones (Settings ▸ Editor ▸ Inspections) are fixed first.")
             .per_project(),
         // Builds (D-614): IntelliJ's Compiler page's option.
+        // The Debugger page (S19, IntelliJ's Build, Execution, Deployment
+        // ▸ Debugger).
+        SettingDef::bool(
+            crate::debug::SHOW_ON_BREAKPOINT,
+            "Show debug window on breakpoint",
+            crate::debug::SETTINGS_PAGE,
+            true,
+        )
+        .help("When the program stops at a breakpoint, the Debug window opens if it's hidden."),
+        SettingDef::bool(
+            crate::debug::FOCUS_ON_BREAKPOINT,
+            "Focus application on breakpoint",
+            crate::debug::SETTINGS_PAGE,
+            false,
+        )
+        .help("When the program stops at a breakpoint, OxIDE comes to the front of other apps."),
+        SettingDef::bool(
+            crate::debug::HIDE_ON_END,
+            "Hide debug window on process termination",
+            crate::debug::SETTINGS_PAGE,
+            false,
+        ),
+        SettingDef::bool(
+            crate::debug::CENTER_EXECUTION_POINT,
+            "Scroll execution point to center",
+            crate::debug::SETTINGS_PAGE,
+            false,
+        )
+        .help("At each stop and step, the line the program is on is scrolled to the middle of the editor."),
+        SettingDef::bool(
+            crate::debug::CLICK_RUNS_TO_CURSOR,
+            "Click line number to perform run to cursor",
+            crate::debug::SETTINGS_PAGE,
+            false,
+        )
+        .help("While the program is stopped, clicking a line number runs to that line instead of adding a breakpoint. Shift-click, ⌥-click and the right button still work on breakpoints."),
+        SettingDef::choice(
+            crate::debug::REMOVE_BREAKPOINT,
+            "Remove breakpoint",
+            crate::debug::SETTINGS_PAGE,
+            &[
+                ("click", "Click with left mouse button"),
+                ("middle", "Click with middle mouse button"),
+            ],
+            "click",
+        )
+        .help("With the middle button, a left click on a breakpoint turns it on or off instead of removing it."),
+        SettingDef::bool(
+            crate::debug::HOVER_VALUES,
+            "Show value tooltip on mouse hover",
+            crate::debug::SETTINGS_PAGE,
+            true,
+        )
+        .section("Data Views")
+        .help("While the program is stopped, resting the mouse on an expression shows its value. ⌥-click and Quick Evaluate Expression show it either way."),
+        SettingDef::bool(
+            crate::debug::HEX,
+            "Show integers as hex",
+            crate::debug::SETTINGS_PAGE,
+            false,
+        )
+        .section("Data Views")
+        .help("Variables, watches and values are shown in hexadecimal, where the debugger can format them so. The Variables menu's View as Hex switches it too."),
         SettingDef::bool(
             "build.show_first_error",
             "Automatically show first error in editor",
@@ -1549,6 +1612,61 @@ pub fn platform() -> Vec<SettingDef> {
             true,
         )
         .help("When a build fails, its first error opens in the editor."),
+        // The test runner's options (S19, its Test Runner Settings menu).
+        SettingDef::choice(
+            crate::test_runner::SORT_KEY,
+            "Sort test results",
+            "Build, Execution, Deployment/Build",
+            &[
+                ("run", "As they ran"),
+                ("name", "Alphabetically"),
+                ("duration", "By duration"),
+            ],
+            "run",
+        )
+        .section("Testing"),
+        SettingDef::bool(
+            crate::test_runner::PREF_KEYS[0].0,
+            crate::test_runner::PREF_KEYS[0].1,
+            "Build, Execution, Deployment/Build",
+            true,
+        )
+        .section("Testing"),
+        SettingDef::bool(
+            crate::test_runner::PREF_KEYS[1].0,
+            crate::test_runner::PREF_KEYS[1].1,
+            "Build, Execution, Deployment/Build",
+            true,
+        )
+        .section("Testing"),
+        SettingDef::bool(
+            crate::test_runner::PREF_KEYS[2].0,
+            crate::test_runner::PREF_KEYS[2].1,
+            "Build, Execution, Deployment/Build",
+            false,
+        )
+        .section("Testing"),
+        SettingDef::bool(
+            crate::test_runner::PREF_KEYS[3].0,
+            crate::test_runner::PREF_KEYS[3].1,
+            "Build, Execution, Deployment/Build",
+            false,
+        )
+        .section("Testing"),
+        SettingDef::bool(
+            crate::test_runner::PREF_KEYS[4].0,
+            crate::test_runner::PREF_KEYS[4].1,
+            "Build, Execution, Deployment/Build",
+            false,
+        )
+        .section("Testing"),
+        SettingDef::bool(
+            crate::test_runner::PREF_KEYS[5].0,
+            crate::test_runner::PREF_KEYS[5].1,
+            "Build, Execution, Deployment/Build",
+            false,
+        )
+        .section("Testing"),
         // Rerun Automatically's delay (D-625), IntelliJ's Set AutoTest
         // Delay.
         SettingDef::int(
@@ -1572,6 +1690,17 @@ pub fn platform() -> Vec<SettingDef> {
             "Tab",
         )
         .help("The key that expands a live template's abbreviation, for the templates that don't choose their own."),
+        // Edit Configurations' Temporary configurations limit (S19).
+        SettingDef::int(
+            crate::run_configs::TEMPORARY_LIMIT_KEY,
+            "Temporary configurations limit",
+            "Advanced Settings",
+            crate::run_configs::TEMPORARY_LIMIT as i64,
+            1,
+            100,
+        )
+        .section("Run/Debug")
+        .help("How many configurations made by running a ▶ are kept before the oldest goes. Save one to keep it."),
         // IntelliJ's Advanced Settings ▸ Run/Debug (D-642).
         SettingDef::bool(
             "run.confirm_rerun",

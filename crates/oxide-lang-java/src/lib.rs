@@ -159,6 +159,7 @@ impl Language for Java {
             // IntelliJ's debugger, in the language server's process (D-466):
             // a plan's `debugServer` says where; nothing is started here.
             debug_adapters: vec![DebugAdapter {
+                force_step_into: None,
                 language: "jvm",
                 extensions: vec!["java", "kt", "kts"],
                 adapter_id: "intellij",

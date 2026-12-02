@@ -553,26 +553,26 @@ Low gaps placed here by S19 (D-918):
 - [ ] Toolchain update notification (§2, L277): No check for a newer stable/beta and no `rustup update` offer; D-754 lists it as not built (the only `rustup update` mention is Terminal completion)
 - [ ] Ferrocene toolchain (§2, L279): No mention of Ferrocene/CriticalUp anywhere; would need criticalup.toml detection and adding rust-src to it
 - [ ] Toolchain fields in the New Project wizard (§2, L286): New Project shows toolchain version, location and stdlib status (D-755 `ProjectTemplate::details`); no Install Rustup / Download via Rustup inside the wizard (only in Settings ▸ Rust ▸ Toolchain, D-754)
-- [ ] Copy Path variants (§2, L297, also L449): Still Absolute Path, Path From Project Root and File Name only (project-view.md:141); no From Source/Repository Root, GitHub URL copy (Open on GitHub exists, D-887) or Copy Reference with line
+- [x] Copy Path variants (§2, L297, also L449; D-925): Still Absolute Path, Path From Project Root and File Name only (project-view.md:141); no From Source/Repository Root, GitHub URL copy (Open on GitHub exists, D-887) or Copy Reference with line
 - [ ] Rustfmt / external linter toggles in the Cargo window (§2, L312): The window now has Reformat Cargo Project and Run External Linter buttons (D-619, profile-rust.md:178); no toggles there for the on-the-fly external linter (it's in Settings ▸ Rust ▸ External Linters)
-- [ ] Configuration folders (§2, L335): Edit Configurations groups by type only (run-configurations.md "Edit Configurations")
-- [ ] Temporary configurations limit; error mark on broken configurations (§2, L337): Limit still fixed (`TEMPORARY_LIMIT = 5`, run_configs.rs:413) and no error mark on an invalid configuration's icon; Command line explains why it can't run
+- [x] Configuration folders (§2, L335; D-925): Edit Configurations groups by type only (run-configurations.md "Edit Configurations")
+- [x] Temporary configurations limit; error mark on broken configurations (§2, L337; D-925): Limit still fixed (`TEMPORARY_LIMIT = 5`, run_configs.rs:413) and no error mark on an invalid configuration's icon; Command line explains why it can't run
 - [ ] Wasm-pack configuration type (§2, L343): No wasm-pack run configuration type (only the WebAssembly Lib template, D-755)
-- [ ] Non-suspending breakpoints with hit message and stack-trace logging (§2, L360): Log points with `{expr}` messages exist (debugger.md "Conditions, hit counts and log messages"); no "Breakpoint hit" message option, no stack-trace logging, no Shift-click quick logging breakpoint
-- [ ] Remove once hit (§2, L361): No user-facing temporary breakpoint option (only Run to Cursor's internal one)
-- [ ] Dependent breakpoints (§2, L362): No "Disable until hitting the following breakpoint"
-- [ ] Use file name only (§2, L364): No base-file-name breakpoint option
-- [ ] Copy Stack (§2, L373): No Copy Stack action found
-- [ ] Quick Evaluate / Alt-click (§2, L375): Hover values and Evaluate Expression on the selection exist; no Quick Evaluate (⌥⌘F8 / Alt-click) or value tooltip settings
-- [ ] Watch management (§2, L378): Add, Edit Watch, Remove, Remove All Watches now exist (D-872, debugger.md Variables menu); no duplicate, pause/resume, drag from editor or separate Watches tab
-- [ ] Force Step Over / Into / Run to Cursor (§2, L383): Only plain Step Over/Into/Out and Run to Cursor (debugger.md toolbar)
-- [ ] Run to Cursor by clicking a line number (§2, L385): Clicking a number toggles a breakpoint; no click-to-run-to-line option
-- [ ] Debugger behaviour settings (§2, L394): Only the stop sound (debugger.md); no show/focus-on-breakpoint, hide on termination, centre execution point or remove-breakpoint mode settings
-- [ ] Show integers as hex (§2, L399): No hex display option for Variables (DAP `format.hex` not used)
+- [x] Non-suspending breakpoints with hit message and stack-trace logging (§2, L360; D-924): Log points with `{expr}` messages exist (debugger.md "Conditions, hit counts and log messages"); no "Breakpoint hit" message option, no stack-trace logging, no Shift-click quick logging breakpoint
+- [x] Remove once hit (§2, L361; D-924): No user-facing temporary breakpoint option (only Run to Cursor's internal one)
+- [x] Dependent breakpoints (§2, L362; D-924): No "Disable until hitting the following breakpoint"
+- [x] Use file name only (§2, L364; D-924): No base-file-name breakpoint option
+- [x] Copy Stack (§2, L373; D-924): No Copy Stack action found
+- [x] Quick Evaluate / Alt-click (§2, L375; D-924): Hover values and Evaluate Expression on the selection exist; no Quick Evaluate (⌥⌘F8 / Alt-click) or value tooltip settings
+- [ ] Watch management (§2, L378): Add, Edit Watch, Remove, Remove All Watches now exist (D-872, debugger.md Variables menu); no duplicate, pause/resume, drag from editor or separate Watches tab D-924 adds Duplicate Watch; still missing: a separate Watches tab and dragging an expression from the editor.
+- [x] Force Step Over / Into / Run to Cursor (§2, L383; D-924): Only plain Step Over/Into/Out and Run to Cursor (debugger.md toolbar)
+- [x] Run to Cursor by clicking a line number (§2, L385; D-924): Clicking a number toggles a breakpoint; no click-to-run-to-line option
+- [x] Debugger behaviour settings (§2, L394; D-924): Only the stop sound (debugger.md); no show/focus-on-breakpoint, hide on termination, centre execution point or remove-breakpoint mode settings
+- [x] Show integers as hex (§2, L399; D-924): No hex display option for Variables (DAP `format.hex` not used)
 - [ ] Run all tests configuration created on open (§2, L411): Detected configs are per-member `cargo test <pkg>` (run.rs:1258); an "All Tests" (`cargo test`) exists only from the project folder's right-click (run.rs:1997), not as a detected `--workspace` configuration
-- [ ] Stop gracefully vs terminate (§2, L414): Stop sends ⌃C/SIGINT only (run.rs:1106, `interrupt`); no second-press or separate Terminate (kill) while running
-- [ ] Sorting test results (§2, L419): No sorting in the test runner (tests.md toggles: Show Passed/Ignored, Expand/Collapse, gear)
-- [ ] Test Runner settings (§2, L420): Gear now has Set Auto-Test Delay (D-634) and failures are opened; Track Running Test, inline statistics toggle, scroll options, open source at exception, single-click navigate, select first failed are missing (DECISIONS.md:9321 lists them as not built)
+- [x] Stop gracefully vs terminate (§2, L414; D-925): Stop sends ⌃C/SIGINT only (run.rs:1106, `interrupt`); no second-press or separate Terminate (kill) while running
+- [x] Sorting test results (§2, L419; D-925): No sorting in the test runner (tests.md toggles: Show Passed/Ignored, Expand/Collapse, gear)
+- [x] Test Runner settings (§2, L420; D-925): Gear now has Set Auto-Test Delay (D-634) and failures are opened; Track Running Test, inline statistics toggle, scroll options, open source at exception, single-click navigate, select first failed are missing (DECISIONS.md:9321 lists them as not built)
 - [ ] Option to disable structured test output (§2, L423): `RUSTC_BOOTSTRAP=1` always set for test JSON (run.rs:1039); only passing your own `--format` avoids it, no setting
 
 *§3*

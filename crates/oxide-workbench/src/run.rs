@@ -67,6 +67,8 @@ struct RunTab {
     program: Option<Program>,
     /// It has ended, and how (D-637: a launch waits for it).
     exited: bool,
+    /// Stop was pressed (S19): pressed again, it's killed.
+    stop_asked: std::cell::Cell<bool>,
     doc: Rc<RefCell<ConsoleDoc>>,
     styles: Rc<ConsoleStyles>,
     input: Rc<RefCell<Vec<Typed>>>,
@@ -152,6 +154,9 @@ struct TestRun {
     node_doc: Rc<RefCell<ConsoleDoc>>,
     /// What the widgets last showed.
     seen: (u64, bool, bool, usize),
+    /// The options last applied, and the run's end seen (S19).
+    prefs_seen: Option<crate::test_runner::Prefs>,
+    finish_seen: bool,
 }
 
 /// The progress strip under the status: done of total, red once a test
@@ -394,6 +399,9 @@ pub struct Outcome {
     pub diff: Option<Diff>,
     /// Set Auto-Test Delay chose this many seconds (D-634).
     pub autotest_delay: Option<u64>,
+    /// Test Runner Settings' option `i` switched, or a sort chosen (S19).
+    pub test_pref: Option<usize>,
+    pub test_sort: Option<crate::test_runner::Sort>,
     /// Files a task's run edits (D-801), and files its links open.
     pub edits: Vec<(std::path::PathBuf, crate::console::TextEdit)>,
     pub open: Vec<std::path::PathBuf>,
@@ -563,10 +571,17 @@ pub struct Run {
     /// and Test Runner Settings' menu while it's open (D-634).
     pub autotest_delay: u64,
     settings_menu: Option<(WidgetId, Rc<Cell<Option<usize>>>)>,
+    /// The test runner's options (S19, the workbench's settings).
+    pub test_prefs: crate::test_runner::Prefs,
 }
 
 /// A highlighting job's number and its layers (D-838).
 type Highlighted = (u64, Vec<oxide_syntax::Layer>);
+
+/// Test Runner Settings' rows past the delays (S19): the sorts, then the
+/// options.
+const SORT_ROW: usize = 100;
+const PREF_ROW: usize = 200;
 
 /// Set Auto-Test Delay's choices: 1 to this many seconds (IntelliJ's
 /// `AdjustAutotestDelayActionGroup.MAX_DELAY`).
@@ -808,6 +823,7 @@ impl Run {
             config,
             program: None,
             exited: false,
+            stop_asked: std::cell::Cell::new(false),
             doc: Rc::default(),
             styles: Rc::new(ConsoleStyles::new(Rc::default(), Default::default())),
             input: Rc::default(),
@@ -1132,14 +1148,16 @@ impl Run {
         self.close_answers.push((view, terminate));
     }
 
-    /// ⌘F2: interrupt the shown tab's process (⌃C), else any running one.
+    /// ⌘F2: interrupt the shown tab's process (⌃C), else any running one;
+    /// pressed again while it's still going, end it at once (S19,
+    /// IntelliJ's Terminate).
     pub fn stop(&self, tree: &mut WidgetTree) -> bool {
         let order = self.selected.into_iter().chain(0..self.tabs.len());
         for i in order {
             if let Some(t) = self.tabs.get(i)
                 && !t.exited
             {
-                interrupt(tree, t);
+                stop_tab(tree, t);
                 return true;
             }
         }
@@ -1151,7 +1169,7 @@ impl Run {
     pub fn stop_named(&self, tree: &mut WidgetTree, name: &str) -> bool {
         match self.tabs.iter().find(|t| t.is_config(name) && !t.exited) {
             Some(t) => {
-                interrupt(tree, t);
+                stop_tab(tree, t);
                 true
             }
             None => false,
@@ -1277,6 +1295,7 @@ impl Run {
                     config,
                     program,
                     exited: false,
+                    stop_asked: std::cell::Cell::new(false),
                     doc,
                     styles,
                     input,
@@ -1556,7 +1575,13 @@ impl Run {
             }
             show_changes(tree, t.editor, &t.doc);
             if let Some(run) = t.tests.as_mut() {
-                let ask = sync_tests(tree, run, t.editor, (self.hide_passed, self.hide_ignored));
+                let ask = sync_tests(
+                    tree,
+                    run,
+                    t.editor,
+                    (self.hide_passed, self.hide_ignored),
+                    self.test_prefs,
+                );
                 match ask {
                     Some(TestAsk::Toggles(i)) => match i {
                         0 => self.hide_passed = !self.hide_passed,
@@ -1570,6 +1595,8 @@ impl Run {
                         Some(place) => out.goto_place = Some(place),
                         None => out.goto_test = Some(name),
                     },
+                    // Open Source at Exception (S19).
+                    Some(TestAsk::OpenPlace(p, l)) => out.goto_place = Some((p, l)),
                     Some(TestAsk::Diff(node)) => out.diff = node_diff(&run.tree.borrow(), node),
                     Some(TestAsk::Menu(node, pos)) => {
                         let tree_ = run.tree.borrow();
@@ -1665,6 +1692,18 @@ impl Run {
         // 1s to 10s, the current one checked.
         if let Some((menu, chosen)) = self.settings_menu.take() {
             match chosen.get() {
+                // Sorting and the options (S19).
+                Some(id) if id >= PREF_ROW => {
+                    tree.close_overlay(menu);
+                    out.test_pref = Some(id - PREF_ROW);
+                }
+                Some(id) if id >= SORT_ROW => {
+                    tree.close_overlay(menu);
+                    use crate::test_runner::Sort;
+                    out.test_sort = [Sort::Run, Sort::Name, Sort::Duration]
+                        .get(id - SORT_ROW)
+                        .copied();
+                }
                 Some(secs) => {
                     tree.close_overlay(menu);
                     out.autotest_delay = Some(secs as u64);
@@ -1687,7 +1726,32 @@ impl Run {
                     }
                 })
                 .collect();
-            let entries = vec![MenuRow::submenu("Set Auto-Test Delay", delays).into()];
+            use crate::test_runner::{PREF_KEYS, Sort};
+            use oxide_ui::kit::widgets::MenuEntry;
+            let check = |row: MenuRow, on: bool| -> MenuEntry {
+                if on {
+                    row.icon(oxide_ui::icons::actions_checked()).into()
+                } else {
+                    row.into()
+                }
+            };
+            let p = self.test_prefs;
+            let mut entries: Vec<MenuEntry> = vec![
+                check(
+                    MenuRow::new("Sort Alphabetically", SORT_ROW + 1),
+                    p.sort == Sort::Name,
+                ),
+                check(
+                    MenuRow::new("Sort by Duration", SORT_ROW + 2),
+                    p.sort == Sort::Duration,
+                ),
+                MenuEntry::Separator,
+            ];
+            for (i, (_, title)) in PREF_KEYS.iter().enumerate() {
+                entries.push(check(MenuRow::new(*title, PREF_ROW + i), p.get(i)));
+            }
+            entries.push(MenuEntry::Separator);
+            entries.push(MenuRow::submenu("Set Auto-Test Delay", delays).into());
             let chosen: Rc<Cell<Option<usize>>> = Rc::default();
             let menu = ContextMenu::show(tree, entries, (r.x, r.y + r.h), chosen.clone());
             self.settings_menu = Some((menu, chosen));
@@ -2063,6 +2127,23 @@ impl Run {
     }
 }
 
+/// Stop pressed for a run (S19): the first time it's asked to stop (⌃C,
+/// so it can tidy up); again, it's ended at once (SIGKILL).
+fn stop_tab(tree: &mut WidgetTree, t: &RunTab) {
+    if t.stop_asked.replace(true) {
+        match &t.program {
+            Some(p) => p.kill(),
+            None => {
+                if let Some(v) = tree.get_mut_quiet::<oxide_terminal::TerminalView>(t.editor) {
+                    v.session.kill();
+                }
+            }
+        }
+    } else {
+        interrupt(tree, t);
+    }
+}
+
 /// Ask a run to stop: ⌃C (SIGINT to a program on pipes, the character
 /// to a terminal's).
 fn interrupt(tree: &mut WidgetTree, t: &RunTab) {
@@ -2363,6 +2444,8 @@ fn test_layout(
         node_editor,
         node_doc,
         seen: (u64::MAX, false, false, usize::MAX),
+        prefs_seen: None,
+        finish_seen: false,
     };
     (view, editor, run)
 }
@@ -2411,6 +2494,8 @@ enum TestAsk {
     Toggles(usize),
     /// Go to this test's (or module's) source.
     Open(String),
+    /// Go to this place (a failed test's failure, S19).
+    OpenPlace(std::path::PathBuf, usize),
     /// A node's menu, at this point.
     Menu(usize, (f32, f32)),
     /// View Difference for a node (D-623).
@@ -2577,7 +2662,55 @@ fn sync_tests(
     run: &mut TestRun,
     editor: WidgetId,
     (hide_passed, hide_ignored): (bool, bool),
+    prefs: crate::test_runner::Prefs,
 ) -> Option<TestAsk> {
+    // The options (S19): the order, and the rows' times and clicks.
+    if run.prefs_seen != Some(prefs) {
+        run.prefs_seen = Some(prefs);
+        {
+            let mut t = run.tree.borrow_mut();
+            if t.sort != prefs.sort {
+                t.sort = prefs.sort;
+                t.changes += 1;
+            }
+        }
+        if let Some(v) = tree.get_mut::<TestTreeView>(run.view) {
+            v.stats = prefs.inline_stats;
+            v.single_click = prefs.single_click;
+            v.shaped_clear();
+        }
+        let f = tree.frame(run.view);
+        tree.invalidate(f);
+    }
+    // Track Running Test, and Select First Failed Test When Finished.
+    {
+        let t = run.tree.borrow();
+        let finished_now = t.finished && !run.finish_seen;
+        let pick = if finished_now && prefs.select_first_failed {
+            t.first_failed(&t.rows(!hide_passed, !hide_ignored))
+        } else if prefs.track_running && !t.finished && t.changes != run.seen.0 {
+            t.running_test()
+        } else {
+            None
+        };
+        if t.finished {
+            run.finish_seen = true;
+        }
+        drop(t);
+        if let Some(n) = pick {
+            run.shown = n;
+            // Its groups open, so it's a row.
+            let mut t = run.tree.borrow_mut();
+            let mut p = t.nodes[n].parent;
+            while let Some(i) = p {
+                if !t.nodes[i].expanded {
+                    t.nodes[i].expanded = true;
+                    t.changes += 1;
+                }
+                p = t.nodes[i].parent;
+            }
+        }
+    }
     let mut ask = run
         .toggle_clicks
         .borrow_mut()
@@ -2590,7 +2723,12 @@ fn sync_tests(
             TreeAsk::Select(i) => run.shown = i,
             TreeAsk::Toggle(i) => run.tree.borrow_mut().toggle(i),
             TreeAsk::Open(i) => {
-                ask = Some(TestAsk::Open(run.tree.borrow().nodes[i].full.clone()));
+                let t = run.tree.borrow();
+                let n = &t.nodes[i];
+                ask = Some(match (&n.location, prefs.open_at_exception) {
+                    (Some((p, l, _)), true) => TestAsk::OpenPlace(p.clone(), *l),
+                    _ => TestAsk::Open(n.full.clone()),
+                });
             }
             TreeAsk::Menu(i, pos) => ask = Some(TestAsk::Menu(i, pos)),
             TreeAsk::Diff(i) => ask = Some(TestAsk::Diff(i)),
@@ -2607,7 +2745,12 @@ fn sync_tests(
     // The rows (the selection kept on its node).
     let rows = t.rows(!hide_passed, !hide_ignored);
     if let Some(v) = tree.get_mut::<TestTreeView>(run.view) {
-        let node = v.rows.get(v.selected).map(|r| r.0);
+        // The selection kept on its node, or moved to the one shown.
+        let node = if shown_changed {
+            Some(run.shown)
+        } else {
+            v.rows.get(v.selected).map(|r| r.0)
+        };
         v.selected = node
             .and_then(|n| rows.iter().position(|r| r.0 == n))
             .unwrap_or(0);
@@ -2648,6 +2791,25 @@ fn sync_tests(
     }
     if node != 0 {
         show_changes(tree, run.node_editor, &run.node_doc);
+    }
+    // Scroll to Stack Trace (S19): a failed test's console at its failure.
+    if shown_changed && prefs.scroll_to_trace && node != 0 {
+        let first = run
+            .tree
+            .borrow()
+            .nodes
+            .get(node)
+            .and_then(|n| n.failure.as_ref())
+            .and_then(|f| f.message.lines().next().map(str::to_string))
+            .filter(|m| !m.trim().is_empty());
+        if let Some(m) = first
+            && let Some(e) = tree.get_mut::<EditorView>(run.node_editor)
+        {
+            let text = e.buffer.text();
+            if let Some(line) = text.lines().position(|l| l.contains(m.trim())) {
+                e.go_to(line as u32, 0);
+            }
+        }
     }
     tree.set_needs_layout();
     ask

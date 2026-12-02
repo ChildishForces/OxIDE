@@ -246,6 +246,7 @@ impl Language for Go {
             config_types: vec![run::config_type(Some(icon()))],
             // Delve (D-416): `dlv dap` listens on TCP and says where.
             debug_adapters: vec![DebugAdapter {
+                force_step_into: None,
                 language: "go",
                 extensions: vec!["go"],
                 adapter_id: "go",

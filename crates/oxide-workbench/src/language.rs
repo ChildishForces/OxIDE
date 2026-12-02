@@ -432,6 +432,19 @@ pub struct DebugAdapter {
     /// How it attaches to a running process (S14: Attach to Process),
     /// if it can.
     pub attach: Option<DebugAttach>,
+    /// Force Step Into (S19): what its console runs before and after a
+    /// step into so the step goes into code its stepping filters (or
+    /// the lack of debug information) would skip; `None`: a plain step
+    /// into, as it has none.
+    pub force_step_into: Option<fn(&crate::settings::Settings) -> ForceStepInto>,
+}
+
+/// Console commands around a forced step into (S19), sent as DAP
+/// `evaluate` requests in the `repl` context.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ForceStepInto {
+    pub before: Vec<String>,
+    pub after: Vec<String>,
 }
 
 /// A running process, as Attach to Process lists it (S14).

@@ -31,6 +31,13 @@ Breakpoints are drawn in place of their line numbers:
 
 Breakpoints move with the code as you edit, are sent to a running session straight away, and are remembered with the project.
 
+With the mouse, as in IntelliJ:
+
+- **Shift-click** a line number for a logging breakpoint that doesn't stop: each time the program passes, the Console says "Breakpoint reached at" and the file and line.
+- **⌥-click** a breakpoint to turn it off or on without removing it.
+- **Middle-click** a breakpoint to remove it. With **Remove breakpoint: Click with middle mouse button** on the Debugger settings page, a plain click turns a breakpoint off and on instead, so only the middle button removes one.
+- With **Click line number to perform run to cursor** on, a click on a line number while the program is stopped runs to that line (see [Run to Cursor](#run-to-cursor)) instead of adding a breakpoint.
+
 ### Mute Breakpoints
 
 **Mute Breakpoints** (the Debug window's toolbar, or the Run menu, {{action:debug.muteBreakpoints}}) lets the program run past every breakpoint, exception breakpoints included, without removing or disabling them; they turn grey in the gutter while muted. Click it again to unmute them. Muting belongs to the run configuration, as in IntelliJ: a rerun, or the next session of the same configuration, starts muted. To unmute when a session ends, turn on **Unmute Breakpoints on Session Finish** in the toolbar's **More** (⋮) menu.
@@ -46,7 +53,19 @@ Right-click a line number to edit its breakpoint (a breakpoint is added if the l
 | **Hit count** | Stops only on certain hits, for example `3` or `>= 5`. |
 | **Log a message instead of stopping** | Logs a **Message** and goes on; `{expressions}` in the message are evaluated. |
 
-Changes apply as you make them. **Done** closes the popup; **More** opens View Breakpoints.
+Changes apply as you make them. **Done** closes the popup; **More** opens View Breakpoints, which has every option:
+
+| Option | What it does |
+|---|---|
+| **Suspend** | Stops the program. Off, the program only logs what's ticked below and goes on. |
+| **"Breakpoint hit" message** | Logs "Breakpoint reached at" and the file and line. |
+| **Stack trace** | Logs the thread's stack. |
+| **Evaluate and log** | Logs the **Message**, its `{expressions}` evaluated. |
+| **Remove once hit** | Removes the breakpoint the first time it's hit. |
+| **Disable until hitting** | The breakpoint does nothing until the one chosen has been hit, in each debug session; until then the program runs past it. |
+| **Use file name only** | Places the breakpoint by its file's name rather than its path, so code built from the same file somewhere else (another checkout, a container) stops there too. |
+
+What a breakpoint logs goes to the Console tab, with the program's output. A breakpoint that logs a stack, is removed once hit or depends on another stops briefly while OxIDE does it, then goes on if it doesn't suspend.
 
 ### View Breakpoints
 
@@ -103,7 +122,7 @@ Right-click a row of the Variables tree (or ⌃-click it) for what you can do wi
 
 | Item | What it does |
 |---|---|
-| **New Watch…** | Puts the cursor in the watch field. On a watch, **Remove Watch** (Delete), **Remove All Watches** and **Edit Watch** (change its expression in place) follow it. |
+| **New Watch…** | Puts the cursor in the watch field. On a watch, **Remove Watch** (Delete), **Remove All Watches**, **Edit Watch** (change its expression in place) and **Duplicate Watch** (the same expression again, below it, to change) follow it. |
 | **Inspect…** | Opens the value in a window of its own, as a tree you can open, which stays while you step: it's evaluated again at each stop. Close it with its close button, ⌘W or Escape. Several can be open at once. |
 | **Set Value…** | Changes the value ({{action:debug.setValue}}; see [Set a value](#set-a-value)). |
 | **Copy Value** | Copies the value (⌘C in the tree). |
@@ -118,13 +137,19 @@ Right-click a row of the Variables tree (or ⌃-click it) for what you can do wi
 
 Items that don't apply are greyed out: most need the program stopped.
 
+**View as Hex**, the menu's last item, shows integers in hexadecimal everywhere values are shown (the Variables tree, watches, hover values, Evaluate Expression), where the debugger can format values; choose it again to go back. It's the **Show integers as hex** setting on the Debugger settings page.
+
+Right-click the frames list (or press ⌘C in it) for **Copy Stack**: the thread's name and its frames, a line each, on the clipboard.
+
 ## When the program stops
 
 When the program stops at a breakpoint, the Debug window shows the stack with the first frame that has source selected, and the editor shows that line highlighted as the **execution line**. While the program is stopped:
 
 - **Inline values:** each local variable's value appears at the end of the first line in the function that mentions it, as in IntelliJ.
-- **Values on hover:** rest the mouse on an expression in the editor to see its value as a small tree, instead of its documentation.
+- **Values on hover:** rest the mouse on an expression in the editor to see its value as a small tree, instead of its documentation (unless **Show value tooltip on mouse hover** is off on the Debugger settings page).
+- **Quick Evaluate:** {{action:debug.quickEvaluate}}, or ⌥-click an expression, shows the value of the selection or the expression there in the same small tree, which stays until you click elsewhere or press Escape.
 - **Stepping:** {{action:debug.stepOver}} runs the current line, {{action:debug.stepInto}} goes into the call on it, and {{action:debug.stepOut}} finishes the current function.
+- **Forced steps:** {{action:debug.forceStepOver}} runs the current line without stopping at breakpoints in the code it calls. {{action:debug.forceStepInto}} goes into the call even where stepping would skip it: code without debug information, or what the language's debugger is set to step over (such as Rust's **Do not step into stdlib**).
 - **Resume:** {{action:debug.resume}} goes on to the next breakpoint; {{action:debug.pause}} stops a running program wherever it is.
 - **From the editor:** right-click while stopped for **Evaluate Expression…**, **Add to Watches** ({{action:debug.addToWatches}}) and **Evaluate in Console**, each on the selection, else the expression at the caret.
 - **Show Execution Point:** after looking at other threads or frames, {{action:debug.showExecutionPoint}} goes back to where the program stopped: the thread that stopped, its top frame, and that line in the editor.
@@ -142,7 +167,22 @@ Close the tab to stop following.
 
 ## Run to Cursor
 
-{{action:debug.runToCursor}} lets the program run on until it reaches the line with the caret, then stops there, without adding a breakpoint you'd have to remove.
+{{action:debug.runToCursor}} lets the program run on until it reaches the line with the caret, then stops there, without adding a breakpoint you'd have to remove. If a breakpoint comes first, it stops there; {{action:debug.forceRunToCursor}} runs past every breakpoint on the way.
+
+## Debugger settings
+
+**Settings ▸ Build, Execution, Deployment ▸ Debugger**:
+
+| Setting | What it does |
+|---|---|
+| **Show debug window on breakpoint** | Opens the Debug window, if it's hidden, when the program stops at a breakpoint (on by default). |
+| **Focus application on breakpoint** | Brings OxIDE in front of other apps when the program stops at a breakpoint. |
+| **Hide debug window on process termination** | Hides the Debug window when the last session ends. |
+| **Scroll execution point to center** | Scrolls the line the program is on to the middle of the editor at each stop and step. |
+| **Click line number to perform run to cursor** | See [Breakpoints](#breakpoints). |
+| **Remove breakpoint** | By a click, or by the middle button only. |
+| **Show value tooltip on mouse hover** | Values on hover while stopped (on by default). |
+| **Show integers as hex** | Values in hexadecimal (the Variables menu's View as Hex). |
 
 ## Evaluate Expression
 

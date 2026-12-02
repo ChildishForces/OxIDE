@@ -73,7 +73,11 @@ On the right, the selected configuration's form:
 - **Debug adapter**, for types that can be debugged: the adapters your languages provide. **Default** uses the first one; "None installed" means no adapter was found.
 - **Command line**: the exact command the configuration runs, or why it can't run yet (for example, a missing program).
 
-A temporary configuration says it was made from a ▶ and offers **Save**.
+A temporary configuration says it was made from a ▶ and offers **Save**. Only the last five temporary ones are kept; **Temporary configurations limit** in **Settings ▸ Advanced Settings ▸ Run/Debug** changes how many.
+
+To group configurations, type a **Folder** name under a configuration's name: configurations with the same folder are listed together in a folder under their type (click its chevron to close it), and the run widget's list shows the folder beside each. Clear the field to take one out.
+
+A configuration that can't run as it is (a required field empty, a program that isn't there) has a red mark on its icon in the tree; its **Command line** says why.
 
 At the bottom, **Run** and **Debug** apply your changes, close the dialog and run or debug the selected configuration. **Cancel** (or Escape) throws your changes away, **Apply** keeps them and leaves the dialog open, and **OK** keeps them and closes it. When changes are applied, an empty name becomes "Unnamed" and a repeated name gets a number, such as "(2)".
 
@@ -165,7 +169,7 @@ You can have OxIDE play a sound when a run finishes or fails: see **Settings ▸
 
 ## Stop and Rerun
 
-- {{action:run.stop}} stops the debug session if there is one, otherwise the run shown in the Run tool window. It's also the red **Stop** button in the title bar.
+- {{action:run.stop}} stops the debug session if there is one, otherwise the run shown in the Run tool window. It's also the red **Stop** button in the title bar. A run is asked to stop as ⌃C would, so it can tidy up; if it's still going, press Stop again to end it at once (IntelliJ's Terminate).
 - To run again, use **Rerun** in the title bar (while the selected configuration runs), **Rerun** in the Run tool window, or {{action:run.run}}.
 
 ## Startup Tasks

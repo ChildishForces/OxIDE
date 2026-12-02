@@ -46,6 +46,10 @@ struct Form {
     draft: Draft,
     /// Which breakpoint (the form is rebuilt for another).
     id: u64,
+    /// The dialog's form (S19): Suspend, what's logged, Remove once
+    /// hit, Disable until hitting another (`others`: their ids and
+    /// places) and Use file name only.
+    more: Option<Vec<(u64, String)>>,
 }
 
 fn row(title: &str, control: AnyView) -> AnyView {
@@ -57,22 +61,23 @@ fn row(title: &str, control: AnyView) -> AnyView {
 
 impl Component for Form {
     fn body(&self, cx: &mut ViewCx) -> impl view::View {
-        let b = self.draft.0.borrow().clone().unwrap_or(Breakpoint {
-            id: 0,
-            path: PathBuf::new(),
-            line: 0,
-            condition: None,
-            hit: None,
-            log: None,
-            enabled: true,
-            verified: None,
-            temporary: false,
-        });
+        let b = self
+            .draft
+            .0
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| Breakpoint::new(0, Path::new(""), 0));
         let enabled: State<bool> = cx.state(|| b.enabled);
         let condition: State<String> = cx.state(|| b.condition.clone().unwrap_or_default());
         let hit: State<String> = cx.state(|| b.hit.clone().unwrap_or_default());
         let logs: State<bool> = cx.state(|| b.log.is_some());
         let log: State<String> = cx.state(|| b.log.clone().unwrap_or_default());
+        let suspend: State<bool> = cx.state(|| b.suspend);
+        let log_hit: State<bool> = cx.state(|| b.log_hit);
+        let log_stack: State<bool> = cx.state(|| b.log_stack);
+        let remove: State<bool> = cx.state(|| b.remove_once_hit);
+        let after: State<String> = cx.state(|| b.after.map(|a| a.to_string()).unwrap_or_default());
+        let by_name: State<bool> = cx.state(|| b.file_name_only);
         // Into the draft as they change.
         if let Some(d) = self.draft.0.borrow_mut().as_mut() {
             let some = |s: String| (!s.trim().is_empty()).then(|| s.trim().to_string());
@@ -80,9 +85,54 @@ impl Component for Form {
             d.condition = some(condition.get());
             d.hit = some(hit.get());
             d.log = logs.get().then(|| log.get());
+            if self.more.is_some() {
+                d.suspend = suspend.get();
+                d.log_hit = log_hit.get();
+                d.log_stack = log_stack.get();
+                d.remove_once_hit = remove.get();
+                d.after = after.get().parse().ok();
+                d.file_name_only = by_name.get();
+            } else if logs.get() != b.log.is_some() {
+                // The popup's: logging instead of stopping, or stopping.
+                d.suspend = !logs.get();
+            }
         }
+        let Some(others) = &self.more else {
+            return oxide_ui::vstack![
+                toggle("Enabled", enabled),
+                row(
+                    "Condition",
+                    text_field("An expression, e.g. count > 3", condition)
+                        .width(FIELD_W)
+                        .boxed()
+                ),
+                row(
+                    "Hit count",
+                    text_field("Stop on these hits, e.g. 3 or >= 5", hit)
+                        .width(FIELD_W)
+                        .boxed()
+                ),
+                toggle("Log a message instead of stopping", logs),
+                logs.get().then(|| row(
+                    "Message",
+                    text_field("Text; {expressions} are evaluated", log)
+                        .width(FIELD_W)
+                        .boxed()
+                )),
+            ]
+            .spacing(10.0)
+            .boxed();
+        };
+        let mut options = vec![(String::new(), "None".to_string())];
+        options.extend(
+            others
+                .iter()
+                .filter(|(id, _)| *id != self.id)
+                .map(|(id, place)| (id.to_string(), place.clone())),
+        );
         oxide_ui::vstack![
             toggle("Enabled", enabled),
+            toggle("Suspend", suspend),
             row(
                 "Condition",
                 text_field("An expression, e.g. count > 3", condition)
@@ -95,16 +145,90 @@ impl Component for Form {
                     .width(FIELD_W)
                     .boxed()
             ),
-            toggle("Log a message instead of stopping", logs),
+            label("Log:"),
+            toggle("\"Breakpoint hit\" message", log_hit),
+            toggle("Stack trace", log_stack),
+            toggle("Evaluate and log", logs),
             logs.get().then(|| row(
                 "Message",
                 text_field("Text; {expressions} are evaluated", log)
                     .width(FIELD_W)
                     .boxed()
             )),
+            toggle("Remove once hit", remove),
+            row(
+                "Disable until hitting",
+                oxide_ui::kit::view::picker(options, after)
+                    .width(FIELD_W)
+                    .boxed()
+            ),
+            toggle("Use file name only", by_name),
         ]
         .spacing(10.0)
+        .boxed()
     }
+}
+
+/// What the form edits, to compare a draft with its breakpoint.
+#[allow(clippy::type_complexity)]
+fn form_fields(
+    b: &Breakpoint,
+) -> (
+    bool,
+    &Option<String>,
+    &Option<String>,
+    &Option<String>,
+    [bool; 5],
+    Option<u64>,
+) {
+    (
+        b.enabled,
+        &b.condition,
+        &b.hit,
+        &b.log,
+        [
+            b.suspend,
+            b.log_hit,
+            b.log_stack,
+            b.remove_once_hit,
+            b.file_name_only,
+        ],
+        b.after,
+    )
+}
+
+/// The draft's breakpoint.
+fn b_id(d: &Draft) -> u64 {
+    d.0.borrow().as_ref().map_or(0, |b| b.id)
+}
+
+/// The files to send again when breakpoint `id` changes (S19): its own,
+/// the one it waits for (now and before) and those waiting for it, whose
+/// handling depends on each other.
+fn related(bps: &Breakpoints, id: u64, old_after: Option<u64>) -> Vec<Ask> {
+    let mut files: Vec<PathBuf> = Vec::new();
+    let Some(b) = bps.list.iter().find(|b| b.id == id) else {
+        return Vec::new();
+    };
+    files.push(b.path.clone());
+    for m in [b.after, old_after].into_iter().flatten() {
+        if let Some(m) = bps.list.iter().find(|x| x.id == m) {
+            files.push(m.path.clone());
+        }
+    }
+    files.extend(
+        bps.list
+            .iter()
+            .filter(|d| d.after == Some(id))
+            .map(|d| d.path.clone()),
+    );
+    let mut seen = Vec::new();
+    files.retain(|f| {
+        let new = !seen.contains(f);
+        seen.push(f.clone());
+        new
+    });
+    files.into_iter().map(Ask::Changed).collect()
 }
 
 /// What the popup and dialog ask the workbench.
@@ -490,6 +614,7 @@ impl BreakpointsUi {
             Form {
                 draft: self.draft.clone(),
                 id: b.id,
+                more: None,
             },
         );
         let footer = tree.add_child(
@@ -740,19 +865,33 @@ impl BreakpointsUi {
             let p = self.popup.take().expect("open");
             p.form.remove(tree);
         }
+        // A breakpoint the draft waits for that's gone (removed, or hit
+        // once): not waited for (S19).
+        if let Some(d) = self.draft.0.borrow_mut().as_mut()
+            && let Some(m) = d.after
+            && (m == d.id || !bps.list.iter().any(|x| x.id == m))
+        {
+            d.after = None;
+        }
         // The draft, applied as it changes.
         if let Some(d) = self.draft.0.borrow().clone()
             && let Some(b) = bps.get_mut(d.id)
-            && (b.enabled, &b.condition, &b.hit, &b.log)
-                != (d.enabled, &d.condition, &d.hit, &d.log)
+            && form_fields(b) != form_fields(&d)
         {
+            let old_after = b.after;
             b.enabled = d.enabled;
             b.condition = d.condition.clone();
             b.hit = d.hit.clone();
             b.log = d.log.clone();
+            b.suspend = d.suspend;
+            b.log_hit = d.log_hit;
+            b.log_stack = d.log_stack;
+            b.remove_once_hit = d.remove_once_hit;
+            b.after = d.after;
+            b.file_name_only = d.file_name_only;
             // The adapter re-checks it.
             b.verified = None;
-            out.push(Ask::Changed(b.path.clone()));
+            out.extend(related(bps, b_id(&self.draft), old_after));
         }
         let selected = self
             .dialog
@@ -785,10 +924,11 @@ impl BreakpointsUi {
                     out.push(Ask::Exceptions);
                 }
                 ListEvent::Toggle(id) => {
+                    let files = related(bps, id, None);
                     if let Some(b) = bps.get_mut(id) {
                         b.enabled = !b.enabled;
                         b.verified = None;
-                        out.push(Ask::Changed(b.path.clone()));
+                        out.extend(files);
                         // The form shows it too.
                         if let Some(d) = self.draft.0.borrow_mut().as_mut()
                             && d.id == id
@@ -807,8 +947,16 @@ impl BreakpointsUi {
         }
         for id in remove {
             if let Some(i) = bps.list.iter().position(|b| b.id == id) {
+                let mut files = related(bps, id, None);
                 let b = bps.list.remove(i);
-                out.push(Ask::Changed(b.path));
+                // Those waiting for it don't any more (S19).
+                for d in &mut bps.list {
+                    if d.after == Some(b.id) {
+                        d.after = None;
+                    }
+                }
+                files.dedup();
+                out.extend(files);
             }
         }
         if let Some(b) = goto.and_then(|id| bps.list.iter().find(|b| b.id == id)) {
@@ -864,6 +1012,13 @@ impl BreakpointsUi {
                         Form {
                             draft: self.draft.clone(),
                             id: b.id,
+                            more: Some(
+                                bps.list
+                                    .iter()
+                                    .filter(|o| !o.temporary)
+                                    .map(|o| (o.id, o.place()))
+                                    .collect(),
+                            ),
                         },
                     ));
                 }
@@ -942,6 +1097,7 @@ mod tests {
         let mut bps = Breakpoints::default();
         bps.add(Path::new("/p/a.java"), 3, false);
         bps.set_exception_filters(&[crate::language::DebugAdapter {
+            force_step_into: None,
             language: "jvm",
             extensions: vec!["java"],
             adapter_id: "x",
@@ -999,6 +1155,7 @@ mod tests {
     fn a_function_exception_breakpoint_is_sent_as_a_function() {
         let mut bps = Breakpoints::default();
         bps.set_exception_filters(&[crate::language::DebugAdapter {
+            force_step_into: None,
             language: "native",
             extensions: vec!["rs"],
             adapter_id: "lldb",
@@ -1032,6 +1189,7 @@ mod tests {
     fn a_setting_turns_an_exception_breakpoint_on_and_off() {
         let mut bps = Breakpoints::default();
         bps.set_exception_filters(&[crate::language::DebugAdapter {
+            force_step_into: None,
             language: "native",
             extensions: vec!["rs"],
             adapter_id: "lldb",

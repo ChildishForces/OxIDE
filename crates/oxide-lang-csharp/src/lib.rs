@@ -348,6 +348,7 @@ impl Language for CSharp {
             // netcoredbg (D-458), Samsung's MIT debugger, over standard
             // input and output in VS Code's protocol.
             debug_adapters: vec![DebugAdapter {
+                force_step_into: None,
                 language: "csharp",
                 extensions: EXTENSIONS.to_vec(),
                 adapter_id: "coreclr",

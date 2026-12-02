@@ -152,6 +152,108 @@ pub struct Node {
     pub top: Option<(std::path::PathBuf, usize)>,
 }
 
+/// How the tree's rows are ordered (S19, IntelliJ's Sort Alphabetically
+/// and Sort by Duration): as they ran, by name, or slowest first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sort {
+    #[default]
+    Run,
+    Name,
+    Duration,
+}
+
+impl Sort {
+    pub fn key(self) -> &'static str {
+        match self {
+            Sort::Run => "run",
+            Sort::Name => "name",
+            Sort::Duration => "duration",
+        }
+    }
+
+    pub fn from_key(k: &str) -> Sort {
+        match k {
+            "name" => Sort::Name,
+            "duration" => Sort::Duration,
+            _ => Sort::Run,
+        }
+    }
+}
+
+/// The test runner's options (S19, IntelliJ's Test Runner Settings), as
+/// set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Prefs {
+    pub sort: Sort,
+    /// Track Running Test: the test running is selected as the run goes.
+    pub track_running: bool,
+    /// Show Inline Statistics: each row's time.
+    pub inline_stats: bool,
+    /// Scroll to Stack Trace: a failed test's console opens at its failure.
+    pub scroll_to_trace: bool,
+    /// Open Source at Exception: Go to Source on a failed test goes to its
+    /// failure's line.
+    pub open_at_exception: bool,
+    /// Navigate with Single Click.
+    pub single_click: bool,
+    /// Select First Failed Test When Finished.
+    pub select_first_failed: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            sort: Sort::Run,
+            track_running: true,
+            inline_stats: true,
+            scroll_to_trace: false,
+            open_at_exception: false,
+            single_click: false,
+            select_first_failed: false,
+        }
+    }
+}
+
+/// The options' settings (S19), with their titles in the menu.
+pub const PREF_KEYS: [(&str, &str); 6] = [
+    ("test.track_running", "Track Running Test"),
+    ("test.inline_stats", "Show Inline Statistics"),
+    ("test.scroll_to_trace", "Scroll to Stack Trace"),
+    ("test.open_at_exception", "Open Source at Exception"),
+    ("test.single_click", "Navigate with Single Click"),
+    (
+        "test.select_first_failed",
+        "Select First Failed Test When Finished",
+    ),
+];
+pub const SORT_KEY: &str = "test.sort";
+
+impl Prefs {
+    pub fn from_settings(s: &crate::settings::Settings) -> Self {
+        Self {
+            sort: Sort::from_key(&s.text(SORT_KEY)),
+            track_running: s.bool(PREF_KEYS[0].0),
+            inline_stats: s.bool(PREF_KEYS[1].0),
+            scroll_to_trace: s.bool(PREF_KEYS[2].0),
+            open_at_exception: s.bool(PREF_KEYS[3].0),
+            single_click: s.bool(PREF_KEYS[4].0),
+            select_first_failed: s.bool(PREF_KEYS[5].0),
+        }
+    }
+
+    /// Option `i` of [`PREF_KEYS`].
+    pub fn get(&self, i: usize) -> bool {
+        [
+            self.track_running,
+            self.inline_stats,
+            self.scroll_to_trace,
+            self.open_at_exception,
+            self.single_click,
+            self.select_first_failed,
+        ][i]
+    }
+}
+
 /// Splits a test's name into the tree's levels.
 pub type Split = Box<dyn Fn(&str) -> Vec<String>>;
 
@@ -174,6 +276,8 @@ pub struct TestTree {
     /// The run's process failed without running a test (its tool missing,
     /// a build error): IntelliJ's "Test framework quit unexpectedly".
     pub quit: bool,
+    /// How rows are ordered (S19).
+    pub sort: Sort,
 }
 
 impl Default for TestTree {
@@ -201,6 +305,7 @@ impl Default for TestTree {
             changes: 0,
             split: None,
             quit: false,
+            sort: Sort::Run,
         }
     }
 }
@@ -496,10 +601,50 @@ impl TestTree {
         }
         out.push((i, depth));
         if n.expanded {
-            for &c in &n.children {
+            let mut children = n.children.clone();
+            match self.sort {
+                Sort::Run => {}
+                Sort::Name => children.sort_by(|a, b| {
+                    self.nodes[*a]
+                        .label
+                        .to_lowercase()
+                        .cmp(&self.nodes[*b].label.to_lowercase())
+                }),
+                // Slowest first; a group by its tests' time.
+                Sort::Duration => children.sort_by(|a, b| {
+                    self.time_of(*b)
+                        .partial_cmp(&self.time_of(*a))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                }),
+            }
+            for c in children {
                 self.walk(c, depth + 1, sp, si, out);
             }
         }
+    }
+
+    /// A node's time: a test's own, a group's tests' together.
+    pub fn time_of(&self, i: usize) -> f64 {
+        let n = &self.nodes[i];
+        if n.test {
+            n.secs.unwrap_or(0.0)
+        } else {
+            n.children.iter().map(|c| self.time_of(*c)).sum()
+        }
+    }
+
+    /// The test that's running, if one is (Track Running Test, S19).
+    pub fn running_test(&self) -> Option<usize> {
+        self.nodes
+            .iter()
+            .rposition(|n| n.test && n.status == Status::Running)
+    }
+
+    /// The first failed test in the rows' order (S19).
+    pub fn first_failed(&self, rows: &[(usize, usize)]) -> Option<usize> {
+        rows.iter()
+            .map(|r| r.0)
+            .find(|&i| self.nodes[i].test && self.nodes[i].status == Status::Failed)
     }
 
     pub fn set_all_expanded(&mut self, open: bool) {
@@ -546,10 +691,18 @@ pub struct TestTreeView {
     pub asks: Rc<RefCell<Vec<TreeAsk>>>,
     /// The spinner's step, while something runs.
     epoch: Instant,
+    /// Show Inline Statistics and Navigate with Single Click (S19).
+    pub stats: bool,
+    pub single_click: bool,
     shaped: HashMap<(usize, String), (f32, ShapedLine)>,
 }
 
 impl TestTreeView {
+    /// Forget the shaped rows (their look changed).
+    pub fn shaped_clear(&mut self) {
+        self.shaped.clear();
+    }
+
     pub fn new(tree: Rc<RefCell<TestTree>>, asks: Rc<RefCell<Vec<TreeAsk>>>) -> Self {
         Self {
             tree,
@@ -557,6 +710,8 @@ impl TestTreeView {
             selected: 0,
             asks,
             epoch: Instant::now(),
+            stats: true,
+            single_click: false,
             shaped: HashMap::new(),
         }
     }
@@ -591,7 +746,11 @@ impl Widget for TestTreeView {
             .iter()
             .map(|&(i, depth)| {
                 let n = &tree.nodes[i];
-                let time = n.secs.map(duration).unwrap_or_default();
+                let time = if self.stats {
+                    n.secs.map(duration).unwrap_or_default()
+                } else {
+                    String::new()
+                };
                 let text = format!("{}  {time}", n.label);
                 let w = cx
                     .text
@@ -662,7 +821,11 @@ impl Widget for TestTreeView {
             }
             x += 22.0;
             let label = n.label.clone();
-            let time = n.secs.map(duration).unwrap_or_default();
+            let time = if self.stats {
+                n.secs.map(duration).unwrap_or_default()
+            } else {
+                String::new()
+            };
             let key = (i, format!("{label}\u{0}{time}"));
             let line = match self.shaped.get(&key) {
                 Some((sc, l)) if *sc == s => l.clone(),
@@ -721,7 +884,7 @@ impl Widget for TestTreeView {
                         a.push(TreeAsk::Menu(i, *pos));
                     } else if pos.0 < chevron_end {
                         a.push(TreeAsk::Toggle(i));
-                    } else if *click_count == 2 {
+                    } else if *click_count == 2 || self.single_click {
                         a.push(TreeAsk::Open(i));
                     }
                     cx.set_needs_display();
@@ -804,6 +967,47 @@ mod tests {
             secs: Some(secs),
             output: String::new(),
         }
+    }
+
+    /// Sorting (S19): as run, by name, slowest first (a group by its
+    /// tests' time); the running test and the first failed one found.
+    #[test]
+    fn rows_sort_and_running_and_failed_tests_are_found() {
+        let mut t = TestTree::default();
+        t.event(passed("b::slow", 2.0));
+        t.event(passed("a::quick", 0.1));
+        t.event(passed("a::slower", 0.5));
+        t.event(TestEvent::Failed {
+            name: "a::broken".into(),
+            secs: Some(0.2),
+            output: String::new(),
+        });
+        t.event(TestEvent::Started("c::going".into()));
+        let labels = |t: &TestTree| -> Vec<String> {
+            t.rows(true, true)
+                .iter()
+                .skip(1)
+                .map(|&(i, _)| t.nodes[i].label.clone())
+                .collect()
+        };
+        assert_eq!(
+            labels(&t),
+            ["b", "slow", "a", "quick", "slower", "broken", "c", "going"]
+        );
+        t.sort = Sort::Name;
+        assert_eq!(
+            labels(&t),
+            ["a", "broken", "quick", "slower", "b", "slow", "c", "going"]
+        );
+        t.sort = Sort::Duration;
+        assert_eq!(
+            labels(&t),
+            ["b", "slow", "a", "slower", "broken", "quick", "c", "going"]
+        );
+        assert_eq!(t.nodes[t.running_test().unwrap()].label, "going");
+        let rows = t.rows(true, true);
+        assert_eq!(t.nodes[t.first_failed(&rows).unwrap()].label, "broken");
+        assert_eq!(Sort::from_key(Sort::Duration.key()), Sort::Duration);
     }
 
     #[test]

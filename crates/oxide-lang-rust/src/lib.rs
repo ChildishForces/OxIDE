@@ -364,6 +364,7 @@ impl Language for Rust {
             }],
             // Its debugger (ADR 0009): LLVM's lldb-dap.
             debug_adapters: vec![DebugAdapter {
+                force_step_into: Some(force_step_into),
                 language: "rust",
                 extensions: vec!["rs"],
                 adapter_id: "lldb-dap",
@@ -520,6 +521,27 @@ fn launch_settings(s: &Settings) -> serde_json::Value {
             json!(["settings set target.process.thread.step-avoid-regexp ^(std|core|alloc)::.*"]);
     }
     v
+}
+
+/// Force Step Into (S19) with lldb-dap: lldb's stepping filters lifted
+/// for the step (functions without debug information, and Do not step
+/// into stdlib's), then put back. The leading backtick makes lldb-dap's
+/// console run them as lldb commands.
+fn force_step_into(s: &Settings) -> oxide_workbench::language::ForceStepInto {
+    const AVOID: &str = "`settings set target.process.thread.step-avoid-regexp";
+    const NODEBUG: &str = "`settings set target.process.thread.step-in-avoid-nodebug";
+    let skip = s.bool("rust.debugger.skip_stdlib");
+    oxide_workbench::language::ForceStepInto {
+        before: vec![format!("{AVOID} \"\""), format!("{NODEBUG} false")],
+        after: vec![
+            if skip {
+                format!("{AVOID} ^(std|core|alloc)::.*")
+            } else {
+                format!("{AVOID} \"\"")
+            },
+            format!("{NODEBUG} true"),
+        ],
+    }
 }
 
 /// The Rust page in Settings (Languages & Frameworks).
@@ -876,6 +898,21 @@ mod tests {
         assert_eq!(
             launch(&settings)["preRunCommands"],
             json!(["settings set target.process.thread.step-avoid-regexp ^(std|core|alloc)::.*"])
+        );
+        // Force Step Into (S19): the filters lifted for the step, the
+        // stdlib's put back after (checked live: lldb-dap's console runs
+        // these and `settings show` reports them).
+        let force = lang.debug_adapters[0].force_step_into.unwrap()(&settings);
+        assert_eq!(
+            force.before,
+            [
+                "`settings set target.process.thread.step-avoid-regexp \"\"",
+                "`settings set target.process.thread.step-in-avoid-nodebug false"
+            ]
+        );
+        assert_eq!(
+            force.after[0],
+            "`settings set target.process.thread.step-avoid-regexp ^(std|core|alloc)::.*"
         );
     }
 

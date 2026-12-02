@@ -139,7 +139,7 @@ Right-click a file or folder to select it and open its menu:
 |---|---|
 | New ▸ File / Directory, and your languages' kinds | Creates a file or folder there, or one of the kinds the header's New offers |
 | Cut, Copy, Paste | Moves or copies files (see above) |
-| Copy Path/Reference… ▸ | Copies the Absolute Path, the Path From Project Root, or the File Name |
+| Copy Path/Reference… ▸ | Copies the **Absolute Path** ({{keys:ide.copyPaths}} for the file you're editing), the **File Name**, the **Path From Project Root**, the **Path From Source Root** (from the source or test source folder it's in) or the **Path From Repository Root**; with a GitHub remote, the **GitHub Repository URL** (the file at the newest commit that's on GitHub, as Open on GitHub has it). Rows that don't apply are greyed out |
 | Find Usages | Finds what refers to the file or folder, in the Find window: the places the language servers would change if it were renamed (a module's declaration and paths, an import) and the languages' own references to files. See [Finding usages](#finding-usages-of-a-file) |
 | Find in Files…, Replace in Files… | [Find in Files](doc:find-replace) or Replace in Files in that folder (folders only) |
 | Inspect Code… | [Inspect Code](doc:inspections#inspect-code)'s dialog, its scope the file, the folder or everything selected (the folders' files leaving out excluded and ignored ones, and tests unless **Include test sources** is on) |

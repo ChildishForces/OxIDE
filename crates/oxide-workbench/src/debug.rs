@@ -95,6 +95,63 @@ pub fn with_env(project: &[(String, String)], env: &Value) -> Value {
     }
 }
 
+/// The Debugger settings page and its settings (S19).
+pub const SETTINGS_PAGE: &str = "Build, Execution, Deployment/Debugger";
+pub const SHOW_ON_BREAKPOINT: &str = "debugger.show_on_breakpoint";
+pub const FOCUS_ON_BREAKPOINT: &str = "debugger.focus_on_breakpoint";
+pub const HIDE_ON_END: &str = "debugger.hide_on_end";
+pub const CENTER_EXECUTION_POINT: &str = "debugger.center_execution_point";
+pub const CLICK_RUNS_TO_CURSOR: &str = "debugger.click_runs_to_cursor";
+pub const REMOVE_BREAKPOINT: &str = "debugger.remove_breakpoint";
+pub const HEX: &str = "debugger.hex";
+pub const HOVER_VALUES: &str = "debugger.hover_values";
+
+/// The Debugger page's settings, as the debugger uses them (S19).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Prefs {
+    pub show_on_breakpoint: bool,
+    pub focus_on_breakpoint: bool,
+    pub hide_on_end: bool,
+    pub center: bool,
+    pub click_runs_to_cursor: bool,
+    /// Breakpoints are removed by the middle button; a left click turns
+    /// them on and off.
+    pub remove_by_middle: bool,
+    pub hex: bool,
+    /// Show value tooltip on mouse hover.
+    pub hover_values: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            show_on_breakpoint: true,
+            focus_on_breakpoint: false,
+            hide_on_end: false,
+            center: false,
+            click_runs_to_cursor: false,
+            remove_by_middle: false,
+            hex: false,
+            hover_values: true,
+        }
+    }
+}
+
+impl Prefs {
+    pub fn from_settings(s: &crate::settings::Settings) -> Self {
+        Self {
+            show_on_breakpoint: s.bool(SHOW_ON_BREAKPOINT),
+            focus_on_breakpoint: s.bool(FOCUS_ON_BREAKPOINT),
+            hide_on_end: s.bool(HIDE_ON_END),
+            center: s.bool(CENTER_EXECUTION_POINT),
+            click_runs_to_cursor: s.bool(CLICK_RUNS_TO_CURSOR),
+            remove_by_middle: s.text(REMOVE_BREAKPOINT) == "middle",
+            hex: s.bool(HEX),
+            hover_values: s.bool(HOVER_VALUES),
+        }
+    }
+}
+
 /// Run ▸ Debug: the last configuration again under the debugger (⌃D).
 pub const DEBUG: Action = Action::new("debug.debug");
 /// Run ▸ Debug Context Configuration: the ▶ at or above the caret (⌃⇧D).
@@ -106,6 +163,18 @@ pub const PAUSE: Action = Action::new("debug.pause");
 pub const STEP_OVER: Action = Action::new("debug.stepOver");
 pub const STEP_INTO: Action = Action::new("debug.stepInto");
 pub const STEP_OUT: Action = Action::new("debug.stepOut");
+/// Force Step Over (⌥⇧F8), Force Step Into (⌥⇧F7) and Force Run to Cursor
+/// (⌥⌘F9) (S19, IntelliJ's): past breakpoints, and into skipped code.
+pub const FORCE_STEP_OVER: Action = Action::new("debug.forceStepOver");
+pub const FORCE_STEP_INTO: Action = Action::new("debug.forceStepInto");
+pub const FORCE_RUN_TO_CURSOR: Action = Action::new("debug.forceRunToCursor");
+/// Quick Evaluate Expression (⌥⌘F8, S19): the selection's or the caret's
+/// expression's value in a popup.
+pub const QUICK_EVALUATE: Action = Action::new("debug.quickEvaluate");
+/// Copy Stack (S19): the Frames' stack as text.
+pub const COPY_STACK: Action = Action::new("debug.copyStack");
+/// View as Hex (S19): values in hexadecimal, or not.
+pub const VIEW_AS_HEX: Action = Action::new("debug.viewAsHex");
 /// Run ▸ Toggle Line Breakpoint (⌘F8).
 pub const TOGGLE_BREAKPOINT: Action = Action::new("debug.toggleBreakpoint");
 /// Run ▸ Evaluate Expression… (⌥F8), Run to Cursor (⌥F9), View
@@ -152,6 +221,8 @@ pub(crate) const ROW_REMOVE_ALL_WATCHES: usize = 11;
 pub(crate) const ROW_EDIT_WATCH: usize = 12;
 pub(crate) const ROW_EVALUATE_IN_CONSOLE: usize = 13;
 pub(crate) const ROW_SHOW_IN_MEMORY: usize = 14;
+pub(crate) const ROW_DUPLICATE_WATCH: usize = 15;
+pub(crate) const ROW_VIEW_HEX: usize = 16;
 
 /// How Set Value's editor ended: `Some(Some(text))` on Enter,
 /// `Some(None)` on Escape, `None` while it's open.
@@ -187,15 +258,59 @@ pub struct Breakpoint {
     pub verified: Option<bool>,
     /// Run to Cursor's: unseen, gone at the next stop (D-179).
     pub temporary: bool,
+    /// IntelliJ's Suspend (S19): off, the program only logs what's
+    /// asked and runs on.
+    pub suspend: bool,
+    /// Log "Breakpoint reached at …" (S19).
+    pub log_hit: bool,
+    /// Log the stack trace (S19).
+    pub log_stack: bool,
+    /// Removed once hit (S19).
+    pub remove_once_hit: bool,
+    /// Disabled until this breakpoint is hit, in each session (S19).
+    pub after: Option<u64>,
+    /// Placed by its file's name, not its path (S19): code built
+    /// elsewhere (another checkout, a container) still stops.
+    pub file_name_only: bool,
 }
 
 impl Breakpoint {
+    /// A plain breakpoint: enabled, stopping.
+    pub fn new(id: u64, path: &Path, line: usize) -> Self {
+        Self {
+            id,
+            path: path.to_path_buf(),
+            line,
+            condition: None,
+            hit: None,
+            log: None,
+            enabled: true,
+            verified: None,
+            temporary: false,
+            suspend: true,
+            log_hit: false,
+            log_stack: false,
+            remove_once_hit: false,
+            after: None,
+            file_name_only: false,
+        }
+    }
+
+    /// Where it is, as the console says it: `file.rs:12`.
+    pub fn place(&self) -> String {
+        let name = self
+            .path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        format!("{name}:{}", self.line + 1)
+    }
+
     fn kind(&self) -> BreakpointKind {
         if !self.enabled {
             BreakpointKind::Disabled
         } else if self.verified == Some(false) {
             BreakpointKind::Unverified
-        } else if self.log.is_some() {
+        } else if self.log.is_some() || !self.suspend {
             BreakpointKind::Log
         } else if self.condition.is_some() || self.hit.is_some() {
             BreakpointKind::Conditional
@@ -235,6 +350,26 @@ pub struct Breakpoints {
     /// Their saved states, by `adapter/filter` (kept for adapters not
     /// contributed now).
     saved_exceptions: std::collections::BTreeMap<String, bool>,
+    /// Files whose breakpoints were sent by name (S19), so a set by name
+    /// is sent (if empty) to clear them.
+    named: RefCell<std::collections::HashSet<PathBuf>>,
+    /// Files of breakpoints that stopped waiting for a removed one (S19),
+    /// to send again.
+    pub waiting_freed: Vec<PathBuf>,
+}
+
+/// What the IDE does when a breakpoint that needs it stops (S19).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StopRule {
+    pub id: u64,
+    pub suspend: bool,
+    /// "Breakpoint reached at …", when asked.
+    pub hit_line: Option<String>,
+    /// The log message (`{expr}` evaluated).
+    pub message: Option<String>,
+    pub stack: bool,
+    pub remove: bool,
+    pub after: Option<u64>,
 }
 
 impl Breakpoints {
@@ -342,7 +477,14 @@ impl Breakpoints {
             .iter()
             .position(|b| b.path == path && b.line == line)
         {
-            self.list.remove(i);
+            let gone = self.list.remove(i);
+            // Those waiting for it don't any more (S19).
+            for d in &mut self.list {
+                if d.after == Some(gone.id) {
+                    d.after = None;
+                    self.waiting_freed.push(d.path.clone());
+                }
+            }
             return false;
         }
         self.add(path, line, false);
@@ -352,17 +494,9 @@ impl Breakpoints {
     /// A new breakpoint at `line` of `path`; its id.
     pub fn add(&mut self, path: &Path, line: usize, temporary: bool) -> u64 {
         self.next += 1;
-        self.list.push(Breakpoint {
-            id: self.next,
-            path: path.to_path_buf(),
-            line,
-            condition: None,
-            hit: None,
-            log: None,
-            enabled: true,
-            verified: None,
-            temporary,
-        });
+        let mut b = Breakpoint::new(self.next, path, line);
+        b.temporary = temporary;
+        self.list.push(b);
         self.next
     }
 
@@ -395,14 +529,37 @@ impl Breakpoints {
                 .iter()
                 .filter(|b| !b.temporary)
                 .map(|b| {
-                    json!({
-                        "path": b.path.strip_prefix(root).unwrap_or(&b.path).to_string_lossy(),
+                    let rel = |p: &Path| {
+                        p.strip_prefix(root)
+                            .unwrap_or(p)
+                            .to_string_lossy()
+                            .into_owned()
+                    };
+                    let mut v = json!({
+                        "path": rel(&b.path),
                         "line": b.line,
                         "condition": b.condition,
                         "hit": b.hit,
                         "log": b.log,
                         "enabled": b.enabled,
-                    })
+                    });
+                    // S19's (the others only when set).
+                    v["suspend"] = json!(b.suspend);
+                    for (k, on) in [
+                        ("log_hit", b.log_hit),
+                        ("log_stack", b.log_stack),
+                        ("remove_once_hit", b.remove_once_hit),
+                        ("file_name_only", b.file_name_only),
+                    ] {
+                        if on {
+                            v[k] = json!(true);
+                        }
+                    }
+                    // The one it waits for, by place (ids are made anew).
+                    if let Some(m) = b.after.and_then(|m| self.list.iter().find(|x| x.id == m)) {
+                        v["after"] = json!({ "path": rel(&m.path), "line": m.line });
+                    }
+                    v
                 })
                 .collect(),
         )
@@ -411,6 +568,7 @@ impl Breakpoints {
     /// From the workspace state (replacing these).
     pub fn load(&mut self, v: &Value, root: &Path) {
         self.list.clear();
+        let mut afters: Vec<(u64, PathBuf, usize)> = Vec::new();
         for b in v.as_array().into_iter().flatten() {
             let (Some(path), Some(line)) = (b["path"].as_str(), b["line"].as_u64()) else {
                 continue;
@@ -422,8 +580,57 @@ impl Breakpoints {
                 n.hit = text("hit");
                 n.log = text("log");
                 n.enabled = b["enabled"].as_bool().unwrap_or(true);
+                // Before S19 a message meant logging instead of stopping.
+                n.suspend = b["suspend"].as_bool().unwrap_or(n.log.is_none());
+                let on = |k: &str| b[k].as_bool().unwrap_or(false);
+                n.log_hit = on("log_hit");
+                n.log_stack = on("log_stack");
+                n.remove_once_hit = on("remove_once_hit");
+                n.file_name_only = on("file_name_only");
+            }
+            if let (Some(p), Some(l)) = (b["after"]["path"].as_str(), b["after"]["line"].as_u64()) {
+                afters.push((id, root.join(p), l as usize));
             }
         }
+        for (id, p, l) in afters {
+            let m = self.at(&p, l).map(|m| m.id);
+            if let Some(b) = self.get_mut(id) {
+                b.after = m;
+            }
+        }
+    }
+
+    /// Whether `b` needs the IDE at its stops (S19): its stack logged,
+    /// removed once hit, waiting for another, or one another waits for.
+    fn ide_side(&self, b: &Breakpoint) -> bool {
+        b.log_stack
+            || b.remove_once_hit
+            || b.after.is_some()
+            // Logging and stopping both: the IDE logs, the adapter stops.
+            || b.suspend && (b.log.is_some() || b.log_hit)
+            || self
+                .list
+                .iter()
+                .any(|d| d.enabled && d.after == Some(b.id))
+    }
+
+    /// What the IDE does at the stops of breakpoints that need it (S19).
+    pub fn stop_rules(&self) -> Vec<StopRule> {
+        self.list
+            .iter()
+            .filter(|b| b.enabled && self.ide_side(b))
+            .map(|b| StopRule {
+                id: b.id,
+                suspend: b.suspend,
+                hit_line: b
+                    .log_hit
+                    .then(|| format!("Breakpoint reached at {}", b.place())),
+                message: b.log.clone(),
+                stack: b.log_stack,
+                remove: b.remove_once_hit,
+                after: b.after,
+            })
+            .collect()
     }
 
     /// The editor's marks for `path`.
@@ -456,23 +663,62 @@ impl Breakpoints {
         changed
     }
 
-    /// `path`'s breakpoints for the adapter (enabled ones; 1-based).
-    fn source(&self, path: &Path) -> (Vec<u64>, Vec<SourceBreakpoint>) {
+    /// `path`'s breakpoints for the adapter (enabled ones; 1-based):
+    /// those placed by path, or (`by_name`) by the file's name alone.
+    fn source(&self, path: &Path, by_name: bool) -> (Vec<u64>, Vec<SourceBreakpoint>) {
         self.list
             .iter()
-            .filter(|b| b.path == path && b.enabled)
-            .map(|b| {
-                (
+            .filter(|b| b.path == path && b.enabled && b.file_name_only == by_name)
+            .filter_map(|b| {
+                let log_message = if self.ide_side(b) {
+                    // It stops; the IDE logs what's asked (S19).
+                    None
+                } else if b.suspend {
+                    b.log.clone()
+                } else {
+                    // Not stopping (S19): the adapter logs it all.
+                    let lines: Vec<String> = b
+                        .log_hit
+                        .then(|| format!("Breakpoint reached at {}", b.place()))
+                        .into_iter()
+                        .chain(b.log.clone())
+                        .collect();
+                    if lines.is_empty() {
+                        // Nothing to log and not stopping: nothing to do.
+                        return None;
+                    }
+                    Some(lines.join("\n"))
+                };
+                Some((
                     b.id,
                     SourceBreakpoint {
                         line: b.line as u32 + 1,
                         condition: b.condition.clone(),
                         hit_condition: b.hit.clone(),
-                        log_message: b.log.clone(),
+                        log_message,
                     },
-                )
+                ))
             })
             .unzip()
+    }
+
+    /// The sets the adapter gets for `path`: by its path, and by its
+    /// name when any of its breakpoints is placed so (or was: an empty
+    /// set clears them).
+    fn sets_for(&self, path: &Path) -> Vec<(PathBuf, Vec<u64>, Vec<SourceBreakpoint>)> {
+        let (ids, bps) = self.source(path, false);
+        let mut out = vec![(path.to_path_buf(), ids, bps)];
+        let named = self.list.iter().any(|b| b.path == path && b.file_name_only);
+        if (named || self.named.borrow().contains(path))
+            && let Some(name) = path.file_name()
+        {
+            let (ids, bps) = self.source(path, true);
+            out.push((PathBuf::from(name), ids, bps));
+            if named {
+                self.named.borrow_mut().insert(path.to_path_buf());
+            }
+        }
+        out
     }
 
     fn files(&self) -> Vec<PathBuf> {
@@ -626,7 +872,60 @@ enum Pending {
     /// The Memory View's bytes, and an expression's address for it.
     ReadMemory,
     MemoryAddress(String),
+    /// A logging breakpoint's stack (S19), and its message's expression
+    /// `i`'s value.
+    LogStack,
+    LogEval(usize),
     Other,
+}
+
+/// What a stop's logging breakpoints log (S19), once their stack and
+/// expressions are in; then the program runs on if none suspends.
+#[derive(Debug, Default)]
+struct LogJob {
+    /// The lines in order: text, or an expression's value to come.
+    pieces: Vec<LogPiece>,
+    /// Requests not yet answered.
+    left: usize,
+    /// Run on afterwards (no breakpoint suspends): its thread.
+    resume: Option<Option<i64>>,
+    /// The stack to log after which piece.
+    stack_after: Option<usize>,
+}
+
+#[derive(Debug)]
+enum LogPiece {
+    Text(String),
+    /// An expression, and its value once evaluated.
+    Expr(String, Option<String>),
+    /// A line break between breakpoints' lines.
+    Break,
+    /// The stack, once it's in.
+    Stack(Option<String>),
+}
+
+/// A log message's text and `{expressions}`.
+fn message_pieces(message: &str) -> Vec<LogPiece> {
+    let mut out = Vec::new();
+    let mut rest = message;
+    while let Some(i) = rest.find('{') {
+        let Some(j) = rest[i..].find('}') else { break };
+        if i > 0 {
+            out.push(LogPiece::Text(rest[..i].to_string()));
+        }
+        out.push(LogPiece::Expr(rest[i + 1..i + j].trim().to_string(), None));
+        rest = &rest[i + j + 1..];
+    }
+    if !rest.is_empty() {
+        out.push(LogPiece::Text(rest.to_string()));
+    }
+    out
+}
+
+/// A frame as a line of text: Copy Stack's and a logged stack's.
+pub fn frame_text(f: &StackFrame) -> String {
+    let (label, detail) = frame_label(f);
+    format!("{label}{detail}")
 }
 
 /// Which variables tree: the frame's (watches, locals, scopes), Evaluate
@@ -671,6 +970,8 @@ pub struct AdapterSpec {
     pub offers_exceptions: bool,
     /// Its console, if it has one (S14).
     pub console: Option<crate::language::DebugConsole>,
+    /// Force Step Into's console commands (S19), if it needs any.
+    pub force_step_into: Option<crate::language::ForceStepInto>,
 }
 
 pub struct Session {
@@ -749,6 +1050,17 @@ pub struct Session {
     refresh: u64,
     /// The frames or variables changed: the window redraws them.
     pub changed: bool,
+    /// The adapter's breakpoint ids, ours for each (S19).
+    bp_ids: HashMap<i64, u64>,
+    /// Breakpoints hit in this session (S19: dependent ones wait for
+    /// theirs).
+    hits: std::collections::HashSet<u64>,
+    /// A stop's log, waiting for its stack and expressions (S19).
+    log_job: Option<LogJob>,
+    /// Values in hex (S19), and whether the adapter can
+    /// (`supportsValueFormattingOptions`).
+    pub hex: bool,
+    can_format: bool,
 }
 
 /// What a session asks of the workbench.
@@ -786,6 +1098,13 @@ pub enum Effect {
     Notice(String),
     /// The session ended.
     Ended,
+    /// A breakpoint hit that's removed once hit (S19).
+    RemoveBreakpoint(u64),
+    /// View as Hex chosen (S19): the setting switched.
+    ToggleHex,
+    /// Stopped at a breakpoint or an exception, not a step (S19: the
+    /// Debugger page's Show and Focus on breakpoint).
+    AtBreakpoint,
 }
 
 impl Drop for Session {
@@ -856,6 +1175,118 @@ impl Session {
             completions: None,
             refresh: 0,
             changed: true,
+            bp_ids: HashMap::new(),
+            hits: std::collections::HashSet::new(),
+            log_job: None,
+            hex: false,
+            can_format: false,
+        }
+    }
+
+    /// A stop at breakpoints that need the IDE (S19): `None` when it's
+    /// a plain stop; else whether it stops for the user. Logs what's
+    /// asked, removes those hit once, and runs on past dependent ones
+    /// whose breakpoint wasn't hit yet.
+    fn breakpoint_stop(
+        &mut self,
+        hit: &[i64],
+        thread: Option<i64>,
+        rules: &[StopRule],
+        out: &mut Vec<Effect>,
+    ) -> Option<bool> {
+        let hit: Vec<u64> = hit
+            .iter()
+            .filter_map(|a| self.bp_ids.get(a).copied())
+            .collect();
+        if hit.is_empty() {
+            return None;
+        }
+        let rule = |id: u64| rules.iter().find(|r| r.id == id);
+        if hit.iter().all(|id| rule(*id).is_none()) {
+            self.hits.extend(&hit);
+            return None;
+        }
+        // Dependent ones before their breakpoint: as if not there.
+        let live: Vec<u64> = hit
+            .iter()
+            .copied()
+            .filter(|id| {
+                rule(*id)
+                    .and_then(|r| r.after)
+                    .is_none_or(|m| self.hits.contains(&m))
+            })
+            .collect();
+        self.hits.extend(&live);
+        let suspend = live.iter().any(|id| rule(*id).is_none_or(|r| r.suspend));
+        let mut job = LogJob {
+            resume: (!suspend).then_some(thread),
+            ..Default::default()
+        };
+        for r in live.iter().filter_map(|id| rule(*id)) {
+            if r.remove {
+                out.push(Effect::RemoveBreakpoint(r.id));
+            }
+            if let Some(h) = &r.hit_line {
+                if !job.pieces.is_empty() {
+                    job.pieces.push(LogPiece::Break);
+                }
+                job.pieces.push(LogPiece::Text(h.clone()));
+            }
+            if let Some(m) = &r.message {
+                if !job.pieces.is_empty() {
+                    job.pieces.push(LogPiece::Break);
+                }
+                job.pieces.extend(message_pieces(m));
+            }
+            if r.stack && job.stack_after.is_none() {
+                job.stack_after = Some(job.pieces.len());
+                job.pieces.push(LogPiece::Stack(None));
+            }
+        }
+        let needs_frame = job
+            .pieces
+            .iter()
+            .any(|p| matches!(p, LogPiece::Expr(..) | LogPiece::Stack(_)));
+        if needs_frame && let Some(t) = thread {
+            job.left = 1;
+            self.send("stackTrace", protocol::stack_trace(t), Pending::LogStack);
+            self.log_job = Some(job);
+        } else {
+            self.log_job = Some(job);
+            self.finish_log();
+        }
+        Some(suspend)
+    }
+
+    /// The stop's log, written once everything's in; then on, if asked.
+    fn finish_log(&mut self) {
+        let Some(job) = self.log_job.take_if(|j| j.left == 0) else {
+            return;
+        };
+        let mut text = String::new();
+        for p in &job.pieces {
+            match p {
+                LogPiece::Text(t) => text.push_str(t),
+                LogPiece::Expr(e, v) => text.push_str(v.as_deref().unwrap_or(e)),
+                LogPiece::Break => text.push('\n'),
+                LogPiece::Stack(s) => {
+                    if !text.is_empty() && !text.ends_with('\n') {
+                        text.push('\n');
+                    }
+                    text.push_str(s.as_deref().unwrap_or(""));
+                }
+            }
+        }
+        if !text.is_empty() {
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            // In the Console tab, with the program's output (IntelliJ's).
+            self.output("breakpoint", &text);
+        }
+        if let Some(thread) = job.resume {
+            let thread = thread.unwrap_or_else(|| self.thread_id());
+            self.send("continue", json!({ "threadId": thread }), Pending::Other);
         }
     }
 
@@ -994,7 +1425,15 @@ impl Session {
         }
     }
 
-    fn send(&mut self, command: &str, args: Value, what: Pending) {
+    fn send(&mut self, command: &str, mut args: Value, what: Pending) {
+        // Show integers as hex (S19), where the adapter formats values.
+        if self.hex
+            && self.can_format
+            && matches!(command, "variables" | "evaluate" | "stackTrace")
+            && args.is_object()
+        {
+            args["format"] = json!({ "hex": true });
+        }
         if let Some(c) = &mut self.client {
             let seq = c.request(command, args);
             self.pending.insert(seq, what);
@@ -1094,6 +1533,7 @@ fn poll_session(
     ),
     waker: Option<&Waker>,
     verified: &mut Vec<(u64, bool)>,
+    rules: &[StopRule],
 ) -> Vec<Effect> {
     let mut out = Vec::new();
     // The build.
@@ -1280,6 +1720,24 @@ fn poll_session(
                             continue;
                         }
                         Pending::Hover(_) => continue,
+                        // A logged expression that failed: why, in its place.
+                        Pending::LogEval(i) => {
+                            if let Some(job) = s.log_job.as_mut() {
+                                job.left = job.left.saturating_sub(1);
+                                if let Some(LogPiece::Expr(_, val)) = job.pieces.get_mut(i) {
+                                    *val = Some(format!("<{why}>"));
+                                }
+                            }
+                            s.finish_log();
+                            continue;
+                        }
+                        Pending::LogStack => {
+                            if let Some(job) = s.log_job.as_mut() {
+                                job.left = job.left.saturating_sub(1);
+                            }
+                            s.finish_log();
+                            continue;
+                        }
                         // The console's line failed: its reason, in the console.
                         Pending::Repl => {
                             s.repl.push_str(&format!("{why}\n"));
@@ -1344,6 +1802,8 @@ fn poll_session(
                 match what {
                     Pending::Initialize => {
                         s.can_set_values = body["supportsSetVariable"].as_bool() == Some(true);
+                        s.can_format =
+                            body["supportsValueFormattingOptions"].as_bool() == Some(true);
                         s.can_complete = body["supportsCompletionsRequest"].as_bool() == Some(true);
                         let says = |k: &str| body[k].as_bool() == Some(true);
                         s.can_disassemble = says("supportsDisassembleRequest");
@@ -1365,7 +1825,48 @@ fn poll_session(
                     Pending::SetBreakpoints(ids) => {
                         for (id, b) in ids.iter().zip(protocol::breakpoints(&body)) {
                             verified.push((*id, b.verified));
+                            if let Some(a) = b.id {
+                                s.bp_ids.insert(a, *id);
+                            }
                         }
+                    }
+                    Pending::LogStack => {
+                        let frames = protocol::stack_frames(&body);
+                        let top = frames.first().map(|f| f.id);
+                        let stack: String = frames
+                            .iter()
+                            .map(|f| format!("\t{}\n", frame_text(f)))
+                            .collect();
+                        let mut evals = Vec::new();
+                        if let Some(job) = s.log_job.as_mut() {
+                            job.left -= 1;
+                            for (i, p) in job.pieces.iter_mut().enumerate() {
+                                match p {
+                                    LogPiece::Stack(v) => *v = Some(stack.clone()),
+                                    LogPiece::Expr(e, _) => evals.push((i, e.clone())),
+                                    _ => {}
+                                }
+                            }
+                            job.left += evals.len();
+                        }
+                        for (i, e) in evals {
+                            s.send(
+                                "evaluate",
+                                protocol::evaluate(&e, top, protocol::EvalContext::Watch),
+                                Pending::LogEval(i),
+                            );
+                        }
+                        s.finish_log();
+                    }
+                    Pending::LogEval(i) => {
+                        let v = protocol::evaluated(&body).value;
+                        if let Some(job) = s.log_job.as_mut() {
+                            job.left = job.left.saturating_sub(1);
+                            if let Some(LogPiece::Expr(_, val)) = job.pieces.get_mut(i) {
+                                *val = Some(v);
+                            }
+                        }
+                        s.finish_log();
                     }
                     Pending::Threads => {
                         s.threads = protocol::threads(&body);
@@ -1655,6 +2156,14 @@ fn poll_session(
                     s.phase = Phase::Running;
                 }
                 "stopped" => {
+                    // Breakpoints the IDE acts on (S19): logged, removed,
+                    // or run past without stopping for the user.
+                    let st = protocol::stopped(&body);
+                    if st.reason == "breakpoint"
+                        && s.breakpoint_stop(&st.hit, st.thread, rules, &mut out) == Some(false)
+                    {
+                        continue;
+                    }
                     // A breakpoint or an exception, not a step or a
                     // pause asked for: a sound (D-377).
                     if !matches!(
@@ -1662,6 +2171,7 @@ fn poll_session(
                         Some("step" | "pause" | "entry" | "goto")
                     ) {
                         crate::sounds::event(crate::sounds::SoundEvent::DebuggerStopped);
+                        out.push(Effect::AtBreakpoint);
                     }
                     let st = protocol::stopped(&body);
                     s.phase = Phase::Stopped;
@@ -1819,6 +2329,12 @@ pub enum Request {
     StepOver,
     StepInto,
     StepOut,
+    /// Force Step Into (S19): into code the stepping filters skip.
+    ForceStepInto,
+    /// Copy Stack (S19): the thread's frames, as text, to the clipboard.
+    CopyStack,
+    /// The Frames' menu (S19), at this point; Copy Stack chosen in it.
+    FramesMenu((f32, f32)),
     Frame(usize),
     /// Expand or collapse a row of a tree.
     Toggle(VarTree, usize),
@@ -2043,10 +2559,16 @@ impl Widget for Frames {
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         match event {
-            Event::MouseDown { pos, .. } => {
+            Event::MouseDown { pos, button, .. } => {
                 let i = ((pos.1 - cx.bounds().y) / ROW).floor();
                 if i >= 0.0 && (i as usize) < self.frames.len() {
                     self.requests.borrow_mut().push(Request::Frame(i as usize));
+                }
+                // Its menu (S19): Copy Stack.
+                if *button == winit::event::MouseButton::Right
+                    || (cfg!(target_os = "macos") && cx.modifiers().control_key())
+                {
+                    self.requests.borrow_mut().push(Request::FramesMenu(*pos));
                 }
                 true
             }
@@ -2060,6 +2582,11 @@ impl Widget for Frames {
         if n == 0 {
             return false;
         }
+        // ⌘C: Copy Stack (S19).
+        if *action == actions::COPY {
+            self.requests.borrow_mut().push(Request::CopyStack);
+            return true;
+        }
         let to = if *action == actions::MOVE_DOWN {
             (self.selected + 1).min(n - 1)
         } else if *action == actions::MOVE_UP {
@@ -2072,7 +2599,9 @@ impl Widget for Frames {
     }
 
     fn validate(&self, action: &Action) -> bool {
-        *action == actions::MOVE_DOWN || *action == actions::MOVE_UP
+        *action == actions::MOVE_DOWN
+            || *action == actions::MOVE_UP
+            || (*action == actions::COPY && !self.frames.is_empty())
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
@@ -2642,6 +3171,8 @@ struct HoverPopup {
     vars: WidgetId,
     pub editor: WidgetId,
     pub word: std::ops::Range<usize>,
+    /// Quick Evaluate's (S19): not closed when the mouse moves on.
+    pinned: bool,
 }
 
 /// The debugger: breakpoints, the session, the Debug window.
@@ -2663,6 +3194,11 @@ pub struct Debug {
     /// "Unmute Breakpoints on Session Finish" (IntelliJ's
     /// `isUnmuteOnStop`, off unless chosen).
     pub unmute_on_stop: bool,
+    /// The Debugger page's settings (S19).
+    pub prefs: Prefs,
+    /// Force Step Over or Force Run to Cursor under way (S19): only Run
+    /// to Cursor's breakpoint is sent until the next stop.
+    forcing: bool,
     /// Watched expressions (kept across sessions).
     pub watches: Vec<String>,
     requests: Requests,
@@ -2681,6 +3217,9 @@ pub struct Debug {
     shown_tabs: Vec<String>,
     /// A Variables row's menu (S14): asked for, and while open.
     row_menu_wanted: Option<(VarTree, usize, (f32, f32))>,
+    /// The Frames' menu (S19): asked for at a point, and open.
+    frames_menu_wanted: Option<(f32, f32)>,
+    frames_menu: Option<(WidgetId, Rc<std::cell::Cell<Option<usize>>>)>,
     row_menu: Option<RowMenu>,
     /// Inspect windows (S14), the next one's number, and one to open.
     inspects: Vec<InspectWin>,
@@ -3356,6 +3895,7 @@ impl Debug {
     pub fn start(&mut self, plan: DebugPlan, adapter: AdapterSpec, waker: &Waker, parallel: bool) {
         self.next_session += 1;
         let mut s = Session::new(self.next_session, plan.name.clone(), adapter);
+        s.hex = self.prefs.hex;
         s.reload = plan.reload.clone();
         let (tx, rx) = channel();
         let w = waker.clone();
@@ -3633,11 +4173,24 @@ impl Debug {
             .breakpoints
             .files()
             .into_iter()
-            .map(|p| {
+            .flat_map(|p| self.breakpoints.sets_for(&p))
+            .map(|(p, ids, bps)| {
                 if muted {
                     (p, Vec::new(), Vec::new())
+                } else if self.forcing {
+                    // A forced step (S19): Run to Cursor's alone.
+                    let (ids, bps): (Vec<u64>, Vec<SourceBreakpoint>) = ids
+                        .into_iter()
+                        .zip(bps)
+                        .filter(|(id, _)| {
+                            self.breakpoints
+                                .list
+                                .iter()
+                                .any(|b| b.id == *id && b.temporary)
+                        })
+                        .unzip();
+                    (p, ids, bps)
                 } else {
-                    let (ids, bps) = self.breakpoints.source(&p);
                     (p, ids, bps)
                 }
             })
@@ -3692,6 +4245,10 @@ impl Debug {
             }
             Request::RowMenu(tree, i, at) => {
                 self.row_menu_wanted = Some((tree, i, at));
+                return out;
+            }
+            Request::FramesMenu(at) => {
+                self.frames_menu_wanted = Some(at);
                 return out;
             }
             Request::RowAction(tree, i, id) => return self.row_action(tree, i, id),
@@ -3755,6 +4312,40 @@ impl Debug {
                 s.phase = Phase::Running;
                 s.resumed();
                 out.push(Effect::Resumed);
+            }
+            Request::ForceStepInto if s.phase == Phase::Stopped => {
+                let cmds = s.adapter.force_step_into.clone().unwrap_or_default();
+                let repl = |s: &mut Session, c: &str| {
+                    s.send(
+                        "evaluate",
+                        protocol::evaluate(c, None, protocol::EvalContext::Repl),
+                        Pending::Other,
+                    );
+                };
+                for c in &cmds.before {
+                    repl(s, c);
+                }
+                s.send("stepIn", protocol::thread_args(t), Pending::Other);
+                for c in &cmds.after {
+                    repl(s, c);
+                }
+                s.phase = Phase::Running;
+                s.resumed();
+                out.push(Effect::Resumed);
+            }
+            Request::CopyStack if !s.frames.is_empty() => {
+                let thread = s
+                    .threads
+                    .iter()
+                    .find(|th| Some(th.id) == s.thread)
+                    .map(|th| format!("\"{}\"\n", th.name))
+                    .unwrap_or_default();
+                let frames: String = s
+                    .frames
+                    .iter()
+                    .map(|f| format!("{}\n", frame_text(f)))
+                    .collect();
+                out.push(Effect::CopyText(format!("{thread}{frames}")));
             }
             Request::Pause if s.phase == Phase::Running => {
                 s.send("pause", protocol::thread_args(t), Pending::Other);
@@ -4020,6 +4611,22 @@ impl Debug {
                 self.edit_wanted = Some((EditKind::Watch, i));
                 return out;
             }
+            // Duplicate Watch (S19): the same expression again, below it.
+            ROW_DUPLICATE_WATCH => {
+                if let Some(w) = self.watches.get(i).cloned() {
+                    self.watches.insert(i + 1, w);
+                    if let Some(s) = self.sessions.get_mut(self.current)
+                        && s.phase == Phase::Stopped
+                    {
+                        s.refresh_frame(&self.watches);
+                    }
+                }
+                return out;
+            }
+            ROW_VIEW_HEX => {
+                out.push(Effect::ToggleHex);
+                return out;
+            }
             ROW_SET_VALUE => {
                 self.edit_wanted = Some((EditKind::Value, i));
                 return out;
@@ -4134,6 +4741,7 @@ impl Debug {
                 out.push(item("Remove Watch", "⌫", ROW_REMOVE_WATCH, true));
                 out.push(item("Remove All Watches", "", ROW_REMOVE_ALL_WATCHES, true));
                 out.push(item("Edit Watch", "", ROW_EDIT_WATCH, true));
+                out.push(item("Duplicate Watch", "", ROW_DUPLICATE_WATCH, true));
             }
             out.push(MenuEntry::Separator);
         }
@@ -4177,7 +4785,15 @@ impl Debug {
                 ROW_JUMP_TYPE,
                 value && stopped && row.is_some_and(|r| r.var.ty.is_some()),
             ),
+            MenuEntry::Separator,
         ]);
+        // View as Hex (S19): a check, the setting's.
+        let mut hex = MenuRow::new("View as Hex", ROW_VIEW_HEX);
+        if self.prefs.hex {
+            hex = hex.icon(oxide_ui::icons::actions_checked());
+        }
+        hex.enabled = s.is_some_and(|s| s.can_format);
+        out.push(MenuEntry::Item(hex));
         out
     }
 
@@ -4392,14 +5008,16 @@ impl Debug {
     /// Send `path`'s breakpoints again (one was added, removed or moved),
     /// to every session that isn't muted.
     pub fn breakpoints_changed(&mut self, path: &Path) {
-        let (ids, bps) = self.breakpoints.source(path);
+        let sets = self.breakpoints.sets_for(path);
         for s in &mut self.sessions {
             if matches!(s.phase, Phase::Running | Phase::Stopped) && !self.muted.contains(&s.name) {
-                s.send(
-                    "setBreakpoints",
-                    protocol::set_breakpoints(path, &bps),
-                    Pending::SetBreakpoints(ids.clone()),
-                );
+                for (p, ids, bps) in &sets {
+                    s.send(
+                        "setBreakpoints",
+                        protocol::set_breakpoints(p, bps),
+                        Pending::SetBreakpoints(ids.clone()),
+                    );
+                }
             }
         }
     }
@@ -4410,6 +5028,11 @@ impl Debug {
     /// should do.
     pub fn poll(&mut self, waker: Option<&Waker>) -> Vec<Effect> {
         let mut out = Vec::new();
+        let rules = if self.sessions.is_empty() {
+            Vec::new()
+        } else {
+            self.breakpoints.stop_rules()
+        };
         for i in 0..self.sessions.len() {
             let muted = self.muted.contains(&self.sessions[i].name);
             let (sources, exceptions) = self.breakpoint_sets(&self.sessions[i], muted);
@@ -4421,10 +5044,30 @@ impl Debug {
                 (&sources, &exceptions, &addresses),
                 waker,
                 &mut verified,
+                &rules,
             );
             for (id, v) in verified {
                 if let Some(b) = self.breakpoints.list.iter_mut().find(|b| b.id == id) {
                     b.verified = Some(v);
+                }
+            }
+            // Removed once hit (S19).
+            for e in &effects {
+                if let Effect::RemoveBreakpoint(id) = e
+                    && let Some(at) = self.breakpoints.list.iter().position(|b| b.id == *id)
+                {
+                    let b = self.breakpoints.list.remove(at);
+                    let mut files = vec![b.path.clone()];
+                    for d in &mut self.breakpoints.list {
+                        if d.after == Some(b.id) {
+                            d.after = None;
+                            files.push(d.path.clone());
+                        }
+                    }
+                    files.dedup();
+                    for f in files {
+                        self.breakpoints_changed(&f);
+                    }
                 }
             }
             if effects.contains(&Effect::Ended) {
@@ -4694,6 +5337,28 @@ impl Debug {
                     self.requests.borrow_mut().push(Request::MoreChosen(i));
                 }
                 None if tree.is_overlay(menu) => self.more_menu = Some((menu, chosen)),
+                None => {}
+            }
+        }
+        // The Frames' menu (S19): Copy Stack.
+        if let Some(at) = self.frames_menu_wanted.take() {
+            use oxide_ui::kit::widgets::{ContextMenu, MenuEntry, MenuRow};
+            if let Some((m, _)) = self.frames_menu.take() {
+                tree.close_overlay(m);
+            }
+            let mut row = MenuRow::new("Copy Stack", 0);
+            row.keys = "⌘C".into();
+            let chosen: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
+            let overlay = ContextMenu::show(tree, vec![MenuEntry::Item(row)], at, chosen.clone());
+            self.frames_menu = Some((overlay, chosen));
+        }
+        if let Some((menu, chosen)) = self.frames_menu.take() {
+            match chosen.take() {
+                Some(_) => {
+                    tree.close_overlay(menu);
+                    self.requests.borrow_mut().push(Request::CopyStack);
+                }
+                None if tree.is_overlay(menu) => self.frames_menu = Some((menu, chosen)),
                 None => {}
             }
         }
@@ -5194,7 +5859,7 @@ impl Debug {
         if let Some(e) = tree.get_mut_quiet::<EditorView>(v.editor) {
             let mut rects = e.set_execution_line(line);
             rects.extend(e.set_breakpoints(marks));
-            for (l, _) in e.take_gutter_clicks() {
+            for l in e.take_gutter_clicks().into_iter().map(|c| c.line) {
                 if let Some(Some(a)) = v.lines.get(l) {
                     toggles.push(*a);
                 }
@@ -5434,10 +6099,23 @@ impl Debug {
             vars,
             editor,
             word,
+            pinned: false,
         });
         if let Some(s) = self.sessions.get_mut(self.current) {
             s.changed = true;
         }
+    }
+
+    /// The hover popup is Quick Evaluate's (S19): it stays until
+    /// dismissed (a click elsewhere, Escape, the program going on).
+    pub fn pin_hover(&mut self) {
+        if let Some(h) = &mut self.hover {
+            h.pinned = true;
+        }
+    }
+
+    pub fn hover_pinned(&self) -> bool {
+        self.hover.as_ref().is_some_and(|h| h.pinned)
     }
 
     pub fn close_hover(&mut self, tree: &mut WidgetTree) {
@@ -5489,11 +6167,57 @@ impl Debug {
         self.requests.borrow_mut().push(Request::Resume);
     }
 
-    /// Stopped (anywhere): Run to Cursor's breakpoint has done its work.
+    /// Stopped (anywhere): Run to Cursor's breakpoint has done its work,
+    /// and a forced step's breakpoints are back (S19).
     pub fn stopped_anywhere(&mut self) {
-        for path in self.breakpoints.drop_temporary() {
-            self.breakpoints_changed(&path);
+        let files = self.breakpoints.drop_temporary();
+        if std::mem::take(&mut self.forcing) {
+            for i in 0..self.sessions.len() {
+                self.send_all_breakpoints(i);
+            }
+        } else {
+            for path in files {
+                self.breakpoints_changed(&path);
+            }
         }
+    }
+
+    /// The Debugger page's settings (S19): values in hex or not, shown
+    /// again at once in a stopped session.
+    pub fn set_prefs(&mut self, prefs: Prefs) {
+        let hex_changed = prefs.hex != self.prefs.hex;
+        self.prefs = prefs;
+        if hex_changed {
+            let watches = self.watches.clone();
+            for s in &mut self.sessions {
+                s.hex = prefs.hex;
+                if s.phase == Phase::Stopped {
+                    s.refresh_frame(&watches);
+                    s.changed = true;
+                }
+            }
+        }
+    }
+
+    /// Force Step Over and Force Run to Cursor (S19, IntelliJ's): the
+    /// breakpoints are left out until the program stops again, so it
+    /// stops only where asked. `to`: Run to Cursor's place; else a step
+    /// over.
+    pub fn force(&mut self, to: Option<(&Path, usize)>) {
+        if !self.stopped() {
+            return;
+        }
+        self.forcing = true;
+        if let Some((path, line)) = to {
+            self.breakpoints.add(path, line, true);
+        }
+        let i = self.current;
+        self.send_all_breakpoints(i);
+        self.requests.borrow_mut().push(if to.is_some() {
+            Request::Resume
+        } else {
+            Request::StepOver
+        });
     }
 
     /// Changes when the inline values could: the stop, the frame, the
@@ -5742,13 +6466,13 @@ mod tests {
             ..marks[0].clone()
         }];
         assert!(b.follow(p, &moved));
-        let (ids, bps) = b.source(p);
+        let (ids, bps) = b.source(p, false);
         assert_eq!(ids, [marks[0].id]);
         assert_eq!(bps[0].line, 12, "1-based on the wire");
         b.list[0].condition = Some("x > 3".into());
         assert_eq!(b.marks(p)[0].kind, BreakpointKind::Conditional);
         b.list[0].enabled = false;
-        assert!(b.source(p).1.is_empty(), "disabled ones aren't sent");
+        assert!(b.source(p, false).1.is_empty(), "disabled ones aren't sent");
     }
 
     /// Set Value's target is the row's parent: the row one level out above
