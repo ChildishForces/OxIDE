@@ -809,6 +809,15 @@ fn font_choices(_: Option<&Path>) -> Vec<(String, String)> {
 /// The platform's own settings (D-160).
 pub fn platform() -> Vec<SettingDef> {
     let defs = vec![
+        // The predefined keymap (D-902), chosen on the Keymap page.
+        SettingDef::choice_with(
+            crate::keymap_page::PRESET_SETTING,
+            "Keymap",
+            "Keymap",
+            crate::keymap_page::preset_names,
+            "",
+        )
+        .help("The keys of another editor, or the built-in macOS keymap. Your own changes apply on top."),
         // Appearance & Behavior.
         SettingDef::choice_with(
             "appearance.theme",

@@ -174,6 +174,28 @@ extensions = []             # the files it applies to; all if empty
 
 Actions show in their menu and in Find Action (⇧⌘A) as `plugin.<id>.<action id>`.
 
+### Keymaps
+
+A plugin can offer predefined keymaps, which show in **Settings ▸ Keymap**'s list beside the built-in ones (D-902). List their files in the manifest:
+
+```toml
+keymaps = ["my-editor.toml"]
+```
+
+Each file names the keymap and gives the actions it changes their whole list of shortcuts; actions it doesn't name keep the default keys, and `[]` takes an action's keys away:
+
+```toml
+id = "my-editor"            # unique; a built-in keymap's id wins
+name = "My Editor"          # shown in the list
+
+[keys]
+"editor.deleteLine" = ["cmd+shift+k"]
+"editor.commentWithLineComment" = ["cmd+/", "cmd+k, cmd+c"]   # a two-stroke shortcut
+"editor.duplicateLine" = []
+```
+
+Shortcuts are written as the keymap writes them (`cmd`, `ctrl`, `alt`, `shift`, then the key); two strokes are separated by a comma. Action ids are in the actions reference in OxIDE's documentation (Help ▸ OxIDE Documentation). A file that doesn't read is left out, and the reason printed.
+
 ## Code: a WebAssembly component
 
 Code implements the world `plugin` in [`wit/oxide-plugin.wit`](../wit/oxide-plugin.wit) (`oxide:plugin@1.0.0`):

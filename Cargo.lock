@@ -5057,6 +5057,7 @@ dependencies = [
  "oxide-agent-gemini",
  "oxide-agent-opencode",
  "oxide-editor",
+ "oxide-keymaps",
  "oxide-lang-bash",
  "oxide-lang-batch",
  "oxide-lang-c",
@@ -5146,6 +5147,13 @@ dependencies = [
  "oxide-text",
  "regex",
  "regex-syntax",
+]
+
+[[package]]
+name = "oxide-keymaps"
+version = "0.1.0"
+dependencies = [
+ "oxide-workbench",
 ]
 
 [[package]]

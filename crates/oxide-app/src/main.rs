@@ -349,6 +349,13 @@ fn main() {
         shell_path::widen();
     }
     oxide_ui::host::started();
+    // Other editors' keymaps (D-902): the app's, then plugins'.
+    oxide_workbench::keymap_page::set_presets(
+        oxide_keymaps::keymaps()
+            .into_iter()
+            .chain(oxide_plugins::keymaps(&plugins()))
+            .collect(),
+    );
     let start = Start::parse(std::env::args().skip(1));
     // The editor font's choices, read off the UI thread (D-589).
     oxide_workbench::warm_fonts();

@@ -83,7 +83,7 @@ pub mod inspections;
 mod inspections_page;
 mod intentions;
 pub mod intentions_query;
-mod keymap_page;
+pub mod keymap_page;
 pub mod language;
 mod list_popup;
 pub mod live_preview;
@@ -2598,7 +2598,8 @@ pub struct Workbench {
     /// applied to the window's keymap, and the Keymap page while it shows
     /// (D-162).
     keymap_data: Option<keymap_page::KeymapData>,
-    keymap_applied: Option<std::collections::BTreeMap<String, Vec<String>>>,
+    /// The predefined keymap and the overrides last applied.
+    keymap_applied: Option<(String, std::collections::BTreeMap<String, Vec<String>>)>,
     keymap_page: Option<keymap_page::KeymapPage>,
     /// Language servers as contributed, and how settings configure them.
     base_servers: Vec<LanguageServer>,
@@ -28280,11 +28281,12 @@ impl Workbench {
     /// Keymap overrides from settings (D-162): the defaults with them
     /// applied, whenever they change; the actions for the Keymap page.
     fn apply_keymap(&mut self, keymap: &mut Keymap, registry: &ActionRegistry) -> bool {
-        let defaults = &mut self.keymap_data;
-        if defaults
+        let preset = self.settings.text(keymap_page::PRESET_SETTING);
+        let rebuilt = self
+            .keymap_data
             .as_ref()
-            .is_none_or(|d| d.actions.len() != registry.entries.len())
-        {
+            .is_none_or(|d| d.actions.len() != registry.entries.len());
+        if rebuilt {
             let mut actions: Vec<(Action, String)> = registry
                 .entries
                 .iter()
@@ -28292,25 +28294,41 @@ impl Workbench {
                 .collect();
             actions.sort_by_key(|a| a.1.to_lowercase());
             actions.dedup_by(|a, b| a.0 == b.0);
-            let km = defaults
+            // The built-in keys: as the window first had them.
+            let base = self
+                .keymap_data
                 .as_ref()
-                .map_or_else(|| keymap.clone(), |d| d.defaults.clone());
-            *defaults = Some(keymap_page::KeymapData {
-                defaults: km,
-                actions,
-            });
+                .map_or_else(|| keymap.clone(), |d| d.base.clone());
+            self.keymap_data = Some(
+                keymap_page::KeymapData {
+                    defaults: base.clone(),
+                    base,
+                    actions,
+                }
+                .with_preset(&preset),
+            );
         }
         let overrides = self.settings.keymap();
-        if self.keymap_applied.as_ref() == Some(&overrides) {
+        let applied = (preset, overrides);
+        if self.keymap_applied.as_ref() == Some(&applied) {
             return false;
         }
-        let Some(d) = &self.keymap_data else {
+        let Some(d) = &mut self.keymap_data else {
             return false;
         };
+        // Another predefined keymap (D-902): the defaults again, with it.
+        if self
+            .keymap_applied
+            .as_ref()
+            .is_some_and(|(p, _)| *p != applied.0)
+        {
+            *d = d.with_preset(&applied.0);
+        }
         *keymap = d.defaults.clone();
-        keymap_page::apply(keymap, &overrides);
-        let changed = self.keymap_applied.is_some() || !overrides.is_empty();
-        self.keymap_applied = Some(overrides);
+        keymap_page::apply(keymap, &applied.1);
+        let changed =
+            self.keymap_applied.is_some() || !applied.0.is_empty() || !applied.1.is_empty();
+        self.keymap_applied = Some(applied);
         changed
     }
 

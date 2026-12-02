@@ -1,0 +1,11 @@
+[package]
+name = "oxide-keymaps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Other editors' keymaps, ported from IntelliJ Community's (D-902)"
+
+[dependencies]
+oxide-workbench.workspace = true

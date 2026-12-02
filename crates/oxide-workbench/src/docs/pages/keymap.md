@@ -7,6 +7,10 @@ summary: OxIDE's IntelliJ macOS keymap, and how to find an action's shortcut, ad
 ---
 OxIDE's keyboard shortcuts are IntelliJ's default macOS keymap, so if you've used IntelliJ IDEA or another JetBrains IDE on a Mac, your shortcuts already work. You can change any of them on the **Keymap** page in Settings. For every action and its current shortcut, see the [actions reference](doc:reference-actions).
 
+## Choosing a keymap
+
+The **Keymap** list at the top of the Keymap page chooses which keys OxIDE uses: its own macOS keymap (the default), or one of the predefined keymaps from other editors and plugins. A predefined keymap only changes the actions it gives other keys; the rest keep the default ones. Your own changes on this page apply on top of whichever keymap you choose. Which predefined keymaps there are, and what they're based on, is on a page of their own in this documentation (search for "keymaps").
+
 ## The default keymap
 
 Every command in OxIDE is an action with a title, and most have IntelliJ's macOS shortcut. A few to start with:

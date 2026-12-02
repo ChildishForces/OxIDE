@@ -46,6 +46,10 @@ pub struct Manifest {
     pub inspections: Vec<InspectionDef>,
     #[serde(default, rename = "action")]
     pub actions: Vec<ActionDef>,
+    /// Keymaps it offers (D-902): files in its folder, each a predefined
+    /// keymap's TOML (`id`, `name`, `[keys]`).
+    #[serde(default)]
+    pub keymaps: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -272,6 +276,13 @@ impl Manifest {
         }
         if self.name.trim().is_empty() {
             return Err("name is empty".into());
+        }
+        if let Some(k) = self
+            .keymaps
+            .iter()
+            .find(|k| k.is_empty() || k.contains("..") || k.starts_with('/'))
+        {
+            return Err(format!("keymap {k:?}: a file in the plugin's folder"));
         }
         for l in &self.languages {
             if !ok_id(&l.id) {

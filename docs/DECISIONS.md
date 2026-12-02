@@ -11719,6 +11719,27 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
   - **Not checked live:** recording on the Keymap page with real key presses. That needs keys sent to a window, which I do only when it's frontmost, and it wasn't.
 - **No default two-stroke shortcuts:** OxIDE's default keymap gains none. They're for users' keymaps and the other predefined keymaps (next in S16).
 
+### D-902 · Other editors' keymaps, ported from IntelliJ Community (S16)
+
+- **What:** Settings ▸ Keymap has a Keymap chooser, as IntelliJ's does: OxIDE's built-in macOS keymap, or one of ten predefined ones: IntelliJ IDEA Classic, macOS System Shortcuts, VS Code (macOS), Sublime Text (macOS), Eclipse (macOS), Xcode, Visual Studio for Mac, Visual Studio (macOS), ReSharper (macOS), Qt Creator (macOS). Plugins can add more (`keymaps = [...]` in the manifest).
+- **Where they come from:** JetBrains' own keymap XMLs in IntelliJ Community (Apache-2.0; `platform/platform-resources/src/keymaps` and `plugins/keymaps`), vendored in `crates/oxide-keymaps/intellij/` with the licence and NOTICE. `generate.py` resolves each through its parents, as IntelliJ does: a macOS keymap whose parent is `$default` gets the default's shortcuts with Ctrl made Cmd. It renames IntelliJ's actions as OxIDE's through a hand-checked table (`intellij-ids.tsv`, about 200 actions). The table was matched by shortcut against IntelliJ's macOS keymap, then corrected by hand where a shortcut is shared or OxIDE's binding differs. The result is a TOML per keymap, checked in, which the crate includes.
+- **Only differences:** a keymap gives an action its shortcuts only where they differ from IntelliJ's macOS keymap, the one OxIDE's defaults follow. So OxIDE's own choices (D-entries that bind differently) stay wherever the keymap agrees with IntelliJ's macOS keys.
+- **Not in the platform:** the keymaps name other editors, so they're a contribution, like agents: the `oxide-keymaps` crate, set by the app with `keymap_page::set_presets`. The platform knows only `KeymapPreset` and the setting `ide.keymap`. The user page naming them is the crate's (`keymaps`).
+- **Applying:** `KeymapData` keeps `base` (built-in) and `defaults` (base with the preset). A preset's keys go first on their keystrokes (`Keymap::bind_shortcut_first`), ahead of OxIDE actions the keymap doesn't know about. The user's overrides apply on top of whichever keymap is chosen and stay across switches. IntelliJ makes you copy a keymap to change it; here one list of changes is simpler, and Reset goes back to the chosen keymap's keys.
+- **Left out:**
+  - **Emacs:** IntelliJ's has no macOS variant, and I can't confirm how IntelliJ maps it on a Mac.
+  - **The Windows and Linux variants:** OxIDE's keymap is the macOS one everywhere for now.
+  - **Mouse shortcuts and numpad keys:** OxIDE's keymap has neither.
+  - **Actions OxIDE lacks:** their keys aren't bound.
+- **Also:** the Keymap page's buttons moved to a row of their own: with Add Two-Stroke Shortcut… they no longer fitted beside the search field, and the snapshot showed their labels cut.
+- **Checked:**
+  - **Tests:** `the_keymaps_read_and_have_their_editors_keys` (VS Code's F10 Step Over, ⇧⌘K Delete Line and ⌘K, ⌘C; Eclipse's ⌘D; Xcode's ⌘B), `predefined_keymaps_name_real_actions` (every action a keymap names is OxIDE's), and `a_preset_replaces_the_keys_it_names` (parsing, applying, ordering, back to built-in).
+  - **Snapshots,** with a scratch state folder choosing VS Code:
+    - ⇧⌘K deleted the line;
+    - ⌘K waited, the status bar listing VS Code's ⌘K two-stroke shortcuts;
+    - Settings ▸ Keymap shows "VS Code (macOS)" in the chooser, and its keys in the list.
+  - **Not checked live:** switching keymaps with the chooser by mouse (the snapshot's clicks don't reach the Settings window), and the keymaps beyond VS Code's, past the test's spot checks.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

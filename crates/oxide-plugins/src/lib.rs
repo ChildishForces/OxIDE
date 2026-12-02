@@ -176,6 +176,25 @@ pub struct PluginLanguage {
 }
 
 /// The enabled plugins' languages.
+/// The enabled plugins' keymaps (D-902), each read from its file; one that
+/// can't be read is reported and left out.
+pub fn keymaps(plugins: &[Plugin]) -> Vec<oxide_workbench::keymap_page::KeymapPreset> {
+    let mut out = Vec::new();
+    for p in plugins.iter().filter(|p| p.enabled) {
+        let Ok(m) = &p.manifest else { continue };
+        for file in &m.keymaps {
+            let read = std::fs::read_to_string(p.dir.join(file))
+                .map_err(|e| e.to_string())
+                .and_then(|t| oxide_workbench::keymap_page::KeymapPreset::parse(&t));
+            match read {
+                Ok(k) => out.push(k),
+                Err(e) => eprintln!("plugin {}: keymap {file}: {e}", m.id),
+            }
+        }
+    }
+    out
+}
+
 pub fn languages(plugins: &[Plugin]) -> Vec<PluginLanguage> {
     plugins
         .iter()

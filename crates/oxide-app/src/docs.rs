@@ -28,6 +28,7 @@ pub fn pages(
         pages.extend(p.docs());
     }
     pages.extend(oxide_agent_claude::docs());
+    pages.extend(oxide_keymaps::docs());
     pages.extend(plugin_pages());
     let langs: Vec<&dyn Language> = languages.iter().map(|l| l.as_ref()).collect();
     pages.push(reference::languages(&langs));
@@ -503,5 +504,44 @@ mod tests {
                 rest = &tail[end..];
             }
         }
+    }
+}
+
+/// Other editors' keymaps (D-902) name only OxIDE's actions (a tool
+/// window's by its `toolwindow.` id), so none of their keys goes nowhere.
+#[cfg(test)]
+mod keymap_presets {
+    #[test]
+    fn predefined_keymaps_name_real_actions() {
+        let mut keymap = oxide_ui::kit::Keymap::default_macos();
+        let mut registry = oxide_ui::kit::ActionRegistry::standard();
+        oxide_workbench::install_builtin(&mut keymap, &mut registry);
+        let known: std::collections::HashSet<&str> =
+            registry.entries.iter().map(|e| e.action.as_str()).collect();
+        let windows = [
+            "project",
+            "commit",
+            "git",
+            "debug",
+            "run",
+            "find",
+            "terminal",
+            "problems",
+            "structure",
+            "services",
+            "build",
+        ];
+        let mut unknown = Vec::new();
+        for k in oxide_keymaps::keymaps() {
+            for action in k.keys.keys() {
+                let window = action
+                    .strip_prefix("toolwindow.")
+                    .is_some_and(|w| windows.contains(&w));
+                if !known.contains(action.as_str()) && !window {
+                    unknown.push(format!("{}: {action}", k.id));
+                }
+            }
+        }
+        assert!(unknown.is_empty(), "unknown actions: {unknown:?}");
     }
 }

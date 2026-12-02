@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use oxide_render::{Quad, Rect, ShapedLine};
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentage, Style};
-use oxide_ui::kit::widgets::{Button, Label, Panel, TextField, ui_style};
+use oxide_ui::kit::widgets::{Button, Label, Panel, PopUpButton, TextField, ui_style};
 use oxide_ui::kit::{
     AccessCx, Action, DrawCx, Event, EventCx, Keymap, Keystroke, MeasureCx, Shortcut, Widget,
     WidgetId, WidgetTree, actions,
@@ -26,10 +26,125 @@ const ROW: f32 = 24.0;
 /// What the page shows and edits.
 #[derive(Clone)]
 pub struct KeymapData {
-    /// The keymap before any overrides.
+    /// The built-in keymap, before any preset.
+    pub base: Keymap,
+    /// The keymap before the user's overrides: `base` with the chosen
+    /// preset applied.
     pub defaults: Keymap,
     /// Every action with a title, sorted by title.
     pub actions: Vec<(Action, String)>,
+}
+
+impl KeymapData {
+    /// With the preset `id` chosen ("" for none).
+    pub fn with_preset(&self, id: &str) -> Self {
+        let mut defaults = self.base.clone();
+        if let Some(p) = preset(id) {
+            apply_preset(&mut defaults, &p);
+        }
+        Self {
+            base: self.base.clone(),
+            defaults,
+            actions: self.actions.clone(),
+        }
+    }
+}
+
+/// The setting naming the predefined keymap in use (D-902): a preset's id,
+/// or "" for the built-in one.
+pub const PRESET_SETTING: &str = "ide.keymap";
+/// The built-in keymap's name in the chooser.
+pub const BUILT_IN: &str = "macOS";
+
+/// A predefined keymap (D-902): another editor's keys, contributed (by the
+/// app, or a plugin's manifest) as the shortcuts it gives actions, each an
+/// action's whole list; actions it doesn't name keep the built-in keys.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeymapPreset {
+    pub id: String,
+    pub name: String,
+    pub keys: BTreeMap<String, Vec<String>>,
+}
+
+impl KeymapPreset {
+    /// Read one from its TOML: `id`, `name`, and `[keys]`, each action's
+    /// shortcuts (`"editor.duplicateLine" = ["alt+shift+down"]`; `[]`
+    /// takes its keys away).
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let t: toml::Table = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
+        let field = |k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let (id, name) = (field("id"), field("name"));
+        if id.is_empty() || name.is_empty() {
+            return Err("a keymap needs an id and a name".into());
+        }
+        let mut keys = BTreeMap::new();
+        if let Some(table) = t.get("keys").and_then(|k| k.as_table()) {
+            for (action, list) in table {
+                let list = list
+                    .as_array()
+                    .ok_or_else(|| format!("{action}: a list of shortcuts"))?;
+                let mut v = Vec::new();
+                for k in list {
+                    let k = k.as_str().unwrap_or("");
+                    if Shortcut::parse(k).is_none() {
+                        return Err(format!("{action}: bad shortcut {k:?}"));
+                    }
+                    v.push(k.to_string());
+                }
+                keys.insert(action.clone(), v);
+            }
+        }
+        Ok(Self { id, name, keys })
+    }
+}
+
+static PRESETS: std::sync::RwLock<Vec<KeymapPreset>> = std::sync::RwLock::new(Vec::new());
+
+/// The predefined keymaps to offer (the app's, then plugins'); a later one
+/// with an id already given is dropped.
+pub fn set_presets(presets: Vec<KeymapPreset>) {
+    let mut seen = std::collections::HashSet::new();
+    let list: Vec<KeymapPreset> = presets
+        .into_iter()
+        .filter(|p| seen.insert(p.id.clone()))
+        .collect();
+    if let Ok(mut all) = PRESETS.write() {
+        *all = list;
+    }
+}
+
+/// The predefined keymaps offered.
+pub fn presets() -> Vec<KeymapPreset> {
+    PRESETS.read().map(|p| p.clone()).unwrap_or_default()
+}
+
+/// The preset `id`, if offered.
+pub fn preset(id: &str) -> Option<KeymapPreset> {
+    if id.is_empty() {
+        return None;
+    }
+    PRESETS.read().ok()?.iter().find(|p| p.id == id).cloned()
+}
+
+/// The keymap chooser's choices (the setting's): the built-in one, then
+/// the presets by name.
+pub fn preset_names(_project: Option<&std::path::Path>) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = presets().into_iter().map(|p| (p.id, p.name)).collect();
+    v.sort_by_key(|a| a.1.to_lowercase());
+    v.insert(0, (String::new(), BUILT_IN.into()));
+    v
+}
+
+/// `keymap` with a preset's shortcuts: each action it names has exactly
+/// those, ahead of other actions on the same keys.
+pub fn apply_preset(keymap: &mut Keymap, preset: &KeymapPreset) {
+    for (action, keys) in &preset.keys {
+        let a = Action(action.clone().into());
+        keymap.unbind_action(&a);
+        for k in keys.iter().filter_map(|k| Shortcut::parse(k)) {
+            keymap.bind_shortcut_first(k, a.clone());
+        }
+    }
 }
 
 /// An action's shortcuts with `overrides` applied (an override is its
@@ -403,6 +518,10 @@ pub struct KeymapPage {
     note_label: WidgetId,
     note: Rc<RefCell<Option<String>>>,
     requests: Rc<RefCell<Vec<&'static str>>>,
+    /// The predefined keymaps offered (ids), and the one chosen in the
+    /// chooser since the last frame.
+    preset_ids: Vec<String>,
+    preset_chosen: Rc<RefCell<Option<usize>>>,
 }
 
 impl KeymapPage {
@@ -431,6 +550,33 @@ impl KeymapPage {
                 ..Default::default()
             }),
         );
+        // The predefined keymap (D-902), as IntelliJ's chooser at the top.
+        let presets = preset_names(None);
+        let current = draft.borrow().text(PRESET_SETTING);
+        let at = presets
+            .iter()
+            .position(|(id, _)| *id == current)
+            .unwrap_or(0);
+        let preset_chosen: Rc<RefCell<Option<usize>>> = Rc::default();
+        let top = tree.add_child(
+            col,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                align_items: oxide_ui::kit::taffy::AlignItems::CENTER,
+                gap: oxide_ui::kit::taffy::Size {
+                    width: LengthPercentage::length(8.0),
+                    height: LengthPercentage::length(0.0),
+                },
+                ..Default::default()
+            }),
+        );
+        tree.add_child(top, Label::new("Keymap:"));
+        let chosen = preset_chosen.clone();
+        tree.add_child(
+            top,
+            PopUpButton::new(presets.iter().map(|(_, n)| n.clone()).collect(), at)
+                .on_change(move |_, i| *chosen.borrow_mut() = Some(i)),
+        );
         let bar = tree.add_child(
             col,
             Panel::new(Style {
@@ -445,6 +591,19 @@ impl KeymapPage {
         let search = tree.add_child(
             bar,
             TextField::new("Search actions or shortcuts").width(260.0),
+        );
+        // The buttons on a row of their own: four don't fit beside the
+        // search field.
+        let bar = tree.add_child(
+            col,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                gap: oxide_ui::kit::taffy::Size {
+                    width: LengthPercentage::length(6.0),
+                    height: pad,
+                },
+                ..Default::default()
+            }),
         );
         let requests: Rc<RefCell<Vec<&'static str>>> = Rc::default();
         for (title, what) in [
@@ -466,7 +625,7 @@ impl KeymapPage {
                 .color(theme::TEXT_MUTED),
         );
         let mut list = KeymapList {
-            data: Rc::new(data),
+            data: Rc::new(data.with_preset(&current)),
             draft,
             query: String::new(),
             rows: Vec::new(),
@@ -483,6 +642,8 @@ impl KeymapPage {
             note_label,
             note,
             requests,
+            preset_ids: presets.into_iter().map(|(id, _)| id).collect(),
+            preset_chosen,
         }
     }
 
@@ -492,6 +653,24 @@ impl KeymapPage {
             .get_mut_quiet::<TextField>(self.search)
             .map(|f| f.text().to_string())
             .unwrap_or_default();
+        // Another keymap chosen: the draft says so, and the list shows its
+        // keys (applied with the rest on Apply or OK).
+        if let Some(i) = self.preset_chosen.borrow_mut().take()
+            && let Some(id) = self.preset_ids.get(i)
+            && let Some(l) = tree.get_mut::<KeymapList>(self.list)
+        {
+            l.draft.borrow_mut().set(
+                PRESET_SETTING,
+                Some(serde_json::Value::String(id.clone())),
+                crate::settings::Scope::Global,
+            );
+            l.data = Rc::new(l.data.with_preset(id));
+            l.refilter();
+            *self.note.borrow_mut() = Some(match preset(id) {
+                Some(p) => format!("{}: its keys, with your changes on top", p.name),
+                None => format!("{BUILT_IN}: the built-in keys, with your changes on top"),
+            });
+        }
         let reqs: Vec<&str> = self.requests.borrow_mut().drain(..).collect();
         let mut focus_list = false;
         if let Some(l) = tree.get_mut::<KeymapList>(self.list)
@@ -550,12 +729,45 @@ mod tests {
         defaults.bind("cmd+l", Action::new("editor.gotoLine"));
         defaults.bind("cmd+k", Action::new("git.commit"));
         KeymapData {
+            base: defaults.clone(),
             defaults,
             actions: vec![
                 (Action::new("git.commit"), "Commit…".into()),
                 (Action::new("editor.gotoLine"), "Line/Column…".into()),
             ],
         }
+    }
+
+    /// A predefined keymap (D-902): read from its TOML, it gives the
+    /// actions it names exactly its shortcuts, ahead of others on the same
+    /// keys; the rest keep theirs; the user's overrides go on top.
+    #[test]
+    fn a_preset_replaces_the_keys_it_names() {
+        let p = KeymapPreset::parse(
+            "id = \"other\"\nname = \"Other\"\n[keys]\n\"editor.gotoLine\" = [\"cmd+g\", \"cmd+k, cmd+g\"]\n\"git.commit\" = []\n",
+        )
+        .unwrap();
+        assert!(KeymapPreset::parse("id = \"x\"\nname = \"X\"\n[keys]\na = [\"cmd+\"]\n").is_err());
+        set_presets(vec![p.clone(), p.clone()]);
+        assert_eq!(presets().len(), 1, "one per id");
+        assert_eq!(preset_names(None)[0], (String::new(), BUILT_IN.to_string()));
+        let mut d = data();
+        d.base.bind("cmd+g", Action::new("editor.findNext"));
+        let d = d.with_preset("other");
+        let ks = |s: &str| Keystroke::parse(s).unwrap();
+        let goto = Action::new("editor.gotoLine");
+        assert_eq!(
+            d.defaults.lookup(&ks("cmd+g")),
+            [goto.clone(), Action::new("editor.findNext")]
+        );
+        assert!(d.defaults.lookup(&ks("cmd+l")).is_empty());
+        assert!(
+            d.defaults.lookup(&ks("cmd+k")).is_empty(),
+            "commit's taken away"
+        );
+        assert_eq!(d.defaults.shortcuts_for(&goto).len(), 2);
+        // Back to the built-in one.
+        assert_eq!(d.with_preset("").defaults.lookup(&ks("cmd+l")), [goto]);
     }
 
     /// A two-stroke shortcut (D-901) is kept as `"cmd+k, cmd+c"`, applied

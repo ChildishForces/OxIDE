@@ -550,6 +550,17 @@ impl Keymap {
         }
     }
 
+    /// Bind a parsed shortcut ahead of what it already runs (a keymap
+    /// preset's, D-902: its keys win over the defaults').
+    pub fn bind_shortcut_first(&mut self, k: Shortcut, action: Action) {
+        let v = match k.second {
+            Some(second) => self.chords.entry((k.first, second)).or_default(),
+            None => self.bindings.entry(k.first).or_default(),
+        };
+        v.retain(|a| *a != action);
+        v.insert(0, action);
+    }
+
     /// Whether `k` starts a two-stroke shortcut.
     pub fn starts_chord(&self, k: &Keystroke) -> bool {
         self.chords.keys().any(|(first, _)| first == k)

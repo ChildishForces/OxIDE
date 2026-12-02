@@ -421,7 +421,7 @@ Done: D-869 to D-878.
 **Needs:** Nothing.
 
 - [ ] Import settings from another IDE or VS Code (§1 Install, first run and updates; Medium)
-- [ ] Other predefined keymaps (VS Code, IntelliJ Classic, macOS System Shortcuts and so on) and keymaps from plugins (§1 Migrating from VS Code / another JetBrains IDE; Medium)
+- [x] Other predefined keymaps (VS Code, IntelliJ Classic, macOS System Shortcuts and so on) and keymaps from plugins (§1 Migrating from VS Code / another JetBrains IDE; Medium; D-902)
 - [ ] Screen reader support (§1 Accessibility; Medium)
 - [ ] Keyboard focus for the main toolbar and status bar (§1 Accessibility; Medium)
 - [ ] Floating / undocked / windowed tool windows (§1 User interface; Medium)

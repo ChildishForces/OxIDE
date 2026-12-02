@@ -61,5 +61,6 @@ oxide-lang-typescript.workspace = true
 oxide-lang-swift.workspace = true
 oxide-agent-claude.workspace = true
 oxide-agent-codex.workspace = true
+oxide-keymaps.workspace = true
 oxide-agent-gemini.workspace = true
 oxide-agent-opencode.workspace = true
