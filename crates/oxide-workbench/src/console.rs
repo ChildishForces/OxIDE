@@ -895,6 +895,13 @@ impl ConsoleDoc {
         self.dirty_from = Some(0);
     }
 
+    /// Everything changed, nothing dropped: for an editor that's new to
+    /// the document (D-896: a log shown again).
+    pub fn mark_all_changed(&mut self) {
+        self.dirty_from = Some(0);
+        self.dropped = 0;
+    }
+
     /// What changed since the last call: lines dropped from the front,
     /// and the first changed line (all after it to be replaced).
     pub fn take_change(&mut self) -> Option<(usize, usize)> {

@@ -55,6 +55,8 @@ A change applies at once, without reopening the project:
 
 Settings you made for a profile are kept while it's inactive and come back with it.
 
+Some tooling isn't about the kind of project but about a tool installed on your machine. [Docker](doc:profile-docker) is one example. Such tooling is always on wherever its tool is installed, whatever profiles the project uses. It isn't offered in the picker, and Automatic's label doesn't list it.
+
 ## Which folder is the project
 
 When you open a folder, that folder is the project. When you open a single file, OxIDE uses the project a profile says the file belongs to (its build tool's project or workspace), else the nearest folder above it that holds a Git repository, else the file's own folder.

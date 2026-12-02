@@ -36,13 +36,23 @@ These come with OxIDE. A language's profile can add more of its own (a build too
 | [Git](doc:git#the-git-tool-window) | Bottom | {{action:toolwindow.git}} |
 | [Terminal](doc:terminal) | Bottom | {{action:toolwindow.terminal}} |
 | Build | Bottom | {{action:toolwindow.build}} |
+| [Services](#services) | Bottom | {{action:toolwindow.services}} |
 | Notifications | Right | {{action:toolwindow.notifications}} |
 | [Preview](doc:live-preview) | Right | {{action:toolwindow.preview}} |
 | [Agent Sessions](doc:coding-agents) | Right | Its stripe button |
 
 Every tool window is listed in **View ▸ Tool Windows**, and [Find Action](doc:search-everywhere#find-action) finds each by name.
 
-Some tool windows only appear when they have something to show: Find once you've searched, Agent Sessions while a coding agent is turned on, Preview while a profile offers live previews.
+Some tool windows only appear when they have something to show: Find once you've searched, Agent Sessions while a coding agent is turned on, Preview while a profile offers live previews, Services while a tool you've installed puts something in it.
+
+## Services
+
+The Services tool window ({{action:toolwindow.services}}) lists what your installed tools run or connect to. Each tool that OxIDE works with adds a top node with its own tree; [Docker](doc:profile-docker) is one. The window has two sides:
+
+- **On the left:** the tree, with the selected node's actions on a toolbar above it. Right-click a node for all its actions; double-click runs its main one, if it has one. The tree follows the tools as they change, keeping what you've opened and selected.
+- **On the right:** the selected node's details, as tabs. A tab can be a log that follows its output as it comes, a table (properties, variables, bindings), or text.
+
+The window appears on its stripe only while a tool puts something in it.
 
 ## The stripes
 

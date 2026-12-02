@@ -87,6 +87,9 @@ enum Launch {
     /// A command an agent runs (S11, D-692), through the shell, in the
     /// project: its tab stays when it ends, and is known by its tag.
     Command { tag: u64, command: String },
+    /// A program run directly, titled (D-896: a shell inside a container,
+    /// from the Services window). Not kept for next time.
+    Program { title: String, argv: Vec<String> },
 }
 
 /// A session to start on the next `sync`: what it runs, in which folder
@@ -692,7 +695,7 @@ impl Terminal {
             }
             Launch::Default => Some(self.settings.shell.trim().to_string()),
             Launch::Shell(p) => Some(p.clone()),
-            Launch::Ssh(_) | Launch::Command { .. } => None,
+            Launch::Ssh(_) | Launch::Command { .. } | Launch::Program { .. } => None,
         }
     }
 
@@ -856,6 +859,23 @@ impl Terminal {
             select: true,
             history: None,
         });
+    }
+
+    /// A session running `argv` (D-896), titled, on the next `sync`.
+    pub fn request_program(&mut self, title: &str, argv: Vec<String>) {
+        if !argv.is_empty() {
+            self.starts.push(Start {
+                launch: Launch::Program {
+                    title: title.to_string(),
+                    argv,
+                },
+                dir: None,
+                name: None,
+                group: None,
+                select: true,
+                history: None,
+            });
+        }
     }
 
     /// New SSH Session…'s host given (`user@host`, D-444): a session
@@ -1246,6 +1266,10 @@ impl Terminal {
                         None,
                         wake,
                     ),
+                ),
+                Launch::Program { title, argv } => (
+                    title.clone(),
+                    Session::spawn_program(dir, &argv[0], &argv[1..], env, title, None, wake),
                 ),
                 Launch::Command { command, .. } => {
                     let shell = if self.settings.shell.trim().is_empty() {
@@ -2515,7 +2539,7 @@ impl Terminal {
                     set.to_string()
                 })
             }
-            Launch::Ssh(_) => completion::ShellKind::Posix,
+            Launch::Ssh(_) | Launch::Program { .. } => completion::ShellKind::Posix,
         }
     }
 

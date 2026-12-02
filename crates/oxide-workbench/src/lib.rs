@@ -129,6 +129,7 @@ pub mod scratches;
 mod search;
 mod semantic;
 mod services;
+pub mod services_window;
 pub mod settings;
 mod settings_dialog;
 pub mod shader_pane;
@@ -2410,6 +2411,8 @@ pub struct Workbench {
     debug: debug::Debug,
     /// The Build tool window (D-252).
     build: build::Build,
+    /// The Services tool window and its providers (D-896).
+    service_window: services_window::Services,
     /// Builds (D-614): the one under way, and the active profiles' project
     /// builds; their commands for Run Anything (D-618).
     builder: builds::Builder,
@@ -3363,6 +3366,10 @@ impl Workbench {
         let mut build = build::Build::default();
         build.icon_for = Some(icon_for.clone());
         tool_windows.push(build.tool_window());
+        // Services (D-896): what tooling runs or connects to, at the
+        // bottom; offered while a profile has some.
+        let service_window = services_window::Services::new();
+        tool_windows.push(service_window.tool_window());
         // Coding agents (ADR 0014): their window on the right; the agents
         // themselves come later (`set_agents`).
         let agents = agents::Agents::new(root_dir.clone(), Vec::new(), None);
@@ -4062,6 +4069,7 @@ impl Workbench {
             hierarchy_anchor: oxide_render::Rect::default(),
             debug,
             build,
+            service_window,
             builder: builds::Builder::default(),
             project_builds: Vec::new(),
             run_anything: Vec::new(),
@@ -4928,6 +4936,7 @@ impl Workbench {
 
     fn apply_settings(&mut self, tree: &mut WidgetTree) {
         self.settings_gen += 1;
+        self.service_window.settings_changed(&self.settings);
         self.sync_env();
         self.sync_roots();
         self.sync_repo_nodes(tree);
@@ -8483,6 +8492,9 @@ impl Workbench {
         } else if *action == Self::preview_action() {
             // Previews (D-352): while a profile has live previews.
             !self.editors.live.is_empty()
+        } else if *action == services_window::action() {
+            // Services (D-896): while a profile provides some.
+            self.service_window.any()
         } else {
             true
         }
@@ -17187,6 +17199,28 @@ impl Workbench {
             }
             if failed {
                 self.show_tool_window(tree, &build::action(), false);
+            }
+            // The Services window (D-896): its providers' nodes, and what
+            // they ask.
+            let asks = self
+                .service_window
+                .sync(tree, self.waker.as_ref(), &self.settings);
+            for ask in asks {
+                use services_window::ServiceRequest as Ask;
+                match ask {
+                    Ask::Terminal { title, argv } => {
+                        self.terminal.request_program(&title, argv);
+                        let t = Action::new("toolwindow.terminal");
+                        self.show_tool_window(tree, &t, true);
+                    }
+                    Ask::Open(p) => opens.push(p),
+                    Ask::Notice(text) => self.notice = Some(text),
+                    Ask::Copy(text) => oxide_ui::clipboard::set(&text),
+                    Ask::Settings(page) => {
+                        self.settings_dialog.show(tree, &self.settings, true);
+                        self.settings_dialog.select_page(tree, &page);
+                    }
+                }
             }
             // Project settings a profile set (D-753): saved, and the
             // tasks told.
@@ -33084,6 +33118,7 @@ mod tests {
             id,
             name: id,
             detected: true,
+            always: false,
             contributions: Contributions {
                 actions: vec![(
                     Action::new(Box::leak(format!("{id}.sync").into_boxed_str())),

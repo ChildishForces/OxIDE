@@ -6,3 +6,7 @@ dark variants, from
 Apache License 2.0 (`LICENSE-intellij.txt`, with IntelliJ's
 `NOTICE-intellij.txt`). **Modified:** renamed (the `_dark` suffix
 dropped); contents unchanged.
+
+`container.svg`, `containerRunning.svg`, `image.svg`, `network.svg`,
+`volume.svg`: OxIDE's own (D-896), drawn for the Services window's Docker
+nodes in the same style (16 px, 1 px strokes, `#CED0D6`).

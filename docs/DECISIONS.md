@@ -11593,6 +11593,42 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
 - **What (Chris):** "Put your findings in a document for revisiting and for now just build the docker integration." The spike's findings are in [`REMOTE-SPIKE-REPORT.md`](REMOTE-SPIKE-REPORT.md). ADR 0023's Question 1 (stream frames, A2, or a local UI with an agent, B) stays open until S17 or the Dev Container flow comes up. S18's Docker integration (Docker connections, containers, images, networks, volumes, Compose, registries) is built now, on the `docker` CLI as D-892 decided.
 - **Revisit:** when Dev Containers or S17 start.
 
+### D-895 · Docker in a platform Services window, whenever docker is installed (user)
+
+- **What (Chris):**
+  - **Where:** a platform **Services** tool window (⌘8, as RustRover's), which tooling contributes nodes to. Docker is the first contribution; run configurations and databases can join later.
+  - **When:** the Docker tooling is active in every project when the `docker` CLI is installed (on the `PATH`, or the path set in Settings), as RustRover's global Docker connection is. Run configurations and gutter actions for Dockerfiles and Compose files appear where those files are.
+- **Why:** RustRover's arrangement; a Docker window of its own would have to move into Services later.
+
+### D-896 · The Services window, always-on profiles, and Docker in it (S18, step 1)
+
+- **What:**
+  - **Services window** (`services_window.rs`): IntelliJ's, at the bottom on ⌘8, shown on its stripe while a provider is active.
+    - Tooling contributes `ServiceProvider`s (`Contributions::services`), parked with their profile's tasks while it's inactive.
+    - A provider gives its nodes when they change, each node's actions (toolbar and right-click menu; a default one runs on a double-click), and a node's details as tabs: a log (a `ConsoleDoc` the provider writes to, followed with `run::show_changes`), text, or a table (`TableView` on a read-only model).
+    - What it asks of the workbench is a `ServiceRequest`: a terminal running a program (`Terminal::request_program`, a new `Launch::Program`, not kept for next time), a file, a notice, the clipboard, a settings page.
+    - The tree keeps what's open and selected by node key; a provider's root and its groups open the first time they have children.
+  - **Always-on profiles** (`LanguageProfile::always`): active wherever they detect their tool, whatever profiles the project chose, and kept out of the picker and Automatic's label (Chris's "whenever docker is installed", D-895). `TreeView::on_menu_node` gives a right-click's node, for trees that aren't of files.
+  - **Docker** (`oxide-lang-docker/src/tooling/docker/`: the always-on profile, `cli.rs`, `provider.rs`):
+    - **The tree:** the connection (context and version, or why it can't connect), then Containers, Images, Networks and Volumes.
+    - **Container actions:** Start, Stop, Restart, Pause and Unpause, Create Terminal (`docker exec -it`, bash else sh), Delete… (confirmed; `rm -f` for a running one) and Copy ID.
+    - **Container tabs:** Log (`docker logs -f --tail 2000`), Environment Variables, Port Bindings, Volume Bindings, Labels and Inspection, from `docker inspect`.
+    - **Images, networks and volumes:** Labels and Inspection, Delete… and Copy. Docker's own networks can't be deleted.
+    - **Following Docker:** a worker thread runs `docker`, and refreshes waiting behind each other are merged. `docker events` is followed on a thread of its own, so the tree updates without polling; while the daemon is away, it's retried every 5 s.
+    - **Settings:** Build, Execution, Deployment ▸ Docker: the executable (empty: the `PATH`, then Docker Desktop's, OrbStack's and Homebrew's places) and the context.
+- **Icons:** Services' (a box with a ▶) and Docker's nodes (container, running container, image, network, volume) are OxIDE's own, drawn in the same style. IntelliJ's Docker plugin isn't open source, so its icons aren't used.
+- **Checked:**
+  - `services_window::tests::a_provider_fills_the_window` (a fake provider: tree, auto-open, root selected, tabs, toolbar, default action, a table tab, parking);
+  - `profile::tests::always_on_profiles`;
+  - `cli::tests` (each list's JSON, labels with commas, inspect's tables);
+  - `provider::tests::the_tree_and_its_actions` (the tree from a snapshot, actions following state, the daemon away).
+  - **Live, on this Mac's OrbStack:**
+    - the tree of the real containers (17, with running, restarting and exited ones), images, networks and volumes;
+    - a container's Log and Environment Variables tabs;
+    - Stop on a container of my own (`aaa-oxide-test`, labelled `oxide.test`). It stopped after Docker's 10 s grace, because its `sleep` was PID 1 and ignores SIGTERM.
+  - Nobody else's containers were acted on.
+- **Next (S18, D-894):** pull, push, prune, Create Container…, a container's Files and Processes; Compose; Dockerfile, Docker Image and Compose run configurations; registries.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

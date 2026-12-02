@@ -734,6 +734,8 @@ pub struct TreeView {
     double_click_opens: bool,
     /// A right-click on a row: its menu (D-244).
     on_menu: Option<MenuCallback>,
+    /// The same, by node (D-896: trees not of files).
+    on_menu_node: Option<NodeMenuCallback>,
     /// The selected node changed by input (D-433): a click, keys, or
     /// assistive technology.
     on_select: Option<OpenNodeCallback>,
@@ -896,6 +898,7 @@ pub type OpenNodeCallback = Box<dyn FnMut(&mut EventCx, u32)>;
 /// Called on a right-click with the row's file (absolute) and where
 /// (window px; D-244).
 pub type MenuCallback = Box<dyn FnMut(&mut EventCx, PathBuf, (f32, f32))>;
+pub type NodeMenuCallback = Box<dyn FnMut(&mut EventCx, u32, (f32, f32))>;
 pub type DropCallback = Box<dyn FnMut(&mut EventCx, Vec<PathBuf>, PathBuf)>;
 /// Rows dragged out of the view and let go there (window px).
 pub type DropOutCallback = Box<dyn FnMut(&mut EventCx, Vec<PathBuf>, (f32, f32))>;
@@ -962,6 +965,7 @@ impl TreeView {
             loads: Vec::new(),
             double_click_opens: false,
             on_menu: None,
+            on_menu_node: None,
             on_select: None,
             on_drop: None,
             on_drop_out: None,
@@ -1215,6 +1219,13 @@ impl TreeView {
     /// where (D-244): its context menu.
     pub fn on_menu(mut self, f: impl FnMut(&mut EventCx, PathBuf, (f32, f32)) + 'static) -> Self {
         self.on_menu = Some(Box::new(f));
+        self
+    }
+
+    /// A right-click, as [`on_menu`](Self::on_menu), with the row's node
+    /// (D-896): for trees whose nodes aren't files.
+    pub fn on_menu_node(mut self, f: impl FnMut(&mut EventCx, u32, (f32, f32)) + 'static) -> Self {
+        self.on_menu_node = Some(Box::new(f));
         self
     }
 
@@ -2757,7 +2768,7 @@ impl Widget for TreeView {
                 pos,
                 button: winit::event::MouseButton::Right,
                 ..
-            } if self.on_menu.is_some() => {
+            } if self.on_menu.is_some() || self.on_menu_node.is_some() => {
                 let Some(row) = self.row_at(pos.0, pos.1) else {
                     return true;
                 };
@@ -2769,6 +2780,10 @@ impl Widget for TreeView {
                 let path = self.tree.root.join(self.tree.path(self.rows[row]));
                 if let Some(f) = &mut self.on_menu {
                     f(cx, path, *pos);
+                }
+                let node = self.rows[row];
+                if let Some(f) = &mut self.on_menu_node {
+                    f(cx, node, *pos);
                 }
                 true
             }

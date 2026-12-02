@@ -428,6 +428,7 @@ impl LanguageProfile for RustProfile {
             // Cargo.toml's crates.io completion and navigation (D-720).
             completions: vec![cargo_toml::completion()],
             definitions: vec![cargo_toml::definitions()],
+            services: Vec::new(),
         }
     }
 }

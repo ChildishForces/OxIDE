@@ -4,9 +4,12 @@
 //! `FROM` stages as symbols, `#` comments, IntelliJ's icon, and the
 //! Docker language server (`docker-langserver --stdio`, from
 //! `dockerfile-language-server-nodejs`, else through npx): completion,
-//! hover and diagnostics for instructions.
+//! hover and diagnostics for instructions. Its tooling (`tooling::docker`)
+//! puts Docker in the Services window.
 
 use std::sync::Arc;
+
+pub mod tooling;
 
 use oxide_workbench::language::{
     CommentContribution, FileIcon, FileTypeContribution, GrammarContribution, Language,
@@ -20,6 +23,10 @@ const EXTENSIONS: &[&str] = &["dockerfile", "containerfile"];
 pub struct Docker;
 
 impl Language for Docker {
+    fn profiles(&self) -> Vec<Box<dyn oxide_workbench::profile::LanguageProfile>> {
+        vec![Box::new(tooling::docker::DockerProfile)]
+    }
+
     fn id(&self) -> &'static str {
         "dockerfile"
     }

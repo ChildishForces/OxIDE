@@ -46,6 +46,13 @@ pub trait LanguageProfile {
     fn docs(&self) -> Vec<crate::docs::DocPage> {
         Vec::new()
     }
+
+    /// Always on (D-896): active in every project it detects (a tool
+    /// installed on the machine, not a kind of project), whatever profiles
+    /// the project chose, and not offered in the profile picker.
+    fn always(&self) -> bool {
+        false
+    }
 }
 
 /// What opening a tool's project file opens (see
@@ -172,6 +179,9 @@ pub struct Contributions {
     /// Go to Declaration in the tool's files (D-720: a manifest's paths
     /// and features), asked before the language server.
     pub definitions: Vec<DefinitionSource>,
+    /// What it shows in the Services tool window (D-896): its nodes, their
+    /// actions and details. Parked with the tasks while inactive.
+    pub services: Vec<Box<dyn crate::services_window::ServiceProvider>>,
 }
 
 /// A profile's environment from the settings (see
@@ -670,6 +680,8 @@ pub struct ProfileParts {
     /// Its tasks have been started (they start once, on the first frame
     /// they're active).
     pub started: bool,
+    /// Always on (D-896, [`LanguageProfile::always`]).
+    pub always: bool,
 }
 
 /// Every profile's contributions to the project at `root`, active or not
@@ -694,6 +706,7 @@ pub fn activate_each(
             windows: tw.iter().map(ToolWindow::action).collect(),
             views: pv.iter().map(|v| v.title.clone()).collect(),
             started: false,
+            always: p.always(),
         });
         windows.extend(tw);
         views.extend(pv);
@@ -705,17 +718,29 @@ pub fn activate_each(
 /// setting: `"auto"` is every profile that fits the project; a profile's
 /// id is that one alone (an unknown one: as Automatic).
 pub fn chosen(parts: &[ProfileParts], choice: &str) -> Vec<&'static str> {
-    match parts.iter().find(|p| p.id == choice) {
+    let mut ids: Vec<&'static str> = match parts.iter().find(|p| p.id == choice && !p.always) {
         Some(p) => vec![p.id],
-        None => parts.iter().filter(|p| p.detected).map(|p| p.id).collect(),
-    }
+        None => parts
+            .iter()
+            .filter(|p| p.detected && !p.always)
+            .map(|p| p.id)
+            .collect(),
+    };
+    // Always-on profiles (D-896), whatever the choice.
+    ids.extend(
+        parts
+            .iter()
+            .filter(|p| p.always && p.detected)
+            .map(|p| p.id),
+    );
+    ids
 }
 
 /// Automatic's label: "Automatic (Rust + Swift)", "Automatic (none)".
 pub fn automatic_label(parts: &[ProfileParts]) -> String {
     let names: Vec<&str> = parts
         .iter()
-        .filter(|p| p.detected)
+        .filter(|p| p.detected && !p.always)
         .map(|p| p.name)
         .collect();
     if names.is_empty() {
@@ -738,7 +763,12 @@ pub fn choice_options(_: Option<&Path>) -> Vec<(String, String)> {
 
 pub fn set_choice_options(parts: &[ProfileParts]) {
     let mut v = vec![("auto".to_string(), automatic_label(parts))];
-    v.extend(parts.iter().map(|p| (p.id.to_string(), p.name.to_string())));
+    v.extend(
+        parts
+            .iter()
+            .filter(|p| !p.always)
+            .map(|p| (p.id.to_string(), p.name.to_string())),
+    );
     CHOICES.with(|c| *c.borrow_mut() = v);
 }
 
@@ -824,6 +854,38 @@ pub fn run_cancellable(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An always-on profile (D-896): active whatever the choice, out of
+    /// the picker and Automatic's label.
+    #[test]
+    fn always_on_profiles() {
+        let part = |id: &'static str, detected: bool, always: bool| ProfileParts {
+            id,
+            name: id,
+            detected,
+            contributions: Contributions::default(),
+            windows: Vec::new(),
+            views: Vec::new(),
+            started: false,
+            always,
+        };
+        let parts = vec![
+            part("cargo", true, false),
+            part("swift", false, false),
+            part("docker", true, true),
+        ];
+        assert_eq!(chosen(&parts, "auto"), ["cargo", "docker"]);
+        assert_eq!(chosen(&parts, "swift"), ["swift", "docker"]);
+        // Not a choice of its own (as Automatic).
+        assert_eq!(chosen(&parts, "docker"), ["cargo", "docker"]);
+        assert_eq!(automatic_label(&parts), "Automatic (cargo)");
+        set_choice_options(&parts);
+        let ids: Vec<String> = choice_options(None).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, ["auto", "cargo", "swift"]);
+        // Not detected (not installed): off.
+        let parts = vec![part("docker", false, true)];
+        assert!(chosen(&parts, "auto").is_empty());
+    }
 
     /// A profile whose projects are folders holding `project.marker`.
     struct Marker;

@@ -6,8 +6,10 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
-# Dockerfiles and Containerfiles, and their language server (ADR 0006, D-398). No profile.
+# Dockerfiles and Containerfiles, and their language server (ADR 0006, D-398);
+# its tooling, Docker in the Services window (D-896).
 [dependencies]
+oxide-ui.workspace = true
 oxide-render.workspace = true
 oxide-syntax.workspace = true
 oxide-workbench.workspace = true

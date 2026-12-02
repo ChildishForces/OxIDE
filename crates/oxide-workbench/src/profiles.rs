@@ -100,7 +100,9 @@ impl Workbench {
         if let Some(b) = tree.get_mut::<PopUpButton>(self.profile_picker) {
             b.set_options(labels);
         }
-        tree.set_hidden(self.profile_picker, self.profile_state.parts.is_empty());
+        // Only always-on profiles (D-896): nothing to choose.
+        let none = self.profile_state.parts.iter().all(|p| p.always);
+        tree.set_hidden(self.profile_picker, none);
         self.apply_profiles(tree, "auto");
     }
 
@@ -172,6 +174,17 @@ impl Workbench {
             }
         }
         let waker = self.waker.clone();
+        // Services (D-896): an inactive profile's providers parked too.
+        for p in &mut self.profile_state.parts {
+            if active(p.id) {
+                let providers = std::mem::take(&mut p.contributions.services);
+                self.service_window
+                    .add(providers, p.id, waker.as_ref(), &self.settings);
+            } else {
+                let parked = self.service_window.remove(p.id);
+                p.contributions.services.extend(parked);
+            }
+        }
         for p in &mut self.profile_state.parts {
             if !active(p.id) {
                 continue;
@@ -356,8 +369,10 @@ impl Workbench {
         for w in &windows {
             self.sync_available(tree, w);
         }
-        // The Preview tool window follows the live previews (D-352).
+        // The Preview tool window follows the live previews (D-352), and
+        // Services its providers (D-896).
         self.sync_available(tree, &Self::preview_action());
+        self.sync_available(tree, &crate::services_window::action());
         // Excluded folders: the Project view, search, the index and the
         // watcher without (or with) them.
         let kinds_changed = kinds.len() != self.folders.kinds.len()
