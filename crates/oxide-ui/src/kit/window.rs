@@ -98,6 +98,12 @@ pub trait WindowDelegate: 'static {
         false
     }
 
+    /// Another launch asked this window to open files
+    /// ([`crate::OpenRequest`]).
+    fn open_request(&mut self, tree: &mut WidgetTree, request: crate::OpenRequest) {
+        let _ = (tree, request);
+    }
+
     /// The app is about to exit: last chance to save.
     fn will_exit(&mut self, tree: &mut WidgetTree) {
         let _ = tree;
@@ -1063,6 +1069,11 @@ impl<D: WindowDelegate> View for KitWindow<D> {
 
     fn will_exit(&mut self) {
         self.delegate.will_exit(&mut self.tree);
+    }
+
+    fn open_request(&mut self, cx: &mut Cx, request: crate::OpenRequest) {
+        self.delegate.open_request(&mut self.tree, request);
+        self.after_event(cx, true);
     }
 
     fn accessibility(&mut self, _cx: &Cx) -> accesskit::TreeUpdate {

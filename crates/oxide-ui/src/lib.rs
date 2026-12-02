@@ -27,7 +27,8 @@ pub mod tree;
 pub mod zoom;
 
 pub use host::{
-    App, Cx, HostOptions, OpenSender, Opened, PaintCx, TopId, View, Waker, run, run_app,
+    App, Cx, HostOptions, OpenRequest, OpenSender, Opened, PaintCx, TopId, View, Waker, run,
+    run_app,
 };
 pub use platform::{
     app_bundle, beep, choose_files, choose_folder, choose_save_file, clipboard_png,

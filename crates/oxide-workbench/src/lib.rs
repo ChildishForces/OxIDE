@@ -1804,6 +1804,9 @@ pub struct Workbench {
     /// Extra right-hand status text (e.g. a language server's state).
     pub status_segments: Vec<String>,
     handle: WorkbenchHandle,
+    /// Launches waiting (`--wait`) until these files close, or the window
+    /// does when there are none: their tokens.
+    waits: Vec<(Vec<PathBuf>, u64)>,
     highlighter_for: HighlighterFor,
     /// Tool windows to register as actions/keys/menu items in `install`.
     registered: Vec<(Action, String, Option<String>)>,
@@ -3777,6 +3780,7 @@ impl Workbench {
             services,
             status_segments: Vec::new(),
             handle,
+            waits: Vec::new(),
             stripe_clicked,
             stripe_drags,
             dock_preview: None,
@@ -17870,6 +17874,48 @@ impl Workbench {
         }
     }
 
+    /// Files a launch asked for (`oxide --line N file`, `--wait`): each
+    /// opened on the next frame, at its position if it has one; a
+    /// waiting launch is let go once they've all closed (or this window
+    /// has, when it named none).
+    pub fn open_request(&mut self, request: oxide_ui::OpenRequest) {
+        for (path, at) in &request.files {
+            match at {
+                Some(at) => self.handle.open_at(path.clone(), *at),
+                None => self.handle.open(path.clone()),
+            }
+        }
+        if let Some(token) = request.wait {
+            self.wait_on(request.files.into_iter().map(|(p, _)| p).collect(), token);
+        }
+    }
+
+    /// A launch waits (`--wait`, its token) until `files` are all closed,
+    /// or this window is when there are none.
+    pub fn wait_on(&mut self, files: Vec<PathBuf>, token: u64) {
+        self.waits.push((files, token));
+    }
+
+    /// Whether `path` shows in a tab of any group.
+    fn is_open_anywhere(&self, path: &Path) -> bool {
+        self.editors.position(path).is_some()
+            || self.other_groups.iter().any(|g| g.position(path).is_some())
+    }
+
+    /// Let go of launches waiting on files that are no longer open.
+    fn release_waits(&mut self) {
+        let mut i = 0;
+        while i < self.waits.len() {
+            let (files, token) = &self.waits[i];
+            if !files.is_empty() && !files.iter().any(|f| self.is_open_anywhere(f)) {
+                oxide_ui::instance::release(*token);
+                self.waits.swap_remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
     pub fn open(&mut self, tree: &mut WidgetTree, path: &Path) -> std::io::Result<usize> {
         // An image, a font, an archive or bytes that aren't text: a viewer
         // (D-532), not a text editor.
@@ -27331,6 +27377,9 @@ impl WindowDelegate for Workbench {
             self.jump(tree, &path, Some(at));
         }
         self.run_open_queues(tree);
+        if !self.waits.is_empty() {
+            self.release_waits();
+        }
         // Groups that have slid out leave their splits (D-340).
         if !self.closing_splits.is_empty() {
             self.settle_splits(tree, None);
@@ -27682,11 +27731,19 @@ impl WindowDelegate for Workbench {
         self.agents.drop_file(tree, path, pos)
     }
 
+    fn open_request(&mut self, _tree: &mut WidgetTree, request: oxide_ui::OpenRequest) {
+        Workbench::open_request(self, request);
+    }
+
     fn will_exit(&mut self, tree: &mut WidgetTree) {
         // The staged panes first, here: a worker might not finish.
         self.save_index_edits_now();
         self.save_all(tree);
         self.save_state(tree);
+        // Launches waiting on this window are done.
+        for (_, token) in self.waits.drain(..) {
+            oxide_ui::instance::release(token);
+        }
         // Programs on pipes don't end with the IDE by themselves (D-178).
         self.run.terminate_all(tree);
         self.debug.stop_all();
@@ -34743,6 +34800,34 @@ mod tests {
             quick_definition(&json!([]), &read, root),
             language::ServerAnswer::Nothing(_)
         ));
+    }
+
+    /// `oxide --wait --line N file` (D-900): the file opens at the
+    /// position, and the launch waits until every file it named is
+    /// closed; one naming none waits for the window.
+    #[test]
+    fn a_waiting_launch_is_let_go_when_its_files_close() {
+        let (mut tree, mut wb, dir) = bench();
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        wb.open_request(oxide_ui::OpenRequest {
+            files: vec![(a.clone(), Some((1, 0))), (b.clone(), None)],
+            wait: Some(1),
+        });
+        wb.wait_on(Vec::new(), 2);
+        let gotos: Vec<Goto> = wb.handle.goto_queue.borrow_mut().drain(..).collect();
+        assert_eq!(gotos, [(a.clone(), (1, 0))]);
+        wb.open(&mut tree, &a).unwrap();
+        wb.run_open_queues(&mut tree);
+        assert_eq!(wb.editors.docs.len(), 2);
+        wb.release_waits();
+        assert_eq!(wb.waits.len(), 2, "both still open");
+        perform(&mut wb, &mut tree, &CLOSE_TAB);
+        wb.release_waits();
+        assert_eq!(wb.waits.len(), 2, "one still open");
+        perform(&mut wb, &mut tree, &CLOSE_TAB);
+        wb.release_waits();
+        assert_eq!(wb.waits, [(Vec::new(), 2)], "the window's wait stays");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Reopen Closed Tab (D-587): the last tab closed comes back with

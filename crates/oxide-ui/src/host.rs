@@ -314,8 +314,20 @@ pub enum Opened {
     New(Box<dyn View>, HostOptions),
     /// One already open shows it: brought forward.
     Focus(TopId),
+    /// One already open shows it: brought forward, and given files to
+    /// open in it.
+    Show(TopId, OpenRequest),
     /// Nothing (the app said why itself).
     Nothing,
+}
+
+/// Files a launch asks a window to open (`--line`, `--wait`): each at a
+/// position (0-based line and column) or where it was; and the launch
+/// waiting for them to close, when it is ([`crate::instance::release`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OpenRequest {
+    pub files: Vec<(std::path::PathBuf, Option<(u32, u32)>)>,
+    pub wait: Option<u64>,
 }
 
 /// An app of several top-level windows (ADR 0022): makes the windows views
@@ -396,6 +408,12 @@ pub trait View: 'static {
     /// The app is about to exit (window closed or Quit): last chance to
     /// save.
     fn will_exit(&mut self) {}
+
+    /// Another launch asked this window to open files (it was already
+    /// showing their project).
+    fn open_request(&mut self, cx: &mut Cx, request: OpenRequest) {
+        let _ = (cx, request);
+    }
 
     /// A key pressed in a remote window (ADR 0023's spike): its keystroke
     /// (as the keymap writes them) and the text it types. winit's key
@@ -914,6 +932,14 @@ impl Host {
             }
             Opened::Focus(id) => {
                 self.focus_top(id);
+                None
+            }
+            Opened::Show(id, request) => {
+                self.focus_top(id);
+                if let Some(i) = self.top_index(id) {
+                    let top = &mut self.tops[i];
+                    top.view.open_request(&mut top.cx, request);
+                }
                 None
             }
             Opened::Nothing => None,

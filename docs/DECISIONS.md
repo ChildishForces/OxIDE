@@ -11692,6 +11692,18 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
   - **Not tried live:** logging in to a real registry, Docker Hub's listing, and pulling from a tag node (the pull path is the one Pull Image… uses, tested). I won't use Chris's accounts.
 - **S18's Docker integration is done** (D-896 to D-899). Dev Containers wait on ADR 0023's split (D-894).
 
+### D-900 · The command line: `--line`, `--column` and `--wait` (S16)
+
+- **Positions:** `oxide --line N --column M file` (IntelliJ's flags, 1-based; `-l` and `-c` too) and `file:N[:M]` (as compilers print them; only when the whole argument isn't a file itself) open the file with the caret there. The flags apply to the next file only. Stored 0-based in `Start::positions`; a forwarded launch sends them as flags again (`Start::args`).
+- **Files to a window already open:** a launch naming a file in a project already open used to only bring its window forward. Now the host's `Opened::Show(TopId, OpenRequest)` passes the files (and their positions) to that window (`View::open_request` → `WindowDelegate::open_request` → `Workbench::open_request`, through the handle's open queues).
+- **`--wait`** (`git config core.editor "oxide --wait"`): the launch hands over as before, but keeps its connection; the listening copy keeps the stream under a token and passes `--wait-token=N` on (`oxide_ui::instance::{WAIT, WAIT_TOKEN, release}`). The workbench's `waits` hold each token with its files and release one once none of its files is open in any group (checked after the open queues each frame, only while there are waits). A request naming no files waits for its window: every wait is released when the window closes (`will_exit`). A request for the welcome screen is released at once. The waiting launch returns when it reads the reply or the socket closes (OxIDE quit).
+- **`--wait` with no copy running:** the launch starts one (`current_exe`, the same arguments without `--wait`, its own process group so a Ctrl-C in the terminal doesn't reach it), then hands over with `--wait` once the copy listens (tried every 100 ms for up to 60 s). OxIDE stays open after the launch returns, as IntelliJ's does.
+- **Checked:**
+  - **Tests:** `command_lines_with_positions_and_waits` (parsing, the round trip through `args`, `file:N:M`), `instance::a_launch_hands_its_arguments_over` (a waiting launch blocks until `release`), and `a_waiting_launch_is_let_go_when_its_files_close` (the workbench: two files, closed one at a time, and a window wait that stays).
+  - **Snapshot:** `--line 3 --column 6 a.txt` puts the caret at 3:6.
+  - **Live, with a scratch state folder:** `oxide --wait --line 2 b.txt` with no copy running started one and waited. A second `oxide --wait a.txt:3:6` handed over to the open window and waited too. File ▸ Close Project let both go.
+  - **Not tried live:** closing the tab itself. The window wasn't frontmost (I don't send keys otherwise), and its tabs expose nothing to System Events, so the unit test covers that path.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

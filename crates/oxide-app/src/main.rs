@@ -1,12 +1,14 @@
 //! OxIDE.
 //!
 //! ```text
-//! oxide [DIR | FILE] [FILE…] [--snapshot out.png]
+//! oxide [--wait] [DIR | [--line N] [--column M] FILE[:N[:M]]] [FILE…] [--snapshot out.png]
 //! ```
 //! Opens a folder as the project, or a file inside its project (as a
 //! profile sees it, e.g. its Cargo workspace; else the nearest folder
 //! above it with `.git`, else its folder; D-127). Further files open in
-//! tabs.
+//! tabs; `--line` and `--column` (1-based) put the next file's caret
+//! there. `--wait` returns once the files named are closed (or the
+//! project, when none are): OxIDE as `$EDITOR`.
 
 use std::path::PathBuf;
 
@@ -347,32 +349,36 @@ fn main() {
         shell_path::widen();
     }
     oxide_ui::host::started();
+    let start = Start::parse(std::env::args().skip(1));
+    // The editor font's choices, read off the UI thread (D-589).
+    oxide_workbench::warm_fonts();
+    // One app (ADR 0022): a copy already running takes this launch's
+    // folders (or the welcome screen), and this one is done.
+    let socket = oxide_workbench::state::instance_socket();
+    if start.snapshot.is_none() && !start.new_instance {
+        let args = start.args();
+        if let Some(s) = &socket
+            && oxide_ui::instance::forward(s, &args)
+        {
+            return;
+        }
+        // `--wait` with no copy running: one is started on its own (it
+        // stays once this launch is done), and this one waits on it.
+        if start.wait
+            && let Some(s) = &socket
+        {
+            std::process::exit(wait_on_new_copy(s, &start));
+        }
+    }
+    let request = start.request();
     let Start {
         paths,
         snapshot,
         welcome,
         reopen,
         new_instance,
-    } = Start::parse(std::env::args().skip(1));
-    // The editor font's choices, read off the UI thread (D-589).
-    oxide_workbench::warm_fonts();
-    // One app (ADR 0022): a copy already running takes this launch's
-    // folders (or the welcome screen), and this one is done.
-    let socket = oxide_workbench::state::instance_socket();
-    if snapshot.is_none() && !new_instance {
-        let mut args: Vec<String> = paths
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect();
-        if welcome {
-            args.push("--welcome".into());
-        }
-        if let Some(s) = &socket
-            && oxide_ui::instance::forward(s, &args)
-        {
-            return;
-        }
-    }
+        ..
+    } = start;
     // Opened as an app (from the Dock or the Finder, where the folder is
     // `/`) with no folder named: the last project still on disk, unless
     // that's turned off; else the welcome screen (D-375, D-376).
@@ -421,7 +427,7 @@ fn main() {
         }
         Some(start) => {
             app.projects.insert(1, project_root(&start));
-            project_window(&start, &paths, snapshot, true)
+            project_window(&start, request, snapshot, true)
         }
     };
     oxide_ui::run_app(app, view, options);
@@ -429,8 +435,16 @@ fn main() {
 
 /// What a command line asks for: folders and files, the welcome screen,
 /// a snapshot.
+#[derive(Debug, Default, PartialEq)]
 struct Start {
     paths: Vec<PathBuf>,
+    /// Where each file's caret goes (0-based line and column), by path.
+    positions: Vec<(PathBuf, (u32, u32))>,
+    /// Return once the files (or the project) are closed (`--wait`).
+    wait: bool,
+    /// The waiting launch this one stands for, in the copy it handed over
+    /// to ([`oxide_ui::instance::WAIT_TOKEN`]).
+    wait_token: Option<u64>,
     snapshot: Option<PathBuf>,
     welcome: bool,
     /// Open every project open at the last quit (Restart, ADR 0022).
@@ -442,13 +456,10 @@ struct Start {
 impl Start {
     fn parse(args: impl IntoIterator<Item = String>) -> Self {
         let mut args = args.into_iter();
-        let mut start = Start {
-            paths: Vec::new(),
-            snapshot: None,
-            welcome: false,
-            reopen: false,
-            new_instance: false,
-        };
+        let mut start = Start::default();
+        // `--line` and `--column` for the next file (1-based).
+        let (mut line, mut column) = (None::<u32>, None::<u32>);
+        let number = |v: Option<String>| v.and_then(|v| v.trim().parse::<u32>().ok());
         while let Some(a) = args.next() {
             match a.as_str() {
                 "--snapshot" => start.snapshot = args.next().map(PathBuf::from),
@@ -456,13 +467,133 @@ impl Start {
                 "--welcome" => start.welcome = true,
                 "--reopen" => start.reopen = true,
                 "--new-instance" => start.new_instance = true,
+                "--line" | "-l" => line = number(args.next()),
+                "--column" | "-c" => column = number(args.next()),
+                oxide_ui::instance::WAIT => start.wait = true,
+                a if a.starts_with(oxide_ui::instance::WAIT_TOKEN) => {
+                    start.wait_token = a[oxide_ui::instance::WAIT_TOKEN.len()..].parse().ok();
+                }
                 // Old macOS's process serial number, from a Finder launch.
                 a if a.starts_with("-psn_") => {}
-                _ => start.paths.extend(std::fs::canonicalize(&a).ok()),
+                _ => {
+                    // `file:12` or `file:12:5` (as compilers print them),
+                    // when the whole isn't a file itself.
+                    let (path, at) = match std::fs::canonicalize(&a) {
+                        Ok(p) => (Some(p), None),
+                        Err(_) => match split_position(&a) {
+                            Some((p, l, c)) => (std::fs::canonicalize(p).ok(), Some((l, c))),
+                            None => (None, None),
+                        },
+                    };
+                    let at = match (line.take(), column.take(), at) {
+                        (Some(l), c, _) => Some((l, c.unwrap_or(1))),
+                        (None, Some(c), _) => Some((1, c)),
+                        (None, None, at) => at,
+                    };
+                    if let Some(path) = path {
+                        if let Some((l, c)) = at {
+                            let at = (l.saturating_sub(1), c.saturating_sub(1));
+                            start.positions.push((path.clone(), at));
+                        }
+                        start.paths.push(path);
+                    }
+                }
             }
         }
         start
     }
+
+    /// As a command line again, with whole paths (for the copy already
+    /// running, whose folder isn't this launch's).
+    fn args(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        for p in &self.paths {
+            if let Some((_, (l, c))) = self.positions.iter().find(|(q, _)| q == p) {
+                args.extend([
+                    "--line".into(),
+                    (l + 1).to_string(),
+                    "--column".into(),
+                    (c + 1).to_string(),
+                ]);
+            }
+            args.push(p.to_string_lossy().into_owned());
+        }
+        if self.welcome {
+            args.push("--welcome".into());
+        }
+        if self.wait {
+            args.push(oxide_ui::instance::WAIT.into());
+        }
+        args
+    }
+
+    /// The files to open in the window, each at its position if it has
+    /// one, and the launch waiting on them.
+    fn request(&self) -> oxide_ui::OpenRequest {
+        oxide_ui::OpenRequest {
+            files: self
+                .paths
+                .iter()
+                .filter(|p| p.is_file())
+                .map(|p| {
+                    let at = self.positions.iter().find(|(q, _)| q == p).map(|(_, a)| *a);
+                    (p.clone(), at)
+                })
+                .collect(),
+            wait: self.wait_token,
+        }
+    }
+}
+
+/// `path:line` or `path:line:column` split (1-based numbers).
+fn split_position(a: &str) -> Option<(&str, u32, u32)> {
+    let (rest, last) = a.rsplit_once(':')?;
+    let last: u32 = last.parse().ok()?;
+    match rest.rsplit_once(':') {
+        Some((path, line)) if !path.is_empty() => match line.parse::<u32>() {
+            Ok(line) => Some((path, line, last)),
+            Err(_) => Some((rest, last, 1)),
+        },
+        _ if !rest.is_empty() => Some((rest, last, 1)),
+        _ => None,
+    }
+}
+
+/// `--wait` with no copy running: start one on its own, in a process group
+/// of its own (a Ctrl-C here doesn't reach it), and once it listens, hand
+/// it the files and wait. The exit code.
+fn wait_on_new_copy(socket: &std::path::Path, start: &Start) -> i32 {
+    let Ok(exe) = std::env::current_exe() else {
+        eprintln!("oxide --wait: can't find this program");
+        return 1;
+    };
+    let mut alone = start.args();
+    alone.retain(|a| a != oxide_ui::instance::WAIT);
+    let mut command = std::process::Command::new(exe);
+    command
+        .args(&alone)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    if let Err(e) = command.spawn() {
+        eprintln!("oxide --wait: can't start OxIDE: {e}");
+        return 1;
+    }
+    let args = start.args();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < until {
+        if oxide_ui::instance::forward(socket, &args) {
+            return 0;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    eprintln!("oxide --wait: OxIDE didn't start");
+    1
 }
 
 /// The folder a project opens as: a tool's project file (an
@@ -526,6 +657,10 @@ impl oxide_ui::App for OxideApp {
         }
         let start = Start::parse(args.iter().cloned());
         if start.welcome || start.paths.is_empty() {
+            // Nothing to wait on: the launch is let go.
+            if let Some(token) = start.wait_token {
+                oxide_ui::instance::release(token);
+            }
             if let Some(w) = self.welcome {
                 return oxide_ui::Opened::Focus(w);
             }
@@ -535,11 +670,12 @@ impl oxide_ui::App for OxideApp {
         }
         let first = start.paths[0].clone();
         let root = project_root(&first);
+        let request = start.request();
         if let Some((&open, _)) = self.projects.iter().find(|(_, r)| **r == root) {
-            return oxide_ui::Opened::Focus(open);
+            return oxide_ui::Opened::Show(open, request);
         }
         self.projects.insert(id, root);
-        let (view, options) = project_window(&first, &start.paths, None, !self.snapshot);
+        let (view, options) = project_window(&first, request, None, !self.snapshot);
         oxide_ui::Opened::New(view, options)
     }
 
@@ -570,7 +706,7 @@ impl oxide_ui::App for OxideApp {
 /// state folder of their own).
 fn project_window(
     start: &std::path::Path,
-    paths: &[PathBuf],
+    request: oxide_ui::OpenRequest,
     snapshot: Option<PathBuf>,
     persist: bool,
 ) -> (Box<dyn oxide_ui::View>, HostOptions) {
@@ -766,10 +902,15 @@ fn project_window(
         wb.settings
             .set(key, Some(value), oxide_workbench::settings::Scope::Project);
     }
-    for file in paths.iter().filter(|p| p.is_file()) {
+    for (file, at) in &request.files {
         if let Err(e) = wb.open(&mut tree, file) {
             eprintln!("can't open {}: {e}", file.display());
+        } else if let Some(at) = at {
+            wb.handle().open_at(file.clone(), *at);
         }
+    }
+    if let Some(token) = request.wait {
+        wb.wait_on(request.files.into_iter().map(|(p, _)| p).collect(), token);
     }
     let name = root.file_name().map_or_else(
         || root.display().to_string(),
@@ -832,6 +973,56 @@ fn welcome_window(snapshot: Option<PathBuf>) -> (Box<dyn oxide_ui::View>, HostOp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--line`, `--column` and `file:N:M` put a file's caret (stored
+    /// 0-based); `--wait` and its token survive the trip to another copy.
+    #[test]
+    fn command_lines_with_positions_and_waits() {
+        let dir = std::env::temp_dir().join(format!("oxide-start-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b, c) = (dir.join("a.rs"), dir.join("b.rs"), dir.join("c.rs"));
+        for f in [&a, &b, &c] {
+            std::fs::write(f, "x").unwrap();
+        }
+        let s = |p: &PathBuf| p.to_string_lossy().into_owned();
+        let start = Start::parse([
+            "--line".into(),
+            "42".into(),
+            "--column".into(),
+            "3".into(),
+            s(&a),
+            format!("{}:7", s(&b)),
+            format!("{}:9:2", s(&c)),
+            "--wait".into(),
+        ]);
+        let canon = |p: &PathBuf| std::fs::canonicalize(p).unwrap();
+        assert_eq!(start.paths, [canon(&a), canon(&b), canon(&c)]);
+        assert_eq!(
+            start.positions,
+            [
+                (canon(&a), (41, 2)),
+                (canon(&b), (6, 0)),
+                (canon(&c), (8, 1))
+            ]
+        );
+        assert!(start.wait);
+        // Handed over: the same files and positions.
+        let again = Start::parse(start.args());
+        assert_eq!(again, start);
+        // `--line` applies to the next file only.
+        let start = Start::parse(["--line".into(), "5".into(), s(&a), s(&b)]);
+        assert_eq!(start.positions, [(canon(&a), (4, 0))]);
+        assert_eq!(start.request().files[1], (canon(&b), None));
+        // The running copy's token.
+        let start = Start::parse([s(&a), "--wait-token=7".into()]);
+        assert_eq!(start.request().wait, Some(7));
+        // Not positions: names with colons that are files, and bare names.
+        assert_eq!(split_position("a:b"), None);
+        assert_eq!(split_position(":3"), None);
+        assert_eq!(split_position("x:3"), Some(("x", 3, 1)));
+        assert_eq!(split_position("x:y:3"), Some(("x:y", 3, 1)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// Every language a language requires is one OxIDE has (ADR 0021),
     /// and none requires itself.

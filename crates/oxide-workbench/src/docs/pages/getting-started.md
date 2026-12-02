@@ -34,6 +34,28 @@ oxide ~/code/my-service
 - **More files** after the first open in tabs, on top of the tabs the project remembers.
 - **Nothing:** `oxide` on its own opens the current folder.
 
+### At a line
+
+To open a file with the caret on a line (and column), name them before it, or after it as compilers print them:
+
+```sh
+oxide --line 42 --column 5 src/main.rs
+oxide src/main.rs:42:5
+```
+
+Lines and columns count from 1. `--line` and `--column` apply to the file that follows them. If the project is already open, the file opens in its window.
+
+### Waiting for the files to close
+
+`--wait` makes `oxide` return only once the files it named are closed, so OxIDE can be the editor other programs start:
+
+```sh
+export EDITOR="oxide --wait"
+git config --global core.editor "oxide --wait"
+```
+
+Closing every tab of those files lets the command finish (saving them first, as closing a tab always does). With a folder and no files, it waits until that project's window closes. If OxIDE isn't running, `--wait` starts it and waits on it; OxIDE stays open afterwards.
+
 ## The welcome screen
 
 The welcome screen is the window OxIDE shows when no project is open. It lists your recent projects, newest first, each with an icon made of its initials, its name and its folder.
