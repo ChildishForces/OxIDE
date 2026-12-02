@@ -380,6 +380,12 @@ struct CloneHandles {
     dir: Option<State<String>>,
     status: Option<State<String>>,
     failed: Option<State<bool>>,
+    /// Shallow clone (S15): the last commit only.
+    shallow: Option<State<bool>>,
+    /// Your GitHub accounts' repositories (S15): name and clone URL, and
+    /// the one chosen (its URL).
+    repos: Option<State<Vec<(String, String)>>>,
+    picked: Option<State<String>>,
 }
 
 #[derive(Clone)]
@@ -400,16 +406,30 @@ impl Component for CloneForm {
         let dir = cx.state(String::new);
         let status = cx.state(String::new);
         let failed = cx.state(|| false);
+        let shallow = cx.state(|| false);
+        let repos = cx.state(Vec::<(String, String)>::new);
+        let picked = cx.state(String::new);
         {
             let mut h = self.handles.borrow_mut();
             h.url = Some(url);
             h.dir = Some(dir);
             h.status = Some(status);
             h.failed = Some(failed);
+            h.shallow = Some(shallow);
+            h.repos = Some(repos);
+            h.picked = Some(picked);
         }
+        let list = repos.get();
+        let options: Vec<(String, String)> =
+            std::iter::once((String::new(), "Choose…".to_string()))
+                .chain(list.iter().map(|(n, u)| (u.clone(), n.clone())))
+                .collect();
         let chooser = self.chooser.clone();
         let text = status.get();
         vstack![
+            (!list.is_empty())
+                .then(|| label("Your repositories on GitHub:").size(12.0).secondary()),
+            (!list.is_empty()).then(|| picker(options, picked).width(392.0)),
             label("URL:").size(12.0).secondary(),
             text_field("https://github.com/user/repository.git", url).width(392.0),
             label("Directory:").size(12.0).secondary(),
@@ -418,6 +438,7 @@ impl Component for CloneForm {
                 button("Choose…").on_click(move || chooser.asked.set(true)),
             ]
             .spacing(8.0),
+            toggle("Shallow clone (the last commit only)", shallow),
             (!text.is_empty()).then(|| {
                 let l = label(text).size(12.0);
                 if failed.get() {
@@ -432,6 +453,9 @@ impl Component for CloneForm {
         .frame(Some(400.0), None)
     }
 }
+
+/// Your GitHub repositories as they're read (name, clone URL).
+type RepoList = Arc<Mutex<Option<Vec<(String, String)>>>>;
 
 /// A clone on its thread.
 struct Cloning {
@@ -452,6 +476,10 @@ pub struct CloneDialog {
     /// still says it, a new URL suggests another.
     suggested: String,
     cloning: Option<Cloning>,
+    /// Your GitHub repositories, being read (S15); and the one last
+    /// chosen, whose URL went into the field.
+    repos: Option<RepoList>,
+    picked: String,
 }
 
 impl CloneDialog {
@@ -484,16 +512,74 @@ impl CloneDialog {
             location: default_location(),
             suggested: String::new(),
             cloning: None,
+            repos: None,
+            picked: String::new(),
         }
+    }
+
+    /// Your GitHub accounts' repositories, read on a thread (S15).
+    fn read_repos(waker: Waker) -> RepoList {
+        let out: RepoList = Arc::default();
+        let o = out.clone();
+        let accounts = crate::state::data_dir()
+            .map(|d| crate::github::load_accounts(&d.join("github-accounts.json")))
+            .unwrap_or_default();
+        if accounts.is_empty() {
+            return out;
+        }
+        std::thread::Builder::new()
+            .name("github-repos".into())
+            .spawn(move || {
+                let mut all = Vec::new();
+                for a in accounts {
+                    let Some(token) = crate::github::token(&a) else {
+                        continue;
+                    };
+                    for (name, url) in
+                        crate::github::user_repos(&a.api(), &token).unwrap_or_default()
+                    {
+                        let name = if a.server == "github.com" {
+                            name
+                        } else {
+                            format!("{name} ({})", a.server)
+                        };
+                        all.push((name, url));
+                    }
+                }
+                if let Ok(mut o) = o.lock() {
+                    *o = Some(all);
+                }
+                waker.wake();
+            })
+            .ok();
+        out
     }
 
     /// Each frame: `Some(Some(folder))` once cloned, `Some(None)` if
     /// cancelled.
     pub fn sync(&mut self, tree: &mut WidgetTree, cx: &Cx) -> Option<Option<PathBuf>> {
-        let (url, dir, status, failed) = {
+        let (url, dir, status, failed, shallow, repos, picked) = {
             let h = self.handles.borrow();
-            (h.url?, h.dir?, h.status?, h.failed?)
+            (
+                h.url?, h.dir?, h.status?, h.failed?, h.shallow?, h.repos?, h.picked?,
+            )
         };
+        // Your GitHub repositories (S15): read once; one chosen is the URL.
+        if self.repos.is_none() {
+            self.repos = Some(Self::read_repos(cx.waker()));
+        }
+        if let Some(r) = &self.repos
+            && let Some(list) = r.lock().ok().and_then(|mut l| l.take())
+        {
+            repos.set(list);
+        }
+        let p = picked.get();
+        if p != self.picked {
+            self.picked = p.clone();
+            if !p.is_empty() {
+                url.set(p);
+            }
+        }
         self.chooser.sync(cx, Some(dir));
         // The directory follows the URL until it's edited.
         let u = url.get();
@@ -545,12 +631,13 @@ impl CloneDialog {
         }
         failed.set(false);
         status.set("Cloning…".into());
-        self.cloning = Some(start_clone(u.trim().to_string(), dest, cx.waker()));
+        let depth = shallow.get().then_some(1);
+        self.cloning = Some(start_clone(u.trim().to_string(), dest, depth, cx.waker()));
         None
     }
 }
 
-fn start_clone(url: String, dest: PathBuf, waker: Waker) -> Cloning {
+fn start_clone(url: String, dest: PathBuf, depth: Option<u32>, waker: Waker) -> Cloning {
     let c = Cloning {
         cancel: Arc::default(),
         progress: Arc::default(),
@@ -562,7 +649,7 @@ fn start_clone(url: String, dest: PathBuf, waker: Waker) -> Cloning {
         .name("clone".into())
         .spawn(move || {
             let mut last = std::time::Instant::now();
-            let r = oxide_git::cli::clone(&url, &dest, &cancel, |line| {
+            let r = oxide_git::cli::clone_with(&url, &dest, depth, &cancel, |line| {
                 if let Ok(mut p) = progress.lock() {
                     *p = line.to_string();
                 }

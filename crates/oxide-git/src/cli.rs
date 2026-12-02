@@ -432,6 +432,16 @@ pub fn push(root: &Path) -> Result<String, String> {
     }
 }
 
+/// Whether the repository is a shallow clone (S15).
+pub fn is_shallow(root: &Path) -> bool {
+    git_unlogged(root, &["rev-parse", "--is-shallow-repository"]).is_ok_and(|o| o.trim() == "true")
+}
+
+/// Unshallow (S15): the rest of a shallow clone's history.
+pub fn unshallow(root: &Path) -> Result<String, String> {
+    git(root, &["fetch", "--unshallow"])
+}
+
 /// Update the current branch from its upstream (git's configured merge or
 /// rebase).
 pub fn pull(root: &Path) -> Result<String, String> {
@@ -834,6 +844,18 @@ pub fn clone(
     url: &str,
     dest: &Path,
     cancel: &std::sync::atomic::AtomicBool,
+    progress: impl FnMut(&str),
+) -> Result<(), String> {
+    clone_with(url, dest, None, cancel, progress)
+}
+
+/// [`clone`], shallow (`--depth`) when `depth` is given (S15: the last
+/// commits only, for a big history; Unshallow fetches the rest).
+pub fn clone_with(
+    url: &str,
+    dest: &Path,
+    depth: Option<u32>,
+    cancel: &std::sync::atomic::AtomicBool,
     mut progress: impl FnMut(&str),
 ) -> Result<(), String> {
     use std::io::Read;
@@ -841,7 +863,9 @@ pub fn clone(
     let parent = dest.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent).map_err(|e| format!("can't make {}: {e}", parent.display()))?;
     let mut child = Command::new(git_path())
-        .args(["-c", "color.ui=false", "clone", "--progress", "--", url])
+        .args(["-c", "color.ui=false", "clone", "--progress"])
+        .args(depth.map(|d| format!("--depth={d}")))
+        .args(["--", url])
         .arg(dest)
         .current_dir(parent)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -943,6 +967,34 @@ pub fn repository_name(url: &str) -> String {
 #[cfg(test)]
 mod clone_tests {
     use super::*;
+
+    /// Shallow clone and Unshallow (S15).
+    #[test]
+    fn shallow_clones_and_unshallow() {
+        let base = std::env::temp_dir().join(format!("oxide-shallow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let up = base.join("up");
+        std::fs::create_dir_all(&up).unwrap();
+        let g = |a: &[&str]| git(&up, a).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.email", "t@t"]);
+        g(&["config", "user.name", "T"]);
+        for n in 0..3 {
+            std::fs::write(up.join("f.txt"), format!("{n}\n")).unwrap();
+            g(&["add", "."]);
+            g(&["commit", "-qm", &format!("c{n}")]);
+        }
+        let url = format!("file://{}", up.display());
+        let dest = base.join("work");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        clone_with(&url, &dest, Some(1), &cancel, |_| {}).unwrap();
+        assert!(is_shallow(&dest));
+        assert_eq!(git(&dest, &["rev-list", "--count", "HEAD"]).unwrap(), "1");
+        unshallow(&dest).unwrap();
+        assert!(!is_shallow(&dest));
+        assert_eq!(git(&dest, &["rev-list", "--count", "HEAD"]).unwrap(), "3");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn repository_names() {

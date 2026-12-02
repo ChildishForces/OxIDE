@@ -263,6 +263,8 @@ pub mod workbench_actions {
     pub const GIT_UPDATE_PROJECT: Action = Action::new("git.updateProject");
     /// Git ▸ GitHub ▸ Manage Accounts… (S15).
     pub const GITHUB_ACCOUNTS: Action = Action::new("git.githubAccounts");
+    /// Git ▸ Unshallow Repository (S15): a shallow clone's whole history.
+    pub const GIT_UNSHALLOW: Action = Action::new("git.unshallow");
     /// Open on GitHub (S15): the active file and its selected lines.
     pub const GITHUB_OPEN: Action = Action::new("git.openOnGitHub");
     pub const GIT_REBASE: Action = Action::new("git.rebase");
@@ -2261,6 +2263,8 @@ pub struct Workbench {
     /// The repository's GitHub remote, if it has one (looked up when the
     /// project opens and when its remotes change).
     github_repo: Option<github::Repo>,
+    /// The repository is a shallow clone (S15), as of the last status.
+    shallow: bool,
     /// The Pull Requests window (S15), whether it's listed since it last
     /// showed, and its dialogs.
     pull_requests: pull_requests::PullRequests,
@@ -2928,6 +2932,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (GIT_UPDATE_PROJECT, "Update Project…"),
         (GITHUB_ACCOUNTS, "Manage GitHub Accounts…"),
         (GITHUB_OPEN, "Open on GitHub"),
+        (GIT_UNSHALLOW, "Unshallow Repository"),
         (GIT_REBASE, "Rebase…"),
         (GIT_MANAGE_REMOTES, "Manage Remotes…"),
         (GIT_ANNOTATE, "Annotate with Git Blame"),
@@ -3915,6 +3920,7 @@ impl Workbench {
             github_accounts: Vec::new(),
             accounts_dialog: None,
             github_repo: None,
+            shallow: false,
             pull_requests,
             prs_listed: false,
             pr_dialog: None,
@@ -17344,6 +17350,7 @@ impl Workbench {
                             MenuItem::Action(GIT_PUSH),
                             MenuItem::Separator,
                             MenuItem::Action(GIT_MANAGE_REMOTES),
+                            MenuItem::Action(GIT_UNSHALLOW),
                             MenuItem::Action(GIT_INIT),
                             MenuItem::Separator,
                             MenuItem::Action(GITHUB_OPEN),
@@ -18200,6 +18207,21 @@ impl Workbench {
                         self.commit.set_status(tree, &files);
                     }
                     self.branch_now(tree);
+                    // A shallow clone (S15): `shallow` in its git folder.
+                    self.shallow = self.git.repo.as_ref().is_some_and(|r| {
+                        let g = r.root().join(".git");
+                        let dir = if g.is_file() {
+                            std::fs::read_to_string(&g)
+                                .ok()
+                                .and_then(|t| {
+                                    t.strip_prefix("gitdir:").map(|d| r.root().join(d.trim()))
+                                })
+                                .unwrap_or(g)
+                        } else {
+                            g
+                        };
+                        dir.join("shallow").exists()
+                    });
                     // Merge Conflicts' Abort names what stopped (S15).
                     let op = self.git.branches.operation.map(|o| {
                         let w = o.word();
@@ -18440,6 +18462,7 @@ impl Workbench {
                 git::Done::WorktreeIncludes(includes) => self.show_new_worktree(tree, includes),
                 git::Done::GitHubLogin(result) => self.github_logged_in(tree, result),
                 git::Done::GitHubRepo(r) => {
+                    self.git_log.set_github(r.is_some());
                     self.github_repo = r;
                     self.prs_listed = false;
                 }
@@ -25210,6 +25233,8 @@ impl Workbench {
             self.terminal.request_new();
             let tw = Action(format!("toolwindow.{}", "terminal").into());
             self.show_tool_window(tree, &tw, true);
+        } else if *action == GIT_UNSHALLOW {
+            self.git.run("Unshallow", oxide_git::cli::unshallow);
         } else if *action == GITHUB_OPEN {
             let Some((path, editor)) = self.editors.active().map(|d| (d.path.clone(), d.editor))
             else {
@@ -25983,6 +26008,7 @@ impl WindowDelegate for Workbench {
                 CLONE_REPOSITORY,
                 SHOW_WELCOME,
                 CLOSE_PROJECT,
+                GITHUB_ACCOUNTS,
             ]
             .contains(action)
             || (*action == GIT_INIT && self.git.repo.is_none())
@@ -26000,6 +26026,10 @@ impl WindowDelegate for Workbench {
                 ]
                 .contains(action))
             || (*action == GIT_RESOLVE && self.git.repo.is_some())
+            || (*action == GIT_UNSHALLOW && self.shallow)
+            || (*action == GITHUB_OPEN
+                && self.github_repo.is_some()
+                && self.editors.active().is_some())
             || (*action == GIT_ANNOTATE
                 && self.git.repo.is_some()
                 && self.editors.active().is_some())
@@ -28243,7 +28273,7 @@ mod tests {
         );
         // The menu: its rows.
         wb.show_blame_menu(&mut tree, editor, 2, (10.0, 10.0));
-        assert_eq!(wb.ctx_menu.as_ref().map(|m| m.2.len()), Some(8));
+        assert_eq!(wb.ctx_menu.as_ref().map(|m| m.2.len()), Some(9));
         // Hide Revision: `TWO` goes to the first commit; Show Hidden back.
         wb.blame_act(&mut tree, editor, 2, BlameAct::HideRevision);
         pump(&mut wb, &mut tree, &|wb, tree| {

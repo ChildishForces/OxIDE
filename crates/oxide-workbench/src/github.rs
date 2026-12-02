@@ -635,6 +635,29 @@ pub fn delete_branch(api: &str, token: &str, repo: &Repo, branch: &str) -> Resul
     .map(|_| String::new())
 }
 
+/// The account's repositories (its own, its organizations', those it
+/// collaborates on), most recently pushed first: `owner/name` and the
+/// HTTPS clone URL.
+pub fn user_repos(api: &str, token: &str) -> Result<Vec<(String, String)>, String> {
+    let v = get(
+        api,
+        token,
+        "user/repos?per_page=100&sort=pushed&affiliation=owner,collaborator,organization_member",
+    )?;
+    Ok(v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|r| {
+                    Some((
+                        r["full_name"].as_str()?.to_string(),
+                        r["clone_url"].as_str()?.to_string(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
 /// "2026-11-30" of an ISO 8601 time.
 pub fn day(iso: &str) -> String {
     iso.get(..10).unwrap_or(iso).to_string()

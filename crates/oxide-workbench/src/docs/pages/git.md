@@ -33,6 +33,10 @@ If your project isn't in a Git repository, the Commit and Git tool windows say s
 
 Choose **File ▸ Clone Repository…** (or **Clone Repository** on the welcome screen). Enter the repository's URL; the directory follows the URL until you change it. Click Clone to start: git's progress shows in the dialog, Cancel stops it and removes the partly cloned folder, and if cloning fails, git's error shows in red. The cloned project opens in a new window. Git uses its own credential helper for passwords and tokens.
 
+With a GitHub account (see [Accounts](#accounts)), **Your repositories on GitHub** lists your repositories, those of your organizations and those you collaborate on, most recently pushed first: choose one to fill in its URL.
+
+Tick **Shallow clone** to fetch only the last commit, which is quicker for a repository with a long history. {{action:git.unshallow}} (in the Git menu, for a shallow clone) fetches the rest later.
+
 **File ▸ New Project…** has a **Create Git repository** option (on by default) that runs `git init` in the new project.
 
 ## The Commit tool window

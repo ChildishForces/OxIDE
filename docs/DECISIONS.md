@@ -11516,6 +11516,12 @@ Chris's answers ("yes" to each) to the questions left open by S12 and the per-ap
 - **Create Pull Request:** the current branch into a base (the repository's default first, then the remote's branches), the title from its first commit not on the default and the description from the rest (or the commit's body), Draft; the branch is pushed with its upstream set first unless the remote has it at the same commit.
 - **Checked:** `pull_requests::tests` (the filters), `github::tests::pull_requests_and_their_timeline`, and `pull_requests_window` against a local mock of the API with a local repository as the remote: listed, checked out (tracking), merged with squash (the request's body checked), reviewers asked, the timeline's tab opened, a pull request created after its branch was pushed. Live: the window and its no-account message. **Not seen live:** a real repository's pull requests and their tab, which needs a GitHub account; I didn't use Chris's.
 
+### D-889 · Clone from GitHub, shallow clones and Unshallow (S15)
+
+- **What:** the Clone Repository dialog lists the repositories of your GitHub accounts (`GET /user/repos`, owner, collaborator and organization member, most recently pushed first, read on a thread when it opens; an Enterprise account's marked with its server) in a picker that fills in the URL; **Shallow clone** clones with `--depth=1` (`cli::clone_with`). **Git ▸ Unshallow Repository** (`git fetch --unshallow`) is enabled for a shallow clone, which the workbench notes with each status read (the git folder's `shallow` file) rather than asking when menus draw.
+- **Also fixed:** Manage GitHub Accounts… was missing from the actions validated as always enabled, so its menu item showed disabled.
+- **Checked:** `clone_tests::shallow_clones_and_unshallow` (a `file://` clone of three commits has one, then three). Live: the dialog with the option (no account here, so no repository list; I didn't use Chris's).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

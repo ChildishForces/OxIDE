@@ -356,6 +356,8 @@ pub fn filtered(
 }
 
 pub struct LogView {
+    /// The repository has a GitHub remote (S15): Open on GitHub enabled.
+    github: Rc<std::cell::Cell<bool>>,
     /// Everything loaded, its refs, and the filter; `commits` is what
     /// shows.
     all: Vec<Commit>,
@@ -382,8 +384,9 @@ pub struct LogView {
 }
 
 impl LogView {
-    fn new(requests: Requests) -> Self {
+    fn new(requests: Requests, github: Rc<std::cell::Cell<bool>>) -> Self {
         LogView {
+            github,
             all: Vec::new(),
             all_refs: Vec::new(),
             filter: Filter::default(),
@@ -658,11 +661,6 @@ impl LogView {
                 "Create Patch\u{2026}",
                 Some(MenuChoice::Op(CommitOp::CreatePatch(oldest_first))),
             )),
-            Some((
-                "Open on GitHub",
-                one.clone()
-                    .map(|id| MenuChoice::Op(CommitOp::OpenOnGitHub(id))),
-            )),
             None,
             Some(("Cherry-Pick", pick)),
             Some(("Checkout Revision", op(CommitOp::Checkout))),
@@ -685,6 +683,13 @@ impl LogView {
             None,
             Some(("Go to Child Commit", child)),
             Some(("Go to Parent Commit", parent)),
+            None,
+            Some((
+                "Open on GitHub",
+                one.clone()
+                    .filter(|_| self.github.get())
+                    .map(|id| MenuChoice::Op(CommitOp::OpenOnGitHub(id))),
+            )),
         ];
         let mut choices = Vec::new();
         let mut entries = Vec::new();
@@ -1733,6 +1738,8 @@ pub struct Log {
     /// their files get.
     histories: RefCell<Vec<HistoryTab>>,
     next_history: std::cell::Cell<u32>,
+    /// The repository has a GitHub remote (S15), for the commits' menus.
+    github: Rc<std::cell::Cell<bool>>,
     icon_for: RefCell<Option<IconFor>>,
 }
 
@@ -1788,6 +1795,7 @@ impl Log {
             details_toggle: Rc::default(),
             histories: RefCell::default(),
             next_history: Default::default(),
+            github: Rc::default(),
             icon_for: RefCell::default(),
         }
     }
@@ -1797,6 +1805,7 @@ impl Log {
         *self.root.borrow_mut() = root.clone();
         *self.icon_for.borrow_mut() = Some(icon_for.clone());
         let (requests, ids) = (self.requests.clone(), self.ids.clone());
+        let github = self.github.clone();
         let (filter, dirty, choices) = (
             self.filter.clone(),
             self.filter_dirty.clone(),
@@ -2070,7 +2079,7 @@ impl Log {
                 if let Some(s) = tree.get_mut_quiet::<ScrollView>(scroll) {
                     s.set_top_hairline(true);
                 }
-                let view = tree.add_child(doc, LogView::new(requests.clone()));
+                let view = tree.add_child(doc, LogView::new(requests.clone(), github.clone()));
                 // The details: the commit's changes, its message below.
                 let details = details_pane(tree, &root, &icon_for, &changes, &requests);
                 let right = details.right;
@@ -2326,12 +2335,13 @@ impl Log {
             }),
         );
         let requests: Requests = Rc::default();
+        let github = self.github.clone();
         let center = tree.add(Panel::new(fill(1.0)));
         let (scroll, doc) = scroll_view(tree, center, Style::default());
         if let Some(s) = tree.get_mut_quiet::<ScrollView>(scroll) {
             s.set_top_hairline(true);
         }
-        let view = tree.add_child(doc, LogView::new(requests.clone()));
+        let view = tree.add_child(doc, LogView::new(requests.clone(), github.clone()));
         let root = self.root.borrow().clone();
         let icon_for = self
             .icon_for
@@ -2440,6 +2450,12 @@ impl Log {
             })
             .collect();
         show_details(tree, &h.details, &h.changes, c, &files);
+    }
+
+    /// Whether the repository has a GitHub remote (S15): the commits'
+    /// Open on GitHub.
+    pub fn set_github(&self, on: bool) {
+        self.github.set(on);
     }
 
     /// The History tabs' ids (tests).
@@ -3179,12 +3195,13 @@ mod tests {
         log.set_head_commit(&mut tree, Some("c3".into()));
         click(&mut tree, 1, none, MouseButton::Right);
         // Copy, Patch, Pick, Checkout, Local, Versions, Reset, Revert, Undo, Edit,
-        // Fixup, Squash Into, Drop, Squash, Branch, Tag, Child, Parent.
+        // Fixup, Squash Into, Drop, Squash, Branch, Tag, Child, Parent, Open
+        // on GitHub (no GitHub remote here).
         assert_eq!(
             log.menu_enabled_for_tests(&mut tree),
             [
                 true, true, false, true, true, false, true, true, false, true, true, true, true,
-                false, true, true, true, true, true
+                false, true, true, true, true, true, false
             ]
         );
         // HEAD itself: Undo too; two selected: Squash Commits.
