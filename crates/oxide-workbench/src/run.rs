@@ -1942,6 +1942,7 @@ impl Run {
                 gap: 0.0,
                 takes_keys_first: false,
                 dismiss_on_outside_click: true,
+                window: Default::default(),
             },
         );
         let keys = tree.add_child(

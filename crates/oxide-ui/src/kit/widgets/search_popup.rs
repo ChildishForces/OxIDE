@@ -159,6 +159,7 @@ pub fn open(
             gap: 0.0,
             takes_keys_first: false,
             dismiss_on_outside_click: true,
+            window: Default::default(),
         },
     );
     tree.set_focus(Some(id));

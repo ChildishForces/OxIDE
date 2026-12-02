@@ -189,6 +189,10 @@ pub struct Workspace {
     /// Tool windows moved from where they start (D-241): id → side
     /// (`left`, `left_split`, `bottom`, `right`).
     pub anchors: std::collections::BTreeMap<String, String>,
+    /// Tool windows' view modes (D-917): `modes` (id → mode), `frames`
+    /// (id → `[x, y, w, h]`, window px) and `shown` (the floating ones
+    /// showing).
+    pub view_modes: Value,
     /// Files shown lately, most recent first (D-251).
     pub recent: Vec<PathBuf>,
     /// Bookmarked lines (D-251), (file, 0-based line).
@@ -228,6 +232,7 @@ impl Workspace {
                 "shown": self.shown,
                 "sizes": self.sizes,
                 "anchors": self.anchors,
+                "view_modes": self.view_modes,
             },
             "settings": self.settings,
             "run": self.run,
@@ -347,6 +352,7 @@ impl Workspace {
                         .collect()
                 })
                 .unwrap_or_default(),
+            view_modes: tw["view_modes"].clone(),
             anchors: tw["anchors"]
                 .as_object()
                 .map(|m| {
@@ -502,6 +508,7 @@ mod tests {
             run: json!({ "selected": "Test adds", "configurations": [] }),
             debug: json!({ "breakpoints": [], "watches": ["count"] }),
             windows: json!({ "find_in_files": [300.0, 200.0, 680.0, 560.0] }),
+            view_modes: json!({ "modes": { "terminal": "float" }, "frames": { "terminal": [10.0, 20.0, 500.0, 300.0] }, "shown": ["terminal"] }),
             folds: [(PathBuf::from("/p/app/src/lib.rs"), vec![(3, 9), (20, 41)])].into(),
             anchors: [("structure".to_string(), "right".to_string())].into(),
             recent: vec![

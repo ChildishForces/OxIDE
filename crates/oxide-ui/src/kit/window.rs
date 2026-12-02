@@ -420,7 +420,7 @@ impl<D: WindowDelegate> KitWindow<D> {
         });
         let screen = self.tree.screen_origin();
         let s = scale.max(0.5);
-        for (overlay, frame, hit) in want {
+        for (overlay, frame, hit, detached) in want {
             if frame.w < 1.0 || frame.h < 1.0 {
                 continue;
             }
@@ -453,7 +453,10 @@ impl<D: WindowDelegate> KitWindow<D> {
                     title: "Popup".into(),
                     frame: Rect::new(at.0, at.1, size.0, size.1),
                     min_size: (1.0, 1.0),
-                    style: super::WindowStyle::Overlay { hit_test: hit },
+                    style: super::WindowStyle::Overlay {
+                        hit_test: hit,
+                        detached,
+                    },
                 },
             ));
             self.overlay_wins.push(OverlayWin {

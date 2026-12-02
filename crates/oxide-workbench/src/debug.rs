@@ -4243,6 +4243,7 @@ impl Debug {
                 gap: 0.0,
                 takes_keys_first: true,
                 dismiss_on_outside_click: true,
+                window: Default::default(),
             },
         );
         tree.set_focus(Some(overlay));
@@ -5326,6 +5327,7 @@ impl Debug {
                 gap: 2.0,
                 takes_keys_first: false,
                 dismiss_on_outside_click: true,
+                window: Default::default(),
             },
         );
         let column = tree.add_child(
@@ -5423,6 +5425,7 @@ impl Debug {
                 gap: 2.0,
                 takes_keys_first: false,
                 dismiss_on_outside_click: true,
+                window: Default::default(),
             },
         );
         let vars = self.popup_tree(tree, overlay, VarTree::Hover, 460.0);

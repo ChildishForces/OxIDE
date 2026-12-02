@@ -355,7 +355,11 @@ static OVERLAY_WINDOWS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec
 /// `NSDP_getComputedPropertyValue`), so instead the class's two answers
 /// are replaced, once, by ones that say no for the windows listed here
 /// and yes (winit's answer) for the rest.
-pub fn configure_overlay(window: &winit::window::Window, owner: &winit::window::Window) {
+pub fn configure_overlay(
+    window: &winit::window::Window,
+    owner: &winit::window::Window,
+    child: bool,
+) {
     use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
     use objc2::sel;
     use objc2_app_kit::{NSTrackingArea, NSTrackingAreaOptions, NSWindowOrderingMode};
@@ -388,8 +392,14 @@ pub fn configure_overlay(window: &winit::window::Window, owner: &winit::window::
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push(ptr);
-    // SAFETY: both are live windows on the main thread.
-    unsafe { o.addChildWindow_ordered(&w, NSWindowOrderingMode::Above) };
+    if child {
+        // SAFETY: both are live windows on the main thread.
+        unsafe { o.addChildWindow_ordered(&w, NSWindowOrderingMode::Above) };
+    } else {
+        // Detached (D-917): above the IDE's window for now, then on its
+        // own.
+        w.orderWindow_relativeTo(NSWindowOrderingMode::Above, o.windowNumber());
+    }
     if let (Some(view), Some(mtm)) = (w.contentView(), MainThreadMarker::new()) {
         let options = NSTrackingAreaOptions::MouseMoved
             | NSTrackingAreaOptions::ActiveInActiveApp

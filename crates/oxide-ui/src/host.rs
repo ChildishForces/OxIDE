@@ -1913,7 +1913,7 @@ impl Host {
         let window = Arc::new(window);
         match spec.style {
             crate::kit::WindowStyle::Popup => crate::platform::configure_popup(&window),
-            crate::kit::WindowStyle::Overlay { hit_test } => {
+            crate::kit::WindowStyle::Overlay { hit_test, .. } => {
                 crate::platform::configure_popup(&window);
                 let _ = window.set_cursor_hittest(hit_test);
             }
@@ -1958,8 +1958,13 @@ impl Host {
         let overlay = matches!(spec.style, crate::kit::WindowStyle::Overlay { .. });
         if overlay {
             // A child of the IDE's window (which shows it): after the
-            // accessibility adapter, which must come first.
-            crate::platform::configure_overlay(&window, &top.cx.window);
+            // accessibility adapter, which must come first. A detached one
+            // (D-917) is ordered above it but not its child.
+            let detached = matches!(
+                spec.style,
+                crate::kit::WindowStyle::Overlay { detached: true, .. }
+            );
+            crate::platform::configure_overlay(&window, &top.cx.window, !detached);
         } else {
             crate::platform::order_above(&window, &top.cx.window);
         }

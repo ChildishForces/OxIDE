@@ -262,6 +262,7 @@ impl EditorCommands {
                         gap: 6.0,
                         takes_keys_first: false,
                         dismiss_on_outside_click: false,
+                        window: Default::default(),
                     },
                 ));
                 bar.anchor = anchor;
@@ -296,6 +297,7 @@ impl EditorCommands {
                 gap: 4.0,
                 takes_keys_first: true,
                 dismiss_on_outside_click: true,
+                window: Default::default(),
             },
         );
         self.grid = Some((overlay, chosen, id, editor));

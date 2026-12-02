@@ -130,7 +130,19 @@ Dropping over the middle (the editor) does nothing. The tool window keeps showin
 
 Click the header's Options button (⋮) and choose **Move To ▸** Left Top, Left Bottom, Bottom Left, Bottom Right, Right Top or Right Bottom.
 
-OxIDE can't float a tool window in a window of its own yet.
+## View modes: pinned, unpinned, undocked, floating or a window
+
+How a tool window shows is its **view mode**: click its Options button (⋮) and choose **View Mode ▸**:
+
+- **Dock Pinned** (the usual): in its place beside the editors, staying open until you hide it.
+- **Dock Unpinned:** in its place, but it hides as soon as you click or move the focus somewhere outside it (into the editor, another tool window). Popups and menus it opens don't count.
+- **Undock:** over the editors at its side, without taking their room, and hidden as soon as the focus leaves it, as an unpinned one is.
+- **Float:** in a window of its own above OxIDE's, which you can move anywhere on the screen. It stays open when you work elsewhere, and moves and hides with OxIDE's window.
+- **Window:** in a window of its own that OxIDE's window can come in front of. It stays where you put it, on another screen too, when OxIDE's window moves.
+
+An undocked, floating or windowed tool window moves when you drag its header, and is resized by its edges and corners. Its stripe button still shows and hides it, {{action:toolwindow.hideActive}} hides it when it has the focus, and so do its Hide button and Options ▸ Hide. Typing goes to it as it does to a docked one (the keys go to OxIDE's window, which passes them to it).
+
+Each tool window remembers its view mode, and where it was undocked and where it floated (separately), for the project; floating and windowed ones that were open open again with the project. Unpinned and undocked ones don't: they'd hide straight away as the editor took the focus.
 
 ## Tool window headers and their controls
 

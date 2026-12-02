@@ -92,6 +92,25 @@ pub struct OverlayOptions {
     pub takes_keys_first: bool,
     /// Close when the user clicks outside it.
     pub dismiss_on_outside_click: bool,
+    /// Where it's drawn when overlays have windows of their own (D-427,
+    /// D-917).
+    pub window: OverlayWindow,
+}
+
+/// Where an overlay is drawn (D-917).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OverlayWindow {
+    /// In a window of its own when overlays have them (a child of the
+    /// IDE's window, above it and moving with it), else in the window.
+    #[default]
+    Auto,
+    /// Always in the window (a tool window undocked over the editors).
+    InWindow,
+    /// In a window of its own that isn't the IDE window's child: it stays
+    /// where it's put, the IDE's window can come in front of it, and it
+    /// may go to another screen (a tool window in Window mode). The keys
+    /// still go to the IDE's window, and so to the focus inside it.
+    Detached,
 }
 
 impl Default for OverlayOptions {
@@ -101,6 +120,7 @@ impl Default for OverlayOptions {
             gap: 2.0,
             takes_keys_first: false,
             dismiss_on_outside_click: true,
+            window: OverlayWindow::Auto,
         }
     }
 }

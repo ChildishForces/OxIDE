@@ -154,6 +154,7 @@ mod terminal;
 pub mod test_runner;
 pub mod themes;
 mod todo;
+pub mod tool_modes;
 mod tool_runs;
 pub mod trust;
 mod usages;
@@ -1048,6 +1049,8 @@ type DropOutQueue = Rc<RefCell<Vec<(Vec<PathBuf>, (f32, f32))>>>;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ToolMenuAct {
     MoveTo(Anchor),
+    /// View Mode (D-917).
+    ViewMode(tool_modes::ViewMode),
     Hide,
     /// A Project view option (D-730): its setting, turned on or off.
     Toggle(&'static str),
@@ -1420,6 +1423,17 @@ impl WorkbenchHandle {
 }
 
 /// One docking area: its split, the tool windows in it, which one shows.
+/// A tool window undocked, floating or in a window (D-917): its toggle,
+/// its overlay (a `FloatFrame` holding its content), the frame shared
+/// with it, whether a resize changed that, and its mode.
+struct Floating {
+    action: Action,
+    overlay: WidgetId,
+    rect: Rc<std::cell::Cell<oxide_render::Rect>>,
+    changed: Rc<std::cell::Cell<bool>>,
+    mode: tool_modes::ViewMode,
+}
+
 struct Area {
     split: WidgetId,
     deck: WidgetId,
@@ -1839,6 +1853,15 @@ pub struct Workbench {
     background: background::Background,
     /// Keyboard focus on the title bar's or status bar's items (D-915).
     bar_focus: bar_focus::BarFocus,
+    /// Tool windows' view modes by id (D-917; absent: Dock Pinned), the
+    /// frames of the floating ones by id (window px), the ones floating
+    /// now, a header drag's grab, and the focus as last seen (an unpinned
+    /// one hides when it leaves).
+    view_modes: std::collections::BTreeMap<String, tool_modes::ViewMode>,
+    float_frames: std::collections::BTreeMap<String, oxide_render::Rect>,
+    floating: Vec<Floating>,
+    float_grab: Option<(f32, f32)>,
+    focus_seen: Option<WidgetId>,
     /// Whether a running screen reader was looked for (D-916: once), and
     /// whether its support was on as last applied.
     screen_reader_checked: bool,
@@ -3880,6 +3903,11 @@ impl Workbench {
             goto_line: status::GoToLine::default(),
             background,
             bar_focus: bar_focus::BarFocus::default(),
+            view_modes: std::collections::BTreeMap::new(),
+            float_frames: std::collections::BTreeMap::new(),
+            floating: Vec::new(),
+            float_grab: None,
+            focus_seen: None,
             screen_reader_checked: false,
             screen_readers_was: None,
             services,
@@ -5618,7 +5646,7 @@ impl Workbench {
                 continue;
             };
             let content = self.areas[a].windows[w].1;
-            let shown = self.areas[a].shown == Some(w) && self.area_visible(tree, a);
+            let shown = self.tool_shown(tree, a, w);
             let inside = |tree: &WidgetTree, id: Option<WidgetId>| {
                 id.is_some_and(|x| tree.is_descendant_or_self(x, content))
             };
@@ -5676,7 +5704,10 @@ impl Workbench {
                 continue;
             };
             match kind {
-                ControlKind::Hide => self.hide_area(tree, a),
+                ControlKind::Hide => {
+                    let _ = a;
+                    self.hide_tool(tree, &action);
+                }
                 ControlKind::Options => {
                     // Under its button.
                     let f = tree.frame(bars[b]);
@@ -5718,11 +5749,8 @@ impl Workbench {
                             self.move_tool_window(tree, &action, *to, true);
                         }
                         Some(ToolMenuAct::Toggle(key)) => self.toggle_view_option(tree, key),
-                        Some(ToolMenuAct::Hide) => {
-                            if let Some((a, _)) = self.find_tool_window(&action) {
-                                self.hide_area(tree, a);
-                            }
-                        }
+                        Some(ToolMenuAct::ViewMode(m)) => self.set_view_mode(tree, &action, *m),
+                        Some(ToolMenuAct::Hide) => self.hide_tool(tree, &action),
                         None => {}
                     }
                 }
@@ -5764,6 +5792,20 @@ impl Workbench {
                     .into()
             })
             .collect();
+        // View Mode (D-917), the current one checked.
+        let current = self.view_mode(action);
+        let modes: Vec<MenuEntry> = tool_modes::ViewMode::ALL
+            .iter()
+            .map(|&m| {
+                let r = row(m.title(), ToolMenuAct::ViewMode(m));
+                if m == current {
+                    r.icon(oxide_ui::icons::actions_checked()).into()
+                } else {
+                    r.into()
+                }
+            })
+            .collect();
+        entries.push(MenuRow::submenu("View Mode", modes).into());
         entries.push(MenuRow::submenu("Move To", moves).into());
         let hide = self
             .tool_controls
@@ -5790,8 +5832,15 @@ impl Workbench {
         if a == b {
             return;
         }
-        let was_shown = self.areas[a].shown == Some(w) && self.area_visible(tree, a);
-        if self.areas[a].shown == Some(w) {
+        let floated = self.floating_of(action);
+        let was_shown =
+            floated.is_some() || (self.areas[a].shown == Some(w) && self.area_visible(tree, a));
+        if let Some(i) = floated {
+            self.hide_floating(tree, i, false);
+            // Undocked at its new side, not where it was.
+            self.float_frames
+                .remove(&Self::frame_key(action, tool_modes::ViewMode::Undock));
+        } else if self.areas[a].shown == Some(w) {
             self.hide_area(tree, a);
         } else if let Some(s) = self.areas[a].shown
             && s > w
@@ -6116,6 +6165,11 @@ impl Workbench {
                 stripe::StripeDrag::Drop(a, p) => (a, p, true, false),
                 stripe::StripeDrag::Header(a, p, drop) => (a, p, drop, true),
             };
+            // A floating one's header moves it (D-917).
+            if header && let Some(i) = self.floating_of(&action) {
+                self.drag_floating(tree, i, pos, drop);
+                continue;
+            }
             let Some((a, w)) = self.find_tool_window(&action) else {
                 continue;
             };
@@ -6199,6 +6253,7 @@ impl Workbench {
                             gap: 0.0,
                             takes_keys_first: false,
                             dismiss_on_outside_click: false,
+                            window: Default::default(),
                         },
                     ));
                 }
@@ -8646,6 +8701,15 @@ impl Workbench {
         let Some(f) = tree.focused() else {
             return false;
         };
+        // A floating one with the focus (D-917).
+        if let Some(i) = self
+            .floating
+            .iter()
+            .position(|fl| tree.is_descendant_or_self(f, fl.overlay))
+        {
+            self.hide_floating(tree, i, true);
+            return true;
+        }
         for a in 0..self.areas.len() {
             if let Some(w) = self.areas[a].shown
                 && self.area_visible(tree, a)
@@ -8900,8 +8964,8 @@ impl Workbench {
                 tree.set_hidden(button, !has);
                 self.sync_right_stripe(tree);
             }
-            if !has && self.areas[a].shown == Some(w) && self.area_visible(tree, a) {
-                self.hide_area(tree, a);
+            if !has && self.tool_shown(tree, a, w) {
+                self.hide_tool(tree, action);
             }
         }
     }
@@ -11189,7 +11253,7 @@ impl Workbench {
             .start(plan, spec, &(&waker).into(), c.options.parallel);
         let tw = Action::new("toolwindow.debug");
         if let Some((a, w)) = self.find_tool_window(&tw)
-            && !(self.areas[a].shown == Some(w) && self.area_visible(tree, a))
+            && !(self.tool_shown(tree, a, w))
         {
             self.show_tool_window(tree, &tw, false);
         }
@@ -11309,7 +11373,7 @@ impl Workbench {
         self.debug.start(plan, spec, &(&waker).into(), true);
         let tw = Action::new("toolwindow.debug");
         if let Some((a, w)) = self.find_tool_window(&tw)
-            && !(self.areas[a].shown == Some(w) && self.area_visible(tree, a))
+            && !(self.tool_shown(tree, a, w))
         {
             self.show_tool_window(tree, &tw, false);
         }
@@ -13084,7 +13148,7 @@ impl Workbench {
         if out.show || out.focus {
             let tw = run::Run::action();
             if let Some((a, w)) = self.find_tool_window(&tw)
-                && (out.focus || !(self.areas[a].shown == Some(w) && self.area_visible(tree, a)))
+                && (out.focus || !(self.tool_shown(tree, a, w)))
             {
                 // D-637: "Focus run/debug tool window when started".
                 self.show_tool_window(tree, &tw, out.focus);
@@ -17094,6 +17158,17 @@ impl Workbench {
             .iter()
             .map(|(id, to)| (id.clone(), to.key().to_string()))
             .collect();
+        // View modes, floating frames and the floating ones shown (D-917).
+        let mut frames = self.float_frames.clone();
+        for f in &self.floating {
+            frames.insert(Self::frame_key(&f.action, f.mode), f.rect.get());
+        }
+        ws.view_modes = serde_json::json!({
+            "modes": self.view_modes.iter().map(|(k, m)| (k.clone(), serde_json::json!(m.key()))).collect::<serde_json::Map<_, _>>(),
+            "frames": frames.iter().map(|(k, r)| (k.clone(), serde_json::json!([r.x, r.y, r.w, r.h]))).collect::<serde_json::Map<_, _>>(),
+            // Not undocked ones: they'd hide as the editor takes the focus.
+            "shown": self.floating.iter().filter(|f| !f.mode.hides_on_focus_loss()).filter_map(|f| f.action.as_str().strip_prefix("toolwindow.")).collect::<Vec<_>>(),
+        });
         ws.run = self.run_configs.local_json();
         // Run Anything's command lines (D-639), kept per project as
         // IntelliJ's `RunAnythingCache`.
@@ -17313,6 +17388,28 @@ impl Workbench {
                 self.move_tool_window(tree, &action, to, false);
             }
         }
+        // View modes and floating frames (D-917).
+        if let Some(m) = ws.view_modes["modes"].as_object() {
+            for (id, k) in m {
+                if let Some(mode) = k.as_str().and_then(tool_modes::ViewMode::from_key) {
+                    self.view_modes.insert(id.clone(), mode);
+                }
+            }
+        }
+        if let Some(m) = ws.view_modes["frames"].as_object() {
+            for (id, v) in m {
+                if let Some([x, y, w, h]) = v.as_array().and_then(|a| {
+                    let n: Vec<f32> = a
+                        .iter()
+                        .filter_map(|x| x.as_f64().map(|x| x as f32))
+                        .collect();
+                    <[f32; 4]>::try_from(n).ok()
+                }) {
+                    self.float_frames
+                        .insert(id.clone(), oxide_render::Rect::new(x, y, w, h));
+                }
+            }
+        }
         // Their buttons in the order they were dragged to (D-383).
         let order = ws.stripes.clone();
         self.apply_stripe_order(tree, &order);
@@ -17342,6 +17439,15 @@ impl Workbench {
                         }
                         self.set_area_visible(tree, a, false, false);
                     }
+                }
+            }
+        }
+        // Floating ones that showed (D-917).
+        for id in ws.view_modes["shown"].as_array().into_iter().flatten() {
+            if let Some(id) = id.as_str() {
+                let action = Action(format!("toolwindow.{id}").into());
+                if self.view_mode(&action).floats() && self.find_tool_window(&action).is_some() {
+                    self.show_tool_window(tree, &action, false);
                 }
             }
         }
@@ -17577,7 +17683,7 @@ impl Workbench {
         let Some((a, w)) = self.find_tool_window(&action) else {
             return;
         };
-        let shown = self.areas[a].shown == Some(w) && self.area_visible(tree, a);
+        let shown = self.tool_shown(tree, a, w);
         let root = self.root_dir.clone();
         // Tabs' own command histories (D-861): in the project's folder in
         // the data folder (a temporary one in snapshots without a state
@@ -17612,8 +17718,8 @@ impl Workbench {
         let Some((a, w)) = self.find_tool_window(&action) else {
             return;
         };
-        if out.hide && self.areas[a].shown == Some(w) {
-            self.hide_area(tree, a);
+        if out.hide && self.tool_shown(tree, a, w) {
+            self.hide_tool(tree, &action);
         }
         if out.show {
             self.show_tool_window(tree, &action, true);
@@ -18350,10 +18456,293 @@ impl Workbench {
         }
     }
 
+    /// Whether tool window `w` of area `a` shows: in its place, or
+    /// floating (D-917).
+    fn tool_shown(&self, tree: &mut WidgetTree, a: usize, w: usize) -> bool {
+        (self.areas[a].shown == Some(w) && self.area_visible(tree, a))
+            || self
+                .floating
+                .iter()
+                .any(|f| f.action == self.areas[a].windows[w].0)
+    }
+
+    /// A tool window's view mode (D-917).
+    fn view_mode(&self, action: &Action) -> tool_modes::ViewMode {
+        action
+            .as_str()
+            .strip_prefix("toolwindow.")
+            .and_then(|id| self.view_modes.get(id))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Where a tool window's floating frame is kept (D-917): undocked
+    /// apart from floating or in a window, as IntelliJ keeps them.
+    fn frame_key(action: &Action, mode: tool_modes::ViewMode) -> String {
+        let id = action.as_str().trim_start_matches("toolwindow.");
+        if mode == tool_modes::ViewMode::Undock {
+            format!("{id}#undock")
+        } else {
+            id.to_string()
+        }
+    }
+
+    /// Which of the floating ones `action`'s is.
+    fn floating_of(&self, action: &Action) -> Option<usize> {
+        self.floating.iter().position(|f| &f.action == action)
+    }
+
+    /// Hide a tool window, wherever it shows.
+    fn hide_tool(&mut self, tree: &mut WidgetTree, action: &Action) {
+        if let Some(i) = self.floating_of(action) {
+            self.hide_floating(tree, i, true);
+        } else if let Some((a, _)) = self.find_tool_window(action) {
+            self.hide_area(tree, a);
+        }
+    }
+
+    /// Change a tool window's view mode (D-917): shown again in the new
+    /// one if it showed.
+    fn set_view_mode(
+        &mut self,
+        tree: &mut WidgetTree,
+        action: &Action,
+        mode: tool_modes::ViewMode,
+    ) {
+        let Some((a, w)) = self.find_tool_window(action) else {
+            return;
+        };
+        let Some(id) = action
+            .as_str()
+            .strip_prefix("toolwindow.")
+            .map(str::to_string)
+        else {
+            return;
+        };
+        let was = self.tool_shown(tree, a, w);
+        if let Some(i) = self.floating_of(action) {
+            self.hide_floating(tree, i, false);
+        } else if was {
+            self.hide_area(tree, a);
+        }
+        if mode == tool_modes::ViewMode::DockPinned {
+            self.view_modes.remove(&id);
+        } else {
+            self.view_modes.insert(id, mode);
+        }
+        if was {
+            self.show_tool_window(tree, action, true);
+        }
+        self.save_state(tree);
+    }
+
+    /// Where a floating tool window goes first (D-917): undocked, over
+    /// its side as it would dock there; floating or in a window, its
+    /// docked size near the middle of the window.
+    fn float_frame_for(
+        &self,
+        tree: &mut WidgetTree,
+        a: usize,
+        mode: tool_modes::ViewMode,
+    ) -> oxide_render::Rect {
+        let anchor = Anchor::ALL
+            .into_iter()
+            .find(|x| x.index() == a)
+            .unwrap_or(Anchor::Bottom);
+        let docked = self.dock_area(tree, anchor);
+        let window = tree.root().map(|r| tree.frame(r)).unwrap_or_default();
+        if window.w <= 0.0 {
+            // Not laid out yet: placed once it is (`sync_floating`).
+            return oxide_render::Rect::default();
+        }
+        match (mode, docked) {
+            (tool_modes::ViewMode::Undock, Some(d))
+                if d.w >= tool_modes::MIN.0 && d.h >= tool_modes::MIN.1 =>
+            {
+                d
+            }
+            (_, d) => {
+                let (w, h) = d.map_or((520.0, 400.0), |d| (d.w.max(420.0), d.h.max(320.0)));
+                let (w, h) = (w.min(window.w * 0.8), h.min(window.h * 0.8));
+                oxide_render::Rect::new(
+                    (window.x + (window.w - w) / 2.0).round(),
+                    (window.y + (window.h - h) / 2.0).round(),
+                    w.max(tool_modes::MIN.0),
+                    h.max(tool_modes::MIN.1),
+                )
+            }
+        }
+    }
+
+    /// Show tool window `w` of area `a` undocked, floating or in a window
+    /// (D-917): its content moved into an overlay at its frame.
+    fn show_floating(&mut self, tree: &mut WidgetTree, a: usize, w: usize, focus: bool) {
+        let (action, content, button) = self.areas[a].windows[w].clone();
+        if self.floating_of(&action).is_none() {
+            let mode = self.view_mode(&action);
+            let id = action
+                .as_str()
+                .trim_start_matches("toolwindow.")
+                .to_string();
+            let rect = match self.float_frames.get(&Self::frame_key(&action, mode)) {
+                Some(r) => *r,
+                None => self.float_frame_for(tree, a, mode),
+            };
+            let cell = Rc::new(std::cell::Cell::new(rect));
+            let changed: Rc<std::cell::Cell<bool>> = Rc::default();
+            let title = tree
+                .accessibility_label(content)
+                .unwrap_or_else(|| id.clone());
+            let overlay = tree.show_overlay(
+                tool_modes::FloatFrame::new(cell.clone(), changed.clone(), title),
+                oxide_render::Rect::new(rect.x, rect.y, 0.0, 0.0),
+                oxide_ui::kit::OverlayOptions {
+                    placement: oxide_ui::kit::Placement::At,
+                    gap: 0.0,
+                    takes_keys_first: false,
+                    dismiss_on_outside_click: false,
+                    window: mode.overlay_window(),
+                },
+            );
+            tree.detach(content);
+            tree.append(overlay, content);
+            tree.set_hidden(content, false);
+            Self::set_button_selected(tree, button, true);
+            self.floating.push(Floating {
+                action: action.clone(),
+                overlay,
+                rect: cell,
+                changed,
+                mode,
+            });
+            tree.set_needs_layout();
+        }
+        if focus && let Some(f) = Self::first_focusable(tree, content) {
+            tree.set_focus(Some(f));
+        }
+        // Not hidden straight away by the focus it had before.
+        self.focus_seen = tree.focused();
+    }
+
+    /// Hide floating tool window `i` (D-917): its content back in its
+    /// area's deck (hidden), its frame remembered; the editor focused if
+    /// `refocus`.
+    fn hide_floating(&mut self, tree: &mut WidgetTree, i: usize, refocus: bool) {
+        let f = self.floating.remove(i);
+        self.float_frames
+            .insert(Self::frame_key(&f.action, f.mode), f.rect.get());
+        if let Some((a, w)) = self.find_tool_window(&f.action) {
+            let (_, content, button) = self.areas[a].windows[w];
+            tree.detach(content);
+            tree.append(self.areas[a].deck, content);
+            tree.set_hidden(content, true);
+            Self::set_button_selected(tree, button, false);
+        }
+        tree.close_overlay(f.overlay);
+        tree.set_needs_layout();
+        if refocus {
+            self.focus_editor(tree);
+        }
+        self.focus_seen = tree.focused();
+    }
+
+    /// A floating tool window's header dragged (D-917): it follows the
+    /// mouse from where it was grabbed; remembered when dropped.
+    fn drag_floating(&mut self, tree: &mut WidgetTree, i: usize, pos: (f32, f32), drop: bool) {
+        let f = &self.floating[i];
+        let mut r = f.rect.get();
+        let grab = *self.float_grab.get_or_insert((pos.0 - r.x, pos.1 - r.y));
+        r.x = (pos.0 - grab.0).round();
+        r.y = (pos.1 - grab.1).round();
+        f.rect.set(r);
+        tree.move_overlay(f.overlay, oxide_render::Rect::new(r.x, r.y, 0.0, 0.0));
+        if drop {
+            self.float_grab = None;
+            self.float_frames
+                .insert(Self::frame_key(&f.action, f.mode), r);
+            self.save_state(tree);
+        }
+    }
+
+    /// Each frame with floating or unpinned tool windows (D-917): a
+    /// resized one moved to its new frame; and when the focus moved
+    /// outside an unpinned or undocked one (not into a popup), it hides.
+    fn sync_floating(&mut self, tree: &mut WidgetTree) {
+        // Placed before the window was laid out (restored at startup):
+        // placed now.
+        for i in 0..self.floating.len() {
+            if self.floating[i].rect.get().w < tool_modes::MIN.0
+                && tree.root().is_some_and(|r| tree.frame(r).w > 0.0)
+                && let Some((a, _)) = self.find_tool_window(&self.floating[i].action)
+            {
+                let r = self.float_frame_for(tree, a, self.floating[i].mode);
+                self.floating[i].rect.set(r);
+                self.floating[i].changed.set(true);
+            }
+        }
+        for f in &self.floating {
+            if f.changed.take() {
+                let r = f.rect.get();
+                // Measured again at its new size.
+                let _ = tree.get_mut::<tool_modes::FloatFrame>(f.overlay);
+                tree.move_overlay(f.overlay, oxide_render::Rect::new(r.x, r.y, 0.0, 0.0));
+                self.float_frames
+                    .insert(Self::frame_key(&f.action, f.mode), r);
+            }
+        }
+        let focus = tree.focused();
+        if focus == self.focus_seen {
+            return;
+        }
+        self.focus_seen = focus;
+        let Some(f) = focus else { return };
+        let overlays = tree.overlays();
+        // Undocked ones it's not in, unless it's in another popup.
+        let in_popup = |tree: &WidgetTree, except: Option<WidgetId>| {
+            overlays
+                .iter()
+                .any(|o| Some(*o) != except && tree.is_descendant_or_self(f, *o))
+        };
+        let mut i = 0;
+        while i < self.floating.len() {
+            let fl = &self.floating[i];
+            if fl.mode.hides_on_focus_loss()
+                && !tree.is_descendant_or_self(f, fl.overlay)
+                && !in_popup(tree, Some(fl.overlay))
+            {
+                self.hide_floating(tree, i, false);
+                self.focus_seen = Some(f);
+            } else {
+                i += 1;
+            }
+        }
+        // Docked unpinned ones.
+        for a in 0..self.areas.len() {
+            let Some(w) = self.areas[a].shown else {
+                continue;
+            };
+            let (action, content, button) = self.areas[a].windows[w].clone();
+            if self.view_mode(&action) == tool_modes::ViewMode::DockUnpinned
+                && self.area_visible(tree, a)
+                && !tree.is_descendant_or_self(f, content)
+                && !in_popup(tree, None)
+            {
+                self.areas[a].shown = None;
+                Self::set_button_selected(tree, button, false);
+                self.set_area_visible(tree, a, false, true);
+            }
+        }
+    }
+
     fn show_tool_window(&mut self, tree: &mut WidgetTree, action: &Action, focus: bool) {
         let Some((a, w)) = self.find_tool_window(action) else {
             return;
         };
+        // Undocked, floating or in a window (D-917).
+        if self.view_mode(action).floats() {
+            self.show_floating(tree, a, w, focus);
+            return;
+        }
         let area = &mut self.areas[a];
         for (i, (_, content, button)) in area.windows.iter().enumerate() {
             tree.set_hidden(*content, i != w);
@@ -18498,6 +18887,18 @@ impl Workbench {
             return;
         };
         let content = self.areas[a].windows[w].1;
+        // Floating (D-917): hidden as a docked one is, else focused.
+        if let Some(i) = self.floating_of(action) {
+            let inside = tree
+                .focused()
+                .is_some_and(|f| tree.is_descendant_or_self(f, content));
+            if inside || clicked || Self::first_focusable(tree, content).is_none() {
+                self.hide_floating(tree, i, true);
+            } else if let Some(f) = Self::first_focusable(tree, content) {
+                tree.set_focus(Some(f));
+            }
+            return;
+        }
         let showing = self.areas[a].shown == Some(w) && self.area_visible(tree, a);
         let focused_inside = tree
             .focused()
@@ -21612,7 +22013,7 @@ impl Workbench {
         let (mut shown, mut button) = (false, None);
         for a in &self.areas {
             if let Some(i) = a.windows.iter().position(|w| w.0 == toggle) {
-                shown = a.shown == Some(i);
+                shown = a.shown == Some(i) || self.floating.iter().any(|f| f.action == toggle);
                 button = Some(a.windows[i].2);
             }
         }
@@ -23652,7 +24053,10 @@ impl Workbench {
     fn run_pull_requests(&mut self, tree: &mut WidgetTree) {
         if !self.prs_listed
             && let Some((a, w)) = self.find_tool_window(&pull_requests::PullRequests::action())
-            && self.areas[a].shown == Some(w)
+            && (self.areas[a].shown == Some(w)
+                || self
+                    .floating_of(&pull_requests::PullRequests::action())
+                    .is_some())
         {
             self.refresh_prs();
         }
@@ -28064,6 +28468,11 @@ impl WindowDelegate for Workbench {
             self.screen_reader_checked = true;
             self.offer_screen_reader_support(oxide_ui::accessibility::screen_reader_running());
         }
+        // Floating tool windows (D-917): resized, or the focus left one
+        // that hides then.
+        if !self.floating.is_empty() || !self.view_modes.is_empty() {
+            self.sync_floating(tree);
+        }
         // The bars' keyboard focus (D-915): what its ring heard.
         if self.bar_focus.bar().is_some() {
             self.sync_bar_focus(tree);
@@ -28547,7 +28956,7 @@ impl WindowDelegate for Workbench {
                 .find_map(|g| g.position(&file).map(|i| g.docs[i].editor));
             let shown = self
                 .find_tool_window(&Self::preview_action())
-                .is_some_and(|(a, w)| self.areas[a].shown == Some(w) && self.area_visible(tree, a));
+                .is_some_and(|(a, w)| self.tool_shown(tree, a, w));
             self.preview_panel.sync(tree, editor, shown, wake.as_ref());
         }
         self.editors.sync_modified(tree);
@@ -38437,6 +38846,101 @@ mod tests {
         assert_eq!(
             wb.find_tool_window(&project).unwrap().0,
             Anchor::Left.index()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// View modes (D-917): Float puts the content in an overlay at a
+    /// frame of its own, moved by its header and kept; Hide puts it back;
+    /// Undock hides when the focus leaves; Dock Unpinned too, in its
+    /// place; Dock Pinned stays. The modes and frames are remembered.
+    #[test]
+    fn tool_windows_float_undock_and_unpin() {
+        use tool_modes::ViewMode;
+        let (mut tree, mut wb, dir) = bench();
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        let editor = wb.editors.docs[0].editor;
+        let problems = Action::new("toolwindow.problems");
+        let (a, w) = wb.find_tool_window(&problems).unwrap();
+        let content = wb.areas[a].windows[w].1;
+        let layout = |tree: &mut WidgetTree| {
+            let mut text = oxide_render::TextSystem::new();
+            tree.layout((1200.0, 800.0), 1.0, &mut text);
+        };
+        // Float: shown from Options ▸ View Mode, in an overlay.
+        wb.show_tool_window(&mut tree, &problems, true);
+        wb.set_view_mode(&mut tree, &problems, ViewMode::Float);
+        assert_eq!(wb.floating.len(), 1);
+        let overlay = wb.floating[0].overlay;
+        assert!(tree.is_overlay(overlay));
+        assert_eq!(tree.parent(content), Some(overlay));
+        assert!(!wb.area_visible(&mut tree, a), "its place closed");
+        assert!(wb.tool_shown(&mut tree, a, w));
+        layout(&mut tree);
+        let f = tree.frame(overlay);
+        assert!(f.w >= 420.0 && f.h >= 320.0, "{f:?}");
+        assert!(f.x > 0.0 && f.y > 0.0, "near the middle: {f:?}");
+        // Its header dragged 40 px right and 30 down.
+        wb.drag_floating(&mut tree, 0, (f.x + 50.0, f.y + 10.0), false);
+        wb.drag_floating(&mut tree, 0, (f.x + 90.0, f.y + 40.0), true);
+        layout(&mut tree);
+        let moved = tree.frame(overlay);
+        assert_eq!((moved.x, moved.y), (f.x + 40.0, f.y + 30.0));
+        // Resized by its frame: moved to the new frame on the next sync.
+        let mut r = wb.floating[0].rect.get();
+        r.w += 60.0;
+        wb.floating[0].rect.set(r);
+        wb.floating[0].changed.set(true);
+        wb.sync_floating(&mut tree);
+        layout(&mut tree);
+        assert_eq!(tree.frame(overlay).w, r.w);
+        // Pinned floating: the focus leaving doesn't hide it.
+        tree.set_focus(Some(editor));
+        wb.sync_floating(&mut tree);
+        assert_eq!(wb.floating.len(), 1);
+        // Remembered.
+        let saved = wb.capture_state(&mut tree);
+        assert_eq!(saved.view_modes["modes"]["problems"], "float");
+        assert_eq!(saved.view_modes["shown"][0], "problems");
+        assert_eq!(saved.view_modes["frames"]["problems"][2], r.w);
+        // Hide: back in its place's deck, hidden; its frame kept.
+        wb.hide_tool(&mut tree, &problems);
+        assert!(wb.floating.is_empty());
+        assert!(!tree.contains(overlay));
+        assert_eq!(tree.parent(content), Some(wb.areas[a].deck));
+        assert!(tree.is_hidden(content));
+        wb.show_tool_window(&mut tree, &problems, true);
+        assert_eq!(wb.floating[0].rect.get(), r, "where it was");
+        // Undock: hidden once the focus goes to the editor.
+        wb.set_view_mode(&mut tree, &problems, ViewMode::Undock);
+        assert_eq!(wb.floating[0].mode, ViewMode::Undock);
+        assert_eq!(
+            wb.floating[0].mode.overlay_window(),
+            oxide_ui::kit::OverlayWindow::InWindow
+        );
+        tree.set_focus(Some(editor));
+        wb.sync_floating(&mut tree);
+        assert!(wb.floating.is_empty(), "hidden");
+        // Dock Unpinned: in its place, hidden when the focus leaves.
+        wb.set_view_mode(&mut tree, &problems, ViewMode::DockUnpinned);
+        wb.show_tool_window(&mut tree, &problems, true);
+        assert!(wb.area_visible(&mut tree, a));
+        assert_eq!(tree.parent(content), Some(wb.areas[a].deck));
+        wb.sync_floating(&mut tree);
+        tree.set_focus(Some(editor));
+        wb.sync_floating(&mut tree);
+        assert!(!wb.area_visible(&mut tree, a), "hidden");
+        // Dock Pinned: stays.
+        wb.set_view_mode(&mut tree, &problems, ViewMode::DockPinned);
+        wb.show_tool_window(&mut tree, &problems, true);
+        tree.set_focus(Some(editor));
+        wb.sync_floating(&mut tree);
+        assert!(wb.area_visible(&mut tree, a));
+        assert!(
+            wb.capture_state(&mut tree).view_modes["modes"]
+                .as_object()
+                .unwrap()
+                .is_empty()
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

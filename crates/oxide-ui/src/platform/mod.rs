@@ -139,7 +139,12 @@ mod other {
         0.0
     }
     pub fn configure_popup(_window: &winit::window::Window) {}
-    pub fn configure_overlay(_window: &winit::window::Window, _owner: &winit::window::Window) {}
+    pub fn configure_overlay(
+        _window: &winit::window::Window,
+        _owner: &winit::window::Window,
+        _child: bool,
+    ) {
+    }
     pub fn forget_overlay(_window: &winit::window::Window) {}
     /// Elsewhere: the window's monitor, through winit.
     pub fn screen_around(window: &winit::window::Window) -> Option<oxide_render::Rect> {

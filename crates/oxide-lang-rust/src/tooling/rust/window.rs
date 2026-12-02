@@ -145,6 +145,7 @@ fn show_menu(cx: &mut oxide_ui::kit::EventCx, view: &View, node: u32, at: (f32, 
             gap: 0.0,
             takes_keys_first: true,
             dismiss_on_outside_click: true,
+            window: Default::default(),
         },
     );
     *view.menu.borrow_mut() = Some((menu, chosen, node));

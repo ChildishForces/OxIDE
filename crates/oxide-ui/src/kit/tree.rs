@@ -992,14 +992,19 @@ impl WidgetTree {
     }
 
     fn windowed(&self, options: &OverlayOptions) -> bool {
-        self.overlay_windows && options.placement != Placement::Fill
+        self.overlay_windows
+            && options.placement != Placement::Fill
+            && options.window != super::OverlayWindow::InWindow
     }
 
     /// Where an overlay may go (this window's px): the window, or the
-    /// screen for one in its own window.
+    /// screen for one in its own window; anywhere for a detached one
+    /// (another screen, D-917).
     fn overlay_area(&self, options: &OverlayOptions) -> Rect {
         let window = Rect::new(0.0, 0.0, self.size.0, self.size.1);
-        if self.windowed(options) {
+        if self.windowed(options) && options.window == super::OverlayWindow::Detached {
+            Rect::new(-1.0e6, -1.0e6, 2.0e6, 2.0e6)
+        } else if self.windowed(options) {
             self.screen.unwrap_or(window)
         } else {
             window
@@ -1007,15 +1012,17 @@ impl WidgetTree {
     }
 
     /// The overlays drawn in windows of their own: each one's frame (this
-    /// window's px) and whether the mouse can hit it.
-    pub fn windowed_overlays(&self) -> Vec<(WidgetId, Rect, bool)> {
+    /// window's px), whether the mouse can hit it, and whether its window
+    /// is detached from the IDE's (D-917).
+    pub fn windowed_overlays(&self) -> Vec<(WidgetId, Rect, bool, bool)> {
         self.overlays
             .iter()
             .filter(|o| self.windowed(&o.options))
             .filter_map(|o| {
                 let n = self.node(o.id)?;
                 let hit = n.widget.as_ref().is_some_and(|w| w.hit_testable());
-                Some((o.id, n.frame, hit))
+                let detached = o.options.window == super::OverlayWindow::Detached;
+                Some((o.id, n.frame, hit, detached))
             })
             .collect()
     }
@@ -2052,6 +2059,7 @@ impl WidgetTree {
                 gap: 0.0,
                 takes_keys_first: false,
                 dismiss_on_outside_click: true,
+                window: Default::default(),
             },
         );
         self.expansion_shown = Some((overlay, owner, key));
@@ -2145,6 +2153,7 @@ impl WidgetTree {
                     gap: 6.0,
                     takes_keys_first: false,
                     dismiss_on_outside_click: true,
+                    window: Default::default(),
                 },
             )
         } else {
@@ -2156,6 +2165,7 @@ impl WidgetTree {
                     gap: 2.0,
                     takes_keys_first: false,
                     dismiss_on_outside_click: true,
+                    window: Default::default(),
                 },
             )
         };

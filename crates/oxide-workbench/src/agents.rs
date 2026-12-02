@@ -3999,6 +3999,7 @@ impl Agents {
                             gap: 6.0,
                             takes_keys_first: true,
                             dismiss_on_outside_click: true,
+                            window: Default::default(),
                         },
                     );
                     let head = tree.add_child(popup, Panel::new(pad_style(4.0, 8.0, 4.0)));
@@ -4148,6 +4149,7 @@ impl Agents {
                             gap: 6.0,
                             takes_keys_first: true,
                             dismiss_on_outside_click: true,
+                            window: Default::default(),
                         },
                     );
                     let head = tree.add_child(popup, Panel::new(pad_style(4.0, 8.0, 4.0)));

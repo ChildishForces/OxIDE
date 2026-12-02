@@ -78,6 +78,7 @@ impl Dialog {
                 gap: 0.0,
                 takes_keys_first: false,
                 dismiss_on_outside_click: false,
+                window: Default::default(),
             },
         );
         let pad = LengthPercentage::length;

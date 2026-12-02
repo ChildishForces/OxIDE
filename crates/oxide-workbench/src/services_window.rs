@@ -813,6 +813,7 @@ impl Services {
                 gap: 0.0,
                 takes_keys_first: true,
                 dismiss_on_outside_click: true,
+                window: Default::default(),
             },
         );
         self.menu = Some(OpenMenu {

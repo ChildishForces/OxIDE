@@ -665,6 +665,7 @@ impl BranchesPopup {
                 gap: 4.0,
                 takes_keys_first: false,
                 dismiss_on_outside_click: true,
+                window: Default::default(),
             },
         );
         // The search row: the field, Fetch, Options.

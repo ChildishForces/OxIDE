@@ -391,6 +391,7 @@ impl CommitsPopup {
                 gap: 4.0,
                 takes_keys_first: false,
                 dismiss_on_outside_click: true,
+                window: Default::default(),
             },
         );
         let pad = |v: f32| LengthPercentage::length(v);

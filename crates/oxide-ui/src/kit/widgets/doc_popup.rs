@@ -1801,6 +1801,7 @@ pub fn show_passive(
             gap: 4.0,
             takes_keys_first: false,
             dismiss_on_outside_click: true,
+            window: Default::default(),
         },
     )
 }
@@ -1822,6 +1823,7 @@ pub fn show_with(
             gap: 4.0,
             takes_keys_first: true,
             dismiss_on_outside_click: true,
+            window: Default::default(),
         },
     )
 }

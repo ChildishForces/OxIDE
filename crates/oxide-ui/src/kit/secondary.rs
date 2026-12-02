@@ -51,7 +51,7 @@ pub enum WindowStyle {
     /// as `Popup`, but never key or main (the IDE's window keeps the keys),
     /// a child of the IDE's window; the mouse goes through it unless
     /// `hit_test`.
-    Overlay { hit_test: bool },
+    Overlay { hit_test: bool, detached: bool },
 }
 
 /// Input state of a window's tree (click counting, buttons, IME).

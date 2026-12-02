@@ -449,6 +449,7 @@ impl BreakpointsUi {
                 gap: 2.0,
                 takes_keys_first: false,
                 dismiss_on_outside_click: true,
+                window: Default::default(),
             },
         );
         let pad = LengthPercentage::length(10.0);
@@ -537,6 +538,7 @@ impl BreakpointsUi {
                 gap: 0.0,
                 takes_keys_first: false,
                 dismiss_on_outside_click: false,
+                window: Default::default(),
             },
         );
         let boxed = tree.add_child(overlay, Popup { padding: 0.0 });

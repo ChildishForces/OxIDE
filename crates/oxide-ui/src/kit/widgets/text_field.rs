@@ -198,6 +198,7 @@ impl TextField {
                 gap: 2.0,
                 takes_keys_first: true,
                 dismiss_on_outside_click: true,
+                window: Default::default(),
             },
         );
         let me = cx.id();
